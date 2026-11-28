@@ -1606,6 +1606,11 @@ target_link_libraries(test_share_pool_outlived_aborts PRIVATE fixy)
 # from a guard that holds its share.
 foundation_test(test_read_view_lend_needs_a_share)
 target_link_libraries(test_read_view_lend_needs_a_share PRIVATE fixy)
+# The check of the share holds under the ignore semantic, where a CRUCIBLE_PRE
+# is only an assumption.
+foundation_test(test_read_view_lend_needs_a_share_ignore test_read_view_lend_needs_a_share.cpp)
+target_link_libraries(test_read_view_lend_needs_a_share_ignore PRIVATE fixy)
+crucible_contract_ignore_target(test_read_view_lend_needs_a_share_ignore)
 
 # The children of two regions do not fold into one parent.
 foundation_neg_compile_test(neg_brand_combine_children_of_two_regions

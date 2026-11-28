@@ -9,6 +9,10 @@
 // does not read, the shape of a real caller that holds the guard in a
 // structure.  It runs in a child process through expect_dies of the Check
 // family, and the test passes only when the child aborts on that check.
+//
+// The build compiles this file two times: with the contract semantic of the
+// build, and with the ignore semantic, where a CRUCIBLE_PRE is only an
+// assumption.  The check is a fatal invariant, so the child aborts in each.
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -66,7 +70,7 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     CRUCIBLE_TEST_ASSERT(test, a_guard_that_holds_its_share_lends());
     ::fixy::check::expect_dies(test, lend_a_guard_that_gave_its_share_away,
-                               ::foundation::core::TextView{"foundation: contract violation: source.holds_share()"});
+                               ::foundation::core::TextView{"fatal invariant failed: source.holds_share()"});
     ::fixy::check::pass(test, "test_read_view_lend_needs_a_share: control lends, attack refused\n");
     return 0;
 }

@@ -62,7 +62,6 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
-#include <foundation/contracts/Pre.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Identity.h>
 #include <foundation/core/Record.h>
@@ -247,7 +246,11 @@ struct read_view_door {
                       "value and the source back in one Record, and a part of a Record moves and ends with no "
                       "throw, so return a value whose move and destructor are noexcept");
         if constexpr (std::is_same_v<Source, SharedPermissionGuard<Tag, Brand>>) {
-            CRUCIBLE_PRE(source.holds_share());
+            // A guard that a move emptied holds no share, so it opens no
+            // view.  The fact is a fatal invariant, for the reason of the
+            // loan below: under the ignore semantic the view would read
+            // with no share, beside a writer.
+            CRUCIBLE_FATAL_INVARIANT(source.holds_share());
         }
         if constexpr (std::is_same_v<Source, ReadLoan<Tag, Brand>>) {
             // A loan that a move emptied opens no view.  The fact is a fatal
