@@ -1,0 +1,80 @@
+#pragma once
+
+// The gates of the body of a body door, each under one name.
+//
+// A body door is a door that calls a body of its caller: a frame door, an
+// element door, a scope door or a match.  A door family states the concepts
+// of this header, and it adds its own facts: the call of the body with the
+// argument of the door, the result, a key, a brand or an arena.
+//
+// A concept of this header reads the captures of the body and no call of it.
+// It takes the type of the body alone, so it names no brand and no argument
+// of a door.  There are two reasons.  The compiler keeps the answer of a
+// concept for its arguments.  A frame door and each of its twins have a fresh
+// brand of their own, so a concept with a brand in its arguments gets one
+// answer for each candidate of each call, and a concept on the body alone gets
+// one answer for each body type.  And a call of a generic body makes an
+// instance of the body, so a concept that reads no call makes none.
+//
+// Each refusal has one concept and one reason:
+//
+//   The body                             Concept       Reason of the twin
+//   holds a linear value by value        LinearBody    CRUCIBLE_LINEAR_BODY_REFUSAL
+//                                                      (foundation/Linear.h)
+//   holds none, and stores a borrow      StoringBody   CRUCIBLE_STORING_BODY_REFUSAL
+//   outside the door                                   (foundation/core/CaptureStore.h)
+//   passes the two gates, and is no      FrameGates    CRUCIBLE_FRAME_BODY_REFUSAL
+//   frame callable
+//
+// A refused twin is a written declaration of its door family.  It states one
+// of these concepts and the call of its door, and it is deleted with the
+// reason of the concept.  The twin of FrameGates states the gates alone, so
+// it reads no call of the body (FrameBody of foundation/core/Region.h).
+
+#include <foundation/Linear.h>
+#include <foundation/core/CaptureStore.h>
+
+#include <type_traits>
+
+namespace foundation::core {
+
+// The gates of a body of a frame door that read the captures of the body and
+// no call of it: the body holds no linear value by value (HoldsNoLinearValue of
+// foundation/Linear.h), and it stores no borrow outside the frame
+// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+template <class Body>
+concept FrameGates = ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
+
+// A body that holds a linear value by value.  The linear twin of a body door
+// states it before the call of the door, so the twin reads no call of a body
+// that holds no linear value.
+template <class Body>
+concept LinearBody = !::foundation::linear::HoldsNoLinearValue<Body>;
+
+// A body that holds no linear value by value and stores a borrow outside the
+// door.  The store twin of a body door states it before the call of the door,
+// so the twin reads no call of an admitted body.  The test of the linear
+// value keeps the store twin apart from the linear twin, so a body with the
+// two faults gets the reason of the linear twin alone.
+template <class Body>
+concept StoringBody = (!StoresNoBorrowOutside<Body>) && ::foundation::linear::HoldsNoLinearValue<Body>;
+
+// True when a caller names no template argument of a door.  Each frame door
+// has a pack that takes such an argument, and the door then does not bind.  A
+// door and its refused twin state this concept, and not the bare comparison,
+// so the compiler orders the two by their constraints.
+template <class... Named>
+concept NamesNoArgument = sizeof...(Named) == 0;
+
+// An owner that the caller gives to a free frame door by move: an rvalue that
+// is not const.  It is a concept for the same reason.
+template <class Owner>
+concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
+
+// The reason of the refused twin of a frame door: the body does not take the
+// ViewMut, it can throw, or its result does not leave the frame.
+#define CRUCIBLE_FRAME_BODY_REFUSAL                                                                                    \
+    "the body of a frame door takes the ViewMut and throws nothing, and the result of a frame door leaves the frame, " \
+    "so it holds no reference and no address, and it names no brand of the frame: give a plain value"
+
+}  // namespace foundation::core

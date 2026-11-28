@@ -152,6 +152,7 @@
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Cursor.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Owner.h>
@@ -453,15 +454,9 @@ template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
 concept FrameCallable = std::is_nothrow_invocable_v<Body&&, ViewMut<T, Brand, Extent>>
                      && FrameResult<detail::body_result_t<Body&&, ViewMut<T, Brand, Extent>>, Brand>;
 
-// The gates of a body of a frame door that read the captures of the body and
-// no call of it: the body holds no linear value by value (HoldsNoLinearValue of
-// foundation/Linear.h), and it stores no borrow outside the frame
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
-template <class Body>
-concept FrameGates = ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
-
 // The body of a frame door of an owner whose elements are T: a frame callable
-// that passes the gates.  Extent is the extent of the run of the owner.
+// that passes the gates (FrameGates of foundation/core/DoorGates.h).  Extent is
+// the extent of the run of the owner.
 //
 // The refused twin of a frame door with a brand of its own states the gates
 // alone, and it gives the reason for each body that passes the gates and is no
@@ -481,24 +476,6 @@ template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
 concept RefusedFrameBody = std::is_nothrow_invocable_v<Body&&, ViewMut<T, Brand, Extent>>
                         && (!FrameResult<detail::body_result_t<Body&&, ViewMut<T, Brand, Extent>>, Brand>)
                         && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
-
-// True when a caller names no template argument of a door.  Each frame door
-// has a pack that takes such an argument, and the door then does not bind.  A
-// door and its refused twin state this concept, and not the bare comparison,
-// so the compiler orders the two by their constraints.
-template <class... Named>
-concept NamesNoArgument = sizeof...(Named) == 0;
-
-// An owner that the caller gives to a free frame door by move: an rvalue that
-// is not const.  It is a concept for the same reason.
-template <class Owner>
-concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
-
-// The reason of the refused twin of a frame door: the body does not take the
-// ViewMut, it can throw, or its result does not leave the frame.
-#define CRUCIBLE_FRAME_BODY_REFUSAL                                                                                    \
-    "the body of a frame door takes the ViewMut and throws nothing, and the result of a frame door leaves the frame, " \
-    "so it holds no reference and no address, and it names no brand of the frame: give a plain value"
 
 // A body of a frame door that stores a borrow outside the frame: the store
 // twin of a door that has a const twin binds to it, so the refusal gives its
