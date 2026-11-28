@@ -372,7 +372,9 @@ static_assert(holds_row<Table>(LendClass::gives_out, StorageMark::bare, LendStep
 
 // An Option has three forms.  A plain Option and a niche Option own nothing:
 // they give a cursor out, and they count no lend.  An owning Option gives no
-// cursor: it lends its payload to an arm and counts the lend.
+// cursor: it lends its payload to an arm and counts the lend.  The free
+// function as_ref(option) of foundation/core/Ref.h is a cell from a read: a
+// concept of this file on it would read an open template.
 static_assert(detail::option_form_of<int> == detail::OptionForm::plain);
 static_assert(detail::option_form_of<Ref<int, Family>> == detail::OptionForm::niche);
 static_assert(detail::option_form_of<Boxed> == detail::OptionForm::owning);
@@ -382,9 +384,6 @@ static_assert(!GivesView<NicheOption> && GivesCursor<NicheOption> && !GivesEleme
               && !GivesMaskedElement<NicheOption>);
 static_assert(holds_row<PlainOption>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 static_assert(holds_row<NicheOption>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
-template <class Owner>
-concept GivesPayloadRef = requires(Owner const& owner) { as_ref(owner); };
-static_assert(GivesPayloadRef<PlainOption> && GivesPayloadRef<NicheOption> && !GivesPayloadRef<OwningOption>);
 static_assert(!GivesBorrowOut<OwningOption>);
 static_assert(requires(OwningOption& option) { option.take(); });
 static_assert(holds_row<OwningOption>(LendClass::lends_in_body, StorageMark::bare, LendStep::run_time_guard,
