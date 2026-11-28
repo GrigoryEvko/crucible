@@ -381,6 +381,51 @@ struct PartPath final {
 // refuses the end with its own message.  Complexity: O(parts).
 [[nodiscard]] consteval bool runs_no_code_(std::meta::info spelled, bool is_move, PartPath const* outer);
 
+// The class that a pointer to a class with a member type runs_code_of converts
+// to, and a pointer to no other class.  The walk has the reflection of a class and
+// no type, so it asks for the name through this conversion (stated_code_of_).
+// The compiler finds the name with one search, and it keeps the answer for each
+// class.  The answer is a filter and no statement: the name can be the member
+// type of a base, and a class that names this test as a friend shows a private
+// one.
+struct CodeTypeTest final {
+    template <class Class>
+        requires requires { typename Class::runs_code_of; }
+    consteval CodeTypeTest(Class*) noexcept {}
+};
+
+// The type that the class states (stated_code_of_), or the null reflection.  The
+// function asks for the name again in its own scope, so the answer does not
+// depend on the scope of the first question of a unit.  The parent of the member
+// is the class that declares it, so the member type of a base is no statement,
+// also through a using-declaration.  A member that is not public, or that is no
+// alias of a template argument, is none either.  Complexity: O(arguments).
+template <class Class>
+[[nodiscard]] consteval std::meta::info read_stated_code_() {
+    if constexpr (requires { typename Class::runs_code_of; }) {
+        std::meta::info const type = ^^Class;
+        std::meta::info const member = ^^typename Class::runs_code_of;
+        if (!std::meta::has_template_arguments(type) || !::foundation::reflect::is_class_of_the_base_(type)) {
+            return std::meta::info{};
+        }
+        if (!std::meta::has_parent(member) || std::meta::parent_of(member) != type || !std::meta::is_public(member)) {
+            return std::meta::info{};
+        }
+        std::meta::info const stated = std::meta::dealias(member);
+        auto const arguments = std::meta::template_arguments_of(type);
+        for (std::size_t position = 0; position < arguments.size(); ++position) {
+            if (std::meta::is_type(arguments[position]) && std::meta::dealias(arguments[position]) == stated) {
+                return stated;
+            }
+        }
+    }
+    return std::meta::info{};
+}
+
+// The kept answer of read_stated_code_ for one class.
+template <class Class>
+inline constexpr std::meta::info stated_code_v = read_stated_code_<Class>();
+
 // The type that a class states in its public member type runs_code_of, or the
 // null reflection.  The statement says that the move of the class runs the move
 // of that type and the end of a moved-from one, that the end of the class runs
@@ -389,26 +434,25 @@ struct PartPath final {
 // and only when the type is a template argument of the class, so the statement
 // names a type that the class holds.  Otherwise the walk reads the class by its
 // parts, and a written move or end is code.  The statement is public, so the walk
-// reads no private member.  Complexity: O(members + arguments).
+// reads no private member.
+//
+// The read lists no members of a class.  Each frame of a unit gives the walk new
+// classes, such as a Record of two ViewMut of a fresh brand, and a list of the
+// members of a class costs about 0.5 M compile instructions for each member.  So
+// the walk first asks the compiler if the class names the type (CodeTypeTest),
+// which costs one search of a name, and most classes end there.  Only a class
+// that names the type gets the full read (read_stated_code_), which the unit
+// keeps for the class.  The test of the base is a part of the full read, because
+// the walk of the scopes of a class costs more than the search of the name.
+// Complexity: one search of a name, and O(arguments) for a class that names the
+// type.
 [[nodiscard]] consteval std::meta::info stated_code_of_(std::meta::info type) {
-    if (!::foundation::reflect::is_class_of_the_base_(type) || !std::meta::has_template_arguments(type)) {
+    if (!std::meta::has_template_arguments(type)
+        || !std::meta::is_convertible_type(std::meta::add_pointer(type), ^^CodeTypeTest)) {
         return std::meta::info{};
     }
-    auto const members = std::meta::members_of(type, std::meta::access_context::unprivileged());
-    for (std::size_t index = 0; index < members.size(); ++index) {
-        if (!::foundation::reflect::has_identifier_named(members[index], "runs_code_of")) {
-            continue;
-        }
-        std::meta::info const stated = std::meta::dealias(members[index]);
-        auto const arguments = std::meta::template_arguments_of(type);
-        for (std::size_t position = 0; position < arguments.size(); ++position) {
-            if (std::meta::is_type(arguments[position]) && std::meta::dealias(arguments[position]) == stated) {
-                return stated;
-            }
-        }
-        return std::meta::info{};
-    }
-    return std::meta::info{};
+    std::meta::info const arguments[] = {type};
+    return std::meta::extract<std::meta::info>(std::meta::substitute(^^stated_code_v, arguments));
 }
 
 // True when the release of an owner state runs no code of an element: the state

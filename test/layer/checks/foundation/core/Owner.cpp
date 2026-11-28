@@ -343,6 +343,75 @@ private:
     using runs_code_of = T;
 };
 static_assert(MoveRunsCode<StatesItsCodeInPrivate<int>> && !EndRunsCode<StatesItsCodeInPrivate<int>>);
+// The read of a statement lists no members (stated_code_of_), and these checks
+// hold what it takes for a statement.  The statement is a member type of the
+// class itself.  A class that gets the name from a base states nothing, also
+// through a using-declaration, and its written move is code.  A class that hides
+// the statement of a base states its own type.
+template <class T>
+struct InheritsAStatement : StatesItsCode<T> {
+    InheritsAStatement() noexcept = default;
+    InheritsAStatement(InheritsAStatement&&) noexcept {}
+};
+template <class T>
+struct UsesAStatement : StatesItsCode<T> {
+    using StatesItsCode<T>::runs_code_of;
+    UsesAStatement() noexcept = default;
+    UsesAStatement(UsesAStatement&&) noexcept {}
+};
+template <class T>
+struct HidesAStatement : StatesItsCode<long> {
+    using runs_code_of = T;
+    HidesAStatement() noexcept = default;
+    HidesAStatement(HidesAStatement&&) noexcept {}
+};
+static_assert(stated_code_of_(^^StatesItsCode<int>) == ^^int);
+static_assert(!MoveRunsCode<HidesAStatement<int>> && stated_code_of_(^^HidesAStatement<int>) == ^^int);
+static_assert(stated_code_of_(^^InheritsAStatement<int>) == std::meta::info{} && MoveRunsCode<InheritsAStatement<int>>);
+static_assert(stated_code_of_(^^UsesAStatement<int>) == std::meta::info{} && MoveRunsCode<UsesAStatement<int>>);
+// A member with the name that is no type alias of a template argument is no
+// statement: a member class, and a value.
+template <class T>
+struct NamesAMemberClass {
+    struct runs_code_of {};
+    NamesAMemberClass() noexcept = default;
+    NamesAMemberClass(NamesAMemberClass&&) noexcept {}
+};
+template <class T>
+struct NamesAValue {
+    static constexpr int runs_code_of = 0;
+    NamesAValue() noexcept = default;
+    NamesAValue(NamesAValue&&) noexcept {}
+};
+static_assert(MoveRunsCode<NamesAMemberClass<int>> && MoveRunsCode<NamesAValue<int>>);
+// The answer does not depend on the scope of the first question of a unit.  A
+// class with a private statement asks in a member first.  A second class names the
+// test class and the full read as its friends, so the two see its private
+// statement.  Each of the two classes states nothing.
+template <class T>
+struct AsksInAMember {
+    AsksInAMember() noexcept = default;
+    AsksInAMember(AsksInAMember&&) noexcept {}
+    [[nodiscard]] constexpr bool asks() const noexcept {
+        constexpr bool runs_code = MoveRunsCode<AsksInAMember>;
+        return runs_code;
+    }
+
+private:
+    using runs_code_of = T;
+};
+template <class T>
+struct ShowsItsPrivateStatement {
+    ShowsItsPrivateStatement() noexcept = default;
+    ShowsItsPrivateStatement(ShowsItsPrivateStatement&&) noexcept {}
+
+private:
+    friend struct ::foundation::core::detail::CodeTypeTest;
+    friend std::meta::info(::foundation::core::detail::read_stated_code_<ShowsItsPrivateStatement>)();
+    using runs_code_of = T;
+};
+static_assert(AsksInAMember<int>{}.asks() && MoveRunsCode<AsksInAMember<int>>);
+static_assert(MoveRunsCode<ShowsItsPrivateStatement<int>>);
 // The walk reads no assignment: a class with a trivial move constructor and a
 // written move assignment reads as no code, so a door that trusts the verdict
 // assigns no element on that arm.
