@@ -165,6 +165,22 @@ static_assert(single_view().prefix_up_to(dynamic_extent).size() == 1);
 static_assert(View<int const>{}.prefix_up_to(5).size() == 0);
 static_assert(sum_of(detail::view_of_object_(single_value).prefix_up_to(4)) == 7, "a View of a fixed extent too");
 
+// is_empty is true only for a View of no element.  A View of a fixed extent
+// always holds an element, because a fixed extent of zero names no View: the
+// constant of a fixed extent is false, and no View of the extent zero gives
+// true.
+static_assert(View<int const>{}.is_empty());
+static_assert(!single_view().is_empty());
+static_assert(single_view().window(1, 0).expect("the empty window fits").is_empty());
+static_assert(single_view().prefix_up_to(0).is_empty());
+static_assert(!detail::view_of_object_(single_value).is_empty(), "a View of a fixed extent holds its elements");
+template <std::size_t Extent>
+constexpr bool names_view_of_extent = requires { typename View<int, Extent>; };
+static_assert(names_view_of_extent<1> && names_view_of_extent<dynamic_extent>);
+static_assert(!names_view_of_extent<0>, "no View of the fixed extent zero exists, so none is empty");
+static_assert(std::is_same_v<decltype(View<int>{}.is_empty()), bool>);
+static_assert(noexcept(View<int>{}.is_empty()));
+
 // fill in a constant evaluation keeps the loop.  Each case fills a run of
 // one element, through a View of a dynamic extent and of the fixed extent 1.
 template <class T>
@@ -489,16 +505,17 @@ static_assert(std::is_same_v<decltype(update_each(std::declval<ViewMut<int, Uniq
 // ── The closed surface ────────────────────────────────────────────────
 
 // The family list of plan section 11.4, with the names of the headers of
-// the family that are on main: element_type and extent of a View, capacity
-// of an owner, raw, check and mask of an Index, rest of the chunks, prefix and
-// suffix of a View of a fixed extent, is_at_end and remaining of a cursor that
-// a holder keeps between two calls, and get_mut of a ViewMut, the writer of
-// one element.  The niche of a View, of a TextView and of an Index is the
-// protocol of the Choice family, and its check reads it.
+// the family that are on main: element_type, extent and is_empty of a View,
+// capacity of an owner, raw, check and mask of an Index, rest of the chunks,
+// prefix and suffix of a View of a fixed extent, is_at_end and remaining of a
+// cursor that a holder keeps between two calls, and get_mut of a ViewMut, the
+// writer of one element.  The niche of a View, of a TextView and of an Index
+// is the protocol of the Choice family, and its check reads it.
 inline constexpr TextView region_names{
     "View ViewMut Index StaticIndex IndexRange BrandedIndex TextView CText FixedText GrowText HeapText FixedArray "
     "FixedList HeapArray HeapRing RingView FixedTable HeapTable Full Held LengthMismatch dynamic_extent "
-    "element_type brand_type extent capacity window split_at prefix prefix_up_to suffix get_mut indices index parallel "
+    "element_type brand_type extent capacity is_empty window split_at prefix prefix_up_to suffix get_mut indices index "
+    "parallel "
     "check mask raw rest take take_first take_last expect_empty clear with_view with_element with_mut build_at "
     "append_self freeze is_at_end remaining set exchange update insert remove drain fill copy_from copy_window "
     "next_cyclic prev_cyclic Ranged lo hi constant narrow"};

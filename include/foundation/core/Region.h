@@ -17,6 +17,7 @@
 // The operations:
 //
 //   size()            the count of elements
+//   is_empty()        true when the count is zero
 //   for (x : view)    each element, with the count as the only bound
 //   window(o, c)      the c elements from o, or no value when they do not
 //                     fit: the one explicit branch of the family
@@ -838,6 +839,11 @@ public:
         [[assume(count <= max_view_count(sizeof(T)))]];
         return count;
     }
+
+    // True when this View holds no element.  ViewExtent refuses a fixed
+    // extent of zero, so a View of a fixed extent always holds an element,
+    // and it gives the constant false.
+    [[nodiscard]] constexpr bool is_empty() const noexcept { return size() == 0; }
 
     [[nodiscard]] constexpr ViewCursor<T> begin() const noexcept {
         return ViewCursor<T>{detail::ViewCursorDoor::key(), first_, first_ + size()};
