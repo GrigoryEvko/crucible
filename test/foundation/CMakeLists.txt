@@ -5142,6 +5142,11 @@ foundation_neg_compile_test(neg_core_build_fixed_array_array_of_holders
 foundation_neg_compile_test(neg_core_build_fixed_array_view_of_a_wrapped_holder
   "use of deleted function .void foundation::core::build_fixed_array\\(Body&&\\)"
   "a body of build_fixed_array reaches a place that is not const of the type of the array that it builds")
+# The gate reads no element of an array of a class behind a reference, so it
+# refuses the body, and the reason states that case.
+foundation_neg_compile_test(neg_core_build_fixed_array_array_behind_a_reference
+  "use of deleted function .void foundation::core::build_fixed_array\\(Body&&\\)"
+  "or reaches an array of a class behind a reference or a pointer, which the gate does not read")
 # The walk of the gate on the walk engine of foundation/core/TypeWalk.h gives
 # no verdict for a class that it cannot read, and for a root past its bound:
 # each stops the build with one message, and the next message names the class

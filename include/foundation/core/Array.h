@@ -1404,8 +1404,9 @@ template <class T, std::size_t N, class... Refused, class Body,
     requires(sizeof...(Refused) == 0) && BuildableElement<T, N> && FrameGates<Body> && (!BuildsUnnamedArray<Body, T, N>)
 void build_fixed_array(Body&& body) = delete(
     "a body of build_fixed_array reaches a place that is not const of the type of the array that it builds, or names "
-    "such a place in the type of a function or of a member pointer, so it could write the object that the array "
-    "initializes: capture only the part that the body reads, by value or by a const reference");
+    "such a place in the type of a function or of a member pointer, or reaches an array of a class behind a "
+    "reference or a pointer, which the gate does not read, so it could write the object that the array initializes: "
+    "capture only the part that the body reads, by value or by a const reference");
 
 namespace detail {
 
