@@ -377,6 +377,19 @@ view_window(fixy::View<std::uint32_t const> view, std::size_t offset, std::size_
     return view.contains(value);
 }
 
+// The brand of the run of the copy probe.
+struct ShapeRunBrand final {};
+
+// A copy of a part of the run of a frame to a different place of the same
+// run, as a reader moves the rest of its buffer to the front: the fit test of
+// the two windows and one memmove.
+[[gnu::used]] bool view_mut_copy_within(fixy::ViewMut<std::uint32_t, ShapeRunBrand>& run, std::size_t source,
+                                        std::size_t count, std::size_t target) noexcept {
+    return fixy::copy_within(run, fixy::CopySource{fixy::ElementCount{source}}, fixy::ElementCount{count},
+                             fixy::CopyTarget{fixy::ElementCount{target}})
+        .is_ok();
+}
+
 [[gnu::used]] std::uint32_t fixed_array_at(::foundation::core::FixedArray<std::uint32_t, 16> const& array,
                                            fixy::Index<16> position) noexcept {
     return array.at(position);
@@ -2104,6 +2117,16 @@ struct RawCycle {
         if (first[index] == value) return true;
     }
     return false;
+}
+
+[[gnu::used]] bool view_mut_copy_within_raw(RawHeap& run, std::size_t source, std::size_t count,
+                                            std::size_t target) noexcept {
+    if (source > run.count || count > run.count - source || target > run.count || count > run.count - target)
+        [[unlikely]] {
+        return false;
+    }
+    std::memmove(run.first + target, run.first + source, count * sizeof(std::uint32_t));
+    return true;
 }
 
 [[gnu::used]] void view_fill_raw(std::uint8_t* first, std::size_t count) noexcept { std::memset(first, 0, count); }

@@ -613,6 +613,35 @@ consteval bool swap_exchanges_two_elements() {
 }
 static_assert(swap_exchanges_two_elements());
 
+// copy_within takes the ViewMut by its name, the offset of the source, the
+// count and the offset of the target, each with a type of its own, and gives
+// a Result.  A call with two arguments in the other order, or with plain
+// numbers, does not compile.  A const ViewMut and a temporary one copy
+// nothing, and an element that a byte copy does not write has no copy_within.
+static_assert(sizeof(CopySource) == sizeof(std::size_t) && sizeof(CopyTarget) == sizeof(std::size_t));
+static_assert(!std::is_same_v<CopySource, CopyTarget>);
+template <class Run, class First, class Second, class Third>
+constexpr bool copies_within_with = requires(Run&& run, First first, Second second, Third third) {
+    copy_within(static_cast<Run&&>(run), first, second, third);
+};
+static_assert(copies_within_with<ViewMut<int, UniqueBrand>&, CopySource, ElementCount, CopyTarget>);
+static_assert(copies_within_with<ViewMut<int, UniqueBrand, 4>&, CopySource, ElementCount, CopyTarget>);
+static_assert(!copies_within_with<ViewMut<int, UniqueBrand>&, CopyTarget, ElementCount, CopySource>);
+static_assert(!copies_within_with<ViewMut<int, UniqueBrand>&, CopySource, CopyTarget, ElementCount>);
+static_assert(!copies_within_with<ViewMut<int, UniqueBrand>&, ElementCount, CopySource, CopyTarget>);
+static_assert(!copies_within_with<ViewMut<int, UniqueBrand>&, ElementCount, ElementCount, ElementCount>);
+static_assert(!copies_within_with<ViewMut<int, UniqueBrand>&, std::size_t, std::size_t, std::size_t>);
+static_assert(!copies_within_with<ViewMut<int, UniqueBrand>&, CopySource, std::size_t, CopyTarget>);
+static_assert(!copies_within_with<ViewMut<int, UniqueBrand> const&, CopySource, ElementCount, CopyTarget>);
+static_assert(!copies_within_with<ViewMut<int, UniqueBrand>&&, CopySource, ElementCount, CopyTarget>);
+static_assert(!copies_within_with<ViewMut<NotCopyable, UniqueBrand>&, CopySource, ElementCount, CopyTarget>);
+static_assert(
+    std::is_same_v<decltype(copy_within(std::declval<ViewMut<int, UniqueBrand>&>(), CopySource{ElementCount{0}},
+                                        ElementCount{1}, CopyTarget{ElementCount{0}})),
+                   Result<Unit, LengthMismatch>>);
+static_assert(noexcept(copy_within(std::declval<ViewMut<int, UniqueBrand>&>(), CopySource{ElementCount{0}},
+                                   ElementCount{1}, CopyTarget{ElementCount{0}})));
+
 // The doors of a kernel.  A ViewMut and a View are inputs, and only a ViewMut
 // of a different brand proves that its run does not overlap the output.  An
 // op holds no state.  A copy and write_each give a Result of the counts.
@@ -668,8 +697,8 @@ static_assert(std::is_same_v<decltype(update_each(std::declval<ViewMut<int, Uniq
 inline constexpr TextView region_names{
     "View ViewMut Index StaticIndex IndexRange BrandedIndex TextView CText FixedText GrowText HeapText FixedArray "
     "FixedList HeapArray HeapRing RingView FixedTable HeapTable Full Held LengthMismatch dynamic_extent "
-    "element_type brand_type extent capacity is_empty first last contains window split_at swap_at prefix prefix_up_to "
-    "suffix get_mut indices index parallel "
+    "element_type brand_type extent capacity is_empty first last contains window split_at swap_at copy_within "
+    "CopySource CopyTarget prefix prefix_up_to suffix get_mut indices index parallel "
     "check mask raw rest take take_first take_last expect_empty clear with_view with_element with_mut build_at "
     "append_self freeze is_at_end remaining set exchange update insert remove drain fill copy_from copy_window "
     "next_cyclic prev_cyclic Ranged lo hi constant narrow"};

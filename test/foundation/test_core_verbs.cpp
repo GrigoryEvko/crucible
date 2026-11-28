@@ -1,7 +1,8 @@
 // Tests of the element verbs of the Region family: is_empty(), first(),
-// last() and contains() of a View, and the door swap_at of a ViewMut.  Each
-// property compares a verb with a read or a write at the proven indexes of an
-// array, which is the model, for inputs of a stream with a fixed seed.
+// last() and contains() of a View, and the doors swap_at and copy_within of
+// a ViewMut.  Each property compares a verb with a read or a write at the
+// proven indexes of an array, which is the model, for inputs of a stream
+// with a fixed seed.
 
 #include <foundation/core/Array.h>
 
@@ -21,6 +22,9 @@ namespace {
 // The context of the test, which each check of the Check family takes.
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
+using ::foundation::core::copy_within;
+using ::foundation::core::CopySource;
+using ::foundation::core::CopyTarget;
 using ::foundation::core::ElementCount;
 using ::foundation::core::FixedArray;
 using ::foundation::core::HeapArray;
@@ -374,6 +378,112 @@ void test_swap_of_a_dynamic_run_agrees_with_the_index_model() {
     CRUCIBLE_TEST_ASSERT(kTest, refused_count > 0);
 }
 
+// The two offsets of copy_within from two numbers, in their roles.
+[[nodiscard]] CopySource read_from(std::size_t offset) noexcept { return CopySource{ElementCount{offset}}; }
+[[nodiscard]] CopyTarget write_at(std::size_t offset) noexcept { return CopyTarget{ElementCount{offset}}; }
+
+void test_copy_within_of_a_run() {
+    FixedArray<int, 8> const source{1, 2, 3, 4, 5, 6, 7, 8};
+    HeapArray<int> values = ::foundation::core::mint_heap_array_copy<int>(allocation(), source.view());
+    values = ::foundation::core::with_mut(std::move(values), [](auto run) noexcept {
+        // Two windows that share no element: 1 2 3 4 5 6 1 2.
+        copy_within(run, read_from(0), ElementCount{2}, write_at(6)).expect("the two windows fit");
+        // The target starts inside the source: 1 2 1 2 3 4 1 2.
+        copy_within(run, read_from(0), ElementCount{4}, write_at(2)).expect("the two windows fit");
+        // The target starts before the source and ends inside it: 1 2 3 4 1 4 1 2.
+        copy_within(run, read_from(3), ElementCount{4}, write_at(1)).expect("the two windows fit");
+        // One window two times, the whole run, and a count of zero at each
+        // end of the run change no element.
+        copy_within(run, read_from(2), ElementCount{3}, write_at(2)).expect("the two windows fit");
+        copy_within(run, read_from(0), ElementCount{8}, write_at(0)).expect("the whole run fits");
+        copy_within(run, read_from(8), ElementCount{0}, write_at(8)).expect("no element fits at the count");
+        copy_within(run, read_from(0), ElementCount{0}, write_at(8)).expect("no element fits at each offset");
+        // A window that does not fit gives the error, for the source and for
+        // the target, and the door then writes nothing.
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(9), ElementCount{0}, write_at(0)).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(0), ElementCount{0}, write_at(9)).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(8), ElementCount{1}, write_at(0)).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(0), ElementCount{1}, write_at(8)).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(0), ElementCount{9}, write_at(0)).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(4), ElementCount{5}, write_at(0)).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(0), ElementCount{5}, write_at(4)).is_err());
+        // A count and an offset near the largest number do not wrap.
+        std::size_t const largest = ~std::size_t{0};
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(1), ElementCount{largest}, write_at(0)).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(largest), ElementCount{2}, write_at(0)).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(0), ElementCount{2}, write_at(largest)).is_err());
+    });
+    FixedArray<int, 8> const expected{1, 2, 3, 4, 1, 4, 1, 2};
+    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(values.view(), expected.view()));
+
+    // A run of no element takes only a count of zero at the offset zero.
+    HeapArray<int> none{};
+    none = ::foundation::core::with_mut(std::move(none), [](auto run) noexcept {
+        copy_within(run, read_from(0), ElementCount{0}, write_at(0)).expect("no element fits in no run");
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(0), ElementCount{1}, write_at(0)).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(1), ElementCount{0}, write_at(0)).is_err());
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, none.size() == 0);
+
+    // A run of a fixed extent takes the same door: the rest of a buffer
+    // moves to its front.
+    auto [buffer, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 6>,
+                                                              FixedArray<int, 6>{9, 9, 9, 9, 5, 6});
+    buffer.with_mut(key, [](auto run) noexcept {
+        copy_within(run, read_from(4), ElementCount{2}, write_at(0)).expect("the two windows fit");
+        CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(4), ElementCount{3}, write_at(0)).is_err());
+    });
+    FixedArray<int, 6> const moved{5, 6, 9, 9, 5, 6};
+    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(buffer.view(), moved.view()));
+}
+
+// The property: after some copies inside a run, the run holds the elements of
+// the model.  The model reads each element of the source window from a copy
+// of the whole run, so an overlap of the two windows does not change what it
+// reads.  A copy with a window that does not fit gives the error and changes
+// no element.
+void test_copy_within_agrees_with_the_index_model() {
+    ::crucible::test::PhiloxStream stream{0xC097171D0000E006u};
+    int refused_count = 0;
+    int overlap_count = 0;
+    for (int trial = 0; trial < trial_count / 8; ++trial) {
+        Run model;
+        fill_with_stream(model, stream);
+        std::size_t const size = stream.below(run_size + 1);
+        HeapArray<std::uint32_t> subject =
+            ::foundation::core::mint_heap_array_copy<std::uint32_t>(allocation(), model.view().prefix_up_to(size));
+        subject = ::foundation::core::with_mut(
+            std::move(subject), [&model, &stream, &refused_count, &overlap_count, size](auto run) noexcept {
+                for (int step = 0; step < steps_in_a_trial; ++step) {
+                    // Each number goes two positions past the count, so some
+                    // windows do not fit.
+                    std::size_t const from = stream.below(size + 2);
+                    std::size_t const to = stream.below(size + 2);
+                    std::size_t const count = stream.below(size + 2);
+                    bool const fits = from <= size && count <= size - from && to <= size && count <= size - to;
+                    bool const is_copied = copy_within(run, read_from(from), ElementCount{count}, write_at(to)).is_ok();
+                    CRUCIBLE_TEST_ASSERT(kTest, is_copied == fits);
+                    if (!is_copied) {
+                        ++refused_count;
+                        continue;
+                    }
+                    if (count != 0 && from != to && from < to + count && to < from + count) {
+                        ++overlap_count;
+                    }
+                    Run const before = model;
+                    for (std::size_t offset = 0; offset < count; ++offset) {
+                        Index<run_size> const read = Index<run_size>::check(from + offset).expect("below the size");
+                        Index<run_size> const written = Index<run_size>::check(to + offset).expect("below the size");
+                        model.set(written, before.at(read));
+                    }
+                }
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(subject.view(), model.view().prefix_up_to(size)));
+    }
+    // The stream gives windows that do not fit, and windows that overlap.
+    CRUCIBLE_TEST_ASSERT(kTest, refused_count > 0 && overlap_count > 0);
+}
+
 }  // namespace
 
 int main() {
@@ -387,6 +497,8 @@ int main() {
     test_swap_of_a_dynamic_run();
     test_swap_of_a_fixed_run_agrees_with_the_index_model();
     test_swap_of_a_dynamic_run_agrees_with_the_index_model();
+    test_copy_within_of_a_run();
+    test_copy_within_agrees_with_the_index_model();
     ::fixy::check::pass(kTest, "test_core_verbs: all tests passed\n");
     return 0;
 }

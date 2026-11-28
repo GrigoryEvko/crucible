@@ -585,6 +585,15 @@ PROBES: tuple[Probe, ...] = (
         "At -O1, the family side computes the end pointer with one more instruction before the loop",
         branches=True,
     ),
+    Probe(
+        "view_mut_copy_within",
+        "copy_within of a ViewMut is the fit test of the two windows and the memmove of the raw form, with no check.  "
+        "At -O3, the two sides have the same count of instructions.  At -O1, the family side keeps the four compares "
+        "of the fit test as four branches to one exit, and it reads the tag of its Result with one and on each "
+        "exit.  The compiler joins two compares of the raw side with two setb and one or, so the family side has two "
+        "more branches and three instructions less",
+        branches=True,
+    ),
     Probe("fixed_array_at", "at of a FixedArray with an Index is the load of the raw subscript, with no bounds test"),
     Probe(
         "fixed_array_with_element",

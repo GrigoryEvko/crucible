@@ -5725,6 +5725,15 @@ foundation_neg_compile_test(neg_core_view_mut_swap_at_of_temporary
 foundation_neg_compile_test(neg_core_view_mut_swap_at_offsets_of_fixed_extent
   "neg_core_view_mut_swap_at_offsets_of_fixed_extent\\.cpp:11:[0-9]+: error: use of deleted function .void foundation::core::swap_at\\(ViewMut<T, Brand, Extent>&, ElementCount, ElementCount\\)"
   "a ViewMut of a fixed extent exchanges two elements at proven indexes: take Index<N>::check\\(position\\) of each position first")
+# copy_within copies elements inside the run of a ViewMut, which it borrows by
+# its name.  A const ViewMut copies none, and a moved ViewMut would end with
+# the call.
+foundation_neg_compile_test(neg_core_view_mut_copy_within_of_const
+  "neg_core_view_mut_copy_within_of_const\\.cpp:15:[0-9]+: error: use of deleted function .void foundation::core::copy_within\\(const ViewMut<T, Brand, Extent>&"
+  "a const ViewMut writes nothing, so it copies no elements in its run")
+foundation_neg_compile_test(neg_core_view_mut_copy_within_of_temporary
+  "neg_core_view_mut_copy_within_of_temporary\\.cpp:17:[0-9]+: error: use of deleted function .void foundation::core::copy_within\\(ViewMut<T, Brand, Extent>&&"
+  "the door borrows the writer: pass the ViewMut by its name")
 # A reborrow takes its ViewMut by move, and its result holds no borrow.  The
 # fill of a ViewMut takes it by value.
 foundation_neg_compile_test(neg_core_view_mut_reborrow_of_named

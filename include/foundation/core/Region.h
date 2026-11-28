@@ -166,6 +166,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Scalar.h>
+#include <foundation/core/Side.h>
 #include <foundation/core/Text.h>
 #include <foundation/core/Values.h>
 #include <foundation/core/Walk.h>
@@ -1311,8 +1312,8 @@ public:
 //   view()                   the View of the run, which reads, with no brand
 // A ViewMut is the one writer of its run.  Its View and its Refs copy, so
 // they read and do not write.  The writes go through get_mut, the loop over
-// the ViewMut, and the doors that take the ViewMut, such as swap_at, fill,
-// copy, write_each and the splits below.
+// the ViewMut, and the doors that take the ViewMut, such as swap_at,
+// copy_within, fill, copy, write_each and the splits below.
 //   swap_at(view, first, second)
 //                            exchanges two elements.  The door borrows the
 //                            ViewMut for the call, so a body calls it many
@@ -1321,6 +1322,12 @@ public:
 //                            dynamic extent takes two offsets and gives
 //                            LengthMismatch for an offset at or past the
 //                            count
+//   copy_within(view, source, count, target)
+//                            copies count elements of the run from the
+//                            offset source to the offset target of the same
+//                            run, as one memmove, or gives LengthMismatch
+//                            when the elements do not fit.  The door borrows
+//                            the ViewMut for the call
 //   reborrow(std::move(view), body)
 //                            body gets a ViewMut of the run, and the door
 //                            gives the ViewMut back after the body
@@ -1917,6 +1924,62 @@ template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 void swap_at(ViewMut<T, Brand, Extent>&, ElementCount, ElementCount) =
     delete("a ViewMut of a fixed extent exchanges two elements at proven indexes: take Index<N>::check(position) of "
            "each position first");
+
+// ── The copy inside a run ──────────────────────────────────────────────
+
+namespace side {
+
+// The role of the offset of the first element that copy_within reads.
+struct CopySource final {};
+
+// The role of the offset of the first element that copy_within writes.
+struct CopyTarget final {};
+
+}  // namespace side
+
+// The two offsets of copy_within in their roles (foundation/core/Side.h),
+// each from the first element of the run, in elements.  The count of the copy
+// is an ElementCount, so the three numbers of the door have three types, and
+// no two of them can swap at a call.
+using CopySource = Side<side::CopySource, ElementCount>;
+using CopyTarget = Side<side::CopyTarget, ElementCount>;
+
+// Copies count elements of the run of view from the offset source to the
+// offset target of the same run, or gives LengthMismatch and writes nothing
+// when the count elements from source or from target do not fit in the run.
+// The two windows can overlap: the target gets the values that the source
+// held before the copy, as one memmove gives them.  A count of zero copies
+// nothing, and it fits at each offset up to the count of the run.  The fit
+// test is the test of window() of a View, with no sum of an offset and a
+// count, so no argument wraps.  The door borrows the ViewMut by its name for
+// the call, as swap_at does, and it is a free function for the same reason.
+// Complexity: O(count).
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+    requires RegionCopyElement<T>
+[[nodiscard]] Result<Unit, LengthMismatch> copy_within(ViewMut<T, Brand, Extent>& view, CopySource source,
+                                                       ElementCount count, CopyTarget target) noexcept {
+    std::size_t const held = view.size();
+    std::size_t const from = source.value().raw();
+    std::size_t const to = target.value().raw();
+    std::size_t const moved = count.raw();
+    if (from > held || moved > held - from || to > held || moved > held - to) [[unlikely]] {
+        return err(LengthMismatch{});
+    }
+    T* const run = first_of_(detail::BaseLayerRead{}, view);
+    void* const written = run + to;
+    void const* const read = run + from;
+    __builtin_memmove(written, read, moved * sizeof(T));
+    return Unit{};
+}
+
+// A const ViewMut writes nothing, and a temporary ViewMut ends with the call,
+// as for swap_at.
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+void copy_within(ViewMut<T, Brand, Extent> const&, CopySource, ElementCount,
+                 CopyTarget) = delete("a const ViewMut writes nothing, so it copies no elements in its run");
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+void copy_within(ViewMut<T, Brand, Extent>&&, CopySource, ElementCount,
+                 CopyTarget) = delete("the door borrows the writer: pass the ViewMut by its name");
 
 namespace detail {
 
