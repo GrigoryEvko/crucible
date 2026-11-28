@@ -1,0 +1,510 @@
+#pragma once
+
+// The walk engine of the type gates: one walk over the kept parts of each
+// class, which takes one predicate.
+//
+// A gate of the base asks one question of a type: does a value of it hold or
+// reach a thing of some kind, such as a borrow, a writer of an owner or a
+// brand.  Each gate reads the same classes again and again, and a read of a
+// class by reflection costs some millions of compile instructions
+// (foundation/core/TypeParts.h).  This header gives each gate one loop, one
+// list, one bound and one door to the parts of a class, and it keeps the
+// answer of each root for the translation unit.
+//
+//   TypeWalk                 the list of the nodes of one walk, and the door
+//                            to the parts of a class
+//   drain_walk_              the loop: each node of the list goes to the
+//                            visit of the predicate
+//   run_walk_                one walk from a root, with no kept answer
+//   kept_walk_v              the answer of one root in one region, one time
+//                            in each unit (the kept answer)
+//   is_clear_root_           the answer for the root of a gate, from the kept
+//                            answers (the closure rule)
+//
+// Predicate
+//   A predicate is a class.  Its fields are its parameters, each a reflection.
+//     visit(walk, node)    true when the node is a hit.  It lists in the walk
+//                          each node that the walk reads after this one, each
+//                          in a region.  It is the whole rule of the gate
+//     is_free(node)        optional: true for a node that is clear with no
+//                          walk and no kept answer, such as a plain class
+//     result(is_found)     optional: the answer that the unit keeps in place
+//                          of the bool, such as the list of the classes that
+//                          the walk met.  It has is_clear()
+//   The walk is a template on the class of the predicate alone, so a unit
+//   instantiates it one time for each predicate, and not for each parameter.
+//   The rule specialization-home refuses a specialization of a template of
+//   this header in each other file, so no unit changes what a walk admits.
+//
+// Region
+//   A node is a pair of a bare type and a region.  The engine gives a region
+//   no meaning: the predicate moves each part into a region when it lists it.
+//   So one list serves the rule of a gate for const and writable places, for
+//   held and borrowed parts, and for the count of the steps from a root.  A
+//   walk reads each pair one time, so a class that reaches itself ends the
+//   walk.
+//
+// Bound
+//   One walk takes at most walk_node_bound nodes.  A root that reaches more
+//   stops the build with one message that names the root.
+//
+// Class that a walk cannot read
+//   A walk reads the parts of a class only through open, held_parts and
+//   direct_parts of its TypeWalk.  A class that the unit does not complete,
+//   and a class whose state reflection does not show, stops the build there
+//   with one message that names the class.  A class that is complete in one
+//   unit and only declared in a second one would else give two answers in
+//   one program (foundation/reflect/TypeComponents.h).  The walk then ends as
+//   a hit, so no kept answer admits such a root.  A predicate that only names
+//   a type, such as a tag in a type argument, lists it with push_named and
+//   opens nothing.
+//
+// Kept answer
+//   The key of an answer is the class of the predicate, the region, the root
+//   and the given types of the predicate.  A parameter that is new at each
+//   call, such as a scope brand, is no key: the variable would hit at no
+//   second call.  Such a predicate keeps an answer with no parameter, a wider
+//   question or a list, and judges the parameter from it.  A read of a kept
+//   answer is one conversion test (ClearWalkTest), which costs about 0.1 M
+//   compile instructions.  A function that holds a given type only as a
+//   reflection makes the test class with one substitute, about 1.7 M, one time
+//   for each call and region (KeptTests).  No walk reads a kept answer in the
+//   middle of its work, so no kept answer waits on itself.
+//
+// Closure rule
+//   The class of a closure is unique to its lambda, so a kept answer of it
+//   would hit at no second call.  The answer of a closure is the union of the
+//   kept answers of the nodes that its visit lists.  The one step of
+//   foundation/reflect/TypeComponents.h gives its captures, so a call site
+//   makes no kept variable for its closure.
+//
+// Complexity: a walk is linear in the distinct pairs that the root reaches,
+// times the scan of the list, at compile time only.
+
+#include <foundation/core/TypeParts.h>
+#include <foundation/reflect/TypeComponents.h>
+
+#include <cstddef>
+#include <meta>
+
+namespace foundation::core::detail {
+
+// The regions of the nodes of a walk.  A predicate gives each one a name of its
+// own and its meaning.
+enum class WalkRegion : unsigned char {
+    first,
+    second,
+    third,
+    fourth,
+};
+
+// The count of the regions, and the most nodes that one walk takes.
+inline constexpr std::size_t walk_region_room = 4;
+inline constexpr std::size_t walk_node_bound = 512;
+
+// One node of a walk: a bare type in a region.  kept is the reflection of the
+// kept parts of a class, when a parent gave it (TypePart), and may_read tells
+// that the class is complete.
+struct WalkNode {
+    std::meta::info type{};
+    std::meta::info kept{};
+    WalkRegion region = WalkRegion::first;
+    bool may_read = false;
+};
+
+// The node of a type that a walk reaches other than by value.  The
+// completeness query instantiates a specialization.
+[[nodiscard]] consteval WalkNode reached_node_(std::meta::info type, WalkRegion region) {
+    std::meta::info const bare = ::foundation::reflect::bare_type(type);
+    return WalkNode{bare, std::meta::info{}, region, is_class_or_union_(bare) && std::meta::is_complete_type(bare)};
+}
+
+// True for a class with the shape of a closure: no name and no template
+// arguments.  The captures of a closure show as its members.
+[[nodiscard]] consteval bool is_closure_class_(std::meta::info type) {
+    return std::meta::is_class_type(type) && !std::meta::has_identifier(type)
+        && !std::meta::has_template_arguments(type);
+}
+
+// The refusal of a class that a walk cannot read.  The walk instantiates it
+// only for such a class, and the two assertions then stop the build: the first
+// gives the cause and the cure, and the second names the class.  The condition
+// depends on Class and is false for each class.
+template <std::meta::info Class>
+consteval bool refuse_unread_class_() {
+    static_assert(Class == std::meta::info{},
+                  "the walk of a gate reaches a class that it cannot read: the definition of the class is not "
+                  "visible in this unit, or reflection shows no state of the class.  The gate reads each part that "
+                  "it judges, so it gives no answer for such a class.  Include the header that defines the class.  "
+                  "The next message names the class");
+    static_assert(Class == std::meta::info{}, std::meta::display_string_of(Class));
+    return true;
+}
+
+template <std::meta::info Class>
+inline constexpr bool refuses_unread_class_v = refuse_unread_class_<Class>();
+
+// Stops the build with the name of the class type (refuse_unread_class_).
+consteval void stop_at_unread_class_(std::meta::info type) {
+    std::meta::info const arguments[] = {std::meta::reflect_constant(type)};
+    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^refuses_unread_class_v, arguments)));
+}
+
+// The refusal of a root that reaches more nodes than walk_node_bound, in the
+// form of refuse_unread_class_.
+template <std::meta::info Root>
+consteval bool refuse_walk_past_bound_() {
+    static_assert(Root == std::meta::info{},
+                  "the walk of a gate takes at most 512 types from one root, and this root reaches more: give the "
+                  "gate a smaller root, such as the part that the body reads, or raise walk_node_bound of "
+                  "foundation/core/TypeWalk.h.  The next message names the root");
+    static_assert(Root == std::meta::info{}, std::meta::display_string_of(Root));
+    return true;
+}
+
+template <std::meta::info Root>
+inline constexpr bool refuses_walk_past_bound_v = refuse_walk_past_bound_<Root>();
+
+// Stops the build with the name of the root type (refuse_walk_past_bound_).
+consteval void stop_past_walk_bound_(std::meta::info root) {
+    std::meta::info const arguments[] = {std::meta::reflect_constant(root)};
+    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^refuses_walk_past_bound_v, arguments)));
+}
+
+// The parts of a class with no part.  The door of a walk gives it for a type
+// that is no class, and for a class that the walk cannot read.
+inline constexpr TypeParts no_type_parts_v{};
+
+// The bases and the members of one class, in their order, as held_parts of a
+// TypeWalk gives them.  A part of a closure comes from the one step of
+// foundation/reflect/TypeComponents.h: it has no kept reflection and no plain
+// fact.  Like the kept parts, the run holds no member of a leaf type by value.
+class HeldRun {
+public:
+    consteval HeldRun() noexcept : run_{no_type_parts_v.near} {}
+    consteval HeldRun(TypeParts const& parts, std::size_t start)
+        : run_{parts.run()}, start_{start}, size_{parts.size - start} {}
+    consteval explicit HeldRun(::foundation::reflect::TypeNodeList const& stepped) : run_{no_type_parts_v.near} {
+        for (::foundation::reflect::TypeNode const& node : stepped) {
+            if (!is_leaf_(node.type) || node.was_reference) stepped_.push_back(node);
+        }
+        size_ = stepped_.size();
+        is_stepped_ = true;
+    }
+
+    [[nodiscard]] consteval std::size_t size() const { return size_; }
+
+    [[nodiscard]] consteval TypePart operator[](std::size_t index) const {
+        if (!is_stepped_) return run_[start_ + index];
+        ::foundation::reflect::TypeNode const& node = stepped_.begin()[index];
+        unsigned char facts = 0;
+        if (node.was_reference) facts = static_cast<unsigned char>(facts | bit_of_(PartFact::was_reference));
+        if (node.was_const) facts = static_cast<unsigned char>(facts | bit_of_(PartFact::was_const));
+        if (node.is_mutable) facts = static_cast<unsigned char>(facts | bit_of_(PartFact::is_mutable));
+        return TypePart{node.type, std::meta::info{}, facts};
+    }
+
+private:
+    PartRun run_;
+    ::foundation::reflect::TypeNodeList stepped_{};
+    std::size_t start_ = 0;
+    std::size_t size_ = 0;
+    bool is_stepped_ = false;
+};
+
+// The list of the nodes of one walk, and the door of the walk to the parts of
+// a class.  The list holds each pair of a type and a region one time.  A node
+// that the walk cannot read does not stand for a node of the same pair that it
+// can read.  The list is one array that grows, as the lists of
+// foundation/core/CaptureStore.h and foundation/core/KeyWalk.h, and it is a
+// class and not std::vector (TypeNodeList of
+// foundation/reflect/TypeComponents.h).  Complexity: linear in the list for
+// each push.
+class TypeWalk {
+public:
+    consteval explicit TypeWalk(std::meta::info root) noexcept : root_{root} {}
+    TypeWalk(TypeWalk const&) = delete("a walk owns its list, so a copy would free the list two times");
+    TypeWalk& operator=(TypeWalk const&) = delete("a walk owns its list, so a copy would free the list two times");
+    // A destructor cannot be consteval, and a walk exists only in a constant
+    // evaluation, so the branch is the only path.
+    constexpr ~TypeWalk() {
+        if consteval {
+            delete[] nodes_;
+        }
+    }
+
+    // Adds the node to the list, unless the list holds its pair or the type is
+    // a leaf (is_leaf_ of foundation/core/TypeParts.h).  A predicate that can
+    // hit a leaf type tests it before it lists it.
+    consteval void push(WalkNode const& node) {
+        std::meta::info const type = node.type;
+        if (is_leaf_(type)) return;
+        WalkNode const* const nodes = nodes_;
+        std::size_t const size = size_;
+        for (std::size_t index = 0; index < size; ++index) {
+            if (nodes[index].type == type && nodes[index].region == node.region
+                && (nodes[index].may_read || !node.may_read)) {
+                return;
+            }
+        }
+        if (size_ == capacity_) grow_();
+        nodes_[size_] = node;
+        ++size_;
+    }
+
+    // Adds a type that a class reaches other than by value: the target of a
+    // reference, of a pointer or of a borrow, and a type argument whose
+    // object the class holds.
+    consteval void push_reached(std::meta::info type, WalkRegion region) { push(reached_node_(type, region)); }
+
+    // Adds a part that its class holds by value, with its kept reflection.
+    consteval void push_held(TypePart const& part, WalkRegion region) {
+        push(WalkNode{part.type, part.kept, region, true});
+    }
+
+    // Adds a type that the predicate only names.  The walk asks no question of
+    // the type, so it instantiates nothing.
+    consteval void push_named(std::meta::info type, WalkRegion region) {
+        push(WalkNode{::foundation::reflect::bare_type(type), std::meta::info{}, region, false});
+    }
+
+    [[nodiscard]] consteval bool has_next() const { return next_ < size_; }
+
+    // The next node of the list.  The take of a node past the bound stops the
+    // build (the bound).
+    [[nodiscard]] consteval WalkNode take() {
+        if (next_ == walk_node_bound) {
+            is_stopped_ = true;
+            stop_past_walk_bound_(root_);
+        }
+        return nodes_[next_++];
+    }
+
+    // A copy of the kept parts of the class of the node: its facts, its
+    // arguments and its members.  A type that is no class has no part.  A
+    // class that the walk cannot read stops the build (the class that a walk
+    // cannot read).
+    [[nodiscard]] consteval TypeParts open(WalkNode const& node) { return kept_parts_(node); }
+
+    // The bases and the members of the class of the node, also the ones that
+    // its kept parts hide: the members of a borrow and of an owner.  The one
+    // step gives the captures of a closure (the closure rule).
+    [[nodiscard]] consteval HeldRun held_parts(WalkNode const& node) {
+        if (!is_class_or_union_(node.type)) return HeldRun{};
+        if (is_closure_class_(node.type)) return HeldRun{direct_parts(node)};
+        TypeParts const& parts = kept_parts_(node);
+        if (!parts.hides_members) return HeldRun{parts, parts.member_start};
+        return HeldRun{std::meta::extract<TypeParts const&>(kept_held_parts_of(node.type)), 0};
+    }
+
+    // The bases and the members of the class of the node by the one step of
+    // foundation/reflect/TypeComponents.h, each member of a leaf type too.  A
+    // predicate that judges the direct members alone reads them here, because
+    // the kept parts hold no leaf member and read each part by value.
+    [[nodiscard]] consteval ::foundation::reflect::TypeNodeList direct_parts(WalkNode const& node) {
+        namespace refl = ::foundation::reflect;
+        if (!is_class_or_union_(node.type)) return refl::TypeNodeList{};
+        if (!node.may_read) {
+            static_cast<void>(refuse_(node.type));
+            return refl::TypeNodeList{};
+        }
+        refl::TypeNodeList parts =
+            refl::member_components_of(refl::TypeNode{node.type, true}, refl::SpecializationRead::Instantiating);
+        bool const shows_no_state = parts.empty() && !std::meta::has_template_arguments(node.type);
+        if (shows_no_state && !std::meta::is_empty_type(node.type)) static_cast<void>(refuse_(node.type));
+        return parts;
+    }
+
+    // True after the walk stopped the build: at the bound, or at a class that
+    // it cannot read.  The walk then ends as a hit.
+    [[nodiscard]] consteval bool is_stopped() const { return is_stopped_; }
+
+private:
+    // The kept parts of the class of the node, in the variable that keeps
+    // them, or the parts of no class.
+    [[nodiscard]] consteval TypeParts const& kept_parts_(WalkNode const& node) {
+        if (!is_class_or_union_(node.type)) return no_type_parts_v;
+        if (!node.may_read) return refuse_(node.type);
+        TypeParts const& parts =
+            std::meta::extract<TypeParts const&>(node.kept == std::meta::info{} ? kept_parts_of(node.type) : node.kept);
+        if (parts.is_unreadable) return refuse_(node.type);
+        return parts;
+    }
+
+    // Stops the build at the class, and gives the parts of no class.
+    consteval TypeParts const& refuse_(std::meta::info type) {
+        is_stopped_ = true;
+        stop_at_unread_class_(type);
+        return no_type_parts_v;
+    }
+
+    // Doubles the capacity, and moves each node into the new array.
+    // Complexity: linear in the number of nodes.
+    consteval void grow_() {
+        std::size_t const capacity = capacity_ == 0 ? 16 : 2 * capacity_;
+        WalkNode* const nodes = new WalkNode[capacity]{};
+        for (std::size_t index = 0; index < size_; ++index)
+            nodes[index] = nodes_[index];
+        delete[] nodes_;
+        nodes_ = nodes;
+        capacity_ = capacity;
+    }
+
+    std::meta::info root_{};
+    WalkNode* nodes_ = nullptr;
+    std::size_t size_ = 0;
+    std::size_t capacity_ = 0;
+    std::size_t next_ = 0;
+    bool is_stopped_ = false;
+};
+
+// The loop of a walk: each node of the list goes to the visit of the
+// predicate, which lists the nodes that follow.  True at the first hit, and
+// after the walk stopped the build.
+template <class Predicate>
+[[nodiscard]] consteval bool drain_walk_(TypeWalk& walk, Predicate& predicate) {
+    while (walk.has_next()) {
+        WalkNode const node = walk.take();
+        if (walk.is_stopped() || predicate.visit(walk, node) || walk.is_stopped()) return true;
+    }
+    return false;
+}
+
+// One walk of the predicate from the root in the region, with no kept answer.
+// True when the walk meets a hit.  Each call of a template of this header from
+// a template has its full name: a call with no qualifier would also take an
+// overload that a file declares beside the class of its predicate.
+template <class Predicate>
+[[nodiscard]] consteval bool run_walk_(Predicate predicate, std::meta::info root, WalkRegion region) {
+    TypeWalk walk{root};
+    walk.push_reached(root, region);
+    return ::foundation::core::detail::drain_walk_(walk, predicate);
+}
+
+// The answer of one walk that a unit keeps: true for a hit, or the result of a
+// predicate that states one.
+template <class Predicate>
+[[nodiscard]] consteval auto keep_walk_(Predicate predicate, std::meta::info root, WalkRegion region) {
+    TypeWalk walk{root};
+    walk.push_reached(root, region);
+    bool const is_found = ::foundation::core::detail::drain_walk_(walk, predicate);
+    if constexpr (requires { predicate.result(is_found); }) {
+        return predicate.result(is_found);
+    } else {
+        return is_found;
+    }
+}
+
+// The kept answer of the predicate with the given types for one root in one
+// region (the kept answer).
+template <class Predicate, WalkRegion Region, class Root, class... Given>
+inline constexpr auto kept_walk_v =
+    ::foundation::core::detail::keep_walk_(Predicate{std::meta::dealias(^^Given)...}, ^^Root, Region);
+
+// True when a kept answer tells that the walk met no hit.
+template <class Kept>
+[[nodiscard]] consteval bool is_clear_answer_(Kept const& kept) {
+    if constexpr (requires { kept.is_clear(); }) {
+        return kept.is_clear();
+    } else {
+        return !kept;
+    }
+}
+
+// The class that a pointer to a root converts to when its kept answer in the
+// region is clear, and a pointer to no other root.
+template <class Predicate, WalkRegion Region, class... Given>
+struct ClearWalkTest final {
+    template <class Root>
+        requires(::foundation::core::detail::is_clear_answer_(kept_walk_v<Predicate, Region, Root, Given...>))
+    consteval ClearWalkTest(Root*) noexcept {}
+};
+
+// The test classes of the kept answers of one predicate, one for each region.
+// named gives the tests of a predicate whose given types the caller names:
+// the names cost nothing.  made_for gives the tests of a predicate whose one
+// given type the caller holds as a reflection: the first read of a region
+// makes its test class with one substitute.
+class KeptTests {
+public:
+    // The tests of no predicate.  named and made_for fill them.
+    consteval KeptTests() noexcept = default;
+
+    template <class Predicate, class... Given>
+    [[nodiscard]] static consteval KeptTests named() {
+        KeptTests tests{};
+        tests.tests_[0] = ^^ClearWalkTest<Predicate, WalkRegion::first, Given...>;
+        tests.tests_[1] = ^^ClearWalkTest<Predicate, WalkRegion::second, Given...>;
+        tests.tests_[2] = ^^ClearWalkTest<Predicate, WalkRegion::third, Given...>;
+        tests.tests_[3] = ^^ClearWalkTest<Predicate, WalkRegion::fourth, Given...>;
+        return tests;
+    }
+
+    template <class Predicate>
+    [[nodiscard]] static consteval KeptTests made_for(std::meta::info given) {
+        KeptTests tests{};
+        tests.predicate_ = ^^Predicate;
+        tests.given_ = given;
+        return tests;
+    }
+
+    // The test class of the region.
+    [[nodiscard]] consteval std::meta::info of(WalkRegion region) {
+        std::meta::info& test = tests_[static_cast<std::size_t>(region)];
+        if (test == std::meta::info{}) {
+            std::meta::info const arguments[] = {predicate_, std::meta::reflect_constant(region), given_};
+            test = std::meta::substitute(^^ClearWalkTest, arguments);
+        }
+        return test;
+    }
+
+private:
+    std::meta::info tests_[walk_region_room]{};
+    std::meta::info predicate_{};
+    std::meta::info given_{};
+};
+
+// True when the answer of the node is clear: a leaf, a node that the predicate
+// states as free, or a node whose kept answer is clear.  The read is the read
+// of is_plain_class_ of foundation/core/TypeParts.h, with the constraint of
+// ClearWalkTest, so a type with no answer is not clear.
+template <class Predicate>
+[[nodiscard]] consteval bool is_clear_node_(Predicate const& predicate, WalkNode const& node, KeptTests& tests) {
+    if (is_leaf_(node.type)) return true;
+    if constexpr (requires { predicate.is_free(node); }) {
+        if (predicate.is_free(node)) return true;
+    }
+    return std::meta::is_convertible_type(std::meta::add_pointer(node.type), tests.of(node.region));
+}
+
+// True when the walk of the predicate from the root of a gate in the region
+// meets no hit, from the kept answers.  tests are the tests of the same
+// predicate.  A closure asks the answer of each node that its visit lists (the
+// closure rule), and each other root asks its own kept answer.  Complexity: one
+// read for each capture of a closure, and the walk of each node one time in the
+// unit.
+template <class Predicate>
+[[nodiscard]] consteval bool is_clear_root_(Predicate predicate, std::meta::info root, WalkRegion region,
+                                            KeptTests& tests) {
+    WalkNode const start = reached_node_(root, region);
+    if (!is_closure_class_(start.type)) return ::foundation::core::detail::is_clear_node_(predicate, start, tests);
+    TypeWalk walk{start.type};
+    if (predicate.visit(walk, start) || walk.is_stopped()) return false;
+    while (walk.has_next()) {
+        WalkNode const node = walk.take();
+        if (walk.is_stopped() || !::foundation::core::detail::is_clear_node_(predicate, node, tests)) return false;
+    }
+    return true;
+}
+
+// is_clear_root_ for a predicate whose given types the caller names, with the
+// tests of KeptTests::named.  A function that is no template calls this form:
+// a call of KeptTests::named there has no argument, so the compiler would
+// evaluate it in each unit that includes the function.
+template <class Predicate, class... Given>
+[[nodiscard]] consteval bool is_clear_named_root_(std::meta::info root, WalkRegion region) {
+    KeptTests tests = KeptTests::named<Predicate, Given...>();
+    return ::foundation::core::detail::is_clear_root_(Predicate{std::meta::dealias(^^Given)...}, root, region, tests);
+}
+
+}  // namespace foundation::core::detail
