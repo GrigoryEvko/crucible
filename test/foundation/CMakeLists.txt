@@ -3579,6 +3579,12 @@ foundation_neg_compile_test(neg_core_runs_code_of_outside_the_base
 foundation_neg_compile_test(neg_core_runs_code_of_names_no_argument
   "neg_core_runs_code_of_names_no_argument\\.cpp:[0-9]+:[0-9]+: error: static assertion failed"
   "a statement of a type that the class does not hold makes a written move no code")
+# The walk of AssignRunsCode reads the same statement under the same two
+# conditions, so a written assignment of a class outside the base stays code.
+# The check file of Owner.h holds the second condition for the assign event.
+foundation_neg_compile_test(neg_core_runs_code_of_assignment_outside_the_base
+  "neg_core_runs_code_of_assignment_outside_the_base\\.cpp:[0-9]+:[0-9]+: error: static assertion failed"
+  "a statement outside the base makes a written assignment no code")
 foundation_test(test_core_box)
 # A node that holds a Box of its own type compiles and builds, in each order of
 # the first question of a unit (box_self_node.h).  GCC keeps the results of

@@ -412,9 +412,10 @@ private:
 };
 static_assert(AsksInAMember<int>{}.asks() && MoveRunsCode<AsksInAMember<int>>);
 static_assert(MoveRunsCode<ShowsItsPrivateStatement<int>>);
-// The walk reads no assignment: a class with a trivial move constructor and a
-// written move assignment reads as no code, so a door that trusts the verdict
-// assigns no element on that arm.
+// The walk of the move and of the end reads no assignment: a class with a trivial
+// move constructor and a written move assignment reads as no code there, so a door
+// that trusts MoveRunsCode alone assigns no element on that arm.  The walk of the
+// assign event reads it as code.
 struct AssignsWithCode {
     int value = 0;
     AssignsWithCode() noexcept = default;
@@ -426,6 +427,166 @@ struct AssignsWithCode {
 };
 static_assert(!MoveRunsCode<AssignsWithCode> && !EndRunsCode<AssignsWithCode>);
 static_assert(!std::is_trivially_move_assignable_v<AssignsWithCode>);
+static_assert(AssignRunsCode<AssignsWithCode>);
+
+// The assign event.  A trivial assignment is no code, also the one of a class
+// that only moves.  A written copy assignment is code beside a trivial move
+// assignment too, and so is an assignment that takes its source by value.
+struct MovesOnly {
+    int value = 0;
+    MovesOnly() noexcept = default;
+    MovesOnly(MovesOnly&&) noexcept = default;
+    MovesOnly& operator=(MovesOnly&&) noexcept = default;
+};
+struct CopyAssignsWithCode {
+    int value = 0;
+    CopyAssignsWithCode() noexcept = default;
+    CopyAssignsWithCode(CopyAssignsWithCode const&) noexcept = default;
+    CopyAssignsWithCode(CopyAssignsWithCode&&) noexcept = default;
+    CopyAssignsWithCode& operator=(CopyAssignsWithCode const& other) noexcept {
+        value = other.value + 1;
+        return *this;
+    }
+    CopyAssignsWithCode& operator=(CopyAssignsWithCode&&) noexcept = default;
+};
+struct AssignsByValue {
+    int value = 0;
+    AssignsByValue& operator=(AssignsByValue other) noexcept {
+        value = other.value + 1;
+        return *this;
+    }
+};
+static_assert(!AssignRunsCode<int> && !AssignRunsCode<int*> && !AssignRunsCode<int[4]> && !AssignRunsCode<MovesOnly>);
+static_assert(std::is_trivially_move_assignable_v<MovesOnly> && !std::is_copy_assignable_v<MovesOnly>);
+static_assert(AssignRunsCode<CopyAssignsWithCode> && std::is_trivially_move_assignable_v<CopyAssignsWithCode>);
+static_assert(AssignRunsCode<AssignsByValue>);
+
+// The byte seal has two written assignments that do nothing, and the walk knows
+// the seal by its reflection.  A sealed class writes no assignment of its own, so
+// it reads by its parts.  A class with the members of the seal is no seal.
+struct SealedBorrow {
+    long target = 0;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal{};
+};
+struct HoldsASealedPart {
+    SealedBorrow borrow{};
+    int count = 0;
+};
+struct SealLookAlike {
+    constexpr SealLookAlike() noexcept = default;
+    constexpr SealLookAlike(SealLookAlike const&) noexcept = default;
+    constexpr SealLookAlike(SealLookAlike&&) noexcept = default;
+    constexpr SealLookAlike& operator=(SealLookAlike const&) noexcept { return *this; }
+    constexpr SealLookAlike& operator=(SealLookAlike&&) noexcept { return *this; }
+    ~SealLookAlike() = default;
+};
+struct HoldsALookAlike {
+    long target = 0;
+    [[no_unique_address]] SealLookAlike seal{};
+};
+static_assert(!AssignRunsCode<::foundation::lifetime::byte_seal>);
+static_assert(!AssignRunsCode<SealedBorrow> && !AssignRunsCode<HoldsASealedPart>);
+static_assert(!std::is_trivially_move_assignable_v<SealedBorrow> && std::is_nothrow_move_assignable_v<SealedBorrow>);
+static_assert(!MoveRunsCode<SealedBorrow> && !EndRunsCode<SealedBorrow>);
+static_assert(AssignRunsCode<SealLookAlike> && AssignRunsCode<HoldsALookAlike>);
+
+// The assignment of an owner on the core releases what the target holds, so its
+// verdict is the verdict of its end, and its move runs no code.  A bare owner that
+// writes a copy assignment of its own is code.
+struct OwnerWithCopyAssignment final : public OwnerCore<StateWithNoCode, OwnerWithCopyAssignment> {
+    OwnerWithCopyAssignment() noexcept = default;
+    OwnerWithCopyAssignment(OwnerWithCopyAssignment&&) noexcept = default;
+    OwnerWithCopyAssignment& operator=(OwnerWithCopyAssignment&&) noexcept = default;
+    OwnerWithCopyAssignment& operator=(OwnerWithCopyAssignment const& /*other*/) noexcept { return *this; }
+};
+static_assert(AssignRunsCode<CheckOwner> && !MoveRunsCode<CheckOwner>);
+static_assert(!AssignRunsCode<QuietCheckOwner> && !AssignRunsCode<OwnerOfElements<int>>);
+static_assert(AssignRunsCode<OwnerOfElements<ClassWithEnd>> && !AssignRunsCode<OwnerOfElements<ClassWithMove>>);
+static_assert(BareOwner<OwnerWithCopyAssignment> && !EndRunsCode<OwnerWithCopyAssignment>);
+static_assert(AssignRunsCode<OwnerWithCopyAssignment>);
+
+// A class that writes no assignment leaves it to its parts, when it has a move
+// assignment that is not deleted.  A written end removes the move assignment, and
+// a template assignment then takes an rvalue.  A const member and a reference
+// member delete the assignment.  Each such class is code, also with parts that
+// run none.
+struct AssignsByParts {
+    QuietCheckOwner owner{};
+    SealedBorrow borrow{};
+    int count = 0;
+};
+struct AssignsAPartWithCode {
+    QuietCheckOwner owner{};
+    AssignsWithCode part{};
+};
+struct EndsAndAssignsByTemplate {
+    SealedBorrow borrow{};
+    ~EndsAndAssignsByTemplate() {}
+    template <class Other>
+    EndsAndAssignsByTemplate& operator=(Other&& /*other*/) noexcept {
+        return *this;
+    }
+};
+struct HoldsAConst {
+    SealedBorrow borrow{};
+    int const count = 0;
+};
+static_assert(!AssignRunsCode<AssignsByParts> && AssignRunsCode<AssignsAPartWithCode>);
+static_assert(AssignRunsCode<TwoOwners> && !AssignRunsCode<TreeNode> && AssignRunsCode<TreeNodeWithEnd>);
+static_assert(AssignRunsCode<EndsAndAssignsByTemplate> && AssignRunsCode<HoldsAConst> && AssignRunsCode<QuietParts>);
+static_assert(AssignRunsCode<UnionOfAnOwner> && AssignRunsCode<OnlyDeclared> && AssignRunsCode<int&>);
+
+// A class of the base that states the type of its code reads in the assign event
+// as the move and the end of that type: its assignment moves and ends an object of
+// the type and assigns none.  So a written assignment of the stated type is no
+// code of the class, and a written move or end of it is.
+template <class T>
+struct StatesItsCodeAndAssigns {
+    using runs_code_of = T;
+    StatesItsCodeAndAssigns() noexcept = default;
+    StatesItsCodeAndAssigns(StatesItsCodeAndAssigns&&) noexcept {}
+    StatesItsCodeAndAssigns& operator=(StatesItsCodeAndAssigns&&) noexcept { return *this; }
+    ~StatesItsCodeAndAssigns() {}
+};
+struct MovesWithCodeAndAssignsWithNone {
+    int value = 0;
+    MovesWithCodeAndAssignsWithNone() noexcept = default;
+    MovesWithCodeAndAssignsWithNone(MovesWithCodeAndAssignsWithNone&& other) noexcept : value{other.value + 1} {}
+    MovesWithCodeAndAssignsWithNone& operator=(MovesWithCodeAndAssignsWithNone&&) noexcept = default;
+};
+static_assert(!AssignRunsCode<StatesItsCodeAndAssigns<int>>
+              && !AssignRunsCode<StatesItsCodeAndAssigns<QuietCheckOwner>>);
+static_assert(!AssignRunsCode<StatesItsCodeAndAssigns<AssignsWithCode>>);
+static_assert(MoveRunsCode<MovesWithCodeAndAssignsWithNone> && !AssignRunsCode<MovesWithCodeAndAssignsWithNone>);
+static_assert(AssignRunsCode<StatesItsCodeAndAssigns<MovesWithCodeAndAssignsWithNone>>);
+static_assert(AssignRunsCode<StatesItsCodeAndAssigns<ClassWithMove>>);
+static_assert(AssignRunsCode<StatesItsCodeAndAssigns<ClassWithEnd>>
+              && AssignRunsCode<StatesItsCodeAndAssigns<CheckOwner>>);
+static_assert(AssignRunsCode<StatesAnotherType<long>> && AssignRunsCode<StatesItsCodeInPrivate<int>>);
+// The statement holds for the assign event under its two conditions too.  The
+// class below states a type that is no template argument of it, so it states
+// nothing, and its written assignment is code.  The same class with its argument
+// as the stated type runs no code at an assignment.
+template <class T>
+struct StatesAnotherTypeAndAssigns {
+    using runs_code_of = int;
+    StatesAnotherTypeAndAssigns() noexcept = default;
+    StatesAnotherTypeAndAssigns(StatesAnotherTypeAndAssigns&&) noexcept = default;
+    StatesAnotherTypeAndAssigns& operator=(StatesAnotherTypeAndAssigns&&) noexcept { return *this; }
+};
+static_assert(AssignRunsCode<StatesAnotherTypeAndAssigns<long>> && !AssignRunsCode<StatesItsCodeAndAssigns<long>>);
+
+// The path of the walk holds the event beside the type.  The move of the class
+// below is code, and its assignment runs that move through a part that states the
+// class as the type of its code.  The walk of the assign event is inside the class
+// when it asks the move of the class, and that is a different question.
+struct MovesWithCodeAndHoldsItself {
+    StatesItsCodeAndAssigns<MovesWithCodeAndHoldsItself> part{};
+    MovesWithCodeAndHoldsItself() noexcept = default;
+    MovesWithCodeAndHoldsItself(MovesWithCodeAndHoldsItself&&) noexcept {}
+    MovesWithCodeAndHoldsItself& operator=(MovesWithCodeAndHoldsItself&&) noexcept = default;
+};
+static_assert(MoveRunsCode<MovesWithCodeAndHoldsItself> && AssignRunsCode<MovesWithCodeAndHoldsItself>);
 
 // The home holds the two states above and the states of each owner header
 // that the unit includes, because the walk units compile this file after
@@ -536,3 +697,23 @@ struct OwnerOfAnInnerFoundation final {};
 
 static_assert(!::foundation::core::OwnerOfTheBase<owner_gate_checks::OwnerOutsideTheBase>);
 static_assert(!::foundation::core::OwnerOfTheBase<owner_gate_checks::foundation::OwnerOfAnInnerFoundation>);
+
+// The walk trusts the statement of the type of the code of a class only on a
+// class of the base, in each of the three events.  A class outside the base that
+// states it reads by its parts, so its written move, end and assignment are code.
+namespace owner_gate_checks {
+
+template <class T>
+struct StatesItsCodeOutsideTheBase {
+    using runs_code_of = T;
+    StatesItsCodeOutsideTheBase() noexcept = default;
+    StatesItsCodeOutsideTheBase(StatesItsCodeOutsideTheBase&&) noexcept {}
+    StatesItsCodeOutsideTheBase& operator=(StatesItsCodeOutsideTheBase&&) noexcept { return *this; }
+    ~StatesItsCodeOutsideTheBase() {}
+};
+
+}  // namespace owner_gate_checks
+
+static_assert(::foundation::core::MoveRunsCode<owner_gate_checks::StatesItsCodeOutsideTheBase<int>>);
+static_assert(::foundation::core::EndRunsCode<owner_gate_checks::StatesItsCodeOutsideTheBase<int>>);
+static_assert(::foundation::core::AssignRunsCode<owner_gate_checks::StatesItsCodeOutsideTheBase<int>>);

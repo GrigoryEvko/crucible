@@ -41,8 +41,9 @@ class [[nodiscard]] UniqueValue {
     constexpr void start_(T const& value) noexcept { ::new(static_cast<void*>(&value_)) T(value); }
 
 public:
-    // The type of the code of the move and of the end (stated_code_of_ of
-    // foundation/core/Owner.h).
+    // The type of the code of the move, of the end and of the assignment
+    // (stated_code_of_ of foundation/core/Owner.h).  The assignment starts a copy
+    // of a T in place and assigns none.
     using runs_code_of = T;
 
     constexpr UniqueValue() noexcept = default;

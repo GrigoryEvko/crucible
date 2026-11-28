@@ -70,9 +70,13 @@
 // and the end of a moved-from owner releases nothing.  BareOwner tells that fact
 // of an owner that holds nothing beside its core and writes no move of its own.
 // A class outside the base is no Owner of a core, so it is no bare owner.
-// MoveRunsCode and EndRunsCode read that fact through the parts of a class: a class
-// that writes no move and no end leaves each to its parts.  The container of an
-// element reads the two concepts alone.
+// MoveRunsCode, EndRunsCode and AssignRunsCode read that fact through the parts of
+// a class: a class that writes no move, no end and no assignment leaves each to
+// its parts.  The container of an element reads the three concepts alone, each for
+// the event that its door runs.  They tell that no code of a caller runs, and not
+// that the event does nothing: the end of a Box of an int runs no such code, and it
+// frees the storage.  So a door asks a std trait where it selects whether an end or
+// a move exists, and one of the three concepts where it selects a guard.
 //
 // Copy of a state
 // Each copy of a state goes through a local state of the core, and no local
@@ -111,6 +115,7 @@
 // OwnerHomes list and reads the homes through count_owner_roster_gaps, so a
 // new owner on the core is in its roster at once.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
 #include <foundation/reflect/Members.h>
 
@@ -347,39 +352,82 @@ concept BareOwner = detail::is_bare_owner_(^^T);
 
 namespace detail {
 
-// True when a class writes no end of its own, and, for a move, no copy and no move:
-// each of them then runs the one of each part.  A class that a template constructor
-// moves has a move constructor with no body too, which the language prefers.
+// The events of the code of an element that a walk asks of a type: the move with
+// the end of the moved-from object, the end of a live object, and the copy
+// assignment or the move assignment over a live object.
+enum class CodeEvent : unsigned char {
+    move,
+    end,
+    assign,
+};
+
+// True when a class writes no code of its own for the event, so the event runs the
+// one of each part.  One list of the members serves each event.
+//   end     the class writes no end
+//   move    the class writes no end, no copy constructor and no move constructor,
+//           and it has a move constructor that is not deleted.  A class that a
+//           template constructor moves has a move constructor with no body too,
+//           which the language prefers
+//   assign  the class writes no copy assignment and no move assignment, and it has
+//           a move assignment that is not deleted.  A class with a written end has
+//           no move assignment, and a template assignment of it then takes an
+//           rvalue.  A class with a const member, with a reference member, or a
+//           union with a member that is not trivial has a deleted one.  Each such
+//           class does not leave the assignment to its parts
 // Complexity: O(members).
-[[nodiscard]] consteval bool leaves_its_parts_to_move_(std::meta::info type, bool is_move) {
-    bool has_move = false;
+[[nodiscard]] consteval bool leaves_event_to_its_parts_(std::meta::info type, CodeEvent event) {
+    bool has_live_move = false;
     auto const members = std::meta::members_of(type, std::meta::access_context::unchecked());
     for (std::size_t index = 0; index < members.size(); ++index) {
         std::meta::info const member = members[index];
+        if (event == CodeEvent::assign) {
+            bool const is_move = std::meta::is_move_assignment(member);
+            if ((is_move || std::meta::is_copy_assignment(member)) && std::meta::is_user_provided(member)) {
+                return false;
+            }
+            has_live_move = has_live_move || (is_move && !std::meta::is_deleted(member));
+            continue;
+        }
         bool const is_copy_or_move = std::meta::is_copy_constructor(member) || std::meta::is_move_constructor(member);
-        if ((std::meta::is_destructor(member) || (is_move && is_copy_or_move)) && std::meta::is_user_provided(member)) {
+        if ((std::meta::is_destructor(member) || (event == CodeEvent::move && is_copy_or_move))
+            && std::meta::is_user_provided(member)) {
             return false;
         }
-        has_move = has_move || (std::meta::is_move_constructor(member) && !std::meta::is_deleted(member));
+        has_live_move = has_live_move || (std::meta::is_move_constructor(member) && !std::meta::is_deleted(member));
     }
-    return has_move || !is_move;
+    return has_live_move || event == CodeEvent::end;
 }
 
-// The types that a walk of parts is inside of, from the innermost one.
+// The types that a walk of parts is inside of, from the innermost one, each with
+// the event that the walk asks of it.  A statement and a bare owner change the
+// event in the middle of a walk, so a type stands in the path one time for each
+// event.
 struct PartPath final {
     std::meta::info type;
+    CodeEvent event;
     PartPath const* outer;
 };
 
-// True when the end of a live object of the type runs no code that a class outside
-// the owner core writes, or, for a move, when the move and the end of a moved-from
-// object run none.  An owner on the core, a trivial type, a class of the base that
-// states the type of its code (stated_code_of_), and a class that leaves each of
-// its parts to such a type.  A type that the walk is inside of, as the element of a
-// tree is, adds no code of its own.  The end of a type that is only declared can be
-// code, so the walk finds code there and reads no trait of it.  The owner then
-// refuses the end with its own message.  Complexity: O(parts).
-[[nodiscard]] consteval bool runs_no_code_(std::meta::info spelled, bool is_move, PartPath const* outer);
+// True when the event of an object of the type runs no code that a class outside
+// the owner core writes.
+//   end     the end of a live object
+//   move    the move, and the end of a moved-from object
+//   assign  the copy assignment and the move assignment over a live object, from an
+//           rvalue or from a const lvalue
+// The types with no such code: a trivial type, an owner on the core, a class of the
+// base that states the type of its code (stated_code_of_), and a class that leaves
+// the event to parts of such types (leaves_event_to_its_parts_).  For an
+// assignment, the byte seal of foundation/ByteSeal.h is one too: its two
+// assignments are written and do nothing.  So a sealed class, which writes no
+// assignment of its own, reads by its parts.  The walk knows the seal by its
+// reflection, so no other class takes its place.  The assignment of an owner on the
+// core releases the old state, so it runs the code that the end runs.
+//
+// A pair of a type and an event that the walk is inside of, as the element of a tree
+// is, adds no code of its own.  The end of a type that is only declared can be code,
+// so the walk finds code there and reads no trait of it.  The owner then refuses the
+// end with its own message.  Complexity: O(parts).
+[[nodiscard]] consteval bool runs_no_code_(std::meta::info spelled, CodeEvent event, PartPath const* outer);
 
 // The class that a pointer to a class with a member type runs_code_of converts
 // to, and a pointer to no other class.  The walk has the reflection of a class and
@@ -427,14 +475,19 @@ template <class Class>
 inline constexpr std::meta::info stated_code_v = read_stated_code_<Class>();
 
 // The type that a class states in its public member type runs_code_of, or the
-// null reflection.  The statement says that the move of the class runs the move
-// of that type and the end of a moved-from one, that the end of the class runs
-// the end of a live one, and that the class runs no other code of a caller.  The
-// walk trusts the statement only on a class of the base, as it trusts the core,
-// and only when the type is a template argument of the class, so the statement
-// names a type that the class holds.  Otherwise the walk reads the class by its
-// parts, and a written move or end is code.  The statement is public, so the walk
-// reads no private member.
+// null reflection.  The statement speaks for the three events of the class:
+//   move    the move of the class runs the move of that type, and the end of a
+//           moved-from object of it
+//   end     the end of the class runs the end of a live object of that type
+//   assign  the assignment of the class runs the move and the end of that type,
+//           and no assignment of it
+// The class runs no other code of a caller in each of them.  So the walk reads the
+// move and the end of the class as those of the stated type, and its assign event
+// as the two together.  The walk trusts the statement only on a class of the base,
+// as it trusts the core, and only when the type is a template argument of the
+// class, so the statement names a type that the class holds.  Otherwise the walk
+// reads the class by its parts, and a written move, end or assignment is code.  The
+// statement is public, so the walk reads no private member.
 //
 // The read lists no members of a class.  Each frame of a unit gives the walk new
 // classes, such as a Record of two ViewMut of a fresh brand, and a list of the
@@ -467,27 +520,39 @@ consteval bool releases_no_code_(std::meta::info state, PartPath const* outer) {
             return !std::meta::extract<bool>(member);
         }
         if (::foundation::reflect::has_identifier_named(member, "released_element")) {
-            return runs_no_code_(member, false, outer);
+            return runs_no_code_(member, CodeEvent::end, outer);
         }
     }
     return false;
 }
 
-consteval bool runs_no_code_(std::meta::info spelled, bool is_move, PartPath const* outer) {
+consteval bool runs_no_code_(std::meta::info spelled, CodeEvent event, PartPath const* outer) {
     std::meta::info const type = std::meta::remove_cv(std::meta::remove_all_extents(std::meta::dealias(spelled)));
+    // A class with a reference member has no assignment, so only a root is a
+    // reference in the assign event, and no door assigns through one.
     if (std::meta::is_reference_type(type)) {
-        return true;
+        return event != CodeEvent::assign;
     }
     for (PartPath const* step = outer; step != nullptr; step = step->outer) {
-        if (step->type == type) {
+        if (step->type == type && step->event == event) {
             return true;
         }
     }
     if (!std::meta::is_complete_type(type)) {
         return false;
     }
-    if (std::meta::is_trivially_destructible_type(type)
-        && (!is_move || std::meta::is_trivially_move_constructible_type(type))) {
+    if (event == CodeEvent::assign) {
+        // The trait reads the operator that the language selects for an rvalue
+        // and for a const lvalue, also when a template assignment takes one.
+        if (std::meta::is_trivially_move_assignable_type(type)
+            && (std::meta::is_trivially_copy_assignable_type(type) || !std::meta::is_copy_assignable_type(type))) {
+            return true;
+        }
+        if (type == ^^::foundation::lifetime::byte_seal) {
+            return true;
+        }
+    } else if (std::meta::is_trivially_destructible_type(type)
+               && (event == CodeEvent::end || std::meta::is_trivially_move_constructible_type(type))) {
         return true;
     }
     if (!std::meta::is_class_type(type)) {
@@ -495,25 +560,36 @@ consteval bool runs_no_code_(std::meta::info spelled, bool is_move, PartPath con
     }
     auto const everything = std::meta::access_context::unchecked();
     auto const bases = std::meta::bases_of(type, everything);
-    PartPath const here{type, outer};
+    PartPath const here{type, event, outer};
     if (std::meta::info const stated = stated_code_of_(type); stated != std::meta::info{}) {
-        return runs_no_code_(stated, is_move, &here);
+        if (event != CodeEvent::assign) {
+            return runs_no_code_(stated, event, &here);
+        }
+        return runs_no_code_(stated, CodeEvent::move, &here) && runs_no_code_(stated, CodeEvent::end, &here);
     }
     if (is_bare_owner_(type)) {
+        if (event == CodeEvent::move) {
+            return true;
+        }
+        // The core writes the move assignment of a bare owner.  A copy assignment
+        // that the owner writes itself is code.
+        if (event == CodeEvent::assign && !leaves_event_to_its_parts_(type, event)) {
+            return false;
+        }
         std::meta::info const core = std::meta::dealias(std::meta::type_of(bases[0]));
-        return is_move || releases_no_code_(std::meta::template_arguments_of(core)[0], &here);
+        return releases_no_code_(std::meta::template_arguments_of(core)[0], &here);
     }
-    if (!leaves_its_parts_to_move_(type, is_move)) {
+    if (!leaves_event_to_its_parts_(type, event)) {
         return false;
     }
     for (std::size_t index = 0; index < bases.size(); ++index) {
-        if (!runs_no_code_(std::meta::type_of(bases[index]), is_move, &here)) {
+        if (!runs_no_code_(std::meta::type_of(bases[index]), event, &here)) {
             return false;
         }
     }
     auto const members = std::meta::nonstatic_data_members_of(type, everything);
     for (std::size_t index = 0; index < members.size(); ++index) {
-        if (!runs_no_code_(std::meta::type_of(members[index]), is_move, &here)) {
+        if (!runs_no_code_(std::meta::type_of(members[index]), event, &here)) {
             return false;
         }
     }
@@ -524,19 +600,30 @@ consteval bool runs_no_code_(std::meta::info spelled, bool is_move, PartPath con
 
 // The move of a T, or the end of a moved-from T, can be code of a caller (the code
 // of an element).  The answer for a type that is only declared is code, and the
-// unit keeps it.  The walk reads the move constructor and the end of each part,
-// and no assignment: a T with a trivial move constructor and a written move
-// assignment reads as no code.  So a door that trusts MoveRunsCode false assigns
-// no T on that arm.  It moves the old T out, ends the moved-from T in its slot and
-// starts the new one there (the exchange of HeapArray and MaskedArray), or it
-// builds in place (SumSlotOf, OptionSlot, SlotMap).
+// unit keeps it.  The walk of this event reads the move constructor and the end of
+// each part, and no assignment: a T with a trivial move constructor and a written
+// move assignment reads as no code here.  So a door that trusts MoveRunsCode false
+// assigns no T on that arm, unless it also reads AssignRunsCode.  It moves the old
+// T out, ends the moved-from T in its slot and starts the new one there (the
+// exchange of HeapArray and MaskedArray), or it builds in place (SumSlotOf,
+// OptionSlot, SlotMap).
 template <class T>
-concept MoveRunsCode = !detail::runs_no_code_(^^T, true, nullptr);
+concept MoveRunsCode = !detail::runs_no_code_(^^T, detail::CodeEvent::move, nullptr);
 
 // The end of a live T can be code of a caller (the code of an element).  The answer
 // for a type that is only declared is code, and the unit keeps it.
 template <class T>
-concept EndRunsCode = !detail::runs_no_code_(^^T, false, nullptr);
+concept EndRunsCode = !detail::runs_no_code_(^^T, detail::CodeEvent::end, nullptr);
+
+// The copy assignment or the move assignment of a T over a live T can be code of a
+// caller (the code of an element).  The assignment of an owner releases what the
+// target holds, so the answer for an owner on the core is the answer of its end.  A
+// door that assigns over a T that it moved from, such as the exchange of a
+// HeapArray, releases nothing in an owner, and it asks BareOwner for that.  The
+// source is an rvalue or a const lvalue.  The answer for a type that is only
+// declared is code, and the unit keeps it.
+template <class T>
+concept AssignRunsCode = !detail::runs_no_code_(^^T, detail::CodeEvent::assign, nullptr);
 
 }  // namespace foundation::core
 
