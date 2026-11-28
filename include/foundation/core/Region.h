@@ -471,25 +471,25 @@ concept FrameBody = FrameGates<Body> && FrameCallable<Body, T, Brand, Extent>;
 
 // A body whose result does not leave the frame: the refused twin of a door
 // whose frame has the brand of the caller binds to it, so it reads the same
-// call as the door.
+// call as the door.  The body passes the gates.
 template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
-concept RefusedFrameBody = std::is_nothrow_invocable_v<Body&&, ViewMut<T, Brand, Extent>>
-                        && (!FrameResult<detail::body_result_t<Body&&, ViewMut<T, Brand, Extent>>, Brand>)
-                        && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
+concept RefusedFrameBody =
+    std::is_nothrow_invocable_v<Body&&, ViewMut<T, Brand, Extent>>
+    && (!FrameResult<detail::body_result_t<Body&&, ViewMut<T, Brand, Extent>>, Brand>) && FrameGates<Body>;
 
-// A body of a frame door that stores a borrow outside the frame: the store
-// twin of a door that has a const twin binds to it, so the refusal gives its
-// own reason.  The store test comes first, so the twin reads no call of an
+// A body of a frame door that stores a borrow outside the frame (StoringBody
+// of foundation/core/DoorGates.h) and takes the ViewMut: the store twin of a
+// door that has a const twin binds to it, so the refusal gives its own
+// reason.  The store test comes first, so the twin reads no call of an
 // admitted body.
 template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
-concept StoringFrameBody = (!StoresNoBorrowOutside<Body>) && ::foundation::linear::HoldsNoLinearValue<Body>
-                        && std::is_invocable_v<Body&&, ViewMut<T, Brand, Extent>>;
+concept StoringFrameBody = StoringBody<Body> && std::is_invocable_v<Body&&, ViewMut<T, Brand, Extent>>;
 
-// A body of a frame door that holds a linear value by value: the linear
-// twin of each door binds to it.
+// A body of a frame door that holds a linear value by value (LinearBody of
+// foundation/core/DoorGates.h) and takes the ViewMut: the linear twin of each
+// door binds to it.
 template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
-concept LinearFrameBody =
-    (!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, ViewMut<T, Brand, Extent>>;
+concept LinearFrameBody = LinearBody<Body> && std::is_invocable_v<Body&&, ViewMut<T, Brand, Extent>>;
 
 // The splits and the reborrow of a ViewMut (the definitions below).
 // RegionFrameKeyDoor names them as friends, so these declarations stand

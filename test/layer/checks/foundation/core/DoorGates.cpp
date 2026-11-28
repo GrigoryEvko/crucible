@@ -114,6 +114,68 @@ static_assert(FrameGates<BrokenCall> && !LinearTwinBody<BrokenCall, int&> && !St
 static_assert(LinearTwinBody<HoldsTokenBody, int&> && !LinearTwinBody<HoldsTokenBody, Token&>);
 static_assert(StoringTwinBody<KeepsPointer, int&> && !StoringTwinBody<KeepsPointer, Token&>);
 
+// The twins of a frame door of a ViewMut (foundation/core/Region.h) state a
+// concept of this header and then the call with the ViewMut.  Each body of
+// the frame gets one verdict: the door admits it, or one twin binds to it.
+struct FrameBrand final {};
+using Frame = ViewMut<int, FrameBrand>;
+struct PlainFrameBody {
+    void operator()(Frame frame) const noexcept;
+};
+struct GivesViewFrameBody {
+    View<int const> operator()(Frame frame) const noexcept;
+};
+struct HoldsTokenFrameBody {
+    Token held;
+    void operator()(Frame frame) const noexcept;
+};
+struct KeepsPointerFrameBody {
+    int*& slot;
+    void operator()(Frame frame) const noexcept;
+};
+struct BrokenFrameCall {
+    template <class Run>
+    auto operator()(Run run) const noexcept {
+        return run.no_such_member;
+    }
+};
+static_assert(FrameBody<PlainFrameBody, int, FrameBrand> && !RefusedFrameBody<PlainFrameBody, int, FrameBrand>);
+static_assert(!LinearFrameBody<PlainFrameBody, int, FrameBrand> && !StoringFrameBody<PlainFrameBody, int, FrameBrand>);
+static_assert(RefusedFrameBody<GivesViewFrameBody, int, FrameBrand> && !FrameBody<GivesViewFrameBody, int, FrameBrand>);
+static_assert(LinearFrameBody<HoldsTokenFrameBody, int, FrameBrand>
+              && !StoringFrameBody<HoldsTokenFrameBody, int, FrameBrand>
+              && !RefusedFrameBody<HoldsTokenFrameBody, int, FrameBrand>);
+static_assert(StoringFrameBody<KeepsPointerFrameBody, int, FrameBrand>
+              && !LinearFrameBody<KeepsPointerFrameBody, int, FrameBrand>
+              && !RefusedFrameBody<KeepsPointerFrameBody, int, FrameBrand>);
+// A body that takes no ViewMut binds to no twin that states the call.
+static_assert(!LinearFrameBody<HoldsTokenBody, int, FrameBrand> && !StoringFrameBody<KeepsPointer, int, FrameBrand>);
+// The linear twin and the store twin read no call of a body that passes the
+// gates: the call of BrokenFrameCall stops the build.
+static_assert(!LinearFrameBody<BrokenFrameCall, int, FrameBrand>
+              && !StoringFrameBody<BrokenFrameCall, int, FrameBrand>);
+
+// The three twin concepts of a frame of a ViewMut give the verdict of the
+// conjuncts that each one stated before it took the names of this header.
+template <class Body>
+concept SpelledRefusedFrameBody =
+    std::is_nothrow_invocable_v<Body&&, Frame> && (!FrameResult<body_result_t<Body&&, Frame>, FrameBrand>)
+    && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
+template <class Body>
+concept SpelledStoringFrameBody = (!StoresNoBorrowOutside<Body>)
+                               && ::foundation::linear::HoldsNoLinearValue<Body> && std::is_invocable_v<Body&&, Frame>;
+template <class Body>
+concept SpelledLinearFrameBody =
+    (!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, Frame>;
+template <class Body>
+inline constexpr bool keeps_frame_verdicts_v = RefusedFrameBody<Body, int, FrameBrand> == SpelledRefusedFrameBody<Body>
+                                            && StoringFrameBody<Body, int, FrameBrand> == SpelledStoringFrameBody<Body>
+                                            && LinearFrameBody<Body, int, FrameBrand> == SpelledLinearFrameBody<Body>;
+static_assert(keeps_frame_verdicts_v<PlainFrameBody> && keeps_frame_verdicts_v<GivesViewFrameBody>);
+static_assert(keeps_frame_verdicts_v<HoldsTokenFrameBody> && keeps_frame_verdicts_v<KeepsPointerFrameBody>);
+static_assert(keeps_frame_verdicts_v<PlainBody> && keeps_frame_verdicts_v<HoldsTokenBody>);
+static_assert(keeps_frame_verdicts_v<KeepsPointer> && keeps_frame_verdicts_v<HoldsView&>);
+
 // NamesNoArgument holds for an empty pack alone.  MovedOwner holds for a type
 // that a forwarding parameter deduces from an rvalue that is not const.
 static_assert(NamesNoArgument<> && !NamesNoArgument<int> && !NamesNoArgument<int, PlainBody>);
@@ -122,25 +184,27 @@ static_assert(!MovedOwner<PlainBody const&> && !MovedOwner<PlainBody&&>);
 
 // A door and its gates-alone twin bind to one admitted body, and the compiler
 // takes the door, because the constraints of the door contain those of the
-// twin through the same concepts.  A body that passes the gates and fails the
-// fact of the door binds to the twin alone.
+// twin through the same concepts.  With a bare test in place of a concept the
+// call has two best candidates and does not compile.  A body that passes the
+// gates and fails the fact of the door binds to the twin alone.  The twin of
+// this probe gives 2 in place of a deleted definition, so the check reads
+// which candidate the compiler takes.
 template <class Body>
 concept TakesCount = std::is_nothrow_invocable_v<Body&&, int&>;
 template <class... Refused, class Body>
     requires NamesNoArgument<Refused...> && FrameGates<Body> && TakesCount<Body>
-constexpr int probe_door(Body&& /*body*/) noexcept {
+[[nodiscard]] constexpr int probe_door(Body&& /*body*/) noexcept {
     return 1;
 }
 template <class... Refused, class Body>
     requires NamesNoArgument<Refused...> && FrameGates<Body>
-void probe_door(Body&& /*body*/) = delete("the probe refuses a body that takes no count");
-template <class Body>
-concept ProbeAdmits = requires(Body body) { probe_door(static_cast<Body&&>(body)); };
+[[nodiscard]] constexpr int probe_door(Body&& /*body*/) noexcept {
+    return 2;
+}
 struct TakesNothing {
     void operator()() const noexcept {}
 };
-static_assert(ProbeAdmits<PlainBody> && probe_door(PlainBody{}) == 1);
-static_assert(!ProbeAdmits<TakesNothing> && !ProbeAdmits<HoldsTokenBody> && !ProbeAdmits<KeepsPointer>);
+static_assert(probe_door(PlainBody{}) == 1 && probe_door(TakesNothing{}) == 2);
 
 }  // namespace detail::door_gates_checks
 
