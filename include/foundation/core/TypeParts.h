@@ -456,8 +456,8 @@ struct PlainClassTest final {
 // True for a plain class or union.  The type is complete.  The trait takes two
 // reflections, and substitute takes a range, which the compiler reads through
 // the concepts of the ranges library at each call.  So this read of a kept
-// answer costs about 0.1 M compile instructions, and a read through
-// kept_parts_of about 1.7 M.  The answer is the constraint of one constructor
+// answer costs fewer compile instructions than a read through
+// kept_parts_of.  The answer is the constraint of one constructor
 // of PlainClassTest, so it is the kept answer itself.
 [[nodiscard]] consteval bool is_plain_class_(std::meta::info type) {
     return std::meta::is_convertible_type(std::meta::add_pointer(type), ^^PlainClassTest);

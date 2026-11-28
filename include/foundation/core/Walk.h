@@ -1037,7 +1037,8 @@ public:
     }
 
     // A cursor of a root stage holds only places of the run, so a temporary
-    // walk gives it too, such as view.reverse().end().
+    // walk gives it too, such as view.reverse().begin().  The end of such a
+    // walk is the End of its stage, and not a cursor.
     [[nodiscard]] constexpr auto begin() const&& noexcept
         requires detail::CursorStage<Stage> && (!Stage::cursor_borrows_stage)
     {

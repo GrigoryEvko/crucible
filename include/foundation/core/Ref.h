@@ -25,6 +25,11 @@
 // of the object, which answers is_aligned<N>() and ==, and gives no pointer
 // back.
 //
+// A Ref copies.  A copy of a Ref<T, Brand> of a target that is not const
+// reaches the same object and can write it, as a copy of a Link does
+// (foundation/core/Link.h).  So one object can have more than one name that
+// writes it, on one thread and outside a frame.
+//
 // mint_address_key(pointer) gives the AddressKey of an address, such as the
 // address of a buffer that a foreign allocator gives.  A key answers == and
 // hash() for a lookup, and it has no order.  lower_by(bytes) gives the key of
@@ -445,7 +450,7 @@ template <RefTarget T, ::foundation::brand::IsBrand Brand>
 class[[= ::foundation::transfer::refers{^^T}]][[= detail::names_owner_second{}]] Ref {
     static_assert(!detail::is_loan_key_type_(^^T),
                   "a Ref of a LoanKey would keep a borrow of the key past the frame that lent it: borrow the key "
-                  "with LoanKey<B>& for the call (THE DISPATCH BRAND of foundation/core/Frame.h)");
+                  "with LoanKey<B>& for the call (the dispatch brand of foundation/core/Frame.h)");
     static_assert(!detail::is_build_key_(^^T),
                   "a Ref of a build key would keep a borrow of the key past the constructor that takes it "
                   "(ArenaBuildKey of foundation/core/Ref.h)");
@@ -1345,7 +1350,7 @@ template <BoxPayload T>
 class [[nodiscard]][[= ::foundation::linear::linear_when<is_linear_box<T>>]][[= ::foundation::transfer::by_arguments{}]]
     Box final : public OwnerCore<detail::owner::BoxState<T>, Box<T>> {
     static_assert(!detail::is_loan_key_type_(^^T),
-                  "a Box of a LoanKey would carry the key past the frame that lent it (THE DISPATCH BRAND of "
+                  "a Box of a LoanKey would carry the key past the frame that lent it (the dispatch brand of "
                   "foundation/core/Frame.h)");
 
     using State = detail::owner::BoxState<T>;

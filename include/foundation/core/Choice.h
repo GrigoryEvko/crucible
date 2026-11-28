@@ -87,8 +87,8 @@
 // match(), and the combinators that transform.  A read through a const
 // reference consumes nothing.  A consumer that drops a linear part does not
 // exist: value_or() drops its fallback, ok() drops the error, the rvalue
-// err() drops the value, filter() drops a refused payload, and a move
-// through the cursor of a mutable loop empties the payload in place.
+// err() drops the value, and filter() drops a refused payload.  The loop
+// gives each payload as const, so no cursor moves a payload out.
 //
 // The families of foundation/core use only the language, the compiler
 // builtins and the headers of the base allowance.  fixy/Core.h puts their
@@ -331,9 +331,9 @@ public:
 // The payload gate checks the statement at compile time (the check of the
 // statement below): the constructors and the members of T, and the place of
 // the mark of the statement in a header of the base.  So a type outside the base states
-// no such fact.  The statement gives a loop over a mutable Option a cursor
-// that writes the payload, and the storage of a full Option then does not
-// test the payload.  The storage of a full Option tests each payload of each
+// no such fact.  With the statement, the storage of a full Option does not
+// test the payload, also after a write of the payload in place through the
+// frame door with_mut.  The storage of a full Option tests each payload of each
 // other niche, in each build, and a payload equal to the empty value ends the
 // process.
 template <class T>

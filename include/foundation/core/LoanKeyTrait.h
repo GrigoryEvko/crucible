@@ -38,9 +38,9 @@ struct loan_key_class_ final {};
 
 // True for a LoanKey of each brand, with its cv-qualifiers and its reference
 // removed.  A borrow type refuses such an element, so no body keeps a borrow of
-// a key past the frame that lent it.  A raw pointer to a key stays open in the
-// base, and the quarantine of the product code refuses each raw pointer.  A
-// class that is not complete is no key.
+// a key past the frame that lent it.  A raw pointer to a key stays open inside
+// the base: no rule refuses it there.  Outside the base the rule quarantine
+// refuses each raw pointer.  A class that is not complete is no key.
 [[nodiscard]] consteval bool is_loan_key_type_(std::meta::info type) {
     std::meta::info const bare = std::meta::dealias(std::meta::remove_cvref(type));
     if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) {

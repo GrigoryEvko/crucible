@@ -1043,7 +1043,7 @@ class [[nodiscard]][[= ::foundation::transfer::payload_cell{}]] alignas(64) Atom
     : ::foundation::Pinned<AtomicMonotonic<T, Writer, Cmp>> {
     static_assert(std::is_void_v<Writer> || SoleWriterCounter<Writer>,
                   "AtomicMonotonic<T, Writer, Cmp>: the writer is void, for a counter that each thread can advance, "
-                  "or SoleWriterProof<Owner, Role>, for a counter of one writer (THE WRITER OF A COUNTER)");
+                  "or SoleWriterProof<Owner, Role>, for a counter of one writer (the writer of a counter)");
 
     // The proof type of the publishes of the one writer: the writer itself.  A
     // counter of many writers names a class that no code can make, so its
@@ -1146,7 +1146,7 @@ public:
 
     // For the one thread that writes this counter, such as the producer
     // of a single-producer ring.  The proof is the writer that the type of
-    // the counter names (the writer of A COUNTER), so a thread that holds no
+    // the counter names (the writer of a counter), so a thread that holds no
     // such proof has no overload.  current is the value that the counter
     // holds, from that thread's own load or its own copy of its last store.
     // The precondition compares two values in registers, so it folds to one
@@ -1200,7 +1200,7 @@ public:
              "follow.  Use advance, or name the proof of the one writer as the writer of a counter of one writer");
 
     // The publish of the one writer that holds the proof that the type of the
-    // counter names (the writer of A COUNTER).  own is the copy of the
+    // counter names (the writer of a counter).  own is the copy of the
     // counter that the
     // writer keeps on a line of its own, and it holds the value of the
     // counter.  The step check compares own and new_value in registers, in

@@ -54,6 +54,11 @@
 // nothing, and its bytes die when the arena ends, or when the epoch that gave
 // them ends.
 //
+// The Ref<T, Brand> of make copies, and so does the View<T> of a run.  Each
+// copy of a target that is not const can write the object.  So an object of an
+// arena can have more than one name that writes it, on one thread and outside
+// a frame.
+//
 // Objects of an arena
 //   An object of an arena lives until the arena or its epoch ends, and a
 //   caller reaches it again through a Ref, a run, a link or a position.  The

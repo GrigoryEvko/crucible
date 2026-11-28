@@ -918,7 +918,7 @@ consteval bool refuse_synchronized_statement() {
                   "transfer: a class states synchronized{}, but a part of it that is not private is a reference, or "
                   "two threads cannot write the part at the same time and it is not const and Shareable.  A base "
                   "counts as such a part, also a private one.  Make the part private, or give it a type that two "
-                  "threads can write, such as an Atomic (THE SHARED WRITE of foundation/Transfer.h).  The next two "
+                  "threads can write, such as an Atomic (the shared write of foundation/Transfer.h).  The next two "
                   "messages name the class and the part");
     static_assert(Class == std::meta::info{}, std::meta::display_string_of(Class));
     static_assert(Class == std::meta::info{}, std::meta::display_string_of(Part));
@@ -942,7 +942,7 @@ consteval bool refuse_mutable_part() {
                   "transfer: a class states synchronized{}, and a private member of it is mutable, but two threads "
                   "cannot write the member at the same time.  A const door of the class writes the member, so two "
                   "threads that call the door race.  Give the member a type that two threads can write, such as an "
-                  "Atomic, or drop mutable (THE DOORS OF A SYNCHRONIZED CLASS of foundation/Transfer.h).  The next "
+                  "Atomic, or drop mutable (the doors of a synchronized class of foundation/Transfer.h).  The next "
                   "two messages name the class and the member");
     static_assert(Class == std::meta::info{}, std::meta::display_string_of(Class));
     static_assert(Class == std::meta::info{}, std::meta::display_string_of(Part));
@@ -960,8 +960,8 @@ consteval bool refuse_unproven_door() {
                   "const, takes no proof of the class and gives no proof of the class, so two threads that call the "
                   "door can write the part at the same time.  Give the door a proof tied to the class, such as a "
                   "Permission of a tag of the class, make it a claim door that gives the token of the class, or "
-                  "make it const over parts that two threads can write (THE DOORS OF A SYNCHRONIZED CLASS and THE "
-                  "PROOF OF A DOOR of foundation/Transfer.h).  The next three messages name the class, the door and "
+                  "make it const over parts that two threads can write (the doors of a synchronized class and the "
+                  "proof of a door of foundation/Transfer.h).  The next three messages name the class, the door and "
                   "the first plain part");
     static_assert(Class == std::meta::info{}, std::meta::display_string_of(Class));
     static_assert(Class == std::meta::info{}, std::meta::display_string_of(Door));
@@ -981,7 +981,7 @@ consteval bool refuse_unproven_nested_door() {
                   "the class by value, and the door takes no proof and gives no proof of the class, so two threads "
                   "that call the door can write the part at the same time.  A const door gets no exemption, because "
                   "a pointer, a Ref or a binding of the nested class still writes the class.  Hold the proof in the "
-                  "nested class by value, or give the door a proof of the class (THE NESTED CLASSES of "
+                  "nested class by value, or give the door a proof of the class (the nested classes of "
                   "foundation/Transfer.h).  The next three messages name the class, the door and the first plain "
                   "part");
     static_assert(Class == std::meta::info{}, std::meta::display_string_of(Class));
@@ -1046,7 +1046,7 @@ consteval bool refuse_open_token() {
                   "or gives a token of the class that each thread can build, through a public constructor or an "
                   "aggregate initialization.  Two threads that each build one call the door at the same time.  Give "
                   "the token a private constructor, and let only a mint of its owner build it: a root, a claim "
-                  "door or the split of a permission (THE BUILD OF A TOKEN of foundation/Transfer.h).  The next "
+                  "door or the split of a permission (the build of a token of foundation/Transfer.h).  The next "
                   "three messages name the class, the door and the token");
     static_assert(Class == std::meta::info{}, std::meta::display_string_of(Class));
     static_assert(Class == std::meta::info{}, std::meta::display_string_of(Door));
