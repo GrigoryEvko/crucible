@@ -1,0 +1,75 @@
+// Two more routes of a reference to a base class in the form of the holder
+// template of foundation/core/Keyed.h.  A body of a door captures a reference
+// to a base class and casts it down.  In the first function the derived class
+// holds a reference to the object with the holder as a plain member.  In the
+// second function the body starts a joined body, and the joined body casts
+// the reference down to the object that holds the holder.
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+namespace ft = ::fixy::thread;
+
+[[nodiscard]] inline fc::MaskedArray<std::uint64_t> fresh_storage(std::size_t count) noexcept {
+    return fc::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, count);
+}
+
+// A base class with no holder and no key.
+struct Counted {
+    std::uint64_t calls = 0;
+};
+
+struct TableBrand final {};
+
+// The object that holds the holder.
+struct Tables final : Counted {
+    fc::Keyed<fc::MaskedArray<std::uint64_t>, TableBrand> table{};
+};
+
+// A class that holds a reference to the object with the holder.
+struct TableRing final : Counted {
+    explicit TableRing(Tables& held) noexcept : tables{held} {}
+
+    Tables& tables;
+};
+
+[[nodiscard]] inline std::uint64_t reach_reference_member() noexcept {
+    Tables tables{};
+    tables.table.replace(fresh_storage(8));
+    TableRing ring{tables};
+    Counted& base = ring;
+    return tables.table.with_masked(0, [&base](std::uint64_t& slot) noexcept {
+        TableRing& reached = static_cast<TableRing&>(base);
+        reached.tables.table.replace(fresh_storage(8));
+        slot = 3;
+        return slot;
+    });
+}
+
+[[nodiscard]] inline std::uint64_t reach_in_joined_body() noexcept {
+    Tables tables{};
+    tables.table.replace(fresh_storage(8));
+    Counted& base = tables;
+    return tables.table.with_masked(0, [&base](std::uint64_t& slot) noexcept {
+        ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
+        auto inner = [&base]() noexcept {
+            Tables& reached = static_cast<Tables&>(base);
+            reached.table.replace(fresh_storage(8));
+        };
+        CRUCIBLE_FATAL_INVARIANT(ft::run_joined(ctx, ft::ThreadOptions{}, std::move(inner)).is_ok());
+        slot = 3;
+        return slot;
+    });
+}
+
+}  // namespace planted

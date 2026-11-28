@@ -1,0 +1,174 @@
+// Each cast of this unit makes a pointer or a reference to a class from a
+// pointer or a reference to one of its base classes.  No class holds a proof
+// type.  A capture gate reads the type of a capture, so it cannot read the
+// object that such a cast reaches.
+namespace planted {
+
+struct Counted {
+    int calls = 0;
+};
+
+struct Named {
+    int name = 0;
+};
+
+struct Holder : Counted {
+    int value = 0;
+};
+
+// The base class Counted is not at the offset 0.
+struct Shifted : Named, Counted {
+    int value = 0;
+};
+
+struct Leaf;
+
+// A class that casts itself to its derived class after a test of a tag.
+struct Node {
+    int kind = 0;
+    Leaf& as_leaf();
+    Leaf const* find_leaf() const;
+};
+
+struct Leaf : Node {
+    int payload = 0;
+};
+
+inline Leaf& Node::as_leaf() { return static_cast<Leaf&>(*this); }
+
+inline Leaf const* Node::find_leaf() const { return kind == 1 ? static_cast<Leaf const*>(this) : nullptr; }
+
+int read_member(Counted& base) { return static_cast<Holder&>(base).value; }
+
+int read_kept(Counted& base) {
+    Holder& kept = static_cast<Holder&>(base);
+    return kept.value;
+}
+
+int read_shifted(Counted& base) {
+    Shifted& kept = static_cast<Shifted&>(base);
+    return kept.value;
+}
+
+int read_pointer(Counted* base) { return static_cast<Holder*>(base)->value; }
+
+int read_shifted_pointer(Counted* base) { return static_cast<Shifted*>(base)->value; }
+
+int read_kept_pointer(Counted* base) {
+    Shifted* kept = static_cast<Shifted*>(base);
+    return kept->value;
+}
+
+int read_c_cast(Counted& base) { return ((Holder&)base).value; }
+
+int read_c_pointer(Counted* base) { return ((Shifted*)base)->value; }
+
+using HolderPointer = Holder*;
+
+int read_functional(Counted* base) { return HolderPointer(base)->value; }
+
+int read_reinterpret(Counted& base) { return reinterpret_cast<Holder&>(base).value; }
+
+Holder& give(Counted& base) { return static_cast<Holder&>(base); }
+
+int take(Holder& holder);
+
+int pass(Counted& base) { return take(static_cast<Holder&>(base)); }
+
+int choose(Counted& base, Holder& other, bool is_first) {
+    Holder& kept = is_first ? static_cast<Holder&>(base) : other;
+    return kept.value;
+}
+
+// The body of a door captures a reference to the base class and casts it.
+int read_in_body(Counted& base) {
+    auto body = [&base](int& slot) {
+        Holder& self = static_cast<Holder&>(base);
+        slot = self.value;
+    };
+    int slot = 0;
+    body(slot);
+    return slot;
+}
+
+// A body in a body casts the reference.
+int read_in_nested_body(Counted& base) {
+    auto outer = [&base] {
+        auto inner = [&base] {
+            Shifted& reached = static_cast<Shifted&>(base);
+            return reached.value;
+        };
+        return inner();
+    };
+    return outer();
+}
+
+// A class with a reference member, behind a reference to its base class.
+struct Ring : Counted {
+    explicit Ring(int& held) : key{held} {}
+    int& key;
+};
+
+int read_reference_member(Counted& base) {
+    Ring& reached = static_cast<Ring&>(base);
+    return reached.key;
+}
+
+// A generic helper: the cast has its two classes only in an instance.
+template <class Derived, class Base> Derived& down(Base& base) { return static_cast<Derived&>(base); }
+
+int use_helper(Counted& base) { return down<Holder, Counted>(base).value + down<Shifted, Counted>(base).value; }
+
+// Two instances with the same two classes give one line.
+template <class Derived, int Tag> int read_tagged(Counted& base) {
+    Derived& kept = static_cast<Derived&>(base);
+    return kept.value + Tag;
+}
+
+int use_tagged(Counted& base) { return read_tagged<Holder, 1>(base) + read_tagged<Holder, 2>(base); }
+
+// A cast with no template parameter in a template with two instances gives
+// one line.
+template <class Tag> int read_fixed(Counted& base, Tag tag) {
+    Holder& kept = static_cast<Holder&>(base);
+    return kept.value + static_cast<int>(tag);
+}
+
+int use_fixed(Counted& base) { return read_fixed(base, 1) + read_fixed(base, 2L); }
+
+// A generic closure.
+int read_generic(Counted& base) {
+    auto body = [](auto& given) {
+        Holder& kept = static_cast<Holder&>(given);
+        return kept.value;
+    };
+    return body(base);
+}
+
+// A default member initializer with two constructors gives one line.
+struct Keeper {
+    explicit Keeper(Counted& base) : base_{base} {}
+    Keeper(Counted& base, int extra) : base_{base}, extra_{extra} {}
+    Counted& base_;
+    Holder& holder_ = static_cast<Holder&>(base_);
+    int extra_ = 0;
+};
+
+// A member initializer.
+struct Binder {
+    explicit Binder(Counted& base) : holder_{static_cast<Holder&>(base)} {}
+    Holder& holder_;
+};
+
+// The front end folds two casts of an address through void into one
+// conversion of the address of the base class.
+int read_through_void(Counted& base) {
+    Holder& reached = *static_cast<Holder*>(static_cast<void*>(&base));
+    return reached.value;
+}
+
+// A variable of a namespace.
+extern Counted& global_base;
+Holder& global_kept = static_cast<Holder&>(global_base);
+
+}  // namespace planted

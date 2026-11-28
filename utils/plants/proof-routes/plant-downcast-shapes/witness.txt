@@ -1,0 +1,83 @@
+# Each cast of src/shapes.cpp makes a pointer or a reference to a class from a
+# pointer or a reference to one of its base classes, and each one gives one
+# line of the kind downcast.  No class holds a proof type.  The shapes:
+#   37, 39    a class casts itself to its derived class, to a reference and
+#             to a pointer
+#   41        a cast to a reference whose member the code reads
+#   44, 49    a cast that a variable keeps, with the base class at the offset
+#             0 and at an offset.  The line stands at the variable
+#   53, 55, 58  a cast to a pointer, also at an offset and in a variable
+#   62, 64    a cast of C
+#   68        a functional cast
+#   70        a reinterpret_cast
+#   72, 76, 79  a cast in a return, in an argument and in an arm of a
+#             conditional
+#   86, 98    the body of a door captures a reference to the base class and
+#             casts it, also in a body in a body
+#   113       a class with a reference member, behind its base class
+#   118       a generic helper.  Its two instances give two lines at one
+#             place, one for each pair of classes
+#   124       two instances with the same two classes give one line
+#   133       a cast with no template parameter in a template with two
+#             instances gives one line
+#   142       a generic closure
+#   153       a default member initializer that two constructors use gives
+#             one line, at the data member
+#   159       a member initializer
+#   166       two casts of an address through void, which the front end folds
+#             into one conversion of the address of the base class
+#   172       a variable of a namespace
+# A line with no location of its own stands at the nearest expression with a
+# location, such as the call of line 76.  The units first and second make the
+# same instance of the template of the header src/reach.h, and each one gives
+# the one line of the header.  No ledger row admits a line, so the rule gives
+# an error for each one.  The rule quarantine gives its lines for the raw
+# pointers.
+
+compile shapes src/shapes.cpp stage=c
+exit shapes pass
+judge shapes
+finding shapes proof-routes downcast src/shapes.cpp:37:63 | downcast: planted::Node -> planted::Leaf
+finding shapes quarantine raw-pointer-object src/shapes.cpp:39:20 | find_leaf
+finding shapes proof-routes downcast src/shapes.cpp:39:65 | downcast: planted::Node -> planted::Leaf
+finding shapes proof-routes downcast src/shapes.cpp:41:41 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:44:13 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:49:14 | downcast: planted::Counted -> planted::Shifted
+finding shapes quarantine raw-pointer-object src/shapes.cpp:53:27 | base
+finding shapes proof-routes downcast src/shapes.cpp:53:42 | downcast: planted::Counted -> planted::Holder
+finding shapes quarantine raw-pointer-object src/shapes.cpp:55:35 | base
+finding shapes proof-routes downcast src/shapes.cpp:55:50 | downcast: planted::Counted -> planted::Shifted
+finding shapes quarantine raw-pointer-object src/shapes.cpp:57:32 | base
+finding shapes proof-routes downcast src/shapes.cpp:58:14 | downcast: planted::Counted -> planted::Shifted
+finding shapes quarantine raw-pointer-object src/shapes.cpp:58:14 | kept
+finding shapes proof-routes downcast src/shapes.cpp:62:42 | downcast: planted::Counted -> planted::Holder
+finding shapes quarantine raw-pointer-object src/shapes.cpp:64:29 | base
+finding shapes proof-routes downcast src/shapes.cpp:64:45 | downcast: planted::Counted -> planted::Shifted
+finding shapes quarantine raw-pointer-object src/shapes.cpp:68:30 | base
+finding shapes proof-routes downcast src/shapes.cpp:68:45 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:70:46 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:72:63 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:76:38 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:79:13 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:86:17 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:98:22 | downcast: planted::Counted -> planted::Shifted
+finding shapes proof-routes downcast src/shapes.cpp:113:11 | downcast: planted::Counted -> planted::Ring
+finding shapes proof-routes downcast src/shapes.cpp:118:99 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:118:99 | downcast: planted::Counted -> planted::Shifted
+finding shapes proof-routes downcast src/shapes.cpp:124:14 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:133:13 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:142:17 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:153:13 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:159:38 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:166:13 | downcast: planted::Counted -> planted::Holder
+finding shapes proof-routes downcast src/shapes.cpp:172:9 | downcast: planted::Counted -> planted::Holder
+
+compile first src/first.cpp stage=c
+exit first pass
+judge first
+finding first proof-routes downcast src/reach.h:16:14 | downcast: planted::Counted -> planted::Holder
+
+compile second src/second.cpp stage=c
+exit second pass
+judge second
+finding second proof-routes downcast src/reach.h:16:14 | downcast: planted::Counted -> planted::Holder

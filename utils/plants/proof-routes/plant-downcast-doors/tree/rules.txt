@@ -1,0 +1,14 @@
+# The rule table of the plant of the casts to a derived class in the bodies of
+# the doors of the base.  Each unit of src/ is quarantined.  The headers of
+# the repository are outside the root of the plant, so the table admits the
+# names of the base that the planted code uses.
+
+admit foundation::core | the keyed owners, the keys and the storage that the planted code holds
+admit foundation::effects | the testing door that gives the storage of the plant its capability
+admit foundation::os | the error of a joined body
+admit fixy | the context and the root door of a joined body
+admit std::move | a cast to an rvalue reference
+admit std::uint64_t | the element type of the planted storage
+admit std::size_t | the count of the planted storage
+
+quarantine src/

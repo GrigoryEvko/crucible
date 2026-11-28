@@ -1,0 +1,4 @@
+# The rule table of the control of the routes that the kind downcast does not
+# read.  Each file of src/ is quarantined.
+
+quarantine src/

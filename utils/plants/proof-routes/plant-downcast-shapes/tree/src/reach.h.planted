@@ -1,0 +1,20 @@
+#pragma once
+
+// A template of a quarantined header.  The cast has its two classes only in
+// an instance, and each unit that makes the instance gives the same line.
+namespace planted {
+
+struct Counted {
+    int calls = 0;
+};
+
+struct Holder : Counted {
+    int value = 0;
+};
+
+template <class Derived> int reach(Counted& base) {
+    Derived& kept = static_cast<Derived&>(base);
+    return kept.value;
+}
+
+}  // namespace planted

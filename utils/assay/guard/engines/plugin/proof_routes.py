@@ -48,6 +48,20 @@ Rule
                                       GCC 16 gives no friend and no body to
                                       reflection.  The kind retires when it
                                       does
+      downcast                        a cast outside the base that makes a
+                                      pointer or a reference to a class from a
+                                      pointer or a reference to one of its
+                                      base classes.  A capture gate of the
+                                      base reads the type of a capture, so it
+                                      cannot read the object that such a cast
+                                      reaches.  The kind reads each body that
+                                      a build compiles, so a template with no
+                                      instance in a build gives no record.
+                                      Two casts of one statement with the same
+                                      two classes give one record.  The kind
+                                      does not read a cast of a pointer to
+                                      void that a variable keeps and a cast of
+                                      a pointer to member
     A witness row of utils/rule-table.txt names a proof type.  A class of
     foundation or fixy with the shape of a proof is a proof type too.  The
     entity of a finding is `KIND: KEY`.  The plugin reads the last two shapes
@@ -92,10 +106,21 @@ SYNCHRONIZED_FRIEND = "synchronized-friend"
 # The message of the kind niche-access, which builds no proof type but skips
 # the check of the statement of a class that states its niche.
 NICHE_ACCESS = "niche-access"
+# The message of the kind downcast, which builds no proof type but reaches an
+# object that a capture gate of the base cannot read.
+DOWNCAST = "downcast"
 
 
 def message_of(kind: str, entity: str) -> str:
     """Give the message of one finding of the kind KIND with the entity ENTITY."""
+    if kind == DOWNCAST:
+        return (
+            f"a cast of a base class to a derived class outside the base ({entity}): a capture gate of the base "
+            "reads the type of each capture, so a body that captures a reference to the base class and casts it "
+            "reaches an object that the gate refuses by its type, such as a keyed owner or a key.  Name the derived "
+            "class where the code gets the object, so that no cast is necessary, or give the site a reviewed row "
+            "with its reason in the ledger"
+        )
     if kind == NICHE_ACCESS:
         return (
             f"a body outside a class that states its niche builds or writes the class through a member that is not "

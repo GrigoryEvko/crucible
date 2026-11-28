@@ -1,0 +1,7 @@
+# The rule table of the control of the casts to a derived class.  The header
+# of include/ is a base file, and each file of src/ is quarantined.
+
+layer floor 0 include/
+quarantine src/
+admit std::move | a cast to an rvalue reference of the class of its operand
+admit std::forward | a cast to a reference of the class of its operand

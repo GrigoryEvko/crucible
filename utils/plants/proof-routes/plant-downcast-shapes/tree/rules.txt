@@ -1,0 +1,4 @@
+# The rule table of the plant of the casts to a derived class.  Each file of
+# src/ is quarantined, and the tree has no base file.
+
+quarantine src/

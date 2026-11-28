@@ -362,6 +362,10 @@
 //                           calls a constructor or a writing member of it that
 //                           is not public (niche.cpp), which the check of the
 //                           statement of foundation/core/Choice.h cannot read
+//     downcast              a cast in a quarantined file that makes a pointer
+//                           or a reference to a class from a pointer or a
+//                           reference to one of its base classes, which a
+//                           capture gate of the base cannot read
 //     The rule witness-roster:
 //     unrostered-witness    a class of a base file with a door shape and no
 //                           witness row of the rule table
@@ -1347,6 +1351,7 @@ enum class Kind : std::uint8_t {
     route_raw_allocation,
     route_synchronized_friend,
     route_niche_access,
+    route_downcast,
     padded_alias,
     padded_member,
     padded_return,
@@ -1719,6 +1724,8 @@ inline const char* kind_name(Kind kind) {
             return "synchronized-friend";
         case Kind::route_niche_access:
             return "niche-access";
+        case Kind::route_downcast:
+            return "downcast";
         case Kind::padded_alias:
             return "padded-alias";
         case Kind::padded_member:
@@ -1977,6 +1984,7 @@ inline Rule rule_of(Kind kind) {
         case Kind::route_raw_allocation:
         case Kind::route_synchronized_friend:
         case Kind::route_niche_access:
+        case Kind::route_downcast:
             return Rule::proof_routes;
         case Kind::padded_alias:
         case Kind::padded_member:
@@ -2309,6 +2317,7 @@ inline constexpr RuleKind kRuleKinds[] = {
     {"proof-routes", "raw-allocation"},
     {"proof-routes", "synchronized-friend"},
     {"proof-routes", "niche-access"},
+    {"proof-routes", "downcast"},
     {"padded-list", "padded-alias"},
     {"padded-list", "padded-member"},
     {"padded-list", "padded-return"},

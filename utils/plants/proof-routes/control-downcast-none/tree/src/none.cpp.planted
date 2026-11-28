@@ -1,0 +1,60 @@
+#include <forge/Mixin.h>
+
+#include <utility>
+
+// No cast of this unit gives a line of the kind downcast: a cast to a base
+// class, a cast to the class of its operand, a cast that adds const,
+// std::move, std::forward, a new-expression, a cast in an instance of a
+// template of the base, and a cast in a template with no instance.
+namespace planted {
+
+struct Counted {
+    int calls = 0;
+};
+
+struct Named {
+    int name = 0;
+};
+
+struct Holder : Named, Counted {
+    int value = 0;
+};
+
+Counted& upcast(Holder& holder) { return static_cast<Counted&>(holder); }
+
+Counted* upcast_pointer(Holder* holder) { return static_cast<Counted*>(holder); }
+
+Counted& implicit_upcast(Holder& holder) { return holder; }
+
+Holder& same_class(Holder& holder) { return static_cast<Holder&>(holder); }
+
+Holder const& add_const(Holder& holder) { return static_cast<Holder const&>(holder); }
+
+Holder take(Holder holder);
+
+Holder moved(Holder& holder) { return take(std::move(holder)); }
+
+template <class Value> Holder forwarded(Value&& value) { return take(std::forward<Value>(value)); }
+
+Holder use_forwarded(Holder& holder) { return forwarded(holder); }
+
+Holder* build() { return new Holder{}; }
+
+// An instance of a template of the base for a class of this unit.
+struct Mixed : forge::Mixin<Mixed> {
+    int value = 0;
+};
+
+int read_mixin(Mixed& mixed) { return mixed.self().value; }
+
+int read_family(Counted& base) { return forge::open_family<Holder, Counted>(base).value; }
+
+// A template with no instance in a build gives no line, also for a cast with
+// no template parameter.
+template <class Derived> int read_unused(Counted& base) {
+    Holder& fixed = static_cast<Holder&>(base);
+    Derived& kept = static_cast<Derived&>(base);
+    return fixed.value + kept.value;
+}
+
+}  // namespace planted

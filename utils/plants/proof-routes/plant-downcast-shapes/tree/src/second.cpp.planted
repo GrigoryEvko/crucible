@@ -1,0 +1,8 @@
+#include "reach.h"
+
+// This unit makes the same instance of the template of the header.
+namespace planted {
+
+int read_second(Counted& base) { return reach<Holder>(base) + 1; }
+
+}  // namespace planted

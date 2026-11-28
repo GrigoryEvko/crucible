@@ -1,0 +1,12 @@
+# The kind downcast gives no line for the three functions of src/gaps.cpp.
+# Each one reaches the object of the derived class through a reference to its
+# base class with no cast of a base class to a derived class: a cast of a
+# pointer to void that a variable keeps (19), a cast of a pointer to a data
+# member (23), and a cast of a pointer to a member function (25).  This control
+# pins the three routes that the kind does not read.  The rule quarantine
+# gives its line for the raw pointer.
+
+compile gaps src/gaps.cpp stage=c
+exit gaps pass
+judge gaps
+finding gaps quarantine raw-pointer-object src/gaps.cpp:18:11 | raw

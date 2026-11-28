@@ -1,0 +1,16 @@
+# No cast of src/none.cpp gives a line of the kind downcast: a cast to a base
+# class, to a reference and to a pointer, an implicit conversion to a base
+# class at an offset, a cast to the class of its operand, a cast that adds
+# const, std::move, std::forward and a new-expression.  The header
+# include/forge/Mixin.h is a base file.  Its two templates cast a base class
+# to a derived class, and their instances for a class of the unit give no
+# line, because the base spells the cast.  The template read_unused has no
+# instance, so its two casts give no line: no program runs them, and the kind
+# reads no pattern.  The rule quarantine gives its lines for the raw pointers.
+
+compile none src/none.cpp stage=c
+exit none pass
+judge none
+finding none quarantine raw-pointer-object src/none.cpp:25:10 | upcast_pointer
+finding none quarantine raw-pointer-object src/none.cpp:25:33 | holder
+finding none quarantine raw-pointer-object src/none.cpp:41:9 | build

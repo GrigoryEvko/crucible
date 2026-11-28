@@ -1,0 +1,90 @@
+// The route of a reference to a base class in the form of the holder template
+// of foundation/core/Keyed.h.  The object that holds the holder derives from a
+// class with no holder.  A body of a door captures a reference to that base
+// class, casts it down, and gives the holder new storage while the door lends
+// an element of the storage of before.  No door takes a key in this form, so
+// the reference to the base class can be a local of the member function or a
+// parameter.
+#include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace planted {
+
+namespace core = ::foundation::core;
+
+[[nodiscard]] inline core::MaskedArray<std::uint64_t> fresh_storage(std::size_t count) noexcept {
+    return core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, count);
+}
+
+// A base class with no holder and no key.
+struct Counted {
+    std::uint64_t calls = 0;
+};
+
+struct TableBrand final {};
+
+class HeldTables final : public Counted {
+public:
+    HeldTables() noexcept { table_.replace(fresh_storage(8)); }
+
+    // The reference to the base class is a local of the member function.
+    [[nodiscard]] std::uint64_t write_slot() noexcept {
+        Counted& base = *this;
+        return table_.with_masked(0, [&base](std::uint64_t& slot) noexcept {
+            HeldTables& self = static_cast<HeldTables&>(base);
+            self.table_.replace(fresh_storage(8));
+            slot = 3;
+            return slot;
+        });
+    }
+
+    // The caller gives one object under two names.
+    [[nodiscard]] static std::uint64_t write_slot_through(HeldTables& held, Counted& base) noexcept {
+        return held.table_.with_masked(0, [&base](std::uint64_t& slot) noexcept {
+            HeldTables& self = static_cast<HeldTables&>(base);
+            self.table_.replace(fresh_storage(8));
+            slot = 3;
+            return slot;
+        });
+    }
+
+private:
+    core::Keyed<core::MaskedArray<std::uint64_t>, TableBrand> table_{};
+};
+
+// A first base class, so that Counted is not at the offset 0.
+struct Named {
+    std::uint64_t name = 0;
+};
+
+// The same holder with the base class at an offset: the cast changes the
+// address.
+class ShiftedTables final : public Named, public Counted {
+public:
+    ShiftedTables() noexcept { table_.replace(fresh_storage(8)); }
+
+    [[nodiscard]] static std::uint64_t write_slot_through(ShiftedTables& held, Counted& base) noexcept {
+        return held.table_.with_masked(0, [&base](std::uint64_t& slot) noexcept {
+            ShiftedTables& self = static_cast<ShiftedTables&>(base);
+            self.table_.replace(fresh_storage(8));
+            slot = 3;
+            return slot;
+        });
+    }
+
+private:
+    core::Keyed<core::MaskedArray<std::uint64_t>, TableBrand> table_{};
+};
+
+[[nodiscard]] inline std::uint64_t run_holder() noexcept {
+    HeldTables held{};
+    ShiftedTables shifted{};
+    return held.write_slot() + HeldTables::write_slot_through(held, held)
+         + ShiftedTables::write_slot_through(shifted, shifted);
+}
+
+}  // namespace planted

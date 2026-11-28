@@ -117,6 +117,40 @@
 //                       of a class to reflection and the check reads them, or
 //                       when the base admits no such friend on a class that
 //                       states synchronized{}.  KEY is the class and the friend
+//       downcast        a cast in a quarantined file that makes a pointer or a
+//                       reference to a class from a pointer or a reference to
+//                       one of its base classes: a static_cast, a
+//                       reinterpret_cast, a cast of C or a functional cast.
+//                       The target class holds a proof type or not.  A capture
+//                       gate of the base reads the type of each capture, and
+//                       the tree has no virtual function.  So a reference to a
+//                       base class reaches the object of the derived class only
+//                       through such a cast, and the gate cannot read that
+//                       object.  The kind reads each body that a build
+//                       compiles: a body that is no template, and each
+//                       instance of a template that a quarantined file
+//                       defines, where a cast to a template parameter has its
+//                       two classes.  A template with no instance in a build
+//                       gives no line, because no program runs its casts, and
+//                       the kind reads no pattern.  A cast of the base gives
+//                       no line, also in an instance of a base template for a
+//                       class of a quarantined file.  An upcast, a cast to the class of
+//                       the operand, a cast that adds const, std::move and
+//                       std::forward change no class, so they give no line.
+//                       KEY is BASE -> DERIVED, the two classes with no
+//                       cv-qualifier.  The line counts at the place of the
+//                       cast.  A cast in the initializer of a variable or of a
+//                       data member counts at the place of that object.  The
+//                       front end gives the conversion of a cast to a
+//                       reference no location: such a cast counts at the place
+//                       of the nearest expression with a location.  Two casts
+//                       of one statement with the same two classes give one
+//                       line.  The front end folds two casts of an address
+//                       through void in one expression into one conversion,
+//                       and the kind reads that conversion.  The kind does
+//                       not read a cast of a pointer to void that a variable
+//                       keeps and a cast of a pointer to member, which reach
+//                       the derived object too
 //     GCC keeps no tree of the explicit instantiations and of the sizeof of a
 //     raw allocation that a plugin can read.  At the
 //     end of the parse, an explicit instantiation of a class has the place of
@@ -250,6 +284,20 @@ struct RefinedParameter {
     const CiteRow* cite = nullptr;
 };
 
+// The places that one walk of a compiled body keeps for the casts to a
+// derived class.
+struct DowncastPlaces {
+    // The place of the variable or the data member whose initializer the walk
+    // reads, or UNKNOWN_LOCATION (walk_initializers).
+    location_t initialized = UNKNOWN_LOCATION;
+    // The conversion under the last null test with a location, and the place
+    // of that test.  A cast to a pointer of a derived class whose base class is
+    // not the first is a null test of the pointer with the location of the
+    // cast, and the conversion under it has none.
+    tree tested = NULL_TREE;
+    location_t tested_place = UNKNOWN_LOCATION;
+};
+
 struct BodyWalk {
     location_t last = UNKNOWN_LOCATION;
     // True while the walk reads a destructor registration of the front end,
@@ -268,6 +316,8 @@ struct BodyWalk {
     // from the statement that initializes it (the raw sizes).  The front end
     // keeps no initial value of a local whose initializer calls a function.
     std::unordered_map<tree, tree> local_initializers;
+    // The places of the casts to a derived class.
+    DowncastPlaces casts;
 };
 
 // The identifiers that the family compares, interned one time.
@@ -758,6 +808,148 @@ void check_unlocated_cast(tree conversion, location_t location) {
     record_route(Kind::route_pointer_cast, location, qualified_name(TYPE_MAIN_DECL(proof)));
 }
 
+// ── The casts to a derived class (the proof routes) ─────────────────────
+
+// The class that the pointer or the reference type TYPE names, with no
+// cv-qualifier, or null.  The element type stands for an array.
+tree pointed_class(tree type) {
+    if (type == NULL_TREE || (!TYPE_PTR_P(type) && !TYPE_REF_P(type))) {
+        return NULL_TREE;
+    }
+    tree object = strip_array_types(TREE_TYPE(type));
+    return object != NULL_TREE && CLASS_TYPE_P(object) ? TYPE_MAIN_VARIANT(object) : NULL_TREE;
+}
+
+// The two classes of a conversion of a compiled body that makes a pointer or
+// a reference to the class DERIVED from a pointer or a reference to BASE, one
+// of its base classes.  Returns false for each other node.  No implicit
+// conversion has that direction, so the source spells a cast there: a
+// static_cast, a reinterpret_cast, a cast of C or a functional cast.  The
+// operand keeps its own type, because the front end converts the address of
+// the base class, also after the offset of a base class that is not the
+// first.  A class with no base class is derived from none, which answers most
+// conversions before the lookup of the bases.  The lookup reads complete
+// classes only, so the test completes no class.
+bool is_downcast(tree node, tree& base, tree& derived) {
+    if (TREE_CODE(node) != NOP_EXPR && TREE_CODE(node) != CONVERT_EXPR && TREE_CODE(node) != VIEW_CONVERT_EXPR) {
+        return false;
+    }
+    derived = pointed_class(TREE_TYPE(node));
+    if (derived == NULL_TREE || !COMPLETE_TYPE_P(derived) || TYPE_BINFO(derived) == NULL_TREE
+        || BINFO_N_BASE_BINFOS(TYPE_BINFO(derived)) == 0) {
+        return false;
+    }
+    tree operand = TREE_OPERAND(node, 0);
+    if (operand == NULL_TREE) {
+        return false;
+    }
+    operand = tree_strip_any_location_wrapper(operand);
+    base = pointed_class(TREE_TYPE(operand));
+    return base != NULL_TREE && base != derived && COMPLETE_TYPE_P(base) && !is_null_pointer(operand)
+        && DERIVED_FROM_P(base, derived);
+}
+
+// The finding downcast at LOCATION, in a quarantined file only.  The entity
+// names the two classes and no instance of a template, so each instance of
+// one cast with the same two classes gives the same line.
+void record_downcast(tree base, tree derived, location_t location) {
+    Place place = route_place(location);
+    if (place.file_class != FileClass::quarantined || place.file == nullptr) {
+        return;
+    }
+    add_finding(Kind::route_downcast, nullptr, place,
+                std::string(kind_name(Kind::route_downcast)) + ": " + type_text(base) + " -> " + type_text(derived));
+}
+
+// A cast to a derived class at NODE, a node of a compiled body.  A cast in
+// the initializer of a variable or of a data member counts at the place of
+// that object.  Each other conversion counts at its own location, at the
+// place of its null test, or at LAST, the place of the nearest expression
+// with a location, when the front end gave it none.
+void check_downcast(tree node, location_t last, DowncastPlaces& places) {
+    if (TREE_CODE(node) == COND_EXPR) {
+        if (EXPR_HAS_LOCATION(node)) {
+            places.tested = TREE_OPERAND(node, 1);
+            places.tested_place = EXPR_LOCATION(node);
+        }
+        return;
+    }
+    tree base = NULL_TREE;
+    tree derived = NULL_TREE;
+    if (!is_downcast(node, base, derived)) {
+        return;
+    }
+    location_t place = last;
+    if (places.initialized != UNKNOWN_LOCATION) {
+        place = places.initialized;
+    } else if (EXPR_HAS_LOCATION(node)) {
+        place = EXPR_LOCATION(node);
+    } else if (node == places.tested) {
+        place = places.tested_place;
+    }
+    record_downcast(base, derived, place);
+}
+
+// The place of the object that the statement NODE initializes, when it is a
+// variable or a data member with a default member initializer, or
+// UNKNOWN_LOCATION.
+location_t initialized_place(tree node) {
+    tree target = TREE_OPERAND(node, 0);
+    if (target == NULL_TREE) {
+        return UNKNOWN_LOCATION;
+    }
+    if (VAR_P(target)) {
+        return DECL_SOURCE_LOCATION(target);
+    }
+    if (TREE_CODE(target) != COMPONENT_REF) {
+        return UNKNOWN_LOCATION;
+    }
+    tree field = TREE_OPERAND(target, 1);
+    return field != NULL_TREE && TREE_CODE(field) == FIELD_DECL && DECL_INITIAL(field) != NULL_TREE
+             ? DECL_SOURCE_LOCATION(field)
+             : UNKNOWN_LOCATION;
+}
+
+// The walk of the initializers at NODE of a compiled body, with the place of
+// their object in WALK.casts (the casts to a derived class).  The plugin reads
+// the initializer of one object more than one time, and the trees differ.
+// The event of a folded initializer gives the tree before the fold, also for
+// a variable of a function, and the walk of the body gives the tree after it.
+// The fold removes the location wrappers and moves a location, so the nodes
+// of one cast and the places near them differ.  Each constructor that uses a
+// default member initializer holds a copy of it.  So each cast of an
+// initializer counts at the place of its object, and one cast gives one line.
+// The walk reads the same nodes in the same sequence as the walk of the tree
+// does, and that walk then finds each node visited.  Complexity: linear in
+// the variables of a block.
+template <class Walk> void walk_initializers(tree node, Walk& walk, walk_tree_fn visit) {
+    auto walk_at = [&walk, visit](tree* root, location_t place) {
+        location_t const saved = walk.casts.initialized;
+        walk.casts.initialized = place;
+        cp_walk_tree(root, visit, &walk, walk.visited);
+        walk.casts.initialized = saved;
+    };
+    if (TREE_CODE(node) == BIND_EXPR) {
+        for (tree variable = BIND_EXPR_VARS(node); variable != NULL_TREE; variable = DECL_CHAIN(variable)) {
+            if (VAR_P(variable) && DECL_INITIAL(variable) != NULL_TREE) {
+                walk_at(&DECL_INITIAL(variable), DECL_SOURCE_LOCATION(variable));
+            }
+        }
+    } else if (TREE_CODE(node) == DECL_EXPR) {
+        // The walk of the tree reads the initializer of a temporary of the
+        // compiler at its declaration statement, and of no other variable.
+        if (tree variable = DECL_EXPR_DECL(node); VAR_P(variable) && DECL_ARTIFICIAL(variable)
+                                                  && !TREE_STATIC(variable) && DECL_INITIAL(variable) != NULL_TREE) {
+            walk_at(&DECL_INITIAL(variable), DECL_SOURCE_LOCATION(variable));
+        }
+    } else if (TREE_CODE(node) == INIT_EXPR) {
+        if (location_t place = initialized_place(node); place != UNKNOWN_LOCATION) {
+            walk_at(&TREE_OPERAND(node, 0), walk.casts.initialized);
+            walk_at(&TREE_OPERAND(node, 1), place);
+        }
+    }
+}
+
 // ── The casts into an enumeration (the rule quarantine) ─────────────────
 
 // True when TYPE is an enumeration with at least one enumerator and no mark
@@ -1034,11 +1226,15 @@ void check_empty_braces(tree node, location_t location) {
     }
 }
 
-// The walk of a tree that the walk of the bodies does not read for the casts
-// into an enumeration: the body of an instantiation of a template of a
-// quarantined file, and an initializer before a fold.
+// The walk of a tree that the walk of the bodies does not read: the body of
+// an instantiation of a template of a quarantined file, and an initializer
+// before a fold.  It gives the casts into an enumeration and the casts to a
+// derived class, which have the types of a template parameter only there.
 struct EnumCastWalk {
     location_t last = UNKNOWN_LOCATION;
+    hash_set<tree>* visited = nullptr;
+    // The places of the casts to a derived class.
+    DowncastPlaces casts;
 };
 
 tree visit_enum_cast(tree* node_pointer, int*, void* data) {
@@ -1050,6 +1246,7 @@ tree visit_enum_cast(tree* node_pointer, int*, void* data) {
     if (EXPR_P(node) && EXPR_HAS_LOCATION(node)) {
         walk.last = EXPR_LOCATION(node);
     }
+    check_downcast(node, walk.last, walk.casts);
     switch (TREE_CODE(node)) {
         case NOP_EXPR:
         case CONVERT_EXPR:
@@ -1061,16 +1258,21 @@ tree visit_enum_cast(tree* node_pointer, int*, void* data) {
             break;
         default:
             check_empty_braces(node, walk.last);
+            walk_initializers(node, walk, visit_enum_cast);
             break;
     }
     return NULL_TREE;
 }
 
-// Complexity: linear in the nodes of ROOT.
-void walk_enum_casts(tree* root, location_t location) {
+// INITIALIZED is the place of the object whose initializer ROOT is, or
+// UNKNOWN_LOCATION.  Complexity: linear in the nodes of ROOT.
+void walk_enum_casts(tree* root, location_t location, location_t initialized) {
+    hash_set<tree> visited;
     EnumCastWalk walk;
     walk.last = location;
-    cp_walk_tree_without_duplicates(root, visit_enum_cast, &walk);
+    walk.visited = &visited;
+    walk.casts.initialized = initialized;
+    cp_walk_tree(root, visit_enum_cast, &walk, &visited);
 }
 
 // The body of an instantiation whose template a quarantined file defines.
@@ -1081,20 +1283,29 @@ void check_instance_enum_casts(tree function) {
     if (DECL_SAVED_TREE(function) == NULL_TREE || !is_quarantined(location)) {
         return;
     }
-    walk_enum_casts(&DECL_SAVED_TREE(function), location);
+    walk_enum_casts(&DECL_SAVED_TREE(function), location, UNKNOWN_LOCATION);
 }
 
 // An initializer that the front end folds while it parses: its tree before the
-// fold keeps the cast and its location.
+// fold keeps the cast and its location.  The event also gives the initializer
+// of a variable of a function, which the walk of its body reads too, so a
+// cast to a derived class counts at the place of the object in the two walks
+// (walk_initializers).
 void on_folded_enum_cast(void* gcc_data, void*) {
     auto* data = static_cast<plugin_folded_initializer_data*>(gcc_data);
     if (data == nullptr || data->original == NULL_TREE || !is_quarantined(data->location)) {
         return;
     }
+    tree object = data->object;
+    bool const is_object = object != NULL_TREE && (VAR_P(object) || TREE_CODE(object) == FIELD_DECL);
     std::size_t const before = state.findings.size();
-    walk_enum_casts(&data->original, data->location);
-    if (state.findings.size() != before && data->object != NULL_TREE && VAR_P(data->object)) {
-        enum_cast_folded_variables.insert(DECL_UID(data->object));
+    walk_enum_casts(&data->original, data->location, is_object ? DECL_SOURCE_LOCATION(object) : UNKNOWN_LOCATION);
+    bool has_enum_cast = false;
+    for (std::size_t index = before; index < state.findings.size(); ++index) {
+        has_enum_cast = has_enum_cast || state.findings[index].kind == Kind::enum_cast;
+    }
+    if (has_enum_cast && object != NULL_TREE && VAR_P(object)) {
+        enum_cast_folded_variables.insert(DECL_UID(object));
     }
 }
 
@@ -2208,6 +2419,9 @@ void check_expression_rules(tree node, BodyWalk& walk) {
             }
             break;
     }
+    if (!walk.is_pattern) {
+        check_downcast(node, walk.last, walk.casts);
+    }
     switch (TREE_CODE(node)) {
         case NOP_EXPR:
         case CONVERT_EXPR:
@@ -2380,11 +2594,21 @@ tree visit_body_node(tree* node_pointer, int* walk_subtrees, void* data) {
             // binding of a Record, and the source spells no type there.
             if (is_capture_proxy(DECL_EXPR_DECL(node))) {
                 *walk_subtrees = 0;
+            } else if (!walk.is_pattern) {
+                walk_initializers(node, walk, visit_body_node);
             }
             return NULL_TREE;
         case BIND_EXPR:
             for (tree variable = BIND_EXPR_VARS(node); variable != NULL_TREE; variable = DECL_CHAIN(variable)) {
                 check_local_decl(variable, walk);
+            }
+            if (!walk.is_pattern) {
+                walk_initializers(node, walk, visit_body_node);
+            }
+            return NULL_TREE;
+        case INIT_EXPR:
+            if (!walk.is_pattern) {
+                walk_initializers(node, walk, visit_body_node);
             }
             return NULL_TREE;
         case LAMBDA_EXPR:
