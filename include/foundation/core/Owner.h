@@ -373,12 +373,43 @@ struct PartPath final {
 
 // True when the end of a live object of the type runs no code that a class outside
 // the owner core writes, or, for a move, when the move and the end of a moved-from
-// object run none.  An owner on the core, a trivial type, and a class that leaves
-// each of its parts to such a type.  A type that the walk is inside of, as the
-// element of a tree is, adds no code of its own.  The end of a type that is only
-// declared can be code, so the walk finds code there and reads no trait of it.  The
-// owner then refuses the end with its own message.  Complexity: O(parts).
+// object run none.  An owner on the core, a trivial type, a class of the base that
+// states the type of its code (stated_code_of_), and a class that leaves each of
+// its parts to such a type.  A type that the walk is inside of, as the element of a
+// tree is, adds no code of its own.  The end of a type that is only declared can be
+// code, so the walk finds code there and reads no trait of it.  The owner then
+// refuses the end with its own message.  Complexity: O(parts).
 [[nodiscard]] consteval bool runs_no_code_(std::meta::info spelled, bool is_move, PartPath const* outer);
+
+// The type that a class states in its public member type runs_code_of, or the
+// null reflection.  The statement says that the move of the class runs the move
+// of that type and the end of a moved-from one, that the end of the class runs
+// the end of a live one, and that the class runs no other code of a caller.  The
+// walk trusts the statement only on a class of the base, as it trusts the core,
+// and only when the type is a template argument of the class, so the statement
+// names a type that the class holds.  Otherwise the walk reads the class by its
+// parts, and a written move or end is code.  The statement is public, so the walk
+// reads no private member.  Complexity: O(members + arguments).
+[[nodiscard]] consteval std::meta::info stated_code_of_(std::meta::info type) {
+    if (!::foundation::reflect::is_class_of_the_base_(type) || !std::meta::has_template_arguments(type)) {
+        return std::meta::info{};
+    }
+    auto const members = std::meta::members_of(type, std::meta::access_context::unprivileged());
+    for (std::size_t index = 0; index < members.size(); ++index) {
+        if (!::foundation::reflect::has_identifier_named(members[index], "runs_code_of")) {
+            continue;
+        }
+        std::meta::info const stated = std::meta::dealias(members[index]);
+        auto const arguments = std::meta::template_arguments_of(type);
+        for (std::size_t position = 0; position < arguments.size(); ++position) {
+            if (std::meta::is_type(arguments[position]) && std::meta::dealias(arguments[position]) == stated) {
+                return stated;
+            }
+        }
+        return std::meta::info{};
+    }
+    return std::meta::info{};
+}
 
 // True when the release of an owner state runs no code of an element: the state
 // states the member runs_element_code as false, or it names the type of the elements
@@ -421,6 +452,9 @@ consteval bool runs_no_code_(std::meta::info spelled, bool is_move, PartPath con
     auto const everything = std::meta::access_context::unchecked();
     auto const bases = std::meta::bases_of(type, everything);
     PartPath const here{type, outer};
+    if (std::meta::info const stated = stated_code_of_(type); stated != std::meta::info{}) {
+        return runs_no_code_(stated, is_move, &here);
+    }
     if (is_bare_owner_(type)) {
         std::meta::info const core = std::meta::dealias(std::meta::type_of(bases[0]));
         return is_move || releases_no_code_(std::meta::template_arguments_of(core)[0], &here);

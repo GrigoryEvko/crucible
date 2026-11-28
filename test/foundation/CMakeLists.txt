@@ -3559,6 +3559,16 @@ foundation_neg_compile_test(neg_core_identity_ordered
 foundation_neg_compile_test(neg_core_identity_from_integer
   "constexpr foundation::core::Identity::Identity\\([a-z_:0-9]+\\). is private within this context"
   "declared private here")
+# The walk of MoveRunsCode trusts the statement of the type of the code of a
+# class only on a class of the base, and only for a template argument of the
+# class: a statement outside the base and a statement of another type are no
+# statement, and a written move stays code.
+foundation_neg_compile_test(neg_core_runs_code_of_outside_the_base
+  "neg_core_runs_code_of_outside_the_base\\.cpp:[0-9]+:[0-9]+: error: static assertion failed"
+  "a statement outside the base makes a written move no code")
+foundation_neg_compile_test(neg_core_runs_code_of_names_no_argument
+  "neg_core_runs_code_of_names_no_argument\\.cpp:[0-9]+:[0-9]+: error: static assertion failed"
+  "a statement of a type that the class does not hold makes a written move no code")
 foundation_test(test_core_box)
 # A node that holds a Box of its own type compiles and builds, in each order of
 # the first question of a unit (box_self_node.h).  GCC keeps the results of

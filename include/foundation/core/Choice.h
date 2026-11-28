@@ -3081,7 +3081,10 @@ public:
 //   then find no payload.  A fill, an assignment, a move and the end of the Option
 //   end the process, because the outer door works on the storage.  A payload whose
 //   move and end run no code of a caller (MoveRunsCode and EndRunsCode) takes no
-//   such lend.
+//   such lend.  The move of the slot runs the move of the payload and the end of
+//   the moved-from payload, and the end of the slot runs the end of a live payload.
+//   So the slot states T as the type of its code (runs_code_of), and the walk of
+//   MoveRunsCode (foundation/core/Owner.h) reads the slot as its payload.
 template <class T>
 class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionForm::owning> {
     static constexpr std::size_t word_width_ = alignof(T) < 8 ? alignof(T) : 8;
@@ -3186,6 +3189,10 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionFor
     }
 
 public:
+    // The type of the code of the move and of the end of the slot (the code of a
+    // payload).
+    using runs_code_of = T;
+
     constexpr OptionSlot() noexcept = default;
 
     template <class U>

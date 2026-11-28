@@ -311,6 +311,38 @@ struct OnlyDeclared;
 static_assert(MoveRunsCode<OnlyDeclared> && EndRunsCode<OnlyDeclared> && !BareOwner<OnlyDeclared>);
 static_assert(RunsElementCode<StateOfElements<OnlyDeclared>> && EndRunsCode<OwnerOfElements<OnlyDeclared>>);
 static_assert(!MoveRunsCode<OwnerOfElements<OnlyDeclared>>);
+// A class of the base that states a template argument as the type of its code
+// (stated_code_of_) reads as that type, also with a written move and end.  A
+// statement that names no template argument is no statement, so the class
+// reads by its parts, and its written move is code.
+template <class T>
+struct StatesItsCode {
+    using runs_code_of = T;
+    StatesItsCode() noexcept = default;
+    StatesItsCode(StatesItsCode&&) noexcept {}
+    ~StatesItsCode() {}
+};
+template <class T>
+struct StatesAnotherType {
+    using runs_code_of = int;
+    StatesAnotherType() noexcept = default;
+    StatesAnotherType(StatesAnotherType&&) noexcept {}
+};
+static_assert(!MoveRunsCode<StatesItsCode<int>> && !EndRunsCode<StatesItsCode<int>>);
+static_assert(!MoveRunsCode<StatesItsCode<QuietCheckOwner>> && !EndRunsCode<StatesItsCode<QuietCheckOwner>>);
+static_assert(MoveRunsCode<StatesItsCode<ClassWithMove>> && !EndRunsCode<StatesItsCode<ClassWithMove>>);
+static_assert(MoveRunsCode<StatesItsCode<ClassWithEnd>> && EndRunsCode<StatesItsCode<ClassWithEnd>>);
+static_assert(MoveRunsCode<StatesAnotherType<long>> && !EndRunsCode<StatesAnotherType<long>>);
+// The walk reads only a public statement, so a private one is no statement.
+template <class T>
+struct StatesItsCodeInPrivate {
+    StatesItsCodeInPrivate() noexcept = default;
+    StatesItsCodeInPrivate(StatesItsCodeInPrivate&&) noexcept {}
+
+private:
+    using runs_code_of = T;
+};
+static_assert(MoveRunsCode<StatesItsCodeInPrivate<int>> && !EndRunsCode<StatesItsCodeInPrivate<int>>);
 
 // The home holds the two states above and the states of each owner header
 // that the unit includes, because the walk units compile this file after

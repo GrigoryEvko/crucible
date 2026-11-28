@@ -202,6 +202,31 @@ static_assert(!std::is_copy_constructible_v<Option<Owner>>);
 static_assert(!std::is_copy_assignable_v<Option<Owner>>);
 static_assert(std::is_nothrow_move_assignable_v<Option<Owner>>);
 
+// An owning Option states its payload as the type of its code (the code of a
+// payload), so the walk of MoveRunsCode and EndRunsCode reads the Option as its
+// payload: a bare owner, a payload with a written move, a payload with a written
+// end, and a payload with the two.
+struct MovesWithCode {
+    int handle = 0;
+    constexpr MovesWithCode() noexcept = default;
+    constexpr MovesWithCode(MovesWithCode&& other) noexcept : handle{other.handle} { other.handle = 0; }
+};
+struct EndsWithCode {
+    int handle = 0;
+    constexpr EndsWithCode() noexcept = default;
+    constexpr EndsWithCode(EndsWithCode&&) noexcept = default;
+    constexpr ~EndsWithCode() {}
+};
+template <class T>
+inline constexpr bool reads_as_payload =
+    option_form_of<T> == OptionForm::owning
+    && MoveRunsCode<Option<T>> == MoveRunsCode<T> && EndRunsCode<Option<T>> == EndRunsCode<T>;
+static_assert(reads_as_payload<NumberOwner> && reads_as_payload<MovesWithCode>);
+static_assert(reads_as_payload<EndsWithCode> && reads_as_payload<Owner>);
+static_assert(!MoveRunsCode<Option<NumberOwner>> && !EndRunsCode<Option<NumberOwner>>);
+static_assert(MoveRunsCode<Option<MovesWithCode>> && !EndRunsCode<Option<MovesWithCode>>);
+static_assert(MoveRunsCode<Option<EndsWithCode>> && EndRunsCode<Option<EndsWithCode>>);
+
 // The payload gate.
 static_assert(ChoicePayload<int>);
 static_assert(ChoicePayload<Owner>);
