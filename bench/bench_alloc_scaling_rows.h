@@ -230,8 +230,6 @@
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Keyed.h>
-#include <foundation/core/KeyedArray.h>
-#include <foundation/core/KeyedMint.h>
 #include <foundation/core/Philox.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/effects/Effect.h>
@@ -537,15 +535,13 @@ struct BaseAdapter {
     // before its first write.  The barrier after each write keeps each store
     // in the code.  Only cache-scratch writes a block again, and its blocks
     // have the natural alignment.  The block lends its byte in place only
-    // through a keyed holder (foundation/core/KeyedArray.h), so the door
-    // holds the block in a holder of a fresh brand for the loop and then
-    // takes it back.
+    // through a holder (foundation/core/Keyed.h), so the door holds the block
+    // in a local holder for the loop and then takes it back.
     [[gnu::always_inline]] static void rewrite(Written<BlockAlignment::natural>& block, Stamp stamp) noexcept {
-        auto [bytes, key] = ::foundation::core::mint_keyed_owner(
-            ::foundation::core::keyed_heap_array_owner<std::uint8_t, alignment_bytes(BlockAlignment::natural)>,
-            std::move(block));
+        struct RewriteBrand final {};
+        ::foundation::core::Keyed<Written<BlockAlignment::natural>, RewriteBrand> bytes{std::move(block)};
         bytes.with_element(
-            key, 0,
+            0,
             [stamp] [[gnu::always_inline]] (std::uint8_t& first) noexcept {
                 for (std::uint32_t write = 0; write < kRewrites; ++write) {
                     first = byte_of(stamp);
@@ -553,7 +549,7 @@ struct BaseAdapter {
                 }
             },
             [] noexcept { ::fixy::fatal("a Written block holds at least 16 bytes"); });
-        block = bytes.take(std::move(key));
+        block = bytes.take();
     }
 
     template <BlockAlignment Align>
@@ -2364,10 +2360,10 @@ struct RoundWorkload {
     // The ops of the thread of a slot in a round, with the tally of the slot.
     static void run_round_with(Shared& shared, bench::ThreadSlot slot, Tally& tally) noexcept {
         Draws draws{Kind, bench::ThreadSlot{static_cast<std::uint32_t>(slot.raw() + shared.round * kMaxThreads)}};
-        // The live blocks of the thread lend a block in place only with the
-        // key of a holder of a fresh brand (foundation/core/KeyedArray.h).
-        auto [local, key] = ::foundation::core::mint_keyed_owner(
-            ::foundation::core::keyed_masked_array_owner<::fixy::Option<Block>>, make_blocks());
+        // The live blocks of the thread lend a block in place only through
+        // a holder (foundation/core/Keyed.h).
+        struct LiveBrand final {};
+        ::foundation::core::Keyed<Blocks, LiveBrand> local{make_blocks()};
         if constexpr (Kind == RowKind::mstress) {
             std::uint32_t const from = static_cast<std::uint32_t>((slot.raw() + shared.round) % shared.threads.raw());
             const ::fixy::Index<2> taken_bank =
@@ -2377,12 +2373,12 @@ struct RoundWorkload {
         }
         for (std::uint32_t replace = 0; replace < kReplaces; ++replace) {
             std::uint32_t const draw = draws.next();
-            local.with_masked(key, draw, [&tally, draw](::fixy::Option<Block>& held) noexcept {
+            local.with_masked(draw, [&tally, draw](::fixy::Option<Block>& held) noexcept {
                 if (held.is_some()) give_block<A>(tally, std::move(held).expect("the test above found a block"));
                 held = ::fixy::Option<Block>::some(take_block<A>(tally, uniform_bytes<16, 1008>(draw >> 8)));
             });
         }
-        Blocks live = local.take(std::move(key));
+        Blocks live = local.take();
         if constexpr (Kind == RowKind::mstress) {
             const ::fixy::Index<2> given_bank =
                 ::fixy::Index<2>::check(shared.round % 2).expect("a round modulo two is below two");
