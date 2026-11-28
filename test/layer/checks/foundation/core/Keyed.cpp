@@ -63,6 +63,20 @@ static_assert(HoldsHeapArray<HeapArray<int>> && !HoldsHeapArray<MaskedArray<int>
 static_assert(HoldsMaskedArray<MaskedArray<int>> && !HoldsMaskedArray<FixedArray<int, 4>>);
 static_assert(HoldsFixedArray<FixedArray<int, 4>> && !HoldsFixedArray<HeapArray<int>>);
 
+// The owner type is the first argument of a holder, and the requires clause of
+// a heap array holds the facts of its element and of its alignment.  So a
+// holder of a heap array of a const element, or of an alignment that is no
+// power of two, names no type.
+template <class T, std::size_t Align, class Brand>
+concept NamesHeapHolder = requires { typename Keyed<HeapArray<T, Align>, Brand>; };
+template <class T, std::size_t Align, class Brand>
+concept NamesMaskedHolder = requires { typename Keyed<MaskedArray<T, Align>, Brand>; };
+static_assert(NamesHeapHolder<int, alignof(int), CheckBrand> && NamesMaskedHolder<int, alignof(int), CheckBrand>);
+static_assert(!NamesHeapHolder<int const, alignof(int), CheckBrand>
+              && !NamesMaskedHolder<int const, alignof(int), CheckBrand>);
+static_assert(!NamesHeapHolder<int, 3, CheckBrand> && !NamesMaskedHolder<int, 3, CheckBrand>);
+static_assert(!NamesHeapHolder<int, 1, CheckBrand> && NamesHeapHolder<int, 64, CheckBrand>);
+
 // The reads give const elements.
 static_assert(std::is_same_v<decltype(std::declval<Words&>().view()), View<int const>>);
 static_assert(std::is_same_v<decltype(std::declval<Line&>().view()), View<int const, 4>>);
@@ -109,6 +123,13 @@ static_assert(LendsRun<Line, WritesRun> && !LendsRun<Words, WritesRun> && !Lends
 // A const holder lends nothing that a body writes.
 static_assert(!LendsPosition<Words const, WriteWord> && !LendsMasked<Table const, WriteWord>);
 static_assert(!LendsIndex<Line const, WriteWord> && !LendsRun<Line const, WritesRun>);
+// The control of LendsPosition and LendsMasked: the element door of an array
+// lends an element of Atomic cells in place, and a plain element only through
+// its holder.
+inline constexpr auto write_cell = [](Atomic<int>& cell) noexcept { cell.store_release(2); };
+using WriteCell = decltype(write_cell);
+static_assert(LendsPosition<HeapArray<Atomic<int>>, WriteCell> && LendsMasked<MaskedArray<Atomic<int>>, WriteCell>);
+static_assert(!LendsPosition<HeapArray<int>, WriteWord> && !LendsMasked<MaskedArray<int>, WriteWord>);
 // No door takes a key.
 template <class Holder, class Key, class Body>
 concept LendsMaskedWithKey =
@@ -166,6 +187,9 @@ struct CallReachingRunBody {
     template <class Run>
     void operator()(Run /*run*/) const noexcept {}
 };
+// The walk of the key finds no LoanKey in the two bodies, so the gate of an
+// erased object is the gate that refuses them.
+static_assert(ReachesNoLoanKey<AddressReachingBody, CheckBrand> && ReachesNoLoanKey<CallReachingBody, CheckBrand>);
 static_assert(!LendsMasked<Table, AddressReachingBody> && !LendsMasked<Table, CallReachingBody>);
 static_assert(!LendsPosition<Words, AddressReachingBody> && !LendsPosition<Words, CallReachingBody>);
 static_assert(!LendsIndex<Line, AddressReachingBody> && !LendsIndex<Line, CallReachingBody>);

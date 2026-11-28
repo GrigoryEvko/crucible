@@ -17,8 +17,9 @@
 //   MaskedArray       view, at_masked          none                            none         flow_kind       agrees
 //   FixedHeapArray    view, cursor, at         none                            none         flow_kind       agrees
 //   HeapText          view, cursor             none                            none         flow_kind       agrees
-//   KeyedHeapArray    view, cursor, get        replace, take                   none         flow_kind       open
-//   KeyedMaskedArray  view, at_masked          replace, take                   none         flow_kind       open
+//   Keyed, heap       view, cursor, get        replace, take                   none         flow_kind       open
+//   Keyed, masked     view, at_masked          replace, take                   none         flow_kind       open
+//   Keyed, fixed      view, at                 none (writes are in place)      none         flow_kind       agrees
 //   FixedList         view, cursor, get        append, insert, set, exchange,  none         flow_kind       open
 //                                              remove, take_last, clear, drain
 //   SlotMap           get(key), cursor, keys   insert, remove                  none         flow_kind       open
@@ -50,11 +51,14 @@
 //   An owner of the layer fixy has its row as a pin in the check file of its
 //   own header, because this file names only the layer foundation.
 //
+// The three rows Keyed are the holder template of foundation/core/Keyed.h with
+// a HeapArray, a MaskedArray and a FixedArray as its owner.
+//
 // Open rows
-//   KeyedHeapArray, KeyedMaskedArray and AlignedBytes give a borrow out
-//   beside a door that frees the storage.  A FixedList gives a borrow out
-//   beside doors that end an element in storage that stays, and a SlotMap
-//   gives one beside remove, which ends an element.
+//   A holder Keyed of a HeapArray or of a MaskedArray, and AlignedBytes, give
+//   a borrow out beside a door that frees the storage.  A FixedList gives a
+//   borrow out beside doors that end an element in storage that stays, and a
+//   SlotMap gives one beside remove, which ends an element.
 //   The row of a FixedList has a limit: its storage stays, but an element can
 //   own heap storage.  The end of such an element frees that storage, so a
 //   borrow that reaches it through the element then names freed memory.
@@ -84,7 +88,7 @@
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/Grow.h>
-#include <foundation/core/KeyedArray.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/List.h>
 #include <foundation/core/LiveList.h>
 #include <foundation/core/LoanKeyTrait.h>
@@ -166,8 +170,9 @@ using Heap = HeapArray<int>;
 using Masked = MaskedArray<int>;
 using FixedHeap = FixedHeapArray<int, 4>;
 using Frozen = HeapText;
-using KeyedWords = KeyedHeapArray<int, RowBrand>;
-using KeyedTable = KeyedMaskedArray<int, RowBrand>;
+using KeyedWords = Keyed<HeapArray<int>, RowBrand>;
+using KeyedTable = Keyed<MaskedArray<int>, RowBrand>;
+using KeyedLine = Keyed<FixedArray<int, 4>, RowBrand>;
 using List = FixedList<int, 4>;
 using Map = SlotMap<int, MapTag, MapBrand, std::uint32_t>;
 using Bytes = ::foundation::AlignedBytes;
@@ -205,11 +210,21 @@ static_assert(holds_row<FixedHeap>(LendClass::gives_out, StorageMark::none, Lend
 static_assert(GivesView<Frozen> && GivesCursor<Frozen> && !GivesElement<Frozen> && !GivesMaskedElement<Frozen>);
 static_assert(holds_row<Frozen>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
 
-// The open rows.  A keyed holder carries the mark of a keyed owner, and its
-// read verbs take no key: replace and take free the storage below a View.
+// A holder Keyed of a FixedArray gives a View and an element at a proven
+// index.  No door of it frees or moves its storage: the check file of
+// foundation/core/Keyed.h pins that it has no replace and no take.
+static_assert(GivesView<KeyedLine> && !GivesCursor<KeyedLine> && !GivesElement<KeyedLine>
+              && !GivesMaskedElement<KeyedLine>);
+static_assert(requires(KeyedLine const& line) { line.at(index<0>()); });
+static_assert(holds_row<KeyedLine>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+
+// The open rows.  A holder Keyed carries the mark of a keyed owner.  The read
+// verbs of a holder of a heap array give a borrow out, and replace and take
+// free the storage below a View.
 static_assert(GivesView<KeyedWords> && GivesCursor<KeyedWords> && GivesElement<KeyedWords>
               && !GivesMaskedElement<KeyedWords>);
-static_assert(is_keyed_owner<KeyedWords> && is_keyed_owner<KeyedTable> && !is_keyed_owner<Heap>);
+static_assert(is_keyed_owner<KeyedWords> && is_keyed_owner<KeyedTable> && is_keyed_owner<KeyedLine>
+              && !is_keyed_owner<Heap>);
 static_assert(holds_row<KeyedWords>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::open));
 
 static_assert(GivesView<KeyedTable> && !GivesCursor<KeyedTable> && !GivesElement<KeyedTable>
@@ -309,8 +324,8 @@ static_assert(holds_row<Table>(LendClass::gives_out, StorageMark::none, LendStep
 // The roster: one instance of each owner kind with a pin.
 template <class... Owners>
 struct LendRoster final {};
-using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, KeyedWords, KeyedTable, List, Map, Bytes, Small,
-                          Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed, Holed, Table>;
+using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, KeyedWords, KeyedTable, KeyedLine, List, Map, Bytes,
+                          Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed, Holed, Table>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as
