@@ -34,8 +34,10 @@
 // The header also holds each reason that more than one door family gives for
 // a fact of its own: a result that does not leave the frame
 // (CRUCIBLE_FRAME_RESULT_REFUSAL), a body that reaches a key of its owner
-// (CRUCIBLE_KEY_REACHING_FRAME_REFUSAL, CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL)
-// and an owner that the caller did not move (CRUCIBLE_NAMED_OWNER_REFUSAL).
+// (CRUCIBLE_KEY_REACHING_FRAME_REFUSAL, CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL),
+// a body or an element that reaches an erased object
+// (CRUCIBLE_ERASED_BODY_REFUSAL, CRUCIBLE_ERASED_ELEMENT_REFUSAL) and an owner
+// that the caller did not move (CRUCIBLE_NAMED_OWNER_REFUSAL).
 
 #include <foundation/Linear.h>
 #include <foundation/core/CaptureStore.h>
@@ -112,6 +114,20 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
 #define CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL                                                                       \
     "a body of a keyed element door reaches a LoanKey of the brand of its owner, so code in the body could give a " \
     "second reference to the element: capture only what the body reads, and keep the key with the caller"
+
+// The reason of the erasure twin of a door of a keyed holder: the body reaches
+// an erased object (ReachesNoErasedObject of foundation/core/Frame.h).
+#define CRUCIBLE_ERASED_BODY_REFUSAL                                                                                 \
+    "a body of a door of a keyed holder reaches an erased object, such as a CallRef, an ErasedAddress or a pointer " \
+    "to void, so the gate cannot read what the body reaches through it, and code behind it could open a second "     \
+    "frame of the owner: capture the typed object, or call the erased object before the door"
+
+// The reason of the element check of a keyed holder: the element reaches an
+// erased object.
+#define CRUCIBLE_ERASED_ELEMENT_REFUSAL                                                                            \
+    "the element of a keyed holder reaches an erased object, such as a CallRef, an ErasedAddress or a pointer to " \
+    "void, so a body could get the holder back from the element that its door lends: keep an erased object "       \
+    "outside a keyed holder"
 
 // The reason of the twin of a free frame door for an owner that the caller
 // names or holds as const (MovedOwner).

@@ -186,8 +186,31 @@
 //   read, such as an incomplete class behind a pointer.  So a body reaches no
 //   key, and a function that the body calls gets only what the body gives it.
 //   No code inside the body thus opens a second frame of an owner of the brand.
-//   A value behind type erasure, such as a void pointer, hides its type from the
-//   walk.  The quarantine refuses such a pointer outside the base.
+//   A value behind type erasure hides its type from the walk (the erased
+//   object).
+//
+// Erased object
+//   A pointer to void names no class.  An ErasedAddress and a CallRef of
+//   foundation/core/CallRef.h hold one, and they give the object behind it
+//   back with no cast: restore<T>() gives it as a typed object, and the call of
+//   a CallRef runs it.  The walk of the gate reads nothing behind such a
+//   pointer.  So a body that captures one can reach the owner of its frame, and
+//   so can a body whose door lends it one as the element of the owner.  A door
+//   of a keyed holder (foundation/core/KeyedArray.h) thus refuses a body, and
+//   a holder refuses an element, that reaches a pointer to void at a depth
+//   (ReachesNoErasedObject).  The walk is fail-closed: each pointer to void
+//   refuses, also in a class of the base.
+//
+//   A class of the base whose own pointer to void names bytes of data, and no
+//   object of the program, states names_data_bytes{}, as a RunAddress of
+//   foundation/core/DataAddress.h does.  The walk reads the own pointers of
+//   such a class as no erased object.  It trusts the statement only on a class
+//   of the base with no public member function that can give an object back.
+//
+//   A pointer to a function and a pointer to member are no erased object.  A
+//   function type names each type that the function takes, and a function
+//   holds no object.  A pointer to bytes and an address in an integer are
+//   outside this rule.
 //
 // Brand of a key
 //   A mint gives the fresh brand of its call site (CRUCIBLE_FRESH_BRAND), so
@@ -237,7 +260,10 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/KeyWalk.h>
 #include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/TypeParts.h>
+#include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstddef>
@@ -600,5 +626,156 @@ template <class Root, class Brand>
 concept BorrowsNoKeyOwner =
     ReachesNoLoanKey<Root, Brand>
     && !detail::reaches_borrowed_key_owner_(^^std::remove_cvref_t<Root>, std::meta::dealias(^^Brand));
+
+// The statement of a class of the base whose own pointers to void name bytes
+// of data, such as the run of a tensor, and no object of the program (the
+// erased object).  No door of the class gives an object back from such a
+// pointer.  The walk of an erased object trusts the statement only on a class
+// of the base with no public member function that can give an object back
+// (states_data_bytes_).  The check file of the header of the class pins the
+// statement, and that no friend of the class gives an object back.
+struct names_data_bytes final {};
+
+namespace detail {
+
+// True when a public member function of the class can give an object back: a
+// member function template that is no constructor, or a member function whose
+// result is a pointer, or a reference to a type other than the class.  The
+// read takes the public members alone.  A friend is no member, so the check
+// file of the class answers for each friend.  Complexity: linear in the
+// members of the class, at compile time only.
+[[nodiscard]] consteval bool gives_object_back_(std::meta::info type) {
+    std::vector<std::meta::info> const members = std::meta::members_of(type, std::meta::access_context::unprivileged());
+    for (std::size_t index = 0; index < members.size(); ++index) {
+        std::meta::info const member = members[index];
+        if (std::meta::is_constructor_template(member)) continue;
+        if (std::meta::is_function_template(member)) return true;
+        if (!std::meta::is_function(member) || std::meta::is_constructor(member) || std::meta::is_destructor(member)) {
+            continue;
+        }
+        std::meta::info const result = std::meta::dealias(std::meta::return_type_of(member));
+        if (std::meta::is_pointer_type(result)) return true;
+        if (std::meta::is_reference_type(result) && ::foundation::reflect::bare_type(result) != type) return true;
+    }
+    return false;
+}
+
+// True for a class that states names_data_bytes{}, when the walk trusts the
+// statement: the class is a class of the base, and no public member function
+// of it can give an object back.
+[[nodiscard]] consteval bool states_data_bytes_(std::meta::info type) {
+    return ::foundation::reflect::carries_annotation(type, ^^names_data_bytes)
+        && ::foundation::reflect::is_class_of_the_base_(type) && !gives_object_back_(type);
+}
+
+// The kept answer of states_data_bytes_ for one class.
+template <class Class>
+inline constexpr bool states_data_bytes_v = states_data_bytes_(^^Class);
+
+// The class that a pointer to a class with a trusted statement converts to,
+// and a pointer to no other class.
+struct DataBytesTest final {
+    template <class Class>
+        requires(states_data_bytes_v<Class>)
+    consteval DataBytesTest(Class*) noexcept {}
+};
+
+// The predicate "a value of the root reaches an erased object" (the erased
+// object), on the walk engine of foundation/core/TypeWalk.h.  A hit is a
+// pointer to void.
+//
+// What a node lists
+//   - A pointer gives its target, and an array its element.  A pointer to a
+//     function, a function type and a pointer to member give nothing: they
+//     name types and hold no object.
+//   - A class or a union gives each base and each member, also the ones that
+//     the kept parts of a borrow and of an owner hide, so the walk reads the
+//     target of the pointer of a View and the elements of a HeapArray.  A
+//     member by reference gives its referent.
+//   - A class that is not plain gives each type argument too, as the walk of
+//     the keys does (foundation/core/KeyWalk.h): such a class can hold a value
+//     of an argument in bytes of its own, with no member of that type.
+//   - A plain class holds no pointer to an object at any depth
+//     (foundation/core/TypeParts.h), so it is free with no walk.
+//   - A pointer to void that a class holds as its own member is a hit, unless
+//     the class states names_data_bytes{} and the walk trusts the statement.
+//     The statement speaks for a member that is a pointer, and for no array of
+//     pointers.  The class of a closure states nothing.
+//
+// A class that the walk cannot read stops the build at the door of the engine.
+// A door asks this predicate after the gate of the keys, which refuses each
+// such class first.
+struct ReachesErasedObject {
+    static constexpr WalkRegion reached = WalkRegion::first;
+
+    [[nodiscard]] static consteval bool is_void_pointer_(std::meta::info type) {
+        return std::meta::is_pointer_type(type) && std::meta::is_void_type(std::meta::remove_pointer(type));
+    }
+
+    [[nodiscard]] static consteval bool is_plain_node_(WalkNode const& node) {
+        return is_class_or_union_(node.type) && node.may_read && !is_closure_class_(node.type)
+            && is_plain_class_(node.type);
+    }
+
+    [[nodiscard]] consteval bool is_free(WalkNode const& node) const { return is_plain_node_(node); }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        std::meta::info const type = node.type;
+        if (std::meta::is_pointer_type(type)) {
+            std::meta::info const target = std::meta::remove_pointer(type);
+            if (std::meta::is_void_type(target)) return true;
+            if (!std::meta::is_function_type(target)) walk.push_reached(target, reached);
+            return false;
+        }
+        if (std::meta::is_array_type(type)) {
+            walk.push_reached(std::meta::remove_all_extents(type), reached);
+            return false;
+        }
+        if (!is_class_or_union_(type) || is_plain_node_(node)) return false;
+        bool const is_closure = is_closure_class_(type);
+        if (!is_closure) {
+            TypeParts const parts = walk.open(node);
+            if (walk.is_stopped()) return true;
+            PartRun const run = parts.run();
+            for (std::size_t index = 0; index < parts.argument_count; ++index) {
+                TypePart const part = run[index];
+                if (!std::meta::is_function_type(part.type)) walk.push_reached(part.type, reached);
+            }
+        }
+        HeldRun const held = walk.held_parts(node);
+        if (walk.is_stopped()) return true;
+        bool has_own_pointer = false;
+        for (std::size_t index = 0; index < held.size(); ++index) {
+            TypePart const part = held[index];
+            if (part.has(PartFact::was_reference)) {
+                walk.push_reached(part.type, reached);
+                continue;
+            }
+            if (is_void_pointer_(part.type)) {
+                has_own_pointer = true;
+            } else {
+                walk.push_held(part, reached);
+            }
+        }
+        if (!has_own_pointer) return false;
+        return is_closure || !std::meta::is_convertible_type(std::meta::add_pointer(type), ^^DataBytesTest);
+    }
+};
+
+}  // namespace detail
+
+// True when no value of Root reaches an erased object (the erased object): no
+// part of it, by value, through a reference, a pointer, a borrow or a type
+// argument, at each depth, is a pointer to void, apart from the own pointers
+// of a class of the base that states names_data_bytes{}.  A door of a keyed
+// holder asks it of its body after the gate of the keys, and a keyed holder
+// asks it of its element.  The concept takes the type alone, so the compiler
+// keeps one answer for each body type.  The answer of a closure is the union
+// of the kept answers of its captures, and each other root has one kept answer
+// in a unit.  Complexity: linear in the distinct types that Root reaches, at
+// compile time only.
+template <class Root>
+concept ReachesNoErasedObject = detail::is_clear_named_root_<detail::ReachesErasedObject>(
+    ^^std::remove_cvref_t<Root>, detail::ReachesErasedObject::reached);
 
 }  // namespace foundation::core

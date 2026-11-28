@@ -1200,6 +1200,9 @@ inline constexpr StatedZero kZeros[] = {
      "nothing"},
     {^^::foundation::core::stated_address,
      "the mark of a class whose void* is an address that no reader follows: an empty tag that holds nothing"},
+    {^^::foundation::core::names_data_bytes,
+     "the statement of a class whose own pointers to void name bytes of data and no object: an empty tag that "
+     "holds nothing"},
     {^^::foundation::core::owns_its_storage,
      "the annotation of an owner that holds its storage through pointers that no caller sets: it is empty and is "
      "never a value in a signature"},

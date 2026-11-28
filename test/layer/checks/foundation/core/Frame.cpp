@@ -3,6 +3,7 @@
 #include <foundation/core/Frame.h>
 
 #include <foundation/core/Array.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Grow.h>
 #include <foundation/core/List.h>
@@ -216,6 +217,151 @@ constexpr bool opens_with_key =
     requires(Array& array, LoanKey<CheckBrand>& key) { array.with_mut(key, WritesNothing{}); };
 static_assert(opens_with_key<KeyedArray> && !opens_with_key<FixedArray<int, 4>>);
 
+// ── Erased object ─────────────────────────────────────────────────────
+
+// A class whose own member is a pointer to Target.  The argument gives the
+// type of the pointer, so PointsAt<void> holds a pointer to void, and void is
+// a type argument that no walk reads.
+template <class Target>
+struct PointsAt {
+    std::add_pointer_t<Target> address{};
+};
+using HoldsVoid = PointsAt<void>;
+struct ReachesVoid {
+    HoldsVoid& target;
+};
+struct DerivesVoid : HoldsVoid {};
+// A pointer to void is a hit: alone, behind a pointer, in an array, as a
+// member of a class, in a base, and behind a reference member.
+static_assert(!ReachesNoErasedObject<void*> && !ReachesNoErasedObject<void const*> && !ReachesNoErasedObject<void**>);
+static_assert(!ReachesNoErasedObject<void* [2]> && !ReachesNoErasedObject<HoldsVoid>);
+static_assert(!ReachesNoErasedObject<PointsAt<void const>> && !ReachesNoErasedObject<PointsAt<HoldsVoid>>);
+static_assert(!ReachesNoErasedObject<FixedArray<void*, 2>> && !ReachesNoErasedObject<HoldsVoid[2]>);
+static_assert(!ReachesNoErasedObject<ReachesVoid> && !ReachesNoErasedObject<DerivesVoid>);
+static_assert(!ReachesNoErasedObject<HoldsVoid*> && !ReachesNoErasedObject<HoldsVoid const&>);
+// A borrow, an owner and a sum of the base give what they hold.
+static_assert(!ReachesNoErasedObject<View<void*>> && !ReachesNoErasedObject<View<HoldsVoid>>);
+static_assert(!ReachesNoErasedObject<Ref<HoldsVoid, CheckBrand>> && !ReachesNoErasedObject<Box<HoldsVoid>>);
+static_assert(!ReachesNoErasedObject<HeapArray<HoldsVoid>> && !ReachesNoErasedObject<FixedArray<HoldsVoid, 2>>);
+static_assert(!ReachesNoErasedObject<Option<void*>> && !ReachesNoErasedObject<Option<HoldsVoid>>);
+static_assert(!ReachesNoErasedObject<Record<int, HoldsVoid>> && !ReachesNoErasedObject<FixedList<HoldsVoid, 4>>);
+// The two classes of the base that give an object back from a pointer to void.
+static_assert(!ReachesNoErasedObject<ErasedAddress> && !ReachesNoErasedObject<Option<ErasedAddress>>);
+static_assert(!ReachesNoErasedObject<CallRef<void() noexcept>>
+              && !ReachesNoErasedObject<CallRef<int(int) noexcept> const&>);
+// A type that holds no pointer to void is no hit.  A pointer to a function, a
+// function type and a pointer to member name types and hold no object.
+struct PlainWords {
+    int first = 0;
+    long second = 0;
+};
+template <class Call, class Member, class Words>
+struct HoldsCall {
+    Call call{};
+    Member member{};
+    Words words{};
+};
+using CallsWords = HoldsCall<void (*)(void*) noexcept, int PlainWords::*, PlainWords*>;
+static_assert(ReachesNoErasedObject<int> && ReachesNoErasedObject<PlainWords> && ReachesNoErasedObject<PlainWords*>);
+static_assert(ReachesNoErasedObject<void (*)(void*) noexcept> && ReachesNoErasedObject<void (&)(void*)>);
+static_assert(ReachesNoErasedObject<CallsWords> && ReachesNoErasedObject<CallsWords&>);
+static_assert(ReachesNoErasedObject<int PlainWords::*> && ReachesNoErasedObject<PointsAt<PlainWords>>);
+static_assert(ReachesNoErasedObject<View<int>> && ReachesNoErasedObject<Ref<PlainWords, CheckBrand>>);
+static_assert(ReachesNoErasedObject<HeapArray<CallsWords>> && ReachesNoErasedObject<Option<PlainWords>>);
+static_assert(ReachesNoErasedObject<Box<PlainWords>> && ReachesNoErasedObject<LoanKey<CheckBrand>>);
+// The answer of a closure is the union of the answers of its captures.
+template <class Address>
+[[nodiscard]] consteval bool closures_reach_erased_objects() {
+    Address address{};
+    HoldsVoid holder{};
+    PlainWords words{};
+    int count = 0;
+    auto by_copy = [address]() noexcept { return address == nullptr; };
+    auto by_reference = [&address]() noexcept { return address == nullptr; };
+    auto through_class = [&holder]() noexcept { return holder.address == nullptr; };
+    auto through_closure = [&by_copy]() noexcept { return by_copy(); };
+    auto of_words = [&words, count]() noexcept { return words.first + count; };
+    auto of_nothing = []() noexcept {};
+    return !ReachesNoErasedObject<decltype(by_copy)> && !ReachesNoErasedObject<decltype(by_reference)>
+        && !ReachesNoErasedObject<decltype(through_class)> && !ReachesNoErasedObject<decltype(through_closure)>
+        && ReachesNoErasedObject<decltype(of_words)> && ReachesNoErasedObject<decltype(of_nothing)>;
+}
+static_assert(closures_reach_erased_objects<void*>());
+
+// The statement names_data_bytes.  The walk reads the own pointers to void of
+// a class of the base with the statement as no hit.  Each other part of the
+// class keeps its answer: a member class with a pointer of its own, and an
+// array of pointers.
+template <class Target>
+class[[= names_data_bytes{}]] StatesData {
+public:
+    [[nodiscard]] bool is_null() const noexcept { return address_ == nullptr; }
+
+private:
+    std::add_pointer_t<Target> address_{};
+    std::add_pointer_t<Target const> second_{};
+};
+template <class Target>
+class[[= names_data_bytes{}]] StatesOverHolder {
+    std::add_pointer_t<Target> address_{};
+    PointsAt<Target> inner_{};
+};
+template <class Target>
+class[[= names_data_bytes{}]] StatesOverRow {
+    std::add_pointer_t<Target> address_{};
+    FixedArray<std::add_pointer_t<Target>, 2> row_{};
+};
+static_assert(detail::states_data_bytes_v<StatesData<void>>);
+static_assert(ReachesNoErasedObject<StatesData<void>> && ReachesNoErasedObject<Option<StatesData<void>>>);
+static_assert(ReachesNoErasedObject<HeapArray<StatesData<void>>> && ReachesNoErasedObject<View<StatesData<void>>>);
+static_assert(!ReachesNoErasedObject<StatesOverHolder<void>> && !ReachesNoErasedObject<StatesOverRow<void>>);
+// The walk does not trust the statement of a class with a public member
+// function that can give an object back: a member function template, and a
+// member function whose result is a pointer, or a reference to a type other
+// than the class.  A private member function is a door of no caller.
+template <class Target>
+class[[= names_data_bytes{}]] RestoresObject {
+public:
+    template <class Object>
+    [[nodiscard]] Object& restore() const noexcept;
+
+private:
+    std::add_pointer_t<Target> address_{};
+};
+template <class Target>
+class[[= names_data_bytes{}]] GivesPointer {
+public:
+    [[nodiscard]] std::add_pointer_t<Target> first() const noexcept;
+
+private:
+    std::add_pointer_t<Target> address_{};
+};
+template <class Target>
+class[[= names_data_bytes{}]] GivesReference {
+public:
+    [[nodiscard]] PlainWords const& first() const noexcept;
+
+private:
+    std::add_pointer_t<Target> address_{};
+};
+template <class Target>
+class[[= names_data_bytes{}]] AssignsItself {
+public:
+    AssignsItself& operator=(AssignsItself const& other) noexcept;
+    template <class Source>
+    explicit AssignsItself(Source const& source) noexcept;
+
+private:
+    [[nodiscard]] std::add_pointer_t<Target> first_() const noexcept;
+
+    std::add_pointer_t<Target> address_{};
+};
+static_assert(!detail::states_data_bytes_v<RestoresObject<void>> && !ReachesNoErasedObject<RestoresObject<void>>);
+static_assert(!detail::states_data_bytes_v<GivesPointer<void>> && !ReachesNoErasedObject<GivesPointer<void>>);
+static_assert(!detail::states_data_bytes_v<GivesReference<void>> && !ReachesNoErasedObject<GivesReference<void>>);
+static_assert(detail::states_data_bytes_v<AssignsItself<void>> && ReachesNoErasedObject<AssignsItself<void>>);
+static_assert(!detail::states_data_bytes_v<HoldsVoid> && !detail::states_data_bytes_v<PlainWords>);
+
 // ── The closed surface ────────────────────────────────────────────────
 
 // A RefMut gives the dereference and its brand, and no other member.
@@ -225,3 +371,16 @@ CRUCIBLE_CLOSED_SURFACE(frame_names, RefMut<int, CheckBrand>, DereferenceProtoco
 }  // namespace detail::frame_checks
 
 }  // namespace foundation::core
+
+// A class outside the base that states names_data_bytes{} states nothing that
+// the walk trusts, so its pointer to void is an erased object.
+namespace frame_outside_checks {
+
+template <class Target>
+class[[= ::foundation::core::names_data_bytes{}]] StatesOutside {
+    std::add_pointer_t<Target> address_{};
+};
+static_assert(!::foundation::core::detail::states_data_bytes_v<StatesOutside<void>>);
+static_assert(!::foundation::core::ReachesNoErasedObject<StatesOutside<void>>);
+
+}  // namespace frame_outside_checks
