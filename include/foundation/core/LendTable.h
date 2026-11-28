@@ -56,8 +56,6 @@ enum class LendStep : std::uint8_t {
     run_time_guard,
     // The owner gives no borrow, so no step applies.
     no_borrow,
-    // No reader judged the step of the owner.
-    not_judged,
 };
 
 // How a row stands against the lend rule.
@@ -67,8 +65,6 @@ enum class LendRule : std::uint8_t {
     // The owner gives a borrow out beside a named door that frees its
     // storage or ends an element, and only a plugin kind holds the route.
     open,
-    // No reader judged the row.
-    not_judged,
 };
 
 // The owner gives a View of its elements out of a call.

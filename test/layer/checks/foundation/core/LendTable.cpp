@@ -33,10 +33,11 @@
 //   BumpArena         Ref and ArenaRun of make none                            owns         storage_stays   agrees
 //   EpochArena        nothing: with_epoch      the end of an epoch             owns         capture_gate    agrees
 //   UniqueValue       nothing: value() copies  none                            none         no_borrow       agrees
-//   HeapBitSet        nothing: with_keys       not judged                      none         not_judged      not_judged
-//   Box               nothing: its frames      not judged                      none         not_judged      not_judged
-//   Hole              nothing                  not judged                      none         not_judged      not_judged
-//   SwissTableBuffer  ctrl, slots              not judged                      none         not_judged      not_judged
+//   HeapBitSet        nothing: with_keys       none (each change writes in     none         flow_kind       agrees
+//                                              place)
+//   Box               *box, box->              none (consume takes an rvalue)  none         flow_kind       agrees
+//   Hole              nothing                  none (consume takes an rvalue)  none         no_borrow       agrees
+//   SwissTableBuffer  ctrl, slots              reset                           none         flow_kind       open
 //
 // Rows with no pin in this file, each with its cause:
 //   Option, Result, OneOf   A niche Option and a plain Option give a cursor
@@ -56,15 +57,26 @@
 //
 // Open rows
 //   A holder Keyed of a HeapArray or of a MaskedArray, and AlignedBytes, give
-//   a borrow out beside a door that frees the storage.  A FixedList gives a
-//   borrow out beside doors that end an element in storage that stays, and a
-//   SlotMap gives one beside remove, which ends an element.
+//   a borrow out beside a door that frees the storage.  A SwissTableBuffer
+//   does the same: ctrl() and slots() give a View beside reset(), which gives
+//   the allocation back.  A FixedList gives a borrow out beside doors that end
+//   an element in storage that stays, and a SlotMap gives one beside remove,
+//   which ends an element.
 //   The row of a FixedList has a limit: its storage stays, but an element can
 //   own heap storage.  The end of such an element frees that storage, so a
 //   borrow that reaches it through the element then names freed memory.
 //   The row of a SlotMap has a limit too: its pin is a map of int.  A map of
 //   an element whose move runs code also holds a count of its lends, for the
 //   doors that run that code (SlotMapLends).
+//
+// Rows that lend in a body or give a reference of their own
+//   A HeapBitSet lends the walk of its ids to the body of with_keys.  The door
+//   states borrow_match, so the kind borrow-match refuses a body that changes
+//   the set, and no door of the set frees its words.  A Box gives a reference
+//   and a pointer to its object from an lvalue.  No named door of a Box ends
+//   the object below them: consume and release_to_word take an rvalue, which
+//   the kind stale-borrow reads as a move.  A Hole holds storage with no
+//   object, and no door of it gives a borrow.
 //
 // How the roster stays complete
 //   Each owner on OwnerCore has its state in the namespace detail::owner.
@@ -133,21 +145,20 @@ enum class StorageMark : std::uint8_t {
 //   2. An owner with one of the four common read verbs gives a borrow out.
 //   3. Storage that stays is a stated fact: the row has a storage mark.
 //   4. An owner that gives a borrow out with no storage mark has the flow
-//      kinds as its step, or no reader judged it.
+//      kinds as its step.
 //   5. An open row gives a borrow out, states no storage mark, and has the
 //      flow kinds as its step.
-//   6. A row is not judged in its step and in its rule together.
-//   7. A row with the step no_borrow gives nothing.
+//   6. A row has the step no_borrow when the owner gives nothing, and only
+//      then.
 template <class Owner>
 [[nodiscard]] consteval bool holds_row(LendClass lend, StorageMark mark, LendStep step, LendRule rule) {
     if (storage_mark_of(std::meta::dealias(^^Owner)) != mark) return false;
     if (GivesBorrowOut<Owner> && lend != LendClass::gives_out) return false;
-    if (step == LendStep::no_borrow && lend != LendClass::gives_nothing) return false;
+    if ((step == LendStep::no_borrow) != (lend == LendClass::gives_nothing)) return false;
     if (step == LendStep::storage_stays && mark == StorageMark::none) return false;
     bool const is_bare_lender = lend == LendClass::gives_out && mark == StorageMark::none;
-    if (is_bare_lender && step != LendStep::flow_kind && step != LendStep::not_judged) return false;
-    if (rule == LendRule::open && !(is_bare_lender && step == LendStep::flow_kind)) return false;
-    return (step == LendStep::not_judged) == (rule == LendRule::not_judged);
+    if (is_bare_lender && step != LendStep::flow_kind) return false;
+    return rule != LendRule::open || is_bare_lender;
 }
 
 // True when the class carries the mark of a keyed owner.
@@ -298,28 +309,51 @@ static_assert(!GivesBorrowOut<Unique>);
 static_assert(std::is_same_v<decltype(std::declval<Unique const&>().value()), int>);
 static_assert(holds_row<Unique>(LendClass::gives_nothing, StorageMark::none, LendStep::no_borrow, LendRule::agrees));
 static_assert(!holds_row<Words>(LendClass::gives_out, StorageMark::none, LendStep::no_borrow, LendRule::agrees));
+static_assert(!holds_row<Unique>(LendClass::gives_nothing, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
 
-// The rows that no reader judged.  Each has its mark and the four common
-// verbs, so the roster covers its state.  A Box gives none of the four verbs,
-// and this file pins no frame door of it.  A SwissTableBuffer gives the Views
-// of ctrl() and slots() beside reset().
+// A HeapBitSet lends the walk of its ids to a body, and it gives no cursor
+// out.  Its changes write the words in place.
 template <class Owner>
 concept LendsKeysToBody = requires(Owner const& owner) { owner.with_keys([](auto const&) noexcept {}); };
 static_assert(!GivesBorrowOut<Bits> && LendsKeysToBody<Bits>);
-static_assert(holds_row<Bits>(LendClass::lends_in_body, StorageMark::none, LendStep::not_judged, LendRule::not_judged));
-static_assert(!GivesBorrowOut<Boxed>);
-static_assert(holds_row<Boxed>(LendClass::lends_in_body, StorageMark::none, LendStep::not_judged,
-                               LendRule::not_judged));
-static_assert(!GivesBorrowOut<Holed>);
-static_assert(holds_row<Holed>(LendClass::gives_nothing, StorageMark::none, LendStep::not_judged,
-                               LendRule::not_judged));
+static_assert(requires(Bits& bits, BitId<BitTag> id) {
+    bits.set(id);
+    bits.reset(id);
+    bits.clear();
+});
+static_assert(holds_row<Bits>(LendClass::lends_in_body, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+
+// A Box gives a reference and a pointer to its object from an lvalue, and
+// none of the four common verbs.  consume takes an rvalue, so no named door
+// of an lvalue ends the object.
+template <class Owner>
+concept GivesObjectOut = requires(Owner& owner) {
+    *owner;
+    owner.operator->();
+};
+template <class Owner>
+concept ConsumesAnLvalue = requires(Owner& owner) { owner.consume(); };
+template <class Owner>
+concept ConsumesAnRvalue = requires(Owner&& owner) { static_cast<Owner&&>(owner).consume(); };
+static_assert(!GivesBorrowOut<Boxed> && GivesObjectOut<Boxed>);
+static_assert(std::is_same_v<decltype(*std::declval<Boxed&>()), int&>);
+static_assert(ConsumesAnRvalue<Boxed> && !ConsumesAnLvalue<Boxed>);
+static_assert(holds_row<Boxed>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+
+// A Hole gives no borrow, and consume takes an rvalue.
+static_assert(!GivesBorrowOut<Holed> && !GivesObjectOut<Holed>);
+static_assert(ConsumesAnRvalue<Holed> && !ConsumesAnLvalue<Holed>);
+static_assert(holds_row<Holed>(LendClass::gives_nothing, StorageMark::none, LendStep::no_borrow, LendRule::agrees));
+
+// A SwissTableBuffer gives the Views of ctrl() and slots() beside reset(),
+// which gives the allocation back: an open row.
 static_assert(!GivesBorrowOut<Table>);
 static_assert(requires(Table const& table) {
     table.ctrl();
     table.slots();
 });
 static_assert(requires(Table& table) { table.reset(); });
-static_assert(holds_row<Table>(LendClass::gives_out, StorageMark::none, LendStep::not_judged, LendRule::not_judged));
+static_assert(holds_row<Table>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::open));
 
 // The roster: one instance of each owner kind with a pin.
 template <class... Owners>
