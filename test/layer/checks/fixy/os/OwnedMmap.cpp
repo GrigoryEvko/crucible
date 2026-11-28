@@ -240,8 +240,10 @@ concept GivesMappingOut = requires(Owner const& owner) {
 };
 
 static_assert(!core::GivesBorrowOut<Mapped> && GivesMappingOut<Mapped>);
-static_assert(!core::states_mark<Mapped, ^^core::owns_its_storage>
-              && !core::states_mark<Mapped, ^^core::keeps_its_blocks>);
+static_assert(core::holds_row<Mapped>(core::LendClass::gives_out, core::StorageMark::bare, core::LendStep::flow_kind,
+                                      core::LendRule::agrees));
+static_assert(!core::holds_row<Mapped>(core::LendClass::gives_out, core::StorageMark::owns_its_storage,
+                                       core::LendStep::storage_stays, core::LendRule::agrees));
 
 }  // namespace detail::owned_mmap_lend_row
 

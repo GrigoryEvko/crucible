@@ -94,8 +94,14 @@ template <std::meta::info End, std::meta::info Ref, std::meta::info State>
 //   rule                           agrees
 static_assert(!::foundation::core::GivesBorrowOut<ProducerEnd<PlainOwner>>
               && !::foundation::core::GivesBorrowOut<ConsumerEnd<PlainOwner>>);
-static_assert(::foundation::core::states_mark<ConsumerEnd<PlainOwner>, ^^::foundation::core::owns_its_storage>
-              && !::foundation::core::states_mark<ProducerEnd<PlainOwner>, ^^::foundation::core::keeps_its_blocks>);
+static_assert(::foundation::core::holds_row<ProducerEnd<PlainOwner>>(::foundation::core::LendClass::gives_nothing,
+                                                                     ::foundation::core::StorageMark::owns_its_storage,
+                                                                     ::foundation::core::LendStep::no_borrow,
+                                                                     ::foundation::core::LendRule::agrees));
+static_assert(::foundation::core::holds_row<ConsumerEnd<PlainOwner>>(::foundation::core::LendClass::gives_nothing,
+                                                                     ::foundation::core::StorageMark::owns_its_storage,
+                                                                     ::foundation::core::LendStep::no_borrow,
+                                                                     ::foundation::core::LendRule::agrees));
 static_assert(!std::is_move_constructible_v<ProducerEnd<PlainOwner>>
               && !std::is_move_assignable_v<ProducerEnd<PlainOwner>>);
 

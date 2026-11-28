@@ -213,9 +213,11 @@ concept DrainsAnRvalue = requires(Owner&& owner) { static_cast<Owner&&>(owner).d
 
 static_assert(!core::GivesBorrowOut<Log> && GivesElementsOut<Log>);
 static_assert(DrainsAnRvalue<Log> && !DrainsAnLvalue<Log>);
-static_assert(!core::states_mark<Log, ^^core::owns_its_storage> && !core::states_mark<Log, ^^core::keeps_its_blocks>);
-static_assert(core::states_mark<core::SegmentList<std::uint64_t>, ^^core::owns_its_storage>
-              && core::states_mark<core::SegmentList<std::uint64_t>, ^^core::keeps_its_blocks>);
+static_assert(core::holds_row<Log>(core::LendClass::gives_out, core::StorageMark::bare, core::LendStep::flow_kind,
+                                   core::LendRule::agrees));
+static_assert(core::holds_row<core::SegmentList<std::uint64_t>>(core::LendClass::gives_out,
+                                                                core::StorageMark::keeps_and_owns,
+                                                                core::LendStep::storage_stays, core::LendRule::agrees));
 
 }  // namespace detail::append_only_lend_row
 

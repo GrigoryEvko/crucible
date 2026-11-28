@@ -160,11 +160,15 @@ static_assert(!::foundation::core::GivesBorrowOut<CB8> && !::foundation::core::G
 static_assert(LendsASlotToBody<CB8> && !LendsASlotToBody<KeyedRing<int>>);
 static_assert(PushesWithNoKey<CB8> && !PushesWithNoKey<KeyedRing<int>>);
 static_assert(PushesWithItsKey<KeyedRing<int>> && !PushesWithItsKey<CB8>);
+using ::foundation::core::holds_row;
+using ::foundation::core::LendClass;
+using ::foundation::core::LendRule;
+using ::foundation::core::LendStep;
 using ::foundation::core::states_mark;
-static_assert(!states_mark<CB8, ^^::foundation::core::owns_its_storage>
-              && !states_mark<CB8, ^^::foundation::core::keeps_its_blocks>);
-static_assert(!states_mark<KeyedRing<int>, ^^::foundation::core::owns_its_storage>
-              && !states_mark<KeyedRing<int>, ^^::foundation::core::keeps_its_blocks>);
+using ::foundation::core::StorageMark;
+static_assert(holds_row<CB8>(LendClass::lends_in_body, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<KeyedRing<int>>(LendClass::lends_in_body, StorageMark::bare, LendStep::key_or_frame,
+                                        LendRule::agrees));
 static_assert(!states_mark<CB8, ^^::foundation::core::loan_key_mark>
               && states_mark<KeyedRing<int>, ^^::foundation::core::loan_key_mark>);
 

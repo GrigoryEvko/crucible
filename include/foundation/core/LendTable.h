@@ -15,11 +15,16 @@
 //   LendStep in each owner.  The first steps are facts of a type.  The plugin
 //   holds the flow kinds, and the last step is a check at run time.
 //
-// This header holds the words and the read of a mark.  It includes no owner
-// header, and no owner header includes it.  The table is in the check file of this header,
+// This header holds the words, the read of a mark and the check of a row.
+// Only check files include it.  It includes foundation/core/Owner.h for the
+// storage marks, and no header of an owner, and no header of the base includes
+// it.  The table is in the check file of this header,
 // test/layer/checks/foundation/core/LendTable.cpp: one row for each owner
-// kind, with one instance of the owner that the checks read.
+// kind of the layer foundation, with one instance of the owner that the checks
+// read.  The row of an owner of the layer fixy is a pin in the check file of
+// the header of that owner.
 
+#include <foundation/core/Owner.h>
 #include <foundation/reflect/Annotation.h>
 
 #include <cstddef>
@@ -100,5 +105,48 @@ concept GivesMaskedElement = requires(Owner const& owner, std::uint64_t key) { o
 // own, such as prefix() of a LiveList, states that verb in its row.
 template <class Owner>
 concept GivesBorrowOut = GivesView<Owner> || GivesCursor<Owner> || GivesElement<Owner> || GivesMaskedElement<Owner>;
+
+// The storage marks that a class states (foundation/core/Owner.h).
+enum class StorageMark : std::uint8_t {
+    // The class states no storage mark.
+    bare,
+    owns_its_storage,
+    keeps_its_blocks,
+    keeps_and_owns,
+};
+
+// The storage mark of a class, from its annotations.  The reflection is of
+// the class and of no alias of it.
+[[nodiscard]] consteval StorageMark storage_mark_of(std::meta::info owner) {
+    bool const does_own = ::foundation::reflect::carries_annotation(owner, ^^owns_its_storage);
+    bool const does_keep = ::foundation::reflect::carries_annotation(owner, ^^keeps_its_blocks);
+    if (does_own && does_keep) return StorageMark::keeps_and_owns;
+    if (does_own) return StorageMark::owns_its_storage;
+    return does_keep ? StorageMark::keeps_its_blocks : StorageMark::bare;
+}
+
+// True when the stated row of an owner agrees with the facts that a type
+// gives, and with the rules of the table:
+//   1. The stated mark is the mark that the class states.
+//   2. An owner with one of the four common read verbs gives a borrow out.
+//   3. Storage that stays is a stated fact: the row has a storage mark.
+//   4. An owner that gives a borrow out with no storage mark has the flow
+//      kinds as its step.
+//   5. An open row gives a borrow out, states no storage mark, and has the
+//      flow kinds as its step.
+//   6. A row has the step no_borrow when the owner gives nothing, and only
+//      then.
+// The step and the rule of a row come from a read of the header of the owner,
+// and no type gives them.
+template <class Owner>
+[[nodiscard]] consteval bool holds_row(LendClass lend, StorageMark mark, LendStep step, LendRule rule) {
+    if (storage_mark_of(std::meta::dealias(^^Owner)) != mark) return false;
+    if (GivesBorrowOut<Owner> && lend != LendClass::gives_out) return false;
+    if ((step == LendStep::no_borrow) != (lend == LendClass::gives_nothing)) return false;
+    if (step == LendStep::storage_stays && mark == StorageMark::bare) return false;
+    bool const is_bare_lender = lend == LendClass::gives_out && mark == StorageMark::bare;
+    if (is_bare_lender && step != LendStep::flow_kind) return false;
+    return rule != LendRule::open || is_bare_lender;
+}
 
 }  // namespace foundation::core

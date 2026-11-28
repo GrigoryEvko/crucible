@@ -142,7 +142,9 @@ concept EndsItsLock = requires(Owner& owner, AllRowsCtx const& ctx) {
 };
 static_assert(!::foundation::core::GivesBorrowOut<Locked> && !GivesMappingOut<Locked>);
 static_assert(GivesMappingOut<Mapping> && EndsItsLock<Locked>);
-static_assert(!::foundation::core::states_mark<Locked, ^^::foundation::core::owns_its_storage>
-              && !::foundation::core::states_mark<Locked, ^^::foundation::core::keeps_its_blocks>);
+static_assert(::foundation::core::holds_row<Locked>(::foundation::core::LendClass::lends_in_body,
+                                                    ::foundation::core::StorageMark::bare,
+                                                    ::foundation::core::LendStep::run_time_guard,
+                                                    ::foundation::core::LendRule::agrees));
 
 }  // namespace fixy::mmap::detail::locked_mmap_invariants

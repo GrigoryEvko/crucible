@@ -68,7 +68,8 @@
 //
 // Rows in other check files
 //   An owner of the layer fixy has its row as a pin in the check file of its
-//   own header, because this file names only the layer foundation.
+//   own header, because this file names only the layer foundation.  Each such
+//   pin runs holds_row of LendTable.h on its row.
 //
 // The three rows Keyed are the holder template of foundation/core/Keyed.h with
 // a HeapArray, a MaskedArray and a FixedArray as its owner.
@@ -152,45 +153,6 @@
 
 namespace foundation::core::detail::lend_table_checks {
 
-// The storage marks that a class states (foundation/core/Owner.h).
-enum class StorageMark : std::uint8_t {
-    none,
-    owns_its_storage,
-    keeps_its_blocks,
-    keeps_and_owns,
-};
-
-// The storage mark of a class, from its annotations.
-[[nodiscard]] consteval StorageMark storage_mark_of(std::meta::info owner) {
-    bool const does_own = ::foundation::reflect::carries_annotation(owner, ^^owns_its_storage);
-    bool const does_keep = ::foundation::reflect::carries_annotation(owner, ^^keeps_its_blocks);
-    if (does_own && does_keep) return StorageMark::keeps_and_owns;
-    if (does_own) return StorageMark::owns_its_storage;
-    return does_keep ? StorageMark::keeps_its_blocks : StorageMark::none;
-}
-
-// True when the stated row of an owner agrees with the facts that a type
-// gives, and with the rules of the table:
-//   1. The stated mark is the mark that the class states.
-//   2. An owner with one of the four common read verbs gives a borrow out.
-//   3. Storage that stays is a stated fact: the row has a storage mark.
-//   4. An owner that gives a borrow out with no storage mark has the flow
-//      kinds as its step.
-//   5. An open row gives a borrow out, states no storage mark, and has the
-//      flow kinds as its step.
-//   6. A row has the step no_borrow when the owner gives nothing, and only
-//      then.
-template <class Owner>
-[[nodiscard]] consteval bool holds_row(LendClass lend, StorageMark mark, LendStep step, LendRule rule) {
-    if (storage_mark_of(std::meta::dealias(^^Owner)) != mark) return false;
-    if (GivesBorrowOut<Owner> && lend != LendClass::gives_out) return false;
-    if ((step == LendStep::no_borrow) != (lend == LendClass::gives_nothing)) return false;
-    if (step == LendStep::storage_stays && mark == StorageMark::none) return false;
-    bool const is_bare_lender = lend == LendClass::gives_out && mark == StorageMark::none;
-    if (is_bare_lender && step != LendStep::flow_kind) return false;
-    return rule != LendRule::open || is_bare_lender;
-}
-
 // True when the class carries the mark of a keyed owner.
 template <class Owner>
 inline constexpr bool is_keyed_owner = states_mark<Owner, ^^loan_key_mark>;
@@ -258,21 +220,21 @@ using Branded = BrandedView<int, FrameScope>;
 // the two directions, so a new read verb of an owner turns this file red.
 static_assert(GivesView<Words> && GivesCursor<Words> && GivesElement<Words> && !GivesMaskedElement<Words>);
 static_assert(requires(Words const& words) { words.at(index<0>()); });
-static_assert(holds_row<Words>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<Words>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 static_assert(GivesView<Heap> && GivesCursor<Heap> && GivesElement<Heap> && !GivesMaskedElement<Heap>);
-static_assert(holds_row<Heap>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<Heap>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 static_assert(GivesView<Masked> && !GivesCursor<Masked> && !GivesElement<Masked> && GivesMaskedElement<Masked>);
-static_assert(holds_row<Masked>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<Masked>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 static_assert(GivesView<FixedHeap> && GivesCursor<FixedHeap> && !GivesElement<FixedHeap>
               && !GivesMaskedElement<FixedHeap>);
 static_assert(requires(FixedHeap const& array) { array.at(index<0>()); });
-static_assert(holds_row<FixedHeap>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<FixedHeap>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 static_assert(GivesView<Frozen> && GivesCursor<Frozen> && !GivesElement<Frozen> && !GivesMaskedElement<Frozen>);
-static_assert(holds_row<Frozen>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<Frozen>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // A holder Keyed of a FixedArray gives a View and an element at a proven
 // index.  No door of it frees or moves its storage: the check file of
@@ -280,7 +242,7 @@ static_assert(holds_row<Frozen>(LendClass::gives_out, StorageMark::none, LendSte
 static_assert(GivesView<KeyedLine> && !GivesCursor<KeyedLine> && !GivesElement<KeyedLine>
               && !GivesMaskedElement<KeyedLine>);
 static_assert(requires(KeyedLine const& line) { line.at(index<0>()); });
-static_assert(holds_row<KeyedLine>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<KeyedLine>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // The open rows.  A holder Keyed carries the mark of a keyed owner.  The read
 // verbs of a holder of a heap array give a borrow out, and replace and take
@@ -289,11 +251,11 @@ static_assert(GivesView<KeyedWords> && GivesCursor<KeyedWords> && GivesElement<K
               && !GivesMaskedElement<KeyedWords>);
 static_assert(is_keyed_owner<KeyedWords> && is_keyed_owner<KeyedTable> && is_keyed_owner<KeyedLine>
               && !is_keyed_owner<Heap>);
-static_assert(holds_row<KeyedWords>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::open));
+static_assert(holds_row<KeyedWords>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
 
 static_assert(GivesView<KeyedTable> && !GivesCursor<KeyedTable> && !GivesElement<KeyedTable>
               && GivesMaskedElement<KeyedTable>);
-static_assert(holds_row<KeyedTable>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::open));
+static_assert(holds_row<KeyedTable>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
 
 // A FixedList gives its read verbs beside the doors that end an element.
 static_assert(GivesView<List> && GivesCursor<List> && GivesElement<List> && !GivesMaskedElement<List>);
@@ -301,7 +263,7 @@ static_assert(requires(List& list) {
     list.take_last();
     list.clear();
 });
-static_assert(holds_row<List>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::open));
+static_assert(holds_row<List>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
 
 // A SlotMap gives the element of a key, a cursor and its keys beside remove.
 static_assert(!GivesView<Map> && GivesCursor<Map> && !GivesElement<Map> && !GivesMaskedElement<Map>);
@@ -310,25 +272,25 @@ static_assert(requires(Map const& map, SlotKey<MapTag, MapBrand> key) {
     map.keys();
 });
 static_assert(requires(Map& map, SlotKey<MapTag, MapBrand> key) { map.remove(key); });
-static_assert(holds_row<Map>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::open));
+static_assert(holds_row<Map>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
 
 // An AlignedBytes gives a View of its block beside reset(), which gives the
 // block back.
 static_assert(GivesView<Bytes> && !GivesCursor<Bytes> && !GivesElement<Bytes> && !GivesMaskedElement<Bytes>);
 static_assert(requires(Bytes& bytes) { bytes.reset(); });
-static_assert(holds_row<Bytes>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::open));
+static_assert(holds_row<Bytes>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
 
 // The owners that lend only in a body, with a count or a flag at run time.
 template <class Owner>
 concept LendsViewToBody = requires(Owner const& owner) { owner.with_view([](auto const&) noexcept {}); };
 static_assert(!GivesBorrowOut<Small> && LendsViewToBody<Small>);
-static_assert(holds_row<Small>(LendClass::lends_in_body, StorageMark::none, LendStep::run_time_guard,
+static_assert(holds_row<Small>(LendClass::lends_in_body, StorageMark::bare, LendStep::run_time_guard,
                                LendRule::agrees));
 static_assert(!GivesBorrowOut<Grown> && LendsViewToBody<Grown> && !LendsViewToBody<Words>);
-static_assert(holds_row<Grown>(LendClass::lends_in_body, StorageMark::none, LendStep::run_time_guard,
+static_assert(holds_row<Grown>(LendClass::lends_in_body, StorageMark::bare, LendStep::run_time_guard,
                                LendRule::agrees));
 static_assert(!GivesBorrowOut<Seated>);
-static_assert(holds_row<Seated>(LendClass::lends_in_body, StorageMark::none, LendStep::run_time_guard,
+static_assert(holds_row<Seated>(LendClass::lends_in_body, StorageMark::bare, LendStep::run_time_guard,
                                 LendRule::agrees));
 
 // The owners whose storage stays: no named door moves or ends an element, and
@@ -360,9 +322,9 @@ static_assert(holds_row<Epochs>(LendClass::lends_in_body, StorageMark::owns_its_
 // A UniqueValue gives a copy of its value and no borrow, so no step applies.
 static_assert(!GivesBorrowOut<Unique>);
 static_assert(std::is_same_v<decltype(std::declval<Unique const&>().value()), int>);
-static_assert(holds_row<Unique>(LendClass::gives_nothing, StorageMark::none, LendStep::no_borrow, LendRule::agrees));
-static_assert(!holds_row<Words>(LendClass::gives_out, StorageMark::none, LendStep::no_borrow, LendRule::agrees));
-static_assert(!holds_row<Unique>(LendClass::gives_nothing, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<Unique>(LendClass::gives_nothing, StorageMark::bare, LendStep::no_borrow, LendRule::agrees));
+static_assert(!holds_row<Words>(LendClass::gives_out, StorageMark::bare, LendStep::no_borrow, LendRule::agrees));
+static_assert(!holds_row<Unique>(LendClass::gives_nothing, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // A HeapBitSet lends the walk of its ids to a body, and it gives no cursor
 // out.  Its changes write the words in place.
@@ -374,7 +336,7 @@ static_assert(requires(Bits& bits, BitId<BitTag> id) {
     bits.reset(id);
     bits.clear();
 });
-static_assert(holds_row<Bits>(LendClass::lends_in_body, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<Bits>(LendClass::lends_in_body, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // A Box gives a reference and a pointer to its object from an lvalue, and
 // none of the four common verbs.  consume takes an rvalue, so no named door
@@ -391,12 +353,12 @@ concept ConsumesAnRvalue = requires(Owner&& owner) { static_cast<Owner&&>(owner)
 static_assert(!GivesBorrowOut<Boxed> && GivesObjectOut<Boxed>);
 static_assert(std::is_same_v<decltype(*std::declval<Boxed&>()), int&>);
 static_assert(ConsumesAnRvalue<Boxed> && !ConsumesAnLvalue<Boxed>);
-static_assert(holds_row<Boxed>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<Boxed>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // A Hole gives no borrow, and consume takes an rvalue.
 static_assert(!GivesBorrowOut<Holed> && !GivesObjectOut<Holed>);
 static_assert(ConsumesAnRvalue<Holed> && !ConsumesAnLvalue<Holed>);
-static_assert(holds_row<Holed>(LendClass::gives_nothing, StorageMark::none, LendStep::no_borrow, LendRule::agrees));
+static_assert(holds_row<Holed>(LendClass::gives_nothing, StorageMark::bare, LendStep::no_borrow, LendRule::agrees));
 
 // A SwissTableBuffer gives the Views of ctrl() and slots() beside reset(),
 // which gives the allocation back: an open row.
@@ -406,7 +368,7 @@ static_assert(requires(Table const& table) {
     table.slots();
 });
 static_assert(requires(Table& table) { table.reset(); });
-static_assert(holds_row<Table>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::open));
+static_assert(holds_row<Table>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
 
 // An Option has three forms.  A plain Option and a niche Option own nothing:
 // they give a cursor out, and they count no lend.  An owning Option gives no
@@ -418,23 +380,23 @@ static_assert(!GivesView<PlainOption> && GivesCursor<PlainOption> && !GivesEleme
               && !GivesMaskedElement<PlainOption>);
 static_assert(!GivesView<NicheOption> && GivesCursor<NicheOption> && !GivesElement<NicheOption>
               && !GivesMaskedElement<NicheOption>);
-static_assert(holds_row<PlainOption>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
-static_assert(holds_row<NicheOption>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<PlainOption>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<NicheOption>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 template <class Owner>
 concept GivesPayloadRef = requires(Owner const& owner) { as_ref(owner); };
 static_assert(GivesPayloadRef<PlainOption> && GivesPayloadRef<NicheOption> && !GivesPayloadRef<OwningOption>);
 static_assert(!GivesBorrowOut<OwningOption>);
 static_assert(requires(OwningOption& option) { option.take(); });
-static_assert(holds_row<OwningOption>(LendClass::lends_in_body, StorageMark::none, LendStep::run_time_guard,
+static_assert(holds_row<OwningOption>(LendClass::lends_in_body, StorageMark::bare, LendStep::run_time_guard,
                                       LendRule::agrees));
 
 // A Result gives none of the four verbs.  It lends a payload to an arm.  A
 // Result of plain payloads counts no lend, and the kind borrow-match holds
 // the arm.  A Result with an owning payload counts the lend.
 static_assert(!GivesBorrowOut<PlainResult> && !GivesBorrowOut<OwningResult>);
-static_assert(holds_row<PlainResult>(LendClass::lends_in_body, StorageMark::none, LendStep::flow_kind,
+static_assert(holds_row<PlainResult>(LendClass::lends_in_body, StorageMark::bare, LendStep::flow_kind,
                                      LendRule::agrees));
-static_assert(holds_row<OwningResult>(LendClass::lends_in_body, StorageMark::none, LendStep::run_time_guard,
+static_assert(holds_row<OwningResult>(LendClass::lends_in_body, StorageMark::bare, LendStep::run_time_guard,
                                       LendRule::agrees));
 
 // A OneOf gives a Ref of its active alternative out through get<T>(), and
@@ -442,21 +404,21 @@ static_assert(holds_row<OwningResult>(LendClass::lends_in_body, StorageMark::non
 template <class Owner, class Alternative>
 concept GivesAlternative = requires(Owner const& owner) { owner.template get<Alternative>(); };
 static_assert(!GivesBorrowOut<Sum> && GivesAlternative<Sum, int> && GivesAlternative<Sum, long>);
-static_assert(holds_row<Sum>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<Sum>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // An ArenaFrame lives in the body of a frame door.  Its make gives a FrameRef
 // with the scope brand of the frame, which names no object outside the body.
 // No caller builds or copies an ArenaFrame.
 static_assert(!GivesBorrowOut<Frame>);
 static_assert(!std::is_constructible_v<Frame, BumpArena<Family>&> && !std::is_copy_constructible_v<Frame>);
-static_assert(holds_row<Frame>(LendClass::lends_in_body, StorageMark::none, LendStep::scope_brand, LendRule::agrees));
+static_assert(holds_row<Frame>(LendClass::lends_in_body, StorageMark::bare, LendStep::scope_brand, LendRule::agrees));
 
 // An ArenaParcel gives the View of a run out through view<I>(), and no door of
 // it other than a move and its end frees the arena.
 template <class Owner>
 concept GivesRunView = requires(Owner const& owner) { owner.template view<0>(); };
 static_assert(!GivesBorrowOut<Parcel> && GivesRunView<Parcel>);
-static_assert(holds_row<Parcel>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<Parcel>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // A FixedArray and a FixedHeapArray with a key brand give the read verbs of
 // the plain arrays with no key.  Their writes take the key, and no door of
@@ -464,11 +426,11 @@ static_assert(holds_row<Parcel>(LendClass::gives_out, StorageMark::none, LendSte
 static_assert(GivesView<KeyedFixed> && GivesCursor<KeyedFixed> && GivesElement<KeyedFixed>
               && !GivesMaskedElement<KeyedFixed>);
 static_assert(is_keyed_owner<KeyedFixed> && !is_keyed_owner<Words>);
-static_assert(holds_row<KeyedFixed>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<KeyedFixed>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 static_assert(GivesView<KeyedFixedHeap> && GivesCursor<KeyedFixedHeap> && !GivesElement<KeyedFixedHeap>
               && !GivesMaskedElement<KeyedFixedHeap>);
 static_assert(is_keyed_owner<KeyedFixedHeap> && !is_keyed_owner<FixedHeap>);
-static_assert(holds_row<KeyedFixedHeap>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind,
+static_assert(holds_row<KeyedFixedHeap>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind,
                                         LendRule::agrees));
 
 // An UnwrittenBytes gives no borrow out.  fill and write take the block by
@@ -478,7 +440,7 @@ concept FillsAnLvalue = requires(Owner& owner) { owner.fill(std::uint8_t{0}); };
 template <class Owner>
 concept FillsAnRvalue = requires(Owner&& owner) { static_cast<Owner&&>(owner).fill(std::uint8_t{0}); };
 static_assert(!GivesBorrowOut<Unwritten> && FillsAnRvalue<Unwritten> && !FillsAnLvalue<Unwritten>);
-static_assert(holds_row<Unwritten>(LendClass::lends_in_body, StorageMark::none, LendStep::key_or_frame,
+static_assert(holds_row<Unwritten>(LendClass::lends_in_body, StorageMark::bare, LendStep::key_or_frame,
                                    LendRule::agrees));
 
 // A KeyedBytes gives a View of its block out with no key.  It does not move
@@ -490,7 +452,7 @@ static_assert(is_keyed_owner<KeyedBlock> && !std::is_move_constructible_v<KeyedB
 template <class Owner>
 concept GivesBlockBack = requires(Owner& owner) { owner.reset(); };
 static_assert(GivesBlockBack<Bytes> && !GivesBlockBack<KeyedBlock>);
-static_assert(holds_row<KeyedBlock>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<KeyedBlock>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // A ChunkSource of the namespace foundation::alloc gives the Ref of a record
 // that it starts.  It does not move, and no member of it ends a record or
@@ -508,7 +470,7 @@ static_assert(holds_row<Chunks>(LendClass::gives_out, StorageMark::owns_its_stor
 // holds.  Each states no storage mark, and its end frees nothing.
 template <class Holder>
 inline constexpr bool owns_no_storage =
-    storage_mark_of(std::meta::dealias(^^Holder)) == StorageMark::none && std::is_trivially_destructible_v<Holder>;
+    storage_mark_of(std::meta::dealias(^^Holder)) == StorageMark::bare && std::is_trivially_destructible_v<Holder>;
 static_assert(!GivesView<Arrow> && GivesCursor<Arrow> && !GivesElement<Arrow> && !GivesMaskedElement<Arrow>);
 static_assert(!GivesView<FrameArrow> && GivesCursor<FrameArrow> && !GivesElement<FrameArrow>
               && !GivesMaskedElement<FrameArrow>);
@@ -558,7 +520,7 @@ template <std::meta::info Home, class... Owners>
         if (!is_class || !std::meta::is_complete_type(member)) {
             continue;
         }
-        if (storage_mark_of(member) == StorageMark::none) {
+        if (storage_mark_of(member) == StorageMark::bare) {
             continue;
         }
         bool const is_in_roster = ((std::meta::dealias(^^Owners) == member) || ...);

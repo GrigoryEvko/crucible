@@ -267,8 +267,8 @@ concept ReleasesAnRvalue = requires(Owner&& owner) { static_cast<Owner&&>(owner)
 
 static_assert(!core::GivesBorrowOut<Region> && GivesSpanOut<Region>);
 static_assert(ReleasesAnRvalue<Region> && !ReleasesAnLvalue<Region>);
-static_assert(!core::states_mark<Region, ^^core::owns_its_storage>
-              && !core::states_mark<Region, ^^core::keeps_its_blocks>);
+static_assert(core::holds_row<Region>(core::LendClass::gives_out, core::StorageMark::bare, core::LendStep::flow_kind,
+                                      core::LendRule::agrees));
 
 }  // namespace detail::owned_region_lend_row
 

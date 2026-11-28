@@ -124,8 +124,10 @@ concept GivesEventsOut = requires(Log const& log) {
     log.events();
 };
 static_assert(!::foundation::core::GivesBorrowOut<SessionEventLog> && GivesEventsOut<SessionEventLog>);
-static_assert(::foundation::core::states_mark<SessionEventLog, ^^::foundation::core::owns_its_storage>
-              && !::foundation::core::states_mark<SessionEventLog, ^^::foundation::core::keeps_its_blocks>);
+static_assert(::foundation::core::holds_row<SessionEventLog>(::foundation::core::LendClass::gives_out,
+                                                             ::foundation::core::StorageMark::owns_its_storage,
+                                                             ::foundation::core::LendStep::storage_stays,
+                                                             ::foundation::core::LendRule::agrees));
 
 // A call of a function with no body in the unit ends no borrow of a log, which
 // states that it keeps its storage and which no code can move or assign.  The

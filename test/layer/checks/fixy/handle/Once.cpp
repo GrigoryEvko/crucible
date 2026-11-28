@@ -75,7 +75,8 @@ static_assert(!transfer::Synchronized<Lazy<std::uint64_t>>
 //   step                           no_borrow
 //   rule                           agrees
 static_assert(!core::GivesBorrowOut<Once>);
-static_assert(!core::states_mark<Once, ^^core::owns_its_storage> && !core::states_mark<Once, ^^core::keeps_its_blocks>);
+static_assert(core::holds_row<Once>(core::LendClass::gives_nothing, core::StorageMark::bare, core::LendStep::no_borrow,
+                                    core::LendRule::agrees));
 static_assert(!std::is_move_constructible_v<Once> && !std::is_copy_constructible_v<Once>);
 
 }  // namespace
