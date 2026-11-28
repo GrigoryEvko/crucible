@@ -2,6 +2,8 @@
 
 #include <foundation/core/DoorGates.h>
 
+#include <foundation/core/Array.h>
+#include <foundation/core/Frame.h>
 #include <foundation/core/Region.h>
 
 #include <type_traits>
@@ -182,6 +184,41 @@ static_assert(keeps_frame_verdicts_v<PlainFrameBody> && keeps_frame_verdicts_v<G
 static_assert(keeps_frame_verdicts_v<HoldsTokenFrameBody> && keeps_frame_verdicts_v<KeepsPointerFrameBody>);
 static_assert(keeps_frame_verdicts_v<PlainBody> && keeps_frame_verdicts_v<HoldsTokenBody>);
 static_assert(keeps_frame_verdicts_v<KeepsPointer> && keeps_frame_verdicts_v<HoldsView&>);
+
+// The keyed element door (foundation/core/Array.h) states the gates of a keyed
+// frame body after its call and its result, and the linear twin of an element
+// door states LinearBody before its call.  Each of the two concepts gives the
+// verdict of the conjuncts that it stated before it took the names of this
+// header.
+struct KeyBrand final {};
+struct ReachesKey {
+    LoanKey<KeyBrand>& key;
+    void operator()(int& value) const noexcept;
+};
+template <class Body>
+concept SpelledKeyedElementBody =
+    std::is_nothrow_invocable_v<Body&&, int&>
+    && (std::is_void_v<body_result_t<Body&&, int&>>
+        || (HoldsNoBorrow<body_result_t<Body&&, int&>> && RecordElement<std::remove_cv_t<body_result_t<Body&&, int&>>>))
+    && ReachesNoLoanKey<Body, KeyBrand> && ReachesNoLoanKey<int, KeyBrand>
+    && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
+template <class Body>
+concept SpelledLinearElementBody =
+    (!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, int&>;
+template <class Body>
+inline constexpr bool keeps_element_verdicts_v = KeyedElementBody<Body, int, KeyBrand> == SpelledKeyedElementBody<Body>
+                                              && LinearElementBody<Body, int> == SpelledLinearElementBody<Body>;
+static_assert(keeps_element_verdicts_v<PlainBody> && keeps_element_verdicts_v<ReadsToken>);
+static_assert(keeps_element_verdicts_v<KeepsPointer> && keeps_element_verdicts_v<HoldsTokenBody>);
+static_assert(keeps_element_verdicts_v<HoldsHolderBody> && keeps_element_verdicts_v<HoldsTokenKeepsPointer>);
+static_assert(keeps_element_verdicts_v<ReachesKey> && keeps_element_verdicts_v<PlainFrameBody>);
+static_assert(KeyedElementBody<PlainBody, int, KeyBrand> && KeyedElementBody<ReadsToken, int, KeyBrand>);
+static_assert(!KeyedElementBody<ReachesKey, int, KeyBrand> && !KeyedElementBody<KeepsPointer, int, KeyBrand>);
+static_assert(!KeyedElementBody<HoldsTokenBody, int, KeyBrand> && !KeyedElementBody<PlainFrameBody, int, KeyBrand>);
+static_assert(LinearElementBody<HoldsTokenBody, int> && !LinearElementBody<PlainBody, int>);
+// The linear twin of an element door reads no call of a body that holds no
+// linear value.
+static_assert(!LinearElementBody<BrokenCall, int>);
 
 // NamesNoArgument holds for an empty pack alone.  MovedOwner holds for a type
 // that a forwarding parameter deduces from an rvalue that is not const.

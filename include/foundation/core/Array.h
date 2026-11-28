@@ -234,6 +234,7 @@
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Index.h>
@@ -577,9 +578,10 @@ using array_storage_t = std::conditional_t<IsKeyBrand<KeyBrand>, KeyedArrayStora
 }  // namespace detail
 
 // The gates of a body of a keyed frame door, which read the captures of the
-// body and no call of it: the gates of each frame body, and no key of the brand
-// of the owner that the body reaches (the gate of foundation/core/Frame.h).
-// The elements T hold no key of the brand.
+// body and no call of it: the gates of each frame body (FrameGates of
+// foundation/core/DoorGates.h), and no key of the brand of the owner that the
+// body reaches (the gate of foundation/core/Frame.h).  The elements T hold no
+// key of the brand.
 template <class Body, class T, class Brand>
 concept KeyedFrameGates = ReachesNoLoanKey<Body, Brand> && ReachesNoLoanKey<T, Brand> && FrameGates<Body>;
 
@@ -609,10 +611,11 @@ concept KeyedLinearFrameBody = LinearFrameBody<Body, T, Fresh, Extent> && Reache
 template <class Body, class T, class Brand, class Fresh, std::size_t Extent>
 concept KeyedStoringFrameBody = StoringFrameBody<Body, T, Fresh, Extent> && ReachesNoLoanKey<Body, Brand>;
 
-// A body of an element door that takes the element as Element& and holds a
-// linear value by value: the linear twin of each element door binds to it.
+// A body of an element door that holds a linear value by value (LinearBody of
+// foundation/core/DoorGates.h) and takes the element as Element&: the linear
+// twin of each element door binds to it.
 template <class Body, class Element>
-concept LinearElementBody = (!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, Element&>;
+concept LinearElementBody = LinearBody<Body> && std::is_invocable_v<Body&&, Element&>;
 
 namespace detail {
 
@@ -822,15 +825,15 @@ template <class T, std::size_t N>
 }  // namespace detail
 
 // The body of a keyed element door: it takes the element with no throw, its
-// result holds no borrow and fits a Record, it reaches no key of the brand,
-// and it holds no linear value by value.
+// result holds no borrow and fits a Record, and it passes the gates of a
+// keyed frame body (KeyedFrameGates): it reaches no key of the brand, it
+// holds no linear value by value, and it stores no borrow outside the door.
 template <class Body, class T, class Brand>
 concept KeyedElementBody = std::is_nothrow_invocable_v<Body&&, T&>
                         && (std::is_void_v<detail::body_result_t<Body&&, T&>>
                             || (HoldsNoBorrow<detail::body_result_t<Body&&, T&>>
                                 && RecordElement<std::remove_cv_t<detail::body_result_t<Body&&, T&>>>))
-                        && ReachesNoLoanKey<Body, Brand> && ReachesNoLoanKey<T, Brand>
-                        && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
+                        && KeyedFrameGates<Body, T, Brand>;
 
 // A body of a keyed element door that reaches no key of the brand and holds
 // a linear value by value: the linear twin of each keyed element door binds
