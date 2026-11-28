@@ -28,6 +28,8 @@ static_assert(qtt_consume_tracked || sizeof(Affine<void*>) == sizeof(void*));
 static_assert(qtt_consume_tracked || sizeof(Affine<long long>) == sizeof(long long));
 static_assert(qtt_consume_tracked || std::is_trivially_destructible_v<Linear<int>>);
 static_assert(qtt_consume_tracked || std::is_trivially_move_constructible_v<Linear<int>>);
+static_assert(qtt_consume_tracked || std::is_trivially_destructible_v<Affine<int>>);
+static_assert(qtt_consume_tracked || std::is_trivially_move_constructible_v<Affine<int>>);
 
 // The consume state of fixy/Qtt.h: a T that declares a niche holds the
 // state in its own bytes in the tracked build, so the wrapper has the size of
@@ -36,6 +38,19 @@ static_assert(sizeof(Linear<::foundation::core::Index<8>>) == sizeof(::foundatio
 static_assert(sizeof(Affine<::foundation::core::Index<8>>) == sizeof(::foundation::core::Index<8>));
 static_assert(qtt_consume_tracked == !std::is_trivially_destructible_v<Linear<::foundation::core::Index<8>>>);
 static_assert(qtt_consume_tracked == !std::is_trivially_move_constructible_v<Linear<::foundation::core::Index<8>>>);
+static_assert(qtt_consume_tracked == !std::is_trivially_destructible_v<Affine<::foundation::core::Index<8>>>);
+static_assert(qtt_consume_tracked == !std::is_trivially_move_constructible_v<Affine<::foundation::core::Index<8>>>);
+
+// The consume state is a test oracle in each form.  The base tracker holds a
+// bool only with the test oracles and only for a T with no niche, and the
+// state in a niche exists only with the test oracles.  So a build with no test
+// oracles has one empty tracker, and the wrapper of each T is the T.
+static_assert(detail::TracksInNiche<::foundation::core::Index<8>> == qtt_consume_tracked);
+static_assert(!detail::TracksInNiche<int>);
+static_assert(qtt_consume_tracked || std::is_empty_v<detail::ConsumeTracker<Linear<int>::usage_grade, int>>);
+static_assert(qtt_consume_tracked
+              || std::is_empty_v<detail::ConsumeTracker<Affine<int>::usage_grade, ::foundation::core::Index<8>>>);
+static_assert(std::is_empty_v<detail::ConsumeTracker<Linear<int>::usage_grade, ::foundation::core::Index<8>>>);
 
 static_assert(Linear<int>::modality == ::foundation::algebra::ModalityKind::Absolute);
 static_assert(Affine<int>::modality == ::foundation::algebra::ModalityKind::Absolute);
