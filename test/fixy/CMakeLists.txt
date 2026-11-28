@@ -6388,6 +6388,11 @@ fixy_neg_compile_test(neg_atomic_snapshot_load_no_div
 fixy_neg_compile_test(neg_atomic_snapshot_publish_without_proof
   "no matching function for call to .fixy::concurrent::AtomicSnapshot<long unsigned int, foundation::SoleWriterProof<SnapshotOwner, PublishRole> >::publish\\(uint64_t\\)."
   "candidate expects 2 arguments, 1 provided")
+# A snapshot is Shareable: its const doors only read.  The one door that
+# writes is no const member, so a reference to const gives no publish.
+fixy_neg_compile_test(neg_atomic_snapshot_publish_through_const_reference
+  "passing .const SnapshotOwner::Snapshot. .* as .this. argument discards qualifiers"
+  "in call to .void fixy::concurrent::AtomicSnapshot<T, Writer>::publish\\(const Writer&, const T&\\)")
 fixy_neg_compile_test(neg_handle_lazy_init_explicit_conversion
   "no matching function for call to .fixy::handle::Lazy<int>::get_or_init"
   "the expression .is_invocable_r_v<T, F> \\[with T = int; F = .*\\]. evaluated to .false.")

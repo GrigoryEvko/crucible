@@ -54,6 +54,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
@@ -89,8 +90,19 @@ concept SnapshotValue = std::is_trivially_copyable_v<T> && std::is_trivially_des
 template <typename Writer>
 concept SnapshotWriter = ::fixy::SoleWriterCounter<Writer>;
 
+// A snapshot is a cell of its payload: publish takes a value from the thread
+// of the writer, and each load gives a copy of it to the thread of a reader.
+// It holds the value in atomic words, with no member of the type of the
+// payload, so the class states payload_cell{} of foundation/Transfer.h.  Each
+// walk by type then reads the payload type in place of the words, and the
+// snapshot holds each property of that header exactly when its payload is
+// Sendable.  The const doors (load, try_load and version) only read atomic
+// words, so two threads share a snapshot through a reference to const.  The
+// one door that writes, publish, is no const member, and it takes the proof
+// of the one writer.
 template <SnapshotValue T, SnapshotWriter Writer>
-class AtomicSnapshot : public ::foundation::Pinned<AtomicSnapshot<T, Writer>> {
+class[[= ::foundation::transfer::payload_cell{}]] AtomicSnapshot
+    : public ::foundation::Pinned<AtomicSnapshot<T, Writer>> {
 public:
     using value_type = T;
     using writer_type = Writer;
