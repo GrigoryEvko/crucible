@@ -445,15 +445,21 @@ static_assert(names_in_region_as_main<View<Needle>>(false) && names_in_region_as
 static_assert(names_in_region_as_main<CheckBrand*>(false) && names_in_region_as_main<Holds<CheckBrand*>>(false));
 static_assert(names_in_region_as_main<CheckBrand[2]>(false) && names_in_region_as_main<Phantom<Holds<Other>>>(false));
 
-// The two walks of foundation/core/Array.h.  Each row is the verdict of the
-// walk of main 6f8217c93, also for the shapes that the walk of main does not
-// read: a View or a Ref of a specialization that holds the array, an array of
-// pointers in the body, an array of holders behind a reference, and a holder
-// behind two steps.
+// ReachesNoWriterOf with an array type as its holder, which is the gate of a
+// body of build_fixed_array of foundation/core/Array.h.  The rows after them
+// are the walk of the arguments of build_at of that header.
 using Ints = FixedArray<int, 4>;
 struct Named {
     int first = 0;
     Ints array{};
+};
+struct ConstNamed {
+    int first = 0;
+    Ints const array{};
+};
+struct MutableNamed {
+    int first = 0;
+    mutable Ints array{};
 };
 struct Nested {
     int first = 0;
@@ -474,7 +480,7 @@ struct BodyInBody {
 };
 template <class Body>
 [[nodiscard]] consteval bool body_writes() {
-    return could_write_array_(^^Body, std::meta::dealias(^^Ints));
+    return !ReachesNoWriterOf<Body, Ints>;
 }
 template <class Part>
 inline constexpr bool writes = body_writes<BodyWith<Part>>();
@@ -485,19 +491,33 @@ static_assert(writes<Ref<Named, CheckBrand>> && body_writes<BodyInBody<Nested&>>
 static_assert(!writes<Ints const&> && !writes<Ints const*> && !writes<Ints> && !writes<Named const&>);
 static_assert(!writes<View<Ints const>> && !writes<Ref<Ints const, CheckBrand>> && !writes<View<Named const>>);
 static_assert(!writes<OtherArray&> && !writes<int&> && !writes<View<int>> && !writes<int>);
+// A value of the array type in the bytes of the body is a copy, at each depth.
+static_assert(!writes<Named> && !writes<Holds<Named>> && !writes<Nested> && !writes<Holds<Ints[2]>>);
 // A part of the body at each depth by value.
 static_assert(writes<Holds<Named&>> && writes<Holds<Holds<Named&>>> && writes<Holds<Named*>>);
 // A holder by value in the target, at each depth, and in an array by value.
 static_assert(writes<Holds<Named>&> && writes<Holds<Holds<Named>>*> && writes<Holds<Named[2]>&>);
 // The other borrow classes and the owners of the base, by their members.
 static_assert(writes<Link<Ints, CheckBrand>> && writes<ViewMut<Ints, CheckBrand>> && writes<RefMut<Ints, CheckBrand>>);
-static_assert(writes<Box<Ints>> && !writes<Box<Ints>&> && writes<FixedList<Ints, 8>&>);
+static_assert(writes<Box<Ints>> && writes<Box<Ints>&> && writes<FixedList<Ints, 8>&>);
 static_assert(writes<Option<Ref<Ints, CheckBrand>>> && writes<Option<Ints>&>);
-// The shapes that the walk of main does not read.
-static_assert(!writes<View<Holds<Ints>>> && !writes<Ref<Holds<Named>, CheckBrand>>);
-static_assert(!writes<View<FixedArray<Ints, 2>>> && !writes<Holds<Named* [2]>>);
-static_assert(!writes<Named (&)[2]> && !writes<Named (*)[2]> && writes<Ints (&)[2]>);
-static_assert(!writes<Holds<Named*>&> && !writes<Named**>);
+// The const rule.  A const member is no writer, so a holder with a const array
+// member passes behind a reference that is not const.  A mutable member is a
+// writer behind a const reference too.
+static_assert(!writes<ConstNamed&> && !writes<Holds<ConstNamed>*> && writes<MutableNamed const&>);
+static_assert(!writes<Holds<Named> const&> && writes<Holds<Named*> const&> && writes<Holds<MutableNamed> const*>);
+// A View or a Ref of a specialization that holds the array, an array of
+// pointers in the body, and a holder behind two steps.
+static_assert(writes<View<Holds<Ints>>> && writes<Ref<Holds<Named>, CheckBrand>>);
+static_assert(writes<View<FixedArray<Ints, 2>>> && writes<Holds<Named* [2]>>);
+static_assert(writes<Holds<Ref<Named, CheckBrand>[2]>> && !writes<Holds<Ref<Named const, CheckBrand>[2]>>);
+static_assert(writes<Holds<Named*>&> && writes<Named**> && writes<Holds<Box<Named>> const&>);
+// An array of a class behind a reference or a pointer is a hit with no read of
+// its element, also when the element holds no array.  A function type and a
+// pointer to member are hits by the types that they name.
+static_assert(writes<Named (&)[2]> && writes<Named (*)[2]> && writes<Ints (&)[2]> && writes<Other (&)[2]>);
+static_assert(!writes<int (&)[2]> && writes<void (*)(Ints&)> && !writes<void (*)(Ints const&)>);
+static_assert(writes<Ints Other::*> && !writes<int Other::*>);
 // A closure is a body as a class is.
 [[nodiscard]] consteval bool closure_bodies_write() {
     Ints built{};

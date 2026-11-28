@@ -367,131 +367,27 @@ template <class... Refused, class Owner, class Body, ::foundation::brand::IsBran
     detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh, detail::frame_extent_v<Owner>>>, Owner>
 with_mut(Owner&& owner, Body&& body) noexcept;
 
-namespace detail {
-
-// The predicate of the build gate on the walk engine of
-// foundation/core/TypeWalk.h: a value of the body could write an object that
-// holds the array.  A part that the body holds by value, at each depth, is a
-// reference or a pointer to an object that is not const, or a Ref or a View of
-// one, and that object holds the array by value.  An object whose address is
-// older than the array holds no address of it.  array is the array type, or a
-// null reflection for each specialization of FixedArray (the form with no
-// parameter, whose kept answer serves each array).  The three regions:
-//   body    the class of the body.  Each base and each member: a reference to
-//           an object that is not const, and a pointer to one, give that object
-//           as a target.  A class by value is held.  An array gives nothing
-//   held    a class that the body holds by value, at each depth.  A View and a
-//           Ref give their stated target when it is not const, and no member.
-//           The read of that target instantiates nothing (borrow_target_of of
-//           foundation/Transfer.h), so a target that is a specialization other
-//           than the array gives no part.  Each other class gives its parts as
-//           the body does
-//   target  an object that the body could write.  The array is a hit.  A class
-//           gives each base and each member by value, and an array by value
-//           gives its element.  A reference, a pointer and a type argument
-//           give nothing: the target of a borrow is one step away
-struct WritesArrayHolder {
-    static constexpr WalkRegion body = WalkRegion::first;
-    static constexpr WalkRegion held = WalkRegion::second;
-    static constexpr WalkRegion target = WalkRegion::third;
-
-    std::meta::info array{};
-
-    [[nodiscard]] consteval bool is_array_(std::meta::info type) const {
-        if (array != std::meta::info{}) return type == array;
-        return std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^FixedArray;
-    }
-
-    // A plain class holds no pointer, no reference and no borrow, so the body
-    // writes nothing through it.
-    [[nodiscard]] static consteval bool is_free(WalkNode const& node) {
-        return node.region != target && is_class_or_union_(node.type) && node.may_read && is_plain_class_(node.type);
-    }
-
-    // Lists the target of a View or of a Ref.  True when it is the array.
-    [[nodiscard]] consteval bool lists_borrow_target_(TypeWalk& walk, std::meta::info borrowed) const {
-        if (is_array_(borrowed)) return true;
-        if (std::meta::is_array_type(borrowed)) {
-            return is_array_(::foundation::reflect::bare_type(std::meta::remove_all_extents(borrowed)));
-        }
-        bool const is_read = is_class_or_union_(borrowed) && !std::meta::has_template_arguments(borrowed);
-        if (is_read) walk.push_reached(borrowed, target);
-        return false;
-    }
-
-    [[nodiscard]] consteval bool visits_target_(TypeWalk& walk, WalkNode const& node) const {
-        std::meta::info const type = node.type;
-        if (is_array_(type)) return true;
-        if (std::meta::is_array_type(type)) {
-            std::meta::info const element = ::foundation::reflect::bare_type(std::meta::remove_all_extents(type));
-            // An array behind a reference or a pointer gives no part of its
-            // element.
-            if (!node.may_read) return is_array_(element);
-            walk.push(WalkNode{element, std::meta::info{}, target, true});
-            return false;
-        }
-        if (!is_class_or_union_(type)) return false;
-        HeldRun const parts = walk.held_parts(node);
-        for (std::size_t index = 0; index < parts.size(); ++index) {
-            TypePart const part = parts[index];
-            if (!part.has(PartFact::was_reference)) walk.push_held(part, target);
-        }
-        return false;
-    }
-
-    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
-        std::meta::info const type = node.type;
-        if (node.region == target) return visits_target_(walk, node);
-        if (!is_class_or_union_(type)) return false;
-        bool const is_borrow = node.region == held && std::meta::has_template_arguments(type)
-                            && (std::meta::template_of(type) == ^^View || std::meta::template_of(type) == ^^Ref);
-        if (is_borrow) {
-            TypeParts const parts = walk.open(node);
-            if (parts.borrow_target == std::meta::info{} || parts.is_borrow_target_const) return false;
-            return lists_borrow_target_(walk, parts.borrow_target);
-        }
-        HeldRun const parts = walk.held_parts(node);
-        for (std::size_t index = 0; index < parts.size(); ++index) {
-            TypePart const part = parts[index];
-            if (part.has(PartFact::was_reference)) {
-                if (!part.has(PartFact::was_const)) walk.push_reached(part.type, target);
-            } else if (std::meta::is_pointer_type(part.type)) {
-                std::meta::info const pointee = std::meta::remove_pointer(part.type);
-                if (!std::meta::is_const_type(pointee)) walk.push_reached(pointee, target);
-            } else if (is_class_or_union_(part.type) && !part.has(PartFact::is_plain)) {
-                walk.push_held(part, held);
-            }
-        }
-        return false;
-    }
-};
-
-// True when a value of the body could write an object that holds the array
-// (WritesArrayHolder), from the kept answers of the walk engine.  A body that
-// reaches no holder of a FixedArray is clear for each array, with no read of a
-// parameter.  Only a body that reaches one reads the answer for its array.  A
-// class that the walk cannot read stops the build.  Complexity: one read for
-// each capture of the body, and one walk of each captured type in the unit.
-[[nodiscard]] consteval bool could_write_array_(std::meta::info body, std::meta::info array) {
-    if (is_clear_named_root_<WritesArrayHolder>(body, WritesArrayHolder::body)) return false;
-    KeptTests this_array = KeptTests::made_for<WritesArrayHolder>(array);
-    return !is_clear_root_(WritesArrayHolder{array}, body, WritesArrayHolder::body, this_array);
-}
-
-}  // namespace detail
-
 // The element of an array that build_fixed_array builds: an element of a
 // FixedArray of N with a default constructor that does not throw.
 template <class T, std::size_t N>
 concept BuildableElement =
     OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && std::is_nothrow_default_constructible_v<T>;
 
-// A body of build_fixed_array that could write no object that holds an array
-// of the type that the door builds (could_write_array_).
+// A body of build_fixed_array that could write no array of the type that the
+// door builds: ReachesNoWriterOf of foundation/core/TypeWalk.h with that array
+// type as its holder.  The compiler builds the result in the object that the
+// call initializes, such as a member of a holder.  So no capture of the body
+// reaches, through a reference, a pointer or a borrow, a place that is not
+// const and whose type is the array type, at each depth: the array itself, a
+// holder of it by value, or an owner or a borrow whose target holds it.  The
+// gate judges by type, so it also refuses a body that reaches a different
+// array of that type.  A value of the array type in the bytes of the body
+// itself is a copy, which is no hit.  A const member is no writer, so a holder
+// with a const array member passes.  A class that the walk cannot read stops
+// the build.
 template <class Body, class T, std::size_t N>
 concept BuildsUnnamedArray =
-    BuildableElement<T, N>
-    && !detail::could_write_array_(^^std::remove_reference_t<Body>, std::meta::dealias(^^FixedArray<T, N, Unkeyed>));
+    BuildableElement<T, N> && ReachesNoWriterOf<std::remove_reference_t<Body>, FixedArray<T, N, Unkeyed>>;
 
 // The gates of a body of build_fixed_array, which read no call of the body: the
 // gates of each frame body, and no object that the array could initialize.

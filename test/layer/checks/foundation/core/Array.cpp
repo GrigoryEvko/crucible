@@ -274,11 +274,23 @@ static_assert(std::is_same_v<decltype(build_fixed_array<int, 4>(std::declval<Giv
 
 // The body of build_fixed_array could write the array through a reference, a
 // pointer, a Ref or a View to an object that is not const and that holds the
-// array by value, at each depth of its own parts.  A const borrow, an array of
-// another type and a borrow of an element pass.
+// array by value, at each depth of what the body reaches.  A const borrow, an
+// array of another type, a copy of the array and a borrow of an element pass.
 struct Nested {
     int first = 0;
     Option<FixedArray<int, 4>> part{};
+};
+struct ConstHolder {
+    int first = 0;
+    FixedArray<int, 4> const array{};
+};
+struct MutableHolder {
+    int first = 0;
+    mutable FixedArray<int, 4> array{};
+};
+template <class Held>
+struct WrapsHeld {
+    Held held;
 };
 struct OtherArray {
     FixedArray<int, 5> five{};
@@ -300,6 +312,14 @@ static_assert(!MayBuild<Ref<FixedArray<int, 4>, ValueDoorBrand>> && !MayBuild<Vi
 static_assert(!BuildsUnnamedArray<BodyInBody<Nested&>, int, 4>);
 static_assert(MayBuild<FixedArray<int, 4> const&> && MayBuild<FixedArray<int, 4>> && MayBuild<Nested const&>);
 static_assert(MayBuild<OtherArray&> && MayBuild<int&> && MayBuild<View<int>> && MayBuild<FixedArray<int, 4> const*>);
+// The gate judges a place by its const.  A const array member is no writer
+// behind a reference that is not const, and a mutable array member is one
+// behind a const reference.
+static_assert(MayBuild<ConstHolder&> && !MayBuild<MutableHolder const&> && MayBuild<WrapsHeld<Nested> const&>);
+// The gate reads the target of a borrow by its members, each element of an
+// array that the body holds, and a holder behind two steps.
+static_assert(!MayBuild<View<WrapsHeld<FixedArray<int, 4>>>> && !MayBuild<WrapsHeld<Nested* [2]>>);
+static_assert(!MayBuild<WrapsHeld<Nested*>&> && !MayBuild<Nested**>);
 
 // The value door build_at: the element at a proven index becomes the value
 // of fn(args...), built in its place.  fn holds no state: a function, a

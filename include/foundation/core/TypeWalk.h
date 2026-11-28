@@ -704,7 +704,9 @@ concept HoldsNoWriterOf =
 // reaches through a pointer, a reference or a borrow alone.  The walk starts in
 // the region owned, so a value in the bytes of the body itself is no hit.  A
 // gate asks this form when a value in the body is a different object than its
-// target.
+// target.  The gate of a body of build_fixed_array of foundation/core/Array.h
+// is an instance: a copy of an array in the body is a different object than
+// the array that the door builds.
 template <class Body, class... Targets>
 concept ReachesNoWriterOf =
     detail::is_clear_named_root_<detail::ReachesWriter, Targets...>(^^Body, detail::ReachesWriter::owned);
