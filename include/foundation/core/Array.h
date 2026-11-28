@@ -67,6 +67,7 @@
 //                       the elements from the position start become the
 //                       elements of a View.  A View that does not fit gives
 //                       LengthMismatch, and the door then writes nothing
+//   array.swap(other)   the two arrays exchange the two elements at each index
 // A value door lends no element and no run.  Its value comes to it as an
 // argument, so no code of the caller runs while the door writes, and no second
 // door of the array opens inside it.  So a value door takes no key.  The body
