@@ -197,16 +197,20 @@ int check_consume_and_move() {
     return 0;
 }
 
-// The two doors that write through a live wrapper: the mutable peek and
-// the swap, in both its free and its member spelling.  Neither counts as
-// a use, so the linear bound is still owed after them.
+// The two doors that write through a live wrapper: the mutable peek of an
+// Affine, and the swap, in both its free and its member spelling.  Neither
+// counts as a use, so the bound is still owed after them.  A Linear has no
+// mutable peek, so a change of its value is a consume and a new mint.
 int check_peek_mut_and_swap() {
     volatile int raw = 41;
     const int seed = raw;
 
-    Linear<int> a = ::fixy::mint_linear<int>(seed + 1);
-    if (a.peek() != 42) return 30;
-    a.peek_mut() = 100;
+    // The first Linear ends at its consume, before each return of this
+    // function, so no path leaves it live.
+    Linear<int> first = ::fixy::mint_linear<int>(seed + 1);
+    const int first_value = first.peek();
+    Linear<int> a = ::fixy::mint_linear<int>(std::move(first).consume() + 58);
+    if (first_value != 42) return 30;
     if (a.peek() != 100) return 31;
 
     Linear<int> b = ::fixy::mint_linear<int>(7);

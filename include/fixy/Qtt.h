@@ -18,7 +18,9 @@
 // pruned.
 //
 // The grade is a static property of the wrapper and is not derived
-// from the bytes of T, so peek_mut and swap cannot violate it.
+// from the bytes of T, so swap cannot violate it.  A mutable reference
+// to the value lets a caller move the value out with no consume, so a
+// Linear gives none (the mutable door).
 //
 // The deleted copy and the rvalue-qualified consume are half the
 // linearity guarantee, and only half.  They make a copy unspellable and
@@ -91,9 +93,9 @@
 //     accuses.
 //   - A consume whose RESULT is discarded.  The obligation moves into
 //     the returned T, and the tracker stops following it there.
-//   - A write of the empty value of the niche through peek_mut.  The
-//     wrapper of a niche then reads as consumed.  No valid T holds that
-//     value, so only a write of a T that is not valid does it.
+//   - A write of the empty value of the niche through peek_mut of an
+//     Affine.  The wrapper of a niche then reads as consumed.  No valid T
+//     holds that value, so only a write of a T that is not valid does it.
 //   - Anything at all in a build with the key off: each Release build.
 
 #include <fixy/GradedFacade.h>
@@ -468,15 +470,31 @@ public:
     const T& peek() const&& = delete("a reference into a temporary Linear or Affine dangles at the end of the full "
                                      "expression");
 
-    // Prefer consume and reconstruct over this when the change is
-    // semantic rather than incidental.
-    [[nodiscard]] constexpr T& peek_mut() & noexcept {
+    // Mutable door
+    //   peek_mut() gives the value of an Affine as T&.  Prefer consume and
+    //   a new mint over it when the change is semantic rather than
+    //   incidental.
+    //
+    //   A Linear has no mutable door.  A caller could move the value out
+    //   through the reference, with no consume.  The Linear would then hold
+    //   a moved-from value, its tracker would read it as live, and its
+    //   consume would give that value out.  So the value of a Linear leaves
+    //   only through consume, as the object of a Box of a linear payload
+    //   does (foundation/core/Ref.h).  An Affine owes no consume, so no
+    //   obligation leaves through its reference.
+    [[nodiscard]] constexpr T& peek_mut() & noexcept
+        requires(Grade != ::foundation::algebra::lattices::QttGrade::One)
+    {
         this->require_live("written after consume", __PRETTY_FUNCTION__, __LINE__);
         if constexpr (is_niche_tracked_) {
             require_niche_live_("written after consume", __PRETTY_FUNCTION__, __LINE__);
         }
         return impl_.peek_mut(key_{});
     }
+    T& peek_mut() &
+        requires(Grade == ::foundation::algebra::lattices::QttGrade::One)
+    = delete("a Linear gives no mutable reference to its value, because a caller could move the value out and leave "
+             "the Linear full of a moved-from value: take the value out with consume, and mint a new Linear");
 
     // The obligations travel with the values, so the state swaps too.
     // Neither side has to be live: a swap of a consumed wrapper against

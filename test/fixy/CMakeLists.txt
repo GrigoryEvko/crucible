@@ -262,6 +262,13 @@ fixy_neg_compile_test(neg_qtt_peek_of_temporary
   "use of deleted function .const T& fixy::Qtt<Grade, T>::peek\\(\\) const && \\[with auto Grade = foundation::algebra::lattices::QttGrade::One. T = int\\]."
   "a reference into a temporary Linear or Affine dangles at the end of the full expression")
 
+# A mutable reference to the value of a Linear.  A caller could move the value
+# out through it with no consume, and the consume of the Linear would then give
+# a moved-from value.  So peek_mut() of a Linear is deleted.
+fixy_neg_compile_test(neg_qtt_linear_peek_mut_moves_the_value_out
+  "use of deleted function .T& fixy::Qtt<Grade, T>::peek_mut\\(\\) & requires +Grade == foundation::algebra::lattices::QttGrade::One \\[with auto Grade = foundation::algebra::lattices::QttGrade::One. T = foundation::core::HeapArray<int>\\]."
+  "a Linear gives no mutable reference to its value, because a caller could move the value out")
+
 # A class that compares equal to the One grade is not a grade.  The
 # value check of IsConsumeBound admits it, and the type check refuses it.
 fixy_neg_compile_test(neg_qtt_grade_that_only_compares_equal

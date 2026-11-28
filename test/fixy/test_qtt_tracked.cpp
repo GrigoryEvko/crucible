@@ -45,9 +45,10 @@ constexpr ::fixy::TextView kLinearReadAfterConsume{
 constexpr ::fixy::TextView kAffineReadAfterConsume{
     "foundation: read after consume failed: constexpr const T& fixy::Qtt<Grade, T>::peek() const & [with auto Grade = "
     "foundation::algebra::lattices::QttGrade::AtMostOne"};
-constexpr ::fixy::TextView kLinearWrittenAfterConsume{
-    "foundation: written after consume failed: constexpr T& fixy::Qtt<Grade, T>::peek_mut() & [with auto Grade = "
-    "foundation::algebra::lattices::QttGrade::One"};
+constexpr ::fixy::TextView kAffineWrittenAfterConsume{
+    "foundation: written after consume failed: constexpr T& fixy::Qtt<Grade, T>::peek_mut() & requires  Grade != "
+    "foundation::algebra::lattices::QttGrade::One [with auto Grade = "
+    "foundation::algebra::lattices::QttGrade::AtMostOne"};
 constexpr ::fixy::TextView kNeverDischargedAtScopeEnd{
     "foundation: linear obligation never discharged failed: constexpr fixy::detail::ConsumeTrackerImpl<Grade, T, "
     "true>::~ConsumeTrackerImpl()"};
@@ -132,10 +133,16 @@ int main() {
         },
         kAffineConsumedTwice);
 
-    // ── Reading, before and after ────────────────────────────────────
+    // ── Reading and writing, before and after ────────────────────────
     [] noexcept {
         auto live = ::fixy::mint_linear<int>(3);
         if (live.peek() != 3) std::abort();
+        (void)std::move(live).consume();
+    }();
+
+    // A Linear has no mutable peek, so the write is the write of an Affine.
+    [] noexcept {
+        auto live = ::fixy::mint_affine<int>(3);
         live.peek_mut() = 4;
         if (live.peek() != 4) std::abort();
         (void)std::move(live).consume();
@@ -153,11 +160,11 @@ int main() {
     expect_dies(
         test,
         [] noexcept {
-            auto spent = ::fixy::mint_linear<int>(3);
+            auto spent = ::fixy::mint_affine<int>(3);
             (void)std::move(spent).consume();
             spent.peek_mut() = 9;
         },
-        kLinearWrittenAfterConsume);
+        kAffineWrittenAfterConsume);
 
     // ── The move carries the obligation ──────────────────────────────
     //

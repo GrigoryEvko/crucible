@@ -105,6 +105,20 @@ static_assert(!std::is_trivially_copyable_v<Affine<int>>);
 static_assert(!std::is_trivially_move_assignable_v<Linear<int>>);
 static_assert(!::foundation::lifetime::ImplicitLifetimeThroughout<Linear<int>>);
 
+// The mutable door of fixy/Qtt.h: an Affine gives its value as T&, and a
+// Linear gives no mutable reference, because a caller could move the value
+// out through it with no consume.  The refusal is a deleted function with a
+// reason, and the fixture neg_qtt_linear_peek_mut_moves_the_value_out reads
+// the reason.
+namespace detail::qtt_mutable_door_witness {
+template <class Wrapper>
+concept GivesMutableValue = requires(Wrapper& wrapper) { wrapper.peek_mut(); };
+}  // namespace detail::qtt_mutable_door_witness
+
+static_assert(detail::qtt_mutable_door_witness::GivesMutableValue<Affine<int>>);
+static_assert(!detail::qtt_mutable_door_witness::GivesMutableValue<Linear<int>>);
+static_assert(!detail::qtt_mutable_door_witness::GivesMutableValue<Linear<void*>>);
+
 // The two rejections the gates exist for, stated as the facts they
 // rest on.  The refusals themselves are compile errors, so they are
 // proven by the fixtures test/fixy/neg/neg_qtt_*.cpp rather than here.

@@ -80,8 +80,15 @@ int main() {
     auto restored_payload = std::move(owned_payload).consume();
     CRUCIBLE_TEST_ASSERT(kTest, restored_payload.at(::fixy::index<95>()) == payload.at(::fixy::index<95>()));
 
-    auto tampered = ci::wrap(payload).expect("the hash of the payload is not zero");
-    tampered.payload.peek_mut().set(::fixy::index<5>(), std::byte{0xEE});
+    // A message with the hash of the payload, and the payload with one changed
+    // byte.  A Linear has no mutable door, so the message takes the changed
+    // bytes at its mint.
+    PayloadBytes changed = payload;
+    changed.set(::fixy::index<5>(), std::byte{0xEE});
+    ci::IntegrityWrappedMessage<ci::IntegrityOwnedPayload<PayloadBytes>> tampered{
+        .payload = ::fixy::mint_linear<PayloadBytes>(changed),
+        .hash = ci::xxhash64(payload.view()).expect("the hash of the payload is not zero"),
+    };
     CRUCIBLE_TEST_ASSERT(kTest, unwrap_error(std::move(tampered)).expect("the unwrap refuses a changed payload")
                                     == ci::IntegrityError::HashMismatch);
 
