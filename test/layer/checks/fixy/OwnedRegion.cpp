@@ -256,7 +256,7 @@ static_assert(std::is_same_v<decltype(std::declval<OR_int_a_branded>().release()
 namespace detail::owned_region_lend_row {
 
 namespace core = ::foundation::core;
-using Region = OwnedRegion<int, owned_region_test_tag>;
+using Region = owned_region_self_test::OR_int_a_branded;
 
 template <class Owner>
 concept GivesSpanOut = requires(Owner const& owner) { owner.cspan(); };
