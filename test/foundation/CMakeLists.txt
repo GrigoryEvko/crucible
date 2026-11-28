@@ -5130,18 +5130,18 @@ foundation_neg_compile_test(neg_core_build_fixed_array_view_kept
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_build_fixed_array_names_array
   "use of deleted function .void foundation::core::build_fixed_array\\(Body&&\\)"
-  "a body of build_fixed_array reaches an object that holds an array of the type that it builds")
+  "a body of build_fixed_array reaches a place that is not const of the type of the array that it builds")
 foundation_neg_compile_test(neg_core_build_fixed_array_names_holder
   "use of deleted function .void foundation::core::build_fixed_array\\(Body&&\\)"
-  "a body of build_fixed_array reaches an object that holds an array of the type that it builds")
+  "a body of build_fixed_array reaches a place that is not const of the type of the array that it builds")
 # The gate reads each element of an array that the body holds, and the target
 # of a borrow by its members, also when the target is a specialization.
 foundation_neg_compile_test(neg_core_build_fixed_array_array_of_holders
   "use of deleted function .void foundation::core::build_fixed_array\\(Body&&\\)"
-  "a body of build_fixed_array reaches an object that holds an array of the type that it builds")
+  "a body of build_fixed_array reaches a place that is not const of the type of the array that it builds")
 foundation_neg_compile_test(neg_core_build_fixed_array_view_of_a_wrapped_holder
   "use of deleted function .void foundation::core::build_fixed_array\\(Body&&\\)"
-  "a body of build_fixed_array reaches an object that holds an array of the type that it builds")
+  "a body of build_fixed_array reaches a place that is not const of the type of the array that it builds")
 # The walk of the gate on the walk engine of foundation/core/TypeWalk.h gives
 # no verdict for a class that it cannot read, and for a root past its bound:
 # each stops the build with one message, and the next message names the class
