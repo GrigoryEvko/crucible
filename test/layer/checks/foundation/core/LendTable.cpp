@@ -38,22 +38,42 @@
 //   Box               *box, box->              none (consume takes an rvalue)  none         flow_kind       agrees
 //   Hole              nothing                  none (consume takes an rvalue)  none         no_borrow       agrees
 //   SwissTableBuffer  ctrl, slots              reset                           none         flow_kind       open
+//   Option, plain or  cursor, as_ref(option)   none (take, fill and replace    none         flow_kind       agrees
+//   niche                                      write in place)
+//   Option, owning    nothing: match, with_mut take, fill, replace             none         run_time_guard  agrees
+//   Result, plain     nothing: match           none (a consumer takes an       none         flow_kind       agrees
+//                                              rvalue)
+//   Result, owning    nothing: match           none (a consumer takes an       none         run_time_guard  agrees
+//                                              rvalue)
+//   OneOf             get<T>()                 none (with_mut writes in place) none         flow_kind       agrees
+//   ArenaFrame        nothing: the FrameRef    none                            none         scope_brand     agrees
+//                     of make, in a body
+//   ArenaParcel       view<I>()                none                            none         flow_kind       agrees
+//   FixedArray, keyed view, cursor, at, get    none (writes take the key)      none         flow_kind       agrees
+//   FixedHeapArray,   view, cursor, at         none (writes take the key)      none         flow_kind       agrees
+//   keyed
+//   UnwrittenBytes    nothing: write           none (fill and write take an    none         key_or_frame    agrees
+//                                              rvalue)
+//   KeyedBytes        view                     none (no move, no assignment)   none         flow_kind       agrees
 //
-// Rows with no pin in this file, each with its cause:
-//   Option, Result, OneOf   A niche Option and a plain Option give a cursor
-//                           and as_ref, and a OneOf gives get<T>().  The
-//                           owning forms lend in an arm and count the lend
-//                           (run_time_guard).  The read doors of the sums
-//                           change in work that is open, so no pin holds
-//                           them here.
-//   ArenaFrame              It gives a FrameRef in a body (scope_brand).
-//   Link, FrameLink,        They own no storage: a borrow of them is a borrow
-//   BrandedView             of their store.
+// Classes that own no storage
+//   A Link, a FrameLink and a BrandedView hold a borrow and own nothing.  A
+//   Link and a FrameLink give the Ref that they hold and a cursor of it.  A
+//   BrandedView gives its View and a cursor.  A borrow from one of them is a
+//   borrow of its store, so the row of the store holds the step.  This file
+//   pins their read verbs, and that they state no mark and free nothing.
+//
+// Rows in other check files
 //   An owner of the layer fixy has its row as a pin in the check file of its
 //   own header, because this file names only the layer foundation.
 //
 // The three rows Keyed are the holder template of foundation/core/Keyed.h with
 // a HeapArray, a MaskedArray and a FixedArray as its owner.
+//
+// Rows that open work changes
+//   The read doors of Option, Result and OneOf, and the read doors of the
+//   keyed owners, change in work that is open.  A series that changes one of
+//   them changes its pin in this file.
 //
 // Open rows
 //   A holder Keyed of a HeapArray or of a MaskedArray, and AlignedBytes, give
@@ -95,15 +115,20 @@
 #include <foundation/Brand.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/SwissTableBuffer.h>
+#include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BitSet.h>
+#include <foundation/core/Branded.h>
 #include <foundation/core/BumpArena.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/Grow.h>
 #include <foundation/core/Keyed.h>
+#include <foundation/core/Link.h>
 #include <foundation/core/List.h>
 #include <foundation/core/LiveList.h>
 #include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/OneOf.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Seat.h>
@@ -199,6 +224,29 @@ using Bits = HeapBitSet<BitTag>;
 using Boxed = Box<int>;
 using Holed = Hole<8, 8>;
 using Table = ::foundation::SwissTableBuffer<void*>;
+
+// The instances of the sums, the arena frame and the keyed owners.
+struct FrameScope final {};
+enum class Fault : std::uint8_t {
+    broken
+};
+using PlainOption = Option<int>;
+using NicheOption = Option<Ref<int, Family>>;
+using OwningOption = Option<Boxed>;
+using PlainResult = Result<int, Fault>;
+using OwningResult = Result<Boxed, Fault>;
+using Sum = OneOf<int, long>;
+using Frame = ArenaFrame<Family, FrameScope>;
+using Parcel = ArenaParcel<Family, int>;
+using KeyedFixed = FixedArray<int, 4, RowBrand>;
+using KeyedFixedHeap = FixedHeapArray<int, 4, alignof(int), RowBrand>;
+using Unwritten = ::foundation::UnwrittenBytes;
+using KeyedBlock = ::foundation::KeyedBytes<RowBrand>;
+
+// The instances of the classes that own no storage.
+using Arrow = Link<int, Family>;
+using FrameArrow = FrameLink<int, Family>;
+using Branded = BrandedView<int, FrameScope>;
 
 // The arrays give a View, a cursor and an element out of a call, and no named
 // door of them frees the storage.  Each pin states the four common verbs in
@@ -355,11 +403,110 @@ static_assert(requires(Table const& table) {
 static_assert(requires(Table& table) { table.reset(); });
 static_assert(holds_row<Table>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::open));
 
+// An Option has three forms.  A plain Option and a niche Option own nothing:
+// they give a cursor out, and they count no lend.  An owning Option gives no
+// cursor: it lends its payload to an arm and counts the lend.
+static_assert(detail::option_form_of<int> == detail::OptionForm::plain);
+static_assert(detail::option_form_of<Ref<int, Family>> == detail::OptionForm::niche);
+static_assert(detail::option_form_of<Boxed> == detail::OptionForm::owning);
+static_assert(!GivesView<PlainOption> && GivesCursor<PlainOption> && !GivesElement<PlainOption>
+              && !GivesMaskedElement<PlainOption>);
+static_assert(!GivesView<NicheOption> && GivesCursor<NicheOption> && !GivesElement<NicheOption>
+              && !GivesMaskedElement<NicheOption>);
+static_assert(holds_row<PlainOption>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<NicheOption>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+template <class Owner>
+concept GivesPayloadRef = requires(Owner const& owner) { as_ref(owner); };
+static_assert(GivesPayloadRef<PlainOption> && GivesPayloadRef<NicheOption> && !GivesPayloadRef<OwningOption>);
+static_assert(!GivesBorrowOut<OwningOption>);
+static_assert(requires(OwningOption& option) { option.take(); });
+static_assert(holds_row<OwningOption>(LendClass::lends_in_body, StorageMark::none, LendStep::run_time_guard,
+                                      LendRule::agrees));
+
+// A Result gives none of the four verbs.  It lends a payload to an arm.  A
+// Result of plain payloads counts no lend, and the kind borrow-match holds
+// the arm.  A Result with an owning payload counts the lend.
+static_assert(!GivesBorrowOut<PlainResult> && !GivesBorrowOut<OwningResult>);
+static_assert(holds_row<PlainResult>(LendClass::lends_in_body, StorageMark::none, LendStep::flow_kind,
+                                     LendRule::agrees));
+static_assert(holds_row<OwningResult>(LendClass::lends_in_body, StorageMark::none, LendStep::run_time_guard,
+                                      LendRule::agrees));
+
+// A OneOf gives a Ref of its active alternative out through get<T>(), and
+// none of the four verbs.
+template <class Owner, class Alternative>
+concept GivesAlternative = requires(Owner const& owner) { owner.template get<Alternative>(); };
+static_assert(!GivesBorrowOut<Sum> && GivesAlternative<Sum, int> && GivesAlternative<Sum, long>);
+static_assert(holds_row<Sum>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+
+// An ArenaFrame lives in the body of a frame door.  Its make gives a FrameRef
+// with the scope brand of the frame, which names no object outside the body.
+// No caller builds or copies an ArenaFrame.
+static_assert(!GivesBorrowOut<Frame>);
+static_assert(!std::is_constructible_v<Frame, BumpArena<Family>&> && !std::is_copy_constructible_v<Frame>);
+static_assert(holds_row<Frame>(LendClass::lends_in_body, StorageMark::none, LendStep::scope_brand, LendRule::agrees));
+
+// An ArenaParcel gives the View of a run out through view<I>(), and no door of
+// it other than a move and its end frees the arena.
+template <class Owner>
+concept GivesRunView = requires(Owner const& owner) { owner.template view<0>(); };
+static_assert(!GivesBorrowOut<Parcel> && GivesRunView<Parcel>);
+static_assert(holds_row<Parcel>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+
+// A FixedArray and a FixedHeapArray with a key brand give the read verbs of
+// the plain arrays with no key.  Their writes take the key, and no door of
+// them frees the storage.
+static_assert(GivesView<KeyedFixed> && GivesCursor<KeyedFixed> && GivesElement<KeyedFixed>
+              && !GivesMaskedElement<KeyedFixed>);
+static_assert(is_keyed_owner<KeyedFixed> && !is_keyed_owner<Words>);
+static_assert(holds_row<KeyedFixed>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+static_assert(GivesView<KeyedFixedHeap> && GivesCursor<KeyedFixedHeap> && !GivesElement<KeyedFixedHeap>
+              && !GivesMaskedElement<KeyedFixedHeap>);
+static_assert(is_keyed_owner<KeyedFixedHeap> && !is_keyed_owner<FixedHeap>);
+static_assert(holds_row<KeyedFixedHeap>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind,
+                                        LendRule::agrees));
+
+// An UnwrittenBytes gives no borrow out.  fill and write take the block by
+// an rvalue, so the block is in the call while a writer has its bytes.
+template <class Owner>
+concept FillsAnLvalue = requires(Owner& owner) { owner.fill(std::uint8_t{0}); };
+template <class Owner>
+concept FillsAnRvalue = requires(Owner&& owner) { static_cast<Owner&&>(owner).fill(std::uint8_t{0}); };
+static_assert(!GivesBorrowOut<Unwritten> && FillsAnRvalue<Unwritten> && !FillsAnLvalue<Unwritten>);
+static_assert(holds_row<Unwritten>(LendClass::lends_in_body, StorageMark::none, LendStep::key_or_frame,
+                                   LendRule::agrees));
+
+// A KeyedBytes gives a View of its block out with no key.  It does not move
+// and takes no assignment, and no door of it gives the block back.
+static_assert(GivesView<KeyedBlock> && !GivesCursor<KeyedBlock> && !GivesElement<KeyedBlock>
+              && !GivesMaskedElement<KeyedBlock>);
+static_assert(is_keyed_owner<KeyedBlock> && !std::is_move_constructible_v<KeyedBlock>
+              && !std::is_move_assignable_v<KeyedBlock>);
+template <class Owner>
+concept GivesBlockBack = requires(Owner& owner) { owner.reset(); };
+static_assert(GivesBlockBack<Bytes> && !GivesBlockBack<KeyedBlock>);
+static_assert(holds_row<KeyedBlock>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
+
+// The classes that own no storage.  A Link and a FrameLink give the Ref that
+// they hold and a cursor of it, and a BrandedView gives the View that it
+// holds.  Each states no storage mark, and its end frees nothing.
+template <class Holder>
+inline constexpr bool owns_no_storage =
+    storage_mark_of(std::meta::dealias(^^Holder)) == StorageMark::none && std::is_trivially_destructible_v<Holder>;
+static_assert(!GivesView<Arrow> && GivesCursor<Arrow> && !GivesElement<Arrow> && !GivesMaskedElement<Arrow>);
+static_assert(!GivesView<FrameArrow> && GivesCursor<FrameArrow> && !GivesElement<FrameArrow>
+              && !GivesMaskedElement<FrameArrow>);
+static_assert(GivesView<Branded> && GivesCursor<Branded> && !GivesElement<Branded> && !GivesMaskedElement<Branded>);
+static_assert(owns_no_storage<Arrow> && owns_no_storage<FrameArrow> && owns_no_storage<Branded>);
+static_assert(!owns_no_storage<Heap> && !owns_no_storage<Segments>);
+
 // The roster: one instance of each owner kind with a pin.
 template <class... Owners>
 struct LendRoster final {};
 using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, KeyedWords, KeyedTable, KeyedLine, List, Map, Bytes,
-                          Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed, Holed, Table>;
+                          Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed, Holed, Table,
+                          PlainOption, NicheOption, OwningOption, PlainResult, OwningResult, Sum, Frame, Parcel,
+                          KeyedFixed, KeyedFixedHeap, Unwritten, KeyedBlock>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as
