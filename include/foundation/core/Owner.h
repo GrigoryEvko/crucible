@@ -480,7 +480,12 @@ consteval bool runs_no_code_(std::meta::info spelled, bool is_move, PartPath con
 
 // The move of a T, or the end of a moved-from T, can be code of a caller (the code
 // of an element).  The answer for a type that is only declared is code, and the
-// unit keeps it.
+// unit keeps it.  The walk reads the move constructor and the end of each part,
+// and no assignment: a T with a trivial move constructor and a written move
+// assignment reads as no code.  So a door that trusts MoveRunsCode false assigns
+// no T on that arm.  It moves the old T out, ends the moved-from T in its slot and
+// starts the new one there (the exchange of HeapArray and MaskedArray), or it
+// builds in place (SumSlotOf, OptionSlot, SlotMap).
 template <class T>
 concept MoveRunsCode = !detail::runs_no_code_(^^T, true, nullptr);
 

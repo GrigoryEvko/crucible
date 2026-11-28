@@ -343,6 +343,20 @@ private:
     using runs_code_of = T;
 };
 static_assert(MoveRunsCode<StatesItsCodeInPrivate<int>> && !EndRunsCode<StatesItsCodeInPrivate<int>>);
+// The walk reads no assignment: a class with a trivial move constructor and a
+// written move assignment reads as no code, so a door that trusts the verdict
+// assigns no element on that arm.
+struct AssignsWithCode {
+    int value = 0;
+    AssignsWithCode() noexcept = default;
+    AssignsWithCode(AssignsWithCode&&) noexcept = default;
+    AssignsWithCode& operator=(AssignsWithCode&& other) noexcept {
+        value = other.value + 1;
+        return *this;
+    }
+};
+static_assert(!MoveRunsCode<AssignsWithCode> && !EndRunsCode<AssignsWithCode>);
+static_assert(!std::is_trivially_move_assignable_v<AssignsWithCode>);
 
 // The home holds the two states above and the states of each owner header
 // that the unit includes, because the walk units compile this file after
