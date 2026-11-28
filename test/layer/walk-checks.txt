@@ -146,7 +146,6 @@ foundation/core/CaptureStore.cpp | unmeasured | ::foundation::transfer::door_pro
 foundation/core/Frame.cpp | unmeasured | unknown
 foundation/core/KeyWalk.cpp | unmeasured | unknown
 foundation/core/Keyed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/KeyedArray.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/LendTable.cpp | unmeasured | ::foundation::core, ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Link.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/LiveList.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown

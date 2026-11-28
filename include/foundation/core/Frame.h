@@ -196,7 +196,7 @@
 //   a CallRef runs it.  The walk of the gate reads nothing behind such a
 //   pointer.  So a body that captures one can reach the owner of its frame, and
 //   so can a body whose door lends it one as the element of the owner.  A door
-//   of a keyed holder (foundation/core/KeyedArray.h) thus refuses a body, and
+//   of a keyed holder (foundation/core/Keyed.h) thus refuses a body, and
 //   a holder refuses an element, that reaches a pointer to void at a depth
 //   (ReachesNoErasedObject).  The walk is fail-closed: each pointer to void
 //   refuses, also in a class of the base.

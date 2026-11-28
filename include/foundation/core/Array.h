@@ -130,10 +130,10 @@
 //                       each other position (the element door)
 //
 // A write of one element takes set, exchange or update, or the element door
-// for an element that two threads can write (Synchronized), or the keyed
-// holder of foundation/core/KeyedArray.h.  A write of the run takes the
-// frame door with_mut (the frame door).  So no two Views of one array write
-// the same elements.
+// for an element that two threads can write (Synchronized), or the holder
+// Keyed of foundation/core/Keyed.h.  A write of the run takes the frame door
+// with_mut (the frame door).  So no two Views of one array write the same
+// elements.
 //
 // A HeapArray owns its storage alone.  A move gives the storage to the
 // target and leaves the source empty, and the destructor ends each element
@@ -197,9 +197,8 @@
 //                       key & (count - 1) in place.  The mask keeps each key
 //                       below the count, so the door has no none arm.  A door
 //                       that is not const takes only a Synchronized element
-// The keyed holders of foundation/core/KeyedArray.h lend each element in
-// place with their LoanKey, through a private slot door of the array, whose
-// one caller is the holder.
+// The holder Keyed of foundation/core/Keyed.h lends each element in place
+// through a private slot door of the array, whose one caller is the holder.
 // The result holds no borrow (HoldsNoBorrow of foundation/core/Choice.h), so
 // no reference to the element leaves the door, and the door gives no View.  A
 // const array gives T const&.  The door with no key carries the annotation
@@ -281,24 +280,6 @@ class FixedArray;
 template <class T, std::size_t Align>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class HeapArray;
-
-// The parts of a keyed holder of foundation/core/KeyedArray.h: an element of
-// a heap array that a holder can drop, an alignment of the storage, and a key
-// brand.
-template <class T, class Brand, std::size_t Align>
-concept KeyedHolderParts =
-    OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && IsKeyBrand<Brand> && DroppablePayload<T>;
-
-// The keyed holders of a HeapArray and of a MaskedArray
-// (foundation/core/KeyedArray.h).  Each array names its holder as a friend,
-// so these declarations stand before the arrays and give the default
-// arguments.
-template <class T, ::foundation::brand::IsBrand Brand, std::size_t Align = alignof(T)>
-    requires KeyedHolderParts<T, Brand, Align>
-class KeyedHeapArray;
-template <class T, ::foundation::brand::IsBrand Brand, std::size_t Align = alignof(T)>
-    requires KeyedHolderParts<T, Brand, Align>
-class KeyedMaskedArray;
 
 // The holder template of a keyed owner (foundation/core/Keyed.h).  A HeapArray
 // and a MaskedArray name it as a friend, so this declaration stands before the
@@ -1815,10 +1796,6 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         requires HeapUpdatableElement<Element>
     friend class detail::HeapUpdateFrame;
 
-    template <class Element, ::foundation::brand::IsBrand Brand, std::size_t ElementAlign>
-        requires KeyedHolderParts<Element, Brand, ElementAlign>
-    friend class KeyedHeapArray;
-
     template <class HeldOwner, class Brand>
     friend class Keyed;
 
@@ -1842,11 +1819,11 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
 
     // The slot door: on_some gets the element at position in place, as T&,
     // for the time of the call, and at or past size() on_none runs.  Its one
-    // caller is the keyed holder KeyedHeapArray, whose LoanKey keeps each arm
-    // away from a second door of the holder.  The body is the body of the
-    // element door, with no forced inline, so a door of the holder has the
-    // code of that door.  The two arms give the same type, which holds no
-    // borrow.  Complexity: one compare, and the cost of the arm.
+    // caller is the holder Keyed, whose gate keeps each arm away from a
+    // second door of the holder.  The body is the body of the element door,
+    // with no forced inline, so a door of the holder has the code of that
+    // door.  The two arms give the same type, which holds no borrow.
+    // Complexity: one compare, and the cost of the arm.
     template <class OnSome, class OnNone>
         requires std::is_invocable_v<OnSome, T&> && std::is_invocable_v<OnNone>
               && std::same_as<std::invoke_result_t<OnSome, T&>, std::invoke_result_t<OnNone>>
@@ -2059,7 +2036,7 @@ public:
     // (Synchronized of foundation/Transfer.h).  Another name of the array,
     // such as a capture of an arm, could replace the storage while an arm
     // holds a plain element.  So a plain element takes set, exchange or
-    // update, or the keyed holder KeyedHeapArray (foundation/core/KeyedArray.h).
+    // update, or the holder Keyed (foundation/core/Keyed.h).
     // Complexity: one compare, and the cost of the arm.
     template <class OnSome, class OnNone>
         requires ::foundation::transfer::Synchronized<T> && std::is_invocable_v<OnSome, T&>
@@ -2082,8 +2059,8 @@ public:
     void with_element(std::size_t position, OnSome&& on_some, OnNone&& on_none) & =
         delete("a HeapArray lends an element that an arm writes in place only when two threads can write the element "
                "(Synchronized), because another name of the array could replace its storage while the arm holds the "
-               "element: call set, exchange or update(position, body), or hold the array in a KeyedHeapArray "
-               "(mint_keyed_owner) and call with_element(key, position, on_some, on_none)");
+               "element: call set, exchange or update(position, body), or hold the array in a holder Keyed "
+               "(foundation/core/Keyed.h) and call with_element(position, on_some, on_none)");
     template <class OnSome, class OnNone>
         requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
               && std::same_as<std::invoke_result_t<OnSome, T const&>, std::invoke_result_t<OnNone>>
@@ -2415,21 +2392,16 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // after its body, through the storage and the mask of this time.
     [[nodiscard]] constexpr T& slot_of_update_(std::uint64_t key) noexcept { return held_()[key & this->state_.mask]; }
 
-    template <class Element, ::foundation::brand::IsBrand Brand, std::size_t ElementAlign>
-        requires KeyedHolderParts<Element, Brand, ElementAlign>
-    friend class KeyedMaskedArray;
-
     template <class HeldOwner, class Brand>
     friend class Keyed;
 
     // The slot door: body gets the element at key & (count - 1) in place, as
     // T&, for the time of the call, and the door gives the result of body.
-    // Its one caller is the keyed holder KeyedMaskedArray, whose LoanKey keeps
-    // each body away from a second door of the holder.  The body is the body
-    // of the element door, with no forced inline, so a door of the holder has
-    // the code of that door.  The result holds no borrow.  An empty array
-    // ends the process, as at_masked does.  Complexity: O(1), and the cost of
-    // body.
+    // Its one caller is the holder Keyed, whose gate keeps each body away
+    // from a second door of the holder.  The body is the body of the element
+    // door, with no forced inline, so a door of the holder has the code of
+    // that door.  The result holds no borrow.  An empty array ends the
+    // process, as at_masked does.  Complexity: O(1), and the cost of body.
     template <class Body>
         requires std::is_invocable_v<Body, T&> && HoldsNoBorrow<std::invoke_result_t<Body, T&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
@@ -2524,8 +2496,8 @@ public:
     // foundation/Transfer.h), such as a class of Atomic cells.  Another name
     // of the array, such as a capture of the body, could replace the storage
     // while the body holds a plain element.  So a plain element takes
-    // set_masked, exchange_masked or update_masked, or the keyed holder
-    // KeyedMaskedArray (foundation/core/KeyedArray.h).  An empty array ends
+    // set_masked, exchange_masked or update_masked, or the holder Keyed
+    // (foundation/core/Keyed.h).  An empty array ends
     // the process, as at_masked does.  Complexity: O(1), and the cost of body.
     template <class Body>
         requires ::foundation::transfer::Synchronized<T> && std::is_invocable_v<Body, T&>
@@ -2542,7 +2514,7 @@ public:
         delete("a MaskedArray lends an element that a body writes in place only when two threads can write the element "
                "(Synchronized), because another name of the array could replace its storage while the body holds the "
                "element: call set_masked, exchange_masked or update_masked(key, body), or hold the array in a "
-               "KeyedMaskedArray (mint_keyed_owner) and call with_masked(loan, key, body)");
+               "holder Keyed (foundation/core/Keyed.h) and call with_masked(key, body)");
     template <class Body>
         requires std::is_invocable_v<Body, T const&> && HoldsNoBorrow<std::invoke_result_t<Body, T const&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
