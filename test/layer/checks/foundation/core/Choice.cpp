@@ -1773,8 +1773,10 @@ static_assert(names_class(^^WrappedDoorValue<WrappedDoorSlot>, ^^WrappedDoorSlot
               && names_class(^^Option<KeyedDoorSlot>, ^^KeyedDoorSlot));
 static_assert(!names_class(^^int, ^^WrappedDoorSlot) && !names_class(^^HeldDoorValue, ^^HolderDoorSlot));
 // holds_class reads the bases and the fields of each access of a class, and
-// the target of a pointer or a reference.  A cycle of references reaches the
-// depth of the walk, and the walk fails closed there.
+// the target of a pointer or a reference.  The walk reads each type one time,
+// so a cycle of references ends, and a class in a cycle that holds no value of
+// the stated class does not hold it.  The walk has no depth, so a chain of nine
+// steps that holds no value of the class does not hold it either.
 struct PointsAtHeld {
     HeldDoorValue const& at;
 };
@@ -1785,9 +1787,11 @@ constexpr auto held_door_slot = side_as<side::HeldClass>(^^HolderDoorSlot);
 constexpr auto held_keyed_slot = side_as<side::HeldClass>(^^KeyedDoorSlot);
 static_assert(holds_class(^^HeldDoorValue, held_door_slot) && holds_class(^^HeldDoorValue const[2], held_door_slot));
 static_assert(holds_class(^^PointsAtHeld, held_door_slot) && holds_class(^^HeldDoorValue const&, held_door_slot));
-static_assert(holds_class(^^Option<KeyedDoorSlot>, held_keyed_slot) && holds_class(^^LinkedNode, held_keyed_slot));
+static_assert(holds_class(^^Option<KeyedDoorSlot>, held_keyed_slot) && !holds_class(^^LinkedNode, held_keyed_slot));
 static_assert(holds_class(^^OpenedKey, side_as<side::HeldClass>(^^ProtectedKey)));
 static_assert(!holds_class(^^int, held_door_slot) && !holds_class(^^HeldDoorValue, held_keyed_slot));
+static_assert(!holds_class(^^NineDeep<int>, held_keyed_slot) && !holds_class(^^NineDeep<LinkedNode>, held_keyed_slot));
+static_assert(!holds_class(^^int*********, held_keyed_slot) && holds_class(^^KeyedDoorSlot*********, held_keyed_slot));
 // A class behind a cycle and a class behind a chain of more than eight steps
 // are found by their content.  A borrow and an owner of the base give their
 // members, so the target of their pointer is read.  A function type and a

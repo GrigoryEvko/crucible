@@ -7950,6 +7950,14 @@ fixy_neg_compile_test(neg_spawn_reads_class_of_two_owners
 fixy_neg_compile_test(neg_spawn_reads_run_of_views
   "use of deleted function .void fixy::spawn::reads\\(const Inputs& \\.\\.\\.\\)"
   "it names no object past its own bytes")
+# The walk cannot read an element that is not empty and that shows no base and
+# no member, so it cannot tell if the element names an object past its own
+# bytes.  The walk engine stops the build and names the class.  The refused
+# twin of reads() binds after the stop.
+fixy_neg_compile_test(neg_spawn_reads_run_of_an_unread_class
+  "static assertion failed: the walk of a gate reaches a class that it cannot read"
+  "static assertion failed: unshown_element::Unshown"
+  "use of deleted function .void fixy::spawn::reads\\(const Inputs& \\.\\.\\.\\)")
 fixy_neg_compile_test(neg_spawn_reads_region_of_the_same_tag
   "no matching function for call to .mint_parallel_for<fixy::spawn::BodyCoupling::Independent, parallel_loop_rig::kShards>"
   "ReadInputBeside<Inputs, Whole>")

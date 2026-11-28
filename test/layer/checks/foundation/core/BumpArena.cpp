@@ -474,6 +474,14 @@ static_assert(!ArenaKeeps<RawSlot<Stated<int*>>, Family> && ArenaKeeps<RawSlot<H
 static_assert(ArenaKeeps<RawTagged<Plain, Declared>, Family> && ArenaKeeps<RawTagged<Plain, Declared&>, Family>);
 static_assert(!ArenaKeeps<RawTagged<Plain, Plain&>, Family> && !ArenaKeeps<RawTagged<Plain, View<int const>>, Family>);
 static_assert(!ArenaKeeps<RawTagged<Stated<int*>, Declared>, Family>);
+// An owner of the base gives its type arguments.  The walk reads each type one
+// time, so a class that holds itself through an owner ends the walk.  No door
+// makes such a class in an arena, because its end is not trivial.
+struct SelfNode {
+    Option<Box<SelfNode>> next;
+};
+static_assert(ArenaKeeps<SelfNode, Family> && ArenaKeeps<Box<SelfNode>, Family> && ArenaKeeps<Box<Plain>, Family>);
+static_assert(!ArenaKeeps<Box<View<int const>>, Family> && !ArenaKeeps<Box<Stated<int*>>, Family>);
 // A closure is an object as a class is: it gives its captures.
 [[nodiscard]] consteval bool keeps_a_closure_by_its_captures() {
     Plain plain{};

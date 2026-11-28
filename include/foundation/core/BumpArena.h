@@ -75,8 +75,9 @@
 //       and a class outside the base that states the mark.  So is a class
 //       with a scope brand in its type arguments, which proves a fact of a
 //       frame
-//     - A reference member, a pointer to an object, a class whose state
-//       reflection does not show and an incomplete class are refusals
+//     - A reference member, a pointer to an object and an incomplete class are
+//       refusals.  A class whose state reflection does not show stops the
+//       build, because the walk cannot tell what it holds
 //     - A void* passes only as the first type argument of a class of the base
 //       that states stated_address{}, such as a Tagged<void*, Tag>
 //       (is_stated_address_ of foundation/core/TypeParts.h).  That class
@@ -423,77 +424,33 @@ private:
 
 namespace detail {
 
-// True for a borrow of the base that names an owner of its target which
-// outlives each object of an arena of the brand.  The owner is owner_brand of
-// the parts of the borrow (foundation/core/TypeParts.h): the second type
-// argument of a borrow of the base that states names_owner_second, such as a
-// Ref, a Link and an ArenaRun.  The store check of an epoch body reads the
-// owner of a borrow there too (StoresNoEpochBorrowOutside of
-// foundation/core/CaptureStore.h).
-[[nodiscard]] consteval bool is_borrow_of_arena_(TypeParts const& parts, std::meta::info brand) {
-    return parts.owner_brand != std::meta::info{} && outlives_objects_(parts.owner_brand, brand);
-}
-
-// The first form of holds_loose_borrow_: a read of its own over the kept parts,
-// which follows only what the object holds by value.
-[[nodiscard]] consteval bool holds_loose_borrow_by_step_(std::meta::info type, std::meta::info brand) {
-    std::meta::info const held = std::meta::remove_all_extents(std::meta::dealias(type));
-    if (is_leaf_(held)) return false;
-    if (std::meta::is_pointer_type(held)) return !std::meta::is_function_type(std::meta::remove_pointer(held));
-    if (!is_class_or_union_(held)) return false;
-    if (!std::meta::is_complete_type(held)) return true;
-    if (is_plain_class_(held)) return false;
-    TypeParts const& parts = std::meta::extract<TypeParts const&>(kept_parts_of(held));
-    if (parts.is_frame_borrow || parts.is_borrow) return !is_borrow_of_arena_(parts, brand);
-    if (is_stated_address_(parts)) return false;
-    if (parts.is_unreadable) return true;
-    PartRun const run = parts.run();
-    if (parts.holds_bytes || parts.is_storage_owner) {
-        for (std::size_t index = 0; index < parts.argument_count; ++index) {
-            TypePart const argument = run[index];
-            bool const is_only_a_tag = is_class_or_union_(argument.type) && !std::meta::is_complete_type(argument.type);
-            if (is_only_a_tag) continue;
-            if (argument.has(PartFact::was_reference)) return true;
-            if (holds_loose_borrow_by_step_(argument.type, brand)) return true;
-        }
-    }
-    if (parts.is_storage_owner) return false;
-    for (std::size_t index = parts.member_start; index < parts.size; ++index) {
-        TypePart const part = run[index];
-        if (part.has(PartFact::was_reference)) return true;
-        if (part.has(PartFact::is_plain)) continue;
-        if (holds_loose_borrow_by_step_(part.type, brand)) return true;
-    }
-    return false;
-}
-
-// holds_loose_borrow_ on the walk engine: the predicate HoldsBorrow of
-// foundation/core/Choice.h in its region in_arena.  The kept answer of the
-// form with no keeper serves each arena: a type that is clear there holds no
-// borrow at all.  Only a type that is not clear walks one time with the brand
-// of its arena, and the concept ArenaKeeps keeps that answer for the pair.
-[[nodiscard]] consteval bool holds_loose_borrow_on_walk_(std::meta::info held, std::meta::info brand) {
-    if (is_clear_named_root_<HoldsBorrow>(held, HoldsBorrow::in_arena)) return false;
-    return run_walk_(HoldsBorrow{brand}, held, HoldsBorrow::in_arena);
-}
-
 // True when an object of the type holds a borrow of a different owner than an
-// arena, as the rules of the objects of an arena read it (HoldsBorrow of
-// foundation/core/Choice.h, in_arena).  brand is the brand of the arena that
-// keeps the object.  It is a function that is no template, so no unit can
-// specialize what it admits.  A reference is a leaf here, as an arithmetic type
-// is.  A void* is a borrow with no type, unless a class of the base states it
-// as an address that no reader follows (is_stated_address_ of
-// foundation/core/TypeParts.h), which the store check of an epoch body reads
-// too.  The first form runs beside the engine, and a root with two verdicts
-// stops the build.  Complexity: linear in the parts that the object holds by
-// value.
+// arena, as the rules of the objects of an arena read it: the predicate
+// HoldsBorrow of foundation/core/Choice.h in its region in_arena, on the walk
+// engine.  brand is the brand of the arena that keeps the object.  A borrow of
+// the base passes when the brand of its owner outlives each object of the
+// arena (outlives_objects_).  That owner is owner_brand of
+// foundation/core/TypeParts.h: the second type argument of a borrow of the base
+// that states names_owner_second, such as a Ref, a Link and an ArenaRun.  The
+// store check of an epoch body reads the owner of a borrow there too
+// (StoresNoEpochBorrowOutside of foundation/core/CaptureStore.h).  A void* is a
+// borrow with no type, unless a class of the base states it as an address that
+// no reader follows (is_stated_address_ of foundation/core/TypeParts.h), which
+// that store check reads too.  A reference is a leaf here, as an arithmetic
+// type is.
+//
+// The kept answer of the form with no brand serves each arena: a type that is
+// clear there holds no borrow at all.  Only a type that is not clear walks one
+// time with the brand of its arena, and the concept ArenaKeeps keeps that
+// answer for the pair.  It is a function that is no template, so no unit can
+// specialize what it admits.  Complexity: one read of a kept answer, one walk
+// of each type in a unit, and one more walk for each pair of a type that holds
+// a borrow and a brand.
 [[nodiscard]] consteval bool holds_loose_borrow_(std::meta::info type, std::meta::info brand) {
     std::meta::info const held = std::meta::remove_all_extents(std::meta::dealias(type));
     if (is_leaf_(held)) return false;
-    bool const on_walk = holds_loose_borrow_on_walk_(held, brand);
-    if (holds_loose_borrow_by_step_(type, brand) != on_walk) stop_at_unequal_walks_(type, brand);
-    return on_walk;
+    if (is_clear_named_root_<HoldsBorrow>(held, HoldsBorrow::in_arena)) return false;
+    return run_walk_(HoldsBorrow{brand}, held, HoldsBorrow::in_arena);
 }
 
 }  // namespace detail

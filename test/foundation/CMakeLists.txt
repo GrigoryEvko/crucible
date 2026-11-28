@@ -2847,6 +2847,14 @@ foundation_neg_compile_test(neg_core_option_niche_statement_incomplete_holder
   "static assertion failed: the check of the statement of a type that states its niche meets an incomplete class"
   "In instantiation of .struct foundation::core::detail::IncompleteCheckedClass<LaterBox>."
   "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option.")
+# A door that gives a class whose state reflection does not show, such as a
+# class that holds only an unnamed bit-field: the walk of the doors cannot tell
+# if the door gives a value that holds the stated class.  The walk engine stops
+# the build and names the class.
+foundation_neg_compile_test(neg_core_option_niche_statement_unread_holder
+  "static assertion failed: the walk of a gate reaches a class that it cannot read"
+  "static assertion failed: unshown_holder::Unshown"
+  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option.")
 # A nested class has the access of the class, so each nested class of each
 # access passes the arms of the own doors: a static door, a member function
 # of a private nested class, a conversion function, a field, a writable
@@ -3823,6 +3831,14 @@ foundation_neg_compile_test(neg_core_bump_arena_make_holder_of_a_scalar_referenc
 foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_an_epoch
   "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = Family\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+# The walk of the objects of an arena cannot read a class that is not empty and
+# that shows no base and no member.  It gives no answer for such a class: the
+# walk engine stops the build and names the class.  The refused twin of make
+# binds after the stop.
+foundation_neg_compile_test(neg_core_bump_arena_make_unread_class
+  "static assertion failed: the walk of a gate reaches a class that it cannot read"
+  "static assertion failed: unshown_object::Unshown"
+  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = unshown_object::Unshown. .*Brand = Family\\].")
 foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_another_family
   "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = First\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
@@ -6095,6 +6111,14 @@ foundation_neg_compile_test(neg_core_match_gives_a_box_of_a_view
 foundation_neg_compile_test(neg_core_owner_mark_outside_the_base
   "use of deleted function .void foundation::core::Option<T>::match\\(OnSome&&, OnNone&&\\) &&"
   "the result of the rvalue match holds no borrow")
+# The borrow walk cannot read a class that is not empty and that shows no base
+# and no member, such as a class that holds only an unnamed bit-field.  It
+# gives no answer for such a result of an arm: the walk engine stops the build
+# and names the class.  The refused twin of the match binds after the stop.
+foundation_neg_compile_test(neg_core_match_gives_an_unread_class
+  "static assertion failed: the walk of a gate reaches a class that it cannot read"
+  "static assertion failed: unshown_result::Unshown"
+  "use of deleted function .void foundation::core::Option<T>::match\\(OnSome&&, OnNone&&\\) &&")
 # A guard of a share holds the address of its pool, which it does not own, so
 # the store check reads it as a borrow, and find_if refuses a body that
 # captures by reference an Option of a guard.

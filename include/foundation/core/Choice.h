@@ -687,52 +687,19 @@ consteval bool stop_at_incomplete_class(std::meta::info checked) {
     return std::meta::extract<bool>(std::meta::substitute(^^is_incomplete_class_checked, {checked}));
 }
 
-// The depth of the first form of the walk of holds_class.  Each step goes into
-// a base, a field, or the target of a pointer or a reference.  A cycle of
-// pointers, such as a node that points at the next node, reaches the depth,
-// and the first form gives true there for each class and each pointer.
-inline constexpr std::size_t held_class_depth = 8;
-
-// The first form of the walk of holds_class at one depth.  met_depth tells
-// that the walk gave true at the depth, where it read no part.  Complexity:
-// linear in the subobject declarations that the walk reaches, which the depth
-// bounds.
-template <std::size_t Depth>
-consteval bool holds_class_at(std::meta::info type, Side<side::HeldClass, std::meta::info> const& target,
-                              bool& met_depth) {
-    if (names_class(type, target.value())) return true;
-    std::meta::info const bare = std::meta::remove_all_extents(std::meta::remove_cvref(std::meta::dealias(type)));
-    bool const is_record = std::meta::is_class_type(bare) || std::meta::is_union_type(bare);
-    if constexpr (Depth == held_class_depth) {
-        met_depth = met_depth || is_record || std::meta::is_pointer_type(bare);
-        return is_record || std::meta::is_pointer_type(bare);
-    } else {
-        if (std::meta::is_pointer_type(bare)) {
-            return holds_class_at<Depth + 1>(std::meta::remove_pointer(bare), target, met_depth);
-        }
-        if (!is_record) return false;
-        if (!std::meta::is_complete_type(bare)) return stop_at_incomplete_class(bare);
-        std::meta::access_context const each = std::meta::access_context::unchecked();
-        auto const bases = std::meta::bases_of(bare, each);
-        for (std::size_t index = 0; index < bases.size(); ++index) {
-            if (holds_class_at<Depth + 1>(std::meta::type_of(bases[index]), target, met_depth)) return true;
-        }
-        auto const fields = std::meta::nonstatic_data_members_of(bare, each);
-        for (std::size_t index = 0; index < fields.size(); ++index) {
-            if (holds_class_at<Depth + 1>(std::meta::type_of(fields[index]), target, met_depth)) return true;
-        }
-        return false;
-    }
-}
-
 // The predicate of holds_class on the walk engine of
 // foundation/core/TypeWalk.h: a value of the type holds or reaches a value of
 // the class target.  A node that names the class is a hit (names_class).  A
 // pointer gives its target, an array its element, and a class or a union each
 // base and each member of each access.  A reference member gives its referent.
 // A function type and a pointer to member give nothing.  An incomplete class
-// stops the build with the message of IncompleteCheckedClass.  The walk reads
-// each pair one time, so a class that reaches itself ends the walk.
+// stops the build with the message of IncompleteCheckedClass.  A class whose
+// state reflection does not show stops the build at the door of the engine,
+// because the walk cannot tell what such a class holds.  The walk has no depth:
+// it reads each type one time, so a cycle of pointers, such as a node that
+// points at the next node, ends, and a class behind each count of steps is
+// found by its content.  A root that reaches more types than the bound of the
+// engine stops the build.
 struct HoldsClass {
     std::meta::info target{};
 
@@ -762,58 +729,16 @@ struct HoldsClass {
     }
 };
 
-// The refusal of a root for which the first form of a walk and its form on
-// the walk engine give two verdicts.  The condition depends on Root and is
-// false for each root.
-template <std::meta::info Root, std::meta::info Given>
-consteval bool refuse_unequal_walks_() {
-    static_assert(Root == std::meta::info{},
-                  "the first form of a walk of a gate and its form on the walk engine give two verdicts for one "
-                  "root.  The next two messages name the root and the parameter of the walk");
-    static_assert(Root == std::meta::info{}, std::meta::display_string_of(Root));
-    static_assert(Root == std::meta::info{}, std::meta::display_string_of(Given));
-    return true;
-}
-
-template <std::meta::info Root, std::meta::info Given>
-inline constexpr bool refuses_unequal_walks_v = refuse_unequal_walks_<Root, Given>();
-
-// Stops the build with the names of the root and of the parameter of the walk
-// (refuse_unequal_walks_).  A walk with no parameter gives void.
-consteval void stop_at_unequal_walks_(std::meta::info root, std::meta::info given) {
-    std::meta::info const arguments[] = {std::meta::reflect_constant(root), std::meta::reflect_constant(given)};
-    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^refuses_unequal_walks_v, arguments)));
-}
-
-// The first form of holds_class.
-consteval bool holds_class_by_step_(std::meta::info type, Side<side::HeldClass, std::meta::info> const& target,
-                                    bool& met_depth) {
-    return holds_class_at<0>(type, target, met_depth);
-}
-
-// holds_class on the walk engine (HoldsClass), with no kept answer: the roots
-// of one stated payload are its own return types and field types.
-consteval bool holds_class_on_walk_(std::meta::info type, Side<side::HeldClass, std::meta::info> const& target) {
-    return run_walk_(HoldsClass{target.value()}, type, WalkRegion::first);
-}
-
-// True when a value of the type holds or reaches a value of the class:
-// names_class gives it, or the type is a class or a union with a base or a
-// field of each access that holds it, or a pointer or a reference to such a
-// type, also inside an array.  So a door that gives a plain class with a
+// True when a value of the type holds or reaches a value of the class
+// (HoldsClass): names_class gives it, or the type is a class or a union with a
+// base or a field of each access that holds it, or a pointer or a reference to
+// such a type, also inside an array.  So a door that gives a plain class with a
 // field of the class, or a pointer to one, gives the class.  An incomplete
-// class fails closed (IncompleteCheckedClass).  The first form and the walk
-// engine run side by side, and a root with two verdicts stops the build.  One
-// difference has a known cause: the first form gives true at its depth with no
-// read, and the engine reads on and finds no value of the class.  Such a root
-// keeps the answer of the first form here.
+// class fails closed (IncompleteCheckedClass).  The walk keeps no answer: the
+// roots of one stated payload are its own return types and field types, so a
+// kept answer would hit at no second call.
 consteval bool holds_class(std::meta::info type, Side<side::HeldClass, std::meta::info> const& target) {
-    bool met_depth = false;
-    bool const by_step = holds_class_by_step_(type, target, met_depth);
-    bool const on_walk = holds_class_on_walk_(type, target);
-    bool const is_at_depth_alone = by_step && !on_walk && met_depth;
-    if (by_step != on_walk && !is_at_depth_alone) stop_at_unequal_walks_(type, target.value());
-    return by_step;
+    return run_walk_(HoldsClass{target.value()}, type, WalkRegion::first);
 }
 
 // True when the member is a class or a union that the scope declares: a
@@ -1374,93 +1299,6 @@ template <class Arm, class Payload>
     }
 }
 
-// True when a value of the type holds a borrow: a reference, a pointer, a
-// pointer to a member, a class that states refers{}, refers_unique{} or
-// refers_deep{} of foundation/Transfer.h, or a class whose state reflection
-// cannot read, such as a closure with captures on a compiler without the sixth
-// GCC patch.  A class that states a refers mark refers to an object also when
-// no member of it is a pointer, such as the borrow of a descriptor of
-// fixy/os/Handle.h, which holds the number by value.  The quarantine plugin
-// and the transfer walk read the same marks as a borrow.  A closure is a class
-// whose captures are its members.  The walk reads each element of an array,
-// and each
-// base and each non-static data member of a class or a union.  An Option and
-// a Result hold only their payloads and a tag, so the walk reads their
-// arguments and not their slots.  A OneOf holds one sum slot, and the walk
-// reads the alternatives of the slot, after its first argument, the form of
-// the slot.  OneOf.h defines OneOf, so this header names no OneOf.
-//
-// An owner of the base (is_storage_owner of foundation/core/TypeParts.h, the
-// fact that the store check reads too) keeps the address of its own storage,
-// which is no borrow.  So the walk reads its type arguments and no member: the
-// owner holds a borrow exactly when an argument holds one, as a Box of a View
-// does.  A type argument that is an incomplete class is a tag, and it holds no
-// value.  The walk trusts an owner mark only on a class of the base, so it
-// reads the members of a marked class outside the base.  An owner can hold
-// itself through an argument, as a tree node does through a Box, so seen lists
-// each argument that the walk entered, and a second entry adds nothing.  The
-// read of OwnerRead::members reads an owner by its members, so it also finds
-// the address of the storage of an owner (holds_address_ below).  Complexity:
-// linear in the parts of the type.
-enum class OwnerRead : unsigned char {
-    arguments,
-    members,
-};
-
-[[nodiscard]] consteval bool holds_borrow_seen_(std::meta::info type, std::vector<std::meta::info>& seen,
-                                                OwnerRead read) {
-    if (std::meta::is_reference_type(type)) return true;
-    type = std::meta::dealias(std::meta::remove_cv(std::meta::dealias(type)));
-    if (std::meta::is_pointer_type(type) || std::meta::is_member_pointer_type(type)) return true;
-    if (std::meta::is_array_type(type)) {
-        return detail::holds_borrow_seen_(std::meta::remove_all_extents(type), seen, read);
-    }
-    if (!std::meta::is_class_type(type) && !std::meta::is_union_type(type)) return false;
-    bool const is_complete = std::meta::is_complete_type(type);
-    bool const states_borrow =
-        is_complete
-        && (::foundation::reflect::carries_annotation(type, ^^::foundation::transfer::refers)
-            || ::foundation::reflect::carries_annotation(type, ^^::foundation::transfer::refers_unique)
-            || ::foundation::reflect::carries_annotation(type, ^^::foundation::transfer::refers_deep));
-    if (states_borrow) return true;
-    if (std::meta::has_template_arguments(type)) {
-        std::meta::info const family = std::meta::template_of(type);
-        bool const is_slot = family == ^^SumSlotOf;
-        if (is_slot || family == ^^Option || family == ^^Result) {
-            auto const payloads = std::meta::template_arguments_of(type);
-            for (std::size_t index = is_slot ? 1 : 0; index < payloads.size(); ++index) {
-                if (detail::holds_borrow_seen_(payloads[index], seen, read)) return true;
-            }
-            return false;
-        }
-    }
-    if (is_complete && read == OwnerRead::arguments) {
-        TypeParts const& parts = std::meta::extract<TypeParts const&>(kept_parts_of(type));
-        if (parts.is_storage_owner) {
-            PartRun const run = parts.run();
-            for (std::size_t index = 0; index < parts.argument_count; ++index) {
-                TypePart const argument = run[index];
-                if (argument.has(PartFact::was_reference)) return true;
-                bool const is_tag = is_class_or_union_(argument.type) && !std::meta::is_complete_type(argument.type);
-                bool was_seen = false;
-                for (std::size_t earlier = 0; earlier < seen.size(); ++earlier) {
-                    was_seen = was_seen || seen[earlier] == argument.type;
-                }
-                if (is_tag || was_seen) continue;
-                seen.push_back(argument.type);
-                if (detail::holds_borrow_seen_(argument.type, seen, read)) return true;
-            }
-            return false;
-        }
-    }
-    ::foundation::reflect::TypeNode const node{type, true};
-    if (::foundation::reflect::holds_unreadable_state(node)) return true;
-    for (::foundation::reflect::TypeNode const& part : ::foundation::reflect::member_components_of(node)) {
-        if (!part.is_held_by_value || detail::holds_borrow_seen_(part.type, seen, read)) return true;
-    }
-    return false;
-}
-
 // True when a borrow with the brand owner outlives each object of an arena of
 // the brand: the two are one brand, or owner is a named tag and the brand states
 // it as outlived_by (foundation/Brand.h).
@@ -1505,18 +1343,23 @@ enum class OwnerRead : unsigned char {
 // A refers mark is refers{}, refers_unique{} or refers_deep{} of
 // foundation/Transfer.h.  A class that states one refers to an object also when
 // no member of it is a pointer, such as the borrow of a descriptor of
-// fixy/os/Handle.h, which holds the number by value.  An Option, a Result and a
+// fixy/os/Handle.h, which holds the number by value.  The quarantine plugin and
+// the transfer walk read the same marks as a borrow.  An Option, a Result and a
 // sum slot hold only their payloads and a tag, so the first two rules read
 // their arguments and not their slots.  A OneOf holds one sum slot, whose first
-// argument is the form of the slot.  An owner of the base (is_storage_owner of
-// foundation/core/TypeParts.h) keeps the address of its own storage, which is
-// no borrow, so in_result reads its type arguments and no member, and in_bytes
-// reads its members and finds that address.  A type argument that is an
-// incomplete class is a tag, which holds no value, so no rule lists it.  Raw
-// storage is an array of bytes or a union in a member (holds_bytes of
-// foundation/core/TypeParts.h).  A stated address is is_stated_address_ of that
-// header.  The fact is_plain of that header counts a pointer to a function and
-// a pointer to member as plain, so only in_arena reads it.
+// argument is the form of the slot.  OneOf.h defines OneOf, so this header
+// names no OneOf.  An owner of the base (is_storage_owner of
+// foundation/core/TypeParts.h, the fact that the store check reads too) keeps
+// the address of its own storage, which is no borrow, so in_result reads its
+// type arguments and no member, and in_bytes reads its members and finds that
+// address.  The walk trusts an owner mark only on a class of the base, so it
+// reads the members of a marked class outside the base.  A type argument that
+// is an incomplete class is a tag, which holds no value, so no rule lists it.
+// A closure is a class whose captures are its members.  Raw storage is an array
+// of bytes or a union in a member (holds_bytes of foundation/core/TypeParts.h).
+// A stated address is is_stated_address_ of that header.  The fact is_plain of
+// that header counts a pointer to a function and a pointer to member as plain,
+// so only in_arena reads it.
 //
 // keeper is the brand of the arena in in_arena, or a null reflection.  A borrow
 // of the base passes there when the brand of its owner (owner_brand of
@@ -1659,26 +1502,13 @@ struct HoldsBorrow {
     }
 };
 
-// The first form of holds_borrow_ and of holds_address_.
-[[nodiscard]] consteval bool holds_borrow_by_step_(std::meta::info type, OwnerRead read) {
-    std::vector<std::meta::info> seen;
-    return detail::holds_borrow_seen_(type, seen, read);
-}
-
-// The answer of HoldsBorrow for a value of the type in the region, from the
-// kept answers of the walk engine.  A reference is a borrow, and the walk reads
-// the bare type.  The first form runs beside the engine, and a root with two
-// verdicts stops the build.
-[[nodiscard]] consteval bool holds_borrow_in_(std::meta::info type, WalkRegion region) {
-    bool const on_walk = std::meta::is_reference_type(type) || !is_clear_named_root_<HoldsBorrow>(type, region);
-    OwnerRead const read = region == HoldsBorrow::in_result ? OwnerRead::arguments : OwnerRead::members;
-    if (holds_borrow_by_step_(type, read) != on_walk) stop_at_unequal_walks_(type, ^^void);
-    return on_walk;
-}
-
-// True when a value of the type holds a borrow (HoldsBorrow in in_result).
+// True when a value of the type holds a borrow (HoldsBorrow in in_result),
+// from the kept answers of the walk engine.  A reference is a borrow, and the
+// walk reads the bare type.  It is a function that is no template, so no unit
+// can specialize what a gate admits.  Complexity: one read of a kept answer,
+// and one walk of each type in a unit.
 [[nodiscard]] consteval bool holds_borrow_(std::meta::info type) {
-    return detail::holds_borrow_in_(type, HoldsBorrow::in_result);
+    return std::meta::is_reference_type(type) || !is_clear_named_root_<HoldsBorrow>(type, HoldsBorrow::in_result);
 }
 
 // True when a value of the type names an object outside its own bytes: each
@@ -1687,7 +1517,7 @@ struct HoldsBorrow {
 // fixy/concurrent/Spawn.h asks it, because a compare of the bytes of an element
 // sees no object outside them.
 [[nodiscard]] consteval bool holds_address_(std::meta::info type) {
-    return detail::holds_borrow_in_(type, HoldsBorrow::in_bytes);
+    return std::meta::is_reference_type(type) || !is_clear_named_root_<HoldsBorrow>(type, HoldsBorrow::in_bytes);
 }
 
 // The template arguments of a type, by index.  The walk indexes the list, so
