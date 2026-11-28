@@ -7,6 +7,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/OneOf.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/RunSet.h>
@@ -179,6 +180,52 @@ struct MutableAtomic {
 };
 static_assert(Sendable<MutableCount> && !Shareable<MutableCount>);
 static_assert(Shareable<MutableAtomic>);
+
+// The sums of foundation/core/Choice.h and foundation/core/OneOf.h.  An owning
+// sum counts the borrow matches that lend its payload in a mutable unsigned
+// char (the lend count), and it states no property.  Two threads cannot write
+// a scalar, so that member makes an owning Option, Result and OneOf not
+// Shareable.  The payload is Shareable, so the count alone refuses.  Each sum
+// is Sendable, and none is Synchronized.  A plain sum and a niche Option hold
+// no count, so they are Shareable.
+enum class SumRefusal : unsigned char {
+    Small,
+    Large,
+};
+using OwnedInt = ::foundation::core::Box<int>;
+using CountId = ::foundation::core::Id<struct SumCountTag, unsigned>;
+using OwningOption = ::foundation::core::Option<OwnedInt>;
+using OwningResult = ::foundation::core::Result<OwnedInt, SumRefusal>;
+using OwningOneOf = ::foundation::core::OneOf<OwnedInt, int>;
+using PlainOption = ::foundation::core::Option<int>;
+using NicheOption = ::foundation::core::Option<CountId>;
+using PlainResult = ::foundation::core::Result<int, SumRefusal>;
+using PlainOneOf = ::foundation::core::OneOf<int, double>;
+
+// True when the class that refuses Shareable of the type holds a mutable
+// member of the type unsigned char, as the slot of an owning sum holds its
+// lend count.  Complexity: linear in the members of that class.
+consteval bool is_refused_by_a_mutable_count(std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    std::meta::info const refusal = first_refusal(type, Property::Share);
+    if (refusal == std::meta::info{}) return false;
+    for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{refusal, true})) {
+        if (part.is_mutable && part.type == ^^unsigned char) return true;
+    }
+    return false;
+}
+
+static_assert(Sendable<OwnedInt> && Shareable<OwnedInt> && Shareable<CountId>);
+static_assert(Sendable<OwningOption> && !Shareable<OwningOption> && !Synchronized<OwningOption>);
+static_assert(Sendable<OwningResult> && !Shareable<OwningResult> && !Synchronized<OwningResult>);
+static_assert(Sendable<OwningOneOf> && !Shareable<OwningOneOf> && !Synchronized<OwningOneOf>);
+static_assert(is_refused_by_a_mutable_count(^^OwningOption) && is_refused_by_a_mutable_count(^^OwningResult)
+              && is_refused_by_a_mutable_count(^^OwningOneOf));
+static_assert(Sendable<PlainOption> && Shareable<PlainOption> && !Synchronized<PlainOption>);
+static_assert(Sendable<NicheOption> && Shareable<NicheOption> && !Synchronized<NicheOption>);
+static_assert(Sendable<PlainResult> && Shareable<PlainResult> && !Synchronized<PlainResult>);
+static_assert(Sendable<PlainOneOf> && Shareable<PlainOneOf> && !Synchronized<PlainOneOf>);
+static_assert(!is_refused_by_a_mutable_count(^^PlainOption) && !is_refused_by_a_mutable_count(^^NicheOption));
 
 // Rule 1 for a class that states refers_deep{} but copies from a const
 // object: the copy would write the target, so the class holds no property.
