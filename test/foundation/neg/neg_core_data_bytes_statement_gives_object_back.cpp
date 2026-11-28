@@ -8,8 +8,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Frame.h>
-#include <foundation/core/KeyedArray.h>
-#include <foundation/core/KeyedMint.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/effects/Effect.h>
 
 #include <type_traits>
@@ -34,11 +33,15 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace core = ::foundation::core;
 
+namespace {
+
+struct CellsBrand final {};
+
+}  // namespace
+
 int main() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     using Cell = core::data_bytes_probe::Restores<void>;
-    auto [cells, key] =
-        core::mint_keyed_owner(core::keyed_heap_array_owner<Cell>, core::mint_heap_array(alloc, 4, Cell{}));
-    static_cast<void>(key);
+    core::Keyed<core::HeapArray<Cell>, CellsBrand> const cells{core::mint_heap_array(alloc, 4, Cell{})};
     return static_cast<int>(cells.size());
 }
