@@ -55,8 +55,7 @@
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
-#include <foundation/core/KeyedArray.h>
-#include <foundation/core/KeyedMint.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstdint>
@@ -162,7 +161,7 @@ struct CRUCIBLE_OWNER PoolAllocator {
             ::fixy::HeapArray<::fixy::Option<::fixy::RunAddress>> address_column =
                 ::fixy::mint_heap_array<::fixy::Option<::fixy::RunAddress>>(
                     allocation, plan_slots, ::fixy::Option<::fixy::RunAddress>{::fixy::none});
-            devices_.replace(columns_key_, ::fixy::mint_heap_array<TensorDevice>(allocation, plan_slots, kHostDevice));
+            devices_.replace(::fixy::mint_heap_array<TensorDevice>(allocation, plan_slots, kHostDevice));
             ::fixy::HeapArray<::fixy::View<uint8_t>> view_column =
                 ::fixy::mint_heap_array<::fixy::View<uint8_t>>(allocation, plan_slots, ::fixy::View<uint8_t>{});
 
@@ -201,8 +200,8 @@ struct CRUCIBLE_OWNER PoolAllocator {
                                                                 : ::fixy::mint_run_address(bytes, 0);
                                    });
             });
-            addresses_.replace(columns_key_, std::move(address_column));
-            views_.replace(columns_key_, std::move(view_column));
+            addresses_.replace(std::move(address_column));
+            views_.replace(std::move(view_column));
         }
         // A contract predicate that reads a member through `this` is skipped
         // when the compiler folds the body at compile time, so every such
@@ -220,9 +219,9 @@ struct CRUCIBLE_OWNER PoolAllocator {
         refuse_lent_change_();
         crucible::warden::unregister_hot_region(::fixy::pages::storage_of(pool_.view()));
         pool_.reset();
-        addresses_.replace(columns_key_, ::fixy::HeapArray<::fixy::Option<::fixy::RunAddress>>{});
-        devices_.replace(columns_key_, ::fixy::HeapArray<TensorDevice>{});
-        views_.replace(columns_key_, ::fixy::HeapArray<::fixy::View<uint8_t>>{});
+        addresses_.replace(::fixy::HeapArray<::fixy::Option<::fixy::RunAddress>>{});
+        devices_.replace(::fixy::HeapArray<TensorDevice>{});
+        views_.replace(::fixy::HeapArray<::fixy::View<uint8_t>>{});
         num_external_ = 0;
         // Back to the default-constructed shape, which is what a subsequent
         // initialisation requires.
@@ -530,18 +529,18 @@ private:
     }
 
     // Writes the address, the device and the bytes of the slot sid into the
-    // three columns, through the keyed element door of each column.  An id at
-    // or past the count of slots ends the process.  Complexity: O(1).
+    // three columns, through the element door of each column.  An id at or
+    // past the count of slots ends the process.  Complexity: O(1).
     CRUCIBLE_INLINE void write_slot_(SlotId sid, ::fixy::Option<::fixy::RunAddress> address, TensorDevice device,
                                      ::fixy::View<uint8_t> bytes) noexcept {
         addresses_.with_element(
-            columns_key_, sid.raw(), [address](::fixy::Option<::fixy::RunAddress>& slot) noexcept { slot = address; },
+            sid.raw(), [address](::fixy::Option<::fixy::RunAddress>& slot) noexcept { slot = address; },
             [] noexcept { ::fixy::fatal("a slot id of the plan is below the count of its slots"); });
         devices_.with_element(
-            columns_key_, sid.raw(), [device](TensorDevice& slot) noexcept { slot = device; },
+            sid.raw(), [device](TensorDevice& slot) noexcept { slot = device; },
             [] noexcept { ::fixy::fatal("the two columns hold one entry for each slot"); });
         views_.with_element(
-            columns_key_, sid.raw(), [bytes](::fixy::View<uint8_t>& slot) noexcept { slot = bytes; },
+            sid.raw(), [bytes](::fixy::View<uint8_t>& slot) noexcept { slot = bytes; },
             [] noexcept { ::fixy::fatal("the three columns hold one entry for each slot"); });
     }
 
@@ -593,39 +592,25 @@ private:
     // the caller writes through.  The bytes are no part of the value of the
     // allocator, so the owner is mutable.
     mutable ::foundation::AlignedBytes pool_{};
-    // The brand of the three columns (the held key of
-    // foundation/core/KeyedMint.h).  Its proof has a private constructor, and
-    // the pool is its one friend, so only the pool mints the key of its
-    // columns.
-    struct ColumnsBrand final {
-        class key_proof final {
-            friend struct PoolAllocator;
-
-            constexpr key_proof() noexcept {}
-
-        public:
-            key_proof(key_proof const&) = delete("a proof of the key of the columns stays with the pool");
-            key_proof& operator=(key_proof const&) = delete("a proof of the key of the columns stays with the pool");
-        };
-    };
+    // The brand of the three columns.  Each column is a holder of a HeapArray
+    // (foundation/core/Keyed.h) with an element type of its own, so the three
+    // are three classes, each with the one key of its own frames.
+    struct ColumnsBrand final {};
 
     // The address of each slot, or no address for an external slot that its
     // owner did not register yet.  The replay reads this column.  Each
-    // column lends a slot in place only with columns_key_, so no body of a
-    // slot replaces a column under it.
-    ::foundation::core::KeyedHeapArray<::fixy::Option<::fixy::RunAddress>, ColumnsBrand> addresses_{};
+    // column lends a slot in place through its element door, whose gate
+    // refuses a body that reaches the column, so no body of a slot replaces a
+    // column under it.
+    ::foundation::core::Keyed<::fixy::HeapArray<::fixy::Option<::fixy::RunAddress>>, ColumnsBrand> addresses_{};
     // The device of each slot, with the length of the column of addresses.
     // A pooled slot is on the host, and a registered slot is on the device of
     // its owner.
-    ::foundation::core::KeyedHeapArray<TensorDevice, ColumnsBrand> devices_{};
+    ::foundation::core::Keyed<::fixy::HeapArray<TensorDevice>, ColumnsBrand> devices_{};
     // The bytes of each slot, with the length of the column of addresses
     // (the column of bytes).  The replay of an op binds its external slots
     // through the three columns, which share a line of the context.
-    ::foundation::core::KeyedHeapArray<::fixy::View<uint8_t>, ColumnsBrand> views_{};
-    // The one key of the three columns.  The key is empty, so it takes no
-    // byte.
-    [[no_unique_address]] ::foundation::core::LoanKey<ColumnsBrand> columns_key_{
-        ::foundation::core::mint_held_key<ColumnsBrand>(ColumnsBrand::key_proof{})};
+    ::foundation::core::Keyed<::fixy::HeapArray<::fixy::View<uint8_t>>, ColumnsBrand> views_{};
     uint32_t num_external_ = 0;
     // The lends of the pool, which a body door of a const pool counts too.  No
     // path of the replay of an op reads it, so it stands after the columns.
