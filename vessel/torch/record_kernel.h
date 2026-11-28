@@ -343,14 +343,15 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
             meta.grad_fn_hash = ::crucible::grad_fn_hash(
                 fnv1a_text(::fixy::mint_foreign_text(grad_fn_name.data(), grad_fn_name.size()).characters()));
         }
-        meta.output_nr = static_cast<uint8_t>(torch::autograd::impl::get_autograd_meta(tensor)->output_nr_ & 0xFF);
+        // One call of PyTorch gives the metadata as its derived class.
+        const torch::autograd::AutogradMeta& autograd = *torch::autograd::impl::get_autograd_meta(tensor);
+        meta.output_nr = static_cast<uint8_t>(autograd.output_nr_ & 0xFF);
+        // The autograd is_view_ flag catches expand, as_strided and narrow,
+        // which share a storage base at offset zero.
+        if (autograd.is_view_) flags |= crucible::meta_flags::IS_VIEW;
     }
 
-    // The autograd is_view_ flag catches expand, as_strided and narrow, which
-    // share a storage base at offset zero. The two checks after it catch a
-    // view with no autograd metadata.
-    if (autograd_meta && static_cast<torch::autograd::AutogradMeta*>(autograd_meta)->is_view_)
-        flags |= crucible::meta_flags::IS_VIEW;
+    // The two checks that follow catch a view with no autograd metadata.
 
     if (strided && impl->has_storage()) {
         const c10::DataPtr& storage_data = impl->storage().data_ptr();
