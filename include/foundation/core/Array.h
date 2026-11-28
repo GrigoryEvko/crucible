@@ -368,72 +368,14 @@ with_mut(Owner&& owner, Body&& body) noexcept;
 
 namespace detail {
 
-// True when an object of the node holds the array by value: the node itself,
-// and each base, each member and each element of an array that it holds by
-// value, at each depth.  A class that the unit does not complete holds no
-// array that the unit knows.  It is a function that is no template, so no
-// unit can specialize what it admits.  Complexity: linear in the parts that
-// the node holds by value, at compile time only.
-[[nodiscard]] consteval bool holds_array_by_value_(::foundation::reflect::TypeNode root, std::meta::info array) {
-    namespace refl = ::foundation::reflect;
-    constexpr refl::SpecializationRead read = refl::SpecializationRead::Instantiating;
-    refl::TypeNodeList listed;
-    listed.push_back(root);
-    for (std::size_t next = 0; next < listed.size(); ++next) {
-        refl::TypeNode const node = listed.begin()[next];
-        if (node.type == array) return true;
-        if (std::meta::is_array_type(node.type)) {
-            for (refl::TypeNode const& element : refl::argument_components_of(node, read))
-                listed.push_back(element);
-            continue;
-        }
-        for (refl::TypeNode const& part : refl::member_components_of(node, read)) {
-            if (part.is_held_by_value) listed.push_back(part);
-        }
-    }
-    return false;
-}
-
-// True when a value of the body could write an object that holds the array: a
-// part that the body holds by value, at each depth, is a reference or a
-// pointer to an object that is not const, or a Ref or a View of one, and that
-// object holds the array by value.  The target of a borrow is one step away.
-// An object whose address is older than the array holds no address of it.  It
-// is a function that is no template, so no unit can specialize what it admits.
-// Complexity: linear in the parts of the body and of each target, at compile
-// time only.
-[[nodiscard]] consteval bool could_write_array_by_step_(std::meta::info body, std::meta::info array) {
-    namespace refl = ::foundation::reflect;
-    constexpr refl::SpecializationRead read = refl::SpecializationRead::Instantiating;
-    refl::TypeNodeList held;
-    held.push_back(refl::TypeNode{refl::bare_type(body), true});
-    for (std::size_t next = 0; next < held.size(); ++next) {
-        for (refl::TypeNode const& part : refl::member_components_of(held.begin()[next], read)) {
-            bool const is_borrow =
-                std::meta::is_pointer_type(part.type)
-                || (std::meta::has_template_arguments(part.type)
-                    && (std::meta::template_of(part.type) == ^^View || std::meta::template_of(part.type) == ^^Ref));
-            if (part.was_reference) {
-                if (!part.was_const && holds_array_by_value_(part, array)) return true;
-            } else if (is_borrow) {
-                refl::TypeNode const target =
-                    std::meta::is_pointer_type(part.type)
-                        ? refl::argument_components_of(part, read).begin()[0]
-                        : ::foundation::transfer::detail::borrow_target_of(refl::bare_type(part.type)).node;
-                if (!target.was_const && holds_array_by_value_(target, array)) return true;
-            } else {
-                held.push_back(part);
-            }
-        }
-    }
-    return false;
-}
-
 // The predicate of the build gate on the walk engine of
 // foundation/core/TypeWalk.h: a value of the body could write an object that
-// holds the array.  array is the array type, or a null reflection for each
-// specialization of FixedArray (the form with no parameter, whose kept answer
-// serves each array).  The three regions:
+// holds the array.  A part that the body holds by value, at each depth, is a
+// reference or a pointer to an object that is not const, or a Ref or a View of
+// one, and that object holds the array by value.  An object whose address is
+// older than the array holds no address of it.  array is the array type, or a
+// null reflection for each specialization of FixedArray (the form with no
+// parameter, whose kept answer serves each array).  The three regions:
 //   body    the class of the body.  Each base and each member: a reference to
 //           an object that is not const, and a pointer to one, give that object
 //           as a target.  A class by value is held.  An array gives nothing
@@ -503,7 +445,7 @@ struct WritesArrayHolder {
         bool const is_borrow = node.region == held && std::meta::has_template_arguments(type)
                             && (std::meta::template_of(type) == ^^View || std::meta::template_of(type) == ^^Ref);
         if (is_borrow) {
-            TypeParts const& parts = walk.open(node);
+            TypeParts const parts = walk.open(node);
             if (parts.borrow_target == std::meta::info{} || parts.is_borrow_target_const) return false;
             return lists_borrow_target_(walk, parts.borrow_target);
         }
@@ -523,48 +465,16 @@ struct WritesArrayHolder {
     }
 };
 
-// The verdict of the build gate from the kept answers of the walk engine.  A
-// body that reaches no holder of a FixedArray is clear for each array, with no
-// read of a parameter.  Only a body that reaches one reads the answer for its
-// array.  Complexity: one read for each capture of the body, and one walk of
-// each captured type in the unit.
-[[nodiscard]] consteval bool could_write_array_on_walk_(std::meta::info body, std::meta::info array) {
-    KeptTests each_array = KeptTests::named<WritesArrayHolder>();
-    if (is_clear_root_(WritesArrayHolder{}, body, WritesArrayHolder::body, each_array)) return false;
+// True when a value of the body could write an object that holds the array
+// (WritesArrayHolder), from the kept answers of the walk engine.  A body that
+// reaches no holder of a FixedArray is clear for each array, with no read of a
+// parameter.  Only a body that reaches one reads the answer for its array.  A
+// class that the walk cannot read stops the build.  Complexity: one read for
+// each capture of the body, and one walk of each captured type in the unit.
+[[nodiscard]] consteval bool could_write_array_(std::meta::info body, std::meta::info array) {
+    if (is_clear_named_root_<WritesArrayHolder>(body, WritesArrayHolder::body)) return false;
     KeptTests this_array = KeptTests::made_for<WritesArrayHolder>(array);
     return !is_clear_root_(WritesArrayHolder{array}, body, WritesArrayHolder::body, this_array);
-}
-
-// The refusal of a root for which the walk of a gate of this header and its
-// form on the walk engine give two verdicts.  The condition depends on Root and
-// is false for each root.
-template <std::meta::info Root, std::meta::info Array>
-consteval bool refuse_unequal_walks_() {
-    static_assert(Root == std::meta::info{},
-                  "the two forms of a walk of foundation/core/Array.h give two verdicts for one root.  The next two "
-                  "messages name the root and the array");
-    static_assert(Root == std::meta::info{}, std::meta::display_string_of(Root));
-    static_assert(Root == std::meta::info{}, std::meta::display_string_of(Array));
-    return true;
-}
-
-template <std::meta::info Root, std::meta::info Array>
-inline constexpr bool refuses_unequal_walks_v = refuse_unequal_walks_<Root, Array>();
-
-// Stops the build with the names of the root and of the array
-// (refuse_unequal_walks_).
-consteval void stop_at_unequal_walks_(std::meta::info root, std::meta::info array) {
-    std::meta::info const arguments[] = {std::meta::reflect_constant(root), std::meta::reflect_constant(array)};
-    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^refuses_unequal_walks_v, arguments)));
-}
-
-// The verdict of the build gate, from its two forms.  A root with two verdicts
-// stops the build.
-[[nodiscard]] consteval bool could_write_array_(std::meta::info body, std::meta::info array) {
-    bool const by_step = could_write_array_by_step_(body, array);
-    bool const on_walk = could_write_array_on_walk_(body, array);
-    if (by_step != on_walk) stop_at_unequal_walks_(body, array);
-    return on_walk;
 }
 
 }  // namespace detail
@@ -777,39 +687,14 @@ namespace detail {
     return target == element || target == array;
 }
 
-// True when a direct member of the class names the element or the array
-// (names_array_part_), as a member of the owner of the array does.
-[[nodiscard]] consteval bool holds_array_part_(std::meta::info type, std::meta::info element, std::meta::info array) {
-    namespace refl = ::foundation::reflect;
-    if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) return false;
-    for (refl::TypeNode const& member :
-         refl::member_components_of(refl::TypeNode{type, true}, refl::SpecializationRead::Instantiating)) {
-        if (names_array_part_(member.type, element, array)) return true;
-    }
-    return false;
-}
-
-// True when an argument of build_at reaches the element or the array: the
-// argument names one of them (names_array_part_), or the argument or its
-// target holds one of them in a direct member, as the owner of the array
-// does.  The test reads the direct members and no deeper part, so an argument
-// of a class of another library, such as a tensor of PyTorch, passes.
-// Complexity: linear in the direct members, at compile time only.
-[[nodiscard]] consteval bool reaches_array_part_by_step_(std::meta::info given, std::meta::info element,
-                                                         std::meta::info array) {
-    std::meta::info const bare = std::meta::remove_cvref(std::meta::dealias(given));
-    std::meta::info const target = target_of_part_(bare);
-    return target == element || target == array || holds_array_part_(bare, element, array)
-        || holds_array_part_(target, element, array);
-}
-
 // The predicate of the arguments of build_at on the walk engine of
 // foundation/core/TypeWalk.h: a direct member of a class names the element or
-// the array (names_array_part_).  It lists no node, so the walk reads the
-// argument and its target and no deeper part.  It reads the members by the one
-// step of foundation/reflect/TypeComponents.h: the element can be a leaf type,
-// such as an int, and the kept parts hold no member of a leaf type.  A union
-// gives nothing.
+// the array (names_array_part_), as a member of the owner of the array does.
+// It lists no node, so the walk reads the argument and its target and no
+// deeper part.  It reads the members by the one step of
+// foundation/reflect/TypeComponents.h: the element can be a leaf type, such as
+// an int, and the kept parts hold no member of a leaf type.  A union gives
+// nothing.
 struct NamesArrayPart {
     std::meta::info element{};
     std::meta::info array{};
@@ -823,11 +708,16 @@ struct NamesArrayPart {
     }
 };
 
-// The verdict of the arguments of build_at on the walk engine.  The test of
+// True when an argument of build_at reaches the element or the array: the
+// argument names one of them (names_array_part_), or the argument or its
+// target holds one of them in a direct member (NamesArrayPart).  The test of
 // the argument and of its target comes before the walk, because a walk lists
-// no leaf.
-[[nodiscard]] consteval bool reaches_array_part_on_walk_(std::meta::info given, std::meta::info element,
-                                                         std::meta::info array) {
+// no leaf.  The walk reads the direct members and no deeper part, so an
+// argument of a class of another library, such as a tensor of PyTorch, passes.
+// A class that the unit does not complete stops the build.  Complexity: linear
+// in the direct members, at compile time only.
+[[nodiscard]] consteval bool reaches_array_part_(std::meta::info given, std::meta::info element,
+                                                 std::meta::info array) {
     std::meta::info const bare = std::meta::remove_cvref(std::meta::dealias(given));
     std::meta::info const target = target_of_part_(bare);
     if (target == element || target == array) return true;
@@ -836,16 +726,6 @@ struct NamesArrayPart {
     walk.push_reached(bare, WalkRegion::first);
     walk.push_reached(target, WalkRegion::first);
     return drain_walk_(walk, predicate);
-}
-
-// The verdict of the arguments of build_at, from its two forms.  An argument
-// with two verdicts stops the build.
-[[nodiscard]] consteval bool reaches_array_part_(std::meta::info given, std::meta::info element,
-                                                 std::meta::info array) {
-    bool const by_step = reaches_array_part_by_step_(given, element, array);
-    bool const on_walk = reaches_array_part_on_walk_(given, element, array);
-    if (by_step != on_walk) stop_at_unequal_walks_(given, array);
-    return on_walk;
 }
 
 }  // namespace detail
