@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -202,6 +203,32 @@ template <class Element>
     return g_gauge_writes == 3 ? 0 : 7;
 }
 
+// An element with no assignment whose move and end are not trivial and run no
+// code of a caller: an owner and a const member.
+struct Owned {
+    ::fixy::HeapArray<std::uint64_t> rows{};
+    std::uint64_t const label = 0;
+};
+
+// push_new takes such an element (PutBackElement).  It ends the old element in
+// its slot and starts the new one there, and each array ends one time, which the
+// sanitizer checks.
+[[nodiscard]] int push_new_of_an_owner_element() {
+    static_assert(!std::is_nothrow_move_assignable_v<Owned> && !std::is_trivially_move_constructible_v<Owned>);
+    static_assert(::foundation::core::PutBackElement<Owned>);
+    ::fixy::CyclicBuffer<Owned, 2> ring{};
+    for (std::uint64_t label = 1; label <= 5; ++label) {
+        ring.push_new(Owned{::foundation::core::mint_heap_array_with<std::uint64_t>(
+                                ::foundation::effects::testing::test().alloc, 3,
+                                [label](std::size_t /*position*/) noexcept { return label; }),
+                            label});
+    }
+    const auto read = [](Owned const& element) noexcept { return element.label + element.rows.size(); };
+    if (ring.with_slot(ring.slot_back(::fixy::index<0>()), read) != 5 + 3) return 1;
+    if (ring.with_slot(ring.slot_back(::fixy::index<1>()), read) != 4 + 3 || ring.size() != 2) return 2;
+    return 0;
+}
+
 // An update of an element with no assignment puts its copy in the place of the
 // element, and it changes no other slot.
 [[nodiscard]] int update_of_an_element_with_no_assignment() {
@@ -294,5 +321,6 @@ int main() {
     if (const int failed = update_loses_a_nested_step(); failed != 0) return 90 + failed;
     if (const int failed = update_of_an_element_with_no_assignment(); failed != 0) return 100 + failed;
     if (const int failed = fresh_claim_of_a_trivial_element(); failed != 0) return 110 + failed;
+    if (const int failed = push_new_of_an_owner_element(); failed != 0) return 120 + failed;
     return 0;
 }

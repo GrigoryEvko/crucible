@@ -660,13 +660,14 @@ concept CopiedOutElement = std::is_nothrow_copy_constructible_v<T> && std::is_no
 // An element that the update door puts back with a live element in the slot at
 // each code of the element.  A nothrow assignment writes the live element of
 // the slot.  With no such assignment, the element of the slot ends and the copy
-// starts there, so the end and the move are trivial and no code of the element
-// runs between the two.  The code of an element can reach its array, through a
-// static array, a Ref or a guard that takes itself out of a registry.  It would
-// find an ended element in the slot.
+// starts there, so the end and the move run no code of a caller (EndRunsCode and
+// MoveRunsCode of foundation/core/Owner.h), and no such code runs between the
+// two.  The code of an element can reach its array, through a static array, a
+// Ref or a guard that takes itself out of a registry.  It would find an ended
+// element in the slot.  The test of the assignment stands first, so an element
+// with a nothrow assignment asks no walk.
 template <class T>
-concept PutBackElement = std::is_nothrow_move_assignable_v<T>
-                      || (std::is_trivially_move_constructible_v<T> && std::is_trivially_destructible_v<T>);
+concept PutBackElement = std::is_nothrow_move_assignable_v<T> || (!MoveRunsCode<T> && !EndRunsCode<T>);
 
 // The element of the update door.
 template <class T>
@@ -735,8 +736,8 @@ public:
     UpdateFrame(UpdateFrame const&) = delete("the frame of update puts its copy back one time");
     UpdateFrame& operator=(UpdateFrame const&) = delete("the frame of update puts its copy back one time");
     // An element with no assignment ends, and the copy starts in its place.
-    // Its end and its move are trivial (PutBackElement), so no code of the
-    // element runs while the slot holds no element.
+    // Its end and its move run no code of a caller (PutBackElement), so no
+    // such code runs while the slot holds no element.
     constexpr ~UpdateFrame() {
         oracle_.require_unwritten(slot_);
         if constexpr (std::is_nothrow_move_assignable_v<T>) {

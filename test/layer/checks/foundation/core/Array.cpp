@@ -245,6 +245,18 @@ struct AssignedWithCode {
 static_assert(CopiedOutElement<EndsWithCode> && !PutBackElement<EndsWithCode> && !UpdatableElement<EndsWithCode>);
 static_assert(CopiedOutElement<MovesWithCode> && !PutBackElement<MovesWithCode> && !UpdatableElement<MovesWithCode>);
 static_assert(UpdatableElement<AssignedWithCode>);
+// An element with no assignment whose move and end are not trivial and run no
+// code of a caller, as a class of an owner and a const member, puts back: the
+// end of the element in its slot and the start of the next one run no such code
+// (MoveRunsCode and EndRunsCode of foundation/core/Owner.h).
+struct OwnsAndAssignsNothing {
+    HeapArray<int> rows{};
+    int const level = 0;
+};
+static_assert(!std::is_nothrow_move_assignable_v<OwnsAndAssignsNothing>);
+static_assert(!std::is_trivially_move_constructible_v<OwnsAndAssignsNothing>);
+static_assert(!MoveRunsCode<OwnsAndAssignsNothing> && !EndRunsCode<OwnsAndAssignsNothing>);
+static_assert(PutBackElement<OwnsAndAssignsNothing> && !CopiedOutElement<OwnsAndAssignsNothing>);
 [[nodiscard]] consteval int update_and_copy() {
     FixedArray<int, 4> numbers{1, 2, 3, 4};
     int const given = numbers.update(index<1>(), [](int& number) noexcept {
