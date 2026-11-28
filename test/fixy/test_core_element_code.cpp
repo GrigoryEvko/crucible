@@ -14,6 +14,7 @@
 #include <fixy/handle/Once.h>
 #include <foundation/Brand.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/SlotMap.h>
@@ -21,6 +22,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -607,6 +609,23 @@ void test_the_end_of_an_owner_empties_it_first() {
     ::fixy::check::pass(kTest, "  test_the_end_of_an_owner_empties_it_first: PASSED\n");
 }
 
+// A value whose end is not trivial and runs no code of a caller, such as a Box of
+// a number.  The end of its Lazy closes no gate for it, and the value ends one
+// time, which the sanitizer checks.
+void test_the_end_of_a_lazy_of_an_owner_ends_its_value() {
+    static_assert(!std::is_trivially_destructible_v<core::Box<std::uint64_t>>);
+    static_assert(!core::EndRunsCode<core::Box<std::uint64_t>> && core::EndRunsCode<Ending<LazyTag>>);
+    {
+        ::fixy::handle::Lazy<core::Box<std::uint64_t>> lazy{};
+        std::uint64_t const held = core::with_view(
+            *lazy.get_or_init(kTest,
+                              []() noexcept { return core::mint_box<std::uint64_t>(allocation(), std::uint64_t{7}); }),
+            [](std::uint64_t const& object) noexcept { return object; });
+        CRUCIBLE_TEST_ASSERT(kTest, held == 7 && lazy.initialized());
+    }
+    ::fixy::check::pass(kTest, "  test_the_end_of_a_lazy_of_an_owner_ends_its_value: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -617,6 +636,7 @@ int main() {
     test_the_code_of_a_payload_finds_an_empty_option();
     test_a_change_by_the_code_of_a_payload_ends_the_process();
     test_the_end_of_an_owner_empties_it_first();
+    test_the_end_of_a_lazy_of_an_owner_ends_its_value();
     ::fixy::check::pass(kTest, "test_core_element_code: all tests passed\n");
     return 0;
 }

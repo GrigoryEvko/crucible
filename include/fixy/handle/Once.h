@@ -10,6 +10,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Ctx.h>
@@ -166,10 +167,12 @@ public:
 
     // The gate closes before the value ends, so the code of the value that reaches
     // its Lazy through a second name finds no value, and a get_or_init by it ends
-    // the process (the code of an element of foundation/core/Owner.h).
+    // the process (the code of an element of foundation/core/Owner.h).  The gate
+    // stays open for a value whose end runs no code of a caller (EndRunsCode),
+    // also when the end is not trivial, as for a Box of an int.
     ~Lazy() {
         if (once_.done()) {
-            if constexpr (!std::is_trivially_destructible_v<T>) {
+            if constexpr (::foundation::core::EndRunsCode<T>) {
                 once_.close_();
             }
             storage_ptr_()->~T();
