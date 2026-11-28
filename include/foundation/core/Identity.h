@@ -28,6 +28,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/UniqueValue.h>
 
 #include <cstdint>
 
@@ -63,12 +64,14 @@ public:
 // Identity, and the door that asks for the Identity refuses it.  The rule
 // use-after-move does not see each such name.
 //
-// The word of a source with none is 0, and no mint gives 0.  The move
-// constructor is user-provided, so the ABI passes a right by value in memory.
-// The class is not trivially copyable, and it has no trivial constructor, so
-// no byte route builds one.
+// The word of a source with none is 0, and no mint gives 0.  The word is a
+// UniqueValue (foundation/core/UniqueValue.h), so the defaulted moves give the
+// word to the target and leave 0 in the source, and a self move keeps the
+// word.  The move constructor of the word is user-provided, so the ABI passes a
+// right by value in memory.  The class is not trivially copyable, and it has no
+// trivial constructor, so no byte route builds one.
 class [[nodiscard]] UniqueIdentity {
-    std::uint64_t value_ = 0;
+    UniqueValue<std::uint64_t> value_{};
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
 public:
@@ -77,30 +80,24 @@ public:
     UniqueIdentity(UniqueIdentity const&) = delete("a right has one holder: a copy would give it a second one");
     UniqueIdentity& operator=(UniqueIdentity const&) = delete("a right has one holder: a copy would give it a second "
                                                               "one");
-    constexpr UniqueIdentity(UniqueIdentity&& other) noexcept : value_{other.value_} { other.value_ = 0; }
-
-    // The source gives its Identity up before the target takes it, so a self
-    // move keeps the Identity.
-    constexpr UniqueIdentity& operator=(UniqueIdentity&& other) noexcept {
-        std::uint64_t const taken = other.value_;
-        other.value_ = 0;
-        value_ = taken;
-        return *this;
-    }
+    constexpr UniqueIdentity(UniqueIdentity&&) noexcept = default;
+    constexpr UniqueIdentity& operator=(UniqueIdentity&&) noexcept = default;
     ~UniqueIdentity() = default;
 
     // True when the right holds the Identity.  False for a right that a move
     // emptied, because no Identity has its word.  Complexity: one compare.
-    [[nodiscard]] constexpr bool names(Identity const& identity) const noexcept { return value_ == identity.value_; }
+    [[nodiscard]] constexpr bool names(Identity const& identity) const noexcept {
+        return value_.value() == identity.value_;
+    }
 
     // True when the right holds an Identity.  False for one that a move
     // emptied.  Complexity: one compare.
-    [[nodiscard]] constexpr bool is_held() const noexcept { return value_ != 0; }
+    [[nodiscard]] constexpr bool is_held() const noexcept { return value_.value() != 0; }
 
     // True when this right and the other one hold one Identity.  Two emptied
     // rights hold none, so they are no pair.  Complexity: two compares.
     [[nodiscard]] constexpr bool pairs_with(UniqueIdentity const& other) const noexcept {
-        return is_held() && value_ == other.value_;
+        return is_held() && value_.value() == other.value_.value();
     }
 };
 
