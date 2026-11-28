@@ -46,6 +46,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Report.h>
 
 #include <concepts>
@@ -141,10 +142,12 @@ private:
     // True when a step assigns the next payload.  Then the storage holds a live
     // payload at each step.  Another payload ends, and the next one starts in its
     // storage.  The turn of a Seat tells the code of such a payload, when its end
-    // or its move is code, that a step runs (the step).
+    // or its move can be code of a caller (EndRunsCode and MoveRunsCode of
+    // foundation/core/Owner.h), that a step runs (the step).  A payload whose end
+    // and move run no such code, such as a class of a Box and a const member, has
+    // no turn.
     static constexpr bool assigns_payload_ = std::is_nothrow_move_assignable_v<T>;
-    static constexpr bool runs_code_over_free_storage_ =
-        !assigns_payload_ && !(std::is_trivially_move_constructible_v<T> && std::is_trivially_destructible_v<T>);
+    static constexpr bool runs_code_over_free_storage_ = !assigns_payload_ && (MoveRunsCode<T> || EndRunsCode<T>);
     [[no_unique_address]] detail::SeatTurn<runs_code_over_free_storage_> turn_{};
 
     // The end of the old payload in a step, before the next payload takes its

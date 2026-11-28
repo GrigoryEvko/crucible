@@ -15,9 +15,13 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <foundation/Linear.h>
+#include <foundation/core/Owner.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstdint>
+#include <type_traits>
+#include <utility>
 
 namespace {
 
@@ -154,6 +158,36 @@ void a_step_in_a_step_ends_the_process(TestRunnerCtx const& test) {
     pass(test, "  a_step_in_a_step_ends_the_process: PASSED\n");
 }
 
+// A payload with no assignment whose move and end are not trivial and run no
+// code of a caller: an owner and a const member.
+struct Boxed final {
+    core::Box<std::uint64_t> held;
+    std::uint64_t const label;
+
+    explicit Boxed(std::uint64_t value) noexcept
+        : held{core::mint_box<std::uint64_t>(::foundation::effects::testing::test().alloc, value)}, label{value} {}
+
+    [[nodiscard]] std::uint64_t value() const noexcept {
+        return core::with_view(held, [](std::uint64_t const& object) noexcept { return object; });
+    }
+};
+
+// The Seat of such a payload has no turn flag.  A step ends the old payload and
+// starts the next one in its storage, and each object of a Box ends one time,
+// which the sanitizer checks.
+void a_payload_that_runs_no_code_has_no_turn(TestRunnerCtx const& test) {
+    static_assert(!std::is_nothrow_move_assignable_v<Boxed> && !std::is_trivially_move_constructible_v<Boxed>);
+    static_assert(!core::MoveRunsCode<Boxed> && !core::EndRunsCode<Boxed>);
+    static_assert(sizeof(core::Seat<Boxed>) == sizeof(Boxed));
+    core::Seat<Boxed> seat = core::mint_seat(Boxed{1});
+    for (int turn = 0; turn < 3; ++turn) {
+        seat.step([](Boxed&& payload) noexcept { return Boxed{payload.value() + 1}; });
+    }
+    Boxed const last = std::move(seat).take();
+    CRUCIBLE_TEST_ASSERT(test, last.value() == 4 && last.label == 4);
+    pass(test, "  a_payload_that_runs_no_code_has_no_turn: PASSED\n");
+}
+
 void plain_payload(TestRunnerCtx const& test) {
     core::Seat<std::uint64_t> seat = core::mint_seat(std::uint64_t{3});
     seat.step([](std::uint64_t&& value) noexcept { return value * 2; });
@@ -170,6 +204,7 @@ int main() {
     step_moves_the_payload_one_time(test);
     each_payload_ends_one_time(test);
     a_step_in_a_step_ends_the_process(test);
+    a_payload_that_runs_no_code_has_no_turn(test);
     plain_payload(test);
     pass(test, "test_core_seat: PASSED\n");
     return 0;
