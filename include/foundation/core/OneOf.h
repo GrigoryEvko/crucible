@@ -400,8 +400,7 @@ public:
                                   std::invoke_result_t<Arms...[0] &&, RefMut<Ts...[0], Fresh>>>
                      && ...)
                  && (!FrameResult<std::invoke_result_t<Arms...[0] &&, RefMut<Ts...[0], Fresh>>, Fresh>)
-    void with_mut(Arms&&... arms) & = delete("the result of a frame door leaves the frame, so it holds no reference "
-                                             "and no address, and it names no brand of the frame: give a plain value");
+    void with_mut(Arms&&... arms) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
     // Arms that hold a linear value by value bind to this overload, so the
     // refusal gives its reason (ArmsHoldNoLinearValue of

@@ -860,9 +860,8 @@ template <class T, class... Refused, std::size_t N, class Body,
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows) && core::UniqueTarget<T>
              && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
              && (!core::FrameResult<std::invoke_result_t<Body &&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>)
-void with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) = delete(
-    "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand of "
-    "the frame: give a plain value");
+void with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows,
+                      Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
 // More windows than the check of overlap compares bind to this overload.
 template <class T, class... Refused, std::size_t N, class Body>
@@ -1050,9 +1049,8 @@ template <class T, class... Refused, std::size_t N, class Body,
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
              && core::UniqueTarget<T> && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
              && (!core::FrameResult<detail::window_body_result_t<Body &&, core::ViewMut<T, Fresh>, N>, Fresh>)
-void with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) = delete(
-    "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand of "
-    "the frame: give a plain value");
+void with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows,
+                      Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
 // More windows than the check of overlap compares bind to this overload.
 template <class T, class... Refused, std::size_t N, class Body>

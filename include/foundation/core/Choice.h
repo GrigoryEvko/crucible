@@ -2332,9 +2332,7 @@ public:
     template <class OnSome, class OnNone, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0)
                  && OptionFrameArms<T, OnSome, OnNone, Fresh> && (!FrameResult<std::invoke_result_t<OnNone &&>, Fresh>)
-    void with_mut(OnSome&& on_some, OnNone&& on_none) & = delete(
-        "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand "
-        "of the frame: give a plain value");
+    void with_mut(OnSome&& on_some, OnNone&& on_none) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
     // Arms that hold a linear value by value bind to this overload, so the
     // refusal gives its reason (ArmsHoldNoLinearValue).
@@ -3697,9 +3695,7 @@ public:
     template <class OnOk, class OnErr, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && ResultFrameArms<T, E, OnOk, OnErr, Fresh>
                  && (!FrameResult<std::invoke_result_t<OnErr &&, RefMut<E, Fresh>>, Fresh>)
-    void with_mut(OnOk&& on_ok, OnErr&& on_err) & = delete(
-        "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand "
-        "of the frame: give a plain value");
+    void with_mut(OnOk&& on_ok, OnErr&& on_err) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
     // Arms that hold a linear value by value bind to this overload, so the
     // refusal gives its reason (ArmsHoldNoLinearValue).

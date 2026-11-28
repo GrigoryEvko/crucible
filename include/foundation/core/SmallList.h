@@ -462,8 +462,6 @@ void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL)
 template <class Owner, class Body>
     requires(std::is_lvalue_reference_v<Owner> || std::is_const_v<std::remove_reference_t<Owner>>)
              && ::foundation::reflect::IsInstanceOf<std::remove_cvref_t<Owner>, ^^SmallList>
-void with_mut(Owner&& owner, Body&& body) = delete(
-    "with_mut takes the owner into its frame and gives it back: pass std::move(owner), and keep the owner that the "
-    "call returns");
+void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_NAMED_OWNER_REFUSAL);
 
 }  // namespace foundation::core

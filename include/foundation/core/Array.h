@@ -1199,14 +1199,10 @@ public:
     // overloads, so the refusal gives its reason.
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && is_keyed_ && KeyReachingFrameBody<Body, T, KeyBrand, Fresh, N>
-    void with_mut(LoanKey<KeyBrand>&& key, Body&& body) & = delete(
-        "a body of a keyed frame reaches a LoanKey of the brand of its owner, so code in the body could open a second "
-        "frame of the owner: capture only what the body reads, and keep the key with the caller");
+    void with_mut(LoanKey<KeyBrand>&& key, Body&& body) & = delete(CRUCIBLE_KEY_REACHING_FRAME_REFUSAL);
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && is_keyed_ && KeyReachingFrameBody<Body, T, KeyBrand, Fresh, N>
-    void with_mut(LoanKey<KeyBrand>& key, Body&& body) & = delete(
-        "a body of a keyed frame reaches a LoanKey of the brand of its owner, so code in the body could open a second "
-        "frame of the owner: capture only what the body reads, and keep the key with the caller");
+    void with_mut(LoanKey<KeyBrand>& key, Body&& body) & = delete(CRUCIBLE_KEY_REACHING_FRAME_REFUSAL);
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && is_keyed_ && KeyedLinearFrameBody<Body, T, KeyBrand, Fresh, N>
     void with_mut(LoanKey<KeyBrand>&& key, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -1258,14 +1254,12 @@ public:
     }
     template <class Body>
         requires is_keyed_ && std::is_nothrow_invocable_v<Body&&, T&> && (!ReachesNoLoanKey<Body, KeyBrand>)
-    void with_element(LoanKey<KeyBrand>&& key, Index<N> index, Body&& body) & = delete(
-        "a body of a keyed element door reaches a LoanKey of the brand of its owner, so code in the body could give a "
-        "second reference to the element: capture only what the body reads, and keep the key with the caller");
+    void with_element(LoanKey<KeyBrand>&& key, Index<N> index,
+                      Body&& body) & = delete(CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL);
     template <class Body>
         requires is_keyed_ && std::is_nothrow_invocable_v<Body&&, T&> && (!ReachesNoLoanKey<Body, KeyBrand>)
-    void with_element(LoanKey<KeyBrand>& key, Index<N> index, Body&& body) & = delete(
-        "a body of a keyed element door reaches a LoanKey of the brand of its owner, so code in the body could give a "
-        "second reference to the element: capture only what the body reads, and keep the key with the caller");
+    void with_element(LoanKey<KeyBrand>& key, Index<N> index,
+                      Body&& body) & = delete(CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL);
     template <class Body>
         requires is_keyed_ && KeyedLinearElementBody<Body, T, KeyBrand>
     void with_element(LoanKey<KeyBrand>&& key, Index<N> index, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -2712,9 +2706,7 @@ void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL)
 template <class Owner, class Body>
     requires(std::is_lvalue_reference_v<Owner> || std::is_const_v<std::remove_reference_t<Owner>>)
              && ArrayFrameOwner<std::remove_cvref_t<Owner>>
-void with_mut(Owner&& owner, Body&& body) = delete(
-    "with_mut takes the owner into its frame and gives it back: pass std::move(owner), and keep the owner that the "
-    "call returns");
+void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_NAMED_OWNER_REFUSAL);
 
 }  // namespace foundation::core
 

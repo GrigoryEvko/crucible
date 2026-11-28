@@ -225,9 +225,8 @@ public:
     }
     template <class... Refused, class OnOpen, class OnClosed, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && RefusedWindowArms<OnOpen, OnClosed, T, Fresh, dynamic_extent>
-    void with_window(WindowCount count, OnOpen&& on_open, OnClosed&& on_closed) & = delete(
-        "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand of "
-        "the frame: give a plain value");
+    void with_window(WindowCount count, OnOpen&& on_open,
+                     OnClosed&& on_closed) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
     template <class... Refused, class OnOpen, class OnClosed, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && LinearWindowArms<OnOpen, OnClosed, T, Fresh, dynamic_extent>
     void with_window(WindowCount count, OnOpen&& on_open,
@@ -252,9 +251,7 @@ public:
               ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0)
                  && WindowExtent<T, Count, N> && RefusedWindowArms<OnOpen, OnClosed, T, Fresh, Count>
-    void with_window(OnOpen&& on_open, OnClosed&& on_closed) & = delete(
-        "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand of "
-        "the frame: give a plain value");
+    void with_window(OnOpen&& on_open, OnClosed&& on_closed) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
     template <std::size_t Count, class... Refused, class OnOpen, class OnClosed,
               ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0)

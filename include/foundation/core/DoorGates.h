@@ -30,6 +30,12 @@
 // of these concepts and the call of its door, and it is deleted with the
 // reason of the concept.  The twin of FrameGates states the gates alone, so
 // it reads no call of the body (FrameBody of foundation/core/Region.h).
+//
+// The header also holds each reason that more than one door family gives for
+// a fact of its own: a result that does not leave the frame
+// (CRUCIBLE_FRAME_RESULT_REFUSAL), a body that reaches a key of its owner
+// (CRUCIBLE_KEY_REACHING_FRAME_REFUSAL, CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL)
+// and an owner that the caller did not move (CRUCIBLE_NAMED_OWNER_REFUSAL).
 
 #include <foundation/Linear.h>
 #include <foundation/core/CaptureStore.h>
@@ -87,5 +93,30 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
 #define CRUCIBLE_FRAME_BODY_REFUSAL                                                                                    \
     "the body of a frame door takes the ViewMut and throws nothing, and the result of a frame door leaves the frame, " \
     "so it holds no reference and no address, and it names no brand of the frame: give a plain value"
+
+// The reason of the result twin of a frame door: the result does not leave
+// the frame (FrameResult of foundation/core/Choice.h).  The frame doors of an
+// Option, a Result and a OneOf give it, and so do the window doors of
+// foundation/core/WindowStack.h and of foundation/AlignedBytes.h.
+#define CRUCIBLE_FRAME_RESULT_REFUSAL                                                                              \
+    "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand " \
+    "of the frame: give a plain value"
+
+// The reason of the key twin of a keyed frame door: the body reaches a key of
+// the brand of its owner (ReachesNoLoanKey of foundation/core/Frame.h).
+#define CRUCIBLE_KEY_REACHING_FRAME_REFUSAL                                                                         \
+    "a body of a keyed frame reaches a LoanKey of the brand of its owner, so code in the body could open a second " \
+    "frame of the owner: capture only what the body reads, and keep the key with the caller"
+
+// The reason of the key twin of a keyed element door of an owner.
+#define CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL                                                                       \
+    "a body of a keyed element door reaches a LoanKey of the brand of its owner, so code in the body could give a " \
+    "second reference to the element: capture only what the body reads, and keep the key with the caller"
+
+// The reason of the twin of a free frame door for an owner that the caller
+// names or holds as const (MovedOwner).
+#define CRUCIBLE_NAMED_OWNER_REFUSAL                                                                                 \
+    "with_mut takes the owner into its frame and gives it back: pass std::move(owner), and keep the owner that the " \
+    "call returns"
 
 }  // namespace foundation::core
