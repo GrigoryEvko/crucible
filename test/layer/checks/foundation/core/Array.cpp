@@ -176,14 +176,42 @@ concept CopiesWindow = requires(Array&& array, View<int const> source) {
     static_cast<void>(static_cast<Array&&>(array).copy_window(0, source));
 };
 template <class Array>
+concept SwapsArrays =
+    requires(Array&& array, std::remove_cvref_t<Array>& other) { static_cast<Array&&>(array).swap(other); };
+template <class Array>
 concept HasValueDoors = SetsElement<Array> && ExchangesElement<Array> && UpdatesElement<Array> && FillsRun<Array>
-                     && CopiesRun<Array> && CopiesWindow<Array>;
+                     && CopiesRun<Array> && CopiesWindow<Array> && SwapsArrays<Array>;
 template <class Array>
 concept HasNoValueDoor = !SetsElement<Array> && !ExchangesElement<Array> && !UpdatesElement<Array> && !FillsRun<Array>
-                      && !CopiesRun<Array> && !CopiesWindow<Array>;
+                      && !CopiesRun<Array> && !CopiesWindow<Array> && !SwapsArrays<Array>;
 static_assert(HasValueDoors<FixedArray<int, 4>&>);
 static_assert(HasNoValueDoor<FixedArray<int, 4> const&> && HasNoValueDoor<FixedArray<int, 4>>);
 static_assert(HasNoValueDoor<KeyedInts&> && HasNoValueDoor<KeyedInts const&>);
+// swap exchanges the elements of two arrays of one type, element by element.
+// It takes the second array by its name, an element that moves, and no array
+// of a different count.  The same array two times is no change.
+template <class Array, class Other>
+concept SwapsWith = requires(Array& array, Other&& other) { array.swap(static_cast<Other&&>(other)); };
+static_assert(SwapsWith<FixedArray<int, 4>, FixedArray<int, 4>&>);
+static_assert(!SwapsWith<FixedArray<int, 4>, FixedArray<int, 4>>
+              && !SwapsWith<FixedArray<int, 4>, FixedArray<int, 8>&>);
+static_assert(!SwapsWith<FixedArray<int, 4>, FixedArray<int, 4> const&> && !SwapsWith<FixedArray<int, 4>, KeyedInts&>);
+static_assert(!SwapsArrays<FixedArray<Atomic<int>, 4>&>, "an element that does not move has no swap");
+static_assert(SwapsArrays<FixedArray<HeapArray<int>, 2>&>, "an element that only moves has the swap");
+static_assert(noexcept(std::declval<FixedArray<int, 4>&>().swap(std::declval<FixedArray<int, 4>&>())));
+consteval bool swap_exchanges_two_arrays() {
+    FixedArray<int, 3> left{1, 2, 3};
+    FixedArray<int, 3> right{4, 5, 6};
+    left.swap(right);
+    FixedArray<int, 3>& same = left;
+    left.swap(same);
+    FixedArray<int, 1> one{7};
+    FixedArray<int, 1> other{8};
+    one.swap(other);
+    return left == (FixedArray<int, 3>{4, 5, 6}) && right == (FixedArray<int, 3>{1, 2, 3}) && one.at(index<0>()) == 8
+        && other.at(index<0>()) == 7;
+}
+static_assert(swap_exchanges_two_arrays());
 // The update door takes an element that copies and moves with no throw, also
 // in constant evaluation and for an element with no assignment.  copy_from
 // runs in constant evaluation too.

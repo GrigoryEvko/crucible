@@ -1,8 +1,8 @@
 // Tests of the element verbs of the Region family: is_empty(), first(),
-// last() and contains() of a View, and the doors swap_at and copy_within of
-// a ViewMut.  Each property compares a verb with a read or a write at the
-// proven indexes of an array, which is the model, for inputs of a stream
-// with a fixed seed.
+// last() and contains() of a View, the doors swap_at and copy_within of a
+// ViewMut, and swap() of two FixedArrays.  Each property compares a verb with
+// a read or a write at the proven indexes of an array, which is the model,
+// for inputs of a stream with a fixed seed.
 
 #include <foundation/core/Array.h>
 
@@ -484,6 +484,74 @@ void test_copy_within_agrees_with_the_index_model() {
     CRUCIBLE_TEST_ASSERT(kTest, refused_count > 0 && overlap_count > 0);
 }
 
+// An array of two tokens with the labels first_label and first_label + 10.
+[[nodiscard]] FixedArray<Token, 2> build_tokens(int first_label) {
+    return ::foundation::core::build_fixed_array<Token, 2>([first_label](auto run) noexcept {
+        int label = first_label;
+        for (Token& token : run) {
+            token.label = label;
+            label += 10;
+        }
+    });
+}
+
+void test_swap_of_two_arrays() {
+    FixedArray<int, 4> left{1, 2, 3, 4};
+    FixedArray<int, 4> right{5, 6, 7, 8};
+    left.swap(right);
+    CRUCIBLE_TEST_ASSERT(kTest, left == (FixedArray<int, 4>{5, 6, 7, 8}) && right == (FixedArray<int, 4>{1, 2, 3, 4}));
+
+    // The same array two times is no change.
+    FixedArray<int, 4>& same = left;
+    left.swap(same);
+    CRUCIBLE_TEST_ASSERT(kTest, left == (FixedArray<int, 4>{5, 6, 7, 8}));
+
+    // Two arrays of one element.
+    FixedArray<int, 1> one{9};
+    FixedArray<int, 1> other{3};
+    one.swap(other);
+    CRUCIBLE_TEST_ASSERT(kTest, one.at(index<0>()) == 3 && other.at(index<0>()) == 9);
+
+    // Elements that only move exchange too, and the same array two times
+    // makes no move of an element into itself.
+    FixedArray<Token, 2> first_tokens = build_tokens(10);
+    FixedArray<Token, 2> second_tokens = build_tokens(30);
+    first_tokens.swap(second_tokens);
+    CRUCIBLE_TEST_ASSERT(kTest, first_tokens.at(index<0>()).label == 30 && first_tokens.at(index<1>()).label == 40);
+    CRUCIBLE_TEST_ASSERT(kTest, second_tokens.at(index<0>()).label == 10 && second_tokens.at(index<1>()).label == 20);
+    FixedArray<Token, 2>& same_tokens = first_tokens;
+    first_tokens.swap(same_tokens);
+    CRUCIBLE_TEST_ASSERT(kTest, first_tokens.at(index<0>()).label == 30 && first_tokens.at(index<1>()).label == 40);
+}
+
+// The property: after a swap of two arrays, each array holds the elements
+// that the model gives it.  The model exchanges the two elements at each index
+// of two copies with at() and set().  A second swap gives each array its own
+// elements back.
+void test_swap_of_two_arrays_agrees_with_the_index_model() {
+    ::crucible::test::PhiloxStream stream{0x5A4B0A440000E007u};
+    for (int trial = 0; trial < trial_count / 8; ++trial) {
+        Run left;
+        Run right;
+        fill_with_stream(left, stream);
+        fill_with_stream(right, stream);
+        Run const left_before = left;
+        Run const right_before = right;
+        Run model_left = left;
+        Run model_right = right;
+        for (Index<run_size> const index : model_left.indices()) {
+            std::uint32_t const held = model_left.at(index);
+            model_left.set(index, model_right.at(index));
+            model_right.set(index, held);
+        }
+        left.swap(right);
+        CRUCIBLE_TEST_ASSERT(kTest, left == model_left && right == model_right);
+        CRUCIBLE_TEST_ASSERT(kTest, left == right_before && right == left_before);
+        left.swap(right);
+        CRUCIBLE_TEST_ASSERT(kTest, left == left_before && right == right_before);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -499,6 +567,8 @@ int main() {
     test_swap_of_a_dynamic_run_agrees_with_the_index_model();
     test_copy_within_of_a_run();
     test_copy_within_agrees_with_the_index_model();
+    test_swap_of_two_arrays();
+    test_swap_of_two_arrays_agrees_with_the_index_model();
     ::fixy::check::pass(kTest, "test_core_verbs: all tests passed\n");
     return 0;
 }

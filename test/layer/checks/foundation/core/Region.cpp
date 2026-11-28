@@ -698,7 +698,7 @@ inline constexpr TextView region_names{
     "View ViewMut Index StaticIndex IndexRange BrandedIndex TextView CText FixedText GrowText HeapText FixedArray "
     "FixedList HeapArray HeapRing RingView FixedTable HeapTable Full Held LengthMismatch dynamic_extent "
     "element_type brand_type extent capacity is_empty first last contains window split_at swap_at copy_within "
-    "CopySource CopyTarget prefix prefix_up_to suffix get_mut indices index parallel "
+    "CopySource CopyTarget prefix prefix_up_to suffix get_mut swap indices index parallel "
     "check mask raw rest take take_first take_last expect_empty clear with_view with_element with_mut build_at "
     "append_self freeze is_at_end remaining set exchange update insert remove drain fill copy_from copy_window "
     "next_cyclic prev_cyclic Ranged lo hi constant narrow"};

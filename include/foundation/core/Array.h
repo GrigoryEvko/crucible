@@ -1040,6 +1040,28 @@ public:
         elements_[index.raw()] = static_cast<T&&>(value);
         return held;
     }
+    // The value door of two arrays: this array and other exchange the two
+    // elements at each index, through swap of foundation/core/Values.h, from
+    // the first index.  The elements of a FixedArray are inline, so no
+    // exchange of two pointers moves them, and the door moves each element.
+    // It holds one element of temporary storage, where swap of Values.h on
+    // the two arrays moves each whole array through a temporary array.  The
+    // same array two times is no change: one compare of two addresses, so no
+    // element moves into itself.  An element that does not move has no swap
+    // (Exchangeable).  Complexity: O(N), three moves for each element.
+    constexpr void swap(FixedArray& other) & noexcept
+        requires(!is_keyed_) && Exchangeable<T>
+    {
+        if (__builtin_addressof(other) == this) return;
+        for (std::size_t position = 0; position < N; ++position) {
+            ::foundation::core::swap(elements_[position], other.elements_[position]);
+        }
+    }
+    template <class... Arguments>
+        requires is_keyed_
+    void swap(Arguments&&... arguments) & = delete(
+        "a keyed FixedArray has no value door, because another name of it could write an element while a frame of it "
+        "is open: open the frame of each array with its LoanKey");
     // The update door of one element: body gets a copy of the element at a
     // proven index, and then the door puts the copy in the place of the
     // element.  The door gives the result of body, which holds no borrow.  No

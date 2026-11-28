@@ -5062,6 +5062,9 @@ foundation_neg_compile_test(neg_core_fixed_array_owner_no_default
 foundation_neg_compile_test(neg_core_keyed_array_set
   "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::set\\(Arguments&& ...\\) &"
   "a keyed FixedArray has no value door, because another name of it could write an element")
+foundation_neg_compile_test(neg_core_keyed_array_swap
+  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::swap\\(Arguments&& ...\\) &"
+  "a keyed FixedArray has no value door, because another name of it could write an element")
 foundation_neg_compile_test(neg_core_keyed_array_update
   "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::update\\(Arguments&& ...\\) &"
   "a keyed FixedArray has no update door, because another name of it could write an element")
