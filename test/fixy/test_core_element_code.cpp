@@ -63,6 +63,8 @@ enum class Turn : std::uint8_t {
     ReplaceBox,
     DropArray,
     ReplaceArray,
+    DropMaskedArray,
+    ReplaceMaskedArray,
 };
 
 constinit Turn turn_at_end = Turn::Nothing;
@@ -70,9 +72,11 @@ constinit Turn turn_at_move = Turn::Nothing;
 
 void take_turn(Turn& turn) noexcept;
 
-// An object of the box and an element of the array.
+// An object of the box and an element of the two arrays.  The mint of a
+// MaskedArray builds each element with the label 0.
 class Turning final {
 public:
+    Turning() noexcept = default;
     explicit Turning(std::uint32_t label) noexcept : label_{label} {}
     Turning(Turning&& other) noexcept : label_{other.label_} { take_turn(turn_at_move); }
     Turning& operator=(Turning&& other) noexcept {
@@ -105,6 +109,13 @@ private:
     static core::HeapArray<Turning> array = make_array(4);
     return array;
 }
+[[nodiscard]] core::MaskedArray<Turning> make_masked_array(std::size_t count) noexcept {
+    return core::mint_masked_array<Turning>(allocation(), count);
+}
+[[nodiscard]] core::MaskedArray<Turning>& reached_masked_array() noexcept {
+    static core::MaskedArray<Turning> array = make_masked_array(4);
+    return array;
+}
 
 // The code of the object, one time.
 void take_turn(Turn& turn) noexcept {
@@ -126,6 +137,12 @@ void take_turn(Turn& turn) noexcept {
             return;
         case Turn::ReplaceArray:
             reached_array() = make_array(2);
+            return;
+        case Turn::DropMaskedArray:
+            reached_masked_array() = core::MaskedArray<Turning>{};
+            return;
+        case Turn::ReplaceMaskedArray:
+            reached_masked_array() = make_masked_array(2);
             return;
     }
 }
@@ -175,6 +192,31 @@ void test_the_code_of_an_element_finds_an_empty_array_in_an_exchange() {
         },
         ::fixy::TextView{"the code of an element changed a HeapArray while an exchange moved an element"});
     ::fixy::check::pass(kTest, "  test_the_code_of_an_element_finds_an_empty_array_in_an_exchange: PASSED\n");
+}
+
+// The exchange of a MaskedArray has the same three arms.  The move of a Turning
+// runs code, so the exchange takes the third arm: the array holds no storage
+// while the move and the assignment run.  An element that drops the array drops
+// nothing, and an element that puts a new array there ends the process.
+void test_the_code_of_an_element_finds_an_empty_masked_array_in_an_exchange() {
+    static_assert(core::MoveRunsCode<Turning> && !core::BareOwner<Turning>);
+    reached_masked_array() = make_masked_array(4);
+    static_cast<void>(reached_masked_array().exchange_masked(1, Turning{3}));
+    turn_at_move = Turn::DropMaskedArray;
+    Turning const held = reached_masked_array().exchange_masked(5, Turning{7});
+    CRUCIBLE_TEST_ASSERT(kTest, turn_at_move == Turn::Nothing);
+    CRUCIBLE_TEST_ASSERT(kTest, held.label() == 3 && reached_masked_array().size() == 4);
+    CRUCIBLE_TEST_ASSERT(kTest, reached_masked_array().at_masked(1).label() == 7);
+
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            reached_masked_array() = make_masked_array(4);
+            turn_at_move = Turn::ReplaceMaskedArray;
+            static_cast<void>(reached_masked_array().exchange_masked(1, Turning{7}).label());
+        },
+        ::fixy::TextView{"the code of an element changed a MaskedArray while an exchange moved an element"});
+    ::fixy::check::pass(kTest, "  test_the_code_of_an_element_finds_an_empty_masked_array_in_an_exchange: PASSED\n");
 }
 
 // ── A slot map ─────────────────────────────────────────────────────────────
@@ -631,6 +673,7 @@ void test_the_end_of_a_lazy_of_an_owner_ends_its_value() {
 int main() {
     test_the_code_of_an_object_finds_an_empty_box();
     test_the_code_of_an_element_finds_an_empty_array_in_an_exchange();
+    test_the_code_of_an_element_finds_an_empty_masked_array_in_an_exchange();
     test_the_code_of_a_value_finds_live_values_only();
     test_the_end_of_a_map_by_the_code_of_a_value_ends_the_process();
     test_the_code_of_a_payload_finds_an_empty_option();
