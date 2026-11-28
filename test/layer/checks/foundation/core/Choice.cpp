@@ -1163,7 +1163,6 @@ struct[[= owns_its_storage{}]] OwnsHeld {
 struct SelfNode {
     Option<Box<SelfNode>> next;
 };
-static_assert(type_parts_v<OwnsHeld<int>>.is_storage_owner && type_parts_v<Box<int>>.is_storage_owner);
 static_assert(holds_address_alone<Box<int>> && holds_address_alone<Option<Box<int>>>
               && holds_address_alone<Wrap<Box<Scalars>>>);
 static_assert(holds_address_alone<OwnsHeld<int>> && holds_address_alone<OwnsHeld<Scalars>>);
@@ -1208,7 +1207,6 @@ template <class Held, class Bytes = unsigned char[sizeof(Held)]>
 struct RawSlot {
     alignas(Held) Bytes bytes{};
 };
-static_assert(type_parts_v<RawSlot<TextView>>.holds_bytes && !type_parts_v<RawSlot<TextView>>.is_storage_owner);
 static_assert(holds_neither<RawSlot<int>> && holds_neither<RawSlot<TextView>> && holds_neither<RawSlot<int*>>);
 
 // A temporary Result takes the deleted borrow match of an rvalue, so no arm

@@ -142,7 +142,6 @@ foundation/core/Array.cpp | 0.9 | ::foundation::transfer::door_probe_contexts, u
 foundation/core/Atomic.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/BumpArena.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/CaptureStore.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Choice.cpp | unmeasured | unknown
 foundation/core/KeyWalk.cpp | unmeasured | unknown
 foundation/core/KeyedArray.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/LendTable.cpp | unmeasured | ::foundation::core, ::foundation::transfer::door_probe_contexts, unknown
