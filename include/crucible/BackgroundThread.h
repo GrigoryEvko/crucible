@@ -40,6 +40,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/KeyedArray.h>
 #include <foundation/core/KeyedMint.h>
+#include <foundation/core/UniqueValue.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
@@ -276,15 +277,11 @@ public:
     BuiltRegion() noexcept = default;
 
     // A move takes the parcel, and leaves the source with no parcel, so each
-    // View of a moved-from region is empty.
-    BuiltRegion(BuiltRegion&& other) noexcept
-        : parcel_{other.parcel_.take()}, content_hash_{other.content_hash_}, numerics_{other.numerics_} {}
-    BuiltRegion& operator=(BuiltRegion&& other) noexcept {
-        parcel_ = other.parcel_.take();
-        content_hash_ = other.content_hash_;
-        numerics_ = other.numerics_;
-        return *this;
-    }
+    // View of a moved-from region is empty.  The move of an owning Option
+    // leaves its source empty, so the defaulted moves take the parcel and run
+    // no code of a caller beyond the move of the parcel (MoveRunsCode).
+    BuiltRegion(BuiltRegion&&) noexcept = default;
+    BuiltRegion& operator=(BuiltRegion&&) noexcept = default;
     BuiltRegion(BuiltRegion const&) = delete("a region owns its arena alone: a copy would free the runs two times");
     BuiltRegion&
     operator=(BuiltRegion const&) = delete("a region owns its arena alone: a copy would free the runs two times");
@@ -368,27 +365,19 @@ using RegionSlot = ::fixy::Id<RegionStoreSlots, uint32_t>;
 // one push gives one QueuedRegion.  The memory of a published region holds the
 // QueuedRegion of that region in place of a link to its node.  So each region
 // of the store came from one push, and its count is the count that the push
-// gave.
+// gave.  The node is a UniqueValue, so the defaulted moves leave the source
+// with none and run no code of a caller (MoveRunsCode).
 class QueuedRegion {
 public:
     QueuedRegion() noexcept = default;
-    QueuedRegion(QueuedRegion&& other) noexcept : node_{other.node_}, pushes_before_{other.pushes_before_} {
-        other.node_ = RegionLink{};
-    }
-    QueuedRegion& operator=(QueuedRegion&& other) noexcept {
-        const RegionLink node = other.node_;
-        const uint64_t pushes_before = other.pushes_before_;
-        other.node_ = RegionLink{};
-        node_ = node;
-        pushes_before_ = pushes_before;
-        return *this;
-    }
+    QueuedRegion(QueuedRegion&&) noexcept = default;
+    QueuedRegion& operator=(QueuedRegion&&) noexcept = default;
     QueuedRegion(QueuedRegion const&) = delete("one push gives one QueuedRegion");
     QueuedRegion& operator=(QueuedRegion const&) = delete("one push gives one QueuedRegion");
     ~QueuedRegion() = default;
 
     // The node of the region, in the arena of the region, or none.
-    [[nodiscard]] RegionLink node() const noexcept { return node_; }
+    [[nodiscard]] RegionLink node() const noexcept { return node_.value(); }
 
 private:
     template <class Stage>
@@ -396,7 +385,7 @@ private:
     explicit QueuedRegion(DagRef<RegionNode> node, uint64_t pushes_before) noexcept
         : node_{RegionLink::some(node)}, pushes_before_{pushes_before} {}
 
-    RegionLink node_{};
+    ::foundation::core::UniqueValue<RegionLink> node_{};
     uint64_t pushes_before_ = 0;
 };
 
@@ -488,7 +477,7 @@ public:
     // pushes came after it.  No queue holds the region of no push.
     // Complexity: O(1).
     [[nodiscard]] bool holds(Stage const& /*stage*/, QueuedRegion const& queued) const noexcept {
-        if (queued.node_.is_none()) return false;
+        if (queued.node().is_none()) return false;
         const uint64_t pushes_after = total_.peek_relaxed() - queued.pushes_before_ - 1u;
         return pushes_after < entries_.size();
     }

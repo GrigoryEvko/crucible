@@ -70,4 +70,11 @@ static_assert(::foundation::transfer::Synchronized<BackgroundThread>);
 // publish stage, which no other thread holds.
 static_assert(::foundation::transfer::Synchronized<BackgroundThread::TotalProcessedCell>);
 
+// The move of the memory of a published region runs no code of a caller, so the
+// exchange of a slot of the region store takes the arm that moves in place.  The
+// end of the parcel releases its arena, so the end of a region runs such code.
+static_assert(!::foundation::core::MoveRunsCode<RegionMemory> && ::foundation::core::EndRunsCode<RegionMemory>);
+static_assert(!::foundation::core::MoveRunsCode<BuiltRegion> && ::foundation::core::EndRunsCode<BuiltRegion>);
+static_assert(!::foundation::core::MoveRunsCode<QueuedRegion> && !::foundation::core::EndRunsCode<QueuedRegion>);
+
 }  // namespace crucible
