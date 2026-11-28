@@ -374,6 +374,31 @@ static_assert(reaches_writer<Holds<CheckCell<Needle*> const&>> && !reaches_write
 }
 static_assert(closures_reach_writers());
 
+// A class with no part: each member and each type argument of it is of a leaf
+// type.  The walk does not open it.  A borrow hides its members, so it is no
+// such class, and a class whose type argument is a class has a part.
+template <class Class>
+inline constexpr bool has_no_part = std::meta::is_convertible_type(^^Class*, ^^NoPartTest);
+static_assert(has_no_part<Needle> && has_no_part<Other> && has_no_part<Holds<int>> && has_no_part<Phantom<int>>);
+static_assert(!has_no_part<HoldsNeedle> && !has_no_part<Holds<Needle*>> && !has_no_part<Holds<int&>>);
+static_assert(!has_no_part<View<int>> && !has_no_part<Phantom<Needle>> && !has_no_part<Ref<int, CheckBrand>>);
+// The kept answer of a class with no part is clear with no walk, unless its own
+// place can be a hit: a writable place of the holder, and each writable place of
+// a walk that looks for a brand.
+template <class Root>
+[[nodiscard]] consteval bool is_free_in(WalkRegion region, std::meta::info brand) {
+    return ReachesWriter{^^Needle, brand}.is_free(reached_node_(^^Root, region));
+}
+static_assert(is_free_in<Other>(ReachesWriter::writable, std::meta::info{})
+              && is_free_in<Other>(ReachesWriter::owned, std::meta::info{})
+              && is_free_in<Needle>(ReachesWriter::read_only, std::meta::info{})
+              && is_free_in<Needle>(ReachesWriter::owned, std::meta::info{}));
+static_assert(!is_free_in<Needle>(ReachesWriter::writable, std::meta::info{})
+              && !is_free_in<Other>(ReachesWriter::writable, ^^CheckBrand)
+              && !is_free_in<HoldsNeedle>(ReachesWriter::read_only, std::meta::info{})
+              && !is_free_in<View<int>>(ReachesWriter::owned, std::meta::info{}));
+static_assert(is_free_in<Other>(ReachesWriter::read_only, ^^CheckBrand));
+
 // ReachesNoWriterOf starts in the region owned: the bytes of the root itself
 // are no hit.  Only a place that the root reaches through a pointer, a
 // reference or a borrow is one.
@@ -428,6 +453,10 @@ static_assert(!reaches_carrier<CheckBrand> && !reaches_carrier<ReachesBrand> && 
 // still reaches the target of the Ref as a writer.
 static_assert(!reaches_carrier<ReadsBrandedRef> && reaches_carrier<ReadsRefOfCarrier>);
 static_assert(!reaches_carrier<Ref<Needle, SecondBrand>> && !reaches_carrier<HoldsNeedle>);
+// A carrier has no part, and a writable carrier is a hit, so it is free only in
+// a const place.
+static_assert(has_no_part<Carrier> && !is_free_in<Carrier>(ReachesWriter::writable, ^^CheckBrand)
+              && is_free_in<Carrier>(ReachesWriter::read_only, ^^CheckBrand));
 // The region named gives the answer of names_brand of foundation/core/Choice.h
 // for each type: the type is the brand, or a specialization that names it at a
 // depth of its type arguments.  A pointer and an array name nothing.

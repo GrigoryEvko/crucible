@@ -524,6 +524,18 @@ template <class Predicate, class... Given>
     return alias != std::meta::info{} && std::meta::is_type_alias(alias) && std::meta::dealias(alias) == brand;
 }
 
+// The class that a pointer to a class with no part converts to, and a pointer
+// to no other class.  A class with no part is no borrow and no owner, the walk
+// can read it, and its kept parts list no argument, no base and no member: each
+// member and each type argument of it is of a leaf type.  The read is the read
+// of is_plain_class_ of foundation/core/TypeParts.h, which calls no substitute.
+struct NoPartTest final {
+    template <class Class>
+        requires(type_parts_v<Class>.size == 0 && !type_parts_v<Class>.hides_members
+                 && !type_parts_v<Class>.is_unreadable)
+    consteval NoPartTest(Class*) noexcept {}
+};
+
 // The predicate "a value of the root reaches a writer of a target": a place
 // that is not const and whose type is a target.  A gate of a body door asks it
 // of the captures of the body, so the body can write no object of the target
@@ -581,6 +593,9 @@ template <class Predicate, class... Given>
 //     class can be a phantom type that the class holds no value of, such as
 //     the owner of a context.  The walk reads each argument of such a class,
 //     also an incomplete one, so it has no tag to skip.
+//   - A class with no part gives nothing: each member and each type argument
+//     of it is of a leaf type.  The walk does not open such a class
+//     (NoPartTest), and its kept answer is clear with no walk (is_free).
 //
 // A class that the walk cannot read stops the build at the door of the engine,
 // and so does a root that reaches more nodes than the bound.
@@ -619,6 +634,22 @@ struct ReachesWriter {
         return brand != std::meta::info{} && type != brand && states_brand_(type, brand);
     }
 
+    // True for a class with no part that the walk can read (NoPartTest).  A
+    // visit of such a class lists nothing.
+    [[nodiscard]] static consteval bool has_no_part_(WalkNode const& node) {
+        return is_class_or_union_(node.type) && node.may_read && !is_closure_class_(node.type)
+            && std::meta::is_convertible_type(std::meta::add_pointer(node.type), ^^NoPartTest);
+    }
+
+    // A class with no part is clear with no walk, unless its own place can be
+    // a hit: a writable place of a target type, or a writable place of a walk
+    // that looks for a brand, whose type can name the brand.
+    [[nodiscard]] consteval bool is_free(WalkNode const& node) const {
+        if (node.region == named) return false;
+        if (node.region == writable && (brand != std::meta::info{} || is_target_(node))) return false;
+        return has_no_part_(node);
+    }
+
     // Lists each type argument of a specialization in the region named.  A
     // pointer, an array and a function type name nothing there.
     static consteval void list_named_(TypeWalk& walk, std::meta::info type) {
@@ -652,8 +683,13 @@ struct ReachesWriter {
             return false;
         }
         if (node.region == writable && is_target_(node)) return true;
-        if (std::meta::is_pointer_type(type) || std::meta::is_function_type(type)
-            || std::meta::is_member_pointer_type(type)) {
+        if (std::meta::is_pointer_type(type)) {
+            // The one component of a pointer is its target, with its own const.
+            std::meta::info const target = std::meta::dealias(std::meta::remove_pointer(type));
+            walk.push_reached(target, region_of_const_(std::meta::is_const_type(target)));
+            return false;
+        }
+        if (std::meta::is_function_type(type) || std::meta::is_member_pointer_type(type)) {
             list_components_(walk, node, true);
             return false;
         }
@@ -665,9 +701,12 @@ struct ReachesWriter {
         }
         if (!is_class_or_union_(type)) return false;
         if (brand != std::meta::info{} && node.region == writable) list_named_(walk, type);
+        if (has_no_part_(node)) return false;
         HeldRun const held = walk.held_parts(node);
         if (walk.is_stopped()) return true;
-        if (tr::detail::states_by_arguments(type) || tr::detail::states(type, ^^tr::payload_cell)) {
+        // Only a specialization has arguments to list.
+        if (std::meta::has_template_arguments(type)
+            && (tr::detail::states_by_arguments(type) || tr::detail::states(type, ^^tr::payload_cell))) {
             list_components_(walk, node, false);
         }
         for (std::size_t index = 0; index < held.size(); ++index) {
@@ -689,11 +728,13 @@ struct ReachesWriter {
 // constructor that takes such a pointer, and that a pointer to no other class
 // of the gate converts to.  The predicate takes no given type, so the unit
 // keeps one answer of each root for the family.  It holds the writer walk with
-// the test as its one target, and each visit is a visit of that walk.
+// the test as its one target, and each visit and each free node is one of that
+// walk.
 template <class Test>
 struct ReachesWriterOfEach final {
     ReachesWriter writer{std::meta::info{}, std::meta::info{}, ^^Test};
 
+    [[nodiscard]] consteval bool is_free(WalkNode const& node) const { return writer.is_free(node); }
     [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const { return writer.visit(walk, node); }
 };
 
