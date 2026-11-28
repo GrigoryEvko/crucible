@@ -469,6 +469,100 @@ concept ReadsInsideReverse = requires { typename std::integral_constant<int, rea
 static_assert(ReadsInsideReverse<1> && !ReadsInsideReverse<2> && !ReadsInsideReverse<3>);
 static_assert(read_reverse_after_steps(0) == 8 && read_reverse_after_steps(1) == 7);
 
+// The cursors of the four root stages take their two checks, their step and
+// their compare from one core.  The core holds no state, so each cursor keeps
+// the size of its places, its seal and its closed constructor.
+using ReverseCore = detail::StageCursorCore<detail::ReverseCursor<int>, int&>;
+static_assert(std::is_base_of_v<ReverseCore, detail::ReverseCursor<int>>);
+static_assert(std::is_base_of_v<detail::StageCursorCore<detail::WindowCursor<int, 2>, View<int, 2>>,
+                                detail::WindowCursor<int, 2>>);
+static_assert(
+    std::is_base_of_v<detail::StageCursorCore<detail::ChunkCursor<int, 2>, View<int, 2>>, detail::ChunkCursor<int, 2>>);
+static_assert(std::is_empty_v<ReverseCore>);
+static_assert(sizeof(detail::ReverseCursor<int>) == 2 * sizeof(void*));
+static_assert(sizeof(detail::WindowCursor<int, 2>) == 2 * sizeof(void*));
+static_assert(sizeof(detail::ChunkCursor<int, 2>) == 2 * sizeof(void*));
+static_assert(!std::is_trivially_copyable_v<detail::ReverseCursor<int>>);
+static_assert(std::is_trivially_copy_constructible_v<detail::WindowCursor<int, 2>>);
+static_assert(std::is_trivially_destructible_v<detail::ChunkCursor<int, 2>>);
+static_assert(!std::is_default_constructible_v<detail::ReverseCursor<int>>);
+static_assert(!std::is_constructible_v<detail::ReverseCursor<int>, int*, int*>);
+static_assert(!std::is_constructible_v<detail::WindowCursor<int, 2>, int*, int*>);
+static_assert(!std::is_constructible_v<detail::ChunkCursor<int, 2>, int*, int*>);
+
+// Each operator of the core takes the cursor as its object.  So an object of
+// the core alone has no read, no step and no compare, and a cursor of one
+// stage does not compare with a cursor of a different stage.
+template <class Cursor>
+concept ReadsCursor = requires(Cursor const& cursor) { *cursor; };
+template <class Cursor>
+concept StepsCursor = requires(Cursor& cursor) { ++cursor; };
+template <class Left, class Right>
+concept ComparesCursors = requires(Left const& left, Right const& right) { left == right; };
+
+// The cursor of an enumerate loop holds the first element of its View and the
+// two positions.  Its aliases are local to the body, so no fresh brand
+// leaves the scope of its call.
+[[nodiscard]] consteval bool enumerate_cursor_takes_the_core() noexcept {
+    using Cursor = decltype(std::declval<View<int, 4>>().enumerate().begin());
+    using Pair = decltype(*std::declval<Cursor const&>());
+    return std::is_base_of_v<detail::StageCursorCore<Cursor, Pair, detail::StageEndTest::at_or_after>, Cursor>
+        && sizeof(Cursor) == 3 * sizeof(void*)
+        && !std::is_trivially_copyable_v<Cursor> && std::is_trivially_copy_constructible_v<Cursor>
+        && !std::is_default_constructible_v<Cursor> && !std::is_constructible_v<Cursor, View<int>, std::size_t>
+        && ReadsCursor<Cursor> && StepsCursor<Cursor> && ComparesCursors<Cursor, Cursor>;
+}
+static_assert(enumerate_cursor_takes_the_core());
+static_assert(ReadsCursor<detail::ReverseCursor<int>> && StepsCursor<detail::ReverseCursor<int>>);
+static_assert(!ReadsCursor<ReverseCore> && !StepsCursor<ReverseCore>);
+static_assert(ComparesCursors<detail::ReverseCursor<int>, detail::ReverseCursor<int>>);
+static_assert(ComparesCursors<detail::ChunkCursor<int, 2>, detail::ChunkCursor<int, 2>>);
+static_assert(!ComparesCursors<ReverseCore, ReverseCore>);
+static_assert(!ComparesCursors<detail::ReverseCursor<int>, detail::WindowCursor<int, 2>>);
+static_assert(!ComparesCursors<detail::WindowCursor<int, 2>, detail::ChunkCursor<int, 2>>);
+static_assert(!ComparesCursors<detail::ReverseCursor<int>, detail::ReverseCursor<int const>>);
+
+// A read at the end of each stage calls the fatal exit of the core, which is
+// not a constant expression.  A read before the end is one.
+[[nodiscard]] consteval int read_window_after_steps(int steps) noexcept {
+    FixedArray<int, 3> const values{7, 8, 9};
+    auto cursor = values.windows<2>().begin();
+    for (int step = 0; step < steps; ++step) {
+        ++cursor;
+    }
+    return (*cursor).at(index<1>());
+}
+[[nodiscard]] consteval int read_chunk_after_steps(int steps) noexcept {
+    FixedArray<int, 5> const values{1, 2, 3, 4, 5};
+    auto cursor = values.chunks<2>().begin();
+    for (int step = 0; step < steps; ++step) {
+        ++cursor;
+    }
+    return (*cursor).at(index<0>());
+}
+[[nodiscard]] consteval int read_pair_after_steps(int steps) noexcept {
+    FixedArray<int, 2> const values{5, 6};
+    auto const walk = values.enumerate();
+    auto cursor = walk.begin();
+    for (int step = 0; step < steps; ++step) {
+        ++cursor;
+    }
+    auto const [position, element] = *cursor;
+    return *element * 10 + static_cast<int>(position.raw());
+}
+template <int Steps>
+concept ReadsInsideWindows = requires { typename std::integral_constant<int, read_window_after_steps(Steps)>; };
+template <int Steps>
+concept ReadsInsideChunks = requires { typename std::integral_constant<int, read_chunk_after_steps(Steps)>; };
+template <int Steps>
+concept ReadsInsideEnumerate = requires { typename std::integral_constant<int, read_pair_after_steps(Steps)>; };
+static_assert(ReadsInsideWindows<1> && !ReadsInsideWindows<2> && !ReadsInsideWindows<3>);
+static_assert(read_window_after_steps(0) == 8 && read_window_after_steps(1) == 9);
+static_assert(ReadsInsideChunks<1> && !ReadsInsideChunks<2> && !ReadsInsideChunks<3>);
+static_assert(read_chunk_after_steps(0) == 1 && read_chunk_after_steps(1) == 3);
+static_assert(ReadsInsideEnumerate<1> && !ReadsInsideEnumerate<2> && !ReadsInsideEnumerate<3>);
+static_assert(read_pair_after_steps(0) == 50 && read_pair_after_steps(1) == 61);
+
 // ── The position of a run inside a run ───────────────────────────────
 
 // offset_of takes two Views of one element type, with or without a const
