@@ -580,17 +580,30 @@ struct BoxElements final {
     }
 };
 
+// An element with no assignment whose move and end are trivial: a const member.
+// A value door ends and starts such an element in its slot, and assigns none.
+struct ConstWord final {
+    std::uint64_t const word = 0;
+};
+struct ConstWordElements final {
+    using Element = ConstWord;
+    [[nodiscard]] static Element make(std::uint64_t value) noexcept { return ConstWord{.word = value}; }
+    [[nodiscard]] static std::uint64_t read(Element const& element) noexcept { return element.word; }
+};
+
 // The property of the value doors for an element whose move, end and assignment
-// run no code of a caller: a sealed class, and an owner on the core, whose move
-// and end are not trivial.  A list has no check of the count for such an
-// element.  For random inserts, sets, exchanges, removes and takes, the list
-// holds the elements of the model, in order, and the object of each Box ends one
-// time, which the sanitizer checks.
+// run no code of a caller: a sealed class, an owner on the core, whose move and
+// end are not trivial, and an element with no assignment, which a door ends and
+// starts in its slot.  A list has no check of the count for such an element.
+// For random inserts, sets, exchanges, removes and takes, the list holds the
+// elements of the model, in order, and the object of each Box ends one time,
+// which the sanitizer checks.
 template <class Elements>
 void test_value_doors_of_an_element_that_runs_no_code() {
     using Element = typename Elements::Element;
     static_assert(!::foundation::core::MoveRunsCode<Element> && !::foundation::core::EndRunsCode<Element>);
-    static_assert(!::foundation::core::AssignRunsCode<Element> && !std::is_trivially_move_assignable_v<Element>);
+    static_assert(!std::is_nothrow_move_assignable_v<Element> || !::foundation::core::AssignRunsCode<Element>);
+    static_assert(!std::is_trivially_move_assignable_v<Element>);
     constexpr std::size_t capacity = 8;
     using Slot = Index<capacity>;
     ::crucible::test::PhiloxStream stream{0x2F3E4D5C6B7A8998u};
@@ -769,6 +782,7 @@ int main() {
     test_an_assignment_that_changes_the_list_ends_the_process();
     test_value_doors_of_an_element_that_runs_no_code<StampElements>();
     test_value_doors_of_an_element_that_runs_no_code<BoxElements>();
+    test_value_doors_of_an_element_that_runs_no_code<ConstWordElements>();
     test_a_body_of_update_that_ends_the_element_ends_the_process();
     test_an_index_past_the_count_ends_the_process();
     test_iteration_verbs_of_a_list();
