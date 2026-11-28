@@ -5300,6 +5300,11 @@ foundation_test(test_core_fixed_heap_array)
 # key of a class and the key of a mint each open them.
 foundation_test(test_core_keyed_array)
 
+# A holder Keyed owns a HeapArray, a MaskedArray or a FixedArray and the one
+# key of its frames.  Its doors take no key, and a body of a door reaches no
+# part of the holder.
+foundation_test(test_core_keyed)
+
 # A MaskedArray holds a power-of-two count of elements from their default
 # constructor, so a pinned element passes.  A key at or past the count reads
 # the element of its low bits, a move leaves the source empty, and a bad
@@ -6567,6 +6572,81 @@ foundation_neg_compile_test(neg_core_data_bytes_statement_outside_the_base
 foundation_neg_compile_test(neg_core_data_bytes_statement_gives_object_back
   "static assertion failed: the element of a keyed holder reaches an erased object"
   "KeyedArray\\.h:[0-9]+:[0-9]+: error")
+# The holder template Keyed (foundation/core/Keyed.h) holds its owner and the
+# one key of its frames.  A body of a door reaches no part of the holder: not
+# the holder itself (to open a second frame, or to give it new storage), not
+# the object that holds it through this, a second holder of the same class, an
+# object that holds the holder, or the holder from a frame body or a none arm.
+foundation_neg_compile_test(neg_core_keyed_body_opens_second_frame
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_masked\\(uint64_t, Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_body_replaces_its_storage
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_masked\\(uint64_t, Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_body_captures_this
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_masked\\(uint64_t, Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_body_captures_second_holder
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_masked\\(uint64_t, Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_body_captures_holding_object
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_arm_captures_its_holder
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_frame_body_captures_its_holder
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+# A holder mints its one key itself.  Its brand names no key_proof, the brand
+# of its key and the key are private, and no door takes a key.
+foundation_neg_compile_test(neg_core_keyed_brand_names_key_proof
+  "static assertion failed: the brand of a keyed holder names no key_proof"
+  "Keyed\\.h:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_keyed_key_brand_private
+  "TableBrand>::key_brand. is private within this context"
+  "neg_core_keyed_key_brand_private\\.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_keyed_key_private
+  "TableBrand>::key_. is private within this context"
+  "neg_core_keyed_key_private\\.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_keyed_door_takes_no_key
+  "no matching function for call to .foundation::core::Keyed<foundation::core::MaskedArray<long unsigned int>, \\{anonymous\\}::TableBrand>::replace\\(foundation::core::LoanKey<\\{anonymous\\}::TableBrand>&"
+  "candidate expects 1 argument, 2 provided")
+# The gate of an erased object at each body door of a holder, and the check of
+# its element.  Each of the four compiles without the gate, and its run writes
+# into storage that the holder gave back.
+foundation_neg_compile_test(neg_core_keyed_body_reaches_call_ref
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_masked\\(uint64_t, Body&&\\) &"
+  "a body of a door of a keyed holder reaches an erased object")
+foundation_neg_compile_test(neg_core_keyed_body_reaches_call_ref_parameter
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_masked\\(uint64_t, Body&&\\) &"
+  "a body of a door of a keyed holder reaches an erased object")
+foundation_neg_compile_test(neg_core_keyed_arm_reaches_erased_address
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "a body of a door of a keyed holder reaches an erased object")
+foundation_neg_compile_test(neg_core_keyed_element_is_erased_address
+  "static assertion failed: the element of a keyed holder reaches an erased object"
+  "Keyed\\.h:[0-9]+:[0-9]+: error")
+# A holder does not move and takes no assignment, get of a temporary holder
+# gives no Ref, and a const holder opens no frame.
+foundation_neg_compile_test(neg_core_keyed_moved
+  "use of deleted function .foundation::core::Keyed<Owner, Brand>::Keyed\\(foundation::core::Keyed<Owner, Brand>&&\\)"
+  "a keyed holder does not move, so a body of a door finds no second holder of its storage")
+foundation_neg_compile_test(neg_core_keyed_assigned
+  "use of deleted function .foundation::core::Keyed<Owner, Brand>& foundation::core::Keyed<Owner, Brand>::operator=\\(foundation::core::Keyed<Owner, Brand>&&\\)"
+  "a keyed holder does not move, so a body of a door finds no second holder of its storage")
+foundation_neg_compile_test(neg_core_keyed_get_of_temporary
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::get\\(std::size_t\\) &&"
+  "an element of a temporary keyed holder dangles at the end of the full expression")
+foundation_neg_compile_test(neg_core_keyed_frame_of_const_holder
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) const &"
+  "a const keyed holder lends no writer of its elements")
+# The door of the mint names the class template Keyed as a friend, so a
+# specialization of it would have the access of the template.  The rule
+# specialization-home refuses one outside the header of the template.
+foundation_neg_compile_test(neg_core_keyed_specialized_outside_its_home
+  "neg_core_keyed_specialized_outside_its_home\\.cpp:[0-9]+:[0-9]+: error: this file specializes the template .foundation::core::Keyed. outside its home .include/foundation/core/Keyed\\.h."
+  "so a specialization in a different file changes what each gate that reads the template admits")
 # The body of an element door or a frame door holds no linear value by value:
 # a by-move capture of a linear end, and a by-value capture of a struct that
 # holds one, each bind to the linear twin of the door.

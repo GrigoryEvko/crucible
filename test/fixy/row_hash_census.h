@@ -1401,6 +1401,9 @@ inline constexpr StatedZero kZeros[] = {
      "the keyed holder of a HeapArray: it holds the array and makes no claim about what the elements hold"},
     {^^::foundation::core::KeyedMaskedArray,
      "the keyed holder of a MaskedArray: it holds the array and makes no claim about what the elements hold"},
+    {^^::foundation::core::Keyed,
+     "the holder of a keyed owner and of the one key of its frames: it holds the owner and makes no claim about "
+     "what the elements hold"},
     {^^::foundation::core::KeyedHeapArrayOwner,
      "the maker of a KeyedHeapArray: it is empty and is only an argument of the mint of a keyed owner"},
     {^^::foundation::core::KeyedMaskedArrayOwner,

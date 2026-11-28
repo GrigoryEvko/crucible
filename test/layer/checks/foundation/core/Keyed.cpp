@@ -1,0 +1,220 @@
+// The compile-time checks of foundation/core/Keyed.h.
+
+#include <foundation/core/Keyed.h>
+
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/CallRef.h>
+#include <foundation/core/Frame.h>
+#include <foundation/reflect/Annotation.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+namespace foundation::core {
+
+namespace detail::keyed_checks {
+
+struct CheckBrand final {};
+struct OtherBrand final {};
+
+using Words = Keyed<HeapArray<int>, CheckBrand>;
+using Table = Keyed<MaskedArray<int>, CheckBrand>;
+using Line = Keyed<FixedArray<int, 4>, CheckBrand>;
+using OtherTable = Keyed<MaskedArray<int>, OtherBrand>;
+
+// A holder is the owner that it holds, with no other byte: the key is empty.
+static_assert(sizeof(Words) == sizeof(HeapArray<int>) && alignof(Words) == alignof(HeapArray<int>));
+static_assert(sizeof(Table) == sizeof(MaskedArray<int>) && alignof(Table) == alignof(MaskedArray<int>));
+static_assert(sizeof(Line) == sizeof(FixedArray<int, 4>) && alignof(Line) == alignof(FixedArray<int, 4>));
+static_assert(sizeof(Keyed<FixedArray<unsigned char, 3>, CheckBrand>) == 3);
+// A holder of a FixedArray of plain elements ends with no code.
+static_assert(std::is_trivially_destructible_v<Line>);
+
+// A holder does not copy and does not move, so no second name holds its
+// storage.  The holder of the default owner and a holder of an owner are the
+// two constructors, and the second one is explicit.
+static_assert(!std::is_copy_constructible_v<Words> && !std::is_move_constructible_v<Words>);
+static_assert(!std::is_copy_assignable_v<Words> && !std::is_move_assignable_v<Words>);
+static_assert(!std::is_copy_constructible_v<Table> && !std::is_move_constructible_v<Table>);
+static_assert(!std::is_copy_assignable_v<Table> && !std::is_move_assignable_v<Table>);
+static_assert(!std::is_copy_constructible_v<Line> && !std::is_move_constructible_v<Line>);
+static_assert(std::is_nothrow_default_constructible_v<Words> && std::is_nothrow_default_constructible_v<Line>);
+static_assert(std::is_nothrow_constructible_v<Words, HeapArray<int>&&>);
+static_assert(std::is_nothrow_constructible_v<Table, MaskedArray<int>&&>);
+static_assert(!std::is_convertible_v<HeapArray<int>&&, Words>
+              && !std::is_constructible_v<Words, HeapArray<int> const&>);
+
+// A holder carries the mark of a keyed owner, and it names its owner, its
+// element and its brand.
+static_assert(::foundation::reflect::carries_annotation(std::meta::dealias(^^Words), ^^loan_key_mark));
+static_assert(::foundation::reflect::carries_annotation(std::meta::dealias(^^Line), ^^loan_key_mark));
+static_assert(std::is_same_v<Words::owner_type, HeapArray<int>> && std::is_same_v<Words::element_type, int>);
+static_assert(std::is_same_v<Table::brand_type, CheckBrand> && std::is_same_v<Line::element_type, int>);
+
+// The owners of a holder.  A FixedArray with a key brand is no owner of a
+// holder: the holder holds the one key.
+static_assert(KeyedOwner<HeapArray<int>> && KeyedOwner<MaskedArray<int>> && KeyedOwner<FixedArray<int, 4>>);
+static_assert(!KeyedOwner<FixedArray<int, 4, CheckBrand>> && !KeyedOwner<int> && !KeyedOwner<Words>);
+static_assert(HoldsHeapArray<HeapArray<int>> && !HoldsHeapArray<MaskedArray<int>>);
+static_assert(HoldsMaskedArray<MaskedArray<int>> && !HoldsMaskedArray<FixedArray<int, 4>>);
+static_assert(HoldsFixedArray<FixedArray<int, 4>> && !HoldsFixedArray<HeapArray<int>>);
+
+// The reads give const elements.
+static_assert(std::is_same_v<decltype(std::declval<Words&>().view()), View<int const>>);
+static_assert(std::is_same_v<decltype(std::declval<Line&>().view()), View<int const, 4>>);
+static_assert(std::is_same_v<decltype(std::declval<Table&>().at_masked(3)), int const&>);
+static_assert(std::is_same_v<decltype(std::declval<Line&>().at(index<2>())), int const&>);
+
+// Each owner kind has its own reads and its own doors.
+template <class Holder>
+concept ReadsMasked = requires(Holder const& holder) { holder.at_masked(std::uint64_t{0}); };
+template <class Holder>
+concept ReadsPosition = requires(Holder const& holder) { holder.get(std::size_t{0}); };
+template <class Holder>
+concept ReadsIndex = requires(Holder const& holder) { holder.at(index<0>()); };
+template <class Holder>
+concept WalksElements = requires(Holder const& holder) { holder.begin(); };
+static_assert(ReadsMasked<Table> && !ReadsMasked<Words> && !ReadsMasked<Line>);
+static_assert(ReadsPosition<Words> && !ReadsPosition<Table> && !ReadsPosition<Line>);
+static_assert(ReadsIndex<Line> && !ReadsIndex<Words> && !ReadsIndex<Table>);
+static_assert(WalksElements<Words> && !WalksElements<Table> && !WalksElements<Line>);
+
+inline constexpr auto write_word = [](int& word) noexcept { word = 2; };
+using WriteWord = decltype(write_word);
+inline constexpr auto give_none = [] noexcept {};
+using GiveNone = decltype(give_none);
+struct WritesRun final {
+    template <class Run>
+    void operator()(Run /*run*/) const noexcept {}
+};
+
+// The doors of a holder take no key.
+template <class Holder, class Body>
+concept LendsPosition =
+    requires(Holder& holder, Body const& body) { holder.with_element(std::size_t{0}, body, give_none); };
+template <class Holder, class Body>
+concept LendsMasked = requires(Holder& holder, Body const& body) { holder.with_masked(std::uint64_t{0}, body); };
+template <class Holder, class Body>
+concept LendsIndex = requires(Holder& holder, Body const& body) { holder.with_element(index<0>(), body); };
+template <class Holder, class Body>
+concept LendsRun = requires(Holder& holder, Body const& body) { holder.with_mut(body); };
+static_assert(LendsPosition<Words, WriteWord> && !LendsPosition<Table, WriteWord> && !LendsPosition<Line, WriteWord>);
+static_assert(LendsMasked<Table, WriteWord> && !LendsMasked<Words, WriteWord> && !LendsMasked<Line, WriteWord>);
+static_assert(LendsIndex<Line, WriteWord> && !LendsIndex<Words, WriteWord> && !LendsIndex<Table, WriteWord>);
+static_assert(LendsRun<Line, WritesRun> && !LendsRun<Words, WritesRun> && !LendsRun<Table, WritesRun>);
+// A const holder lends nothing that a body writes.
+static_assert(!LendsPosition<Words const, WriteWord> && !LendsMasked<Table const, WriteWord>);
+static_assert(!LendsIndex<Line const, WriteWord> && !LendsRun<Line const, WritesRun>);
+// No door takes a key.
+template <class Holder, class Key, class Body>
+concept LendsMaskedWithKey =
+    requires(Holder& holder, Key& key, Body const& body) { holder.with_masked(key, std::uint64_t{0}, body); };
+template <class Holder, class Key>
+concept FillsWithKey = requires(Holder& holder, Key& key) { holder.fill(key, 2); };
+template <class Holder, class Key, class Array>
+concept ReplacesWithKey = requires(Holder& holder, Key& key, Array&& fresh) { holder.replace(key, std::move(fresh)); };
+template <class Holder, class Key>
+concept TakesWithKey = requires(Holder& holder, Key&& key) { holder.take(std::move(key)); };
+static_assert(!LendsMaskedWithKey<Table, LoanKey<CheckBrand>, WriteWord>);
+static_assert(!FillsWithKey<Table, LoanKey<CheckBrand>> && !TakesWithKey<Table, LoanKey<CheckBrand>>);
+static_assert(!ReplacesWithKey<Table, LoanKey<CheckBrand>, MaskedArray<int>>);
+
+// The gate of the key.  A body that reaches the holder reaches its key: the
+// holder by a reference, also to const, a pointer to it, a class that holds
+// it, and a second holder of the same class.  A holder of a second brand, or
+// of a second owner type, is a second class with a key of its own, so a body
+// can reach it.  The checks read the types only, and no code builds a body.
+template <class Reached>
+struct ReachingBody {
+    Reached reached;
+    void operator()(int& word) const noexcept { word = 1; }
+};
+struct HoldsTable {
+    Table table{};
+    int count = 0;
+};
+static_assert(!LendsMasked<Table, ReachingBody<Table&>> && !LendsMasked<Table, ReachingBody<Table const&>>);
+static_assert(!LendsMasked<Table, ReachingBody<Table const*>> && !LendsMasked<Table, ReachingBody<HoldsTable&>>);
+static_assert(!LendsMasked<Table, ReachingBody<HoldsTable const*>>);
+static_assert(!LendsMasked<Table, ReachingBody<ReachingBody<Table&>>>);
+static_assert(LendsMasked<Table, ReachingBody<OtherTable&>> && LendsMasked<Table, ReachingBody<Words&>>);
+static_assert(LendsMasked<Table, ReachingBody<int const&>> && LendsMasked<Table, ReachingBody<MaskedArray<int>&>>);
+static_assert(!LendsPosition<Words, ReachingBody<Words&>> && LendsPosition<Words, ReachingBody<Table&>>);
+static_assert(!LendsIndex<Line, ReachingBody<Line const&>> && LendsIndex<Line, ReachingBody<Table&>>);
+// A key of the brand of a holder from another source, such as a root door,
+// is no key of the holder: the brand of the key of a holder is a private
+// class.  So a body can hold such a key, and it opens nothing with it.
+static_assert(LendsMasked<Table, ReachingBody<LoanKey<CheckBrand>&>>);
+
+// The gate of an erased object.  A body that reaches an ErasedAddress or a
+// CallRef reaches no key that the gate of the key can read, and each body
+// door refuses it.
+struct AddressReachingBody {
+    ErasedAddress hidden{};
+    void operator()(int& word) const noexcept { word = 1; }
+};
+struct CallReachingBody {
+    CallRef<void() noexcept> const& hidden;
+    void operator()(int& word) const noexcept { word = 1; }
+};
+struct CallReachingRunBody {
+    CallRef<void() noexcept> const& hidden;
+    template <class Run>
+    void operator()(Run /*run*/) const noexcept {}
+};
+static_assert(!LendsMasked<Table, AddressReachingBody> && !LendsMasked<Table, CallReachingBody>);
+static_assert(!LendsPosition<Words, AddressReachingBody> && !LendsPosition<Words, CallReachingBody>);
+static_assert(!LendsIndex<Line, AddressReachingBody> && !LendsIndex<Line, CallReachingBody>);
+static_assert(!LendsRun<Line, CallReachingRunBody>);
+
+// fill, replace and take belong to the two heap arrays.  take gives the array
+// back.
+template <class Holder>
+concept Fills = requires(Holder& holder) { holder.fill(2); };
+template <class Holder, class Array>
+concept Replaces = requires(Holder& holder, Array&& fresh) { holder.replace(std::move(fresh)); };
+template <class Holder>
+concept Takes = requires(Holder& holder) { holder.take(); };
+static_assert(Fills<Words> && Fills<Table> && !Fills<Line>);
+static_assert(Replaces<Words, HeapArray<int>> && Replaces<Table, MaskedArray<int>>
+              && !Replaces<Line, FixedArray<int, 4>>);
+static_assert(Takes<Words> && Takes<Table> && !Takes<Line>);
+static_assert(!Fills<Words const> && !Replaces<Words const, HeapArray<int>> && !Takes<Table const>);
+static_assert(std::is_same_v<decltype(std::declval<Words&>().take()), HeapArray<int>>);
+static_assert(std::is_same_v<decltype(std::declval<Table&>().take()), MaskedArray<int>>);
+
+// A holder has no value door.
+template <class Holder>
+concept SetsElement = requires(Holder& holder) { holder.set(std::size_t{0}, 2); };
+template <class Holder>
+concept SetsMasked = requires(Holder& holder) { holder.set_masked(std::uint64_t{0}, 2); };
+static_assert(!SetsElement<Words> && !SetsMasked<Table> && !SetsElement<Line>);
+
+// A holder moves between threads as its owner does.
+static_assert(::foundation::transfer::Sendable<Words> && ::foundation::transfer::Sendable<Line>);
+
+// The frame door of a holder of a FixedArray writes the run in a constant
+// evaluation, and the element door writes one element.
+[[nodiscard]] consteval bool writes_through_its_doors() {
+    Line line{};
+    line.with_mut([](auto run) noexcept {
+        int next = 1;
+        for (int& element : run) {
+            element = next++;
+        }
+    });
+    int const third = line.with_element(index<2>(), [](int& element) noexcept {
+        element += 10;
+        return element;
+    });
+    return third == 13 && line.at(index<0>()) == 1 && line.at(index<2>()) == 13 && line.size() == 4;
+}
+static_assert(writes_through_its_doors());
+
+}  // namespace detail::keyed_checks
+
+}  // namespace foundation::core

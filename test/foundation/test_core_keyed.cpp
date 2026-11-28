@@ -1,0 +1,327 @@
+// Tests of foundation/core/Keyed.h: the holder of an owner and of the one key
+// of its frames.  Each test is a correct use that compiles and runs.
+//
+//   a member holder     a class holds a table as a member, grows it, writes a
+//                       slot in place, clears it and gives the storage away
+//   a second holder     a body builds a second holder of the same class, and
+//                       that holder opens only its own owner
+//   two brands          a body of one holder captures a holder of a second
+//                       brand and opens its frame
+//   a nest of five      five holders of five brands in one class: each body
+//                       names the holders that it opens next
+//   a heap array        the element door, get, the loop, fill, replace and
+//                       take
+//   a typed callable    a body calls a closure that it captures by reference
+//   a data address      the element and the arm hold a RunAddress
+
+#include <foundation/core/Keyed.h>
+
+#include <foundation/AlignedBytes.h>
+#include <foundation/Transfer.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/DataAddress.h>
+#include <foundation/core/Index.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace core = ::foundation::core;
+
+struct TableBrand final {};
+struct OtherBrand final {};
+struct WordsBrand final {};
+
+using Table = core::Keyed<core::MaskedArray<std::uint64_t>, TableBrand>;
+using OtherTable = core::Keyed<core::MaskedArray<std::uint64_t>, OtherBrand>;
+
+[[nodiscard]] core::MaskedArray<std::uint64_t> mint_storage(std::size_t count) noexcept {
+    return core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, count);
+}
+
+// The count of live Counted objects.  A holder must end each element one time
+// and leak none.
+int live_counted = 0;
+
+class Counted {
+public:
+    explicit Counted(int label) noexcept : label_{label} { ++live_counted; }
+    Counted(Counted const& other) noexcept : label_{other.label_} { ++live_counted; }
+    Counted& operator=(Counted const& other) noexcept {
+        label_ = other.label_;
+        return *this;
+    }
+    ~Counted() { --live_counted; }
+
+    [[nodiscard]] int label() const noexcept { return label_; }
+
+private:
+    int label_ = 0;
+};
+
+// A class that holds a keyed table as a member, as the state of the trace
+// build does.  It holds no key and no proof.
+class TableHolder {
+public:
+    // The table takes count new slots, each zero.
+    void grow(std::size_t count) noexcept { table_.replace(mint_storage(count)); }
+
+    // Adds value and the count of the table to the slot of key, in place, and
+    // gives the sum.  The body takes the count by value, before the door.
+    [[nodiscard]] std::uint64_t add(std::uint64_t key, std::uint64_t value) noexcept {
+        return table_.with_masked(key, [value, count = table_.size()](std::uint64_t& slot) noexcept {
+            slot += value + count;
+            return slot;
+        });
+    }
+
+    // The body captures a member of this class that is no holder.
+    [[nodiscard]] std::uint64_t add_call(std::uint64_t key) noexcept {
+        return table_.with_masked(key, [&calls = calls_](std::uint64_t& slot) noexcept {
+            calls += 1;
+            slot += calls;
+            return slot;
+        });
+    }
+
+    // The body builds a second holder of the same class.  The second holder
+    // opens its own owner, and it gets new storage of its own.  The result is
+    // true when the slot of this holder kept its value.
+    [[nodiscard]] bool open_second_holder() noexcept {
+        return table_.with_masked(0, [](std::uint64_t& slot) noexcept {
+            Table other{mint_storage(8)};
+            slot = 1;
+            other.with_masked(0, [](std::uint64_t& again) noexcept { again = 2; });
+            bool const wrote_other = other.at_masked(0) == 2;
+            other.replace(mint_storage(8));
+            return wrote_other && slot == 1 && other.at_masked(0) == 0;
+        });
+    }
+
+    void clear() noexcept { table_.fill(0); }
+
+    [[nodiscard]] core::MaskedArray<std::uint64_t> give() noexcept { return table_.take(); }
+
+    [[nodiscard]] Table const& table() const noexcept { return table_; }
+
+private:
+    Table table_{};
+    std::uint64_t calls_ = 0;
+};
+
+void test_member_holder() {
+    TableHolder holder{};
+    CRUCIBLE_FATAL_INVARIANT(holder.table().size() == 0);
+    holder.grow(8);
+    CRUCIBLE_FATAL_INVARIANT(holder.table().size() == 8);
+    CRUCIBLE_FATAL_INVARIANT(holder.add(11, 5) == 13 && holder.add(3, 2) == 23);
+    CRUCIBLE_FATAL_INVARIANT(holder.table().at_masked(3) == 23 && holder.table().at_masked(4) == 0);
+    CRUCIBLE_FATAL_INVARIANT(holder.add_call(4) == 1 && holder.add_call(4) == 3);
+    CRUCIBLE_FATAL_INVARIANT(holder.open_second_holder());
+    CRUCIBLE_FATAL_INVARIANT(holder.table().at_masked(0) == 1);
+    holder.clear();
+    CRUCIBLE_FATAL_INVARIANT(holder.table().at_masked(3) == 0 && holder.table().size() == 8);
+    core::MaskedArray<std::uint64_t> const given = holder.give();
+    CRUCIBLE_FATAL_INVARIANT(given.size() == 8 && holder.table().size() == 0);
+    holder.grow(16);
+    CRUCIBLE_FATAL_INVARIANT(holder.table().size() == 16 && holder.add(19, 1) == 17);
+}
+
+// A body of a door of one holder captures a holder of a second brand, and
+// opens its frame.
+void test_two_brands() {
+    Table first{mint_storage(8)};
+    OtherTable second{mint_storage(8)};
+    first.with_masked(1, [&second](std::uint64_t& slot) noexcept {
+        slot = 5;
+        second.with_masked(1, [value = slot](std::uint64_t& inner) noexcept { inner = value + 1; });
+    });
+    CRUCIBLE_FATAL_INVARIANT(first.at_masked(1) == 5 && second.at_masked(1) == 6);
+}
+
+struct EntriesBrand final {};
+struct MetasBrand final {};
+struct ScopesBrand final {};
+struct CallsBrand final {};
+struct DepthsBrand final {};
+
+// Five arrays of one batch, each in a holder of its own brand.
+struct Batch {
+    core::Keyed<core::FixedArray<std::uint64_t, 4>, EntriesBrand> entries{};
+    core::Keyed<core::FixedArray<std::uint32_t, 4>, MetasBrand> metas{};
+    core::Keyed<core::FixedArray<std::uint64_t, 4>, ScopesBrand> scopes{};
+    core::Keyed<core::FixedArray<std::uint64_t, 4>, CallsBrand> calls{};
+    core::Keyed<core::FixedArray<std::uint8_t, 4>, DepthsBrand> depths{};
+};
+
+// Writes each element of the five arrays in one nest of five frames, and gives
+// the count of the elements that it wrote.  Each body names the holders that
+// it opens next, and the runs of the frames around it.  No body captures the
+// batch, because the batch holds the holder of the frame around the body.
+[[nodiscard]] std::uint64_t write_batch(Batch& batch, std::uint64_t seed) noexcept {
+    return batch.entries.with_mut([seed, &metas = batch.metas, &scopes = batch.scopes, &calls = batch.calls,
+                                   &depths = batch.depths](auto entries) noexcept {
+        return metas.with_mut([seed, &scopes, &calls, &depths, &entries](auto meta_starts) noexcept {
+            return scopes.with_mut([seed, &calls, &depths, &entries, &meta_starts](auto scope_hashes) noexcept {
+                return calls.with_mut(
+                    [seed, &depths, &entries, &meta_starts, &scope_hashes](auto callsite_hashes) noexcept {
+                        return depths.with_mut(
+                            [seed, &entries, &meta_starts, &scope_hashes, &callsite_hashes](auto depth_run) noexcept {
+                                std::uint64_t written = 0;
+                                for (std::uint64_t& entry : entries) {
+                                    entry = seed;
+                                    written += 1;
+                                }
+                                for (std::uint32_t& meta : meta_starts) {
+                                    meta = 2;
+                                    written += 1;
+                                }
+                                for (std::uint64_t& scope : scope_hashes) {
+                                    scope = seed + 3;
+                                    written += 1;
+                                }
+                                for (std::uint64_t& callsite : callsite_hashes) {
+                                    callsite = seed + 4;
+                                    written += 1;
+                                }
+                                for (std::uint8_t& depth : depth_run) {
+                                    depth = 5;
+                                    written += 1;
+                                }
+                                return written;
+                            });
+                    });
+            });
+        });
+    });
+}
+
+void test_nest_of_five() {
+    Batch batch{};
+    CRUCIBLE_FATAL_INVARIANT(write_batch(batch, 7) == 20);
+    CRUCIBLE_FATAL_INVARIANT(batch.entries.at(core::index<3>()) == 7 && batch.metas.at(core::index<0>()) == 2);
+    CRUCIBLE_FATAL_INVARIANT(batch.scopes.at(core::index<1>()) == 10 && batch.calls.at(core::index<2>()) == 11);
+    CRUCIBLE_FATAL_INVARIANT(batch.depths.at(core::index<3>()) == 5);
+    batch.entries.with_element(core::index<1>(), [](std::uint64_t& entry) noexcept { entry |= 8; });
+    CRUCIBLE_FATAL_INVARIANT(batch.entries.at(core::index<1>()) == 15 && batch.entries.size() == 4);
+    std::uint64_t total = 0;
+    for (std::uint64_t const entry : batch.entries.view()) {
+        total += entry;
+    }
+    CRUCIBLE_FATAL_INVARIANT(total == 36);
+}
+
+// The doors of a holder of a HeapArray: the element door writes the element
+// at a position below the count in place, and runs the none arm at or past the
+// count.  get reads an element, and gives no value at or past the count.
+void test_heap_array() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand> words{core::mint_heap_array(alloc, 4, std::uint64_t{1})};
+    int const steps = words.with_element(
+        2,
+        [](std::uint64_t& word) noexcept {
+            word |= 16;
+            return 1;
+        },
+        [] noexcept { return 0; });
+    int const missed = words.with_element(
+        4, [](std::uint64_t& word) noexcept { return static_cast<int>(word); }, [] noexcept { return -1; });
+    CRUCIBLE_FATAL_INVARIANT(steps == 1 && missed == -1);
+    std::uint64_t total = 0;
+    for (std::uint64_t const word : words) {
+        total += word;
+    }
+    CRUCIBLE_FATAL_INVARIANT(total == 20 && words.size() == 4);
+    CRUCIBLE_FATAL_INVARIANT(*words.view().get(2).expect("the holder holds four words") == 17);
+    CRUCIBLE_FATAL_INVARIANT(*words.get(2).expect("the holder holds four words") == 17 && words.get(4).is_none());
+    words.fill(3);
+    CRUCIBLE_FATAL_INVARIANT(*words.get(0).expect("the holder holds four words") == 3);
+    words.replace(core::mint_heap_array(alloc, 1, std::uint64_t{2}));
+    CRUCIBLE_FATAL_INVARIANT(*words.get(0).expect("the fresh array holds one word") == 2 && words.get(1).is_none());
+    core::HeapArray<std::uint64_t> const given = words.take();
+    CRUCIBLE_FATAL_INVARIANT(given.size() == 1 && words.size() == 0);
+}
+
+// replace gives the holder the elements of a fresh array and ends the old
+// elements.  take gives the array back, and the holder is then empty and takes
+// new storage.  The end of a holder ends each element that it holds.
+void test_replace_and_take() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    struct ItemsBrand final {};
+    {
+        core::Keyed<core::HeapArray<Counted>, ItemsBrand> items{core::mint_heap_array(alloc, 3, Counted{1})};
+        CRUCIBLE_FATAL_INVARIANT(live_counted == 3);
+        items.replace(core::mint_heap_array(alloc, 2, Counted{2}));
+        CRUCIBLE_FATAL_INVARIANT(live_counted == 2 && items.size() == 2);
+        CRUCIBLE_FATAL_INVARIANT(items.view().get(1).expect("the fresh array holds two items")->label() == 2);
+        core::HeapArray<Counted> const given = items.take();
+        CRUCIBLE_FATAL_INVARIANT(items.size() == 0 && given.size() == 2 && live_counted == 2);
+        items.replace(core::mint_heap_array(alloc, 4, Counted{3}));
+        int const label =
+            items.with_element(0, [](Counted& item) noexcept { return item.label(); }, [] noexcept { return 0; });
+        CRUCIBLE_FATAL_INVARIANT(label == 3 && live_counted == 6);
+    }
+    CRUCIBLE_FATAL_INVARIANT(live_counted == 0);
+}
+
+// A body that captures a closure by reference calls it inside the frame.  The
+// gates read each capture of the closure, and this one reaches no holder and
+// no erased object.  It is the control of the fixtures of the gate of an
+// erased object: the same call through a CallRef or an ErasedAddress does not
+// compile.
+void test_typed_callable_in_a_body() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    Table table{mint_storage(8)};
+    std::uint64_t calls = 0;
+    auto count_call = [&calls]() noexcept { ++calls; };
+    table.with_masked(3, [&count_call](std::uint64_t& slot) noexcept {
+        count_call();
+        slot = 1;
+    });
+    core::Keyed<core::HeapArray<std::uint32_t>, WordsBrand> words{core::mint_heap_array(alloc, 4, std::uint32_t{0})};
+    words.with_element(
+        2,
+        [&count_call](std::uint32_t& slot) noexcept {
+            count_call();
+            slot = 2;
+        },
+        [] noexcept {});
+    CRUCIBLE_FATAL_INVARIANT(calls == 2 && table.at_masked(3) == 1);
+    CRUCIBLE_FATAL_INVARIANT(*words.get(2).expect("the holder holds four words") == 2);
+}
+
+// A holder of data addresses, as the address column of a pool.  The element
+// and the arm hold a RunAddress.  Its pointer names bytes of data, and the
+// class states that, so the gate of an erased object admits the holder and the
+// arm.
+void test_data_address_column() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    using Address = core::Option<core::RunAddress>;
+    struct ColumnBrand final {};
+    ::foundation::alloc::Layout const layout =
+        ::foundation::alloc::mint_layout(core::ByteCount{64}, ::foundation::alloc::Alignment{64})
+            .expect("the test gives a layout");
+    ::foundation::AlignedBytes pool = ::foundation::mint_aligned_bytes_zeroed(alloc, layout);
+    Address const address = core::mint_run_address(pool.view(), 4);
+    core::Keyed<core::HeapArray<Address>, ColumnBrand> column{core::mint_heap_array(alloc, 4, Address{})};
+    column.with_element(1, [address](Address& slot) noexcept { slot = address; }, [] noexcept {});
+    CRUCIBLE_FATAL_INVARIANT(address.is_some() && *column.get(1).expect("the column holds four slots") == address);
+    CRUCIBLE_FATAL_INVARIANT(column.get(0).expect("the column holds four slots")->is_none());
+}
+
+}  // namespace
+
+int main() {
+    test_member_holder();
+    test_two_brands();
+    test_nest_of_five();
+    test_heap_array();
+    test_replace_and_take();
+    test_typed_callable_in_a_body();
+    test_data_address_column();
+    return 0;
+}

@@ -131,13 +131,20 @@ template <class Brand>
 
 // The door of the mint of a keyed owner to the key of the frame doors (the
 // doors of the owners above foundation/core/Frame.h).  Its members are private,
-// and mint_keyed_owner and mint_held_key are its friends.  The invariant:
-// mint_keyed_owner gives the one key of the fresh brand of its call, beside the
-// owner of that brand that the maker builds from the proof of the brand, and
-// mint_held_key gives a key of a held brand only for its proof, which only a
-// holder of the brand builds.  A home owner row of utils/rule-table.txt keeps
-// this definition in this header.
+// and mint_keyed_owner, mint_held_key and the holder template Keyed of
+// foundation/core/Keyed.h are its friends.  The invariant: mint_keyed_owner
+// gives the one key of the fresh brand of its call, beside the owner of that
+// brand that the maker builds from the proof of the brand.  mint_held_key gives
+// a key of a held brand only for its proof, which only a holder of the brand
+// builds.  A holder Keyed mints the one key of its private brand as its own
+// member, and it opens the frames of the owner that it holds only in its own
+// doors.  A home owner row of utils/rule-table.txt keeps this definition in
+// this header, and a second row keeps the one definition of Keyed in its
+// header.
 class KeyedMintFrameKeyDoor final : ::foundation::NoObject<KeyedMintFrameKeyDoor> {
+    template <class Owner, class Brand>
+    friend class Keyed;
+
     template <class... Refused, class Make, class... Arguments, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && KeyedOwnerMake<Make, Fresh, Arguments...>
     friend constexpr auto ::foundation::core::mint_keyed_owner(Make const& make, Arguments&&... arguments) noexcept

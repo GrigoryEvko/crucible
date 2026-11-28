@@ -87,6 +87,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/KeyedMint.h>
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Region.h>
@@ -97,17 +98,8 @@
 
 namespace foundation::core {
 
-// The arms of the keyed element door of a KeyedHeapArray: on_some takes the
-// element and on_none takes nothing, with no throw, and the two give one type
-// that holds no borrow.  The arms and the element reach no key of the brand,
-// hold no linear value by value and store no borrow outside the call.
-template <class OnSome, class OnNone, class T, class Brand>
-concept KeyedElementArms =
-    std::is_nothrow_invocable_v<OnSome&&, T&> && std::is_nothrow_invocable_v<OnNone&&>
-    && std::same_as<detail::body_result_t<OnSome&&, T&>, std::invoke_result_t<OnNone&&>>
-    && HoldsNoBorrow<std::invoke_result_t<OnNone&&>> && ReachesNoLoanKey<OnSome, Brand>
-    && ReachesNoLoanKey<OnNone, Brand> && ReachesNoLoanKey<T, Brand> && ::foundation::linear::HoldsNoLinearValue<OnSome>
-    && ::foundation::linear::HoldsNoLinearValue<OnNone> && ArmsStoreNoBorrowOutside<OnSome, OnNone>;
+// The arms of the keyed element door of a KeyedHeapArray are KeyedElementArms
+// of foundation/core/Keyed.h.
 
 // The parts of a holder are KeyedHolderParts, and the declaration of
 // KeyedHeapArray in foundation/core/Array.h gives its default alignment,

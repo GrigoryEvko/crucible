@@ -35,6 +35,7 @@
 // a fact of its own: a result that does not leave the frame
 // (CRUCIBLE_FRAME_RESULT_REFUSAL), a body that reaches a key of its owner
 // (CRUCIBLE_KEY_REACHING_FRAME_REFUSAL, CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL),
+// a body that reaches its keyed holder (CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL),
 // a body or an element that reaches an erased object
 // (CRUCIBLE_ERASED_BODY_REFUSAL, CRUCIBLE_ERASED_ELEMENT_REFUSAL) and an owner
 // that the caller did not move (CRUCIBLE_NAMED_OWNER_REFUSAL).
@@ -121,6 +122,14 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
     "a body of a door of a keyed holder reaches an erased object, such as a CallRef, an ErasedAddress or a pointer " \
     "to void, so the gate cannot read what the body reaches through it, and code behind it could open a second "     \
     "frame of the owner: capture the typed object, or call the erased object before the door"
+
+// The reason of the key twin of a door of the holder template Keyed
+// (foundation/core/Keyed.h): the body reaches the key of the holder, so it
+// reaches the holder or an object that holds it.
+#define CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL                                                                        \
+    "a body of a door of a keyed holder reaches the holder or an object that holds it, so code in the body could "   \
+    "open a second frame of the owner or give it new storage: capture only what the body reads, and call the other " \
+    "doors of the holder before or after this door"
 
 // The reason of the element check of a keyed holder: the element reaches an
 // erased object.
