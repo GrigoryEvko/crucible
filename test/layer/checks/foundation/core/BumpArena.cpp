@@ -433,6 +433,62 @@ struct ForeignKeyOwner {};
 static_assert(ArenaKeeps<ForeignAddressKey<ForeignKeyOwner>, Family>
               && ArenaKeeps<Option<ForeignAddressKey<ForeignKeyOwner>>, Family>);
 
+// The rule in_arena of the predicate HoldsBorrow of foundation/core/Choice.h,
+// one row for each node of its table that the rows above do not name.
+// The roots: const and an array change nothing, and the entry reads a
+// reference as a leaf.  No door gives a reference, because RefTarget refuses
+// one.
+static_assert(ArenaKeeps<Plain const, Family> && ArenaKeeps<Plain[2], Family> && ArenaKeeps<int[2], Family>);
+static_assert(ArenaKeeps<Plain&, Family> && ArenaKeeps<int const&, Family> && ArenaKeeps<View<int const>&, Family>);
+static_assert(!ArenaKeeps<View<int const>[2], Family> && !ArenaKeeps<View<int const> const, Family>);
+static_assert(!ArenaKeeps<Stated<int*>[2], Family> && ArenaKeeps<Ref<int, Family>[2], Family>);
+// A pointer to a function and a pointer to member pass at each depth, in a
+// sum and in a list.  A pointer to an object passes at no depth.
+using HoldsCall = Stated<void (*)(int)>;
+using HoldsMemberPointer = Stated<int Plain::*>;
+struct HoldsCallDeep {
+    HoldsCall call{};
+    FixedArray<HoldsMemberPointer, 2> members{};
+};
+static_assert(ArenaKeeps<HoldsCall, Family> && ArenaKeeps<HoldsMemberPointer, Family>);
+static_assert(ArenaKeeps<HoldsCallDeep, Family> && ArenaKeeps<Option<HoldsCall>, Family>);
+static_assert(ArenaKeeps<FixedList<HoldsCall, 2>, Family> && ArenaKeeps<Option<HoldsMemberPointer>, Family>);
+static_assert(ArenaKeeps<Stated<void (*[2])(int)>, Family> && !ArenaKeeps<Stated<int* [2]>, Family>);
+static_assert(!ArenaKeeps<Stated<Stated<int*>>, Family> && !ArenaKeeps<Option<Stated<int*>>, Family>);
+static_assert(!ArenaKeeps<FixedList<Stated<Plain*>, 2>, Family>);
+// A class with raw storage that states no ownership gives its type arguments
+// and its members.  A type argument that is an incomplete class is a tag, which
+// holds no value, also behind a reference.
+template <class Held, class Bytes = unsigned char[sizeof(Held)]>
+struct RawSlot {
+    alignas(Held) Bytes bytes{};
+};
+template <class Held, class Tag, class Bytes = unsigned char[sizeof(Held)]>
+struct RawTagged {
+    alignas(Held) Bytes bytes{};
+};
+static_assert(type_parts_v<RawSlot<Plain>>.holds_bytes && !type_parts_v<RawSlot<Plain>>.is_storage_owner);
+static_assert(ArenaKeeps<RawSlot<Plain>, Family> && ArenaKeeps<RawSlot<Ref<int, Family>>, Family>);
+static_assert(!ArenaKeeps<RawSlot<View<int const>>, Family> && !ArenaKeeps<RawSlot<Ref<int, OtherFamily>>, Family>);
+static_assert(!ArenaKeeps<RawSlot<Stated<int*>>, Family> && ArenaKeeps<RawSlot<HoldsCall>, Family>);
+static_assert(ArenaKeeps<RawTagged<Plain, Declared>, Family> && ArenaKeeps<RawTagged<Plain, Declared&>, Family>);
+static_assert(!ArenaKeeps<RawTagged<Plain, Plain&>, Family> && !ArenaKeeps<RawTagged<Plain, View<int const>>, Family>);
+static_assert(!ArenaKeeps<RawTagged<Stated<int*>, Declared>, Family>);
+// A closure is an object as a class is: it gives its captures.
+[[nodiscard]] consteval bool keeps_a_closure_by_its_captures() {
+    Plain plain{};
+    Stated<void (*)(int)> call{};
+    Stated<int*> address{};
+    auto copies = [plain, call] noexcept { return plain.count; };
+    auto copies_address = [address] noexcept { return address.value == nullptr; };
+    auto reads = [&plain] noexcept { return plain.count; };
+    auto copies_nothing = [] noexcept { return 0; };
+    return ArenaKeeps<decltype(copies), Family> && !ArenaKeeps<decltype(copies_address), Family>
+        && !ArenaKeeps<decltype(reads), Family> && ArenaKeeps<decltype(copies_nothing), Family>
+        && ArenaKeeps<Stated<decltype(copies)>, Family> && !ArenaKeeps<Stated<decltype(reads)>, Family>;
+}
+static_assert(keeps_a_closure_by_its_captures());
+
 // The owner of a borrow of the base is owner_brand of
 // foundation/core/TypeParts.h: the second type argument of a Ref, a Link and
 // an ArenaRun, which state names_owner_second.  A View names no owner.  An

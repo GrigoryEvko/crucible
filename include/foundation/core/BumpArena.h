@@ -423,17 +423,6 @@ private:
 
 namespace detail {
 
-// True when a borrow with the brand owner outlives each object of an arena of
-// the brand: the two are one brand, or owner is a named tag and the brand states
-// it as outlived_by (foundation/Brand.h).
-[[nodiscard]] consteval bool outlives_objects_(std::meta::info owner, std::meta::info brand) {
-    if (owner == brand) return true;
-    if (!is_arena_tag_(owner)) return false;
-    std::meta::info const arguments[] = {owner};
-    std::meta::info const statement = std::meta::substitute(^^::foundation::brand::outlived_by, arguments);
-    return ::foundation::reflect::carries_annotation(brand, statement);
-}
-
 // True for a borrow of the base that names an owner of its target which
 // outlives each object of an arena of the brand.  The owner is owner_brand of
 // the parts of the borrow (foundation/core/TypeParts.h): the second type
@@ -445,16 +434,9 @@ namespace detail {
     return parts.owner_brand != std::meta::info{} && outlives_objects_(parts.owner_brand, brand);
 }
 
-// True when an object of the type holds a borrow of a different owner than an
-// arena, as the rules of the objects of an arena read it.  brand is the brand
-// of the arena that keeps the object.  The read follows only what the object
-// holds by value, so it ends with the depth of the type.  It is a function
-// that is no template, so no unit can specialize what it admits.  A void* is
-// a borrow with no type, unless a class of the base states it as an address
-// that no reader follows (is_stated_address_ of foundation/core/TypeParts.h),
-// which the store check of an epoch body reads too.  Complexity: linear in
-// the parts that the object holds by value.
-[[nodiscard]] consteval bool holds_loose_borrow_(std::meta::info type, std::meta::info brand) {
+// The first form of holds_loose_borrow_: a read of its own over the kept parts,
+// which follows only what the object holds by value.
+[[nodiscard]] consteval bool holds_loose_borrow_by_step_(std::meta::info type, std::meta::info brand) {
     std::meta::info const held = std::meta::remove_all_extents(std::meta::dealias(type));
     if (is_leaf_(held)) return false;
     if (std::meta::is_pointer_type(held)) return !std::meta::is_function_type(std::meta::remove_pointer(held));
@@ -472,7 +454,7 @@ namespace detail {
             bool const is_only_a_tag = is_class_or_union_(argument.type) && !std::meta::is_complete_type(argument.type);
             if (is_only_a_tag) continue;
             if (argument.has(PartFact::was_reference)) return true;
-            if (holds_loose_borrow_(argument.type, brand)) return true;
+            if (holds_loose_borrow_by_step_(argument.type, brand)) return true;
         }
     }
     if (parts.is_storage_owner) return false;
@@ -480,9 +462,38 @@ namespace detail {
         TypePart const part = run[index];
         if (part.has(PartFact::was_reference)) return true;
         if (part.has(PartFact::is_plain)) continue;
-        if (holds_loose_borrow_(part.type, brand)) return true;
+        if (holds_loose_borrow_by_step_(part.type, brand)) return true;
     }
     return false;
+}
+
+// holds_loose_borrow_ on the walk engine: the predicate HoldsBorrow of
+// foundation/core/Choice.h in its region in_arena.  The kept answer of the
+// form with no keeper serves each arena: a type that is clear there holds no
+// borrow at all.  Only a type that is not clear walks one time with the brand
+// of its arena, and the concept ArenaKeeps keeps that answer for the pair.
+[[nodiscard]] consteval bool holds_loose_borrow_on_walk_(std::meta::info held, std::meta::info brand) {
+    if (is_clear_named_root_<HoldsBorrow>(held, HoldsBorrow::in_arena)) return false;
+    return run_walk_(HoldsBorrow{brand}, held, HoldsBorrow::in_arena);
+}
+
+// True when an object of the type holds a borrow of a different owner than an
+// arena, as the rules of the objects of an arena read it (HoldsBorrow of
+// foundation/core/Choice.h, in_arena).  brand is the brand of the arena that
+// keeps the object.  It is a function that is no template, so no unit can
+// specialize what it admits.  A reference is a leaf here, as an arithmetic type
+// is.  A void* is a borrow with no type, unless a class of the base states it
+// as an address that no reader follows (is_stated_address_ of
+// foundation/core/TypeParts.h), which the store check of an epoch body reads
+// too.  The first form runs beside the engine, and a root with two verdicts
+// stops the build.  Complexity: linear in the parts that the object holds by
+// value.
+[[nodiscard]] consteval bool holds_loose_borrow_(std::meta::info type, std::meta::info brand) {
+    std::meta::info const held = std::meta::remove_all_extents(std::meta::dealias(type));
+    if (is_leaf_(held)) return false;
+    bool const on_walk = holds_loose_borrow_on_walk_(held, brand);
+    if (holds_loose_borrow_by_step_(type, brand) != on_walk) stop_at_unequal_walks_(type, brand);
+    return on_walk;
 }
 
 }  // namespace detail

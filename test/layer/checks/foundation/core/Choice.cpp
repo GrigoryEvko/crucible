@@ -1086,6 +1086,131 @@ static_assert(HoldsNoBorrow<Option<Result<int, Code>>> && HoldsNoBorrow<Result<O
 }
 static_assert(closure_holds_borrow());
 
+// The rules in_result and in_bytes of the predicate HoldsBorrow, one row for
+// each node of its table.  holds_borrow_ asks in_result, and holds_address_
+// asks in_bytes.  The two rules give one answer for each node but an owner of
+// the base.
+template <class Given>
+inline constexpr bool holds_borrow_v = holds_borrow_(^^Given);
+template <class Given>
+inline constexpr bool holds_address_v = holds_address_(^^Given);
+template <class Given>
+inline constexpr bool holds_both = holds_borrow_v<Given> && holds_address_v<Given>;
+template <class Given>
+inline constexpr bool holds_neither = !holds_borrow_v<Given> && !holds_address_v<Given>;
+template <class Given>
+inline constexpr bool holds_address_alone = !holds_borrow_v<Given> && holds_address_v<Given>;
+
+struct WalkBrand final {};
+struct Scalars {
+    int count = 0;
+    double ratio = 0.0;
+};
+template <class Held>
+struct Wrap {
+    Held held;
+};
+template <class Held>
+using NineDeep = Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Held>>>>>>>>>;
+using HoldsCall = Wrap<void (*)()>;
+using HoldsMemberPointer = Wrap<int Scalars::*>;
+struct HoldsCallDeep {
+    int count = 0;
+    HoldsCall inner{};
+};
+struct HoldsReferenceDeep {
+    HoldsReference inner;
+};
+struct DerivedOfReference : HoldsReference {};
+using HoldsPointers = Wrap<int* [2]>;
+
+// The roots: a reference is a borrow, and const and an array change nothing.
+static_assert(holds_neither<int> && holds_neither<int const> && holds_neither<int[2]> && holds_neither<Scalars>);
+static_assert(holds_neither<Scalars const> && holds_neither<Scalars[2]> && holds_neither<std::nullptr_t>);
+static_assert(holds_both<int&> && holds_both<int const&> && holds_both<Scalars&> && holds_both<Scalars&&>);
+// Each address is a borrow: a pointer to an object, to a function and to a
+// member, alone, in an array, in a class at each depth, in a sum and in an
+// owner.  A function type holds no address.
+static_assert(holds_both<int*> && holds_both<int* const> && holds_both<int* [2]> && holds_both<Scalars const*>);
+static_assert(holds_both<void (*)()> && holds_both<int Scalars::*> && holds_neither<void()>);
+static_assert(holds_both<HoldsCall> && holds_both<HoldsMemberPointer> && holds_both<HoldsCallDeep>);
+static_assert(holds_both<HoldsPointers> && holds_both<Option<HoldsCall>> && holds_both<Box<HoldsCall>>);
+static_assert(holds_both<HoldsReference> && holds_both<HoldsReferenceDeep> && holds_both<DerivedOfReference>);
+static_assert(holds_neither<NineDeep<int>> && holds_both<NineDeep<int*>> && holds_both<NineDeep<HoldsCall>>);
+// A class that states a refers mark, and a borrow of the base.
+static_assert(holds_both<RefersByNumber<Code>> && holds_both<TextView> && holds_both<Ref<int, WalkBrand>>);
+static_assert(holds_both<Wrap<TextView>> && holds_both<Wrap<Ref<int const, WalkBrand>>[2]>);
+// A sum of each storage form gives its payloads: the niche, the plain and the
+// owning Option, the plain and the owning Result, and the two slots of a OneOf.
+static_assert(holds_neither<Option<SlotNumber>> && holds_neither<Option<int>> && holds_neither<Option<Owner>>);
+static_assert(holds_neither<Result<int, Code>> && holds_neither<Result<Owner, Code>>);
+static_assert(holds_neither<OneOf<int, Code>> && holds_neither<OneOf<Owner, Code>>);
+static_assert(holds_neither<SumSlotOf<true, int, long>> && holds_both<SumSlotOf<true, int, int*>>);
+static_assert(holds_both<Option<Ref<int, WalkBrand>>> && holds_both<Option<int*>>
+              && holds_both<Option<HoldsReference>>);
+static_assert(holds_both<Result<int*, Code>> && holds_both<Result<Owner, TextView>>);
+static_assert(holds_both<OneOf<int, TextView>> && holds_both<OneOf<Owner, int*>>);
+static_assert(holds_both<Wrap<Option<Wrap<int*>>>> && holds_neither<Wrap<Option<Wrap<int>>>>);
+// An owner of the base keeps the address of its own storage.  in_result reads
+// its type arguments and no member, and in_bytes reads its members.  A type
+// argument that is an incomplete class is a tag, and a type argument that is a
+// reference is a borrow.  An owner that holds itself ends the walk.
+struct OnlyDeclared;
+template <class Held, class Tag = OnlyDeclared>
+struct[[= owns_its_storage{}]] OwnsHeld {
+    Wrap<void*> storage{};
+};
+struct SelfNode {
+    Option<Box<SelfNode>> next;
+};
+static_assert(type_parts_v<OwnsHeld<int>>.is_storage_owner && type_parts_v<Box<int>>.is_storage_owner);
+static_assert(holds_address_alone<Box<int>> && holds_address_alone<Option<Box<int>>>
+              && holds_address_alone<Wrap<Box<Scalars>>>);
+static_assert(holds_address_alone<OwnsHeld<int>> && holds_address_alone<OwnsHeld<Scalars>>);
+static_assert(holds_address_alone<OwnsHeld<Scalars, OnlyDeclared>> && holds_address_alone<OwnsHeld<Box<int>>>);
+static_assert(holds_both<Box<TextView>> && holds_both<Box<int*>> && holds_both<OwnsHeld<HoldsCall>>);
+static_assert(holds_both<OwnsHeld<Scalars&>> && holds_both<OwnsHeld<int, TextView>> && holds_both<Box<Box<int*>>>);
+static_assert(holds_address_alone<SelfNode> && holds_address_alone<Box<SelfNode>>);
+// A class with a scope brand in its type arguments and no refers mark gives its
+// members, and so does a class of the base that states an address.  A closure
+// gives its captures.
+template <class Brand>
+struct NamesScope {};
+template <class Brand>
+struct NamesScopeAt {
+    Wrap<int*> at{};
+};
+template <class Value>
+struct[[= stated_address{}]] StatesAddress {
+    Value value{};
+};
+[[nodiscard]] consteval bool walks_read_scope_classes_and_closures() noexcept {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    int number = 0;
+    Wrap<int*> address{};
+    TextView text{};
+    auto reads = [&number] noexcept { return number; };
+    auto copies = [number] noexcept { return number; };
+    auto copies_address = [address] noexcept { return address.held == nullptr; };
+    auto copies_borrow = [text] noexcept { return text.size(); };
+    auto copies_nothing = [] noexcept { return 0; };
+    return holds_neither<NamesScope<Scope>> && holds_both<NamesScopeAt<Scope>> && holds_both<decltype(reads)>
+        && holds_neither<decltype(copies)> && holds_both<decltype(copies_address)>
+        && holds_both<decltype(copies_borrow)> && holds_neither<decltype(copies_nothing)>
+        && holds_both<Wrap<decltype(reads)>> && holds_neither<Option<decltype(copies)>>;
+}
+static_assert(walks_read_scope_classes_and_closures());
+static_assert(holds_both<StatesAddress<void*>> && holds_neither<StatesAddress<int>>);
+// A class with raw storage that states no ownership gives its members alone.
+// The two rules read no type argument of it, so a value of an argument in its
+// bytes is not found.  The rule in_arena reads the arguments of such a class.
+template <class Held, class Bytes = unsigned char[sizeof(Held)]>
+struct RawSlot {
+    alignas(Held) Bytes bytes{};
+};
+static_assert(type_parts_v<RawSlot<TextView>>.holds_bytes && !type_parts_v<RawSlot<TextView>>.is_storage_owner);
+static_assert(holds_neither<RawSlot<int>> && holds_neither<RawSlot<TextView>> && holds_neither<RawSlot<int*>>);
+
 // A temporary Result takes the deleted borrow match of an rvalue, so no arm
 // gives a reference into it.
 template <class R>
@@ -1663,6 +1788,34 @@ static_assert(holds_class(^^PointsAtHeld, held_door_slot) && holds_class(^^HeldD
 static_assert(holds_class(^^Option<KeyedDoorSlot>, held_keyed_slot) && holds_class(^^LinkedNode, held_keyed_slot));
 static_assert(holds_class(^^OpenedKey, side_as<side::HeldClass>(^^ProtectedKey)));
 static_assert(!holds_class(^^int, held_door_slot) && !holds_class(^^HeldDoorValue, held_keyed_slot));
+// A class behind a cycle and a class behind a chain of more than eight steps
+// are found by their content.  A borrow and an owner of the base give their
+// members, so the target of their pointer is read.  A function type and a
+// pointer to member give no part.
+struct LinkedHolder {
+    LinkedHolder const& next;
+    HeldDoorValue held;
+};
+static_assert(holds_class(^^LinkedHolder, held_door_slot) && holds_class(^^NineDeep<HeldDoorValue>, held_door_slot));
+static_assert(holds_class(^^Box<HeldDoorValue>, held_door_slot)
+              && holds_class(^^Ref<HeldDoorValue, WalkBrand>, held_door_slot));
+static_assert(holds_class(^^HeldDoorValue*, held_door_slot) && holds_class(^^Wrap<HeldDoorValue[2]>, held_door_slot));
+static_assert(holds_class(^^Wrap<Option<KeyedDoorSlot>>, held_keyed_slot)
+              && holds_class(^^Wrap<Wrap<HeldDoorValue>*>, held_door_slot));
+static_assert(!holds_class(^^HeldDoorValue (*)(), held_door_slot) && !holds_class(^^Wrap<int*>, held_door_slot));
+static_assert(!holds_class(^^HolderDoorSlot HeldDoorValue::*, held_door_slot)
+              && !holds_class(^^Scalars, held_door_slot));
+[[nodiscard]] consteval bool closures_hold_their_captures() noexcept {
+    int number = 0;
+    Scalars scalars{};
+    auto const copies = [scalars] noexcept { return scalars.count; };
+    auto const reads = [&scalars, number] noexcept { return scalars.count + number; };
+    auto const copies_nothing = [] noexcept { return 0; };
+    Side<side::HeldClass, std::meta::info> const held_scalars = side_as<side::HeldClass>(^^Scalars);
+    return holds_class(^^decltype(copies), held_scalars) && holds_class(^^decltype(reads), held_scalars)
+        && !holds_class(^^decltype(copies_nothing), held_scalars) && !holds_class(^^decltype(copies), held_door_slot);
+}
+static_assert(closures_hold_their_captures());
 
 // Static values of the walk, judged as doors with no parameter: a static
 // data member of the slot, also a private one, and a member variable
