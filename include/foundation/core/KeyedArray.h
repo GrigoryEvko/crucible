@@ -69,6 +69,14 @@
 // exchange or update).  A body of a keyed door can reach the holder through a
 // capture, and such a door would let it write the storage that the body holds
 // a reference into.
+//
+// Erased object
+//   The gate of the key reads types, and an erased object, such as a CallRef,
+//   an ErasedAddress or a pointer to void, hides the type behind it (the
+//   erased object of foundation/core/Frame.h).  So each keyed element door
+//   also refuses a body that reaches an erased object, and a holder refuses an
+//   element type that reaches one: a body with no capture could get the
+//   holder back from the element that the door lends.
 
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
@@ -77,6 +85,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/KeyedMint.h>
 #include <foundation/core/LoanKeyTrait.h>
@@ -106,6 +115,8 @@ concept KeyedElementArms =
 template <class T, ::foundation::brand::IsBrand Brand, std::size_t Align>
     requires KeyedHolderParts<T, Brand, Align>
 class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= loan_key_mark{}]] KeyedHeapArray final {
+    static_assert(ReachesNoErasedObject<T>, CRUCIBLE_ERASED_ELEMENT_REFUSAL);
+
     HeapArray<T, Align> storage_{};
 
 public:
@@ -169,15 +180,24 @@ public:
     // The keyed element door: on_some gets the element at position in place,
     // as T&, for the time of the call, and at or past size() on_none runs.  The
     // door borrows the key, so no body of it reaches the key, and the private
-    // slot door of the HeapArray runs the arms.  The door always inlines,
-    // because it runs in the loops of each op.  Complexity: one compare, and
-    // the cost of the arm.
+    // slot door of the HeapArray runs the arms.  An arm reaches no erased
+    // object (the erased object).  The door always inlines, because it runs in
+    // the loops of each op.  Complexity: one compare, and the cost of the arm.
     template <class OnSome, class OnNone>
-        requires KeyedElementArms<OnSome, OnNone, T, Brand>
+        requires KeyedElementArms<OnSome, OnNone, T, Brand> && ReachesNoErasedObject<OnSome>
+              && ReachesNoErasedObject<OnNone>
     CRUCIBLE_INLINE constexpr auto with_element(LoanKey<Brand>& /*loan*/, std::size_t position, OnSome&& on_some,
                                                 OnNone&& on_none) & noexcept {
         return storage_.lend_slot_(position, static_cast<OnSome&&>(on_some), static_cast<OnNone&&>(on_none));
     }
+    // The erasure twin: its constraint is the gate of the door and the
+    // negation of the erasure atoms, so it binds only to arms that the other
+    // gates admit.
+    template <class OnSome, class OnNone>
+        requires KeyedElementArms<OnSome, OnNone, T, Brand>
+                  && (!ReachesNoErasedObject<OnSome> || !ReachesNoErasedObject<OnNone>)
+    void with_element(LoanKey<Brand>& loan, std::size_t position, OnSome&& on_some,
+                      OnNone&& on_none) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires std::is_nothrow_invocable_v<OnSome&&, T&> && std::is_nothrow_invocable_v<OnNone&&>
                   && (!ReachesNoLoanKey<OnSome, Brand> || !ReachesNoLoanKey<OnNone, Brand>)
@@ -240,6 +260,8 @@ public:
 template <class T, ::foundation::brand::IsBrand Brand, std::size_t Align>
     requires KeyedHolderParts<T, Brand, Align>
 class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= loan_key_mark{}]] KeyedMaskedArray final {
+    static_assert(ReachesNoErasedObject<T>, CRUCIBLE_ERASED_ELEMENT_REFUSAL);
+
     MaskedArray<T, Align> storage_{};
 
 public:
@@ -287,14 +309,18 @@ public:
     // place, as T&, for the time of the call, and the door gives the result
     // of body.  The door borrows the loan key, so no body of it reaches the
     // key, and the private slot door of the MaskedArray runs the body.  The
-    // door always inlines, because it runs in the loops of each op.  An empty
-    // holder ends the process, as at_masked does.  Complexity: O(1), and the
-    // cost of body.
+    // body reaches no erased object (the erased object).  The door always
+    // inlines, because it runs in the loops of each op.  An empty holder ends
+    // the process, as at_masked does.  Complexity: O(1), and the cost of body.
     template <class Body>
-        requires KeyedElementBody<Body, T, Brand>
+        requires KeyedElementBody<Body, T, Brand> && ReachesNoErasedObject<Body>
     CRUCIBLE_INLINE constexpr auto with_masked(LoanKey<Brand>& /*loan*/, std::uint64_t key, Body&& body) & noexcept {
         return storage_.lend_masked_slot_(key, static_cast<Body&&>(body));
     }
+    // The erasure twin, as the twin of the element door of a KeyedHeapArray.
+    template <class Body>
+        requires KeyedElementBody<Body, T, Brand> && (!ReachesNoErasedObject<Body>)
+    void with_masked(LoanKey<Brand>& loan, std::uint64_t key, Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class Body>
         requires std::is_nothrow_invocable_v<Body&&, T&> && (!ReachesNoLoanKey<Body, Brand>)
     void with_masked(LoanKey<Brand>& loan, std::uint64_t key, Body&& body) & = delete(

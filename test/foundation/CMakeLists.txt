@@ -6542,6 +6542,29 @@ foundation_neg_compile_test(neg_core_keyed_masked_array_nested_door
 foundation_neg_compile_test(neg_core_keyed_heap_array_set
   "use of deleted function .void foundation::core::KeyedHeapArray<T, Brand, Align>::set\\(Arguments&& ...\\) &"
   "a KeyedHeapArray has no value door, because a body of a keyed door could call it")
+# The gate of an erased object (ReachesNoErasedObject of foundation/core/Frame.h):
+# a keyed element door refuses a body that reaches a CallRef or an
+# ErasedAddress, and a keyed holder refuses an element that reaches one.  Each
+# of the three compiles without the gate, and its run writes into storage that
+# the holder gave back.
+foundation_neg_compile_test(neg_core_keyed_masked_array_body_reaches_call_ref
+  "use of deleted function .void foundation::core::KeyedMaskedArray<T, Brand, Align>::with_masked\\(foundation::core::LoanKey<Brand>&, uint64_t, Body&&\\) &"
+  "a body of a door of a keyed holder reaches an erased object")
+foundation_neg_compile_test(neg_core_keyed_heap_array_arm_reaches_erased_address
+  "use of deleted function .void foundation::core::KeyedHeapArray<T, Brand, Align>::with_element\\(foundation::core::LoanKey<Brand>&, std::size_t, OnSome&&, OnNone&&\\) &"
+  "a body of a door of a keyed holder reaches an erased object")
+foundation_neg_compile_test(neg_core_keyed_masked_array_element_is_erased_address
+  "static assertion failed: the element of a keyed holder reaches an erased object"
+  "KeyedArray\\.h:[0-9]+:[0-9]+: error")
+# The statement names_data_bytes of a class of the base: the gate of an erased
+# object does not trust it on a class outside the base, and not on a class with
+# a public member function that can give an object back.
+foundation_neg_compile_test(neg_core_data_bytes_statement_outside_the_base
+  "use of deleted function .void foundation::core::KeyedMaskedArray<T, Brand, Align>::with_masked\\(foundation::core::LoanKey<Brand>&, uint64_t, Body&&\\) &"
+  "a body of a door of a keyed holder reaches an erased object")
+foundation_neg_compile_test(neg_core_data_bytes_statement_gives_object_back
+  "static assertion failed: the element of a keyed holder reaches an erased object"
+  "KeyedArray\\.h:[0-9]+:[0-9]+: error")
 # The body of an element door or a frame door holds no linear value by value:
 # a by-move capture of a linear end, and a by-value capture of a struct that
 # holds one, each bind to the linear twin of the door.

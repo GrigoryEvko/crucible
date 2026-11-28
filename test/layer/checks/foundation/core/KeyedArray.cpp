@@ -4,6 +4,7 @@
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Frame.h>
 #include <foundation/reflect/Annotation.h>
 
@@ -83,6 +84,23 @@ static_assert(!LendsElementWithKey<KeyedWords const, WriteWord>);
 static_assert(LendsMaskedWithKey<KeyedTable, WriteWord> && !LendsMaskedWithNoKey<KeyedTable, WriteWord>);
 static_assert(!LendsMaskedWithKey<KeyedTable, KeyReachingBody>);
 static_assert(!LendsMaskedWithKey<KeyedTable const, WriteWord>);
+// A body that reaches an erased object: an ErasedAddress by value, and a
+// CallRef through a reference.  The gate of the key reads no class behind
+// either one, and the gate of an erased object refuses the two bodies at each
+// element door.  The checks read the types only.
+struct AddressReachingBody {
+    ErasedAddress hidden{};
+    void operator()(int& word) const noexcept { word = 1; }
+};
+struct CallReachingBody {
+    CallRef<void() noexcept> const& hidden;
+    void operator()(int& word) const noexcept { word = 1; }
+};
+static_assert(ReachesNoLoanKey<AddressReachingBody, KeyedCheckBrand>
+              && ReachesNoLoanKey<CallReachingBody, KeyedCheckBrand>);
+static_assert(!LendsElementWithKey<KeyedWords, AddressReachingBody>
+              && !LendsMaskedWithKey<KeyedTable, AddressReachingBody>);
+static_assert(!LendsElementWithKey<KeyedWords, CallReachingBody> && !LendsMaskedWithKey<KeyedTable, CallReachingBody>);
 // The control of LendsElementWithNoKey and LendsMaskedWithNoKey: the element
 // door of an array lends an element of Atomic cells in place, and a plain
 // element only through its holder.

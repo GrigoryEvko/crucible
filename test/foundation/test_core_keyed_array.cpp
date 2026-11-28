@@ -4,7 +4,10 @@
 
 #include <foundation/core/KeyedArray.h>
 
+#include <foundation/AlignedBytes.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/DataAddress.h>
 #include <foundation/core/KeyedMint.h>
 #include <foundation/effects/Effect.h>
 
@@ -182,6 +185,52 @@ void test_replace_and_take() {
     CRUCIBLE_FATAL_INVARIANT(live_counted == 0);
 }
 
+// A body that captures a closure by reference calls it inside the frame.  The
+// gates read each capture of the closure, and this one reaches no key and no
+// erased object.  It is the control of the fixtures of the gate of an erased
+// object: the same call through a CallRef or an ErasedAddress does not compile.
+void test_typed_callable_in_a_body() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    auto [table, key] = core::mint_keyed_owner(core::keyed_masked_array_owner<std::uint32_t>,
+                                               core::mint_masked_array<std::uint32_t>(alloc, 8));
+    std::uint32_t calls = 0;
+    auto count_call = [&calls]() noexcept { ++calls; };
+    table.with_masked(key, 3, [&count_call](std::uint32_t& slot) noexcept {
+        count_call();
+        slot = 1;
+    });
+    auto [words, words_key] = core::mint_keyed_owner(core::keyed_heap_array_owner<std::uint32_t>,
+                                                     core::mint_heap_array(alloc, 4, std::uint32_t{0}));
+    words.with_element(
+        words_key, 2,
+        [&count_call](std::uint32_t& slot) noexcept {
+            count_call();
+            slot = 2;
+        },
+        [] noexcept {});
+    CRUCIBLE_FATAL_INVARIANT(calls == 2 && table.at_masked(3) == 1);
+    CRUCIBLE_FATAL_INVARIANT(*words.get(2).expect("the holder holds four words") == 2);
+}
+
+// A holder of data addresses, as the address column of a pool.  The element
+// and the arm hold a RunAddress.  Its pointer names bytes of data, and the
+// class states that, so the gate of an erased object admits the holder and the
+// arm.
+void test_data_address_column() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    using Address = core::Option<core::RunAddress>;
+    ::foundation::alloc::Layout const layout =
+        ::foundation::alloc::mint_layout(core::ByteCount{64}, ::foundation::alloc::Alignment{64})
+            .expect("the test gives a layout");
+    ::foundation::AlignedBytes pool = ::foundation::mint_aligned_bytes_zeroed(alloc, layout);
+    Address const address = core::mint_run_address(pool.view(), 4);
+    auto [column, key] =
+        core::mint_keyed_owner(core::keyed_heap_array_owner<Address>, core::mint_heap_array(alloc, 4, Address{}));
+    column.with_element(key, 1, [address](Address& slot) noexcept { slot = address; }, [] noexcept {});
+    CRUCIBLE_FATAL_INVARIANT(address.is_some() && *column.get(1).expect("the column holds four slots") == address);
+    CRUCIBLE_FATAL_INVARIANT(column.get(0).expect("the column holds four slots")->is_none());
+}
+
 }  // namespace
 
 int main() {
@@ -190,5 +239,7 @@ int main() {
     test_get();
     test_masked_door_and_fill();
     test_replace_and_take();
+    test_typed_callable_in_a_body();
+    test_data_address_column();
     return 0;
 }
