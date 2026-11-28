@@ -471,10 +471,14 @@ void test_copy_within_agrees_with_the_index_model() {
                         ++overlap_count;
                     }
                     Run const before = model;
-                    for (std::size_t offset = 0; offset < count; ++offset) {
-                        Index<run_size> const read = Index<run_size>::check(from + offset).expect("below the size");
-                        Index<run_size> const written = Index<run_size>::check(to + offset).expect("below the size");
-                        model.set(written, before.at(read));
+                    std::size_t read_position = from;
+                    std::size_t write_position = to;
+                    for (std::size_t copied = 0; copied < count; ++copied) {
+                        Index<run_size> const source = Index<run_size>::check(read_position).expect("below the size");
+                        Index<run_size> const target = Index<run_size>::check(write_position).expect("below the size");
+                        model.set(target, before.at(source));
+                        ++read_position;
+                        ++write_position;
                     }
                 }
             });
