@@ -472,12 +472,12 @@ static_assert(read_reverse_after_steps(0) == 8 && read_reverse_after_steps(1) ==
 // The cursors of the four root stages take their two checks, their step and
 // their compare from one core.  The core holds no state, so each cursor keeps
 // the size of its places, its seal and its closed constructor.
-using ReverseCore = detail::StageCursorCore<detail::ReverseCursor<int>, int&>;
+using ReverseCore = detail::StageCursorCore<detail::ReverseCursor<int>, int*, int&>;
 static_assert(std::is_base_of_v<ReverseCore, detail::ReverseCursor<int>>);
-static_assert(std::is_base_of_v<detail::StageCursorCore<detail::WindowCursor<int, 2>, View<int, 2>>,
+static_assert(std::is_base_of_v<detail::StageCursorCore<detail::WindowCursor<int, 2>, int*, View<int, 2>>,
                                 detail::WindowCursor<int, 2>>);
-static_assert(
-    std::is_base_of_v<detail::StageCursorCore<detail::ChunkCursor<int, 2>, View<int, 2>>, detail::ChunkCursor<int, 2>>);
+static_assert(std::is_base_of_v<detail::StageCursorCore<detail::ChunkCursor<int, 2>, int*, View<int, 2>>,
+                                detail::ChunkCursor<int, 2>>);
 static_assert(std::is_empty_v<ReverseCore>);
 static_assert(sizeof(detail::ReverseCursor<int>) == 2 * sizeof(void*));
 static_assert(sizeof(detail::WindowCursor<int, 2>) == 2 * sizeof(void*));
@@ -506,7 +506,8 @@ concept ComparesCursors = requires(Left const& left, Right const& right) { left 
 [[nodiscard]] consteval bool enumerate_cursor_takes_the_core() noexcept {
     using Cursor = decltype(std::declval<View<int, 4>>().enumerate().begin());
     using Pair = decltype(*std::declval<Cursor const&>());
-    return std::is_base_of_v<detail::StageCursorCore<Cursor, Pair, detail::StageEndTest::at_or_after>, Cursor>
+    return std::is_base_of_v<detail::StageCursorCore<Cursor, std::size_t, Pair, detail::StageEndTest::at_or_after>,
+                             Cursor>
         && sizeof(Cursor) == 3 * sizeof(void*)
         && !std::is_trivially_copyable_v<Cursor> && std::is_trivially_copy_constructible_v<Cursor>
         && !std::is_default_constructible_v<Cursor> && !std::is_constructible_v<Cursor, View<int>, std::size_t>
@@ -521,6 +522,107 @@ static_assert(!ComparesCursors<ReverseCore, ReverseCore>);
 static_assert(!ComparesCursors<detail::ReverseCursor<int>, detail::WindowCursor<int, 2>>);
 static_assert(!ComparesCursors<detail::WindowCursor<int, 2>, detail::ChunkCursor<int, 2>>);
 static_assert(!ComparesCursors<detail::ReverseCursor<int>, detail::ReverseCursor<int const>>);
+
+// The end of the loop of a stage is no cursor: it has no read and no step,
+// and the type of end() of a walk is the End of its cursor.  A cursor
+// compares with its End from each side, and two Ends do not compare.  An End
+// holds one position and the seal.  A cursor converts from its End, for an
+// adapter that keeps the end of its inner stage as a cursor.  A caller makes
+// an End with no position, and no caller makes one from a pointer.
+using ReverseEnd = decltype(std::declval<View<int>>().reverse().end());
+using WindowEnd = decltype(std::declval<View<int>>().windows<2>().end());
+using ChunkEnd = decltype(std::declval<View<int>>().chunks<2>().end());
+static_assert(std::is_same_v<decltype(std::declval<View<int>>().reverse().begin()), detail::ReverseCursor<int>>);
+static_assert(!std::is_same_v<ReverseEnd, detail::ReverseCursor<int>> && !std::is_same_v<WindowEnd, ChunkEnd>);
+static_assert(!ReadsCursor<ReverseEnd> && !StepsCursor<ReverseEnd>);
+static_assert(!ReadsCursor<WindowEnd> && !StepsCursor<WindowEnd>);
+static_assert(!ReadsCursor<ChunkEnd> && !StepsCursor<ChunkEnd>);
+static_assert(ComparesCursors<detail::ReverseCursor<int>, ReverseEnd>);
+static_assert(ComparesCursors<ReverseEnd, detail::ReverseCursor<int>>);
+static_assert(ComparesCursors<detail::ChunkCursor<int, 2>, ChunkEnd>);
+static_assert(!ComparesCursors<ReverseEnd, ReverseEnd>);
+static_assert(!ComparesCursors<detail::ReverseCursor<int>, WindowEnd>);
+static_assert(!ComparesCursors<detail::WindowCursor<int, 2>, ChunkEnd>);
+static_assert(sizeof(ReverseEnd) == sizeof(void*) && sizeof(WindowEnd) == sizeof(void*));
+static_assert(!std::is_trivially_copyable_v<ReverseEnd> && std::is_trivially_copy_constructible_v<ReverseEnd>);
+static_assert(std::is_convertible_v<ReverseEnd, detail::ReverseCursor<int>>);
+static_assert(std::is_convertible_v<WindowEnd, detail::WindowCursor<int, 2>>);
+static_assert(std::is_convertible_v<ChunkEnd, detail::ChunkCursor<int, 2>>);
+static_assert(!std::is_convertible_v<WindowEnd, detail::ChunkCursor<int, 2>>);
+static_assert(!std::is_convertible_v<detail::ReverseCursor<int>, ReverseEnd>);
+static_assert(std::is_default_constructible_v<ReverseEnd>);
+static_assert(!std::is_constructible_v<ReverseEnd, int*>);
+static_assert(!std::is_constructible_v<detail::ReverseCursor<int>, int*>);
+
+// A loop with a named cursor tests the end of its walk one time for each
+// step, and the count of its steps is the count of the walk.  A cursor from
+// an End that a caller makes is at its own end, and a cursor from the End of
+// a walk is equal to the cursor that the steps of the loop give.
+[[nodiscard]] consteval int count_steps_to_the_end() noexcept {
+    FixedArray<int, 5> const values{1, 2, 3, 4, 5};
+    int steps = 0;
+    auto const reversed = values.reverse();
+    for (auto cursor = reversed.begin(); cursor != reversed.end(); ++cursor) {
+        ++steps;
+    }
+    auto const runs = values.windows<2>();
+    for (auto cursor = runs.begin(); !(runs.end() == cursor); ++cursor) {
+        ++steps;
+    }
+    auto const chunks = values.chunks<2>();
+    for (auto cursor = chunks.begin(); cursor != chunks.end(); ++cursor) {
+        ++steps;
+    }
+    auto const pairs = values.enumerate();
+    for (auto cursor = pairs.begin(); cursor != pairs.end(); ++cursor) {
+        ++steps;
+    }
+    return steps;
+}
+static_assert(count_steps_to_the_end() == 5 + 4 + 2 + 5);
+
+[[nodiscard]] consteval bool end_cursors_are_at_their_end() noexcept {
+    FixedArray<int, 3> const values{1, 2, 3};
+    auto const reversed = values.reverse();
+    decltype(reversed.end()) const made{};
+    decltype(reversed.begin()) const from_made{made};
+    decltype(reversed.begin()) const from_walk{reversed.end()};
+    auto stepped = reversed.begin();
+    ++stepped;
+    ++stepped;
+    ++stepped;
+    auto const pairs = values.enumerate();
+    decltype(pairs.end()) const made_pair_end{};
+    decltype(pairs.begin()) const pair_from_made{made_pair_end};
+    return from_made == made && from_made == reversed.end() && from_walk == reversed.end() && from_walk == stepped
+        && !(reversed.begin() == reversed.end()) && pair_from_made == made_pair_end && pair_from_made == pairs.end()
+        && !(pairs.begin() == pairs.end());
+}
+static_assert(end_cursors_are_at_their_end());
+
+// A read and a step of a cursor from an End that a caller makes call the
+// fatal exit, so neither is a constant expression.  With no read and no step,
+// each function is one.  The rule owners refuses an End that a caller
+// outside the base makes, so only this check file makes one.
+[[nodiscard]] consteval int read_made_end(int reads) noexcept {
+    decltype(std::declval<View<int const>>().reverse().end()) const made{};
+    detail::ReverseCursor<int const> const cursor{made};
+    return reads == 0 ? 0 : *cursor;
+}
+[[nodiscard]] consteval int step_made_end(int steps) noexcept {
+    decltype(std::declval<View<int const>>().chunks<2>().end()) const made{};
+    detail::ChunkCursor<int const, 2> cursor{made};
+    for (int step = 0; step < steps; ++step) {
+        ++cursor;
+    }
+    return steps;
+}
+template <int Reads>
+concept ReadsMadeEnd = requires { typename std::integral_constant<int, read_made_end(Reads)>; };
+template <int Steps>
+concept StepsMadeEnd = requires { typename std::integral_constant<int, step_made_end(Steps)>; };
+static_assert(ReadsMadeEnd<0> && !ReadsMadeEnd<1>);
+static_assert(StepsMadeEnd<0> && !StepsMadeEnd<1>);
 
 // A read at the end of each stage calls the fatal exit of the core, which is
 // not a constant expression.  A read before the end is one.

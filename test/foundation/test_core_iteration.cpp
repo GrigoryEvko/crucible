@@ -214,24 +214,34 @@ void test_verbs_agree_with_the_index_model() {
     }
 }
 
+// The cursor after count steps from its first position.
+template <class Cursor>
+[[nodiscard]] Cursor stepped(Cursor cursor, int count) noexcept {
+    for (int step = 0; step < count; ++step) {
+        ++cursor;
+    }
+    return cursor;
+}
+
 // A cursor of a verb never leaves its loop: a read at the end and a step
 // past the end end the process in each build.  Each one runs in a child
-// through expect_dies of the Check family.
+// through expect_dies of the Check family.  The end of a loop is no cursor,
+// so each case steps a cursor from the first position to its end.
 void test_cursors_at_the_end_abort(::fixy::TestRunnerCtx const& test) {
     using ::fixy::check::expect_dies;
     FixedArray<int, 4> const values{1, 2, 3, 4};
     expect_dies(
-        test, [&values] noexcept { static_cast<void>(*values.reverse().end()); },
+        test, [&values] noexcept { static_cast<void>(*stepped(values.reverse().begin(), 4)); },
         ::fixy::TextView{"foundation: fatal: a read through the end cursor of a reverse loop over a View"});
     expect_dies(
         test,
         [&values] noexcept {
-            auto cursor = values.reverse().end();
+            auto cursor = stepped(values.reverse().begin(), 4);
             ++cursor;
         },
         ::fixy::TextView{"foundation: fatal: a step past the end cursor of a reverse loop over a View"});
     expect_dies(
-        test, [&values] noexcept { static_cast<void>(*values.windows<2>().end()); },
+        test, [&values] noexcept { static_cast<void>(*stepped(values.windows<2>().begin(), 3)); },
         ::fixy::TextView{"foundation: fatal: a read through the end cursor of a loop over the windows of a View"});
     expect_dies(
         test,
@@ -242,7 +252,7 @@ void test_cursors_at_the_end_abort(::fixy::TestRunnerCtx const& test) {
         },
         ::fixy::TextView{"foundation: fatal: a step past the end cursor of a loop over the windows of a View"});
     expect_dies(
-        test, [&values] noexcept { static_cast<void>(*values.chunks<3>().end()); },
+        test, [&values] noexcept { static_cast<void>(*stepped(values.chunks<3>().begin(), 1)); },
         ::fixy::TextView{"foundation: fatal: a read through the end cursor of a loop over the chunks of a View"});
     expect_dies(
         test,
@@ -253,12 +263,17 @@ void test_cursors_at_the_end_abort(::fixy::TestRunnerCtx const& test) {
         },
         ::fixy::TextView{"foundation: fatal: a step past the end cursor of a loop over the chunks of a View"});
     expect_dies(
-        test, [&values] noexcept { static_cast<void>(*values.enumerate().end()); },
+        test,
+        [&values] noexcept {
+            auto const pairs = values.enumerate();
+            static_cast<void>(*stepped(pairs.begin(), 4));
+        },
         ::fixy::TextView{"foundation: fatal: a read through the end cursor of an enumerate loop over a View"});
     expect_dies(
         test,
         [&values] noexcept {
-            auto cursor = values.enumerate().end();
+            auto const pairs = values.enumerate();
+            auto cursor = stepped(pairs.begin(), 4);
             ++cursor;
         },
         ::fixy::TextView{"foundation: fatal: a step past the end cursor of an enumerate loop over a View"});
