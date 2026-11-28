@@ -56,13 +56,30 @@
 //   element type that reaches one: a body with no capture could get the
 //   holder back from the element that the door lends.
 //
-// Casts in a body
+// What a holder does not close
 //   The gates read the types that a body captures.  They read no cast in the
-//   code of the body.  So the gates admit a body that captures a reference to
-//   a base class of the object which holds the holder and casts it down to
-//   that object.  They also admit a body that casts an address through a
-//   pointer to void, or casts a pointer to member.  No type of this header
-//   refuses such a cast.
+//   code of the body, and no type of this header refuses a cast.
+//   - A body can capture a reference to a base class of the object which
+//     holds the holder, and cast it down to that object.  A cast from a base
+//     class to a derived class stops no compile.  The kind downcast of the
+//     plugin rule proof-routes gives a record for it outside the base, and
+//     guard check refuses the record at the gate.
+//   - A cast of a pointer to void that a variable keeps, and a cast of a
+//     pointer to member, are open: no type and no rule refuses a body that
+//     reaches its holder through one of them.
+//   - A read gives a borrow of the storage out of its call, and replace and
+//     take free that storage.  The reads take no key, and no type of this
+//     header ends such a borrow before the write.
+//   Three forms of a key stand beside the holder, and a holder closes none of
+//   them:
+//   - A keyed FixedArray and a keyed FixedHeapArray take the brand of their
+//     key as a class argument, and their doors take the key from the caller
+//     (foundation/core/Array.h, foundation/core/FixedHeapArray.h).
+//   - mint_held_key of foundation/core/KeyedMint.h gives a key of a held
+//     brand to the class that builds its proof.  The replay context of a
+//     Vigil holds such a key beside its state, and its door takes the key.
+//   - A root door mints a key of a named brand.  Such a key opens no holder,
+//     because the brand of the key of a holder is private.
 //
 // Reads, with no key
 //   size(), view()      as the owner gives them: each element is const
