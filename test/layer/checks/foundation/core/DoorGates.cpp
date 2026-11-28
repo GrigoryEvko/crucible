@@ -5,6 +5,7 @@
 #include <foundation/Brand.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Branded.h>
+#include <foundation/core/BumpArena.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Region.h>
 
@@ -270,6 +271,24 @@ static_assert(LinearTwinBody<HoldsTokenScope, Scope> && !StoringTwinBody<HoldsTo
 static_assert(StoringTwinBody<KeepsPointerScope, Scope> && !LinearTwinBody<KeepsPointerScope, Scope>);
 static_assert(!LinearTwinBody<CountsScope, Scope> && !StoringTwinBody<CountsScope, Scope>);
 static_assert(!LinearTwinBody<BrokenFrameCall, Scope> && !StoringTwinBody<BrokenFrameCall, Scope>);
+
+// The linear twin of with_epoch (foundation/core/BumpArena.h) states LinearBody
+// and then the call with the Epoch.  It binds to a body that holds a token and
+// takes the Epoch, and it reads no call of a body that holds no linear value.
+struct EpochOwner {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Member final {};
+    EpochArena<Member> arena = mint_epoch_arena<Member>(Quantity<unit::Byte, std::size_t>{4096});
+};
+using OwnerEpoch = Epoch<EpochOf<EpochOwner::Member>>;
+struct PlainEpochBody {
+    void operator()(OwnerEpoch& epoch) const noexcept;
+};
+struct HoldsTokenEpochBody {
+    Token held;
+    void operator()(OwnerEpoch& epoch) const noexcept;
+};
+static_assert(LinearTwinBody<HoldsTokenEpochBody, OwnerEpoch&> && !LinearTwinBody<PlainEpochBody, OwnerEpoch&>);
+static_assert(!LinearTwinBody<HoldsTokenBody, OwnerEpoch&> && !LinearTwinBody<BrokenCall, OwnerEpoch&>);
 
 // NamesNoArgument holds for an empty pack alone.  MovedOwner holds for a type
 // that a forwarding parameter deduces from an rvalue that is not const.

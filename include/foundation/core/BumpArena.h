@@ -177,6 +177,7 @@
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Identity.h>
 #include <foundation/core/Link.h>
@@ -1259,9 +1260,11 @@ public:
     void with_epoch(Body&&) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // A body that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason.
+    // the refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+    // The test of the linear value comes before the call, so the twin reads
+    // no call of a body that holds none.
     template <class Body>
-        requires std::is_invocable_v<Body&&, Epoch<EpochOf<Tag>>&> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+        requires LinearBody<Body> && std::is_invocable_v<Body&&, Epoch<EpochOf<Tag>>&>
     void with_epoch(Body&&) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     template <class Body>
