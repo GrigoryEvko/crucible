@@ -229,6 +229,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/KeyedArray.h>
 #include <foundation/core/KeyedMint.h>
 #include <foundation/core/Philox.h>
@@ -1192,26 +1193,15 @@ push_waiting(RowControl const& control, Mailbox<Item>& mailbox, Item&& item) noe
 //   kRow                   its RowKind
 
 // The slots of a thread that replaces random blocks, with its draws.  The
-// count of the slots is a power of two.  The slots lend a block in place
-// only with the key of their brand, which the state holds beside them (the
-// held key of foundation/core/KeyedMint.h).  The holder of the slots does not
-// move, so the state does not move either: a workload builds it in place,
-// and its constructor runs the first fill.
+// count of the slots is a power of two.  The slots are a holder of a
+// MaskedArray (foundation/core/Keyed.h), which lends a block in place through
+// its element door and holds the one key of its frames.  The holder of the
+// slots does not move, so the state does not move either: a workload builds
+// it in place, and its constructor runs the first fill.
 template <class Block, std::size_t Slots>
 struct SlotState {
-    // The brand of the slots.  Its proof has a private constructor, and the
-    // state is its one friend, so only the state mints the key of its slots.
-    struct SlotsBrand final {
-        class key_proof final {
-            friend struct SlotState;
-
-            constexpr key_proof() noexcept {}
-
-        public:
-            key_proof(key_proof const&) = delete("a proof of the key of the slots stays with its state");
-            key_proof& operator=(key_proof const&) = delete("a proof of the key of the slots stays with its state");
-        };
-    };
+    // The brand of the slots.
+    struct SlotsBrand final {};
 
     // The state of a thread with its draws, its slot and the count of the
     // threads.  fill runs on the built state, so the first fill writes the
@@ -1226,11 +1216,8 @@ struct SlotState {
     SlotState(SlotState const&) = delete("the slots of a thread do not move");
     SlotState& operator=(SlotState const&) = delete("the slots of a thread do not move");
 
-    ::foundation::core::KeyedMaskedArray<::fixy::Option<Block>, SlotsBrand> slots{
+    ::foundation::core::Keyed<::fixy::MaskedArray<::fixy::Option<Block>>, SlotsBrand> slots{
         ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), Slots)};
-    // The one key of the slots.  The key is empty, so it takes no byte.
-    [[no_unique_address]] ::foundation::core::LoanKey<SlotsBrand> slots_key{
-        ::foundation::core::mint_held_key<SlotsBrand>(typename SlotsBrand::key_proof{})};
     Draws draws;
     Tally tally{};
     bench::ThreadSlot slot{0};
@@ -1248,29 +1235,27 @@ template <AllocatorAdapter A, std::size_t Slots, std::uint32_t HandOff, class By
     using Block = BlockOf<A, BlockAlignment::natural>;
     std::uint32_t const draw = state.draws.next();
     // The body captures the parts of the state that it uses, and not the
-    // state, so it reaches no key of the slots.
-    state.slots.with_masked(
-        state.slots_key, draw,
-        [&inboxes, &tally = state.tally, own = state.slot, threads = state.threads, &bytes_of_draw,
-         draw] [[gnu::always_inline]] (::fixy::Option<Block> & slot) noexcept {
-            if (slot.is_some()) {
-                Block block = std::move(slot).expect("the test above found a block");
-                bool const is_handed =
-                    HandOff != 0 && threads.raw() > 1 && (draw >> 20) % (HandOff == 0 ? 1 : HandOff) == 0;
-                if (is_handed) {
-                    with_mailbox_of(inboxes, next_slot(own, threads),
-                                    [&tally, &block] [[gnu::always_inline]] (Mailbox<Block> & next) noexcept {
-                                        ::fixy::Option<Block> rest = next.try_push(std::move(block));
-                                        if (rest.is_some())
-                                            give_block<A>(tally,
-                                                          std::move(rest).expect("the test above found a block"));
-                                    });
-                } else {
-                    give_block<A>(tally, std::move(block));
-                }
+    // state, so it does not reach the holder of the slots.
+    state.slots.with_masked(draw, [&inboxes, &tally = state.tally, own = state.slot, threads = state.threads,
+                                   &bytes_of_draw,
+                                   draw] [[gnu::always_inline]] (::fixy::Option<Block> & slot) noexcept {
+        if (slot.is_some()) {
+            Block block = std::move(slot).expect("the test above found a block");
+            bool const is_handed =
+                HandOff != 0 && threads.raw() > 1 && (draw >> 20) % (HandOff == 0 ? 1 : HandOff) == 0;
+            if (is_handed) {
+                with_mailbox_of(inboxes, next_slot(own, threads),
+                                [&tally, &block] [[gnu::always_inline]] (Mailbox<Block> & next) noexcept {
+                                    ::fixy::Option<Block> rest = next.try_push(std::move(block));
+                                    if (rest.is_some())
+                                        give_block<A>(tally, std::move(rest).expect("the test above found a block"));
+                                });
+            } else {
+                give_block<A>(tally, std::move(block));
             }
-            slot = ::fixy::Option<Block>::some(take_block<A>(tally, bytes_of_draw(draw >> 8)));
-        });
+        }
+        slot = ::fixy::Option<Block>::some(take_block<A>(tally, bytes_of_draw(draw >> 8)));
+    });
     if constexpr (HandOff != 0) {
         with_mailbox_of(inboxes, state.slot, [&state] [[gnu::always_inline]] (Mailbox<Block> & own) noexcept {
             for (std::uint32_t taken = 0; taken < 4; ++taken) {
@@ -1284,19 +1269,17 @@ template <AllocatorAdapter A, std::size_t Slots, std::uint32_t HandOff, class By
 
 // The release of each block of the slots and of the inbox of a thread.  It
 // runs after the stop, so its loop is outside each window that a row times.
-// The state lends the slots through the keyed element door, and the key stays
-// in the state, because the state is borrowed here.  The storage of the slots
-// ends with the state.  Complexity: O(Slots).
+// The state lends the slots through the element door of their holder.  The
+// storage of the slots ends with the state.  Complexity: O(Slots).
 template <AllocatorAdapter A, std::size_t Slots>
 void release_slots(Mailboxes<BlockOf<A, BlockAlignment::natural>>& inboxes,
                    SlotState<BlockOf<A, BlockAlignment::natural>, Slots>& state) noexcept {
     using Block = BlockOf<A, BlockAlignment::natural>;
     for (std::uint64_t position = 0; position < Slots; ++position) {
-        state.slots.with_masked(state.slots_key, position,
-                                [&tally = state.tally](::fixy::Option<Block>& slot) noexcept {
-                                    if (slot.is_none()) return;
-                                    give_block<A>(tally, std::move(slot).expect("the test above found a block"));
-                                });
+        state.slots.with_masked(position, [&tally = state.tally](::fixy::Option<Block>& slot) noexcept {
+            if (slot.is_none()) return;
+            give_block<A>(tally, std::move(slot).expect("the test above found a block"));
+        });
     }
     with_mailbox_of(inboxes, state.slot, [&state](Mailbox<Block>& own) noexcept {
         for (::fixy::Option<Block> received = own.try_pop(); received.is_some(); received = own.try_pop())
