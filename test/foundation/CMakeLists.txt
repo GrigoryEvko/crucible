@@ -3559,6 +3559,11 @@ foundation_neg_compile_test(neg_core_identity_ordered
 foundation_neg_compile_test(neg_core_identity_from_integer
   "constexpr foundation::core::Identity::Identity\\([a-z_:0-9]+\\). is private within this context"
   "declared private here")
+# A UniqueValue holds a value whose copy and end are those of its bytes, so a
+# value that owns something is refused.
+foundation_neg_compile_test(neg_core_unique_value_of_an_owner
+  "template constraint failure for .template<class T>  requires  UniqueValuePayload<T> class foundation::core::UniqueValue."
+  "is_trivially_copy_constructible_v<T> \\[with T = foundation::core::Box<int>\\]. evaluated to .false.")
 # The walk of MoveRunsCode trusts the statement of the type of the code of a
 # class only on a class of the base, and only for a template argument of the
 # class: a statement outside the base and a statement of another type are no

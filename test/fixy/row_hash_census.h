@@ -1244,6 +1244,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::UniqueIdentity,
      "the identity of a right that one holder has: it changes from run to run, so it is never a value in a kernel "
      "signature"},
+    {^^::foundation::core::UniqueValue,
+     "a value that one holder has: it only moves, and a move empties the source, so it is never a value in a kernel "
+     "signature"},
     {^^::foundation::core::Alloc, kGradeVocabulary},
     {^^::foundation::core::Atomic,
      "a cell that two threads share: its value is process state, and the cell is never a kernel signature argument"},
