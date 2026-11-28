@@ -150,9 +150,11 @@
 //   C++ const is shallow: a const place makes const only the parts that it
 //   holds by value.  The target of a pointer, a reference or a borrow keeps
 //   its own const, so a const pointer to an owner still reaches its arena.
-//   The walk of the captures fails closed: a class whose members it cannot
-//   read, and a capture that reaches more than epoch_gate_node_limit types,
-//   are refusals.  The rule brand-escape refuses the epoch brand in an
+//   The walk of the captures gives no answer for a class whose members it
+//   cannot read, and for a capture that reaches more types than the bound of
+//   the walk engine (foundation/core/TypeWalk.h): it stops the build there.
+//   An array of a class behind a reference or a pointer is a refusal, with no
+//   read of its element.  The rule brand-escape refuses the epoch brand in an
 //   object of static or thread storage duration, and in a member of a class
 //   that does not state it as its brand_type (a carrier of the epoch).  So a
 //   body reaches no arena and no value of an epoch through a static object.
@@ -1017,106 +1019,6 @@ private:
     Ref<detail::BumpArenaCore, Brand> core_;
 };
 
-namespace detail {
-
-// The count of the types that one walk of the gate of an epoch reads.  A
-// capture whose type reaches more types is a refusal, so the gate fails
-// closed and gives its reason, and the constant evaluation stays in its
-// limit.  A body captures each value that it needs, not a large owner.
-inline constexpr std::size_t epoch_gate_node_limit = 512;
-
-// What one walk of the gate of an epoch looks for (epochs above).
-enum class GateTarget : unsigned char {
-    arena,  // the arena itself, which can open a second epoch
-    brand,  // a place whose type names the epoch brand or states it
-};
-
-// True when a part of a body, the closure type root, reaches the target
-// through a place that is not const, a class whose members the walk cannot
-// read, or more types than epoch_gate_node_limit (epochs above).  C++ const
-// is shallow, so the walk carries the const of a place only to the parts that
-// the place holds by value, and not to a mutable member.  The target of a
-// pointer, of a reference and of a borrow (a class that states refers{},
-// refers_unique{} or refers_deep{} of foundation/Transfer.h, such as a Ref)
-// keeps its own const.  So a const pointer, a const reference to a Ref and a
-// const Ref of an owner still reach the arena of the owner.  The walk reads
-// the bases, the members, the targets of references and pointers, and the
-// template arguments of a class that states that it holds their values, with
-// the instantiating read.  The brand form finds
-// a place whose type names the brand in its template arguments or states it
-// as its brand_type, and not the empty brand type itself.  It is a function
-// that is no template, so no unit can specialize what the gate admits.
-// Complexity: quadratic in the distinct pairs of a type and its const, because
-// of the scan of the visited list, and at most epoch_gate_node_limit of them,
-// at compile time only.
-[[nodiscard]] consteval bool reaches_writable_(std::meta::info root, std::meta::info target, GateTarget form) {
-    namespace refl = ::foundation::reflect;
-    namespace tr = ::foundation::transfer;
-    constexpr refl::SpecializationRead read = refl::SpecializationRead::Instantiating;
-    refl::TypeNodeList listed;
-    listed.push_back(refl::TypeNode{refl::bare_type(root), true});
-    std::size_t read_count = 0;
-    for (std::size_t next = 0; next < listed.size(); ++next) {
-        refl::TypeNode const node = listed.begin()[next];
-        bool was_read = false;
-        for (std::size_t earlier = 0; earlier < next; ++earlier) {
-            refl::TypeNode const& seen = listed.begin()[earlier];
-            if (seen.type == node.type && (!seen.was_const || node.was_const)
-                && (seen.may_read_members || !node.may_read_members)) {
-                was_read = true;
-                break;
-            }
-        }
-        if (was_read) {
-            continue;
-        }
-        if (++read_count > epoch_gate_node_limit) {
-            return true;
-        }
-        bool const is_hit =
-            form == GateTarget::arena
-                ? node.type == target
-                : node.type != target && (names_brand(node.type, target) || states_brand_(node.type, target));
-        if (is_hit && !node.was_const) {
-            return true;
-        }
-        bool const is_class = std::meta::is_class_type(node.type) || std::meta::is_union_type(node.type);
-        if ((is_class && !node.may_read_members) || refl::holds_unreadable_state(node)) {
-            return true;
-        }
-        // A class holds what its members show: a Ref holds the address of its
-        // target, a Box the address of its object.  A type argument of any
-        // other class can be a phantom type that the class holds no value of,
-        // such as the owner of a context, so the walk reads the arguments of a
-        // class only when the class states that it holds their values in its
-        // own bytes (by_arguments{} or payload_cell{} of foundation/Transfer.h).
-        // The walk reads each argument of such a class, also one that the mark
-        // does not name, so the search for a brand only grows.
-        bool const holds_arguments =
-            is_class
-            && (tr::detail::states_by_arguments(node.type) || tr::detail::states(node.type, ^^tr::payload_cell));
-        bool const keeps_own_const = std::meta::is_pointer_type(node.type) || std::meta::is_function_type(node.type)
-                                  || std::meta::is_member_pointer_type(node.type);
-        if (!is_class || holds_arguments) {
-            for (refl::TypeNode component : refl::argument_components_of(node, read)) {
-                if (!keeps_own_const && !component.was_reference) {
-                    component.was_const = component.was_const || node.was_const;
-                }
-                listed.push_back(component);
-            }
-        }
-        for (refl::TypeNode component : refl::member_components_of(node, read)) {
-            if (!component.was_reference && !component.is_mutable) {
-                component.was_const = component.was_const || node.was_const;
-            }
-            listed.push_back(component);
-        }
-    }
-    return false;
-}
-
-}  // namespace detail
-
 // The result of the body of an epoch: void, or a value that holds no borrow,
 // names no epoch brand of the tag and states none (epochs above).
 template <class Given, class Tag>
@@ -1124,36 +1026,15 @@ concept EpochResult = std::is_void_v<Given>
                    || (HoldsNoBorrow<Given> && !detail::names_brand(^^Given, ^^EpochOf<Tag>)
                        && !detail::states_brand_(std::meta::dealias(^^std::remove_cvref_t<Given>), ^^EpochOf<Tag>));
 
-namespace detail {
-
-// The first form of the gate of the captures of an epoch body: the two walks
-// of reaches_writable_.
-template <class Body, class Tag>
-[[nodiscard]] consteval bool epoch_captures_by_step_() {
-    return !reaches_writable_(^^std::remove_cvref_t<Body>, ^^EpochOf<Tag>, GateTarget::brand)
-        && !reaches_writable_(^^std::remove_cvref_t<Body>, ^^EpochArena<Tag>, GateTarget::arena);
-}
-
-// The gate of the captures of an epoch body, from its two forms.  The answer
-// is the answer of ReachesNoWriterOf of foundation/core/TypeWalk.h for the
-// arena as the holder and the epoch brand as the brand.  A body with two
-// verdicts stops the build.
-template <class Body, class Tag>
-[[nodiscard]] consteval bool epoch_captures_() {
-    bool const on_walk = ReachesNoWriterOf<std::remove_cvref_t<Body>, EpochArena<Tag>, EpochOf<Tag>>;
-    if (epoch_captures_by_step_<Body, Tag>() != on_walk) {
-        stop_at_unequal_walks_(^^std::remove_cvref_t<Body>, ^^EpochOf<Tag>);
-    }
-    return on_walk;
-}
-
-}  // namespace detail
-
 // The captures of the body of an epoch of the tag: no capture reaches a place
 // that is not const of a type that can hold the epoch brand, and no capture
-// reaches the arena in a place that is not const (epochs above).
+// reaches the arena in a place that is not const (epochs above).  The gate is
+// HoldsNoWriterOf of foundation/core/TypeWalk.h, with the arena as the holder
+// and the epoch brand as the brand.  The body itself is a place, so a body
+// that holds a Ref of the epoch by value is refused too.  One walk asks the
+// two targets, and the unit keeps the answer of each capture type.
 template <class Body, class Tag>
-concept EpochCaptures = detail::epoch_captures_<Body, Tag>();
+concept EpochCaptures = HoldsNoWriterOf<std::remove_cvref_t<Body>, EpochArena<Tag>, EpochOf<Tag>>;
 
 // The call of the body of an epoch of the tag: a call with the Epoch by
 // reference and no throw, of a callable that holds no linear value by value.
@@ -1226,10 +1107,10 @@ public:
     template <class Body>
         requires EpochCall<Body, Tag> && EpochResult<std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&>, Tag>
                   && (!EpochCaptures<Body, Tag>)
-    void with_epoch(Body&&) & = delete(
-        "the body of an epoch captures a writer of a type that can hold the epoch brand, or reaches the arena "
-        "through a path that is not const, or captures a writer of a type too large for the gate to read: capture "
-        "each value that the body needs, by value or by a const reference, and not the owner of the arena");
+    void with_epoch(Body&&) & =
+        delete("the body of an epoch captures a writer of a type that can hold the epoch brand, or reaches the arena "
+               "through a path that is not const: capture each value that the body needs, by value or by a const "
+               "reference, and not the owner of the arena");
 
     // A body that can store a borrow of the bytes of the epoch in a place that
     // it captures binds to this overload, so the refusal gives its reason.

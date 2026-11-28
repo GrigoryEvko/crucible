@@ -20,6 +20,8 @@
 //                            in each unit (the kept answer)
 //   is_clear_root_           the answer for the root of a gate, from the kept
 //                            answers (the closure rule)
+//   ReachesWriter            the predicate of the writer gates of a body, with
+//                            the gates HoldsNoWriterOf and ReachesNoWriterOf
 //
 // Predicate
 //   A predicate is a class.  Its fields are its parameters, each a reflection.
@@ -509,29 +511,6 @@ template <class Predicate, class... Given>
     return ::foundation::core::detail::is_clear_root_(Predicate{std::meta::dealias(^^Given)...}, root, region, tests);
 }
 
-// The refusal of a root for which the first form of a walk of a gate and its
-// form on the walk engine give two verdicts.  The condition depends on Root
-// and is false for each root.
-template <std::meta::info Root, std::meta::info Given>
-consteval bool refuse_unequal_walks_() {
-    static_assert(Root == std::meta::info{},
-                  "the first form of a walk of a gate and its form on the walk engine give two verdicts for one "
-                  "root.  The next two messages name the root and the parameter of the walk");
-    static_assert(Root == std::meta::info{}, std::meta::display_string_of(Root));
-    static_assert(Root == std::meta::info{}, std::meta::display_string_of(Given));
-    return true;
-}
-
-template <std::meta::info Root, std::meta::info Given>
-inline constexpr bool refuses_unequal_walks_v = refuse_unequal_walks_<Root, Given>();
-
-// Stops the build with the names of the root and of the parameter of the walk
-// (refuse_unequal_walks_).
-consteval void stop_at_unequal_walks_(std::meta::info root, std::meta::info given) {
-    std::meta::info const arguments[] = {std::meta::reflect_constant(root), std::meta::reflect_constant(given)};
-    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^refuses_unequal_walks_v, arguments)));
-}
-
 // True when the class states brand as its member brand_type: a carrier of
 // the brand.  The one read of the members finds the alias by its name.
 // Complexity: linear in the members of the class, at compile time only.
@@ -696,17 +675,20 @@ struct ReachesWriter {
 
 namespace foundation::core {
 
-// A body that reaches no writer of a target: no capture of the body reaches a
-// place that is not const and whose type is a target (ReachesWriter).  The
-// first target is a holder, and the second one, when a gate gives it, is a
-// brand.  The gate reads the captures of the body and no call of it, as each
-// gate of foundation/core/DoorGates.h does, and it judges by type: a body that
-// reaches an object of the type of the target is refused, also when it is a
-// different object.
+// A body that holds and reaches no writer of a target (ReachesWriter).  The
+// body itself is a place that is not const: no value in its bytes, and no
+// place that a capture reaches, is a place that is not const and whose type is
+// a target.  The first target is a holder, and the second one, when a gate
+// gives it, is a brand.  The gate of the captures of an epoch body is an
+// instance: a body that holds a Ref of the epoch by value could keep it past
+// the epoch.
 //
-// The targets are named types, so the kept answer of each capture type hits at
-// each call of the gate with the same targets.  The answer of a closure is the
-// union of the kept answers of its captures.
+// The gate reads the captures of the body and no call of it, as each gate of
+// foundation/core/DoorGates.h does, and it judges by type: a body that reaches
+// an object of the type of the target is refused, also when it is a different
+// object.  The targets are named types, so the kept answer of each capture
+// type hits at each call of the gate with the same targets.  The answer of a
+// closure is the union of the kept answers of its captures.
 //
 // ReachesNoLoanKey of foundation/core/Frame.h is no instance of this gate, for
 // two causes.  Its target has a brand that is new at each call, so its kept
@@ -715,7 +697,16 @@ namespace foundation::core {
 // each named target.  And the key walk has a rule of its own for the parts
 // that it follows, which is not the const rule of this walk.
 template <class Body, class... Targets>
-concept ReachesNoWriterOf =
+concept HoldsNoWriterOf =
     detail::is_clear_named_root_<detail::ReachesWriter, Targets...>(^^Body, detail::ReachesWriter::writable);
+
+// A body that reaches no writer of a target: HoldsNoWriterOf for what the body
+// reaches through a pointer, a reference or a borrow alone.  The walk starts in
+// the region owned, so a value in the bytes of the body itself is no hit.  A
+// gate asks this form when a value in the body is a different object than its
+// target.
+template <class Body, class... Targets>
+concept ReachesNoWriterOf =
+    detail::is_clear_named_root_<detail::ReachesWriter, Targets...>(^^Body, detail::ReachesWriter::owned);
 
 }  // namespace foundation::core

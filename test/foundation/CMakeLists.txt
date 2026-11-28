@@ -3996,6 +3996,14 @@ foundation_neg_compile_test(neg_core_epoch_arena_capture_const_ref
 foundation_neg_compile_test(neg_core_epoch_arena_capture_kept_ref
   "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
   "the body of an epoch captures a writer of a type that can hold the epoch brand, or reaches the arena")
+# The gate of the captures cannot read a class that is not empty and that shows
+# no base and no member.  It gives no answer for such a class: the walk engine
+# stops the build and names the class.  The refused twin of with_epoch binds
+# after the stop.
+foundation_neg_compile_test(neg_core_epoch_arena_capture_unread_class
+  "static assertion failed: the walk of a gate reaches a class that it cannot read"
+  "static assertion failed: unshown_capture::Unshown"
+  "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &")
 # A View carries no brand, so the gate of the captures admits a capture of a
 # View by reference.  The store gate of the epoch refuses a body that can keep
 # a View of a run of the epoch in it.

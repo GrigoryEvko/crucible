@@ -313,10 +313,10 @@ static_assert(names_brand_as_main<NamesArguments<DeclaredTag, Other>>(false) && 
 static_assert(names_brand_as_main<View<Needle>>(false));
 
 // The predicate ReachesWriter with a holder: a place that is not const and
-// whose type is Needle is a hit.  ReachesNoWriterOf starts at the root as a
+// whose type is Needle is a hit.  HoldsNoWriterOf starts at the root as a
 // place that is not const.
 template <class Root>
-inline constexpr bool reaches_writer = !ReachesNoWriterOf<Root, Needle>;
+inline constexpr bool reaches_writer = !HoldsNoWriterOf<Root, Needle>;
 static_assert(reaches_writer<Needle> && reaches_writer<HoldsNeedle> && reaches_writer<DerivesNeedle>);
 static_assert(reaches_writer<Holds<Needle*>> && reaches_writer<Holds<Needle&>> && reaches_writer<Holds<Needle[2]>>);
 static_assert(!reaches_writer<Other> && !reaches_writer<int> && !reaches_writer<Ring>);
@@ -374,11 +374,11 @@ static_assert(reaches_writer<Holds<CheckCell<Needle*> const&>> && !reaches_write
 }
 static_assert(closures_reach_writers());
 
-// The region owned: the bytes of the root itself are no hit.  Only a place
-// that the root reaches through a pointer, a reference or a borrow is one.
+// ReachesNoWriterOf starts in the region owned: the bytes of the root itself
+// are no hit.  Only a place that the root reaches through a pointer, a
+// reference or a borrow is one.
 template <class Root>
-inline constexpr bool reaches_outside_writer =
-    !is_clear_named_root_<ReachesWriter, Needle>(^^Root, ReachesWriter::owned);
+inline constexpr bool reaches_outside_writer = !ReachesNoWriterOf<Root, Needle>;
 static_assert(!reaches_outside_writer<Needle> && !reaches_outside_writer<HoldsNeedle>);
 static_assert(!reaches_outside_writer<MutableNeedle> && !reaches_outside_writer<Holds<Needle[2]>>);
 static_assert(reaches_outside_writer<Holds<Needle&>> && reaches_outside_writer<Holds<Needle*>>);
@@ -417,7 +417,7 @@ struct ReachesPhantom {
     Phantom<CheckBrand>& at;
 };
 template <class Root>
-inline constexpr bool reaches_carrier = !ReachesNoWriterOf<Root, void, CheckBrand>;
+inline constexpr bool reaches_carrier = !HoldsNoWriterOf<Root, void, CheckBrand>;
 static_assert(reaches_carrier<Ref<Needle, CheckBrand>> && reaches_carrier<ReachesBrandedRef>);
 static_assert(reaches_carrier<HoldsBrandedRef> && reaches_carrier<Carrier> && reaches_carrier<Holds<Carrier*>>);
 static_assert(reaches_carrier<Holds<Holds<Carrier>&>> && reaches_carrier<ReachesPhantom>);
