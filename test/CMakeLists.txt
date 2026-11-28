@@ -4822,6 +4822,21 @@ crucible_neg_compile_test(neg_crucible_context_key_proof_private
   "constexpr crucible::ContextKeyBrand::key_proof::key_proof\\(\\). is private within this context"
   "neg_crucible_context_key_proof_private\\.cpp:11:")
 
+# The proof of the key of a context names the Vigil as a friend, so a body in a
+# member of the Vigil mints a second key.  The key is a local of the body, and
+# the gate of the compiled scope reads only the captures.  Such a body still
+# changes no mode of the context of the Vigil:
+#   * neg_vigil_second_context_key_changes_the_mode: the scope gives its
+#     context only for a read.
+#   * neg_vigil_second_context_key_reaches_the_context: the context is a
+#     private member of the replay state of the Vigil.
+crucible_neg_compile_test(neg_vigil_second_context_key_changes_the_mode
+  "passing .const crucible::CrucibleContext. as .this. argument discards qualifiers"
+  "in call to .void crucible::CrucibleContext::deactivate\\(crucible::ContextKey&\\).")
+crucible_neg_compile_test(neg_vigil_second_context_key_reaches_the_context
+  "crucible::CrucibleContext crucible::Vigil::ReplayState::ctx_. is private within this context"
+  "neg_vigil_second_context_key_reaches_the_context\\.cpp:21:")
+
 # The bytes of an external slot are in the pool only for the time of a body, and
 # the scope owns their blocks for that time, so no read reads ended memory.
 #   * neg_crucible_context_external_blocks_named: the door takes the blocks by
