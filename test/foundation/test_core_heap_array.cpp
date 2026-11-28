@@ -114,8 +114,8 @@ static_assert(!writes_in_place<std::uint64_t> && reads_in_place<std::uint64_t>);
 // on_some.  At the count and past it, on_none runs, and no element changes.
 // A plain element has no writer in place: a body that only reads it takes
 // the const door, also on an array that is not const.  An empty array runs
-// on_none for each position.  The keyed holder of
-// test_core_keyed_array.cpp writes a plain element in place.
+// on_none for each position.  The holder Keyed of test_core_keyed.cpp writes
+// a plain element in place.
 void test_element_door_writes_in_place() {
     using Cell = ::foundation::core::Atomic<std::uint64_t>;
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;

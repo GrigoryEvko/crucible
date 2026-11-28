@@ -11,6 +11,8 @@
 //                       names the holders that it opens next
 //   a heap array        the element door, get, the loop, fill, replace and
 //                       take
+//   a masked array      the element door at a masked key, fill and the loop
+//                       over its view
 //   a typed callable    a body calls a closure that it captures by reference
 //   a data address      the element and the arm hold a RunAddress
 
@@ -246,6 +248,22 @@ void test_heap_array() {
     CRUCIBLE_FATAL_INVARIANT(given.size() == 1 && words.size() == 0);
 }
 
+// The doors of a local holder of a MaskedArray: the element door writes the
+// element at the masked key in place, and fill writes each element.
+void test_masked_array() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    struct SlotsBrand final {};
+    core::Keyed<core::MaskedArray<std::uint32_t>, SlotsBrand> table{core::mint_masked_array<std::uint32_t>(alloc, 8)};
+    table.with_masked(11, [](std::uint32_t& slot) noexcept { slot = 9; });
+    CRUCIBLE_FATAL_INVARIANT(table.at_masked(3) == 9 && table.at_masked(11) == 9 && table.at_masked(4) == 0);
+    table.fill(6);
+    std::uint32_t total = 0;
+    for (std::uint32_t const slot : table.view()) {
+        total += slot;
+    }
+    CRUCIBLE_FATAL_INVARIANT(total == 48);
+}
+
 // replace gives the holder the elements of a fresh array and ends the old
 // elements.  take gives the array back, and the holder is then empty and takes
 // new storage.  The end of a holder ends each element that it holds.
@@ -320,6 +338,7 @@ int main() {
     test_two_brands();
     test_nest_of_five();
     test_heap_array();
+    test_masked_array();
     test_replace_and_take();
     test_typed_callable_in_a_body();
     test_data_address_column();

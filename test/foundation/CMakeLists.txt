@@ -5301,11 +5301,6 @@ foundation_neg_compile_test(neg_core_lower_bound_float_key
 foundation_test(test_core_heap_array)
 foundation_test(test_core_fixed_heap_array)
 
-# A KeyedHeapArray and a KeyedMaskedArray lend an element in place, fill,
-# replace and take their storage only with the key of their brand.  A held
-# key of a class and the key of a mint each open them.
-foundation_test(test_core_keyed_array)
-
 # A holder Keyed owns a HeapArray, a MaskedArray or a FixedArray and the one
 # key of its frames.  Its doors take no key, and a body of a door reaches no
 # part of the holder.
