@@ -181,6 +181,54 @@ static_assert(!names_view_of_extent<0>, "no View of the fixed extent zero exists
 static_assert(std::is_same_v<decltype(View<int>{}.is_empty()), bool>);
 static_assert(noexcept(View<int>{}.is_empty()));
 
+// first and last give the first and the last element of a View as get gives
+// an element: an Option of a Ref for each extent, and no value for a View of
+// no element.
+static_assert(View<int const>{}.first().is_none() && View<int const>{}.last().is_none());
+static_assert(*single_view().first().expect("the View holds one element") == 7);
+static_assert(*single_view().last().expect("the View holds one element") == 7);
+static_assert(single_view().prefix_up_to(0).first().is_none() && single_view().prefix_up_to(0).last().is_none());
+static_assert(*detail::view_of_object_(single_value).first().expect("a fixed extent holds an element") == 7);
+static_assert(*detail::view_of_object_(single_value).last().expect("a fixed extent holds an element") == 7);
+template <class Found>
+constexpr bool is_option_of_ref_of_const_int = false;
+template <class Brand>
+constexpr bool is_option_of_ref_of_const_int<Option<Ref<int const, Brand>>> = true;
+static_assert(is_option_of_ref_of_const_int<decltype(single_view().first())>);
+static_assert(is_option_of_ref_of_const_int<decltype(single_view().last())>);
+static_assert(is_option_of_ref_of_const_int<decltype(single_view().get(0))>);
+static_assert(is_option_of_ref_of_const_int<decltype(detail::view_of_object_(single_value).first())>,
+              "a View of a fixed extent gives the Option too");
+static_assert(is_option_of_ref_of_const_int<decltype(detail::view_of_object_(single_value).last())>,
+              "a View of a fixed extent gives the Option too");
+static_assert(noexcept(single_view().first()) && noexcept(single_view().last()));
+
+// Each call gives a Ref of a fresh brand, and the Refs of first, of last and
+// of get at the same position reach one element.
+consteval bool first_and_last_reach_the_ends() {
+    FixedArray<int, 3> const numbers{4, 5, 6};
+    View<int const> const view{numbers.view()};
+    auto const first = view.first().expect("the View holds three elements");
+    auto const first_again = view.first().expect("the View holds three elements");
+    auto const last = view.last().expect("the View holds three elements");
+    auto const last_again = view.last().expect("the View holds three elements");
+    return *first == 4 && *last == 6 && !std::same_as<decltype(first), decltype(first_again)>
+        && !std::same_as<decltype(last), decltype(last_again)> && same_object(first, first_again)
+        && same_object(last, last_again) && same_object(first, view.get(0).expect("the first position"))
+        && same_object(last, view.get(2).expect("the last position")) && !same_object(first, last);
+}
+static_assert(first_and_last_reach_the_ends());
+
+// No caller names the brand of first or of last: the pack takes each explicit
+// argument, and the verb refuses a pack with an argument.
+struct NamedBrand final {};
+template <class Viewed>
+constexpr bool names_brand_of_first = requires(Viewed view) { view.template first<NamedBrand>(); };
+template <class Viewed>
+constexpr bool names_brand_of_last = requires(Viewed view) { view.template last<NamedBrand>(); };
+static_assert(!names_brand_of_first<View<int const>> && !names_brand_of_last<View<int const>>);
+static_assert(!names_brand_of_first<View<int, 4>> && !names_brand_of_last<View<int, 4>>);
+
 // fill in a constant evaluation keeps the loop.  Each case fills a run of
 // one element, through a View of a dynamic extent and of the fixed extent 1.
 template <class T>
@@ -505,8 +553,9 @@ static_assert(std::is_same_v<decltype(update_each(std::declval<ViewMut<int, Uniq
 // ── The closed surface ────────────────────────────────────────────────
 
 // The family list of plan section 11.4, with the names of the headers of
-// the family that are on main: element_type, extent and is_empty of a View,
-// capacity of an owner, raw, check and mask of an Index, rest of the chunks,
+// the family that are on main: element_type, extent, is_empty, first and last
+// of a View, capacity of an owner, raw, check and mask of an Index, rest of
+// the chunks,
 // prefix and suffix of a View of a fixed extent, is_at_end and remaining of a
 // cursor that a holder keeps between two calls, and get_mut of a ViewMut, the
 // writer of one element.  The niche of a View, of a TextView and of an Index
@@ -514,8 +563,8 @@ static_assert(std::is_same_v<decltype(update_each(std::declval<ViewMut<int, Uniq
 inline constexpr TextView region_names{
     "View ViewMut Index StaticIndex IndexRange BrandedIndex TextView CText FixedText GrowText HeapText FixedArray "
     "FixedList HeapArray HeapRing RingView FixedTable HeapTable Full Held LengthMismatch dynamic_extent "
-    "element_type brand_type extent capacity is_empty window split_at prefix prefix_up_to suffix get_mut indices index "
-    "parallel "
+    "element_type brand_type extent capacity is_empty first last window split_at prefix prefix_up_to suffix get_mut "
+    "indices index parallel "
     "check mask raw rest take take_first take_last expect_empty clear with_view with_element with_mut build_at "
     "append_self freeze is_at_end remaining set exchange update insert remove drain fill copy_from copy_window "
     "next_cyclic prev_cyclic Ranged lo hi constant narrow"};

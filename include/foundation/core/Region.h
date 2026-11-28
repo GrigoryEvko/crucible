@@ -18,6 +18,8 @@
 //
 //   size()            the count of elements
 //   is_empty()        true when the count is zero
+//   first(), last()   the first and the last element, as get(position) gives
+//                     an element, or no value for a View of no element
 //   for (x : view)    each element, with the count as the only bound
 //   window(o, c)      the c elements from o, or no value when they do not
 //                     fit: the one explicit branch of the family
@@ -398,9 +400,10 @@ class ArrayRefDoor;
 // The door of the Region family to the door of a Ref (the doors of the owners
 // above foundation/core/Ref.h).  Its members are private.  The invariant: a
 // run of the family holds count live elements from its first element, and
-// each brand is the fresh brand of a public call of get() or of enumerate(),
-// or the brand of the frame of a ViewMut.  element_at_ is the body of each
-// get of a run, and it compares the position with the count first.
+// each brand is the fresh brand of a public call of get(), first(), last() or
+// enumerate(), or the brand of the frame of a ViewMut.  element_at_ is the
+// body of each get of a run and of first() and last() of a View, and it
+// compares the position with the count first.
 // enumerate_stage_ builds the root stage of enumerate() over a whole View,
 // with the brand of the call of the verb.  View, ViewMut, and the stage and
 // the cursor of enumerate() are its friends.  The doors of Array.h and List.h
@@ -892,6 +895,27 @@ public:
         requires(sizeof...(Refused) == 0)
     [[nodiscard]] constexpr auto get(std::size_t position) const noexcept {
         return RegionRefDoor::element_at_<Fresh>(first_, size(), position);
+    }
+
+    // The first element, as an Option of a Ref with the fresh brand of the
+    // call, or no value for a View of no element: the form and the one
+    // compare of get(0).  A View of a fixed extent gives the Option too, and
+    // at(index<0>()) is its read with no check.  The pack refuses each
+    // explicit argument.
+    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
+        requires(sizeof...(Refused) == 0)
+    [[nodiscard]] constexpr auto first() const noexcept {
+        return RegionRefDoor::element_at_<Fresh>(first_, size(), 0);
+    }
+
+    // The last element, as first() gives the first one, or no value for a
+    // View of no element.  A count of zero gives the largest position, which
+    // is past each count, so the one compare of get() refuses it.
+    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
+        requires(sizeof...(Refused) == 0)
+    [[nodiscard]] constexpr auto last() const noexcept {
+        std::size_t const count = size();
+        return RegionRefDoor::element_at_<Fresh>(first_, count, count - 1);
     }
 
     // The walk of each element with its proven index, in order:
