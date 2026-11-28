@@ -81,7 +81,9 @@
 // Complexity: a walk is linear in the distinct pairs that the root reaches,
 // times the scan of the list, at compile time only.
 
+#include <foundation/Transfer.h>
 #include <foundation/core/TypeParts.h>
+#include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstddef>
@@ -507,4 +509,213 @@ template <class Predicate, class... Given>
     return ::foundation::core::detail::is_clear_root_(Predicate{std::meta::dealias(^^Given)...}, root, region, tests);
 }
 
+// The refusal of a root for which the first form of a walk of a gate and its
+// form on the walk engine give two verdicts.  The condition depends on Root
+// and is false for each root.
+template <std::meta::info Root, std::meta::info Given>
+consteval bool refuse_unequal_walks_() {
+    static_assert(Root == std::meta::info{},
+                  "the first form of a walk of a gate and its form on the walk engine give two verdicts for one "
+                  "root.  The next two messages name the root and the parameter of the walk");
+    static_assert(Root == std::meta::info{}, std::meta::display_string_of(Root));
+    static_assert(Root == std::meta::info{}, std::meta::display_string_of(Given));
+    return true;
+}
+
+template <std::meta::info Root, std::meta::info Given>
+inline constexpr bool refuses_unequal_walks_v = refuse_unequal_walks_<Root, Given>();
+
+// Stops the build with the names of the root and of the parameter of the walk
+// (refuse_unequal_walks_).
+consteval void stop_at_unequal_walks_(std::meta::info root, std::meta::info given) {
+    std::meta::info const arguments[] = {std::meta::reflect_constant(root), std::meta::reflect_constant(given)};
+    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^refuses_unequal_walks_v, arguments)));
+}
+
+// True when the class states brand as its member brand_type: a carrier of
+// the brand.  The one read of the members finds the alias by its name.
+// Complexity: linear in the members of the class, at compile time only.
+[[nodiscard]] consteval bool states_brand_(std::meta::info type, std::meta::info brand) {
+    if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) {
+        return false;
+    }
+    std::meta::info const alias =
+        ::foundation::reflect::member_named_in(type, std::meta::access_context::unprivileged(), "brand_type");
+    return alias != std::meta::info{} && std::meta::is_type_alias(alias) && std::meta::dealias(alias) == brand;
+}
+
+// The predicate "a value of the root reaches a writer of a target": a place
+// that is not const and whose type is a target.  A gate of a body door asks it
+// of the captures of the body, so the body can write no object of the target
+// through a capture.
+//
+// Targets
+//   holder  a place of this type is a hit, such as the arena of an epoch
+//   brand   a place whose type names the brand at a depth of its template
+//           arguments, or states it as its member brand_type, is a hit.  A
+//           place of the brand type itself holds no value and is no hit
+//   A null reflection asks nothing.
+//
+// Const rule
+//   C++ const is shallow.  A const place makes const only the parts that it
+//   holds by value, and not a mutable member.  The target of a pointer, of a
+//   reference and of a borrow keeps its own const, so a const pointer, a const
+//   reference to a Ref and a const Ref of an owner still reach the object of
+//   the owner as a writer.
+//
+// Regions
+//   writable   a place that is not const.  The hit test reads only this region
+//   read_only  a const place
+//   named      a type that the type of a writable place names in its template
+//              arguments.  It is a hit when it is the brand, and it lists its
+//              own type arguments.  The walk opens no class of this region
+//   owned      the bytes of the root itself: the root and each part that it
+//              holds by value, at each depth.  No place of this region is a
+//              hit.  A gate starts here when a value in the root is a
+//              different object than its target, such as a copy of an array in
+//              a body that builds a new array.  A gate starts in writable when
+//              a value in the root can hold what the gate keeps in, such as a
+//              Ref of an epoch
+//
+// What a node of writable, read_only or owned lists
+//   - A pointer gives its target, a function type its result and each
+//     parameter, and a pointer to member its class and its member type, each
+//     with its own const.
+//   - An array gives its element in its own region.  An array that the walk
+//     reaches through a reference or a pointer gives no element of a class
+//     type: it is a hit, so the gate fails closed there.
+//   - A class or a union gives each base and each member.  A part by value
+//     stays in the region of the class, a const member goes to read_only, and
+//     a mutable member to writable.  A part by value of a class in owned stays
+//     in owned.  A reference member gives its referent with its own const.  A
+//     borrow and an owner give their members too, so the target of their
+//     pointer keeps its own const.
+//   - A class can hold a value of a type argument with no member of that type,
+//     in its own bytes.  The walk reads the template arguments of a class only
+//     when the class states that it holds their values: by_arguments{} or
+//     payload_cell{} of foundation/Transfer.h.  A type argument of each other
+//     class can be a phantom type that the class holds no value of, such as
+//     the owner of a context.  The walk reads each argument of such a class,
+//     also an incomplete one, so it has no tag to skip.
+//
+// A class that the walk cannot read stops the build at the door of the engine,
+// and so does a root that reaches more nodes than the bound.
+struct ReachesWriter {
+    static constexpr WalkRegion writable = WalkRegion::first;
+    static constexpr WalkRegion read_only = WalkRegion::second;
+    static constexpr WalkRegion named = WalkRegion::third;
+    static constexpr WalkRegion owned = WalkRegion::fourth;
+
+    std::meta::info holder{};
+    std::meta::info brand{};
+
+    [[nodiscard]] static consteval WalkRegion region_of_const_(bool is_const) {
+        return is_const ? read_only : writable;
+    }
+
+    // The region of a part that a place of the region holds by value.  A part
+    // of the bytes of the root stays there.  Each other part is const when it
+    // is declared const or when its place is const.
+    [[nodiscard]] static consteval WalkRegion region_of_held_(WalkRegion place, bool is_const) {
+        if (place == owned) return owned;
+        return region_of_const_(is_const || place == read_only);
+    }
+
+    // True when the type of a writable place is the holder or states the brand.
+    [[nodiscard]] consteval bool is_target_(std::meta::info type) const {
+        if (holder != std::meta::info{} && type == holder) return true;
+        return brand != std::meta::info{} && type != brand && states_brand_(type, brand);
+    }
+
+    // Lists each type argument of a specialization in the region named.  A
+    // pointer, an array and a function type name nothing there.
+    static consteval void list_named_(TypeWalk& walk, std::meta::info type) {
+        namespace refl = ::foundation::reflect;
+        if (!std::meta::has_template_arguments(type)) return;
+        for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{type, false})) {
+            if (!argument.is_value_argument) walk.push_named(argument.type, named);
+        }
+    }
+
+    // Lists each component of a pointer, a function type, a pointer to member
+    // or a class that holds its arguments.  A component that is a reference, or
+    // one of a type that keeps its own const, takes the region of its own
+    // const.  Each other component is a value that its holder holds.
+    static consteval void list_components_(TypeWalk& walk, WalkNode const& node, bool keeps_own_const) {
+        namespace refl = ::foundation::reflect;
+        constexpr refl::SpecializationRead read = refl::SpecializationRead::Instantiating;
+        for (refl::TypeNode const& component : refl::argument_components_of(refl::TypeNode{node.type, false}, read)) {
+            bool const takes_own_const = keeps_own_const || component.was_reference;
+            walk.push_reached(component.type, takes_own_const ? region_of_const_(component.was_const)
+                                                              : region_of_held_(node.region, component.was_const));
+        }
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        namespace tr = ::foundation::transfer;
+        std::meta::info const type = node.type;
+        if (node.region == named) {
+            if (type == brand) return true;
+            list_named_(walk, type);
+            return false;
+        }
+        if (node.region == writable && is_target_(type)) return true;
+        if (std::meta::is_pointer_type(type) || std::meta::is_function_type(type)
+            || std::meta::is_member_pointer_type(type)) {
+            list_components_(walk, node, true);
+            return false;
+        }
+        if (std::meta::is_array_type(type)) {
+            std::meta::info const element = ::foundation::reflect::bare_type(std::meta::remove_all_extents(type));
+            if (!node.may_read && is_class_or_union_(element)) return true;
+            walk.push(WalkNode{element, std::meta::info{}, node.region, node.may_read});
+            return false;
+        }
+        if (!is_class_or_union_(type)) return false;
+        if (brand != std::meta::info{} && node.region == writable) list_named_(walk, type);
+        HeldRun const held = walk.held_parts(node);
+        if (walk.is_stopped()) return true;
+        if (tr::detail::states_by_arguments(type) || tr::detail::states(type, ^^tr::payload_cell)) {
+            list_components_(walk, node, false);
+        }
+        for (std::size_t index = 0; index < held.size(); ++index) {
+            TypePart const part = held[index];
+            if (part.has(PartFact::was_reference)) {
+                walk.push_reached(part.type, region_of_const_(part.has(PartFact::was_const)));
+            } else if (part.has(PartFact::is_mutable) && node.region != owned) {
+                walk.push_held(part, writable);
+            } else {
+                walk.push_held(part, region_of_held_(node.region, part.has(PartFact::was_const)));
+            }
+        }
+        return false;
+    }
+};
+
 }  // namespace foundation::core::detail
+
+namespace foundation::core {
+
+// A body that reaches no writer of a target: no capture of the body reaches a
+// place that is not const and whose type is a target (ReachesWriter).  The
+// first target is a holder, and the second one, when a gate gives it, is a
+// brand.  The gate reads the captures of the body and no call of it, as each
+// gate of foundation/core/DoorGates.h does, and it judges by type: a body that
+// reaches an object of the type of the target is refused, also when it is a
+// different object.
+//
+// The targets are named types, so the kept answer of each capture type hits at
+// each call of the gate with the same targets.  The answer of a closure is the
+// union of the kept answers of its captures.
+//
+// ReachesNoLoanKey of foundation/core/Frame.h is no instance of this gate, for
+// two causes.  Its target has a brand that is new at each call, so its kept
+// answer is the reach list of foundation/core/KeyWalk.h with no brand, and the
+// gate judges the brand from the list, where this gate keeps one answer for
+// each named target.  And the key walk has a rule of its own for the parts
+// that it follows, which is not the const rule of this walk.
+template <class Body, class... Targets>
+concept ReachesNoWriterOf =
+    detail::is_clear_named_root_<detail::ReachesWriter, Targets...>(^^Body, detail::ReachesWriter::writable);
+
+}  // namespace foundation::core

@@ -1019,18 +1019,6 @@ private:
 
 namespace detail {
 
-// True when the class states brand as its member brand_type: a carrier of
-// the brand.  The one read of the members finds the alias by its name.
-// Complexity: linear in the members of the class, at compile time only.
-[[nodiscard]] consteval bool states_brand_(std::meta::info type, std::meta::info brand) {
-    if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) {
-        return false;
-    }
-    std::meta::info const alias =
-        ::foundation::reflect::member_named_in(type, std::meta::access_context::unprivileged(), "brand_type");
-    return alias != std::meta::info{} && std::meta::is_type_alias(alias) && std::meta::dealias(alias) == brand;
-}
-
 // The count of the types that one walk of the gate of an epoch reads.  A
 // capture whose type reaches more types is a refusal, so the gate fails
 // closed and gives its reason, and the constant evaluation stays in its
@@ -1136,13 +1124,36 @@ concept EpochResult = std::is_void_v<Given>
                    || (HoldsNoBorrow<Given> && !detail::names_brand(^^Given, ^^EpochOf<Tag>)
                        && !detail::states_brand_(std::meta::dealias(^^std::remove_cvref_t<Given>), ^^EpochOf<Tag>));
 
+namespace detail {
+
+// The first form of the gate of the captures of an epoch body: the two walks
+// of reaches_writable_.
+template <class Body, class Tag>
+[[nodiscard]] consteval bool epoch_captures_by_step_() {
+    return !reaches_writable_(^^std::remove_cvref_t<Body>, ^^EpochOf<Tag>, GateTarget::brand)
+        && !reaches_writable_(^^std::remove_cvref_t<Body>, ^^EpochArena<Tag>, GateTarget::arena);
+}
+
+// The gate of the captures of an epoch body, from its two forms.  The answer
+// is the answer of ReachesNoWriterOf of foundation/core/TypeWalk.h for the
+// arena as the holder and the epoch brand as the brand.  A body with two
+// verdicts stops the build.
+template <class Body, class Tag>
+[[nodiscard]] consteval bool epoch_captures_() {
+    bool const on_walk = ReachesNoWriterOf<std::remove_cvref_t<Body>, EpochArena<Tag>, EpochOf<Tag>>;
+    if (epoch_captures_by_step_<Body, Tag>() != on_walk) {
+        stop_at_unequal_walks_(^^std::remove_cvref_t<Body>, ^^EpochOf<Tag>);
+    }
+    return on_walk;
+}
+
+}  // namespace detail
+
 // The captures of the body of an epoch of the tag: no capture reaches a place
 // that is not const of a type that can hold the epoch brand, and no capture
 // reaches the arena in a place that is not const (epochs above).
 template <class Body, class Tag>
-concept EpochCaptures =
-    !detail::reaches_writable_(^^std::remove_cvref_t<Body>, ^^EpochOf<Tag>, detail::GateTarget::brand)
-    && !detail::reaches_writable_(^^std::remove_cvref_t<Body>, ^^EpochArena<Tag>, detail::GateTarget::arena);
+concept EpochCaptures = detail::epoch_captures_<Body, Tag>();
 
 // The call of the body of an epoch of the tag: a call with the Epoch by
 // reference and no throw, of a callable that holds no linear value by value.

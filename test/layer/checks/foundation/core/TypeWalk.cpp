@@ -312,6 +312,139 @@ static_assert(names_brand_as_main<NamesArguments<int, NamesArguments<DeclaredTag
 static_assert(names_brand_as_main<NamesArguments<DeclaredTag, Other>>(false) && names_brand_as_main<int>(false));
 static_assert(names_brand_as_main<View<Needle>>(false));
 
+// The predicate ReachesWriter with a holder: a place that is not const and
+// whose type is Needle is a hit.  ReachesNoWriterOf starts at the root as a
+// place that is not const.
+template <class Root>
+inline constexpr bool reaches_writer = !ReachesNoWriterOf<Root, Needle>;
+static_assert(reaches_writer<Needle> && reaches_writer<HoldsNeedle> && reaches_writer<DerivesNeedle>);
+static_assert(reaches_writer<Holds<Needle*>> && reaches_writer<Holds<Needle&>> && reaches_writer<Holds<Needle[2]>>);
+static_assert(!reaches_writer<Other> && !reaches_writer<int> && !reaches_writer<Ring>);
+static_assert(!reaches_writer<Holds<Needle const*>> && !reaches_writer<Holds<Needle const&>>);
+// C++ const is shallow.  A const member is no writer, also in a place that is
+// not const.  A const place makes const only what it holds by value, and not a
+// mutable member, and not the target of a pointer or of a reference.
+static_assert(!reaches_writer<ConstNeedle> && !reaches_writer<Holds<ConstNeedle&>>);
+static_assert(!reaches_writer<Holds<HoldsNeedle const&>> && reaches_writer<Holds<MutableNeedle const&>>);
+static_assert(reaches_writer<Holds<Holds<Needle*> const&>> && reaches_writer<Holds<Holds<Needle&> const*>>);
+static_assert(!reaches_writer<Holds<Holds<Needle const*> const*>> && reaches_writer<Holds<HoldsNeedle**>>);
+// A borrow and an owner give their members, so the target of their pointer
+// keeps its own const, also behind a const reference.
+static_assert(reaches_writer<View<Needle>> && !reaches_writer<View<Needle const>>);
+static_assert(reaches_writer<Holds<Ref<Needle, CheckBrand> const&>> && !reaches_writer<Ref<Needle const, CheckBrand>>);
+static_assert(reaches_writer<Holds<Box<Needle> const&>> && reaches_writer<Holds<View<HoldsNeedle> const&>>);
+// A function type gives its result and each parameter, and a pointer to member
+// its class and its member type, each with its own const.
+static_assert(reaches_writer<Holds<void (*)(Needle&)>> && !reaches_writer<Holds<void (*)(Needle const&)>>);
+static_assert(reaches_writer<Holds<Needle (*)()>> && reaches_writer<Holds<Needle Other::*>>);
+static_assert(!reaches_writer<Holds<int Other::*>> && !reaches_writer<Holds<void (*)(Other&)>>);
+// An array that a class holds by value gives its element.  An array of a class
+// behind a reference or a pointer is a hit with no read of its element.
+static_assert(reaches_writer<Holds<Holds<Needle*>[2]>> && !reaches_writer<Holds<Other[2]>>);
+static_assert(reaches_writer<Holds<Other (&)[2]>> && reaches_writer<Holds<Other (*)[2]>>);
+static_assert(!reaches_writer<Holds<int (&)[2]>> && !reaches_writer<Holds<int (*)[2]>>);
+// A class gives its template arguments only when it states that it holds their
+// values.  An argument that it holds is const when its place is const, and an
+// argument that is a reference keeps its own const.
+template <class Value>
+struct[[= ::foundation::transfer::payload_cell{}]] CheckCell {
+    long raw = 0;
+};
+template <class Value>
+struct Phantom {
+    long raw = 0;
+};
+static_assert(reaches_writer<CheckCell<Needle>> && !reaches_writer<Phantom<Needle>>);
+static_assert(!reaches_writer<Holds<CheckCell<Needle> const&>> && reaches_writer<Holds<CheckCell<Needle&> const&>>);
+static_assert(reaches_writer<Holds<CheckCell<Needle*> const&>> && !reaches_writer<Holds<Phantom<Needle&>&>>);
+// A closure gives its captures: the answer is the union of their kept answers.
+[[nodiscard]] consteval bool closures_reach_writers() {
+    Needle needle{};
+    Needle const fixed{};
+    MutableNeedle const holder{};
+    Other other{};
+    auto by_reference = [&needle]() noexcept { return needle.value; };
+    auto by_copy = [needle]() noexcept { return needle.value; };
+    auto by_const_reference = [&fixed, &other]() noexcept { return fixed.value + other.value; };
+    auto through_mutable = [&holder]() noexcept { return holder.needle.value; };
+    auto of_nothing = []() noexcept {};
+    return reaches_writer<decltype(by_reference)> && reaches_writer<decltype(by_copy)>
+        && !reaches_writer<decltype(by_const_reference)> && reaches_writer<decltype(through_mutable)>
+        && !reaches_writer<decltype(of_nothing)>;
+}
+static_assert(closures_reach_writers());
+
+// The region owned: the bytes of the root itself are no hit.  Only a place
+// that the root reaches through a pointer, a reference or a borrow is one.
+template <class Root>
+inline constexpr bool reaches_outside_writer =
+    !is_clear_named_root_<ReachesWriter, Needle>(^^Root, ReachesWriter::owned);
+static_assert(!reaches_outside_writer<Needle> && !reaches_outside_writer<HoldsNeedle>);
+static_assert(!reaches_outside_writer<MutableNeedle> && !reaches_outside_writer<Holds<Needle[2]>>);
+static_assert(reaches_outside_writer<Holds<Needle&>> && reaches_outside_writer<Holds<Needle*>>);
+static_assert(reaches_outside_writer<Holds<Holds<Needle&>>> && reaches_outside_writer<Holds<HoldsNeedle* [2]>>);
+static_assert(reaches_outside_writer<View<Needle>> && !reaches_outside_writer<Holds<Needle const&>>);
+static_assert(!reaches_outside_writer<Holds<ConstNeedle&>> && reaches_outside_writer<Holds<MutableNeedle const&>>);
+
+// The predicate ReachesWriter with a brand: a place that is not const and
+// whose type names the brand in its template arguments, or states it as its
+// member brand_type, is a hit.  A place of the brand type itself is no hit.
+struct Carrier {
+    using brand_type = CheckBrand;
+    int value = 0;
+};
+struct SecondBrand final {};
+// Each holder is no specialization, so its own type names no brand.
+struct ReachesBrandedRef {
+    Ref<Needle, CheckBrand>& at;
+};
+struct HoldsBrandedRef {
+    Ref<Needle, CheckBrand> at;
+};
+struct ReachesBrand {
+    CheckBrand& at;
+};
+struct ReadsCarrier {
+    Carrier const& at;
+};
+struct ReadsBrandedRef {
+    Ref<Needle, CheckBrand> const& at;
+};
+struct ReadsRefOfCarrier {
+    Ref<Carrier, SecondBrand> const& at;
+};
+struct ReachesPhantom {
+    Phantom<CheckBrand>& at;
+};
+template <class Root>
+inline constexpr bool reaches_carrier = !ReachesNoWriterOf<Root, void, CheckBrand>;
+static_assert(reaches_carrier<Ref<Needle, CheckBrand>> && reaches_carrier<ReachesBrandedRef>);
+static_assert(reaches_carrier<HoldsBrandedRef> && reaches_carrier<Carrier> && reaches_carrier<Holds<Carrier*>>);
+static_assert(reaches_carrier<Holds<Holds<Carrier>&>> && reaches_carrier<ReachesPhantom>);
+// A specialization that names the brand at a depth is a hit as a root too.
+static_assert(reaches_carrier<Holds<CheckBrand&>> && reaches_carrier<Holds<Ref<Needle, CheckBrand> const&>>);
+static_assert(!reaches_carrier<CheckBrand> && !reaches_carrier<ReachesBrand> && !reaches_carrier<ReadsCarrier>);
+// A const reference to a Ref of the brand is no writer of the Ref, and it
+// still reaches the target of the Ref as a writer.
+static_assert(!reaches_carrier<ReadsBrandedRef> && reaches_carrier<ReadsRefOfCarrier>);
+static_assert(!reaches_carrier<Ref<Needle, SecondBrand>> && !reaches_carrier<HoldsNeedle>);
+// The region named gives the answer of names_brand of foundation/core/Choice.h
+// for each type: the type is the brand, or a specialization that names it at a
+// depth of its type arguments.  A pointer and an array name nothing.
+template <class Type>
+[[nodiscard]] consteval bool names_in_region_as_main(bool is_named) {
+    return run_walk_(ReachesWriter{std::meta::info{}, ^^CheckBrand}, ^^Type, ReachesWriter::named) == is_named
+        && names_brand(^^Type, ^^CheckBrand) == is_named;
+}
+static_assert(names_in_region_as_main<CheckBrand>(true) && names_in_region_as_main<Ref<Needle, CheckBrand>>(true));
+static_assert(names_in_region_as_main<NamesArguments<int, NamesArguments<DeclaredTag, CheckBrand>>>(true));
+static_assert(names_in_region_as_main<NamesArguments<CheckBrand const&, int>>(true));
+static_assert(names_in_region_as_main<NamesArguments<DeclaredTag, Other>>(false)
+              && names_in_region_as_main<int>(false));
+static_assert(names_in_region_as_main<View<Needle>>(false) && names_in_region_as_main<Holds<CheckBrand>>(true));
+static_assert(names_in_region_as_main<CheckBrand*>(false) && names_in_region_as_main<Holds<CheckBrand*>>(false));
+static_assert(names_in_region_as_main<CheckBrand[2]>(false) && names_in_region_as_main<Phantom<Holds<Other>>>(false));
+
 // The two walks of foundation/core/Array.h.  Each row is the verdict of the
 // walk of main 6f8217c93, also for the shapes that the walk of main does not
 // read: a View or a Ref of a specialization that holds the array, an array of

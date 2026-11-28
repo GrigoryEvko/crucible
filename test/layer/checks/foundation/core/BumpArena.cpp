@@ -602,6 +602,25 @@ using ConstRefKeepingBody = decltype([](Ref<KeptRef, Family> const& kept, Alloc 
     return [&kept, alloc](MemberEpoch& epoch) noexcept { *kept = some(epoch.make<int>(alloc, 1)); };
 }(std::declval<Ref<KeptRef, Family> const&>(), std::declval<Alloc>()));
 static_assert(!EpochCaptures<ConstRefKeepingBody, Member>);
+// A const reference to a place that can hold the epoch brand is no writer of
+// it.  A mutable member of that place is one.  A body that holds such a place
+// by value is refused too, because the body itself outlives the epoch.
+using ConstKeptBody = decltype([](KeptRef const& kept) noexcept {
+    return [&kept](MemberEpoch&) noexcept { return kept.is_some(); };
+}(std::declval<KeptRef const&>()));
+static_assert(EpochCaptures<ConstKeptBody, Member>);
+struct MutableKept {
+    using brand_type = EpochOf<Member>;
+    mutable KeptRef kept{};
+};
+using MutableKeptBody = decltype([](MutableKept const& holder) noexcept {
+    return [&holder](MemberEpoch&) noexcept { return holder.kept.is_some(); };
+}(std::declval<MutableKept const&>()));
+static_assert(!EpochCaptures<MutableKeptBody, Member>);
+using ValueKeptBody = decltype([](KeptRef kept) noexcept {
+    return [kept](MemberEpoch&) noexcept { return kept.is_some(); };
+}(std::declval<KeptRef>()));
+static_assert(!EpochCaptures<ValueKeptBody, Member>);
 
 // The result of an epoch holds no borrow and names no epoch brand.
 using RefResult = decltype(std::declval<MemberEpoch&>().make<int>(std::declval<Alloc>(), 1));
