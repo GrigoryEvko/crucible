@@ -3,7 +3,10 @@
 #include <fixy/os/LockedMmap.h>
 
 #include <foundation/Linear.h>
+#include <foundation/core/LendTable.h>
+#include <foundation/core/Owner.h>
 
+#include <concepts>
 #include <type_traits>
 
 namespace fixy::mmap::detail::locked_mmap_invariants {
@@ -121,5 +124,25 @@ using ForeignRefusal = ForeignMapRefusal<ProbeRegion, prot::ReadWrite, share::Sh
 static_assert(::foundation::linear::is_linear_type(^^ForeignRefusal));
 static_assert(::foundation::core::ErrorValue<ForeignRefusal>);
 static_assert(::foundation::core::ErrorValue<ReleaseRefusal>);
+
+// The row of LockedMmap in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).
+//   gives out                      nothing: with_read and with_write lend the
+//                                  region to a body
+//   doors that end, move or free   end_lock, which gives ReadersLive while a
+//                                  share or a lease is out
+//   mark                           none
+//   step                           run_time_guard
+//   rule                           agrees
+template <class Owner>
+concept GivesMappingOut = requires(Owner& owner) { owner.data(); } || requires(Owner& owner) { owner.view(); };
+template <class Owner>
+concept EndsItsLock = requires(Owner& owner, AllRowsCtx const& ctx) {
+    { owner.end_lock(ctx) } -> std::same_as<::foundation::core::Result<typename Owner::ended_type, ReadersLive>>;
+};
+static_assert(!::foundation::core::GivesBorrowOut<Locked> && !GivesMappingOut<Locked>);
+static_assert(GivesMappingOut<Mapping> && EndsItsLock<Locked>);
+static_assert(!::foundation::core::states_mark<Locked, ^^::foundation::core::owns_its_storage>
+              && !::foundation::core::states_mark<Locked, ^^::foundation::core::keeps_its_blocks>);
 
 }  // namespace fixy::mmap::detail::locked_mmap_invariants

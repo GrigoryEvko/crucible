@@ -8,10 +8,13 @@
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/LendTable.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/TypeParts.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace fixy::handle {
 
@@ -62,6 +65,18 @@ static_assert(transfer::Sendable<Lazy<Words>> && transfer::Shareable<Lazy<Words>
 static_assert(!transfer::Sendable<Lazy<StaysOnItsThread>> && transfer::Shareable<Lazy<StaysOnItsThread>>);
 static_assert(!transfer::Synchronized<Lazy<std::uint64_t>>
               && !transfer::Synchronized<Lazy<core::Atomic<std::uint64_t>>>);
+
+// The row of Once in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).  A Once holds
+// one state byte and no storage that a caller can name.
+//   gives out                      nothing
+//   doors that end, move or free   none
+//   mark                           none
+//   step                           no_borrow
+//   rule                           agrees
+static_assert(!core::GivesBorrowOut<Once>);
+static_assert(!core::states_mark<Once, ^^core::owns_its_storage> && !core::states_mark<Once, ^^core::keeps_its_blocks>);
+static_assert(!std::is_move_constructible_v<Once> && !std::is_copy_constructible_v<Once>);
 
 }  // namespace
 

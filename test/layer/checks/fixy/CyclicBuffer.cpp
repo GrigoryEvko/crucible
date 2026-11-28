@@ -2,6 +2,10 @@
 
 #include <fixy/CyclicBuffer.h>
 
+#include <foundation/core/LendTable.h>
+#include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/Owner.h>
+
 namespace fixy {
 
 namespace detail::cyclic_buffer_self_test {
@@ -132,6 +136,37 @@ static_assert(!std::is_copy_assignable_v<KeyedRing<int>> && !std::is_move_assign
 template <typename Ring>
 concept GivesAReference = requires(Ring& ring) { ring.recent(0); } || requires(Ring& ring) { ring.claim(); };
 static_assert(!GivesAReference<CB8>);
+
+// The rows of CyclicBuffer in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).
+//                                  a ring of Unkeyed        a keyed ring
+//   gives out                      nothing: with_slot and   nothing: with_slot,
+//                                  update lend one element  with_claim and
+//                                  to a body                with_fresh_claim
+//   doors that end, move or free   push, push_new and       the same doors, and
+//                                  pass_slot write a slot   each takes the key
+//                                  in place
+//   mark                           none                     none
+//   step                           flow_kind                key_or_frame
+//   rule                           agrees                   agrees
+template <typename Ring>
+concept LendsASlotToBody =
+    requires(Ring const& ring, Index<8> slot) { ring.with_slot(slot, [](int const&) noexcept {}); };
+template <typename Ring>
+concept PushesWithNoKey = requires(Ring& ring) { ring.push(0); };
+template <typename Ring>
+concept PushesWithItsKey = requires(Ring& ring, ::foundation::core::LoanKey<CheckBrand>& key) { ring.push(key, 0); };
+static_assert(!::foundation::core::GivesBorrowOut<CB8> && !::foundation::core::GivesBorrowOut<KeyedRing<int>>);
+static_assert(LendsASlotToBody<CB8> && !LendsASlotToBody<KeyedRing<int>>);
+static_assert(PushesWithNoKey<CB8> && !PushesWithNoKey<KeyedRing<int>>);
+static_assert(PushesWithItsKey<KeyedRing<int>> && !PushesWithItsKey<CB8>);
+using ::foundation::core::states_mark;
+static_assert(!states_mark<CB8, ^^::foundation::core::owns_its_storage>
+              && !states_mark<CB8, ^^::foundation::core::keeps_its_blocks>);
+static_assert(!states_mark<KeyedRing<int>, ^^::foundation::core::owns_its_storage>
+              && !states_mark<KeyedRing<int>, ^^::foundation::core::keeps_its_blocks>);
+static_assert(!states_mark<CB8, ^^::foundation::core::loan_key_mark>
+              && states_mark<KeyedRing<int>, ^^::foundation::core::loan_key_mark>);
 
 }  // namespace detail::cyclic_buffer_self_test
 

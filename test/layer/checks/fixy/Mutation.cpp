@@ -6,8 +6,12 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/LendTable.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/SegmentList.h>
+
+#include <cstdint>
 
 namespace fixy {
 
@@ -179,5 +183,40 @@ static_assert(sizeof(AtomicMonotonic<uint64_t>) >= 64, "AtomicMonotonic occupies
                                                        "sharing a line with any field touched on the "
                                                        "producer/consumer hot path.");
 static_assert(sizeof(AtomicMonotonic<uint32_t>) >= 64);
+
+// The row of AppendOnly in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).
+//   gives out                      operator[], front, back, peek
+//   doors that end, move or free   none (append keeps each element in its
+//                                  place, and drain takes an rvalue)
+//   mark                           none
+//   step                           flow_kind
+//   rule                           agrees
+// The SegmentList that a log holds states the two storage marks.  The class
+// AppendOnly states none, so its step is the flow kinds.
+namespace detail::append_only_lend_row {
+
+namespace core = ::foundation::core;
+using Log = AppendOnly<std::uint64_t>;
+
+template <class Owner>
+concept GivesElementsOut = requires(Owner const& owner) {
+    owner[0];
+    owner.front();
+    owner.back();
+    owner.peek();
+};
+template <class Owner>
+concept DrainsAnLvalue = requires(Owner& owner) { owner.drain(); };
+template <class Owner>
+concept DrainsAnRvalue = requires(Owner&& owner) { static_cast<Owner&&>(owner).drain(); };
+
+static_assert(!core::GivesBorrowOut<Log> && GivesElementsOut<Log>);
+static_assert(DrainsAnRvalue<Log> && !DrainsAnLvalue<Log>);
+static_assert(!core::states_mark<Log, ^^core::owns_its_storage> && !core::states_mark<Log, ^^core::keeps_its_blocks>);
+static_assert(core::states_mark<core::SegmentList<std::uint64_t>, ^^core::owns_its_storage>
+              && core::states_mark<core::SegmentList<std::uint64_t>, ^^core::keeps_its_blocks>);
+
+}  // namespace detail::append_only_lend_row
 
 }  // namespace fixy

@@ -4,6 +4,8 @@
 
 #include <foundation/Linear.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/LendTable.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
 
 namespace fixy {
@@ -243,5 +245,31 @@ static_assert(std::is_same_v<decltype(std::declval<OR_int_a_branded>().release()
                              ::foundation::permissions::Permission<test_tag_a, brand_a>>);
 
 }  // namespace detail::owned_region_self_test
+
+// The row of OwnedRegion in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).
+//   gives out                      cspan
+//   doors that end, move or free   none (release takes an rvalue)
+//   mark                           none
+//   step                           flow_kind
+//   rule                           agrees
+namespace detail::owned_region_lend_row {
+
+namespace core = ::foundation::core;
+using Region = OwnedRegion<int, owned_region_test_tag>;
+
+template <class Owner>
+concept GivesSpanOut = requires(Owner const& owner) { owner.cspan(); };
+template <class Owner>
+concept ReleasesAnLvalue = requires(Owner& owner) { owner.release(); };
+template <class Owner>
+concept ReleasesAnRvalue = requires(Owner&& owner) { static_cast<Owner&&>(owner).release(); };
+
+static_assert(!core::GivesBorrowOut<Region> && GivesSpanOut<Region>);
+static_assert(ReleasesAnRvalue<Region> && !ReleasesAnLvalue<Region>);
+static_assert(!core::states_mark<Region, ^^core::owns_its_storage>
+              && !core::states_mark<Region, ^^core::keeps_its_blocks>);
+
+}  // namespace detail::owned_region_lend_row
 
 }  // namespace fixy

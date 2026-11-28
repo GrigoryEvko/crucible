@@ -15,15 +15,24 @@
 //   LendStep in each owner.  The first steps are facts of a type.  The plugin
 //   holds the flow kinds, and the last step is a check at run time.
 //
-// This header holds the words only.  It includes no owner header, and no
-// owner header includes it.  The table is in the check file of this header,
+// This header holds the words and the read of a mark.  It includes no owner
+// header, and no owner header includes it.  The table is in the check file of this header,
 // test/layer/checks/foundation/core/LendTable.cpp: one row for each owner
 // kind, with one instance of the owner that the checks read.
 
+#include <foundation/reflect/Annotation.h>
+
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 
 namespace foundation::core {
+
+// True when the class of Owner states the mark, such as a storage mark of
+// foundation/core/Owner.h or the mark of a keyed owner.  The read goes
+// through each alias of the class.
+template <class Owner, std::meta::info Mark>
+inline constexpr bool states_mark = ::foundation::reflect::carries_annotation(std::meta::dealias(^^Owner), Mark);
 
 // What an owner gives to the scope of its caller.
 enum class LendClass : std::uint8_t {

@@ -2,6 +2,11 @@
 
 #include <fixy/os/OwnedMmap.h>
 
+#include <foundation/core/LendTable.h>
+#include <foundation/core/Owner.h>
+
+#include <cstddef>
+
 namespace fixy {
 
 namespace detail::owned_mmap_self_test {
@@ -215,5 +220,29 @@ static_assert(mmap::RingTicket::check(std::uint64_t{1} << 62U).is_none());
 static_assert(mmap::RingTicket::check((std::uint64_t{1} << 62U) - 1).is_some());
 
 }  // namespace detail::owned_mmap_self_test
+
+// The row of OwnedMmap in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).
+//   gives out                      data, view<T>, view_at<T>
+//   doors that end, move or free   none (release takes an rvalue)
+//   mark                           none
+//   step                           flow_kind
+//   rule                           agrees
+namespace detail::owned_mmap_lend_row {
+
+namespace core = ::foundation::core;
+using Mapped = owned_mmap_self_test::BrandedSmoke;
+
+template <class Owner>
+concept GivesMappingOut = requires(Owner const& owner) {
+    owner.data();
+    owner.template view<std::byte const>();
+};
+
+static_assert(!core::GivesBorrowOut<Mapped> && GivesMappingOut<Mapped>);
+static_assert(!core::states_mark<Mapped, ^^core::owns_its_storage>
+              && !core::states_mark<Mapped, ^^core::keeps_its_blocks>);
+
+}  // namespace detail::owned_mmap_lend_row
 
 }  // namespace fixy
