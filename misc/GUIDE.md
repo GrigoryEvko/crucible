@@ -1824,7 +1824,7 @@ gets its row from one of three sources: an edge in
 member, or the row of its `parent_type`. A tag with no row has no mint. A tag
 with a non-empty row needs a context that admits the row at each mint and
 transfer (`mint_permission_root(ctx)`, the split and combine mints,
-`mint_permission_share`, `permission_handoff`, `SharedPermissionPool::lend` and
+`mint_permission_share`, `admit_permission`, `SharedPermissionPool::lend` and
 `try_upgrade`, and `mint_permission_fork`). The forms without a context work
 only for a tag whose row is `Row<>`. Canonical row-bearing tags:
 `DiskSpilledRegionTag -> Row<IO, Block>`, `HugePageTag -> Row<IO>`,

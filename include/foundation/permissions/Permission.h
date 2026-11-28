@@ -1227,13 +1227,6 @@ template <typename Tag, typename Brand, ::foundation::effects::IsExecCtx Ctx>
     return std::move(perm);
 }
 
-template <typename Tag, typename Brand, ::foundation::effects::IsExecCtx Ctx>
-    requires CtxAdmitsPermission<Tag, Ctx>
-[[nodiscard]] constexpr Permission<Tag, Brand> permission_handoff(Ctx const& ctx,
-                                                                  Permission<Tag, Brand>&& perm) noexcept {
-    return admit_permission(ctx, std::move(perm));
-}
-
 template <typename L, typename R, typename... Args>
     requires PermissionSplitArgs<L, R, Args...>
 [[nodiscard]] constexpr ::foundation::core::Record<Permission<L, detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>,

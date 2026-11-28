@@ -1767,13 +1767,10 @@ foundation_neg_compile_test(neg_federation_admission_key_outside_admission
   ".constexpr foundation::permissions::federation_admission_key::federation_admission_key\\(\\). is private within this context"
   "foundation/permissions/FederationDoor\\.h:[0-9]+:[0-9]+: note: declared private here")
 
-# The admission and the handoff each refuse a context that does not
-# admit the tag's row, at their own door.
+# The admission refuses a context that does not admit the row of the tag, at
+# its own door.
 foundation_neg_compile_test(neg_permission_admit_ctx_refuses_row
   "no matching function for call to .admit_permission\\(foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg"
-  "required for the satisfaction of .CtxAdmitsPermission<Tag, Ctx>. \\[with Tag = <unnamed>::NeedsIo")
-foundation_neg_compile_test(neg_permission_handoff_ctx_refuses_row
-  "no matching function for call to .permission_handoff\\(foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg"
   "required for the satisfaction of .CtxAdmitsPermission<Tag, Ctx>. \\[with Tag = <unnamed>::NeedsIo")
 
 # ── The checks in the bodies of split and combine ─────────────────────

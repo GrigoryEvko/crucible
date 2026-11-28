@@ -218,8 +218,8 @@ void test_permission_row_compile() {
     TestRunnerCtx test_ctx{::foundation::effects::testing::test()};
     CRUCIBLE_TEST_ASSERT(test_ctx, std::move(value).value_or(0) == 7);
     auto disk = perm::mint_permission_root<DiskSpilled>(test_ctx);
-    auto handed = perm::permission_handoff(test_ctx, std::move(disk));
-    ::foundation::linear::drop(std::move(handed));
+    auto admitted = perm::admit_permission(test_ctx, std::move(disk));
+    ::foundation::linear::drop(std::move(admitted));
 
     using RowWhole = permission_row_compile_tags::Whole;
     using RowLeft = permission_row_compile_tags::IoChild;
