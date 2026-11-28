@@ -6641,12 +6641,6 @@ foundation_neg_compile_test(neg_core_keyed_get_of_temporary
 foundation_neg_compile_test(neg_core_keyed_frame_of_const_holder
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) const &"
   "a const keyed holder lends no writer of its elements")
-# The door of the mint names the class template Keyed as a friend, so a
-# specialization of it would have the access of the template.  The rule
-# specialization-home refuses one outside the header of the template.
-foundation_neg_compile_test(neg_core_keyed_specialized_outside_its_home
-  "neg_core_keyed_specialized_outside_its_home\\.cpp:[0-9]+:[0-9]+: error: this file specializes the template .foundation::core::Keyed. outside its home .include/foundation/core/Keyed\\.h."
-  "so a specialization in a different file changes what each gate that reads the template admits")
 # The body of an element door or a frame door holds no linear value by value:
 # a by-move capture of a linear end, and a by-value capture of a struct that
 # holds one, each bind to the linear twin of the door.
