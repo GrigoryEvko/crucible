@@ -2702,9 +2702,8 @@ template <class... Refused, class Owner, class Body, ::foundation::brand::IsBran
     requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ArrayFrameOwner<Owner> && FrameGates<Body>
 void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_FRAME_BODY_REFUSAL);
 template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>)
-             && ArrayFrameOwner<Owner>
-             && LinearFrameBody<Body, typename Owner::element_type, Fresh, detail::frame_extent_v<Owner>>
+    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ArrayFrameOwner<Owner>
+              && LinearFrameBody<Body, typename Owner::element_type, Fresh, detail::frame_extent_v<Owner>>
 void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A named array stays with the caller while the body runs, so the body could

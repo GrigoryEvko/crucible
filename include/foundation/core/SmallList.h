@@ -451,9 +451,8 @@ template <class... Refused, class Owner, class Body, ::foundation::brand::IsBran
               && FrameGates<Body>
 void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_FRAME_BODY_REFUSAL);
 template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>)
-             && ::foundation::reflect::IsInstanceOf<Owner, ^^SmallList>
-             && LinearFrameBody<Body, typename Owner::element_type, Fresh>
+    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ::foundation::reflect::IsInstanceOf<Owner, ^^SmallList>
+              && LinearFrameBody<Body, typename Owner::element_type, Fresh>
 void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A named list stays with the caller while the body runs, so the body could
