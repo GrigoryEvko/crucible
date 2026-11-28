@@ -5339,6 +5339,11 @@ foundation_neg_compile_test(neg_core_owner_state_mark_no_release
 # time, and the model of a FixedArray and a count agrees with each step.
 foundation_test(test_core_list)
 
+# The verdict of each door of an owner on the code of an element, by the std
+# traits and by MoveRunsCode, EndRunsCode and AssignRunsCode: each row is one
+# element shape, and it holds at compile time.
+foundation_test(test_core_element_code_verdicts)
+
 # The count of the lends of an owner: the lends nest, and a word of one byte
 # ends the process at the lend that it cannot count.  A lend comes from a named
 # count, and it does not copy.
