@@ -93,6 +93,10 @@
 //   destructor can clear the list, or set, take or remove an element of it.
 //   The copy of update holds no slot, so a body that ends the element through a
 //   second name ends the process when the door puts the copy back.
+//   A door has the check of the count only for an element whose move, end or
+//   assignment can be code of the caller (MoveRunsCode, EndRunsCode and
+//   AssignRunsCode of foundation/core/Owner.h).  An int, a Box of an int and a
+//   sealed class such as a Ref have none.
 //
 // A slot past size() holds no element: no code reads it, and the destructor
 // ends only the elements below size().  A list of a trivially copyable
@@ -110,6 +114,7 @@
 #include <foundation/core/Frame.h>
 #include <foundation/core/Full.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/reflect/Instance.h>
@@ -277,13 +282,24 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     // loses no value that the program can still use.
     [[= ::foundation::linear::drop_door{}]] static constexpr void end_slot_(T& element) noexcept { element.~T(); }
 
-    // True when the move, the end, or one of the move, the end and the
-    // assignment of an element can be code of the caller.  A check of the count
-    // has no code for an element with none.
-    static constexpr bool runs_move_code_ = !std::is_trivially_move_constructible_v<T>;
-    static constexpr bool runs_end_code_ = !std::is_trivially_destructible_v<T>;
+    // True when an element takes a new value by a nothrow assignment.  Then a
+    // slot holds an element at each step of a value door.  An assignment over
+    // a linear element drops it with no door, so a linear element ends and
+    // starts in its slot.
+    static constexpr bool is_assigned_in_place_ =
+        std::is_nothrow_move_assignable_v<T> && !::foundation::linear::is_linear_type(^^T);
+
+    // True when the move, the end, or one of the events of a value door can be
+    // code of the caller (MoveRunsCode, EndRunsCode and AssignRunsCode of
+    // foundation/core/Owner.h).  A value door assigns only an element that it
+    // assigns in place, so the assignment of each other element is no event of
+    // a door.  A check of the count has no code for an element with no such
+    // code, also when its move or its end is not trivial, as for a Box of an
+    // int.
+    static constexpr bool runs_move_code_ = MoveRunsCode<T>;
+    static constexpr bool runs_end_code_ = EndRunsCode<T>;
     static constexpr bool runs_element_code_ =
-        runs_move_code_ || runs_end_code_ || !std::is_trivially_move_assignable_v<T>;
+        runs_move_code_ || runs_end_code_ || (is_assigned_in_place_ && AssignRunsCode<T>);
 
     // Ends the process when the code of an element changed the count while a
     // door of the list worked on an element.  RunsCode is true when the door
@@ -349,16 +365,13 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
         }
         require_count_<runs_move_code_>(0);
         source.template require_count_<runs_move_code_>(count);
-        count_ = source.count_;
+        // The count of the loop, and no second read of the source: the compare
+        // above holds the two equal where a move runs code, and no code changes
+        // the source where it runs none.  With one value the compiler knows
+        // that the slots below the count of this list are started.
+        count_ = static_cast<detail::IndexWord<N>>(count);
         source.end_each_();
     }
-
-    // True when an element takes a new value by a nothrow assignment.  Then a
-    // slot holds an element at each step of a value door.  An assignment over
-    // a linear element drops it with no door, so a linear element ends and
-    // starts in its slot.
-    static constexpr bool is_assigned_in_place_ =
-        std::is_nothrow_move_assignable_v<T> && !::foundation::linear::is_linear_type(^^T);
 
     // Starts value as the element of the free slot.
     constexpr void start_slot_(std::size_t slot, T&& value) noexcept {
@@ -681,7 +694,10 @@ public:
         if (count_ == 0) {
             return Option<T>{none};
         }
-        if constexpr (runs_move_code_ || runs_end_code_) {
+        // The short arm calls no end of the moved-from element, so it takes only
+        // an element whose end does nothing.  Its move runs after the count drops
+        // the element, so it runs no code of the caller.
+        if constexpr (runs_move_code_ || !std::is_trivially_destructible_v<T>) {
             std::size_t const count = size();
             Option<T> result = Option<T>::some(static_cast<T&&>(*slots_.slot(count - 1)));
             require_count_<runs_move_code_>(count);

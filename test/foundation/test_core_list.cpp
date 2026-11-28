@@ -514,6 +514,139 @@ void test_an_append_from_a_destructor_ends_the_process() {
         list_changed_report);
 }
 
+// An element whose move and end are trivial and whose move assignment is
+// written.  The assignment clears the list that a door writes.
+struct Assigning final {
+    int label = 0;
+    Assigning() noexcept = default;
+    Assigning(Assigning&&) noexcept = default;
+    Assigning& operator=(Assigning&& other) noexcept;
+    Assigning(Assigning const&) = delete("the test needs an element that moves only");
+    Assigning& operator=(Assigning const&) = delete("the test needs an element that moves only");
+};
+
+constinit FixedList<Assigning, 4> assigned_list{};
+constinit bool is_clear_at_assignment = false;
+
+Assigning& Assigning::operator=(Assigning&& other) noexcept {
+    label = other.label;
+    if (is_clear_at_assignment) {
+        is_clear_at_assignment = false;
+        assigned_list.clear();
+    }
+    return *this;
+}
+
+// The move and the end of the element run no code, and its assignment is code
+// of the caller (AssignRunsCode of foundation/core/Owner.h).  So a value door
+// keeps its check of the count, and an assignment that changes the list ends
+// the process.
+void test_an_assignment_that_changes_the_list_ends_the_process() {
+    static_assert(std::is_trivially_move_constructible_v<Assigning> && std::is_trivially_destructible_v<Assigning>);
+    static_assert(!::foundation::core::MoveRunsCode<Assigning> && !::foundation::core::EndRunsCode<Assigning>);
+    static_assert(::foundation::core::AssignRunsCode<Assigning>);
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            static_cast<void>(assigned_list.append(Assigning{}).expect("the list has room"));
+            static_cast<void>(assigned_list.append(Assigning{}).expect("the list has room"));
+            is_clear_at_assignment = true;
+            assigned_list.set(::foundation::core::index<1>(), Assigning{});
+        },
+        list_changed_report);
+}
+
+// A sealed element: its assignment is the written assignment of the byte seal,
+// which does nothing.
+struct Stamp final {
+    std::uint64_t word = 0;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// The elements of the test below: how to make one from a number, and how to
+// read its number.
+struct StampElements final {
+    using Element = Stamp;
+    [[nodiscard]] static Element make(std::uint64_t value) noexcept { return Stamp{.word = value}; }
+    [[nodiscard]] static std::uint64_t read(Element const& element) noexcept { return element.word; }
+};
+struct BoxElements final {
+    using Element = ::foundation::core::Box<std::uint64_t>;
+    [[nodiscard]] static Element make(std::uint64_t value) noexcept {
+        return ::foundation::core::mint_box<std::uint64_t>(::foundation::effects::testing::test().alloc, value);
+    }
+    [[nodiscard]] static std::uint64_t read(Element const& element) noexcept {
+        return ::foundation::core::with_view(element, [](std::uint64_t const& value) noexcept { return value; });
+    }
+};
+
+// The property of the value doors for an element whose move, end and assignment
+// run no code of a caller: a sealed class, and an owner on the core, whose move
+// and end are not trivial.  A list has no check of the count for such an
+// element.  For random inserts, sets, exchanges, removes and takes, the list
+// holds the elements of the model, in order, and the object of each Box ends one
+// time, which the sanitizer checks.
+template <class Elements>
+void test_value_doors_of_an_element_that_runs_no_code() {
+    using Element = typename Elements::Element;
+    static_assert(!::foundation::core::MoveRunsCode<Element> && !::foundation::core::EndRunsCode<Element>);
+    static_assert(!::foundation::core::AssignRunsCode<Element> && !std::is_trivially_move_assignable_v<Element>);
+    constexpr std::size_t capacity = 8;
+    using Slot = Index<capacity>;
+    ::crucible::test::PhiloxStream stream{0x2F3E4D5C6B7A8998u};
+    FixedList<Element, capacity> list;
+    FixedArray<std::uint64_t, capacity> model{};
+    std::size_t count = 0;
+    auto const slot_of = [](std::size_t position) noexcept {
+        return Slot::check(position).expect("the position is below the capacity");
+    };
+    for (int step = 0; step < 4096; ++step) {
+        std::uint64_t const value = stream.next_wide();
+        std::uint64_t const door = stream.below(6);
+        if (door < 2) {
+            if (count == capacity) {
+                CRUCIBLE_FATAL_INVARIANT(list.insert(slot_of(0), Elements::make(value)).is_err());
+                continue;
+            }
+            std::size_t const position = stream.below(static_cast<std::uint32_t>(count + 1));
+            list.insert(slot_of(position), Elements::make(value)).expect("the list has room");
+            for (std::size_t later = count; later != position; --later)
+                model.set(slot_of(later), model.at(slot_of(later - 1)));
+            model.set(slot_of(position), value);
+            ++count;
+        } else if (count != 0) {
+            Slot const slot = slot_of(stream.below(static_cast<std::uint32_t>(count)));
+            if (door == 2) {
+                list.set(slot, Elements::make(value));
+                model.set(slot, value);
+            } else if (door == 3) {
+                Element const held = list.exchange(slot, Elements::make(value));
+                CRUCIBLE_FATAL_INVARIANT(Elements::read(held) == model.exchange(slot, value));
+            } else if (door == 4) {
+                Element const taken = list.remove(slot).expect("the list holds the element");
+                CRUCIBLE_FATAL_INVARIANT(Elements::read(taken) == model.at(slot));
+                --count;
+                for (std::size_t later = slot.raw(); later != count; ++later)
+                    model.set(slot_of(later), model.at(slot_of(later + 1)));
+            } else {
+                Element const taken = list.take_last().expect("the list holds an element");
+                --count;
+                CRUCIBLE_FATAL_INVARIANT(Elements::read(taken) == model.at(slot_of(count)));
+            }
+        }
+        CRUCIBLE_FATAL_INVARIANT(list.size() == count);
+        std::size_t position = 0;
+        for (Element const& element : list) {
+            CRUCIBLE_FATAL_INVARIANT(Elements::read(element) == model.at(slot_of(position)));
+            ++position;
+        }
+    }
+    FixedList<Element, capacity> moved{std::move(list)};
+    CRUCIBLE_TEST_ASSERT(kTest, moved.size() == count);
+    moved.clear();
+    CRUCIBLE_TEST_ASSERT(kTest, moved.size() == 0);
+}
+
 constinit FixedList<int, 4> updated_list{};
 
 // Clears the updated list.  It is a second name of the list for the body.
@@ -633,6 +766,9 @@ int main() {
     test_a_destructor_finds_a_whole_list<false>();
     test_a_destructor_that_changes_the_list_ends_the_process();
     test_an_append_from_a_destructor_ends_the_process();
+    test_an_assignment_that_changes_the_list_ends_the_process();
+    test_value_doors_of_an_element_that_runs_no_code<StampElements>();
+    test_value_doors_of_an_element_that_runs_no_code<BoxElements>();
     test_a_body_of_update_that_ends_the_element_ends_the_process();
     test_an_index_past_the_count_ends_the_process();
     test_iteration_verbs_of_a_list();
