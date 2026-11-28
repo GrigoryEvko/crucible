@@ -300,6 +300,12 @@ template <class T, ::foundation::brand::IsBrand Brand, std::size_t Align = align
     requires KeyedHolderParts<T, Brand, Align>
 class KeyedMaskedArray;
 
+// The holder template of a keyed owner (foundation/core/Keyed.h).  A HeapArray
+// and a MaskedArray name it as a friend, so this declaration stands before the
+// arrays.
+template <class Owner, class Brand>
+class Keyed;
+
 // The door of a FixedArray and a HeapArray to the body of each get of a run
 // and to the root stage of enumerate() (RegionRefDoor of
 // foundation/core/Region.h).  Its members are private, and the two arrays are
@@ -1812,6 +1818,9 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         requires KeyedHolderParts<Element, Brand, ElementAlign>
     friend class KeyedHeapArray;
 
+    template <class HeldOwner, class Brand>
+    friend class Keyed;
+
     // The body of get with the brand that the caller gives: the fresh brand of
     // the call of get, or of the call of get of a keyed holder of this array.
     template <::foundation::brand::IsBrand Brand>
@@ -2405,6 +2414,9 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     template <class Element, ::foundation::brand::IsBrand Brand, std::size_t ElementAlign>
         requires KeyedHolderParts<Element, Brand, ElementAlign>
     friend class KeyedMaskedArray;
+
+    template <class HeldOwner, class Brand>
+    friend class Keyed;
 
     // The slot door: body gets the element at key & (count - 1) in place, as
     // T&, for the time of the call, and the door gives the result of body.
