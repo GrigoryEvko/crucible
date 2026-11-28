@@ -3738,6 +3738,13 @@ foundation_neg_compile_test(neg_core_fixed_array_build_at_fn_with_state
 foundation_neg_compile_test(neg_core_fixed_array_build_at_argument_reaches_element
   "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::build_at\\("
   "an argument of build_at names the array, an element of it or a borrow of one of them")
+# An argument of a class that the unit only declares: the walk of the door
+# reads no member of it, so it stops the build and names the class
+# (foundation/core/TypeWalk.h).
+foundation_neg_compile_test(neg_core_fixed_array_build_at_unread_class
+  "static assertion failed: the walk of a gate reaches a class that it cannot read"
+  "static assertion failed: later_holder::Later"
+  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::build_at\\(")
 # The exchange of a HeapArray moves a value into an element with no body.
 # A temporary array and a const array have no exchange.
 foundation_neg_compile_test(neg_core_heap_array_exchange_on_temporary
@@ -5079,6 +5086,30 @@ foundation_neg_compile_test(neg_core_build_fixed_array_names_array
 foundation_neg_compile_test(neg_core_build_fixed_array_names_holder
   "use of deleted function .void foundation::core::build_fixed_array\\(Body&&\\)"
   "a body of build_fixed_array reaches an object that holds an array of the type that it builds")
+# The walk of the gate on the walk engine of foundation/core/TypeWalk.h gives
+# no verdict for a class that it cannot read, and for a root past its bound:
+# each stops the build with one message, and the next message names the class
+# or the root.  The walk then ends as a hit, so the refused twin of the door
+# binds after the stop.  The store check of the door refuses a capture of a
+# class that the unit only declares too, with its own message.
+foundation_neg_compile_test(neg_core_build_fixed_array_unread_class
+  "static assertion failed: the walk of a gate reaches a class that it cannot read"
+  "static assertion failed: later_holder::Later"
+  "static assertion failed: the store check of a frame door: a capture of the body reaches a class"
+  "use of deleted function .void foundation::core::build_fixed_array\\(Body&&\\)")
+foundation_neg_compile_test(neg_core_build_fixed_array_past_walk_bound
+  "static assertion failed: the walk of a gate takes at most 512 types from one root"
+  "static assertion failed: .anonymous.::Rows<23>"
+  "use of deleted function .void foundation::core::build_fixed_array\\(Body&&\\)")
+# The kept answer of a walk and the class that reads it are templates of
+# foundation/core/TypeWalk.h.  The rule specialization-home refuses a
+# specialization of each one in another file, so no unit forges an answer.
+foundation_neg_compile_test(neg_core_type_walk_kept_answer_forged
+  "neg_core_type_walk_kept_answer_forged\\.cpp:15:[0-9]+: error: this file specializes the template .foundation::core::detail::kept_walk_v. outside its home .include/foundation/core/TypeWalk\\.h."
+  "C\\+\\+ has no orphan rule, so a specialization in a different file changes what each gate that reads the template admits")
+foundation_neg_compile_test(neg_core_type_walk_clear_test_forged
+  "neg_core_type_walk_clear_test_forged\\.cpp:14:[0-9]+: error: this file specializes the template .foundation::core::detail::ClearWalkTest. outside its home .include/foundation/core/TypeWalk\\.h."
+  "C\\+\\+ has no orphan rule, so a specialization in a different file changes what each gate that reads the template admits")
 foundation_neg_compile_test(neg_core_build_fixed_array_names_brand
   "no matching function for call to .build_fixed_array<int, 4, .anonymous.::HeldBrand>\\("
   "Refused = .<unnamed>::HeldBrand.")

@@ -153,6 +153,7 @@ foundation/core/Sealed.cpp | unmeasured | ::foundation::transfer::door_probe_con
 foundation/core/SegmentList.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Strided.cpp | 0.2 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/TypeParts.cpp | unmeasured | unknown
+foundation/core/TypeWalk.cpp | unmeasured | unknown
 foundation/diag/Catalog.cpp | 3.5 | ::foundation::diag
 foundation/diag/Insights.cpp | 0.6 | ::foundation::diag
 foundation/effects/Capability.cpp | 0.2 | ::foundation::effects::cap
