@@ -776,8 +776,9 @@ void check_cast(tree conversion, location_t location, bool is_pattern) {
 // class (an upcast) and from void (the storage of a new-expression) is no
 // route.  A conversion of the sum of a pointer and an offset is the inner
 // part of a cast to a pointer of a derived class, whose null test holds the
-// location and gives the line.  The line counts at LOCATION, the place of
-// the nearest expression with a location.
+// location and gives the line.  The line counts at LOCATION: the place of
+// the variable or the data member whose initializer holds the cast, or else
+// the place of the nearest expression with a location.
 void check_unlocated_cast(tree conversion, location_t location) {
     tree target = TREE_TYPE(conversion);
     tree proof = cast_target_proof(target);
@@ -2431,7 +2432,12 @@ void check_expression_rules(tree node, BodyWalk& walk) {
             if (!walk.is_pattern && EXPR_HAS_LOCATION(node)) {
                 check_cast(node, EXPR_LOCATION(node), false);
             } else if (!walk.is_pattern && (TREE_CODE(node) == NOP_EXPR || TREE_CODE(node) == CONVERT_EXPR)) {
-                check_unlocated_cast(node, walk.last);
+                // A cast in the initializer of a variable or of a data
+                // member counts at the place of that object.  The walk of a
+                // block reads each initializer before the statements, so the
+                // last place of the walk is not near the cast there.
+                check_unlocated_cast(
+                    node, walk.casts.initialized != UNKNOWN_LOCATION ? walk.casts.initialized : walk.last);
             }
             break;
         case STATIC_CAST_EXPR:

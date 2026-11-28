@@ -33,4 +33,13 @@ Door& reinterpret_pointer_object(Door*& pointer) { return reinterpret_cast<Door&
 
 int downcast_pointer(Base* base) { return static_cast<Shifted<Door>*>(base)->count(); }
 
+// A variable of a block keeps the cast.  The walk of a block reads the
+// initializer of each variable before its statements, so the line stands at
+// the variable and not at the end of the block.
+int kept_reference(Base& base) {
+    int const before = base.base;
+    Derived<Door>& kept = static_cast<Derived<Door>&>(base);
+    return kept.count() + before;
+}
+
 }  // namespace forge

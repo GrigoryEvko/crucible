@@ -5,15 +5,21 @@
 # it (32).  Outside a template, the front end gives the conversion of a cast
 # to a reference no location, and the plugin of main read a conversion only
 # at its own location, so it gave no line for the three.  The cast of a base
-# to a pointer of a derived class keeps its one line (34).  The two casts of a
-# base to a derived class (28, 34) also give a line of the kind downcast each.
-# No ledger row admits one, so the rule gives an error for each finding.
+# to a pointer of a derived class keeps its one line (34).  A cast that a
+# variable of a block keeps has its line at the variable (41): the walk of a
+# block reads the initializer of each variable before its statements, and a
+# line at the nearest expression then stood at the statement before the
+# variable (40).  The three casts of a base to a derived class (28, 34, 41)
+# also give a line of the kind downcast each.  No ledger row admits one, so
+# the rule gives an error for each finding.
 
 compile casts src/casts.cpp stage=c
 exit casts pass
 judge casts
 finding casts proof-routes downcast src/casts.cpp:28:84 | downcast: forge::Base -> forge::Derived<forge::Door>
 finding casts proof-routes downcast src/casts.cpp:34:43 | downcast: forge::Base -> forge::Shifted<forge::Door>
+finding casts proof-routes downcast src/casts.cpp:41:20 | downcast: forge::Base -> forge::Derived<forge::Door>
+finding casts proof-routes pointer-cast src/casts.cpp:41:20 | pointer-cast: forge::Door
 finding casts proof-routes pointer-cast src/casts.cpp:28:84 | pointer-cast: forge::Door
 finding casts proof-routes pointer-cast src/casts.cpp:30:74 | pointer-cast: forge::Door
 finding casts proof-routes pointer-cast src/casts.cpp:32:90 | pointer-cast: forge::Door
