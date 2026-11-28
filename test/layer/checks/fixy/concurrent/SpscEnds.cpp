@@ -6,6 +6,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/LendTable.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
 #include <foundation/reflect/Annotation.h>
@@ -82,6 +83,21 @@ template <std::meta::info End, std::meta::info Ref, std::meta::info State>
     }
     return is_expected && count == 2;
 }
+
+// The row of SpscEnd in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).  An end holds
+// one const Ref and one state, and only its owner reads them.
+//   gives out                      nothing
+//   doors that end, move or free   none (no move, no assignment)
+//   mark                           owns_its_storage
+//   step                           no_borrow
+//   rule                           agrees
+static_assert(!::foundation::core::GivesBorrowOut<ProducerEnd<PlainOwner>>
+              && !::foundation::core::GivesBorrowOut<ConsumerEnd<PlainOwner>>);
+static_assert(::foundation::core::states_mark<ConsumerEnd<PlainOwner>, ^^::foundation::core::owns_its_storage>
+              && !::foundation::core::states_mark<ProducerEnd<PlainOwner>, ^^::foundation::core::keeps_its_blocks>);
+static_assert(!std::is_move_constructible_v<ProducerEnd<PlainOwner>>
+              && !std::is_move_assignable_v<ProducerEnd<PlainOwner>>);
 
 static_assert(::foundation::reflect::carries_annotation(std::meta::dealias(^^ProducerEnd<PlainOwner>),
                                                         ^^::foundation::core::owns_its_storage));

@@ -7,6 +7,7 @@
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/LendTable.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
 #include <foundation/reflect/Annotation.h>
@@ -108,6 +109,23 @@ static_assert(::foundation::transfer::Sendable<SessionEventLog const&>
               && ::foundation::transfer::SendableBeside<SessionEventLog&>);
 static_assert(!::foundation::transfer::Sendable<SessionEventWriter>
               && !::foundation::transfer::Sendable<SessionEventWriter&>);
+
+// The row of SessionEventLog in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).
+//   gives out                      operator[], back, events
+//   doors that end, move or free   none (no drain, no move, no assignment)
+//   mark                           owns_its_storage
+//   step                           storage_stays
+//   rule                           agrees
+template <class Log>
+concept GivesEventsOut = requires(Log const& log) {
+    log[0];
+    log.back();
+    log.events();
+};
+static_assert(!::foundation::core::GivesBorrowOut<SessionEventLog> && GivesEventsOut<SessionEventLog>);
+static_assert(::foundation::core::states_mark<SessionEventLog, ^^::foundation::core::owns_its_storage>
+              && !::foundation::core::states_mark<SessionEventLog, ^^::foundation::core::keeps_its_blocks>);
 
 // A call of a function with no body in the unit ends no borrow of a log, which
 // states that it keeps its storage and which no code can move or assign.  The

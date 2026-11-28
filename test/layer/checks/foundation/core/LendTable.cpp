@@ -55,6 +55,9 @@
 //   UnwrittenBytes    nothing: write           none (fill and write take an    none         key_or_frame    agrees
 //                                              rvalue)
 //   KeyedBytes        view                     none (no move, no assignment)   none         flow_kind       agrees
+//   ChunkSource       the Ref of a record that none (no move, no assignment)   owns         storage_stays   agrees
+//                     start_chunk_meta or
+//                     start_slab_meta starts
 //
 // Classes that own no storage
 //   A Link, a FrameLink and a BrandedView hold a borrow and own nothing.  A
@@ -102,8 +105,9 @@
 //   Each owner on OwnerCore has its state in the namespace detail::owner.
 //   count_states_with_no_row() walks that namespace and counts each state
 //   that no owner of the roster covers.  count_marked_classes_with_no_row()
-//   walks the namespace foundation::core and counts each class that states a
-//   storage mark and is not in the roster.  The walk units compile this file
+//   walks a namespace and counts each class that states a storage mark and is
+//   not in the roster.  This file walks the namespaces foundation::core and
+//   foundation::alloc with it.  The walk units compile this file
 //   after each header of the base, so the two walks read each header.
 //   Reflection reads no mark and no member of a class template.  So an owner
 //   that is a class template with no state on OwnerCore, such as FixedArray,
@@ -115,6 +119,7 @@
 #include <foundation/Brand.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/SwissTableBuffer.h>
+#include <foundation/alloc/Window.h>
 #include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BitSet.h>
@@ -188,8 +193,7 @@ template <class Owner>
 
 // True when the class carries the mark of a keyed owner.
 template <class Owner>
-inline constexpr bool is_keyed_owner =
-    ::foundation::reflect::carries_annotation(std::meta::dealias(^^Owner), ^^loan_key_mark);
+inline constexpr bool is_keyed_owner = states_mark<Owner, ^^loan_key_mark>;
 
 // The tags and the brands of the instances.
 struct RowBrand final {};
@@ -242,6 +246,7 @@ using KeyedFixed = FixedArray<int, 4, RowBrand>;
 using KeyedFixedHeap = FixedHeapArray<int, 4, alignof(int), RowBrand>;
 using Unwritten = ::foundation::UnwrittenBytes;
 using KeyedBlock = ::foundation::KeyedBytes<RowBrand>;
+using Chunks = ::foundation::alloc::ChunkSource;
 
 // The instances of the classes that own no storage.
 using Arrow = Link<int, Family>;
@@ -487,6 +492,17 @@ concept GivesBlockBack = requires(Owner& owner) { owner.reset(); };
 static_assert(GivesBlockBack<Bytes> && !GivesBlockBack<KeyedBlock>);
 static_assert(holds_row<KeyedBlock>(LendClass::gives_out, StorageMark::none, LendStep::flow_kind, LendRule::agrees));
 
+// A ChunkSource of the namespace foundation::alloc gives the Ref of a record
+// that it starts.  It does not move, and no member of it ends a record or
+// gives a page back, which its storage mark states.
+template <class Owner>
+concept StartsChunkRecord =
+    requires(Owner& owner, ::foundation::alloc::ChunkIndex chunk) { owner.start_chunk_meta(chunk); };
+static_assert(!GivesBorrowOut<Chunks> && StartsChunkRecord<Chunks>);
+static_assert(!std::is_move_constructible_v<Chunks> && !std::is_move_assignable_v<Chunks>);
+static_assert(holds_row<Chunks>(LendClass::gives_out, StorageMark::owns_its_storage, LendStep::storage_stays,
+                                LendRule::agrees));
+
 // The classes that own no storage.  A Link and a FrameLink give the Ref that
 // they hold and a cursor of it, and a BrandedView gives the View that it
 // holds.  Each states no storage mark, and its end frees nothing.
@@ -506,7 +522,7 @@ struct LendRoster final {};
 using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, KeyedWords, KeyedTable, KeyedLine, List, Map, Bytes,
                           Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed, Holed, Table,
                           PlainOption, NicheOption, OwningOption, PlainResult, OwningResult, Sum, Frame, Parcel,
-                          KeyedFixed, KeyedFixedHeap, Unwritten, KeyedBlock>;
+                          KeyedFixed, KeyedFixedHeap, Unwritten, KeyedBlock, Chunks>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as
@@ -553,6 +569,8 @@ template <std::meta::info Home, class... Owners>
     return missing;
 }
 static_assert(count_marked_classes_with_no_row<^^::foundation::core>(Roster{}) == 0);
+static_assert(count_marked_classes_with_no_row<^^::foundation::alloc>(Roster{}) == 0);
+static_assert(count_marked_classes_with_no_row<^^::foundation::alloc>(LendRoster<>{}) == 1);
 
 // The two walks find a gap: a roster with no owner leaves each state of the
 // home with no row.
