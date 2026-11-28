@@ -2,8 +2,10 @@
 
 #include <foundation/core/Array.h>
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
@@ -14,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -585,6 +588,16 @@ private:
     int label_ = 0;
 };
 static_assert(!::foundation::core::MoveRunsCode<AssignCounted>);
+static_assert(::foundation::core::AssignRunsCode<AssignCounted>);
+
+// A sealed element: its move is the copy of its bytes, and its assignment is
+// the written assignment of the byte seal, which does nothing.
+struct SealedLabel final {
+    int label = 0;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+static_assert(std::is_trivially_move_constructible_v<SealedLabel> && !std::is_trivially_move_assignable_v<SealedLabel>);
+static_assert(!::foundation::core::AssignRunsCode<SealedLabel>);
 
 // An element whose copy is code.  update copies the element out of the heap
 // storage and puts it back while the array holds the storage, so it takes
@@ -618,6 +631,19 @@ void test_exchange_runs_no_assignment() {
     CRUCIBLE_FATAL_INVARIANT(held.label() == 1 && assignments == 0);
     CRUCIBLE_FATAL_INVARIANT(array.view().get(0).expect("the array holds two elements")->label() == 5);
     CRUCIBLE_FATAL_INVARIANT(array.view().get(1).expect("the array holds two elements")->label() == 6);
+}
+
+// exchange and set of a sealed element assign it in its slot: the assignment
+// runs no code of a caller (AssignRunsCode), so the array keeps its storage.
+void test_exchange_of_a_sealed_element() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    HeapArray<SealedLabel> array = mint_heap_array_with<SealedLabel>(
+        alloc, 2, [](std::size_t position) noexcept { return SealedLabel{.label = static_cast<int>(position) + 1}; });
+    SealedLabel const held = array.exchange(0, SealedLabel{.label = 5});
+    array.set(1, SealedLabel{.label = 6});
+    CRUCIBLE_FATAL_INVARIANT(held.label == 1 && array.size() == 2);
+    CRUCIBLE_FATAL_INVARIANT(array.view().get(0).expect("the array holds two elements")->label == 5);
+    CRUCIBLE_FATAL_INVARIANT(array.view().get(1).expect("the array holds two elements")->label == 6);
 }
 
 // set puts a value at its position and ends the element that the position
@@ -722,6 +748,7 @@ int main() {
     test_exchange_moves_in_and_gives_back();
     test_exchange_past_the_count_aborts(test);
     test_exchange_runs_no_assignment();
+    test_exchange_of_a_sealed_element();
     test_set_puts_a_value_and_ends_the_old_one();
     test_set_past_the_count_aborts(test);
     test_update_puts_the_copy_back();

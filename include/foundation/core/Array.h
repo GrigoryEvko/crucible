@@ -2127,16 +2127,19 @@ public:
     // end run no code of a caller (MoveRunsCode of foundation/core/Owner.h)
     // moves in place: it moves out, the moved-from element ends in its slot,
     // and the value starts there.  MoveRunsCode reads no assignment, so the
-    // door assigns only a trivial element and a bare owner.  The door inlines,
-    // because the value doors run in the loops of each op.  Complexity: O(1).
+    // door assigns only on its first arm.  That arm takes an element whose
+    // move is the copy of its bytes and whose assignment runs no code of a
+    // caller (AssignRunsCode), such as a number and a sealed class.  It also
+    // takes a bare owner: the move emptied the slot, so the assignment over
+    // it releases nothing.  The door inlines, because the value doors run in
+    // the loops of each op.  Complexity: O(1).
     [[nodiscard]] CRUCIBLE_INLINE constexpr T exchange(std::size_t position, T value) & noexcept
         requires std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T>
     {
         if (position >= this->state_.count) [[unlikely]] {
             fatal("an exchange at the position {} of a HeapArray of {} elements", position, this->state_.count);
         }
-        if constexpr ((std::is_trivially_move_constructible_v<T> && std::is_trivially_move_assignable_v<T>)
-                      || BareOwner<T>) {
+        if constexpr ((std::is_trivially_move_constructible_v<T> && !AssignRunsCode<T>) || BareOwner<T>) {
             T held = std::move(this->state_.first[position]);
             this->state_.first[position] = std::move(value);
             return held;
@@ -2574,8 +2577,7 @@ public:
     {
         T* const first = held_();
         std::uint64_t const position = key & this->state_.mask;
-        if constexpr ((std::is_trivially_move_constructible_v<T> && std::is_trivially_move_assignable_v<T>)
-                      || BareOwner<T>) {
+        if constexpr ((std::is_trivially_move_constructible_v<T> && !AssignRunsCode<T>) || BareOwner<T>) {
             T held = std::move(first[position]);
             first[position] = std::move(value);
             return held;
