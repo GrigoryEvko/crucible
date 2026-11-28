@@ -916,9 +916,11 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         state.count += count;
     }
 
-    // Moves value into the slot after the last element.
+    // Moves value into the slot after the last element.  The list keeps its tail
+    // for an element whose move runs no code of a caller (MoveRunsCode of
+    // foundation/core/Owner.h), also when the move is not trivial, as for a Box.
     CRUCIBLE_INLINE void append_moved_(T&& value) noexcept {
-        if constexpr (std::is_trivially_move_constructible_v<T>) {
+        if constexpr (!MoveRunsCode<T>) {
             T* const slot = free_slot_();
             ::new(static_cast<void*>(slot)) T(static_cast<T&&>(value));
             this->state_.tail = slot + 1;
