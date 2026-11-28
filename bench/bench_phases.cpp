@@ -51,14 +51,9 @@ struct BuildScratchOfBench {
     using State = BackgroundThread::TraceBuildState;
 
     [[nodiscard]] static BackgroundThread::ScratchMap& map(State& state) noexcept { return state.scratch_map_; }
-    // The key of the map, which the state holds beside it.  The bench passes
-    // it to ptr_map_insert, as the build does.
-    [[nodiscard]] static BackgroundThread::ScratchMapKey& map_key(State& state) noexcept { return state.scratch_key_; }
-    // Empties each slot of the map with its key, as the build does when its
-    // generation wraps.
-    static void clear_map(State& state) noexcept {
-        state.scratch_map_.fill(state.scratch_key_, BackgroundThread::PtrSlot{});
-    }
+    // Empties each slot of the map, as the build does when its generation
+    // wraps.
+    static void clear_map(State& state) noexcept { state.scratch_map_.fill(BackgroundThread::PtrSlot{}); }
     [[nodiscard]] static uint8_t& map_generation(State& state) noexcept { return state.map_gen_; }
     [[nodiscard]] static uint32_t slot_capacity(State const& state) noexcept { return state.slot_cap_max_.get(); }
     // The growth of the scratch buffers that the build makes after its scan.
@@ -747,8 +742,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
                 uint8_t port = 0;
                 for (const TensorMeta& m : te.output_metas()) {
                     if (m.data_ptr.is_some())
-                        (void)BackgroundThread::ptr_map_insert(BuildScratchOfBench::map(state),
-                                                               BuildScratchOfBench::map_key(state), local_gen,
+                        (void)BackgroundThread::ptr_map_insert(BuildScratchOfBench::map(state), local_gen,
                                                                crucible::storage_key(m), OpIndex{i}, port, SlotId{0});
                     ++port;
                 }
@@ -801,9 +795,9 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
                 for (const TensorMeta& m : te.output_metas()) {
                     const uint8_t this_port = port++;
                     if (m.data_ptr.is_none()) continue;
-                    auto result = BackgroundThread::ptr_map_insert(
-                        BuildScratchOfBench::map(state), BuildScratchOfBench::map_key(state), local_gen,
-                        crucible::storage_key(m), OpIndex{i}, this_port, SlotId{0});
+                    auto result =
+                        BackgroundThread::ptr_map_insert(BuildScratchOfBench::map(state), local_gen,
+                                                         crucible::storage_key(m), OpIndex{i}, this_port, SlotId{0});
                     if (result.was_alias) aliases++;
                 }
                 ++i;

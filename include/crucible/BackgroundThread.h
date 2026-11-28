@@ -38,8 +38,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
-#include <foundation/core/KeyedArray.h>
-#include <foundation/core/KeyedMint.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/UniqueValue.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -1874,7 +1873,7 @@ public:
 
     // The probe key of an entry of the map, or no entry.  The mask of the
     // map wraps the key, so at_masked reads the entry and with_masked writes
-    // it in place with the key of the map.
+    // it in place.
     using PtrSlotPosition = ::fixy::Option<uint64_t>;
 
     // old_op, old_port and old_slot carry the displaced entry and are
@@ -1918,32 +1917,18 @@ public:
         void ensure_scratch_buffers(::foundation::effects::Alloc a,
                                     ::fixy::Quantity<::fixy::unit::Element, uint32_t> total_outputs);
 
-        // The brand of the map (the held key of foundation/core/KeyedMint.h).
-        // Its proof has a private constructor, and this state is its one
-        // friend, so only this state mints the key of the map.
-        struct ScratchMapBrand final {
-            class key_proof final {
-                friend class TraceBuildState;
-
-                constexpr key_proof() noexcept {}
-
-            public:
-                key_proof(key_proof const&) = delete("a proof of the key of the map stays with the state of the build");
-                key_proof&
-                operator=(key_proof const&) = delete("a proof of the key of the map stays with the state of the build");
-            };
-        };
+        // The brand of the map.
+        struct ScratchMapBrand final {};
 
         // The map of the build stage, which is its one user.  The map has a
         // power-of-two capacity, so its mask wraps each probe.  The slots and
-        // the edges of one build are runs of the build scratch.  The map
-        // lends a slot in place only with scratch_key_, and the gate of its
-        // door refuses a body that reaches the key, so no body of a slot
-        // replaces the map under it.
-        ::foundation::core::KeyedMaskedArray<PtrSlot, ScratchMapBrand> scratch_map_{};
-        // The one key of scratch_map_.  The key is empty, so it takes no byte.
-        [[no_unique_address]] ::foundation::core::LoanKey<ScratchMapBrand> scratch_key_{
-            ::foundation::core::mint_held_key<ScratchMapBrand>(ScratchMapBrand::key_proof{})};
+        // the edges of one build are runs of the build scratch.  The map is
+        // a holder of a MaskedArray (foundation/core/Keyed.h): it holds the
+        // array and the one key of its frames.  It lends a slot in place
+        // through its element door, and the gate of that door refuses a body
+        // that reaches the map, so no body of a slot replaces the map under
+        // it.
+        ::foundation::core::Keyed<::foundation::core::MaskedArray<PtrSlot>, ScratchMapBrand> scratch_map_{};
         uint8_t map_gen_ = 0;
 
         // Zero means not yet allocated.  The cap of the slots bounds the
@@ -1957,10 +1942,9 @@ private:
     TraceBuildState build_state_{};
 
 public:
-    // The pointer map of the trace build and its key (the map of
-    // TraceBuildState).
-    using ScratchMap = ::foundation::core::KeyedMaskedArray<PtrSlot, TraceBuildState::ScratchMapBrand>;
-    using ScratchMapKey = ::foundation::core::LoanKey<TraceBuildState::ScratchMapBrand>;
+    // The pointer map of the trace build (the map of TraceBuildState).
+    using ScratchMap =
+        ::foundation::core::Keyed<::foundation::core::MaskedArray<PtrSlot>, TraceBuildState::ScratchMapBrand>;
 
     // The bytes of the storage of a slot that the tensor reaches: from the
     // first byte of the storage to the end of the extent of the tensor.  A
@@ -1992,17 +1976,17 @@ public:
 
     // The probes of the map start at the hash of the key, and the mask of
     // the map wraps each probe.  A full round of probes visits each slot.
-    // The keyed element door of each probe claims an empty slot or updates
-    // the slot of the key in place, with the key of the map.
-    [[nodiscard]] static InsertResult ptr_map_insert(ScratchMap& map, ScratchMapKey& loan, uint8_t gen, PtrMapKey key,
-                                                     OpIndex op_index, uint8_t port, SlotId slot_id) {
+    // The element door of each probe claims an empty slot or updates the
+    // slot of the key in place.
+    [[nodiscard]] static InsertResult ptr_map_insert(ScratchMap& map, uint8_t gen, PtrMapKey key, OpIndex op_index,
+                                                     uint8_t port, SlotId slot_id) {
         // The probe that places the key writes the result, and the walk
         // stops there.  A full table gives the result of no slot.
         InsertResult result{.slot = {}, .was_alias = false, .old_op = {}, .old_port = 0, .old_slot = {}};
         const uint64_t bucket_idx = hash_ptr(key);
         for (uint64_t probe = 0; probe < map.size(); probe++) {
             const uint64_t position = bucket_idx + probe;
-            const bool is_placed = map.with_masked(loan, position, [&](PtrSlot& slot) noexcept {
+            const bool is_placed = map.with_masked(position, [&](PtrSlot& slot) noexcept {
                 if (slot.gen != gen) {
                     // A stale generation means the slot is empty.  Claim it.
                     slot.key = key;
