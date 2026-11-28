@@ -132,8 +132,8 @@ static void test_peak_of_each_other_type() {
 static void test_evaluate_cost() {
     auto const hw = blackwell_b200();
     KernelConfig const cfg{};
-    CostBreakdown const cost =
-        evaluate_cost(pure_ctx, FlopCount{1024}, ByteCount{2048}, ElementCount{4096}, ScalarType::Float, cfg, hw);
+    CostBreakdown const cost = evaluate_cost(pure_ctx, FlopCount{1024}, ByteCount{2048}, ::fixy::ElementCount{4096},
+                                             ScalarType::Float, cfg, hw);
     double const occupancy = static_cast<double>(
         sm_occupancy(pure_ctx, cfg.regs_per_thread, cfg.smem_bytes, cfg.warps_per_block, hw).value());
     double const memory = 350.0 + 2048.0 / 8000.0;
@@ -146,7 +146,7 @@ static void test_evaluate_cost() {
     CRUCIBLE_FATAL_INVARIANT(cost.bottleneck == CostBreakdown::Bottleneck::LAUNCH);
 
     // No bytes give the intensity 0, and a part with no rate gives no time.
-    CostBreakdown const empty = evaluate_cost(pure_ctx, FlopCount{1024}, ByteCount{0}, ElementCount{4096},
+    CostBreakdown const empty = evaluate_cost(pure_ctx, FlopCount{1024}, ByteCount{0}, ::fixy::ElementCount{4096},
                                               ScalarType::Float, cfg, HardwareProfile{});
     CRUCIBLE_FATAL_INVARIANT(::fixy::equal(empty.arithmetic_intensity, FlopsPerByte{0.0}));
     CRUCIBLE_FATAL_INVARIANT(::fixy::equal(empty.compute_ns, Nanoseconds{0.0})
@@ -254,11 +254,11 @@ concept TakesSmOccupancy = requires(Ctx const& ctx, HardwareProfile const& hw, V
 };
 template <class Ctx>
 concept TakesEvaluateCost = requires(Ctx const& ctx, KernelConfig const& cfg, HardwareProfile const& hw) {
-    evaluate_cost(ctx, FlopCount{1}, ByteCount{1}, ElementCount{1}, ScalarType::Float, cfg, hw);
+    evaluate_cost(ctx, FlopCount{1}, ByteCount{1}, ::fixy::ElementCount{1}, ScalarType::Float, cfg, hw);
 };
 template <class Ctx>
 concept TakesEvaluateCostDefault = requires(Ctx const& ctx, HardwareProfile const& hw) {
-    evaluate_cost(ctx, FlopCount{1}, ByteCount{1}, ElementCount{1}, ScalarType::Float, hw);
+    evaluate_cost(ctx, FlopCount{1}, ByteCount{1}, ::fixy::ElementCount{1}, ScalarType::Float, hw);
 };
 template <class Ctx>
 concept TakesFusionBenefit = requires(Ctx const& ctx) { compute_fusion_benefit(ctx, 10.0, 5.0, uint64_t{64}, 1u); };
@@ -292,10 +292,10 @@ static void test_pure_context_gate() {
     CRUCIBLE_TEST_ASSERT(
         kTest,
         approx(sm_occupancy(narrowed, cfg.regs_per_thread, cfg.smem_bytes, cfg.warps_per_block, hw).value(), 0.5f));
-    const CostBreakdown explicit_cfg =
-        evaluate_cost(narrowed, FlopCount{1024}, ByteCount{2048}, ElementCount{4096}, ScalarType::Float, cfg, hw);
+    const CostBreakdown explicit_cfg = evaluate_cost(narrowed, FlopCount{1024}, ByteCount{2048},
+                                                     ::fixy::ElementCount{4096}, ScalarType::Float, cfg, hw);
     const CostBreakdown default_cfg =
-        evaluate_cost(narrowed, FlopCount{1024}, ByteCount{2048}, ElementCount{4096}, ScalarType::Float, hw);
+        evaluate_cost(narrowed, FlopCount{1024}, ByteCount{2048}, ::fixy::ElementCount{4096}, ScalarType::Float, hw);
     CRUCIBLE_FATAL_INVARIANT(bits_of_number(explicit_cfg.total_ns.raw()) == bits_of_number(default_cfg.total_ns.raw()));
     CRUCIBLE_TEST_ASSERT(kTest, compute_fusion_benefit(narrowed, 10000.0, 6000.0, 1024000, 1).saved_launches == 1);
 

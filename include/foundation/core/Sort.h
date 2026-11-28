@@ -424,9 +424,6 @@ inline constexpr std::size_t stable_sort_run = 32;
 
 namespace detail {
 
-// A count or an offset of the elements of a run of a stable sort.
-using SortCount = Quantity<unit::Element, std::size_t>;
-
 // The largest count that sort_stably orders with an insertion sort alone.
 inline constexpr std::size_t stable_sort_insertion_count = 20;
 
@@ -646,8 +643,7 @@ class SortRunDoor final : ::foundation::NoObject<SortRunDoor> {
 
     // The count elements from first, a part of the elements or of the scratch.
     template <class Element>
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr View<Element> run_(Element* first,
-                                                                      detail::SortCount count) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr View<Element> run_(Element* first, ElementCount count) noexcept {
         return View<Element>{first, count.raw()};
     }
 
@@ -708,7 +704,7 @@ private:
     // The count elements from first, a part of the elements or of the scratch
     // (SortRunDoor).
     template <class Element>
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr View<Element> run_of_(Element* first, SortCount count) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr View<Element> run_of_(Element* first, ElementCount count) noexcept {
         return SortRunDoor::run_(first, count);
     }
 
@@ -720,7 +716,8 @@ private:
     // stable merge.  A less function that is not a strict weak order can make
     // the two ends cross: the check after them then ends the process.
     // Complexity: count - 1 compares at most, and count copies.
-    static constexpr void merge_two_ends_(View<T const> source, SortCount middle, View<T> target, Less& less) noexcept {
+    static constexpr void merge_two_ends_(View<T const> source, ElementCount middle, View<T> target,
+                                          Less& less) noexcept {
         std::size_t const count = source.size();
         T const* const from = first_of_(BaseLayerRead{}, source);
         T* const to = first_of_(BaseLayerRead{}, target);
@@ -751,10 +748,10 @@ private:
             right += is_right;
             left += 1 - is_right;
         }
-        SortCount const left_rest{left_end - left};
+        ElementCount const left_rest{left_end - left};
         copy_run_(run_of_(from + left, left_rest), run_of_(to + out, left_rest));
         out += left_end - left;
-        SortCount const right_rest{right_end - right};
+        ElementCount const right_rest{right_end - right};
         copy_run_(run_of_(from + right, right_rest), run_of_(to + out, right_rest));
     }
 
@@ -792,7 +789,7 @@ private:
             TreeRun next{};
             std::uint8_t depth = 0;
             if (scan < count) {
-                next = create_run_(run_of_(first + scan, SortCount{count - scan}), SortCount{good_run}, mode);
+                next = create_run_(run_of_(first + scan, ElementCount{count - scan}), ElementCount{good_run}, mode);
                 std::uint64_t const left_point = scan - previous.count + scan;
                 std::uint64_t const right_point = scan + scan + next.count;
                 depth = static_cast<std::uint8_t>(countl_zero((scale * left_point) ^ (scale * right_point)));
@@ -801,7 +798,7 @@ private:
                 TreeRun const left = run_stack[height - 1];
                 std::size_t const merged = left.count + previous.count;
                 previous =
-                    merge_tree_runs_(run_of_(first + scan - merged, SortCount{merged}), TreeRuns{left, previous});
+                    merge_tree_runs_(run_of_(first + scan - merged, ElementCount{merged}), TreeRuns{left, previous});
                 --height;
             }
             // Each depth on the stack is below the depth above it, and a depth
@@ -820,19 +817,19 @@ private:
     // The run at the start of rest: a sorted run of the input of good_run
     // elements or more, a run that the small sort sorts in the eager mode, or
     // an unsorted run of good_run elements in the lazy mode.
-    [[nodiscard]] constexpr TreeRun create_run_(View<T> rest, SortCount good_run, RunMode mode) noexcept {
+    [[nodiscard]] constexpr TreeRun create_run_(View<T> rest, ElementCount good_run, RunMode mode) noexcept {
         std::size_t const count = rest.size();
         T* const first = first_of_(BaseLayerRead{}, rest);
         if (count >= good_run.raw()) {
             InputRun const found = find_input_run_(View<T const>{rest});
             if (found.count >= good_run.raw()) {
-                if (found.order == RunOrder::descending) reverse_run_(run_of_(first, SortCount{found.count}));
+                if (found.order == RunOrder::descending) reverse_run_(run_of_(first, ElementCount{found.count}));
                 return TreeRun{found.count, RunState::sorted};
             }
         }
         if (mode == RunMode::eager) {
             std::size_t const eager = count < stable_sort_run ? count : stable_sort_run;
-            sort_small_(run_of_(first, SortCount{eager}));
+            sort_small_(run_of_(first, ElementCount{eager}));
             return TreeRun{eager, RunState::sorted};
         }
         return TreeRun{count < good_run.raw() ? count : good_run.raw(), RunState::unsorted};
@@ -862,7 +859,7 @@ private:
         T const* const first = first_of_(BaseLayerRead{}, rest);
         // The element at position breaks the run when it is out of the order
         // of Order with the element before it.
-        auto const is_break = [&](SortCount position) constexpr noexcept {
+        auto const is_break = [&](ElementCount position) constexpr noexcept {
             if constexpr (Order == RunOrder::descending) {
                 return !less_(first[position.raw()], first[position.raw() - 1]);
             } else {
@@ -871,7 +868,7 @@ private:
         };
         std::size_t length = 2;
         std::size_t const scalar_end = count < stable_sort_run ? count : stable_sort_run;
-        while (length < scalar_end && !is_break(SortCount{length}))
+        while (length < scalar_end && !is_break(ElementCount{length}))
             ++length;
         if (length < scalar_end) return length;
         while (length + run_scan_block <= count) {
@@ -879,7 +876,7 @@ private:
             std::uint8_t* const is_broken = first_of_(BaseLayerRead{}, frame_run_(SortFrameKeyDoor::key_(), breaks));
             std::uint8_t is_any_broken = 0;
             for (std::size_t offset = 0; offset < run_scan_block; ++offset) {
-                is_broken[offset] = static_cast<std::uint8_t>(is_break(SortCount{length + offset}));
+                is_broken[offset] = static_cast<std::uint8_t>(is_break(ElementCount{length + offset}));
                 is_any_broken |= is_broken[offset];
             }
             if (is_any_broken != 0) {
@@ -890,7 +887,7 @@ private:
             }
             length += run_scan_block;
         }
-        while (length < count && !is_break(SortCount{length}))
+        while (length < count && !is_break(ElementCount{length}))
             ++length;
         return length;
     }
@@ -919,24 +916,24 @@ private:
             return TreeRun{count, RunState::unsorted};
         }
         T* const first = first_of_(BaseLayerRead{}, merged);
-        if (runs.left.state == RunState::unsorted) sort_by_partitions_(run_of_(first, SortCount{runs.left.count}));
+        if (runs.left.state == RunState::unsorted) sort_by_partitions_(run_of_(first, ElementCount{runs.left.count}));
         if (runs.right.state == RunState::unsorted) {
-            sort_by_partitions_(run_of_(first + runs.left.count, SortCount{runs.right.count}));
+            sort_by_partitions_(run_of_(first + runs.left.count, ElementCount{runs.right.count}));
         }
-        merge_(merged, SortCount{runs.left.count});
+        merge_(merged, ElementCount{runs.left.count});
         return TreeRun{count, RunState::sorted};
     }
 
     // Merges the sorted runs [0, middle) and [middle, count) of a run in
     // place.  Two runs in order take one compare.  Each other pair copies the
     // run to its scratch and merges it back from the two ends.
-    constexpr void merge_(View<T> run, SortCount middle) noexcept {
+    constexpr void merge_(View<T> run, ElementCount middle) noexcept {
         std::size_t const count = run.size();
         T* const first = first_of_(BaseLayerRead{}, run);
         if (middle.raw() == 0 || middle.raw() >= count || !less_(first[middle.raw()], first[middle.raw() - 1])) {
             return;
         }
-        View<T> const room = run_of_(scratch_of_(run), SortCount{count});
+        View<T> const room = run_of_(scratch_of_(run), ElementCount{count});
         copy_run_(View<T const>{run}, room);
         merge_two_ends_(View<T const>{room}, middle, run, less_);
     }
@@ -978,14 +975,14 @@ private:
             if (is_equal_partition) {
                 // Each element of the left part is equivalent to the pivot.
                 std::size_t const equal_count = partition_<PivotSide::left>(run, pivot);
-                run = run_of_(first + equal_count, SortCount{count - equal_count});
+                run = run_of_(first + equal_count, ElementCount{count - equal_count});
                 ancestor = Option<T>{none};
                 continue;
             }
             std::uint32_t const path_budget = budget_;
-            partition_down_(run_of_(first + left_count, SortCount{count - left_count}), Option<T>::some(pivot));
+            partition_down_(run_of_(first + left_count, ElementCount{count - left_count}), Option<T>::some(pivot));
             budget_ = path_budget;
-            run = run_of_(first, SortCount{left_count});
+            run = run_of_(first, ElementCount{left_count});
         }
     }
 
@@ -998,7 +995,7 @@ private:
         T const* const first = first_of_(BaseLayerRead{}, run);
         T const* const chosen =
             run.size() < 64 ? median_of_three_(first, first + eighth * 4, first + eighth * 7)
-                            : median_of_samples_(first, first + eighth * 4, first + eighth * 7, SortCount{eighth});
+                            : median_of_samples_(first, first + eighth * 4, first + eighth * 7, ElementCount{eighth});
         return static_cast<std::size_t>(chosen - first);
     }
 
@@ -1020,10 +1017,10 @@ private:
     // sample with spread elements after it.  The three pointers can swap with
     // no change of the meaning.
     [[nodiscard]] constexpr T const* median_of_samples_(T const* first, T const* second, T const* third,
-                                                        SortCount spread) const noexcept {
+                                                        ElementCount spread) const noexcept {
         if (spread.raw() * 8 >= 64) {
             std::size_t const eighth = spread.raw() / 8;
-            SortCount const next{eighth};
+            ElementCount const next{eighth};
             first = median_of_samples_(first, first + eighth * 4, first + eighth * 7, next);
             second = median_of_samples_(second, second + eighth * 4, second + eighth * 7, next);
             third = median_of_samples_(third, third + eighth * 4, third + eighth * 7, next);
@@ -1090,7 +1087,7 @@ private:
             scratch[count - 1 - index + front] = first[index];
             front += is_left;
         }
-        copy_run_(run_of_(static_cast<T const*>(scratch), SortCount{front}), run_of_(first, SortCount{front}));
+        copy_run_(run_of_(static_cast<T const*>(scratch), ElementCount{front}), run_of_(first, ElementCount{front}));
         for (std::size_t back = front; back < count; ++back) {
             first[back] = scratch[count - 1 - (back - front)];
         }
@@ -1111,8 +1108,8 @@ private:
         std::size_t const half = count / 2;
         std::size_t sorted = 1;
         if (count >= 16) {
-            sort_eight_(run_of_(first, SortCount{8}));
-            sort_eight_(run_of_(first + half, SortCount{8}));
+            sort_eight_(run_of_(first, ElementCount{8}));
+            sort_eight_(run_of_(first + half, ElementCount{8}));
             sorted = 8;
         } else if (count >= 8) {
             sort_four_(View<T const, 4>{SortRunDoor::fixed_run_<4>(first)}, SortRunDoor::fixed_run_<4>(scratch), less_);
@@ -1125,13 +1122,13 @@ private:
         }
         for (std::size_t length = sorted + 1; length <= half; ++length) {
             scratch[length - 1] = first[length - 1];
-            insert_last_(run_of_(scratch, SortCount{length}), less_);
+            insert_last_(run_of_(scratch, ElementCount{length}), less_);
         }
         for (std::size_t length = sorted + 1; length <= count - half; ++length) {
             scratch[half + length - 1] = first[half + length - 1];
-            insert_last_(run_of_(scratch + half, SortCount{length}), less_);
+            insert_last_(run_of_(scratch + half, ElementCount{length}), less_);
         }
-        merge_halves_(View<T const>{run_of_(scratch, SortCount{count})}, run, less_);
+        merge_halves_(View<T const>{run_of_(scratch, ElementCount{count})}, run, less_);
     }
 
     // The stable sort of the eight elements of a run into its scratch: two
@@ -1141,7 +1138,7 @@ private:
         T* const first = first_of_(BaseLayerRead{}, run);
         sort_four_in_place_(SortRunDoor::fixed_run_<4>(first));
         sort_four_in_place_(SortRunDoor::fixed_run_<4>(first + 4));
-        merge_halves_(View<T const>{run}, run_of_(scratch_of_(run), SortCount{8}), less_);
+        merge_halves_(View<T const>{run}, run_of_(scratch_of_(run), ElementCount{8}), less_);
     }
 
     // The stable sort of four elements in place: a copy of the four, then
@@ -1273,7 +1270,7 @@ constexpr void radix_sort_(View<T> run, Side<side::SortScratch, View<T>> const& 
         target = source;
         source = sorted;
     }
-    if (source != elements) copy_run_(SortRunDoor::run_(static_cast<T const*>(source), SortCount{count}), run);
+    if (source != elements) copy_run_(SortRunDoor::run_(static_cast<T const*>(source), ElementCount{count}), run);
 }
 
 // Sorts a run by the Bytes low bytes of the key of each element, with the

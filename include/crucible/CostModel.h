@@ -23,7 +23,6 @@ using FlopsPerByte = ::fixy::Quantity<::fixy::unit::FlopPerByte, double>;
 using Nanoseconds = ::fixy::Quantity<::fixy::unit::Nanosecond, double>;
 using FlopCount = ::fixy::Quantity<::fixy::unit::Flop, std::uint64_t>;
 using ByteCount = ::fixy::Quantity<::fixy::unit::Byte, std::uint64_t>;
-using ElementCount = ::fixy::Quantity<::fixy::unit::Element, std::uint64_t>;
 
 namespace cost_model_detail {
 
@@ -415,8 +414,8 @@ template <class Ctx>
 template <class Ctx>
     requires CtxFitsCostModel<Ctx>
 [[nodiscard]] inline CostBreakdown evaluate_cost(Ctx const& ctx, FlopCount flops, ByteCount bytes,
-                                                 ElementCount elements, ScalarType dtype, const KernelConfig& cfg,
-                                                 const HardwareProfile& hw) {
+                                                 ::fixy::ElementCount elements, ScalarType dtype,
+                                                 const KernelConfig& cfg, const HardwareProfile& hw) {
     CostBreakdown cb{};
     cb.flops = flops;
     cb.bytes = bytes;
@@ -465,7 +464,8 @@ template <class Ctx>
 template <class Ctx>
     requires CtxFitsCostModel<Ctx>
 [[nodiscard]] inline CostBreakdown evaluate_cost(Ctx const& ctx, FlopCount flops, ByteCount bytes,
-                                                 ElementCount elements, ScalarType dtype, const HardwareProfile& hw) {
+                                                 ::fixy::ElementCount elements, ScalarType dtype,
+                                                 const HardwareProfile& hw) {
     KernelConfig default_cfg{};
     return evaluate_cost(ctx, flops, bytes, elements, dtype, default_cfg, hw);
 }

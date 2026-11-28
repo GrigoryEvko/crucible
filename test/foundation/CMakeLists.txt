@@ -6724,7 +6724,7 @@ foundation_neg_compile_test(neg_core_committed_range_door_forged
   "foundation::core::CommittedRangeDoor::committed_bytes_\\(uint8_t\\*, std::size_t\\). is private within this context"
   "PageSource\\.h:[0-9]+:[0-9]+: note: declared private here")
 foundation_neg_compile_test(neg_core_sort_run_door_forged
-  "foundation::core::SortRunDoor::run_\\(Element\\*, foundation::core::detail::SortCount\\) \\[with Element = int; foundation::core::detail::SortCount = foundation::core::Quantity<foundation::core::unit::Element, long unsigned int>\\]. is private within this context"
+  "foundation::core::SortRunDoor::run_\\(Element\\*, foundation::core::ElementCount\\) \\[with Element = int; foundation::core::ElementCount = foundation::core::Quantity<foundation::core::unit::Element, long unsigned int>\\]. is private within this context"
   "Sort\\.h:[0-9]+:[0-9]+: note: declared private here")
 foundation_neg_compile_test(neg_core_sort_run_door_not_friend
   "foundation::core::SortRunDoor::fixed_run_\\(Element\\*\\) \\[with long unsigned int Count = 4; Element = int\\]. is private within this context"
@@ -6744,7 +6744,7 @@ foundation_neg_compile_test(neg_core_view_over_removed
   ".view_over_. is not a member of .foundation::core::detail."
   "neg_core_view_over_removed\\.cpp:10:[0-9]+: error:")
 foundation_neg_compile_test(neg_core_sort_run_of_removed
-  "no matching function for call to .run_of_\\(int\\*, foundation::core::detail::SortCount\\)."
+  "no matching function for call to .run_of_\\(int\\*, foundation::core::ElementCount\\)."
   "neg_core_sort_run_of_removed\\.cpp:10:[0-9]+: error:")
 foundation_neg_compile_test(neg_core_start_as_array_gives_address
   "conversion from .foundation::lifetime::element_for_storage_t<const unsigned char, int>\\*. .aka .const int\\*.. to non-scalar type .const foundation::core::View<int>. requested"

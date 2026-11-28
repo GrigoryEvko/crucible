@@ -7,6 +7,6 @@
 
 int main() {
     int value = 0;
-    static_cast<void>(foundation::core::detail::run_of_(&value, foundation::core::detail::SortCount{2}));
+    static_cast<void>(foundation::core::detail::run_of_(&value, foundation::core::ElementCount{2}));
     return 0;
 }
