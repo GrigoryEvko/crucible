@@ -6391,6 +6391,12 @@ fixy_neg_compile_test(neg_atomic_snapshot_publish_without_proof
 fixy_neg_compile_test(neg_handle_lazy_init_explicit_conversion
   "no matching function for call to .fixy::handle::Lazy<int>::get_or_init"
   "the expression .is_invocable_r_v<T, F> \\[with T = int; F = .*\\]. evaluated to .false.")
+# A Lazy holds its value in its own bytes, and it states that it owns an object
+# of its type argument.  So the store gate of an epoch reads the View in a Lazy
+# of a View, and it refuses a body that can keep a View of the epoch there.
+fixy_neg_compile_test(neg_epoch_body_keeps_a_view_in_a_lazy
+  "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
 
 # ── The fixy/os smoke tests ──────────────────────────────────────────
 #

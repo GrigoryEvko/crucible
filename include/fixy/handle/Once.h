@@ -7,6 +7,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
@@ -127,8 +128,13 @@ public:
     [[nodiscard]] bool done() const noexcept { return state_.load_acquire() == 2; }
 };
 
+// A Lazy owns one object of its type argument, in its own bytes.  No member has
+// the type of that object, so the class states by_arguments{} of
+// foundation/Transfer.h: each walk by type then reads the type argument in
+// place of the bytes.  A Lazy of a View holds a borrow, and a Lazy of a value
+// that two threads cannot share is no value that they can share.
 template <typename T>
-class Lazy : ::foundation::Pinned<Lazy<T>> {
+class[[= ::foundation::transfer::by_arguments{}]] Lazy : ::foundation::Pinned<Lazy<T>> {
     alignas(T) std::array<unsigned char, sizeof(T)> storage_{};
     Once once_{};
 

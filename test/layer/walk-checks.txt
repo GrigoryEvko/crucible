@@ -110,6 +110,7 @@ fixy/concurrent/SequenceCells.cpp | unmeasured | ::foundation::transfer::door_pr
 fixy/concurrent/Spawn.cpp | 0.5 | unknown
 fixy/concurrent/SpscEnds.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Stage.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/handle/Once.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/OneShotFlag.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/PublishCommit.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/PublishOnce.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown

@@ -144,7 +144,8 @@
 //     tells, and the check reads the doors of the class that write it (the
 //     doors of a synchronized class).
 //     by_arguments{} states that the class owns an object of each type
-//     argument behind its pointers, as a Box does.  by_arguments<0>{} names
+//     argument, behind its pointers, as a Box does, or in its own bytes with
+//     no member of the type of the object.  by_arguments<0>{} names
 //     the positions of the type arguments that the class owns, and its other
 //     type arguments name no object that it holds, as the authority of a
 //     BoxWord does.  A position is the index of an argument in the list of
