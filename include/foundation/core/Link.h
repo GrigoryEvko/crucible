@@ -142,7 +142,7 @@ public:
     // const.  The match borrows a copy of the Link, so on_some takes the Ref
     // by const reference or by value.  The match calls one arm, and a call is
     // no consume, so the arms hold no linear value by value
-    // (ArmsHoldNoLinearValue of foundation/core/Choice.h), and on_some stores
+    // (ArmsHoldNoLinearValue of foundation/core/DoorGates.h), and on_some stores
     // no borrow of the Ref outside the match (LentArmStoresNoBorrow).  Each
     // match has a deleted twin for each of the two refusals.
     template <class OnSome, class OnNone>

@@ -63,6 +63,13 @@ static_assert(FrameGates<PlainBody> && FrameGates<ReadsToken> && FrameGates<Plai
 static_assert(!FrameGates<KeepsPointer> && !FrameGates<HoldsTokenBody> && !FrameGates<HoldsHolderBody>);
 static_assert(!FrameGates<HoldsTokenKeepsPointer>);
 
+// ArmsHoldNoLinearValue holds when no arm of the pack holds a linear value by
+// value.  An empty pack holds none.
+static_assert(ArmsHoldNoLinearValue<> && ArmsHoldNoLinearValue<PlainBody>);
+static_assert(ArmsHoldNoLinearValue<PlainBody, ReadsToken> && ArmsHoldNoLinearValue<KeepsPointer, PlainBody&&>);
+static_assert(!ArmsHoldNoLinearValue<HoldsTokenBody> && !ArmsHoldNoLinearValue<PlainBody, HoldsTokenBody>);
+static_assert(!ArmsHoldNoLinearValue<HoldsHolderBody, PlainBody> && !ArmsHoldNoLinearValue<HoldsTokenKeepsPointer>);
+
 // LinearBody is the refusal of HoldsNoLinearValue, and StoringBody is the
 // refusal of StoresNoBorrowOutside for a body that holds no linear value.
 static_assert(LinearBody<HoldsTokenBody> && LinearBody<HoldsHolderBody> && LinearBody<HoldsTokenBody&&>);

@@ -104,6 +104,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Owner.h>
@@ -1439,17 +1440,6 @@ concept TakesPayloadByValue = detail::takes_payload_by_value_<Arm, Payload>();
 // an arm whose call it cannot read is refused.
 template <class Arm, class Payload>
 concept TakesPayloadByBorrow = detail::takes_payload_by_borrow_<Arm, Payload>();
-
-// The arms of a match or of a frame door of a sum hold no linear value by
-// value (HoldsNoLinearValue of foundation/Linear.h).  The door calls one arm,
-// and a call is no consume, so a linear capture of an arm would end with the
-// arm after the call, where no rule reads it.  An arm that only reads a
-// linear value of its caller captures it by const reference, and an arm that
-// consumes it takes it through a frame slot.  Each match and each frame door
-// has a deleted twin that refuses such arms, and the twin reads this gate
-// first.
-template <class... Arms>
-concept ArmsHoldNoLinearValue = (::foundation::linear::HoldsNoLinearValue<Arms> && ...);
 
 // An arm of a door that lends it a part of a sum, such as the borrow match,
 // is_some_and or is_ok_and, that stores no borrow of the part outside the

@@ -234,7 +234,7 @@ concept BorrowedMatchReadsExactly = requires(O const& value) {
 static_assert(!BorrowedMatchSwapsArms<OneOf<Celsius, Kelvin>> && BorrowedMatchReadsExactly<OneOf<Celsius, Kelvin>>);
 
 // An arm of a match or of the frame door holds no linear value by value
-// (ArmsHoldNoLinearValue of foundation/core/Choice.h): the door calls the arm,
+// (ArmsHoldNoLinearValue of foundation/core/DoorGates.h): the door calls the arm,
 // and a call is no consume.  Each form refuses an arm that holds a token, and
 // takes an arm that holds none.
 using HoldsTokenArm = decltype([held = Token{1}](auto) noexcept { return held.handle; });

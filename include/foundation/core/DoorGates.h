@@ -45,6 +45,17 @@ namespace foundation::core {
 template <class Body>
 concept FrameGates = ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
 
+// The arms of a match or of a frame door of a sum hold no linear value by
+// value (HoldsNoLinearValue of foundation/Linear.h).  The door calls one arm,
+// and a call is no consume, so a linear capture of an arm would end with the
+// arm after the call, where no rule reads it.  An arm that only reads a
+// linear value of its caller captures it by const reference, and an arm that
+// consumes it takes it through a frame slot.  Each match and each frame door
+// has a deleted twin that refuses such arms, and the twin reads this gate
+// first.
+template <class... Arms>
+concept ArmsHoldNoLinearValue = (::foundation::linear::HoldsNoLinearValue<Arms> && ...);
+
 // A body that holds a linear value by value.  The linear twin of a body door
 // states it before the call of the door, so the twin reads no call of a body
 // that holds no linear value.
