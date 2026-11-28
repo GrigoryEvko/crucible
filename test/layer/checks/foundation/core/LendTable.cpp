@@ -399,7 +399,9 @@ static_assert(holds_row<OwningResult>(LendClass::lends_in_body, StorageMark::bar
                                       LendRule::agrees));
 
 // A OneOf gives a Ref of its active alternative out through get<T>(), and
-// none of the four verbs.
+// none of the four verbs.  The row has a limit: its pin is a OneOf of plain
+// alternatives.  A OneOf with an owning alternative counts the lend of its
+// borrow match and of with_mut, and get<T>() counts none.
 template <class Owner, class Alternative>
 concept GivesAlternative = requires(Owner const& owner) { owner.template get<Alternative>(); };
 static_assert(!GivesBorrowOut<Sum> && GivesAlternative<Sum, int> && GivesAlternative<Sum, long>);
