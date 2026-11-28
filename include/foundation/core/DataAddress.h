@@ -118,7 +118,13 @@ class DataAddress;
 
 // The mark equal_bytes: the == compares the address, the one part with bytes.
 // The byte_seal member has no ==, so the == cannot be defaulted.
-class[[= equal_bytes{}]] RunAddress {
+//
+// The mark names_data_bytes (the erased object of foundation/core/Frame.h):
+// the pointer names bytes of data and no object of the program.  The one
+// reader of the pointer is foreign_pointer, which gives a pointer to void, so
+// no door gives an object back.  A gate that refuses an erased object thus
+// admits a RunAddress.
+class[[= equal_bytes{}]][[= names_data_bytes{}]] RunAddress {
     void* address_ = nullptr;
     // The seal makes the assignment user-provided, so std::bit_cast cannot
     // build a RunAddress from the bytes of an integer.

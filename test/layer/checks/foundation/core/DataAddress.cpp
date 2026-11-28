@@ -96,6 +96,24 @@ static_assert(std::equality_comparable<RunAddress> && std::equality_comparable<D
 static_assert(!Ordered<RunAddress> && !Offsets<RunAddress>);
 static_assert(!Ordered<DataAddress<TwoBytes>> && !Offsets<DataAddress<TwoBytes>>);
 
+// A RunAddress states names_data_bytes (the erased object of
+// foundation/core/Frame.h): its pointer names bytes of data and no object.  No
+// public member function of it gives an object back, and its one friend that
+// reads the pointer, foreign_pointer, gives a pointer to void.  So a gate that
+// refuses an erased object admits a RunAddress, alone, in an Option and in a
+// DataAddress.  The last line is the control: a class with the same pointer
+// and no statement is an erased object.  The argument of the control gives the
+// type of its pointer.
+template <class Target>
+struct BareAddress {
+    std::add_pointer_t<Target> address{};
+};
+static_assert(detail::states_data_bytes_v<RunAddress>);
+static_assert(std::is_same_v<decltype(foreign_pointer(std::declval<RunAddress>())), void*>);
+static_assert(ReachesNoErasedObject<RunAddress> && ReachesNoErasedObject<Option<RunAddress>>);
+static_assert(ReachesNoErasedObject<DataAddress<TwoBytes>> && ReachesNoErasedObject<Option<DataAddress<Kind>>>);
+static_assert(!ReachesNoErasedObject<BareAddress<void>> && !ReachesNoErasedObject<Option<BareAddress<void>>>);
+
 // The mint from bytes takes a run of bytes that it can write.  The foreign
 // mint takes a pointer to data that it can write.
 static_assert(RunBytes<unsigned char> && RunBytes<std::byte>);
