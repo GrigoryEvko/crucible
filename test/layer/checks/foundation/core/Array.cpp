@@ -320,6 +320,16 @@ static_assert(MayBuild<ConstHolder&> && !MayBuild<MutableHolder const&> && MayBu
 // array that the body holds, and a holder behind two steps.
 static_assert(!MayBuild<View<WrapsHeld<FixedArray<int, 4>>>> && !MayBuild<WrapsHeld<Nested* [2]>>);
 static_assert(!MayBuild<WrapsHeld<Nested*>&> && !MayBuild<Nested**>);
+// The gate asks first for each array type that the door can build: a FixedArray
+// with no key.  A keyed array is no such type, so a body that writes one
+// passes.  A body that writes an array of a different type passes through the
+// walk for its own array type.
+static_assert(std::is_convertible_v<FixedArray<int, 4>*, detail::BuiltArrayTest>
+              && std::is_convertible_v<FixedArray<Nested, 2>*, detail::BuiltArrayTest>);
+static_assert(!std::is_convertible_v<KeyedInts*, detail::BuiltArrayTest>
+              && !std::is_convertible_v<Nested*, detail::BuiltArrayTest>
+              && !std::is_convertible_v<int*, detail::BuiltArrayTest>);
+static_assert(MayBuild<KeyedInts&> && MayBuild<FixedArray<int, 5>&> && !MayBuild<WrapsHeld<FixedArray<int, 4>>&>);
 
 // The value door build_at: the element at a proven index becomes the value
 // of fn(args...), built in its place.  fn holds no state: a function, a

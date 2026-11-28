@@ -21,7 +21,8 @@
 //   is_clear_root_           the answer for the root of a gate, from the kept
 //                            answers (the closure rule)
 //   ReachesWriter            the predicate of the writer gates of a body, with
-//                            the gates HoldsNoWriterOf and ReachesNoWriterOf
+//                            the gates HoldsNoWriterOf, ReachesNoWriterOf and
+//                            ReachesNoWriterOfEach
 //
 // Predicate
 //   A predicate is a class.  Its fields are its parameters, each a reflection.
@@ -533,6 +534,10 @@ template <class Predicate, class... Given>
 //   brand   a place whose type names the brand at a depth of its template
 //           arguments, or states it as its member brand_type, is a hit.  A
 //           place of the brand type itself holds no value and is no hit
+//   holder_test
+//           a class that a pointer to each holder of a family converts to,
+//           such as each array type that a door builds.  A place of a class
+//           whose pointer converts to it is a hit (ReachesWriterOfEach)
 //   A null reflection asks nothing.
 //
 // Const rule
@@ -587,6 +592,7 @@ struct ReachesWriter {
 
     std::meta::info holder{};
     std::meta::info brand{};
+    std::meta::info holder_test{};
 
     [[nodiscard]] static consteval WalkRegion region_of_const_(bool is_const) {
         return is_const ? read_only : writable;
@@ -600,9 +606,16 @@ struct ReachesWriter {
         return region_of_const_(is_const || place == read_only);
     }
 
-    // True when the type of a writable place is the holder or states the brand.
-    [[nodiscard]] consteval bool is_target_(std::meta::info type) const {
+    // True when the type of a writable place is the holder, a class that the
+    // holder test takes, or a type that states the brand.  The test asks only
+    // a class that the walk can read, so it completes no class.
+    [[nodiscard]] consteval bool is_target_(WalkNode const& node) const {
+        std::meta::info const type = node.type;
         if (holder != std::meta::info{} && type == holder) return true;
+        if (holder_test != std::meta::info{} && node.may_read && is_class_or_union_(type)
+            && std::meta::is_convertible_type(std::meta::add_pointer(type), holder_test)) {
+            return true;
+        }
         return brand != std::meta::info{} && type != brand && states_brand_(type, brand);
     }
 
@@ -638,7 +651,7 @@ struct ReachesWriter {
             list_named_(walk, type);
             return false;
         }
-        if (node.region == writable && is_target_(type)) return true;
+        if (node.region == writable && is_target_(node)) return true;
         if (std::meta::is_pointer_type(type) || std::meta::is_function_type(type)
             || std::meta::is_member_pointer_type(type)) {
             list_components_(walk, node, true);
@@ -669,6 +682,19 @@ struct ReachesWriter {
         }
         return false;
     }
+};
+
+// ReachesWriter for each holder of a family at one time.  Test is a class
+// that a pointer to each holder of the family converts to, through a
+// constructor that takes such a pointer, and that a pointer to no other class
+// of the gate converts to.  The predicate takes no given type, so the unit
+// keeps one answer of each root for the family.  It holds the writer walk with
+// the test as its one target, and each visit is a visit of that walk.
+template <class Test>
+struct ReachesWriterOfEach final {
+    ReachesWriter writer{std::meta::info{}, std::meta::info{}, ^^Test};
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const { return writer.visit(walk, node); }
 };
 
 }  // namespace foundation::core::detail
@@ -710,5 +736,17 @@ concept HoldsNoWriterOf =
 template <class Body, class... Targets>
 concept ReachesNoWriterOf =
     detail::is_clear_named_root_<detail::ReachesWriter, Targets...>(^^Body, detail::ReachesWriter::owned);
+
+// A body that reaches no writer of a holder of a family: ReachesNoWriterOf for
+// each holder type that the class Test takes, at one time (ReachesWriterOfEach).
+// The walk lists the same nodes as the walk for one holder type, and its hit
+// test holds for each place where that walk has a hit.  So a body that this
+// gate admits passes ReachesNoWriterOf for each holder type of the family, and
+// the unit keeps one answer of each capture type for them all.  A gate asks
+// this form first, and the form for its one holder type only for a body that
+// this gate refuses.
+template <class Body, class Test>
+concept ReachesNoWriterOfEach =
+    detail::is_clear_named_root_<detail::ReachesWriterOfEach<Test>>(^^Body, detail::ReachesWriter::owned);
 
 }  // namespace foundation::core

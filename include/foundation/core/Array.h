@@ -385,9 +385,28 @@ concept BuildableElement =
 // itself is a copy, which is no hit.  A const member is no writer, so a holder
 // with a const array member passes.  A class that the walk cannot read stops
 // the build.
+//
+// The gate asks first if the body reaches a writer of an array type that the
+// door can build: each FixedArray with no key (BuiltArrayTest).  A body that
+// reaches none passes for each array type, and the unit keeps that answer of
+// each capture type one time.  Only a body that reaches one asks the walk for
+// its own array type.
+namespace detail {
+
+// The class that a pointer to each array type of build_fixed_array converts
+// to, and a pointer to no other class: a FixedArray with no key.  FixedArray
+// is final, so no class derives from one.
+struct BuiltArrayTest final {
+    template <class T, std::size_t N>
+    consteval BuiltArrayTest(FixedArray<T, N, Unkeyed>*) noexcept {}
+};
+
+}  // namespace detail
+
 template <class Body, class T, std::size_t N>
-concept BuildsUnnamedArray =
-    BuildableElement<T, N> && ReachesNoWriterOf<std::remove_reference_t<Body>, FixedArray<T, N, Unkeyed>>;
+concept BuildsUnnamedArray = BuildableElement<T, N>
+                          && (ReachesNoWriterOfEach<std::remove_reference_t<Body>, detail::BuiltArrayTest>
+                              || ReachesNoWriterOf<std::remove_reference_t<Body>, FixedArray<T, N, Unkeyed>>);
 
 // The gates of a body of build_fixed_array, which read no call of the body: the
 // gates of each frame body, and no object that the array could initialize.

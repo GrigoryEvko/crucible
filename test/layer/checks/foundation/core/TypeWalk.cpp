@@ -478,12 +478,24 @@ struct BodyInBody {
     BodyWith<Part> inner;
     void operator()(auto) const noexcept {}
 };
+// True when the body reaches a writer of Ints.  The walk for each array type
+// that the door builds must refuse such a body too (ReachesNoWriterOfEach with
+// BuiltArrayTest of foundation/core/Array.h).  A body that it admits reads
+// here as no writer, so the row of that body fails.
 template <class Body>
 [[nodiscard]] consteval bool body_writes() {
-    return !ReachesNoWriterOf<Body, Ints>;
+    return !ReachesNoWriterOf<Body, Ints> && !ReachesNoWriterOfEach<Body, BuiltArrayTest>;
 }
 template <class Part>
 inline constexpr bool writes = body_writes<BodyWith<Part>>();
+// The walk for each array type alone.  It refuses a body that reaches a writer
+// of an array of a different type, which the walk for Ints admits.
+template <class Part>
+inline constexpr bool writes_one_built = !ReachesNoWriterOfEach<BodyWith<Part>, BuiltArrayTest>;
+static_assert(writes_one_built<OtherArray&> && !writes<OtherArray&> && writes_one_built<FixedArray<long, 2>*>);
+static_assert(writes_one_built<Ints&> && writes_one_built<Named*> && writes_one_built<View<Ints>>);
+static_assert(!writes_one_built<Ints const&> && !writes_one_built<Ints> && !writes_one_built<OtherArray>);
+static_assert(!writes_one_built<int&> && !writes_one_built<View<int>> && !writes_one_built<Other&>);
 
 static_assert(writes<Ints&> && writes<Ints*> && writes<Named&> && writes<Named*> && writes<Nested&>);
 static_assert(writes<View<Ints>> && writes<Ref<Ints, CheckBrand>> && writes<View<Named>>);
