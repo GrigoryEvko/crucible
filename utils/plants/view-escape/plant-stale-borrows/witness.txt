@@ -83,7 +83,7 @@
 # In the unit takes a call through a reference that writes a holder moves its array
 # out into its result, as take() does, and a View of the array is stale after the
 # end of the result: a holder class of the plant (31), a discarded result (38), and
-# a KeyedMaskedArray (48).
+# a holder Keyed of a MaskedArray (48).
 #
 # In the unit numbers a borrow of a resource by its number is stale after: an
 # assignment of its owner, the end of the scope of its owner, a member door and a
