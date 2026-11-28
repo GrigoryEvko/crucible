@@ -985,6 +985,10 @@ void test_given_up_large_run_ends_the_process() {
     expect_given_up<[](auto& old_name) noexcept { static_cast<void>(old_name.get(kLarge - 1).is_some()); }, kLarge>();
     expect_given_up<[](auto& old_name) noexcept { static_cast<void>(old_name.get_mut(kLarge - 1).is_some()); },
                     kLarge>();
+    expect_given_up<[](auto& old_name) noexcept {
+        swap_at(old_name, ::foundation::core::index<0>(), ::foundation::core::index<kLarge - 1>());
+    },
+                    kLarge>();
     expect_given_up<[](auto& old_name) noexcept { CRUCIBLE_TEST_ASSERT(kTest, sum_of(old_name) == 0); }, kLarge>();
     expect_given_up<[](auto& old_name) noexcept { static_cast<void>(old_name.view().size()); }, kLarge>();
     expect_given_up<[](auto& old_name) noexcept { ::foundation::core::fill(std::move(old_name), 3); }, kLarge>();

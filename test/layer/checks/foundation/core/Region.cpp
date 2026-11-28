@@ -554,6 +554,65 @@ static_assert(!std::is_copy_constructible_v<ViewMutChunks<int, UniqueBrand>>);
 static_assert(!std::is_trivially_move_constructible_v<ViewMutChunks<int, UniqueBrand>>
               && !std::is_trivially_move_assignable_v<ViewMutChunks<int, UniqueBrand>>);
 
+// swap_at exchanges two elements of the run of a ViewMut, which it borrows by
+// its name.  A fixed extent takes two proven indexes and gives nothing,
+// because it cannot fail.  A dynamic extent takes two offsets and gives a
+// Result.  No form takes a plain number, a const ViewMut and a temporary one
+// exchange nothing, and an element that does not move has no swap_at.
+template <class Run, class First, class Second>
+constexpr bool swaps_with =
+    requires(Run&& run, First first, Second second) { swap_at(static_cast<Run&&>(run), first, second); };
+static_assert(swaps_with<ViewMut<int, UniqueBrand, 4>&, Index<4>, Index<4>>);
+static_assert(swaps_with<ViewMut<int, UniqueBrand, 4>&, StaticIndex<0>, Index<2>>,
+              "a constant index and an index of a smaller count convert");
+static_assert(!swaps_with<ViewMut<int, UniqueBrand, 4>&, Index<8>, Index<4>>);
+static_assert(!swaps_with<ViewMut<int, UniqueBrand, 4>&, StaticIndex<4>, Index<4>>);
+static_assert(!swaps_with<ViewMut<int, UniqueBrand, 4>&, std::size_t, std::size_t>);
+static_assert(!swaps_with<ViewMut<int, UniqueBrand, 4>&, ElementCount, ElementCount>,
+              "a fixed extent refuses an offset that no type proves");
+static_assert(!swaps_with<ViewMut<int, UniqueBrand, 4> const&, Index<4>, Index<4>>);
+static_assert(!swaps_with<ViewMut<int, UniqueBrand, 4>&&, Index<4>, Index<4>>);
+static_assert(swaps_with<ViewMut<int, UniqueBrand>&, ElementCount, ElementCount>);
+static_assert(!swaps_with<ViewMut<int, UniqueBrand>&, std::size_t, std::size_t>);
+static_assert(!swaps_with<ViewMut<int, UniqueBrand>&, Index<4>, Index<4>>);
+static_assert(!swaps_with<ViewMut<int, UniqueBrand> const&, ElementCount, ElementCount>);
+static_assert(!swaps_with<ViewMut<int, UniqueBrand>&&, ElementCount, ElementCount>);
+static_assert(!swaps_with<ViewMut<NotCopyable, UniqueBrand>&, ElementCount, ElementCount>);
+static_assert(!swaps_with<ViewMut<NotCopyable, UniqueBrand, 4>&, Index<4>, Index<4>>);
+static_assert(std::is_void_v<decltype(swap_at(std::declval<ViewMut<int, UniqueBrand, 4>&>(), index<0>(), index<3>()))>);
+static_assert(
+    std::is_same_v<decltype(swap_at(std::declval<ViewMut<int, UniqueBrand>&>(), ElementCount{0}, ElementCount{1})),
+                   Result<Unit, LengthMismatch>>);
+static_assert(noexcept(swap_at(std::declval<ViewMut<int, UniqueBrand, 4>&>(), index<0>(), index<3>())));
+static_assert(noexcept(swap_at(std::declval<ViewMut<int, UniqueBrand>&>(), ElementCount{0}, ElementCount{1})));
+
+// The two forms in a constant evaluation, over the run of a new array.
+consteval bool swap_exchanges_two_elements() {
+    FixedArray<int, 4> const proven = build_fixed_array<int, 4>([](auto run) noexcept {
+        std::size_t position = 0;
+        for (int& element : run) {
+            element = position == 0 ? 5 : position == 3 ? 8 : 0;
+            ++position;
+        }
+        swap_at(run, index<0>(), index<3>());
+        swap_at(run, index<1>(), index<1>());
+    });
+    bool is_refused = false;
+    FixedArray<int, 4> const checked = build_fixed_array<int, 4>([&is_refused](auto run) noexcept {
+        ViewMut<int, typename decltype(run)::brand_type> dynamic{std::move(run)};
+        std::size_t position = 0;
+        for (int& element : dynamic) {
+            element = position == 1 ? 6 : 0;
+            ++position;
+        }
+        swap_at(dynamic, ElementCount{1}, ElementCount{2}).expect("the two offsets are below the count");
+        is_refused = swap_at(dynamic, ElementCount{0}, ElementCount{4}).is_err()
+                  && swap_at(dynamic, ElementCount{4}, ElementCount{0}).is_err();
+    });
+    return proven == (FixedArray<int, 4>{8, 0, 0, 5}) && checked == (FixedArray<int, 4>{0, 0, 6, 0}) && is_refused;
+}
+static_assert(swap_exchanges_two_elements());
+
 // The doors of a kernel.  A ViewMut and a View are inputs, and only a ViewMut
 // of a different brand proves that its run does not overlap the output.  An
 // op holds no state.  A copy and write_each give a Result of the counts.
@@ -609,8 +668,8 @@ static_assert(std::is_same_v<decltype(update_each(std::declval<ViewMut<int, Uniq
 inline constexpr TextView region_names{
     "View ViewMut Index StaticIndex IndexRange BrandedIndex TextView CText FixedText GrowText HeapText FixedArray "
     "FixedList HeapArray HeapRing RingView FixedTable HeapTable Full Held LengthMismatch dynamic_extent "
-    "element_type brand_type extent capacity is_empty first last contains window split_at prefix prefix_up_to suffix "
-    "get_mut indices index parallel "
+    "element_type brand_type extent capacity is_empty first last contains window split_at swap_at prefix prefix_up_to "
+    "suffix get_mut indices index parallel "
     "check mask raw rest take take_first take_last expect_empty clear with_view with_element with_mut build_at "
     "append_self freeze is_at_end remaining set exchange update insert remove drain fill copy_from copy_window "
     "next_cyclic prev_cyclic Ranged lo hi constant narrow"};

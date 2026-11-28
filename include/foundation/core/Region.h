@@ -167,6 +167,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/core/Text.h>
+#include <foundation/core/Values.h>
 #include <foundation/core/Walk.h>
 #include <foundation/reflect/Instance.h>
 
@@ -1310,8 +1311,16 @@ public:
 //   view()                   the View of the run, which reads, with no brand
 // A ViewMut is the one writer of its run.  Its View and its Refs copy, so
 // they read and do not write.  The writes go through get_mut, the loop over
-// the ViewMut, and the doors that take the ViewMut, such as fill, copy,
-// write_each and the splits below.
+// the ViewMut, and the doors that take the ViewMut, such as swap_at, fill,
+// copy, write_each and the splits below.
+//   swap_at(view, first, second)
+//                            exchanges two elements.  The door borrows the
+//                            ViewMut for the call, so a body calls it many
+//                            times.  A ViewMut of a fixed extent takes two
+//                            proven indexes and cannot fail.  A ViewMut of a
+//                            dynamic extent takes two offsets and gives
+//                            LengthMismatch for an offset at or past the
+//                            count
 //   reborrow(std::move(view), body)
 //                            body gets a ViewMut of the run, and the door
 //                            gives the ViewMut back after the body
@@ -1832,6 +1841,82 @@ template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::s
               && ::foundation::linear::HoldsNoLinearValue<Body> && (!StoresNoBorrowOutside<Body>)
 void for_each_chunk_pair(ViewMut<T, Brand, Extent>&& first, View<U> second,
                          Body body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// ── The exchange of two elements ───────────────────────────────────────
+//
+// swap_at(view, first, second) exchanges two elements of the run of a
+// ViewMut, through swap of foundation/core/Values.h.  The door borrows the
+// ViewMut for the call, as get_mut does, so a body calls it many times with no
+// reborrow.  The two positions can swap with no change of the meaning, so
+// they have one type, and one position two times keeps the element: an
+// element that is not trivially copyable takes one compare for it, because a
+// move of an element into itself can run code.  An element that does not move
+// has no swap_at (Exchangeable).
+//
+// The door is a free function, as the splits are.  Each frame makes a ViewMut
+// class of its own, so the compiler pays for each member of ViewMut at each
+// frame of each unit, and it pays for a free door only where a body calls it.
+
+// Exchanges the elements at two proven indexes of the run of a ViewMut of a
+// fixed extent.  The type of each index proves it below the extent, so the
+// door has no check and no failure.  A position from data takes
+// Index<Extent>::check first, the one check at its boundary.  Complexity:
+// O(1), three moves.
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+    requires(Extent != dynamic_extent) && Exchangeable<T>
+constexpr void swap_at(ViewMut<T, Brand, Extent>& view, std::type_identity_t<Index<Extent>> first,
+                       std::type_identity_t<Index<Extent>> second) noexcept {
+    T* const run = first_of_(detail::BaseLayerRead{}, view);
+    if constexpr (!std::is_trivially_copyable_v<T>) {
+        if (first == second) return;
+    }
+    ::foundation::core::swap(run[first.raw()], run[second.raw()]);
+}
+
+// Exchanges the elements at two offsets of the run of a ViewMut of a dynamic
+// extent, or gives LengthMismatch and writes nothing when an offset is at or
+// past the count.  An offset is the count of the elements before the element.
+// Complexity: O(1), two compares and three moves.
+template <class T, ::foundation::brand::IsBrand Brand>
+    requires Exchangeable<T>
+[[nodiscard]] constexpr Result<Unit, LengthMismatch> swap_at(ViewMut<T, Brand>& view, ElementCount first,
+                                                             ElementCount second) noexcept {
+    std::size_t const count = view.size();
+    if (first.raw() >= count || second.raw() >= count) [[unlikely]] {
+        return err(LengthMismatch{});
+    }
+    T* const run = first_of_(detail::BaseLayerRead{}, view);
+    if constexpr (!std::is_trivially_copyable_v<T>) {
+        if (first == second) return Unit{};
+    }
+    ::foundation::core::swap(run[first.raw()], run[second.raw()]);
+    return Unit{};
+}
+
+// A const ViewMut writes nothing.  The door borrows the writer, so a
+// temporary ViewMut, which ends with the call, gives it no writer that a
+// caller reads.  A ViewMut of a fixed extent takes no offset: no type proves
+// an offset below the extent.
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+    requires(Extent != dynamic_extent)
+void swap_at(ViewMut<T, Brand, Extent> const&, std::type_identity_t<Index<Extent>>,
+             std::type_identity_t<Index<Extent>>) =
+    delete("a const ViewMut writes nothing, so it exchanges no elements");
+template <class T, ::foundation::brand::IsBrand Brand>
+void swap_at(ViewMut<T, Brand> const&, ElementCount,
+             ElementCount) = delete("a const ViewMut writes nothing, so it exchanges no elements");
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+    requires(Extent != dynamic_extent)
+void swap_at(ViewMut<T, Brand, Extent>&&, std::type_identity_t<Index<Extent>>,
+             std::type_identity_t<Index<Extent>>) = delete("the door borrows the writer: pass the ViewMut by its name");
+template <class T, ::foundation::brand::IsBrand Brand>
+void swap_at(ViewMut<T, Brand>&&, ElementCount,
+             ElementCount) = delete("the door borrows the writer: pass the ViewMut by its name");
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+    requires(Extent != dynamic_extent)
+void swap_at(ViewMut<T, Brand, Extent>&, ElementCount, ElementCount) =
+    delete("a ViewMut of a fixed extent exchanges two elements at proven indexes: take Index<N>::check(position) of "
+           "each position first");
 
 namespace detail {
 

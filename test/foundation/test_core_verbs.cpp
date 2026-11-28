@@ -1,7 +1,7 @@
 // Tests of the element verbs of the Region family: is_empty(), first(),
-// last() and contains() of a View.  Each property compares a verb with a
-// read at the proven indexes of an array, which is the model, for inputs of
-// a stream with a fixed seed.
+// last() and contains() of a View, and the door swap_at of a ViewMut.  Each
+// property compares a verb with a read or a write at the proven indexes of an
+// array, which is the model, for inputs of a stream with a fixed seed.
 
 #include <foundation/core/Array.h>
 
@@ -21,9 +21,17 @@ namespace {
 // The context of the test, which each check of the Check family takes.
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
+using ::foundation::core::ElementCount;
 using ::foundation::core::FixedArray;
+using ::foundation::core::HeapArray;
 using ::foundation::core::Index;
+using ::foundation::core::index;
+using ::foundation::core::swap_at;
 using ::foundation::core::View;
+
+[[nodiscard]] ::foundation::effects::Alloc allocation() noexcept {
+    return ::foundation::effects::testing::test().alloc;
+}
 
 constexpr std::size_t run_size = 48;
 
@@ -197,6 +205,175 @@ void test_contains_agrees_with_the_index_model() {
     CRUCIBLE_TEST_ASSERT(kTest, found_count > trial_count / 8 && found_count < trial_count - trial_count / 8);
 }
 
+// An element that only moves.  Its move assignment refuses a move of an
+// element into itself, so a swap of one position with itself must make no
+// such move.  The assignment marks its source, and a target with the mark is
+// the source.
+struct Token final {
+    int label = 0;
+    bool is_source = false;
+
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&& other) noexcept : label{other.label} { other.label = -1; }
+    Token& operator=(Token&& other) noexcept {
+        other.is_source = true;
+        CRUCIBLE_TEST_ASSERT(kTest, !is_source);
+        other.is_source = false;
+        label = other.label;
+        other.label = -1;
+        return *this;
+    }
+    Token(Token const&) = delete("a token only moves");
+    Token& operator=(Token const&) = delete("a token only moves");
+};
+
+void test_swap_of_a_fixed_run() {
+    auto [values, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 4>,
+                                                              FixedArray<int, 4>{1, 2, 3, 4});
+    values.with_mut(key, [](auto run) noexcept {
+        swap_at(run, index<0>(), index<3>());
+        // One index two times keeps the element.
+        swap_at(run, index<1>(), index<1>());
+        // A position from data takes the check of an Index first.
+        Index<4> const third = Index<4>::check(2).expect("2 is below 4");
+        swap_at(run, third, index<1>());
+    });
+    FixedArray<int, 4> const reversed{4, 3, 2, 1};
+    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(values.view(), reversed.view()));
+
+    // An element that only moves keeps its value at one index two times, and
+    // the swap makes no move of an element into itself.
+    FixedArray<Token, 3> const tokens = ::foundation::core::build_fixed_array<Token, 3>([](auto run) noexcept {
+        int label = 10;
+        for (Token& token : run) {
+            token.label = label;
+            label += 10;
+        }
+        swap_at(run, index<2>(), index<2>());
+        swap_at(run, index<0>(), index<2>());
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, tokens.at(index<0>()).label == 30 && tokens.at(index<1>()).label == 20);
+    CRUCIBLE_TEST_ASSERT(kTest, tokens.at(index<2>()).label == 10);
+}
+
+void test_swap_of_a_dynamic_run() {
+    FixedArray<int, 5> const source{1, 2, 3, 4, 5};
+    HeapArray<int> values = ::foundation::core::mint_heap_array_copy<int>(allocation(), source.view());
+    values = ::foundation::core::with_mut(std::move(values), [](auto run) noexcept {
+        swap_at(run, ElementCount{0}, ElementCount{4}).expect("the two offsets are below the count");
+        swap_at(run, ElementCount{3}, ElementCount{1}).expect("the two offsets are below the count");
+        swap_at(run, ElementCount{2}, ElementCount{2}).expect("one offset two times is below the count");
+        // An offset at the count or past it gives the error, in each
+        // position of the call, and the door then writes nothing.
+        CRUCIBLE_TEST_ASSERT(kTest, swap_at(run, ElementCount{0}, ElementCount{5}).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, swap_at(run, ElementCount{5}, ElementCount{0}).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, swap_at(run, ElementCount{5}, ElementCount{5}).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, swap_at(run, ElementCount{6}, ElementCount{1}).is_err());
+        CRUCIBLE_TEST_ASSERT(kTest, swap_at(run, ElementCount{1}, ElementCount{~std::size_t{0}}).is_err());
+    });
+    FixedArray<int, 5> const reversed{5, 4, 3, 2, 1};
+    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(values.view(), reversed.view()));
+
+    // A run of no element refuses each offset.
+    HeapArray<int> none{};
+    none = ::foundation::core::with_mut(std::move(none), [](auto run) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, swap_at(run, ElementCount{0}, ElementCount{0}).is_err());
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, none.size() == 0);
+
+    // The run of a fixed extent as a ViewMut of a dynamic extent takes the
+    // checked form.
+    FixedArray<int, 3> const built = ::foundation::core::build_fixed_array<int, 3>([](auto run) noexcept {
+        using Dynamic = ::foundation::core::ViewMut<int, typename decltype(run)::brand_type>;
+        Dynamic dynamic{std::move(run)};
+        auto first = dynamic.get_mut(0).expect("the run holds three elements");
+        *first = 7;
+        swap_at(dynamic, ElementCount{0}, ElementCount{2}).expect("the two offsets are below the count");
+        CRUCIBLE_TEST_ASSERT(kTest, swap_at(dynamic, ElementCount{0}, ElementCount{3}).is_err());
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, built == (FixedArray<int, 3>{0, 0, 7}));
+
+    // An element that only moves keeps its value at one offset two times,
+    // and the swap makes no move of an element into itself.
+    FixedArray<Token, 2> const tokens = ::foundation::core::build_fixed_array<Token, 2>([](auto run) noexcept {
+        using Dynamic = ::foundation::core::ViewMut<Token, typename decltype(run)::brand_type>;
+        Dynamic dynamic{std::move(run)};
+        int label = 10;
+        for (Token& token : dynamic) {
+            token.label = label;
+            label += 10;
+        }
+        swap_at(dynamic, ElementCount{1}, ElementCount{1}).expect("one offset two times is below the count");
+        swap_at(dynamic, ElementCount{1}, ElementCount{0}).expect("the two offsets are below the count");
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, tokens.at(index<0>()).label == 20 && tokens.at(index<1>()).label == 10);
+}
+
+// The count of the writes of one trial of a property.
+constexpr int steps_in_a_trial = 24;
+
+// The property: after some swaps at proven indexes, the run of a frame of a
+// fixed extent holds the elements of the model, which exchanges the same two
+// elements with at() and set().
+void test_swap_of_a_fixed_run_agrees_with_the_index_model() {
+    ::crucible::test::PhiloxStream stream{0x5A4BF1ED0000E004u};
+    for (int trial = 0; trial < trial_count / 8; ++trial) {
+        Run model;
+        fill_with_stream(model, stream);
+        auto [subject, key] =
+            ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<std::uint32_t, run_size>, model);
+        subject.with_mut(key, [&model, &stream](auto run) noexcept {
+            for (int step = 0; step < steps_in_a_trial; ++step) {
+                Index<run_size> const first = Index<run_size>::check(stream.below(run_size)).expect("below the size");
+                Index<run_size> const second = Index<run_size>::check(stream.below(run_size)).expect("below the size");
+                swap_at(run, first, second);
+                std::uint32_t const held = model.at(first);
+                model.set(first, model.at(second));
+                model.set(second, held);
+            }
+        });
+        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(subject.view(), model.view()));
+    }
+}
+
+// The property: the swaps of a run of a dynamic extent exchange the same two
+// elements as the model, and a swap with an offset at or past the count gives
+// the error and changes no element.
+void test_swap_of_a_dynamic_run_agrees_with_the_index_model() {
+    ::crucible::test::PhiloxStream stream{0x5A4BD7A20000E005u};
+    int refused_count = 0;
+    for (int trial = 0; trial < trial_count / 8; ++trial) {
+        Run model;
+        fill_with_stream(model, stream);
+        std::size_t const size = stream.below(run_size + 1);
+        View<std::uint32_t const> const prefix = model.view().prefix_up_to(size);
+        HeapArray<std::uint32_t> subject =
+            ::foundation::core::mint_heap_array_copy<std::uint32_t>(allocation(), prefix);
+        subject = ::foundation::core::with_mut(
+            std::move(subject), [&model, &stream, &refused_count, size](auto run) noexcept {
+                for (int step = 0; step < steps_in_a_trial; ++step) {
+                    // Each offset goes two positions past the count, so some
+                    // swaps name no element.
+                    std::size_t const first = stream.below(size + 2);
+                    std::size_t const second = stream.below(size + 2);
+                    bool const is_swapped = swap_at(run, ElementCount{first}, ElementCount{second}).is_ok();
+                    CRUCIBLE_TEST_ASSERT(kTest, is_swapped == (first < size && second < size));
+                    if (!is_swapped) {
+                        ++refused_count;
+                        continue;
+                    }
+                    Index<run_size> const left = Index<run_size>::check(first).expect("below the size");
+                    Index<run_size> const right = Index<run_size>::check(second).expect("below the size");
+                    std::uint32_t const held = model.at(left);
+                    model.set(left, model.at(right));
+                    model.set(right, held);
+                }
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(subject.view(), model.view().prefix_up_to(size)));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, refused_count > 0);
+}
+
 }  // namespace
 
 int main() {
@@ -206,6 +383,10 @@ int main() {
     test_first_and_last_agree_with_the_index_model();
     test_contains_of_a_view();
     test_contains_agrees_with_the_index_model();
+    test_swap_of_a_fixed_run();
+    test_swap_of_a_dynamic_run();
+    test_swap_of_a_fixed_run_agrees_with_the_index_model();
+    test_swap_of_a_dynamic_run_agrees_with_the_index_model();
     ::fixy::check::pass(kTest, "test_core_verbs: all tests passed\n");
     return 0;
 }

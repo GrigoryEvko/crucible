@@ -5712,6 +5712,19 @@ foundation_neg_compile_test(neg_core_view_mut_get_mut_copied
 foundation_neg_compile_test(neg_core_view_mut_get_mut_of_const
   "neg_core_view_mut_get_mut_of_const\\.cpp:13:[0-9]+: error: use of deleted function .void foundation::core::ViewMut<T, Brand, Extent>::get_mut\\(std::size_t\\) const &"
   "a const ViewMut writes nothing, so it gives no writer of an element")
+# swap_at exchanges two elements of the run of a ViewMut, which it borrows by
+# its name.  A const ViewMut exchanges none, a moved ViewMut would end with
+# the call, and a ViewMut of a fixed extent takes two proven indexes and no
+# offset.
+foundation_neg_compile_test(neg_core_view_mut_swap_at_of_const
+  "neg_core_view_mut_swap_at_of_const\\.cpp:11:[0-9]+: error: use of deleted function .void foundation::core::swap_at\\(const ViewMut<T, Brand, Extent>&"
+  "a const ViewMut writes nothing, so it exchanges no elements")
+foundation_neg_compile_test(neg_core_view_mut_swap_at_of_temporary
+  "neg_core_view_mut_swap_at_of_temporary\\.cpp:13:[0-9]+: error: use of deleted function .void foundation::core::swap_at\\(ViewMut<T, Brand, Extent>&&"
+  "the door borrows the writer: pass the ViewMut by its name")
+foundation_neg_compile_test(neg_core_view_mut_swap_at_offsets_of_fixed_extent
+  "neg_core_view_mut_swap_at_offsets_of_fixed_extent\\.cpp:11:[0-9]+: error: use of deleted function .void foundation::core::swap_at\\(ViewMut<T, Brand, Extent>&, ElementCount, ElementCount\\)"
+  "a ViewMut of a fixed extent exchanges two elements at proven indexes: take Index<N>::check\\(position\\) of each position first")
 # A reborrow takes its ViewMut by move, and its result holds no borrow.  The
 # fill of a ViewMut takes it by value.
 foundation_neg_compile_test(neg_core_view_mut_reborrow_of_named
