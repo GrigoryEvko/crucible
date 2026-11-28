@@ -47,6 +47,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
@@ -281,16 +282,15 @@ template <class Element, ::foundation::brand::IsBrand Brand>
 using BrandedEnumerateRange = detail::BrandedEnumerateRange<Element, Brand>;
 
 // The arguments of mint_branded_scope: a body that takes the BrandedView of
-// the scope with no throw, holds no linear value by value (HoldsNoLinearValue
-// of foundation/Linear.h), stores no borrow outside the scope
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h), and gives a value
-// that does not hold the brand.  The mint calls the body, and a call is no
-// consume.
+// the scope with no throw, passes the gates of a frame body (FrameGates of
+// foundation/core/DoorGates.h), and gives a value that does not hold the
+// brand.  The gates: the body holds no linear value by value, because the mint
+// calls the body and a call is no consume, and it stores no borrow outside the
+// scope.
 template <class T, class Body, class Brand>
 concept CanMintBrandedScope =
     ::foundation::brand::IsBrand<Brand> && std::is_nothrow_invocable_v<Body&&, BrandedView<T, Brand>>
-    && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
-    && !std::is_void_v<std::invoke_result_t<Body&&, BrandedView<T, Brand>>>
+    && FrameGates<Body> && !std::is_void_v<std::invoke_result_t<Body&&, BrandedView<T, Brand>>>
     && !detail::names_brand(^^std::invoke_result_t<Body&&, BrandedView<T, Brand>>, ^^Brand);
 
 // The mint of a branded scope.  BrandedView names it as a friend, and this
@@ -397,11 +397,10 @@ constexpr auto mint_branded_scope(View<T, Extent> view, Body&& body) noexcept {
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <class... Refused, class T, std::size_t Extent, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && (!::foundation::linear::HoldsNoLinearValue<Body>)
-             && std::is_invocable_v<Body&&, BrandedView<T, Fresh>>
+    requires(sizeof...(Refused) == 0) && LinearBody<Body> && std::is_invocable_v<Body&&, BrandedView<T, Fresh>>
 void mint_branded_scope(View<T, Extent> view, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so

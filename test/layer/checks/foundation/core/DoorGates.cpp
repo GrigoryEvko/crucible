@@ -2,10 +2,14 @@
 
 #include <foundation/core/DoorGates.h>
 
+#include <foundation/Brand.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Branded.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Region.h>
 
+#include <cstddef>
+#include <meta>
 #include <type_traits>
 
 namespace foundation::core {
@@ -219,6 +223,45 @@ static_assert(LinearElementBody<HoldsTokenBody, int> && !LinearElementBody<Plain
 // The linear twin of an element door reads no call of a body that holds no
 // linear value.
 static_assert(!LinearElementBody<BrokenCall, int>);
+
+// The mint of a branded scope (foundation/core/Branded.h) states FrameGates
+// after the call of its body, where it spelled the two gates.  The concept
+// gives the verdict of the conjuncts as they stood before.
+struct ScopeBrand final {};
+using Scope = BrandedView<int, ScopeBrand>;
+struct CountsScope {
+    std::size_t operator()(Scope scope) const noexcept;
+};
+struct GivesNothingScope {
+    void operator()(Scope scope) const noexcept;
+};
+struct GivesScope {
+    Scope operator()(Scope scope) const noexcept;
+};
+struct HoldsTokenScope {
+    Token held;
+    std::size_t operator()(Scope scope) const noexcept;
+};
+struct KeepsPointerScope {
+    int*& slot;
+    std::size_t operator()(Scope scope) const noexcept;
+};
+template <class Body>
+concept SpelledCanMintBrandedScope =
+    ::foundation::brand::IsBrand<ScopeBrand> && std::is_nothrow_invocable_v<Body&&, Scope>
+    && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
+    && !std::is_void_v<std::invoke_result_t<Body&&, Scope>>
+    && !names_brand(^^std::invoke_result_t<Body&&, Scope>, ^^ScopeBrand);
+template <class Body>
+inline constexpr bool keeps_scope_verdict_v =
+    CanMintBrandedScope<int, Body, ScopeBrand> == SpelledCanMintBrandedScope<Body>;
+static_assert(keeps_scope_verdict_v<CountsScope> && keeps_scope_verdict_v<GivesNothingScope>);
+static_assert(keeps_scope_verdict_v<GivesScope> && keeps_scope_verdict_v<HoldsTokenScope>);
+static_assert(keeps_scope_verdict_v<KeepsPointerScope> && keeps_scope_verdict_v<PlainBody>);
+static_assert(CanMintBrandedScope<int, CountsScope, ScopeBrand> && !CanMintBrandedScope<int, GivesScope, ScopeBrand>);
+static_assert(!CanMintBrandedScope<int, GivesNothingScope, ScopeBrand>
+              && !CanMintBrandedScope<int, HoldsTokenScope, ScopeBrand>
+              && !CanMintBrandedScope<int, KeepsPointerScope, ScopeBrand>);
 
 // NamesNoArgument holds for an empty pack alone.  MovedOwner holds for a type
 // that a forwarding parameter deduces from an rvalue that is not const.
