@@ -262,6 +262,14 @@ static_assert(CanMintBrandedScope<int, CountsScope, ScopeBrand> && !CanMintBrand
 static_assert(!CanMintBrandedScope<int, GivesNothingScope, ScopeBrand>
               && !CanMintBrandedScope<int, HoldsTokenScope, ScopeBrand>
               && !CanMintBrandedScope<int, KeepsPointerScope, ScopeBrand>);
+// The two twins of the mint state LinearBody or StoringBody and then the call
+// with the view of the scope.  Each binds to its own bodies, a body with the
+// two faults is linear alone, and no one reads the call of a body that passes
+// the gates.
+static_assert(LinearTwinBody<HoldsTokenScope, Scope> && !StoringTwinBody<HoldsTokenScope, Scope>);
+static_assert(StoringTwinBody<KeepsPointerScope, Scope> && !LinearTwinBody<KeepsPointerScope, Scope>);
+static_assert(!LinearTwinBody<CountsScope, Scope> && !StoringTwinBody<CountsScope, Scope>);
+static_assert(!LinearTwinBody<BrokenFrameCall, Scope> && !StoringTwinBody<BrokenFrameCall, Scope>);
 
 // NamesNoArgument holds for an empty pack alone.  MovedOwner holds for a type
 // that a forwarding parameter deduces from an rvalue that is not const.

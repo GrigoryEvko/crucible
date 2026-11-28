@@ -404,11 +404,12 @@ template <class... Refused, class T, std::size_t Extent, class Body,
 void mint_branded_scope(View<T, Extent> view, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
-// the refusal gives its reason.
+// the refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
+// The store test comes before the call, so the twin reads no call of an
+// admitted body with its own brand.
 template <class... Refused, class T, std::size_t Extent, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && ::foundation::linear::HoldsNoLinearValue<Body>
-             && std::is_invocable_v<Body&&, BrandedView<T, Fresh>> && (!StoresNoBorrowOutside<Body>)
+    requires(sizeof...(Refused) == 0) && StoringBody<Body> && std::is_invocable_v<Body&&, BrandedView<T, Fresh>>
 void mint_branded_scope(View<T, Extent> view, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::core
