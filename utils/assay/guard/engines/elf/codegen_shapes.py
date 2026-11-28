@@ -576,6 +576,15 @@ PROBES: tuple[Probe, ...] = (
         "fill of bytes is the memset of the raw form.  The memset builtin accepts the null pointer of an empty View "
         "with the count 0, so the fill does no test for an empty View",
     ),
+    Probe(
+        "view_contains",
+        "contains of a View is the hand loop of a raw pointer with one exit at the first equal element, with no call "
+        "and no check.  At -O3 for x86-64-v3 and x86-64-v4, the two sides are one vector loop of the compiler with "
+        "the same count of instructions.  At -O3 for x86-64 and at -O1, the family side steps a pointer up to the end "
+        "pointer, and the raw side steps an index, so the five instructions of each loop have different operands.  "
+        "At -O1, the family side computes the end pointer with one more instruction before the loop",
+        branches=True,
+    ),
     Probe("fixed_array_at", "at of a FixedArray with an Index is the load of the raw subscript, with no bounds test"),
     Probe(
         "fixed_array_with_element",

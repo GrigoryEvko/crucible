@@ -1,7 +1,7 @@
-// Tests of the element verbs of the Region family: is_empty(), first() and
-// last() of a View.  Each property compares a verb with a read at the proven
-// indexes of an array, which is the model, for inputs of a stream with a
-// fixed seed.
+// Tests of the element verbs of the Region family: is_empty(), first(),
+// last() and contains() of a View.  Each property compares a verb with a
+// read at the proven indexes of an array, which is the model, for inputs of
+// a stream with a fixed seed.
 
 #include <foundation/core/Array.h>
 
@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -39,7 +40,7 @@ constexpr int trial_count = 2048;
 // Fills the run with words of the stream.  The words are below value_bound,
 // so a run holds some values more than one time, and a drawn value is an
 // element of the run in some trials and no element in the others.
-constexpr std::uint32_t value_bound = 64;
+constexpr std::uint32_t value_bound = 16;
 
 void fill_with_stream(Run& run, ::crucible::test::PhiloxStream& stream) {
     for (Index<run_size> const index : run.indices()) {
@@ -126,6 +127,76 @@ void test_first_and_last_agree_with_the_index_model() {
     }
 }
 
+// A class of two parts that takes equal from its parts.
+struct[[= ::foundation::core::derive_protocol{}]] Point final {
+    std::int32_t across = 0;
+    std::int32_t down = 0;
+};
+
+void test_contains_of_a_view() {
+    View<int const> const none{};
+    CRUCIBLE_TEST_ASSERT(kTest, !none.contains(0));
+
+    FixedArray<int, 5> const values{3, 1, 4, 1, 5};
+    CRUCIBLE_TEST_ASSERT(kTest, values.view().contains(4) && !values.view().contains(9));
+    View<int const> const all{values.view()};
+    CRUCIBLE_TEST_ASSERT(kTest, all.contains(3) && all.contains(1) && all.contains(5));
+    CRUCIBLE_TEST_ASSERT(kTest, !all.contains(2) && !all.contains(0) && !all.contains(-1));
+
+    // A window holds only its own elements.
+    View<int const> const middle = all.window(1, 3).expect("three elements fit");
+    CRUCIBLE_TEST_ASSERT(kTest, middle.contains(1) && middle.contains(4));
+    CRUCIBLE_TEST_ASSERT(kTest, !middle.contains(3) && !middle.contains(5));
+    CRUCIBLE_TEST_ASSERT(kTest, !all.window(5, 0).expect("the empty window at the end fits").contains(5));
+
+    // The View of the run of a frame reads the elements that the frame holds.
+    FixedArray<int, 2> const pair = ::foundation::core::build_fixed_array<int, 2>([](auto run) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, run.view().contains(0) && !run.view().contains(7));
+        ::foundation::core::fill(std::move(run), 7);
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, pair.view().contains(7) && !pair.view().contains(0));
+
+    // A float compares by its bits: the two zeros differ, and the canonical
+    // NaN equals itself.
+    double const nan = ::foundation::core::quiet_nan_of<double>;
+    FixedArray<double, 3> const reals{0.0, 1.5, nan};
+    CRUCIBLE_TEST_ASSERT(kTest, reals.view().contains(0.0) && reals.view().contains(1.5) && reals.view().contains(nan));
+    CRUCIBLE_TEST_ASSERT(kTest, !reals.view().contains(-0.0) && !reals.view().contains(2.5));
+
+    // A class takes the equal of its parts.
+    FixedArray<Point, 2> const points{Point{1, 2}, Point{3, 4}};
+    CRUCIBLE_TEST_ASSERT(kTest, points.view().contains(Point{3, 4}) && !points.view().contains(Point{4, 3}));
+}
+
+// The property: contains() of each window of a run is true when the model
+// holds the value at a position of the window, and it agrees with find().
+void test_contains_agrees_with_the_index_model() {
+    ::crucible::test::PhiloxStream stream{0xC0274A1250000E03u};
+    Run run;
+    int found_count = 0;
+    for (int trial = 0; trial < trial_count; ++trial) {
+        fill_with_stream(run, stream);
+        std::size_t const offset = stream.below(run_size + 1);
+        std::size_t const count = stream.below(8) == 0 ? 0 : stream.below(run_size - offset + 1);
+        // One value of eight is at or above the bound of the elements, so no
+        // run holds it.
+        std::uint32_t const value = static_cast<std::uint32_t>(stream.below(value_bound + value_bound / 8));
+        View<std::uint32_t const> const window = run.view().window(offset, count).expect("the window fits");
+
+        bool is_in_model = false;
+        for (std::size_t position = offset; position < offset + count; ++position) {
+            if (element_at(run, position) == value) {
+                is_in_model = true;
+            }
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, window.contains(value) == is_in_model);
+        CRUCIBLE_TEST_ASSERT(kTest, window.contains(value) == ::foundation::core::find(window, value).is_some());
+        found_count += is_in_model ? 1 : 0;
+    }
+    // The stream gives the two answers many times.
+    CRUCIBLE_TEST_ASSERT(kTest, found_count > trial_count / 8 && found_count < trial_count - trial_count / 8);
+}
+
 }  // namespace
 
 int main() {
@@ -133,6 +204,8 @@ int main() {
     test_is_empty_agrees_with_the_count();
     test_first_and_last_of_a_view();
     test_first_and_last_agree_with_the_index_model();
+    test_contains_of_a_view();
+    test_contains_agrees_with_the_index_model();
     ::fixy::check::pass(kTest, "test_core_verbs: all tests passed\n");
     return 0;
 }

@@ -372,6 +372,11 @@ view_window(fixy::View<std::uint32_t const> view, std::size_t offset, std::size_
 
 [[gnu::used]] void view_fill(fixy::View<std::uint8_t> view) noexcept { fixy::fill(view, std::uint8_t{0}); }
 
+// The search of a View for a value: the scan of contains and of find.
+[[gnu::used]] bool view_contains(fixy::View<std::uint32_t const> view, std::uint32_t value) noexcept {
+    return view.contains(value);
+}
+
 [[gnu::used]] std::uint32_t fixed_array_at(::foundation::core::FixedArray<std::uint32_t, 16> const& array,
                                            fixy::Index<16> position) noexcept {
     return array.at(position);
@@ -2092,6 +2097,13 @@ struct RawCycle {
     }
     std::memcpy(segment + used, run, run_size);
     return true;
+}
+
+[[gnu::used]] bool view_contains_raw(std::uint32_t const* first, std::size_t count, std::uint32_t value) noexcept {
+    for (std::size_t index = 0; index < count; ++index) {
+        if (first[index] == value) return true;
+    }
+    return false;
 }
 
 [[gnu::used]] void view_fill_raw(std::uint8_t* first, std::size_t count) noexcept { std::memset(first, 0, count); }

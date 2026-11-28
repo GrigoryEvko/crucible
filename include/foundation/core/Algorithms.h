@@ -161,17 +161,16 @@ template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
 // True when the two texts hold the same characters in the same order.
 [[nodiscard]] constexpr bool equal(TextView left, TextView right) noexcept { return left == right; }
 
-// The position of the first element equal to value, or no value.
-// Complexity: O(n).
+// The position of the first element equal to value, or no value.  The scan
+// is the scan of contains(value) of a View: detail::scan_for_equal_ of
+// foundation/core/Region.h.  Complexity: O(n).
 template <class T, std::size_t Extent>
     requires Equatable<std::remove_const_t<T>>
 [[nodiscard]] constexpr Option<std::size_t> find(View<T, Extent> view,
                                                  std::type_identity_t<std::remove_const_t<T>> const& value) noexcept {
-    std::remove_const_t<T> const* const first = first_of_(detail::BaseLayerRead{}, view);
-    for (std::size_t index = 0; index < view.size(); ++index) {
-        if (::foundation::core::equal(first[index], value)) return Option<std::size_t>::some(index);
-    }
-    return none;
+    return detail::scan_for_equal_(
+        view, value, [](std::size_t position) noexcept { return Option<std::size_t>::some(position); },
+        []() noexcept { return Option<std::size_t>{none}; });
 }
 
 // The position of the first character equal to character, or no value.

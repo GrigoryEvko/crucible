@@ -20,6 +20,8 @@
 //   is_empty()        true when the count is zero
 //   first(), last()   the first and the last element, as get(position) gives
 //                     an element, or no value for a View of no element
+//   contains(value)   true when an element equals value, by equal of the
+//                     Protocol family
 //   for (x : view)    each element, with the count as the only bound
 //   window(o, c)      the c elements from o, or no value when they do not
 //                     fit: the one explicit branch of the family
@@ -156,6 +158,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Cursor.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Equatable.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Owner.h>
@@ -284,6 +287,14 @@ class EnumerateCursor;
 // The root stage of the walk of a View.
 template <class T, std::size_t Extent>
 class ViewStage;
+
+// The scan of a View for an element that equals a value: the one loop of
+// contains() of a View and of find() of foundation/core/Algorithms.h.  This
+// header defines it.
+template <class T, std::size_t Extent, class Found, class Missing>
+    requires Equatable<std::remove_const_t<T>>
+[[nodiscard]] constexpr std::invoke_result_t<Missing&>
+scan_for_equal_(View<T, Extent> view, std::remove_const_t<T> const& value, Found found, Missing missing) noexcept;
 
 // Typed doors: each makes the View of a run that the type of its argument
 // proves, with no key and no check.  This header defines them.  The names of
@@ -918,6 +929,18 @@ public:
         return RegionRefDoor::element_at_<Fresh>(first_, count, count - 1);
     }
 
+    // True when an element of this View equals value, by equal of the
+    // Protocol family (foundation/core/Equatable.h), so a float compares by
+    // its bits.  A View of no element gives false.  The scan is the scan of
+    // find(view, value) of foundation/core/Algorithms.h, which gives the
+    // position of the element.  Complexity: O(n).
+    [[nodiscard]] constexpr bool contains(std::remove_const_t<T> const& value) const noexcept
+        requires Equatable<std::remove_const_t<T>>
+    {
+        return detail::scan_for_equal_(
+            *this, value, [](std::size_t /*position*/) noexcept { return true; }, []() noexcept { return false; });
+    }
+
     // The walk of each element with its proven index, in order:
     // `for (auto [index, element] : view.enumerate())`.  Each step gives a
     // Record of the Index<Extent> of indices() and a Ref to the element, and
@@ -1122,6 +1145,24 @@ View<std::byte const, sizeof(T)> storage_of_object_(T const& object) noexcept {
 
 template <class T>
 void storage_of_object_(T const&&) = delete("the storage of a temporary object ends at the end of the full expression");
+
+// The scan of view for the first element that equals value, by equal of the
+// Protocol family.  It reads the elements in order and stops at the first
+// equal one: it gives found(position) for that element, and missing() when no
+// element equals value.  Each caller states its two answers, so the code of a
+// caller is the loop of its own answer: contains() gives a bool, and find()
+// gives an Option of the position, and no value stands between the scan and
+// the caller.  Complexity: O(n) calls of equal.
+template <class T, std::size_t Extent, class Found, class Missing>
+    requires Equatable<std::remove_const_t<T>>
+[[gnu::always_inline]] constexpr std::invoke_result_t<Missing&>
+scan_for_equal_(View<T, Extent> view, std::remove_const_t<T> const& value, Found found, Missing missing) noexcept {
+    std::remove_const_t<T> const* const first = first_of_(BaseLayerRead{}, view);
+    for (std::size_t index = 0; index < view.size(); ++index) {
+        if (::foundation::core::equal(first[index], value)) return found(index);
+    }
+    return missing();
+}
 
 // The runs of Width elements of two runs of one count, in lockstep, from the
 // first element: body gets the View<First, Width> and the View<Second, Width>

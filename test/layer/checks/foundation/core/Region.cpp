@@ -229,6 +229,52 @@ constexpr bool names_brand_of_last = requires(Viewed view) { view.template last<
 static_assert(!names_brand_of_first<View<int const>> && !names_brand_of_last<View<int const>>);
 static_assert(!names_brand_of_first<View<int, 4>> && !names_brand_of_last<View<int, 4>>);
 
+// contains is true when an element equals the value, by equal of the Protocol
+// family, for each extent, and false for a View of no element.
+static_assert(single_view().contains(7) && !single_view().contains(8));
+static_assert(!View<int const>{}.contains(7));
+static_assert(!single_view().prefix_up_to(0).contains(7));
+static_assert(detail::view_of_object_(single_value).contains(7) && !detail::view_of_object_(single_value).contains(0));
+static_assert(std::is_same_v<decltype(single_view().contains(7)), bool>);
+static_assert(noexcept(single_view().contains(7)));
+
+// The scan stops at the first equal element, reads a window alone, and
+// compares a float by its bits: the two zeros differ.
+consteval bool contains_reads_each_element() {
+    FixedArray<int, 5> const numbers{3, 1, 4, 1, 5};
+    View<int const> const view{numbers.view()};
+    View<int const> const middle = view.window(1, 3).expect("three elements fit");
+    FixedArray<double, 2> const reals{0.0, 1.5};
+    return view.contains(3) && view.contains(1) && view.contains(5) && !view.contains(2) && middle.contains(4)
+        && !middle.contains(3) && !middle.contains(5) && numbers.view().contains(4) && reals.view().contains(0.0)
+        && !reals.view().contains(-0.0);
+}
+static_assert(contains_reads_each_element());
+
+// contains and find of foundation/core/Algorithms.h are one scan, which gives
+// each caller its own answer: the first equal element gives found(position),
+// and a View with no equal element gives missing().
+consteval bool scan_gives_each_answer() {
+    FixedArray<int, 4> const numbers{6, 7, 8, 7};
+    View<int const> const view{numbers.view()};
+    auto const position_of = [view](int value) noexcept {
+        return detail::scan_for_equal_(
+            view, value, [](std::size_t position) noexcept { return position; },
+            []() noexcept { return dynamic_extent; });
+    };
+    return position_of(6) == 0 && position_of(7) == 1 && position_of(8) == 2 && position_of(5) == dynamic_extent
+        && find(view, 7).expect("the View holds the value") == 1 && find(view, 5).is_none() && view.contains(7)
+        && !view.contains(5);
+}
+static_assert(scan_gives_each_answer());
+
+// An element with no equal of the Protocol family has no contains.
+template <class Viewed, class Value>
+constexpr bool has_contains = requires(Viewed view, Value value) { view.contains(value); };
+static_assert(has_contains<View<int>, int> && has_contains<View<int const, 4>, int>);
+static_assert(has_contains<View<double const>, double> && has_contains<View<Shade const>, Shade>);
+static_assert(!has_contains<View<Record const>, Record> && !has_contains<View<NotCopyable const>, NotCopyable const&>);
+
 // fill in a constant evaluation keeps the loop.  Each case fills a run of
 // one element, through a View of a dynamic extent and of the fixed extent 1.
 template <class T>
@@ -553,9 +599,9 @@ static_assert(std::is_same_v<decltype(update_each(std::declval<ViewMut<int, Uniq
 // ── The closed surface ────────────────────────────────────────────────
 
 // The family list of plan section 11.4, with the names of the headers of
-// the family that are on main: element_type, extent, is_empty, first and last
-// of a View, capacity of an owner, raw, check and mask of an Index, rest of
-// the chunks,
+// the family that are on main: element_type, extent, is_empty, first, last
+// and contains of a View, capacity of an owner, raw, check and mask of an
+// Index, rest of the chunks,
 // prefix and suffix of a View of a fixed extent, is_at_end and remaining of a
 // cursor that a holder keeps between two calls, and get_mut of a ViewMut, the
 // writer of one element.  The niche of a View, of a TextView and of an Index
@@ -563,8 +609,8 @@ static_assert(std::is_same_v<decltype(update_each(std::declval<ViewMut<int, Uniq
 inline constexpr TextView region_names{
     "View ViewMut Index StaticIndex IndexRange BrandedIndex TextView CText FixedText GrowText HeapText FixedArray "
     "FixedList HeapArray HeapRing RingView FixedTable HeapTable Full Held LengthMismatch dynamic_extent "
-    "element_type brand_type extent capacity is_empty first last window split_at prefix prefix_up_to suffix get_mut "
-    "indices index parallel "
+    "element_type brand_type extent capacity is_empty first last contains window split_at prefix prefix_up_to suffix "
+    "get_mut indices index parallel "
     "check mask raw rest take take_first take_last expect_empty clear with_view with_element with_mut build_at "
     "append_self freeze is_at_end remaining set exchange update insert remove drain fill copy_from copy_window "
     "next_cyclic prev_cyclic Ranged lo hi constant narrow"};
