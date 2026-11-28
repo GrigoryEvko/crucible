@@ -54,6 +54,23 @@ struct HolderOfOne {
 };
 static_assert(!MoveRunsCode<HolderOfOne> && !EndRunsCode<HolderOfOne>);
 
+// The statement also speaks for the assignment: the assignment of the class
+// starts a copy of the value in place and assigns none, so the walk of
+// AssignRunsCode reads it as the move and the end of the payload.  The
+// assignment of WithAssignment is written and keeps the word of its target, so
+// a UniqueValue that assigned its payload would keep its old value.
+static_assert(!AssignRunsCode<UniqueValue<std::uint64_t>> && !AssignRunsCode<HolderOfOne>);
+static_assert(AssignRunsCode<WithAssignment> && !AssignRunsCode<UniqueValue<WithAssignment>>);
+consteval bool assigns_no_payload() {
+    WithAssignment seven{};
+    seven.word = 7;
+    UniqueValue<WithAssignment> source{seven};
+    UniqueValue<WithAssignment> target{};
+    target = std::move(source);
+    return target.value().word == 7;
+}
+static_assert(assigns_no_payload());
+
 // A move gives the value to the target and leaves the empty value in the
 // source, and a move assignment does the same.  The old name of a source is a
 // second reference to it, as in test_core_identity.cpp, so the read of the

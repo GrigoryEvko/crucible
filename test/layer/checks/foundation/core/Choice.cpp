@@ -227,6 +227,35 @@ static_assert(!MoveRunsCode<Option<NumberOwner>> && !EndRunsCode<Option<NumberOw
 static_assert(MoveRunsCode<Option<MovesWithCode>> && !EndRunsCode<Option<MovesWithCode>>);
 static_assert(MoveRunsCode<Option<EndsWithCode>> && EndRunsCode<Option<EndsWithCode>>);
 
+// The statement also speaks for the assignment.  The assignment of an owning
+// Option moves and ends its payload and assigns none, so the walk of
+// AssignRunsCode reads it as the move and the end of the payload.  The payload
+// below has a written move assignment that adds one, and a move and an end that
+// run no code: its Option runs no code at an assignment, and the payload of the
+// target is the payload of the source.
+struct AssignsWithCode {
+    int handle = 0;
+    constexpr AssignsWithCode() noexcept = default;
+    constexpr AssignsWithCode(AssignsWithCode&&) noexcept = default;
+    constexpr AssignsWithCode& operator=(AssignsWithCode&& other) noexcept {
+        handle = other.handle + 1;
+        return *this;
+    }
+};
+static_assert(option_form_of<AssignsWithCode> == OptionForm::owning);
+static_assert(AssignRunsCode<AssignsWithCode> && !AssignRunsCode<Option<AssignsWithCode>>);
+static_assert(!AssignRunsCode<Option<NumberOwner>>);
+static_assert(AssignRunsCode<Option<MovesWithCode>> && AssignRunsCode<Option<EndsWithCode>>);
+[[nodiscard]] consteval bool assignment_assigns_no_payload() {
+    AssignsWithCode five{};
+    five.handle = 5;
+    Option<AssignsWithCode> target = Option<AssignsWithCode>::some(AssignsWithCode{});
+    Option<AssignsWithCode> source = Option<AssignsWithCode>::some(static_cast<AssignsWithCode&&>(five));
+    target = static_cast<Option<AssignsWithCode>&&>(source);
+    return target.is_some_and([](AssignsWithCode const& payload) noexcept { return payload.handle == 5; });
+}
+static_assert(assignment_assigns_no_payload());
+
 // The payload gate.
 static_assert(ChoicePayload<int>);
 static_assert(ChoicePayload<Owner>);
