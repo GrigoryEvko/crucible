@@ -6694,6 +6694,40 @@ foundation_neg_compile_test(neg_core_mint_keyed_linear_maker
 foundation_neg_compile_test(neg_core_mint_keyed_moved
   "use of deleted function .foundation::core::Keyed<Owner, Brand>::Keyed\\(foundation::core::Keyed<Owner, Brand>&&\\) \\[with Owner = foundation::core::FixedArray<int, 4, foundation::core::Unkeyed>; Brand = foundation::core::<lambda\\(\\)>\\]."
   "a keyed holder does not move, so a body of a door finds no second holder of its storage")
+# Recursion shape of a local holder.  A function template calls itself from a
+# body of a door of its holder and gives the holder to the inner call, which
+# would open a second frame of it.  The gate of the key refuses each nested
+# arm: the frame door and the element door, with a holder of a named brand and
+# with a minted holder.  The same shape on a keyed FixedArray of the class form
+# compiles, because its two instances share the brand of one mint call.
+foundation_neg_compile_test(neg_core_keyed_recursion_nested_frame
+  "neg_core_keyed_recursion_nested_frame\\.cpp:32:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_recursion_nested_element
+  "neg_core_keyed_recursion_nested_element\\.cpp:29:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(index_type_, Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_mint_keyed_recursion_nested_frame
+  "neg_core_mint_keyed_recursion_nested_frame\\.cpp:29:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_mint_keyed_recursion_nested_element
+  "neg_core_mint_keyed_recursion_nested_element\\.cpp:29:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(index_type_, Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+# A mint call that depends on a template parameter gives each instance a class
+# of a holder of its own, and a body of the outer frame still cannot give its
+# own holder to the inner instance.  In a cycle of two function templates the
+# second call of one of them cannot capture the holder of its first call in a
+# body of its own holder: the two holders have one class.
+foundation_neg_compile_test(neg_core_mint_keyed_dependent_nested_frame
+  "neg_core_mint_keyed_dependent_nested_frame\\.cpp:21:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_mint_keyed_cycle_reaches_first_call
+  "neg_core_mint_keyed_cycle_reaches_first_call\\.cpp:32:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+# A holder with static storage duration: a body of its door reaches it with no
+# capture, and the kind loan-key-static refuses the object.
+foundation_neg_compile_test(neg_core_keyed_static_holder
+  "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error: an object with static or thread storage duration reaches a loan key or a keyed owner through a path that is not const, so a body with no capture reaches it: planted::g_holder"
+  "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error")
 # The body of an element door or a frame door holds no linear value by value:
 # a by-move capture of a linear end, and a by-value capture of a struct that
 # holds one, each bind to the linear twin of the door.
