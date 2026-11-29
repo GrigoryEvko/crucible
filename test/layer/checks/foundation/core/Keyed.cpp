@@ -335,17 +335,9 @@ static_assert(SetsIndex<FixedHeapArray<int, 4>> && !SetsIndex<HeapLine> && !Sets
 static_assert(::foundation::transfer::Sendable<HeapLine>);
 
 // The mint of a local holder takes a maker of the owner of a holder and its
-// arguments, with no throw.  A caller names no brand.
-template <class Make, class... Arguments>
-concept MintsHolder =
-    requires(Make const& make, Arguments&&... arguments) { mint_keyed(make, static_cast<Arguments&&>(arguments)...); };
-template <class Brand>
-concept MintsNamedBrand = requires { mint_keyed<Brand>(fixed_array_owner<int, 4>); };
-static_assert(MintsHolder<FixedArrayOwner<int, 4>> && MintsHolder<FixedArrayOwner<int, 4>, FixedArray<int, 4> const&>);
-static_assert(MintsHolder<FixedHeapArrayOwner<int, 4>, Alloc, int const&>);
-static_assert(!MintsHolder<FixedHeapArrayOwner<int, 4>> && !MintsHolder<PlainOwnerMaker>);
-static_assert(!MintsHolder<KeyedOnlyMaker> && !MintsHolder<MakerWithState> && !MintsHolder<NoOwnerMaker>);
-static_assert(!MintsNamedBrand<CheckBrand> && !MintsNamedBrand<Unkeyed>);
+// arguments, with no throw.  Its one gate is HeldOwnerMake, which the
+// statements above hold.  The fixtures of the mint hold a brand that a caller
+// names and each maker that the gate refuses.
 static_assert(noexcept(mint_keyed(fixed_array_owner<int, 4>)));
 
 // Two mint calls give two classes of a holder of one owner type.  A minted
