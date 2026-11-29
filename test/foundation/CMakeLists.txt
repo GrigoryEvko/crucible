@@ -4348,6 +4348,15 @@ foundation_neg_compile_test(neg_core_box_read_consume_in_body
 foundation_neg_compile_test(neg_core_box_read_hole_of_lent
   "neg_core_box_read_hole_of_lent\\.cpp:19:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
   "the payload that the arm borrows can end while the arm holds its reference")
+# A body that reaches a static Box with no capture passes the gate of the
+# captures of the read frame, and the rule borrow-match refuses its move of
+# the Box.
+foundation_neg_compile_test(neg_core_box_read_consume_static_box
+  "neg_core_box_read_consume_static_box\\.cpp:19:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
+  "the payload that the arm borrows can end while the arm holds its reference")
+foundation_neg_compile_test(neg_core_box_read_hole_of_static_box
+  "neg_core_box_read_hole_of_static_box\\.cpp:20:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
+  "the payload that the arm borrows can end while the arm holds its reference")
 # A Box of a linear payload has no frame door, as an Option of a linear
 # payload has none: the body could move the object out and leave the Box full.
 foundation_neg_compile_test(neg_core_box_frame_linear_payload
