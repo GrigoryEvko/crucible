@@ -1,0 +1,48 @@
+#pragma once
+
+// The unit includes <foundation/Transfer.h> before this header.
+
+namespace fixy {
+
+// An owner of the base that holds a value of its first type argument in its
+// own bytes, with no member of that type.
+template <class T>
+struct [[= ::foundation::transfer::by_arguments{}]] Held {
+    alignas(T) unsigned char bytes[sizeof(T)]{};
+};
+
+}  // namespace fixy
+
+namespace plant {
+
+// A class with a mutable member, a class with it in a base, and a class with
+// it in a member at the depth two.
+struct Counted {
+    mutable int count = 0;
+};
+
+struct FromBase : Counted {};
+
+struct Inner {
+    Counted counted{};
+};
+
+struct Outer {
+    Inner inner{};
+};
+
+// Each const or constexpr object of such a class can change through the
+// mutable member, so it is an object of the rule.
+inline const Counted const_counted{};
+inline constexpr Counted constexpr_counted{};
+inline const FromBase const_from_base{};
+inline const Outer const_outer{};
+inline const Counted const_array[2]{};
+inline const ::fixy::Held<Counted> const_held{};
+
+inline int read_count() {
+    static const Counted local_counted{};
+    return ++local_counted.count;
+}
+
+}  // namespace plant

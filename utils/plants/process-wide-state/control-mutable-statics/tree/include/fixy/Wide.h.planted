@@ -1,0 +1,38 @@
+#pragma once
+
+#if defined(CRUCIBLE_QUARANTINE_ACTIVE)
+#define CRUCIBLE_PROCESS_WIDE [[gnu::visibility("default"), quarantine::process_wide]]
+#else
+#define CRUCIBLE_PROCESS_WIDE [[gnu::visibility("default")]]
+#endif
+
+namespace control {
+
+struct Counted {
+    mutable int count = 0;
+};
+
+struct Fixed {
+    int count = 0;
+};
+
+// A pointer names no part of the object, so a const object with a pointer to
+// a class with a mutable member cannot change.
+struct Pointing {
+    Counted* target = nullptr;
+};
+
+// A marked const object of a class with a mutable member holds its object.
+CRUCIBLE_PROCESS_WIDE inline const Counted marked_counted{};
+
+// A const or constexpr object of a class with no mutable member is no object.
+inline const Fixed const_fixed{};
+inline constexpr Fixed constexpr_fixed{};
+inline const Pointing const_pointing{};
+
+CRUCIBLE_PROCESS_WIDE inline int read_count() {
+    static const Counted local_counted{};
+    return ++local_counted.count;
+}
+
+}  // namespace control

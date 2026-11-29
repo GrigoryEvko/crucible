@@ -1,0 +1,12 @@
+# A const object of static storage with a constant initializer of no address,
+# whose class holds a mutable int and a View that is not mutable, also with the
+# mutable int in a base, gives no line of the rule view-escape: no store can
+# write a borrow into it.  The plant plant-mutable-borrow-statics refuses a
+# mutable View.  Each object can change through its mutable int, so it is a
+# line of the kind unmarked-static of the rule process-wide-state.
+
+compile statics src/statics.cpp
+flag statics -freflection
+exit statics pass
+finding statics process-wide-state unmarked-static src/statics.cpp:20:15 | planted::kept_counted
+finding statics process-wide-state unmarked-static src/statics.cpp:21:16 | planted::kept_from_base

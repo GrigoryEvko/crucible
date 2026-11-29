@@ -1,0 +1,36 @@
+// A const object of static storage whose class holds a mutable View can
+// change: a store through the mutable member writes a borrow into it, so its
+// constant initializer proves nothing.  Each one is the kind static-borrow: a
+// mutable member (line 27), a mutable member in a base (28), a mutable member
+// in a member (29), and a static local (32).
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using IntView = fc::View<int const>;
+
+struct MutableHolder {
+    mutable IntView kept{};
+};
+
+struct FromBase : MutableHolder {};
+
+struct Outer {
+    MutableHolder inner{};
+};
+
+// The four objects are const, and each initializer is constant with no
+// address.
+
+const MutableHolder kept_holder{};
+const FromBase kept_from_base{};
+const Outer kept_outer{};
+
+int read_local_static() noexcept {
+    static const MutableHolder local{};
+    return local.kept.size() == 0 ? 1 : 0;
+}
+
+}  // namespace planted

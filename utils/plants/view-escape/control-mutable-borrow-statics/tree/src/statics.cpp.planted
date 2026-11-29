@@ -1,0 +1,28 @@
+// A const object of static storage with a constant initializer of no address
+// passes the kind static-borrow when no mutable member of its class holds a
+// borrow: a class with a mutable int and a View that is not mutable (line 20),
+// and a class with a mutable int in a base (21).  Only the int can change.
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using IntView = fc::View<int const>;
+
+struct Counted {
+    mutable int count = 0;
+    IntView view{};
+};
+
+struct FromBase : Counted {};
+
+const Counted kept_counted{};
+const FromBase kept_from_base{};
+
+int read_counted() noexcept {
+    kept_counted.count += 1;
+    return kept_counted.count + static_cast<int>(kept_from_base.view.size());
+}
+
+}  // namespace planted

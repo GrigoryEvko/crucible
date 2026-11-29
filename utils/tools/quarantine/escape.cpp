@@ -146,8 +146,10 @@
 //       foundation/core/Ref.h, such as the Ref of ref_of_static, whose door
 //       proves the static storage of its object
 //     * a borrow in a const object whose constant initializer holds only
-//       addresses of objects of static storage, or no address.  The compiler
-//       fixes such an address, and no store can change a const object.
+//       addresses of objects of static storage, or no address, and whose
+//       type holds no mutable data member that holds a borrow.  The compiler
+//       fixes such an address, and no store can change a const object, apart
+//       from a store through a mutable member.
 //   A const object with a dynamic initializer is a finding: its initializer
 //   runs a function whose body the rule does not read.
 //
@@ -1508,8 +1510,46 @@ tree find_unstatic_address(tree* node, int* walk_subtrees, void*) {
     return is_static ? NULL_TREE : *node;
 }
 
-// True when DECL is const and its constant initializer holds only addresses of
-// objects of static storage, or no address (the statics).
+// True when TYPE holds a mutable data member whose type holds a borrow type of
+// the base (holds_unstatic_borrow): a member of the class, of a base or of a
+// member by value, at each depth, also through the element of an array and
+// through a type argument that an owner of the base holds.  A store through
+// such a member changes a const object (the statics).  VISITED holds each
+// class that the walk read, so a class is read one time.  Complexity: linear
+// in the classes and the members that the type reaches, times the scan of
+// VISITED, plus the walk of each mutable member, to the depth kEscapeDepth.
+bool holds_mutable_borrow(tree type, std::vector<tree>& visited, int depth) {
+    while (type != NULL_TREE && TREE_CODE(type) == ARRAY_TYPE) {
+        type = TREE_TYPE(type);
+    }
+    if (type == NULL_TREE || type == error_mark_node || !CLASS_TYPE_P(type) || depth > kEscapeDepth) {
+        return false;
+    }
+    type = TYPE_MAIN_VARIANT(type);
+    if (!COMPLETE_TYPE_P(type) || std::find(visited.begin(), visited.end(), type) != visited.end()) {
+        return false;
+    }
+    visited.push_back(type);
+    bool is_held = false;
+    visit_owned_arguments(type, held_owner_arguments(type), [&](tree argument) {
+        is_held = is_held || holds_mutable_borrow(argument, visited, depth + 1);
+    });
+    tree binfo = TYPE_BINFO(type);
+    for (unsigned index = 0; !is_held && binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
+        is_held = holds_mutable_borrow(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), visited, depth + 1);
+    }
+    for (tree field = TYPE_FIELDS(type); !is_held && field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) == FIELD_DECL) {
+            is_held = DECL_MUTABLE_P(field) ? holds_unstatic_borrow(TREE_TYPE(field))
+                                            : holds_mutable_borrow(TREE_TYPE(field), visited, depth + 1);
+        }
+    }
+    return is_held;
+}
+
+// True when DECL is const, its constant initializer holds only addresses of
+// objects of static storage, or no address, and no mutable data member of its
+// type holds a borrow (the statics).
 bool has_static_constant_initializer(tree decl) {
     tree initial = DECL_INITIAL(decl);
     bool const is_const = TREE_READONLY(decl) || CP_TYPE_CONST_P(TREE_TYPE(decl));
@@ -1517,7 +1557,11 @@ bool has_static_constant_initializer(tree decl) {
         || !(TREE_CONSTANT(initial) || DECL_INITIALIZED_BY_CONSTANT_EXPRESSION_P(decl))) {
         return false;
     }
-    return cp_walk_tree_without_duplicates(&initial, find_unstatic_address, nullptr) == NULL_TREE;
+    if (cp_walk_tree_without_duplicates(&initial, find_unstatic_address, nullptr) != NULL_TREE) {
+        return false;
+    }
+    std::vector<tree> visited;
+    return !holds_mutable_borrow(TREE_TYPE(decl), visited, 0);
 }
 
 void on_collection(void*, void*) {

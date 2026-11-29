@@ -1,0 +1,28 @@
+# A const or constexpr object whose class holds a mutable member, in the class,
+# in a base or in a member at the depth two, also as the element of an array
+# or as a value that an owner of the base holds, can change through that
+# member.  So each such variable and static local with no
+# CRUCIBLE_PROCESS_WIDE is a finding of the rule process-wide-state.  In the
+# mode error each finding is an error.
+compile report src/wide.cpp
+flag report -freflection
+flag report -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Wide.h
+exit report pass
+finding report process-wide-state unmarked-static include/fixy/Wide.h:44:26 | plant::read_count()::local_counted
+finding report process-wide-state unmarked-static include/fixy/Wide.h:36:22 | plant::const_counted
+finding report process-wide-state unmarked-static include/fixy/Wide.h:37:26 | plant::constexpr_counted
+finding report process-wide-state unmarked-static include/fixy/Wide.h:38:23 | plant::const_from_base
+finding report process-wide-state unmarked-static include/fixy/Wide.h:39:20 | plant::const_outer
+finding report process-wide-state unmarked-static include/fixy/Wide.h:40:22 | plant::const_array
+finding report process-wide-state unmarked-static include/fixy/Wide.h:41:36 | plant::const_held
+compile error src/wide.cpp mode=error findings=report
+flag error -freflection
+flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Wide.h
+exit error fail
+error error include/fixy/Wide.h:44 | quarantine: unmarked-static plant::read_count()::local_counted;
+error error include/fixy/Wide.h:36 | quarantine: unmarked-static plant::const_counted;
+error error include/fixy/Wide.h:37 | quarantine: unmarked-static plant::constexpr_counted;
+error error include/fixy/Wide.h:38 | quarantine: unmarked-static plant::const_from_base;
+error error include/fixy/Wide.h:39 | quarantine: unmarked-static plant::const_outer;
+error error include/fixy/Wide.h:40 | quarantine: unmarked-static plant::const_array;
+error error include/fixy/Wide.h:41 | quarantine: unmarked-static plant::const_held;

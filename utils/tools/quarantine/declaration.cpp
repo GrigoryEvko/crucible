@@ -162,7 +162,9 @@
 // Rule process-wide-state (CLAUDE.md section XV)
 //     An object is a variable with static or thread storage duration that
 //     can change: not constexpr, not const and no reference, and a definition.
-//     The macro CRUCIBLE_PROCESS_WIDE gives the attribute
+//     A constexpr or const variable whose type holds a mutable data member, in
+//     a member or a base at each depth, can change through that member, so it
+//     is an object too.  The macro CRUCIBLE_PROCESS_WIDE gives the attribute
 //     quarantine::process_wide, which this plugin registers.  The marker is on
 //     the variable, or on the function that holds the object as a static
 //     local.  An object with no marker is the kind unmarked-static.  A marked
@@ -2571,18 +2573,69 @@ constexpr const char* kLibraryDirectories[] = {"include/", "src/", "vessel/"};
 // an empty place.
 Place library_place(location_t location) { return place_under(location, kLibraryDirectories); }
 
+// True when TYPE holds a mutable data member: a member of the class, of a
+// base or of a member by value, at each depth, also through the element of an
+// array and through a type argument that an owner of the base holds
+// (held_owner_arguments), such as the payload of a cell.  A const object of
+// such a type can change through that member.  A reference or a pointer names
+// no part of the object, so the walk does not follow it.  VISITED holds each
+// class that the walk read, so a class is read one time.  Complexity: linear
+// in the classes and the members that the type reaches, times the scan of
+// VISITED, to the depth kTypeDepth.
+bool holds_mutable_member(tree type, std::vector<tree>& visited, int depth) {
+    while (type != NULL_TREE && TREE_CODE(type) == ARRAY_TYPE) {
+        type = TREE_TYPE(type);
+    }
+    if (type == NULL_TREE || type == error_mark_node || !CLASS_TYPE_P(type) || depth > kTypeDepth) {
+        return false;
+    }
+    type = TYPE_MAIN_VARIANT(type);
+    if (!COMPLETE_TYPE_P(type) || std::find(visited.begin(), visited.end(), type) != visited.end()) {
+        return false;
+    }
+    visited.push_back(type);
+    bool is_held = false;
+    visit_owned_arguments(type, held_owner_arguments(type), [&](tree argument) {
+        is_held = is_held || holds_mutable_member(argument, visited, depth + 1);
+    });
+    if (is_held) {
+        return true;
+    }
+    tree binfo = TYPE_BINFO(type);
+    for (unsigned index = 0; binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
+        if (holds_mutable_member(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), visited, depth + 1)) {
+            return true;
+        }
+    }
+    for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) == FIELD_DECL
+            && (DECL_MUTABLE_P(field) || holds_mutable_member(TREE_TYPE(field), visited, depth + 1))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // True when DECL is a variable with static or thread storage duration that
-// can change: not constexpr, not const and no reference.
+// can change: not constexpr, not const and no reference, or a constexpr or
+// const variable whose type holds a mutable data member (holds_mutable_member).
 bool is_changeable_static(tree decl) {
-    if (!VAR_P(decl) || DECL_ARTIFICIAL(decl) || DECL_DECLARED_CONSTEXPR_P(decl)) {
+    if (!VAR_P(decl) || DECL_ARTIFICIAL(decl)) {
         return false;
     }
     tree type = TREE_TYPE(decl);
-    if (type == NULL_TREE || type == error_mark_node || TYPE_REF_P(type) || CP_TYPE_CONST_P(type)) {
+    if (type == NULL_TREE || type == error_mark_node || TYPE_REF_P(type)) {
         return false;
     }
     duration_kind duration = decl_storage_duration(decl);
-    return duration == dk_static || duration == dk_thread;
+    if (duration != dk_static && duration != dk_thread) {
+        return false;
+    }
+    if (!DECL_DECLARED_CONSTEXPR_P(decl) && !CP_TYPE_CONST_P(type)) {
+        return true;
+    }
+    std::vector<tree> visited;
+    return holds_mutable_member(type, visited, 0);
 }
 
 // True when the variable DECL is a definition: a static data member that is

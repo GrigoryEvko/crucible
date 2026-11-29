@@ -1,0 +1,24 @@
+# A const object of static storage with a constant initializer of no address
+# is still the kind static-borrow when a mutable member of its class holds a
+# borrow, because a store through that member writes a borrow into the object:
+# a mutable View (27), a mutable View in a base (28), in a member (29), and in
+# a static local (32).  The plugin of main admitted each one as a const object.
+# Each object can change, so it is also a line of the kind unmarked-static of
+# the rule process-wide-state.
+
+compile statics src/statics.cpp
+flag statics -freflection
+exit statics fail
+finding statics view-escape static-borrow src/statics.cpp:27:21 | planted::kept_holder
+finding statics view-escape static-borrow src/statics.cpp:28:16 | planted::kept_from_base
+finding statics view-escape static-borrow src/statics.cpp:29:13 | planted::kept_outer
+finding statics view-escape static-borrow src/statics.cpp:32:32 | planted::read_local_static()::local
+finding statics process-wide-state unmarked-static src/statics.cpp:27:21 | planted::kept_holder
+finding statics process-wide-state unmarked-static src/statics.cpp:28:16 | planted::kept_from_base
+finding statics process-wide-state unmarked-static src/statics.cpp:29:13 | planted::kept_outer
+finding statics process-wide-state unmarked-static src/statics.cpp:32:32 | planted::read_local_static()::local
+error statics src/statics.cpp:27 | holds a borrow that names no object of static storage: planted::kept_holder
+error statics src/statics.cpp:28 | holds a borrow that names no object of static storage: planted::kept_from_base
+error statics src/statics.cpp:29 | holds a borrow that names no object of static storage: planted::kept_outer
+error statics src/statics.cpp:32 | holds a borrow that names no object of static storage: planted::read_local_static()::local
+text statics | the object lives past each frame, so its borrow can name an object that ended

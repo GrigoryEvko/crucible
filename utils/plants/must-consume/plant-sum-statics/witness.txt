@@ -6,7 +6,9 @@
 # end of a full Option of a linear payload caught such an object before.  No
 # path of a body reaches the end of the process, so the rule cannot know the
 # state of the sum there, and it refuses each such object.  The rule
-# process-wide-state names each object that can change and has no marker.
+# process-wide-state names each object that can change and has no marker.  The
+# const closure (43) holds an Option, whose lend count is a mutable member, so
+# it can change too.
 
 compile statics src/statics.cpp must-consume=on errors=statics
 flag statics -freflection
@@ -24,3 +26,4 @@ finding statics process-wide-state unmarked-static src/statics.cpp:35:20 | plant
 finding statics process-wide-state unmarked-static src/statics.cpp:40:26 | planted::read_statics()::local_held
 finding statics process-wide-state unmarked-static src/statics.cpp:41:32 | planted::read_statics()::thread_held
 finding statics process-wide-state unmarked-static src/statics.cpp:42:19 | planted::read_statics()::holder
+finding statics process-wide-state unmarked-static src/statics.cpp:43:23 | planted::read_statics()::reader

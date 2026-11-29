@@ -1,0 +1,7 @@
+# A marked const object of a class with a mutable member, a marked function
+# with such a static local, and a const or constexpr object of a class with no
+# mutable member, or with only a pointer to such a class, give no finding of
+# the rule process-wide-state.  The unit compiles in the mode error.
+compile error wide.cpp mode=error
+flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Wide.h
+exit error pass
