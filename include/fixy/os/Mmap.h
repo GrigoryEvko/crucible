@@ -308,24 +308,35 @@ using atom_modifiers_t = decltype(modifier_parts_::of(std::type_identity<A>{}));
 template <typename FirstList, typename SecondList>
 using joined_modifiers_t = decltype(modifier_parts_::join(FirstList{}, SecondList{}));
 
-template <typename List, typename... Atoms>
-struct fold_modifiers {
-    using type = List;
-};
-template <typename List, typename First, typename... Rest>
-struct fold_modifiers<List, First, Rest...>
-    : fold_modifiers<joined_modifiers_t<List, atom_modifiers_t<std::remove_cvref_t<First>>>, Rest...> {};
+// The list of the modifiers of the pack that pack_atoms_ names, in the order
+// of the pack.  An atom with a cv qualifier or a reference adds the
+// modifiers of the atom.  The function is not a template, so no file can
+// specialize it.  Complexity: two substitutions for each atom.
+[[nodiscard]] consteval std::meta::info region_modifiers_of_(std::meta::info pack) {
+    std::meta::info list = ^^region_modifiers<>;
+    const std::size_t atoms = ::fixy::refined::argument_count_of(pack);
+    for (std::size_t index = 0; index < atoms; ++index) {
+        const std::meta::info atom = std::meta::remove_cvref(::fixy::refined::argument_of(pack, index));
+        list = std::meta::substitute(^^joined_modifiers_t, {list, std::meta::substitute(^^atom_modifiers_t, {atom})});
+    }
+    return std::meta::dealias(list);
+}
 
+// The modifiers of a pack.  The read is an alias template over a function
+// that is not a template and the members of modifier_parts_, so no file can
+// change the list that the door of a region receives.
 template <typename... Atoms>
-using region_modifiers_t = typename fold_modifiers<region_modifiers<>, Atoms...>::type;
+using region_modifiers_t = [:region_modifiers_of_(^^pack_atoms_<Atoms...>):];
 
 // The gates of the region doors, read over the modifier list of a pack.  A
 // deduction takes the list apart, and the return type of the member is the
 // answer.  The class is not a template, so no file can specialize it or add
 // an overload to it.  An explicit specialization of a member keeps the
 // return type of the template, so no file can change the answer of a member.
-// Only a decltype names a member, so no call runs its body.  The class
-// templates that give the list of a pack are not part of this seal.
+// Only a decltype names a member, so no call runs its body.  The prot, the
+// primary share and the list of a pack come through closed forms too.  The
+// variable templates of the other clauses of the gate are not part of this
+// seal.
 struct region_gates_ {
     template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
     [[nodiscard]] static constexpr std::bool_constant<CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...>>

@@ -6985,6 +6985,12 @@ fixy_neg_compile_test(neg_os_mmap_forged_pack_share
 fixy_neg_compile_test(neg_os_mmap_forged_pack_modifier
   "error: template-id .of<fixy::atom::mmap::with_prot<fixy::mmap::prot::Exec> >. for .constexpr fixy::mmap::detail::region_modifiers<fixy::atom::mmap::trusted_jit> fixy::mmap::detail::modifier_parts_::of\\("
   "does not match any template declaration")
+# The modifier list of a pack comes from a function at namespace scope that
+# is not a template, so an explicit specialization of the function matches
+# no template.
+fixy_neg_compile_test(neg_os_mmap_forged_pack_modifier_list
+  "template-id .region_modifiers_of_<>. for .consteval std::meta::info fixy::mmap::detail::region_modifiers_of_\\(std::meta::info\\). does not match any template declaration"
+  "neg_os_mmap_forged_pack_modifier_list\\.cpp:13:[0-9]+: error:")
 
 # A shared map of a regular file can fault past an end that another process
 # moved, so the pack names the atom faults_on_truncate (the end of a shared
