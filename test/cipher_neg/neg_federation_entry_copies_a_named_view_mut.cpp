@@ -10,12 +10,13 @@
 // The call with std::move(run) compiles (test_federation_protocol).
 
 #include <crucible/cipher/FederationProtocol.h>
+#include <fixy/Core.h>
 
 #include <cstddef>
 
 int main() {
-    auto [buffer, buffer_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<std::byte, 64>);
-    buffer.with_mut(buffer_key, [](auto run) noexcept {
+    auto buffer = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::byte, 64>);
+    buffer.with_mut([](auto run) noexcept {
         namespace fed = ::crucible::cipher::federation;
         // Must fail: the call copies the named ViewMut.
         auto written =

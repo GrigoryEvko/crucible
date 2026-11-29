@@ -8,6 +8,7 @@
 // Expected diagnostic: IsPure of the row of the context is not satisfied.
 
 #include <crucible/TraceRing.h>
+#include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <foundation/effects/Ctx.h>
 
@@ -19,11 +20,10 @@ namespace eff = ::foundation::effects;
 
 int main() {
     const ::fixy::BgLoadCtx load{eff::testing::bg()};
-    auto [out, out_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
+    auto out = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
     crucible::test::with_ring_consumer([&](crucible::TraceRing::Consumer& ring) noexcept {
-        out.with_mut(out_key, [&](auto run) noexcept -> void {
-            (void)crucible::TraceRing::drain_pure(load, ring, std::move(run));
-        });
+        out.with_mut(
+            [&](auto run) noexcept -> void { (void)crucible::TraceRing::drain_pure(load, ring, std::move(run)); });
     });
     return 0;
 }

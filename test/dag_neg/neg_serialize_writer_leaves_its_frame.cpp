@@ -10,14 +10,15 @@
 // no return compiles: the Writer writes the header and stays in the body.
 
 #include <crucible/Serialize.h>
+#include <fixy/Core.h>
 
 #include <cstddef>
 #include <utility>
 
 int main() {
-    auto [image, image_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<std::byte, 32>);
+    auto image = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::byte, 32>);
     // Must fail: the Writer leaves the body of the frame.
-    auto escaped = image.with_mut(image_key, [](auto run) noexcept {
+    auto escaped = image.with_mut([](auto run) noexcept {
         using Run = decltype(run);
         crucible::detail_ser::Writer<typename Run::brand_type, Run::extent> writer{.image = std::move(run)};
         crucible::detail_ser::write_header(writer, crucible::TraceNodeKind::REGION, crucible::MerkleHash{},

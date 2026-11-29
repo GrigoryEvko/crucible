@@ -9,6 +9,7 @@
 // Expected diagnostic: no drain_pure takes the output alone.
 
 #include <crucible/TraceRing.h>
+#include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <foundation/effects/Ctx.h>
 
@@ -21,11 +22,10 @@ namespace eff = ::foundation::effects;
 namespace {
 
 void drain_from_an_allocating_caller(::fixy::BgDrainCtx const&) {
-    auto [out, out_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
-    crucible::test::with_ring_consumer([&out, &out_key](crucible::TraceRing::Consumer& ring) noexcept {
-        out.with_mut(out_key, [&ring](auto run) noexcept -> void {
-            (void)crucible::TraceRing::drain_pure(ring, std::move(run));
-        });
+    auto out = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
+    crucible::test::with_ring_consumer([&out](crucible::TraceRing::Consumer& ring) noexcept {
+        out.with_mut(
+            [&ring](auto run) noexcept -> void { (void)crucible::TraceRing::drain_pure(ring, std::move(run)); });
     });
 }
 
