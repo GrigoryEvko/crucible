@@ -6966,6 +6966,13 @@ fixy_neg_compile_test(neg_os_mmap_forged_region_gate
 fixy_neg_compile_test(neg_os_mmap_forged_file_region_gate
   "error: template-id .file_region<\\{anonymous\\}::IoBlockCtx, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Shared, fixy::os::kind::File, fixy::os::RightSet::write>. for .constexpr std::true_type fixy::mmap::detail::region_gates_::file_region\\("
   "does not match any template declaration")
+# The prot of a pack comes from a member of a class that is not a template,
+# and the argument of its return type is the prot.  A unit that states a
+# different prot in an explicit specialization of the member does not keep
+# that return type, so the language refuses it.
+fixy_neg_compile_test(neg_os_mmap_forged_pack_prot
+  "error: template-id .prot<fixy::mmap::prot::Exec>. for .constexpr std::type_identity<fixy::mmap::prot::ReadOnly> fixy::mmap::detail::atom_parts_::prot\\("
+  "does not match any template declaration")
 
 # A shared map of a regular file can fault past an end that another process
 # moved, so the pack names the atom faults_on_truncate (the end of a shared

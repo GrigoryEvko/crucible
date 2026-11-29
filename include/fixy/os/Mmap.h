@@ -163,16 +163,57 @@ inline constexpr bool all_atom_tags_known_v =
 template <typename... Atoms>
 concept HasOnePrimaryShareAtom = ((std::size_t{is_primary_with_share_v<Atoms>} + ... + std::size_t{0}) == 1);
 
-template <typename... Atoms>
-struct prot_of {
-    using type = void;
+// The parts of one atom of a pack, as the return types of the members of a
+// class that is not a template.  A deduction takes the atom apart.  No file
+// can specialize the class or add an overload to it, and an explicit
+// specialization of a member keeps the return type of the template.  So no
+// file can change the part that a member gives.  Only a decltype names a
+// member, so no call runs its body.
+struct atom_parts_ {
+    // The prot of a prot atom, and void for each other type.
+    template <typename Prot>
+    [[nodiscard]] static constexpr std::type_identity<Prot>
+    prot(std::type_identity<atom_mmap::with_prot<Prot>> /*atom*/) noexcept {
+        return {};
+    }
+    template <typename Other>
+    [[nodiscard]] static constexpr std::type_identity<void> prot(std::type_identity<Other> /*atom*/) noexcept {
+        return {};
+    }
 };
-template <typename First, typename... Rest>
-struct prot_of<First, Rest...> {
-    using type = std::conditional_t<is_with_prot_v<First>, extract_prot_t<First>, typename prot_of<Rest...>::type>;
-};
+
+// The atoms of a pack, as the arguments of one type.  A function reads the
+// arguments through the reflection of the type.  No code reads a member of
+// the type or makes an object of it, so a specialization of it changes no
+// answer.
 template <typename... Atoms>
-using prot_of_t = typename prot_of<Atoms...>::type;
+struct pack_atoms_ final {};
+
+// A prot atom, with or without a cv qualifier or a reference.
+template <typename A>
+concept ProtAtom = ::fixy::atom_pack::IsAtomOf<A, ^^::fixy::atom::mmap::with_prot>;
+
+// The first prot atom of the pack that pack_atoms_ names, as the pack names
+// it, or void for a pack with none.  The function is not a template, so no
+// file can specialize it.  Complexity: one read of the concept for each atom.
+[[nodiscard]] consteval std::meta::info first_prot_atom_of_(std::meta::info pack) {
+    const std::size_t atoms = ::fixy::refined::argument_count_of(pack);
+    for (std::size_t index = 0; index < atoms; ++index) {
+        const std::meta::info atom = ::fixy::refined::argument_of(pack, index);
+        if (std::meta::extract<bool>(std::meta::substitute(^^ProtAtom, {atom}))) return atom;
+    }
+    return ^^void;
+}
+
+template <typename... Atoms>
+using first_prot_atom_t = [:first_prot_atom_of_(^^pack_atoms_<Atoms...>):];
+
+// The prot of the first prot atom of a pack, or void for a pack with none.
+// A prot atom with a cv qualifier or a reference gives void.  The read is
+// alias templates over a concept, a function that is not a template and a
+// member of atom_parts_, so no file can change the prot of a pack.
+template <typename... Atoms>
+using prot_of_t = typename decltype(atom_parts_::prot(std::type_identity<first_prot_atom_t<Atoms...>>{}))::type;
 
 template <typename... Atoms>
 struct primary_share_of {
@@ -224,8 +265,8 @@ using region_modifiers_t = typename fold_modifiers<region_modifiers<>, Atoms...>
 // an overload to it.  An explicit specialization of a member keeps the
 // return type of the template, so no file can change the answer of a member.
 // Only a decltype names a member, so no call runs its body.  The class
-// templates that give the prot, the share and the list of a pack are not part
-// of this seal.
+// templates that give the share and the list of a pack are not part of this
+// seal.
 struct region_gates_ {
     template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
     [[nodiscard]] static constexpr std::bool_constant<CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...>>

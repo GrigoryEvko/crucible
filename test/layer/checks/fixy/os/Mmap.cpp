@@ -49,6 +49,14 @@ static_assert(!HasOnePrimaryShareAtom<>);
 
 static_assert(std::is_same_v<prot_of_t<A_RO, A_Shared>, prot::ReadOnly>);
 static_assert(std::is_same_v<prot_of_t<A_Shared, A_Exec, A_Jit>, prot::Exec>);
+// A pack with no prot atom gives void, the first of two prot atoms gives its
+// prot, and a prot atom with a cv qualifier or a reference gives void.
+static_assert(std::is_void_v<prot_of_t<>> && std::is_void_v<prot_of_t<A_Shared, A_Jit>>);
+static_assert(std::is_same_v<prot_of_t<A_RO, A_Exec>, prot::ReadOnly>);
+static_assert(std::is_void_v<prot_of_t<A_RO const, A_Shared>> && std::is_void_v<prot_of_t<A_Shared, A_RO&>>);
+static_assert(std::is_void_v<first_prot_atom_t<>> && std::is_void_v<first_prot_atom_t<A_Shared>>);
+static_assert(std::is_same_v<first_prot_atom_t<A_Shared, A_Exec, A_RO>, A_Exec>);
+static_assert(std::is_same_v<first_prot_atom_t<A_Shared, A_RO const&>, A_RO const&>);
 static_assert(std::is_same_v<primary_share_of_t<A_RO, A_Shared>, share::Shared>);
 static_assert(std::is_same_v<primary_share_of_t<A_RO, A_Anon, A_Locked>, share::Anonymous>);
 
