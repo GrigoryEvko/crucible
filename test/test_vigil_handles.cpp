@@ -3,8 +3,13 @@
 //   full       a table of two slots takes two Vigils, and a third gives full
 //   stale      a zero, a forged and an old word give stale, and an op of such a
 //              word finds no Vigil
-//   generation the end of a Vigil gives its slot the next generation, so the old
-//              word stays stale after a new Vigil takes the slot
+//   generation the end of a Vigil ends the generation of its slot, so the old
+//              word stays stale after a new Vigil takes the slot.  The next
+//              Vigil has the generation plus 2, and a forged word of the
+//              generation plus 1 or plus 2 is stale before it
+//   retired    a slot retires at the end of its largest live generation: no
+//              create takes it again, no word of it names a Vigil, and a
+//              table whose slots all retired is full for each create
 //   thread     another thread gets wrong_thread while this thread holds the
 //              slot, and it holds the slot after a release
 //   busy       an open nest of the Vigil refuses the end and the release
@@ -48,9 +53,12 @@ using Table = crucible::vessel::VigilHandleTable<2>;
     return VigilHandle{(std::uint64_t{generation} << crucible::vessel::kGenerationShift) | slot};
 }
 
-static_assert(crucible::vessel::next_generation(1U) == 2U);
-static_assert(crucible::vessel::next_generation(::fixy::max_of<std::uint32_t>) == 1U,
-              "a wrap of the generation skips 0, which names no Vigil");
+// The word of a handle holds the live generation of its Vigil, and word_of
+// builds the same word from numbers.  The first Vigil of a slot has the
+// generation 1.
+static_assert(crucible::vessel::handle_of(crucible::vessel::VigilSlotIndex::check(1).expect("slot 1"),
+                                          crucible::vessel::FreeVigilGeneration{}.started())
+              == word_of(1, 1));
 
 // A new Vigil on the heap.
 [[nodiscard]] ::fixy::Box<Vigil> make_vigil() noexcept {
@@ -62,6 +70,13 @@ static_assert(crucible::vessel::next_generation(::fixy::max_of<std::uint32_t>) =
 // The handle of a new Vigil that the table admits.
 [[nodiscard]] VigilHandle admit(Table& table) noexcept {
     return table.admit(make_vigil()).expect("the table has a free slot and the thread holds no other Vigil");
+}
+
+// True when a create on the table gives full.  The Vigil of the create ends.
+[[nodiscard]] bool is_table_full(Table& table) noexcept {
+    return table.admit(make_vigil())
+        .match([](VigilHandle) noexcept { return false; },
+               [](HandleRefusal refused) noexcept { return refused == HandleRefusal::full; });
 }
 
 // The refusal of a hold of the handle, or no value when the table gives the
@@ -147,10 +162,7 @@ void test_full(TestRunnerCtx const& test) {
     CRUCIBLE_FATAL_INVARIANT(first == word_of(0, 1));
     CRUCIBLE_FATAL_INVARIANT(second == word_of(1, 1));
     CRUCIBLE_FATAL_INVARIANT(!table.has_free_slot());
-    const bool is_full = table.admit(make_vigil())
-                             .match([](VigilHandle) noexcept { return false; },
-                                    [](HandleRefusal refused) noexcept { return refused == HandleRefusal::full; });
-    CRUCIBLE_FATAL_INVARIANT(is_full);
+    CRUCIBLE_FATAL_INVARIANT(is_table_full(table));
     CRUCIBLE_FATAL_INVARIANT(is_held(table, first) && is_held(table, second));
     end_vigil(table, first);
     end_vigil(table, second);
@@ -160,12 +172,13 @@ void test_full(TestRunnerCtx const& test) {
 void test_stale_and_forged_words(TestRunnerCtx const& test) {
     Table table{};
     const VigilHandle live = admit(table);
-    // The word 0, the next generation, a bit between the index and the
-    // generation, a slot past the table, a free slot, generation 0 of slot 1,
-    // and each bit.
-    const ::fixy::FixedArray<VigilHandle, 7> forged{
+    // The word 0, the generation plus 1, the next live generation, a bit
+    // between the index and the generation, a slot past the table, a free
+    // slot, generation 0 of slot 1, and each bit.
+    const ::fixy::FixedArray<VigilHandle, 8> forged{
         VigilHandle{0},
         word_of(0, 2),
+        word_of(0, 3),
         word_of(5, 1),
         VigilHandle{live.raw() | (std::uint64_t{1} << 8)},
         word_of(1, 1),
@@ -193,13 +206,69 @@ void test_generation(TestRunnerCtx const& test) {
             .match([](HandleRefusal refused) noexcept { return refused == HandleRefusal::stale; },
                    [] noexcept { return false; });
     CRUCIBLE_FATAL_INVARIANT(is_second_end_stale);
+    // The slot is free with the generation 2, the old generation plus 1.  A
+    // forged word of that generation is stale, and so is a forged word of
+    // the generation 3, which the next Vigil of the slot gets: the slot holds
+    // no Vigil, and only the word of a live Vigil names one.
+    CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, word_of(0, 2), HandleRefusal::stale));
+    CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, word_of(0, 3), HandleRefusal::stale));
+    CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(word_of(0, 2)).is_none());
     const VigilHandle new_word = admit(table);
-    CRUCIBLE_FATAL_INVARIANT(new_word == word_of(0, 2));
+    CRUCIBLE_FATAL_INVARIANT(new_word == word_of(0, 3));
     CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, old_word, HandleRefusal::stale));
+    CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, word_of(0, 2), HandleRefusal::stale));
     CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(old_word).is_none());
     CRUCIBLE_FATAL_INVARIANT(is_held(table, new_word));
     end_vigil(table, new_word);
     pass(test, "  test_generation: PASSED\n");
+}
+
+// The last generations of a slot.  The slots of the table start at the free
+// generation 0xFFFFFFFA, so each slot takes two Vigils, with the generations
+// 0xFFFFFFFB and 0xFFFFFFFD, and then it retires.  No create takes a retired
+// slot, and no word of it names a Vigil: not an old word, not the retired
+// generation, not the largest word, and not the generation 1, which a wrap of
+// the generation gave to the next Vigil.  A table whose slots all retired is
+// full for each create.
+void test_retired_slots(TestRunnerCtx const& test) {
+    Table table{crucible::vessel::VigilSlotGeneration::of_own_word(0xFFFFFFFAU)
+                    .try_free()
+                    .expect("an even word below the retired word is a free generation")};
+    const VigilHandle early = admit(table);
+    CRUCIBLE_FATAL_INVARIANT(early == word_of(0, 0xFFFFFFFBU));
+    end_vigil(table, early);
+    const VigilHandle last = admit(table);
+    CRUCIBLE_FATAL_INVARIANT(last == word_of(0, 0xFFFFFFFDU) && is_held(table, last));
+    CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, early, HandleRefusal::stale));
+    end_vigil(table, last);
+
+    const ::fixy::FixedArray<VigilHandle, 6> words_of_retired_slot{
+        early, last, word_of(0, 0xFFFFFFFEU), word_of(0, 0xFFFFFFFFU), word_of(0, 1), VigilHandle{0},
+    };
+    for (const VigilHandle word : words_of_retired_slot) {
+        CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, word, HandleRefusal::stale));
+        CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(word).is_none());
+    }
+
+    // The next Vigil takes the second slot, and the table is then full: the
+    // first slot retired, and the second one holds a Vigil.
+    CRUCIBLE_FATAL_INVARIANT(table.has_free_slot());
+    const VigilHandle other = admit(table);
+    CRUCIBLE_FATAL_INVARIANT(other == word_of(1, 0xFFFFFFFBU));
+    CRUCIBLE_FATAL_INVARIANT(!table.has_free_slot() && is_table_full(table));
+    end_vigil(table, other);
+    const VigilHandle other_last = admit(table);
+    CRUCIBLE_FATAL_INVARIANT(other_last == word_of(1, 0xFFFFFFFDU));
+    end_vigil(table, other_last);
+
+    // Each slot retired, so each later create gives full.
+    for (int turn = 0; turn < 3; ++turn) {
+        CRUCIBLE_FATAL_INVARIANT(!table.has_free_slot() && is_table_full(table));
+    }
+    for (const VigilHandle word : words_of_retired_slot) {
+        CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, word, HandleRefusal::stale));
+    }
+    pass(test, "  test_retired_slots: PASSED\n");
 }
 
 void test_wrong_thread_and_release(TestRunnerCtx const& test) {
@@ -371,6 +440,7 @@ int main() {
     test_full(test);
     test_stale_and_forged_words(test);
     test_generation(test);
+    test_retired_slots(test);
     test_wrong_thread_and_release(test);
     test_busy(test);
     test_brand_of_another_thread(test);

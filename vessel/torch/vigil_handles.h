@@ -11,16 +11,27 @@
 //
 // The word
 //   Bits 0 to 5 hold the index of a slot, bits 32 to 63 hold the generation of
-//   the slot, and each other bit is zero.  A generation is 1 or more, so the
-//   word 0 names no Vigil.  The end of a Vigil gives its slot the next
-//   generation, so the word of an ended Vigil never names the next Vigil of
-//   its slot.  After 2^32 - 1 Vigils in one slot, the generation wraps to 1.
+//   the Vigil in its slot, and each other bit is zero.  The generation of a
+//   Vigil is a live generation of foundation/core/Generation.h: an odd word,
+//   1 for the first Vigil of a slot and 2 more for each next one.  So the word
+//   0 names no Vigil.  The end of a Vigil ends the generation of its slot, so
+//   the word of an ended Vigil never names the next Vigil of its slot.
+//
+// Retired slots
+//   A wrap of the generation would let the word of a Vigil of long ago name a
+//   new Vigil.  So a slot retires after 2^31 - 1 Vigils: it holds the retired
+//   generation, the largest even word, and it takes no Vigil again.  A table
+//   whose slots all retired gives full for each create.
 //
 // The slot
 //   A slot holds four atomic words: the word of its live Vigil (live, 0 when
 //   the slot is free), the thread that holds the slot (holder, a
-//   ThreadClaimCell of foundation/effects/ThreadClaim.h), the generation of the
-//   next Vigil, and the owner of the Vigil (owner).  The owner is the bits of a
+//   ThreadClaimCell of foundation/effects/ThreadClaim.h), the generation of
+//   the slot, and the owner of the Vigil (owner).  The generation is the free
+//   generation that the next Vigil starts from, also while that Vigil lives,
+//   or the retired generation.  It never holds a live generation, and no
+//   reader takes "live" from it: live is the one word that a reader of a
+//   handle trusts.  The owner is the bits of a
 //   BoxWord of the slot: the Vigil belongs to the foreign caller of the
 //   handle, and the rule process-wide-state refuses each static object whose
 //   type reaches a Vigil, because each thread reaches a static.  So the owner
@@ -48,8 +59,8 @@
 //     thread that reads the word reads the owner that publish wrote.
 //   - The claim of the holder is an exchange of acquire and release order.  It
 //     pairs with the release store of the last holder (release, withdraw), so
-//     each write of the last holder, such as the next generation, happens
-//     before each access of the next holder.
+//     each write of the last holder, such as the generation of the slot,
+//     happens before each access of the next holder.
 //   - A thread that read the word before it claimed the slot reads live again
 //     after the claim.  A withdraw between the two reads stored 0 into live
 //     before it freed the holder, so the second read gives 0, and the claim
@@ -57,7 +68,7 @@
 //
 // The end of a Vigil
 //   withdraw stores 0 into live with release order, then it takes the owner
-//   back, gives the slot the next generation and frees the holder.  The store
+//   back, ends the generation of the slot and frees the holder.  The store
 //   of 0 ends each use of the Ref of the owner: no door gives the Vigil after
 //   it, and the holder, the one thread that read the Vigil, ended each use
 //   before the call (busy of the table).  Only then does the owner become a
@@ -100,7 +111,7 @@ enum class HandleRefusal : std::uint8_t {
     // An op of the Vigil runs on this thread, so the Vigil cannot end or let
     // its thread go.
     busy,
-    // The table holds kVigilSlots live Vigils.
+    // Each slot of the table holds a live Vigil or retired.
     full,
 };
 
@@ -127,15 +138,35 @@ inline constexpr std::uint32_t kGenerationShift = 32;
 
 using VigilSlotIndex = ::fixy::Index<kVigilSlots>;
 
-// The word of a slot and a generation.
-[[nodiscard]] constexpr VigilHandle handle_of(VigilSlotIndex index, std::uint32_t generation) noexcept {
-    return VigilHandle{(std::uint64_t{generation} << kGenerationShift) | std::uint64_t{index.raw()}};
+// The generation of a slot of the table, and of a Vigil in it: the rule of
+// foundation/core/Generation.h with a word of 32 bits.
+using VigilSlotGeneration = ::fixy::SlotGeneration<std::uint32_t>;
+using FreeVigilGeneration = ::fixy::FreeGeneration<std::uint32_t>;
+using LiveVigilGeneration = ::fixy::LiveGeneration<std::uint32_t>;
+
+// The word of a slot and the live generation of its Vigil.
+[[nodiscard]] constexpr VigilHandle handle_of(VigilSlotIndex index, LiveVigilGeneration generation) noexcept {
+    return VigilHandle{(std::uint64_t{generation.raw()} << kGenerationShift) | std::uint64_t{index.raw()}};
 }
 
-// The generation after a generation.  0 names no Vigil, so a wrap skips it.
-[[nodiscard]] constexpr std::uint32_t next_generation(std::uint32_t generation) noexcept {
-    return generation == ::fixy::max_of<std::uint32_t> ? 1U : generation + 1U;
-}
+// The bits of the word of the C ABI (CrucibleHandle of vessel_api.h): the
+// index of the slot in bits 0 to 5, the generation in bits 32 to 63, and each
+// other bit zero.  The first Vigil of a slot has the generation 1, and the
+// last one has the largest odd word below the largest word.  The ctypes test
+// test_vigil_handle.py pins the same bits from Python.
+static_assert(sizeof(VigilHandle) == sizeof(CrucibleHandle) && kVigilSlots == 64 && kSlotIndexMask == 63U);
+static_assert(handle_of(VigilSlotIndex::check(5).expect("5 is below the count of the slots"),
+                        FreeVigilGeneration{}.started())
+                  .raw()
+              == 0x0000000100000005ULL);
+static_assert(handle_of(VigilSlotIndex::check(63).expect("63 is below the count of the slots"),
+                        LiveVigilGeneration::check(0xFFFFFFFDU).expect("the largest live generation"))
+                  .raw()
+              == 0xFFFFFFFD0000003FULL);
+
+template <std::size_t SlotCount>
+    requires(SlotCount > 0 && SlotCount <= kVigilSlots)
+class VigilHandleTable;
 
 // One slot of the table (the slot above).  Each field is an atomic word, so
 // two threads can use one slot, and the protocol of the slot orders the
@@ -244,7 +275,10 @@ public:
 
     // The claim door of a free slot, for a create.  The proof for the calling
     // thread with the handle of the next Vigil of the slot, or no value when
-    // the slot holds a Vigil or another thread holds it.
+    // the slot holds a Vigil, another thread holds it, or it retired.  The
+    // handle has the start of the free generation of the slot.  The slot can
+    // be retired, so the check door of the generation reads it, and a retired
+    // slot stays as it is.
     [[nodiscard]] ::fixy::Option<Held> try_reserve(VigilSlotIndex index) noexcept {
         if (live_.load_acquire() != 0U) return ::fixy::none;
         if (!holder_.try_claim()) return ::fixy::none;
@@ -253,7 +287,14 @@ public:
             static_cast<void>(holder_.release());
             return ::fixy::none;
         }
-        return ::fixy::Option<Held>::some(Held{handle_of(index, generation_.load_acquire())});
+        return generation_of_cell_().try_free().match(
+            [index](FreeVigilGeneration free) noexcept {
+                return ::fixy::Option<Held>::some(Held{handle_of(index, free.started())});
+            },
+            [this] noexcept {
+                static_cast<void>(holder_.release());
+                return ::fixy::Option<Held>{::fixy::none};
+            });
     }
 
     // Gives the Vigil of the owner to the slot that the calling thread
@@ -272,13 +313,19 @@ public:
     }
 
     // Takes the owner of the Vigil out of the slot of the calling thread,
-    // gives the slot the next generation and frees it (the end of a Vigil
+    // ends the generation of the slot and frees it (the end of a Vigil
     // above).  The caller turns the owner into the Box that ends the Vigil.
+    // After the end of the largest live generation the slot holds the retired
+    // generation, and no create takes it again.
     [[nodiscard]] Owner withdraw(Held&& held) noexcept {
         static_cast<void>(held);
         live_.store_release(0U);
         Owner owner{owner_.exchange_acq_rel(0U)};
-        generation_.store_release(next_generation(generation_.load_acquire()));
+        // The slot held a Vigil, so the cell holds the free generation that
+        // try_reserve started the handle of the Vigil from, and no door wrote
+        // the cell since.  The holder reads own data, with no test.
+        const LiveVigilGeneration ended = generation_of_cell_().free_of_own_slot().started();
+        generation_.store_release(ended.ended().raw());
         static_cast<void>(holder_.release());
         return owner;
     }
@@ -305,11 +352,28 @@ public:
         return ::fixy::Option<::fixy::Ref<Vigil>>::some(vigil_());
     }
 
-    // True when the slot holds no Vigil.  The answer can be old when the call
-    // returns.
-    [[nodiscard]] bool is_free() const noexcept { return live_.load_acquire() == 0U; }
+    // True when the slot holds no Vigil and did not retire, so a create can
+    // take it.  The answer can be old when the call returns.  A retired slot
+    // stays retired, so that part of the answer does not change again.
+    [[nodiscard]] bool is_free() const noexcept {
+        return live_.load_acquire() == 0U && !generation_of_cell_().is_retired();
+    }
 
 private:
+    template <std::size_t SlotCount>
+        requires(SlotCount > 0 && SlotCount <= kVigilSlots)
+    friend class VigilHandleTable;
+
+    // Gives the slot the free generation first, for a table that no thread
+    // uses yet (the constructor of VigilHandleTable).
+    void start_at_(FreeVigilGeneration first) noexcept { generation_.store_release(first.raw()); }
+
+    // The generation of the slot.  The cell holds the word of a generation
+    // that a door of this slot stored, so the read is a read of own data.
+    [[nodiscard]] VigilSlotGeneration generation_of_cell_() const noexcept {
+        return VigilSlotGeneration::of_own_word(generation_.load_acquire());
+    }
+
     // The Vigil of the owner of the slot.  The caller read the word of the
     // handle in live and holds the slot, or published the owner itself, so the
     // owner holds the Vigil, and no other thread ends it (the threads above).
@@ -327,8 +391,11 @@ private:
     ::fixy::Atomic<std::uint64_t> live_{std::uint64_t{0}};
     // The thread that holds the slot.
     ::foundation::effects::ThreadClaimCell holder_{};
-    // The generation of the next Vigil of the slot.
-    ::fixy::Atomic<std::uint32_t> generation_{1U};
+    // The word of the generation of the slot: the free generation that the
+    // next Vigil starts from, also while that Vigil lives, or the retired
+    // generation.  A slot that no Vigil took has the free generation of no
+    // value.  Only the holder of the slot writes it.
+    ::fixy::Atomic<std::uint32_t> generation_{FreeVigilGeneration{}.raw()};
     // The bits of the BoxWord of the Vigil of the slot, or 0.
     ::fixy::Atomic<std::uint64_t> owner_{std::uint64_t{0}};
 };
@@ -354,15 +421,26 @@ public:
     using SlotIndex = ::fixy::Index<SlotCount>;
 
     constexpr VigilHandleTable() noexcept = default;
+
+    // The table whose slots start at the free generation first, for a test
+    // of the last generations of a slot.  The table of the process starts at
+    // the generation of no value (the default constructor).  Linear in the
+    // slots.
+    explicit VigilHandleTable(FreeVigilGeneration first) noexcept {
+        for (std::size_t position = 0; position < SlotCount; ++position) {
+            slots_.with_element(slot_index_(position), [first](VigilSlot& slot) noexcept { slot.start_at_(first); });
+        }
+    }
+
     VigilHandleTable(const VigilHandleTable&) = delete("the handles name the slots of one table");
     VigilHandleTable& operator=(const VigilHandleTable&) = delete("the handles name the slots of one table");
     VigilHandleTable(VigilHandleTable&&) = delete("the handles name the slots of one table");
     VigilHandleTable& operator=(VigilHandleTable&&) = delete("the handles name the slots of one table");
     ~VigilHandleTable() = default;
 
-    // True when a slot is free.  The answer can be old when the call returns,
-    // so a create asks it only to skip the start of a Vigil that admit would
-    // end.  Linear in the slots.
+    // True when a slot is free: it holds no Vigil and did not retire.  The
+    // answer can be old when the call returns, so a create asks it only to
+    // skip the start of a Vigil that admit would end.  Linear in the slots.
     [[nodiscard]] bool has_free_slot() const noexcept {
         for (std::size_t position = 0; position < SlotCount; ++position) {
             if (slots_.at(slot_index_(position)).is_free()) return true;
@@ -372,7 +450,7 @@ public:
 
     // Puts the Vigil into the first free slot, claims the slot and the
     // producer role of the Vigil for the calling thread, and gives its handle.
-    // full when each slot holds a Vigil, and wrong_thread when another thread
+    // full when each slot holds a Vigil or retired, and wrong_thread when another thread
     // holds the producer role of another live Vigil.  The Vigil then ends
     // here.  Linear in the slots.
     [[nodiscard]] ::fixy::Result<VigilHandle, HandleRefusal> admit(::fixy::Box<Vigil>&& vigil) noexcept {

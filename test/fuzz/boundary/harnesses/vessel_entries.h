@@ -424,8 +424,8 @@ inline void check_handle_word(InputCursor& cursor) noexcept {
     CRUCIBLE_FUZZ_CLAIM(kName, !state.table.has_free_slot());
 }
 
-// The end of the Vigil of the slot and its admit again: the next generation,
-// and the old word stale.
+// The end of the Vigil of the slot and its admit again: the next live
+// generation, which is the old one plus 2, and the old word stale.
 inline void cycle_slot() noexcept {
     HandleState& state = handle_state();
     const vessel::VigilHandle old_word{state.live_word};
@@ -434,10 +434,15 @@ inline void cycle_slot() noexcept {
     CRUCIBLE_FUZZ_CLAIM(kName, state.table.has_free_slot());
     CRUCIBLE_FUZZ_CLAIM(kName, state.table.find_recording_vigil(old_word).is_none());
     const vessel::VigilHandle new_word = state.table.admit(std::move(vigil)).expect("the slot is free");
-    const auto old_generation = static_cast<std::uint32_t>(old_word.raw() >> vessel::kGenerationShift);
-    CRUCIBLE_FUZZ_CLAIM(kName, new_word
-                                   == vessel::handle_of(vessel::VigilSlotIndex::check(0).expect("slot 0"),
-                                                        vessel::next_generation(old_generation)));
+    const vessel::LiveVigilGeneration old_generation =
+        vessel::LiveVigilGeneration::check(old_word.raw() >> vessel::kGenerationShift)
+            .expect("the handle of a live Vigil has a live generation");
+    CRUCIBLE_FUZZ_CLAIM(
+        kName,
+        new_word
+            == vessel::handle_of(vessel::VigilSlotIndex::check(0).expect("slot 0"),
+                                 old_generation.freed().expect("the slot of the harness did not retire").started()));
+    CRUCIBLE_FUZZ_CLAIM(kName, new_word.raw() == old_word.raw() + (std::uint64_t{2} << vessel::kGenerationShift));
     CRUCIBLE_FUZZ_CLAIM(kName, state.table.mint_held_vigil(old_word).is_err());
     state.live_word = new_word.raw();
 }

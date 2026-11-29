@@ -101,11 +101,15 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("C-HEADER: a C caller and ctypes read these declar
 
 // The handle of a Vigil: a word that crucible_create gives, and no address.
 // The table of the handles checks each handle that an entry takes
-// (vessel/torch/vigil_handles.h).  The word 0 never names a Vigil.
+// (vessel/torch/vigil_handles.h).  Bits 0 to 5 hold the index of a slot of
+// the table, bits 32 to 63 hold the generation of the Vigil in that slot, and
+// each other bit is zero.  The generation is odd: 1 for the first Vigil of a
+// slot, and 2 more for each next one.  The word 0 never names a Vigil.
 typedef uint64_t CrucibleHandle;
 
 // The most live Vigils of one process.  A crucible_create past them gives
-// CRUCIBLE_HANDLE_FULL.
+// CRUCIBLE_HANDLE_FULL.  A slot takes 2^31 - 1 Vigils, one after the other,
+// and then it retires and takes no Vigil again.
 enum {
     CRUCIBLE_VIGIL_SLOTS = 64
 };
@@ -125,8 +129,8 @@ enum {
     // An op of the Vigil runs on this thread, so crucible_destroy and
     // crucible_release_claim cannot end it or give it up.
     CRUCIBLE_HANDLE_BUSY = 3,
-    // The process holds CRUCIBLE_VIGIL_SLOTS live Vigils, so crucible_create
-    // makes no Vigil.
+    // Each of the CRUCIBLE_VIGIL_SLOTS slots holds a live Vigil or retired, so
+    // crucible_create makes no Vigil.
     CRUCIBLE_HANDLE_FULL = 4,
     // An argument other than the handle breaks its rule: an eager word that
     // EagerNumerics does not name, an out pointer that is null or not
@@ -230,7 +234,8 @@ CRUCIBLE_VESSEL_API uint64_t crucible_layout_digest(void) CRUCIBLE_VESSEL_NOEXCE
 // The calling thread holds the Vigil: it is the producer thread of each op of
 // the Vigil.  Each live Vigil of the process has one producer thread, so a
 // create on a second thread, while a Vigil of another thread lives, gives
-// WRONG_THREAD.  With CRUCIBLE_VIGIL_SLOTS live Vigils, the call gives FULL.
+// WRONG_THREAD.  With CRUCIBLE_VIGIL_SLOTS live Vigils, the call gives FULL,
+// and so does a process whose free slots all retired.
 CRUCIBLE_VESSEL_API uint32_t crucible_create(uint32_t eager_numerics, CrucibleHandle* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // Ends the Vigil of the handle, and joins its background thread.  The handle
