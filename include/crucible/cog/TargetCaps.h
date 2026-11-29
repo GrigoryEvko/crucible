@@ -181,6 +181,22 @@ struct GpuTargetCaps {
     ::fixy::Bits<GpuFeature> features{};
 };
 
+// The most nodes of one discovery snapshot (DiscoveryShape of
+// crucible/topology/Discovery.h), so the position of each node fits in one
+// byte.
+inline constexpr std::size_t snapshot_node_room = 256;
+
+// The position of a node among the nodes of the discovery snapshot that holds
+// the schema.  A position names no object, so a schema that holds positions
+// holds no borrow.  The tag has a definition, so the roster of the product
+// borrows reads it.
+struct SnapshotNodeIndexTag {};
+using SnapshotNodeIndex = ::fixy::Id<SnapshotNodeIndexTag, std::uint8_t>;
+
+// The most GPU peers of one port.  A list of this room and its count of four
+// bytes take 16 bytes with no padding byte, so the schema keeps its layout.
+inline constexpr std::size_t gpu_direct_peer_room = 12;
+
 // Each pad member holds bytes that the compiler would otherwise pad, so the
 // schema has no padding byte.  A discovery snapshot holds one schema in each
 // of its 64 node facts, and with -ftrivial-auto-var-init=zero GCC writes zero
@@ -217,10 +233,10 @@ struct NicPortTargetCaps {
     VendorClaim<std::uint8_t> pcie_lanes{};
     ::fixy::FixedArray<std::uint8_t, 4> pad_after_pcie_lanes{};
 
-    // Peer GPUs this port can reach by direct DMA. The View points into
-    // an arena this struct does not own and which must outlive it. An
-    // empty View means no peers, or discovery has not run.
-    ::fixy::View<CogIdentity const> gpu_direct_peers{};
+    // The positions of the peer GPUs that this port reaches by direct DMA,
+    // among the nodes of its discovery snapshot.  An empty list means no
+    // peers, or no parser read the peers.
+    ::fixy::FixedList<SnapshotNodeIndex, gpu_direct_peer_room> gpu_direct_peers{};
 
     ::fixy::Bits<NicFeature> features{};
     ::fixy::FixedArray<std::uint8_t, 4> pad_tail{};

@@ -123,8 +123,9 @@ private:
 // facts and 128 edge facts, and with -ftrivial-auto-var-init=zero GCC writes
 // zero to each padding hole of each fact in an automatic snapshot, one store
 // for each hole.  test/test_topology_discovery.cpp makes sure that the facts
-// have no padding byte.  A node fact owns each of its five vendor texts.  Its
-// one borrow is the view of the GPU peers in nic_caps, which no parser fills.
+// have no padding byte.  A node fact owns each of its five vendor texts, and
+// nic_caps names its GPU peers by their positions in the snapshot, so a node
+// fact holds no borrow.
 struct DiscoveryNodeFact {
     cog::Uuid uuid{};
     cog::CogLevel level = cog::CogLevel::L0_Atomic;
@@ -152,8 +153,10 @@ struct DiscoveryEdgeFact {
     ::fixy::FixedArray<std::uint8_t, 4> pad_tail{};
 };
 
+// A snapshot holds at least one node and one edge.  It holds at most
+// cog::snapshot_node_room nodes, so a cog::SnapshotNodeIndex names each node.
 template <std::size_t MaxNodes, std::size_t MaxEdges>
-concept DiscoveryShape = MaxNodes > 0 && MaxEdges > 0;
+concept DiscoveryShape = MaxNodes > 0 && (MaxNodes <= cog::snapshot_node_room) && MaxEdges > 0;
 
 template <class Ctx>
 concept CtxFitsDiscoveryInit =

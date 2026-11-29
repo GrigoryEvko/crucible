@@ -26,6 +26,17 @@ static_assert(sizeof(::fixy::Bits<SwitchFeature>) == sizeof(std::uint16_t));
 static_assert(sizeof(::fixy::Bits<CpuFeature>) == sizeof(std::uint32_t));
 static_assert(sizeof(::fixy::Bits<DramFeature>) == sizeof(std::uint8_t));
 
+// The list of the GPU peers of a port takes 16 bytes at the alignment of four
+// bytes: twelve positions and a count of four bytes, with no padding byte.  The
+// list holds the positions of the peers in the snapshot, so the schema holds no
+// borrow.
+static_assert(sizeof(::fixy::FixedList<SnapshotNodeIndex, gpu_direct_peer_room>) == 16
+              && alignof(::fixy::FixedList<SnapshotNodeIndex, gpu_direct_peer_room>) == 4);
+static_assert(snapshot_node_room == ::fixy::max_of<std::uint8_t> + std::size_t{1},
+              "a SnapshotNodeIndex of one byte names each node of a snapshot");
+static_assert(::foundation::core::HoldsNoBorrow<NicPortTargetCaps>,
+              "a port names its GPU peers by their positions in the snapshot, so its schema holds no borrow");
+
 // The defaults that are not zero are built through the checked doors, so
 // a schema default that breaks its own refinement stops the build here.
 static_assert(GpuTargetCaps{}.warp_size.value() == 32 && GpuTargetCaps{}.max_regs_per_thread.value() == 255);

@@ -57,8 +57,7 @@
 //   topology::detail::PhiAccrualDetector<>::Slot  a CogIdentity
 //   topology::CompositeHealthScorer<>::Slot    a CogIdentity
 //   topology::Pingmesh<>::PeerSlot             a CogIdentity
-//   topology::DiscoverySnapshot<>              its DiscoveryNodeFact and
-//                                              CogIdentity arrays
+//   topology::DiscoverySnapshot<>              its array of CogIdentity
 //
 // The walk does not reach a class of vessel/, because its headers need
 // PyTorch, or a class that only a source file defines.
@@ -121,7 +120,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 103;
+constexpr std::size_t kRosterRows = 101;
 
 using enum BorrowForm;
 
@@ -239,13 +238,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "profiler.  No product code calls the mint."},
 
     // Open rows.
-    RosterRow{"crucible::cog::NicPortTargetCaps", forms_of(open),
-              "gpu_direct_peers is a View into an arena that the class does not own.  Open work: make "
-              "nic_caps.gpu_direct_peers of a discovery fact hold indexes of the peer identities in the snapshot, "
-              "not a View."},
-    RosterRow{"crucible::topology::DiscoveryNodeFact", forms_of(open, through_rows),
-              "It holds a NicPortTargetCaps.  Open work: make nic_caps.gpu_direct_peers of a discovery fact hold "
-              "indexes of the peer identities in the snapshot, not a View."},
     RosterRow{"crucible::cog::CogIdentity", forms_of(open),
               "vendor and model are vendor texts with no stated storage, and parent, children and the two neighbor "
               "lists are views into a snapshot that the class does not name.  Open work: product holders: state the "

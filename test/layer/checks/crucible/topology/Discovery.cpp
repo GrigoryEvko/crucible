@@ -21,6 +21,11 @@ static_assert(!std::is_copy_assignable_v<DefaultDiscoverySnapshot>
               && !std::is_move_assignable_v<DefaultDiscoverySnapshot>);
 static_assert(DiscoveryShape<1, 1>);
 static_assert(!DiscoveryShape<0, 1>);
+static_assert(DiscoveryShape<cog::snapshot_node_room, 1>);
+static_assert(!DiscoveryShape<cog::snapshot_node_room + 1, 1>,
+              "a snapshot holds at most snapshot_node_room nodes, so a SnapshotNodeIndex names each node");
+static_assert(::foundation::core::HoldsNoBorrow<DiscoveryNodeFact>,
+              "a node fact names the GPU peers of its port by their positions in the snapshot, so it holds no borrow");
 static_assert(std::is_trivially_destructible_v<DiscoveryNodeFact>);
 static_assert(std::is_trivially_destructible_v<DiscoveryEdgeFact>);
 static_assert(!std::is_default_constructible_v<DefaultDiscoverySnapshot>,
