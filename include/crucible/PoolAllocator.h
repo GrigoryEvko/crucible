@@ -11,8 +11,10 @@
 // table has three columns of one length: the addresses, the devices and the
 // bytes. The replay reads only the address of a slot, so the column of
 // addresses holds one word for each slot and a cache line holds eight of
-// them. The device is read at the start of a plan or at a check, and one
-// branded index reads the two columns with one bound check.
+// them. The device is read at the start of a plan or at a check.  Each column
+// is a keyed holder (foundation/core/Keyed.h): a value read gives the copy of
+// a slot, and a value write puts a slot, so no borrow of a column leaves a
+// door of the pool.
 //
 // Column of bytes
 //   The bytes of each slot as a View: the window of the pool for a pooled
@@ -260,29 +262,24 @@ struct CRUCIBLE_OWNER PoolAllocator {
     // each read from a temporary pool, here and in the members that follow.
     [[nodiscard, gnu::pure, gnu::hot, gnu::always_inline]]
     inline ::fixy::Option<::fixy::RunAddress> slot_ptr(SlotId sid, InitializedView const&) const& noexcept {
-        return *addresses_.get(sid.raw()).expect("a slot id of the plan is below the count of its slots");
+        return addresses_.read(sid.raw()).expect("a slot id of the plan is below the count of its slots");
     }
 
     ::fixy::Option<::fixy::RunAddress> slot_ptr(SlotId, InitializedView const&) const&& =
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
 
     // The address of the data of a slot and its device, or no address for an
-    // external slot that its owner did not register yet.  One branded index
-    // reads the two columns: the scope checks that the id is below the count
-    // of slots, and that the two columns have one length, and each column
-    // then reads with no check.  The device is not on the replay path, so
-    // the second compare costs nothing there.
+    // external slot that its owner did not register yet.  A value read of
+    // each column reads the slot, and each read compares the id with the
+    // count of its column.  The device is not on the replay path, so the
+    // second compare costs nothing there.
     [[nodiscard]] ::fixy::Option<TensorData> slot_data(SlotId sid, InitializedView const&) const& noexcept {
-        return ::fixy::mint_branded_scope(addresses_.view(), [this, sid](auto const& addresses) noexcept {
-            const auto devices =
-                addresses.parallel(devices_.view()).expect("the two columns hold one entry for each slot");
-            const auto index =
-                addresses.index(sid.raw()).expect("a slot id of the plan is below the count of its slots");
-            const TensorDevice device = devices.at(index);
-            return addresses.at(index).match(
-                [device](::fixy::RunAddress address) noexcept { return ::fixy::some(TensorData{address, device}); },
-                [] noexcept { return ::fixy::Option<TensorData>{::fixy::none}; });
-        });
+        const ::fixy::Option<::fixy::RunAddress> address =
+            addresses_.read(sid.raw()).expect("a slot id of the plan is below the count of its slots");
+        const TensorDevice device = devices_.read(sid.raw()).expect("the two columns hold one entry for each slot");
+        return address.match(
+            [device](::fixy::RunAddress const& first) noexcept { return ::fixy::some(TensorData{first, device}); },
+            [] noexcept { return ::fixy::Option<TensorData>{::fixy::none}; });
     }
 
     ::fixy::Option<TensorData> slot_data(SlotId, InitializedView const&) const&& =
@@ -294,7 +291,7 @@ struct CRUCIBLE_OWNER PoolAllocator {
     // value for the slot.
     CRUCIBLE_INLINE void register_external(SlotId sid, TensorData data, InitializedView const&) noexcept {
         write_slot_(sid, ::fixy::some(data.address()), data.device(), ::fixy::View<uint8_t>{});
-        CRUCIBLE_POST(0, *addresses_.get(sid.raw()).expect("a slot id of the plan is below the count of its slots")
+        CRUCIBLE_POST(0, addresses_.read(sid.raw()).expect("a slot id of the plan is below the count of its slots")
                              == ::fixy::some(data.address()));
     }
 
@@ -309,14 +306,12 @@ struct CRUCIBLE_OWNER PoolAllocator {
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
     [[nodiscard]] ::fixy::Option<::fixy::View<T const>> slot_view(SlotId sid, InitializedView const&) const& noexcept {
         using Found = ::fixy::Option<::fixy::View<T const>>;
-        const auto found = views_.view().template window<1>(sid.raw());
+        const ::fixy::Option<::fixy::View<uint8_t>> found = views_.read(sid.raw());
         return found.match(
-            [](::fixy::View<const ::fixy::View<uint8_t>, 1> entry) noexcept {
-                const ::fixy::View<uint8_t const> bytes{entry.at(::fixy::index<0>())};
-                const bool is_first_aligned = ::fixy::mint_run_address(entry.at(::fixy::index<0>()), 0)
-                                                  .is_some_and([](::fixy::RunAddress const& first) noexcept {
-                                                      return is_aligned<alignof(T)>(first);
-                                                  });
+            [](::fixy::View<uint8_t> const& entry) noexcept {
+                const ::fixy::View<uint8_t const> bytes{entry};
+                const bool is_first_aligned = ::fixy::mint_run_address(entry, 0).is_some_and(
+                    [](::fixy::RunAddress const& first) noexcept { return is_aligned<alignof(T)>(first); });
                 if (!is_first_aligned || bytes.size() % sizeof(T) != 0) return Found{::fixy::none};
                 return Found::some(::foundation::lifetime::start_as_array<T>(bytes));
             },
@@ -328,8 +323,9 @@ struct CRUCIBLE_OWNER PoolAllocator {
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
 
     // The column of addresses, for an inner loop that wants to hoist the
-    // indirection out of itself.  body gets the View of the column for the
-    // time of the call, and the door gives the result of body, which holds no
+    // indirection out of itself.  The read door of the column (with_view of
+    // foundation/core/Keyed.h) gives body the View of the column for the time
+    // of the call, and the door gives the result of body, which holds no
     // borrow.  So no View of the column outlives the call.  A body that holds
     // the pool or the context by a reference does not compile, and a change of
     // the pool through a second name in the body ends the process (the lent
@@ -341,7 +337,7 @@ struct CRUCIBLE_OWNER PoolAllocator {
     [[= ::foundation::linear::borrow_match{}]] [[nodiscard]] auto with_addresses(InitializedView const&,
                                                                                  Body&& body) const& noexcept {
         [[maybe_unused]] auto const lend = lends_.lend();
-        return static_cast<Body&&>(body)(AddressColumn{addresses_.view()});
+        return addresses_.with_view(static_cast<Body&&>(body));
     }
 
     template <class Body>
@@ -529,19 +525,13 @@ private:
     }
 
     // Writes the address, the device and the bytes of the slot sid into the
-    // three columns, through the element door of each column.  An id at or
+    // three columns, through the value write of each column.  An id at or
     // past the count of slots ends the process.  Complexity: O(1).
     CRUCIBLE_INLINE void write_slot_(SlotId sid, ::fixy::Option<::fixy::RunAddress> address, TensorDevice device,
                                      ::fixy::View<uint8_t> bytes) noexcept {
-        addresses_.with_element(
-            sid.raw(), [address](::fixy::Option<::fixy::RunAddress>& slot) noexcept { slot = address; },
-            [] noexcept { ::fixy::fatal("a slot id of the plan is below the count of its slots"); });
-        devices_.with_element(
-            sid.raw(), [device](TensorDevice& slot) noexcept { slot = device; },
-            [] noexcept { ::fixy::fatal("the two columns hold one entry for each slot"); });
-        views_.with_element(
-            sid.raw(), [bytes](::fixy::View<uint8_t>& slot) noexcept { slot = bytes; },
-            [] noexcept { ::fixy::fatal("the three columns hold one entry for each slot"); });
+        addresses_.write(sid.raw(), address);
+        devices_.write(sid.raw(), device);
+        views_.write(sid.raw(), bytes);
     }
 
     // Registers the bytes of an external slot of the plan, for the scope of
@@ -563,7 +553,7 @@ private:
     // slot sid.  An id at or past the count of slots ends the process.
     // Complexity: O(1).
     [[nodiscard]] bool holds_bytes_(SlotId sid) const noexcept {
-        return views_.get(sid.raw()).expect("the three columns hold one entry for each slot")->size() != 0;
+        return views_.read(sid.raw()).expect("the three columns hold one entry for each slot").size() != 0;
     }
 
     // True when the address is the first byte of the bytes, or the bytes are
@@ -581,9 +571,9 @@ private:
     // it.  Complexity: O(1).
     [[nodiscard]] bool is_pool_window_(SlotId sid, TensorSlot const& slot) const noexcept {
         const ::fixy::View<uint8_t> held =
-            *views_.get(sid.raw()).expect("the three columns hold one entry for each slot");
+            views_.read(sid.raw()).expect("the three columns hold one entry for each slot");
         return held.size() == slot.nbytes
-            && *addresses_.get(sid.raw()).expect("the three columns hold one entry for each slot")
+            && addresses_.read(sid.raw()).expect("the three columns hold one entry for each slot")
                    == ::fixy::mint_run_address(pool_.view(), slot.offset_bytes);
     }
 
@@ -599,9 +589,10 @@ private:
 
     // The address of each slot, or no address for an external slot that its
     // owner did not register yet.  The replay reads this column.  Each
-    // column lends a slot in place through its element door, whose gate
-    // refuses a body that reaches the column, so no body of a slot replaces a
-    // column under it.
+    // column gives the copy of a slot through its value read and takes a slot
+    // through its value write, and its read door lends its View only to a
+    // body that cannot reach the column.  So no borrow of a column lives
+    // while a column takes new storage.
     ::foundation::core::Keyed<::fixy::HeapArray<::fixy::Option<::fixy::RunAddress>>, ColumnsBrand> addresses_{};
     // The device of each slot, with the length of the column of addresses.
     // A pooled slot is on the host, and a registered slot is on the device of

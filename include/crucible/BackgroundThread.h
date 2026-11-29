@@ -1971,7 +1971,7 @@ public:
     [[nodiscard]] static PtrSlotPosition ptr_map_find(ScratchMap const& map, uint8_t gen, PtrMapKey key) noexcept {
         const uint64_t bucket_idx = hash_ptr(key);
         for (uint64_t probe = 0; probe < map.size(); probe++) {
-            const PtrSlot& slot = map.at_masked(bucket_idx + probe);
+            const PtrSlot slot = map.read_masked(bucket_idx + probe);
             if (slot.gen != gen) return ::fixy::none;
             if (slot.key == key) return ::fixy::some(bucket_idx + probe);
         }
@@ -2030,7 +2030,7 @@ public:
             return {.op_index = OpIndex{}, .slot_id = SlotId{}, .port = 0};
         const uint64_t bucket_idx = hash_ptr(key);
         for (uint64_t probe = 0; probe < map.size(); probe++) {
-            auto& slot = map.at_masked(bucket_idx + probe);
+            const PtrSlot slot = map.read_masked(bucket_idx + probe);
             if (slot.gen == gen && slot.key == key)
                 return {.op_index = slot.op_index, .slot_id = slot.slot_id, .port = slot.port};
             if (slot.gen != gen) return {.op_index = OpIndex{}, .slot_id = SlotId{}, .port = 0};  // empty → miss
