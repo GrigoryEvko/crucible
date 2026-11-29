@@ -1658,6 +1658,58 @@ CRUCIBLE_INLINE constexpr void restart_moved_slot_(T* slot, T&& value) noexcept 
     ::new(static_cast<void*>(__builtin_launder(slot))) T(static_cast<T&&>(value));
 }
 
+// The body of the exchange of one slot of an owner of heap storage (a
+// HeapArray or a MaskedArray).  The slot is a parameter: its index in the
+// storage of the owner, which the door of the owner tested or masked.  The
+// owner names this class as a friend, and it gives the private static member
+// report_changed_(), the fatal exit of an exchange whose element put a value
+// into the owner.  Only the owner calls the body.
+template <class Owner>
+class HeapSlotExchange final : ::foundation::NoObject<HeapSlotExchange<Owner>> {
+    friend Owner;
+
+    using T = typename Owner::element_type;
+
+    // Moves value into the slot at index, and gives back the element that the
+    // slot held.  The body has three arms by the element.  An element whose
+    // move is the copy of its bytes and whose assignment runs no code of a
+    // caller (AssignRunsCode of foundation/core/Owner.h), such as a number and
+    // a sealed class, moves out, and the value takes its place by an
+    // assignment.  A bare owner takes this arm too: the move emptied the slot,
+    // so the assignment over it releases nothing.  An element whose move and
+    // end run no code of a caller (MoveRunsCode) moves out, the moved-from
+    // element ends in its slot, and the value starts there.  MoveRunsCode
+    // reads no assignment, so only the first arm assigns.  The move and the
+    // assignment of each other element can reach the owner through a second
+    // name (the code of an element of foundation/core/Owner.h).  So the owner
+    // holds no storage while they run, the body reads the slot through the
+    // state that it took out, and a value that such code put into the owner
+    // ends the process.  The body moves from value one time.  Complexity:
+    // O(1).
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr T run_(Owner& owner, std::size_t index, T&& value) noexcept {
+        if constexpr ((std::is_trivially_move_constructible_v<T> && !AssignRunsCode<T>) || BareOwner<T>) {
+            T* const first = owner.state_.first;
+            T held = std::move(first[index]);
+            first[index] = std::move(value);
+            return held;
+        } else if constexpr (!MoveRunsCode<T>) {
+            T* const first = owner.state_.first;
+            T held = static_cast<T&&>(first[index]);
+            restart_moved_slot_(first + index, static_cast<T&&>(value));
+            return held;
+        } else {
+            auto lent = owner.take_state_();
+            T held = std::move(lent.first[index]);
+            lent.first[index] = std::move(value);
+            if (owner.state_.first != nullptr) [[unlikely]] {
+                Owner::report_changed_();
+            }
+            owner.state_ = lent;
+            return held;
+        }
+    }
+};
+
 // The fatal exit of a writer of mint_heap_array_written that left elements
 // with no write, or that gave elements past the last one.
 [[noreturn]] CRUCIBLE_COLD inline void refuse_written_array_(std::size_t count, std::size_t unwritten,
@@ -1807,6 +1859,11 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         return ArrayRefDoor::element_at_<Brand>(static_cast<T const*>(this->state_.first), this->state_.count,
                                                 position);
     }
+
+    // The body of exchange, and its fatal exit for an element that put a value
+    // into this array while the exchange moved an element.
+    friend class detail::HeapSlotExchange<HeapArray>;
+    [[noreturn]] CRUCIBLE_INLINE static void report_changed_() noexcept { detail::report_heap_array_changed_(); }
 
     // The slot at position for the frame of update, before and after its
     // body.  A position at or past the count of this time ends the process.
@@ -2100,44 +2157,19 @@ public:
     // that moves a value with a borrow into the element must capture that
     // value, and the store check of the door refuses such a capture.  The
     // position is below size(): no type holds the count of a HeapArray, so a
-    // position at or past it ends the process.  An element whose move and
-    // end run no code of a caller (MoveRunsCode of foundation/core/Owner.h)
-    // moves in place: it moves out, the moved-from element ends in its slot,
-    // and the value starts there.  MoveRunsCode reads no assignment, so the
-    // door assigns only on its first arm.  That arm takes an element whose
-    // move is the copy of its bytes and whose assignment runs no code of a
-    // caller (AssignRunsCode), such as a number and a sealed class.  It also
-    // takes a bare owner: the move emptied the slot, so the assignment over
-    // it releases nothing.  The door inlines, because the value doors run in
-    // the loops of each op.  Complexity: O(1).
+    // position at or past it ends the process.  The door tests the position,
+    // and the body is detail::HeapSlotExchange, with its three arms by the
+    // element: an element whose code cannot run moves in place, and the array
+    // holds no storage while the code of each other element runs.  The door
+    // inlines, because the value doors run in the loops of each op.
+    // Complexity: O(1).
     [[nodiscard]] CRUCIBLE_INLINE constexpr T exchange(std::size_t position, T value) & noexcept
         requires std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T>
     {
         if (position >= this->state_.count) [[unlikely]] {
             fatal("an exchange at the position {} of a HeapArray of {} elements", position, this->state_.count);
         }
-        if constexpr ((std::is_trivially_move_constructible_v<T> && !AssignRunsCode<T>) || BareOwner<T>) {
-            T held = std::move(this->state_.first[position]);
-            this->state_.first[position] = std::move(value);
-            return held;
-        } else if constexpr (!MoveRunsCode<T>) {
-            T held = static_cast<T&&>(this->state_.first[position]);
-            detail::restart_moved_slot_(this->state_.first + position, static_cast<T&&>(value));
-            return held;
-        } else {
-            // The move and the assignment of an element can reach the array
-            // through a second name (the code of an element of
-            // foundation/core/Owner.h).  So the array holds no storage while they
-            // run, and a value that they put into it ends the process.
-            State lent = this->take_state_();
-            T held = std::move(lent.first[position]);
-            lent.first[position] = std::move(value);
-            if (this->state_.first != nullptr) [[unlikely]] {
-                detail::report_heap_array_changed_();
-            }
-            this->state_ = lent;
-            return held;
-        }
+        return detail::HeapSlotExchange<HeapArray>::run_(*this, position, static_cast<T&&>(value));
     }
     void exchange(std::size_t position, T value) && =
         delete("an exchange in a temporary HeapArray writes storage that the full expression frees");
@@ -2388,6 +2420,11 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         requires HeapUpdatableElement<Element>
     friend class detail::HeapUpdateFrame;
 
+    // The body of exchange_masked, and its fatal exit for an element that put
+    // a value into this array while the exchange moved an element.
+    friend class detail::HeapSlotExchange<MaskedArray>;
+    [[noreturn]] CRUCIBLE_INLINE static void report_changed_() noexcept { detail::report_masked_array_changed_(); }
+
     // The slot at key & (count - 1) for the frame of update_masked, before and
     // after its body, through the storage and the mask of this time.
     [[nodiscard]] constexpr T& slot_of_update_(std::uint64_t key) noexcept { return held_()[key & this->state_.mask]; }
@@ -2547,26 +2584,8 @@ public:
     [[nodiscard]] CRUCIBLE_INLINE constexpr T exchange_masked(std::uint64_t key, T value) & noexcept
         requires std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T>
     {
-        T* const first = held_();
-        std::uint64_t const position = key & this->state_.mask;
-        if constexpr ((std::is_trivially_move_constructible_v<T> && !AssignRunsCode<T>) || BareOwner<T>) {
-            T held = std::move(first[position]);
-            first[position] = std::move(value);
-            return held;
-        } else if constexpr (!MoveRunsCode<T>) {
-            T held = static_cast<T&&>(first[position]);
-            detail::restart_moved_slot_(first + position, static_cast<T&&>(value));
-            return held;
-        } else {
-            State lent = this->take_state_();
-            T held = std::move(lent.first[position]);
-            lent.first[position] = std::move(value);
-            if (this->state_.first != nullptr) [[unlikely]] {
-                detail::report_masked_array_changed_();
-            }
-            this->state_ = lent;
-            return held;
-        }
+        static_cast<void>(held_());
+        return detail::HeapSlotExchange<MaskedArray>::run_(*this, key & this->state_.mask, static_cast<T&&>(value));
     }
     void exchange_masked(std::uint64_t key, T value) && =
         delete("an exchange in a temporary MaskedArray writes storage that the full expression frees");
