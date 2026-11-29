@@ -29,7 +29,6 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/reflect/EnumName.h>
 
-#include <array>
 #include <bit>
 #include <concepts>
 #include <cstddef>
@@ -87,74 +86,6 @@ void type_is_not_an_effect_row() noexcept;
 
 template <class T>
 concept IsEffectRow = is_effect_row(^^T);
-
-// The sort key is the Effect underlying value.  The row hash that keys
-// the federation cache is permutation-invariant and set-semantic, so
-// sorting on anything else would let two rows share a hash while
-// differing as types.
-template <typename R>
-struct canonical_row;
-
-namespace detail {
-
-// The sort is O(N²).  N is one row's atom count, which the effect
-// catalog caps at 64, so a faster sort would only add compile-time
-// template machinery.
-template <Effect... Es>
-[[nodiscard]] consteval auto compute_canonical_effect_pack() noexcept {
-    struct Result {
-        std::array<Effect, sizeof...(Es) == 0 ? 1 : sizeof...(Es)> data{};
-        std::size_t count = 0;
-    };
-    Result r{};
-    if constexpr (sizeof...(Es) == 0) {
-        return r;
-    } else {
-        std::array<Effect, sizeof...(Es)> raw{Es...};
-        using U = std::underlying_type_t<Effect>;
-        for (std::size_t i = 0; i < raw.size(); ++i) {
-            for (std::size_t j = i + 1; j < raw.size(); ++j) {
-                if (static_cast<U>(raw[j]) < static_cast<U>(raw[i])) {
-                    Effect const tmp = raw[i];
-                    raw[i] = raw[j];
-                    raw[j] = tmp;
-                }
-            }
-        }
-        std::size_t out = 0;
-        for (std::size_t i = 0; i < raw.size(); ++i) {
-            if (i == 0 || raw[i] != raw[i - 1]) {
-                r.data[out++] = raw[i];
-            }
-        }
-        r.count = out;
-        return r;
-    }
-}
-
-template <Effect... Es>
-inline constexpr auto canonical_effect_pack_v = compute_canonical_effect_pack<Es...>();
-
-}  // namespace detail
-
-template <>
-struct canonical_row<Row<>> {
-    using type = Row<>;
-};
-
-template <Effect E0, Effect... Es>
-struct canonical_row<Row<E0, Es...>> {
-private:
-    // Only the decltype below names build, so no call instantiates its body.
-    // The body keeps its definition in this header.
-    template <std::size_t... Is>
-    static auto build(std::index_sequence<Is...>) -> Row<detail::canonical_effect_pack_v<E0, Es...>.data[Is]...> {
-        return {};
-    }
-
-public:
-    using type = decltype(build(std::make_index_sequence<detail::canonical_effect_pack_v<E0, Es...>.count>{}));
-};
 
 template <typename R>
 inline constexpr std::size_t row_pack_size_v = R::size;
@@ -273,74 +204,6 @@ struct EffectRowLattice {
 [[nodiscard]] consteval bool row_contains(std::meta::info row, Effect effect) {
     return EffectRowLattice::contains(row_descriptor(row), effect);
 }
-
-namespace detail {
-
-template <typename R, Effect E>
-struct row_insert_unique;
-
-template <Effect... Es, Effect E>
-struct row_insert_unique<Row<Es...>, E> {
-    using type = std::conditional_t<((Es == E) || ...), Row<Es...>, Row<Es..., E>>;
-};
-
-template <typename R, Effect E>
-using row_insert_unique_t = typename row_insert_unique<R, E>::type;
-
-template <typename R1, typename R2>
-struct row_union_recursive;
-
-template <typename R1>
-struct row_union_recursive<R1, Row<>> {
-    using type = R1;
-};
-
-template <typename R1, Effect Head, Effect... Tail>
-struct row_union_recursive<R1, Row<Head, Tail...>> {
-    using type = typename row_union_recursive<row_insert_unique_t<R1, Head>, Row<Tail...>>::type;
-};
-
-template <typename...>
-struct row_concat;
-
-template <>
-struct row_concat<> {
-    using type = Row<>;
-};
-
-template <Effect... Xs>
-struct row_concat<Row<Xs...>> {
-    using type = Row<Xs...>;
-};
-
-template <Effect... Xs, Effect... Ys, typename... Rest>
-struct row_concat<Row<Xs...>, Row<Ys...>, Rest...> {
-    using type = typename row_concat<Row<Xs..., Ys...>, Rest...>::type;
-};
-
-template <typename R1, typename R2>
-struct row_difference_impl;
-
-template <Effect... E1s, typename R2>
-struct row_difference_impl<Row<E1s...>, R2> {
-    template <Effect E>
-    using keep_or_drop = std::conditional_t<row_contains(^^R2, E), Row<>, Row<E>>;
-
-    using type = typename row_concat<keep_or_drop<E1s>...>::type;
-};
-
-template <typename R1, typename R2>
-struct row_intersection_impl;
-
-template <Effect... E1s, typename R2>
-struct row_intersection_impl<Row<E1s...>, R2> {
-    template <Effect E>
-    using keep_or_drop = std::conditional_t<row_contains(^^R2, E), Row<E>, Row<>>;
-
-    using type = typename row_concat<keep_or_drop<E1s>...>::type;
-};
-
-}  // namespace detail
 
 // The algebra of rows: the canonical form of a row, and the union, the
 // difference and the intersection of two rows.  Each result is a function at

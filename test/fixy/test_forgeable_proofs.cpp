@@ -195,7 +195,6 @@ inline constexpr std::meta::info template_witnesses[] = {
 // is a trait, a row, a set of tags, a fold helper, or a value carrier
 // with a public constructor.
 inline constexpr std::meta::info open_templates[] = {
-    ^^fe::canonical_row,
     ^^fe::cap_permitted_row,
     ^^fe::Computation,
     ^^fe::detail::AtomField,
@@ -205,11 +204,6 @@ inline constexpr std::meta::info open_templates[] = {
     ^^fe::detail::extract_admits_payload,
     ^^fe::detail::is_computation,
     ^^fe::detail::lift_row,
-    ^^fe::detail::row_concat,
-    ^^fe::detail::row_difference_impl,
-    ^^fe::detail::row_insert_unique,
-    ^^fe::detail::row_intersection_impl,
-    ^^fe::detail::row_union_recursive,
     ^^fe::is_cap_type,
     ^^fe::Row,
     ^^fe::ConcurrentRow,

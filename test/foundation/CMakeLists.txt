@@ -672,6 +672,32 @@ foundation_neg_compile_test(neg_effects_is_branded_foreground_specialized
   "template-id .is_branded_foreground<>. for .consteval bool foundation::effects::is_branded_foreground\\(std::meta::info\\). does not match any template declaration"
   "neg_effects_is_branded_foreground_specialized\\.cpp:12:[0-9]+: error:")
 
+# The algebra of rows is four functions that are not templates, and four
+# alias templates that splice them.  Each fixture below forges one of the
+# templates that the algebra had, in an opt-out region of the class PROBE.
+# The forge changed an answer of a row, and no such template exists now.
+foundation_neg_compile_test(neg_effects_row_forged_canonical_row
+  ".canonical_row. is not a class template"
+  "neg_effects_row_forged_canonical_row\\.cpp:17:[0-9]+: error:")
+foundation_neg_compile_test(neg_effects_row_forged_canonical_effect_pack
+  "expected initializer before .<. token"
+  "neg_effects_row_forged_canonical_effect_pack\\.cpp:18:[0-9]+: error:")
+foundation_neg_compile_test(neg_effects_row_forged_insert_unique
+  ".row_insert_unique. is not a class template"
+  "neg_effects_row_forged_insert_unique\\.cpp:18:[0-9]+: error:")
+foundation_neg_compile_test(neg_effects_row_forged_union_recursive
+  ".row_union_recursive. is not a class template"
+  "neg_effects_row_forged_union_recursive\\.cpp:17:[0-9]+: error:")
+foundation_neg_compile_test(neg_effects_row_forged_concat
+  ".row_concat. is not a class template"
+  "neg_effects_row_forged_concat\\.cpp:18:[0-9]+: error:")
+foundation_neg_compile_test(neg_effects_row_forged_difference
+  ".row_difference_impl. is not a class template"
+  "neg_effects_row_forged_difference\\.cpp:16:[0-9]+: error:")
+foundation_neg_compile_test(neg_effects_row_forged_intersection
+  ".row_intersection_impl. is not a class template"
+  "neg_effects_row_forged_intersection\\.cpp:16:[0-9]+: error:")
+
 # A foreground context states that its holder runs on the thread that won
 # the producer claim, so each route that builds one without the claim's
 # key is refused: braces, the key itself, a byte, and a lifetime started

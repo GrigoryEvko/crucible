@@ -1588,7 +1588,6 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::PermissionForkThreads,
      "the holder of the fork body: it has static members only, no object of it exists, and it is never a value"},
 
-    {^^fe::canonical_row, kMetafunction},
     {^^fe::EffectRowLattice, "the lattice over effect rows: a grade, where the row it grades is what folds"},
     {^^fe::is_cap_type, kMetafunction},
     {^^fe::cap_permitted_row, kMetafunction},
