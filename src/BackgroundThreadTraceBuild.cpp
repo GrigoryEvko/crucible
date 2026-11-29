@@ -406,14 +406,18 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                     if (next_re.num_inputs > 0) {
                         const TensorMeta& next_input =
                             *meta_run.get(next_off).expect("the copied run holds the metadata of each op");
-                        ::fixy::prefetch<::fixy::PrefetchAccess::read, 1>(
-                            state.scratch_map_.at_masked(hash_ptr(storage_key(next_input))));
+                        // The element door lends the slot in place, so the
+                        // prefetch takes its address and no load waits for it.
+                        state.scratch_map_.with_masked(hash_ptr(storage_key(next_input)), [](PtrSlot& slot) noexcept {
+                            ::fixy::prefetch<::fixy::PrefetchAccess::read, 1>(slot);
+                        });
                     }
                     if (next_re.num_outputs > 0) {
                         const TensorMeta& next_output = *meta_run.get(next_off + next_re.num_inputs)
                                                              .expect("the copied run holds the metadata of each op");
-                        ::fixy::prefetch<::fixy::PrefetchAccess::write, 1>(
-                            state.scratch_map_.at_masked(hash_ptr(storage_key(next_output))));
+                        state.scratch_map_.with_masked(hash_ptr(storage_key(next_output)), [](PtrSlot& slot) noexcept {
+                            ::fixy::prefetch<::fixy::PrefetchAccess::write, 1>(slot);
+                        });
                     }
                 },
                 [] noexcept {});
@@ -448,7 +452,7 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                 // The build reads a copy of the entry, and the element door
                 // of the map writes the reader in place.
                 const uint64_t position = PtrSlotPosition{found}.expect("the test above found the entry");
-                const PtrSlot entry = state.scratch_map_.at_masked(position);
+                const PtrSlot entry = state.scratch_map_.read_masked(position);
                 state.scratch_map_.with_masked(position, [i](PtrSlot& slot) noexcept { slot.reader = OpIndex{i}; });
                 producer = entry.op_index;
                 input_slot = entry.slot_id;
@@ -535,11 +539,11 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
             // period the front end records no new storage with no generation
             // at the address of a dead one.
             const bool is_written_in_the_nest = found.is_some_and([&state, nest_start](uint64_t position) noexcept {
-                const PtrSlot& entry = state.scratch_map_.at_masked(position);
+                const PtrSlot entry = state.scratch_map_.read_masked(position);
                 return entry.op_index.is_valid() && entry.op_index.raw() >= nest_start;
             });
             const bool is_same_storage = found.is_some_and([&](uint64_t position) noexcept {
-                const PtrSlot& entry = state.scratch_map_.at_masked(position);
+                const PtrSlot entry = state.scratch_map_.read_masked(position);
                 return entry.slot_id.is_valid()
                     && (output_key.generation.is_known() || entry.reader == OpIndex{i}
                         || (output_meta.flags & meta_flags::IS_VIEW) != 0 || is_written_in_the_nest);
@@ -548,7 +552,7 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                 // The build reads a copy of the entry, and the element door
                 // writes the op and the port in place.
                 const uint64_t position = PtrSlotPosition{found}.expect("the test above found the entry");
-                const PtrSlot entry = state.scratch_map_.at_masked(position);
+                const PtrSlot entry = state.scratch_map_.read_masked(position);
                 output_slot = entry.slot_id;
                 // A slot id at or past slot_cap names no slot of this call.
                 for (auto slot_info : local_slots.get(entry.slot_id.raw())) {

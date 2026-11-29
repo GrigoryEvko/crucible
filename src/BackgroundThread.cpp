@@ -990,8 +990,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
             const auto [entry, meta_start, scope_hash, callsite_hash, depth] =
                 ::foundation::core::with_view(batch, [slot](BgTraceBatch const& ops) noexcept {
                     return ::fixy::Record<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>{
-                        ops.entries.at(slot), ops.meta_starts.at(slot), ops.scope_hashes.at(slot),
-                        ops.callsite_hashes.at(slot), ops.depths.at(slot)};
+                        ops.entries.read(slot), ops.meta_starts.read(slot), ops.scope_hashes.read(slot),
+                        ops.callsite_hashes.read(slot), ops.depths.read(slot)};
                 });
             owner.apply_due_reset_();
             ++owner.stream_ops_;
