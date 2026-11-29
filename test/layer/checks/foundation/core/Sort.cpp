@@ -182,6 +182,68 @@ template <KeyDirection Direction>
 static_assert(radix_by_key_keeps_equal_keys_in_order<KeyDirection::ascending>());
 static_assert(radix_by_key_keeps_equal_keys_in_order<KeyDirection::descending>());
 
+// The radix sort takes a KeyOrder whose key of the element has at most eight
+// bytes, in each direction, and no other order.
+static_assert(RadixKeyOrder<decltype(order_by_key(&Record::key)), Record>);
+static_assert(RadixKeyOrder<decltype(order_by_key_descending(&Record::key)), Record>);
+static_assert(!RadixKeyOrder<Ascending, int> && !RadixKeyOrder<ThrowingOrder, int>);
+
+// A key of sixteen bytes takes the comparator form.  The wide integer is an
+// integer only in a GNU dialect, and the answer is no in each dialect.
+__extension__ using WideKey = unsigned __int128;
+struct WideRecord {
+    WideKey key = 0;
+};
+static_assert(!RadixKeyOrder<decltype(order_by_key(&WideRecord::key)), WideRecord>);
+
+// A class that states a projection, a direction and a key, and that is not a
+// KeyOrder.  It orders the records from the largest key, and its stated key
+// gives the order from the smallest.  The radix sort does not take it.
+struct StatedKeyOrder {
+    using projection_type = decltype(&Record::key);
+    static constexpr KeyDirection direction = KeyDirection::ascending;
+    [[nodiscard]] constexpr bool operator()(Record const& left, Record const& right) const noexcept {
+        return left.key > right.key;
+    }
+    [[nodiscard]] constexpr std::uint32_t key_of(Record const& record) const noexcept { return record.key; }
+};
+static_assert(StrictOrder<StatedKeyOrder, Record> && !RadixKeyOrder<StatedKeyOrder, Record>);
+
+// A class whose direction is no constant gets the answer no, with no error.
+struct MutableDirectionOrder {
+    using projection_type = decltype(&Record::key);
+    static KeyDirection direction;
+};
+static_assert(!RadixKeyOrder<MutableDirectionOrder, Record>);
+
+// The sort of 300 records by StatedKeyOrder gives the order of its compare:
+// the largest key is first.
+[[nodiscard]] consteval bool stated_key_order_takes_the_comparator_form() noexcept {
+    static_assert(stable_sort_radix_count <= 300);
+    auto [records, records_key] = mint_keyed_owner(fixed_array_owner<Record, 300>);
+    records.with_mut(records_key, [](auto run) noexcept {
+        std::uint32_t next = 0;
+        for (Record& record : run) {
+            record = Record{next, next};
+            ++next;
+        }
+    });
+    auto [scratch, scratch_key] = mint_keyed_owner(fixed_array_owner<Record, 300>);
+    bool is_sorted = false;
+    records.with_mut(records_key, [&](auto elements) noexcept {
+        scratch.with_mut(scratch_key, [&](auto room) noexcept {
+            is_sorted = sort_stably(std::move(elements), std::move(room), StatedKeyOrder{}).is_ok();
+        });
+    });
+    std::uint32_t expected = 299;
+    for (Record const& record : records) {
+        if (record.key != expected) return false;
+        --expected;
+    }
+    return is_sorted;
+}
+static_assert(stated_key_order_takes_the_comparator_form());
+
 // A scratch of another count is refused.
 [[nodiscard]] consteval bool short_scratch_is_refused() noexcept {
     auto [values, values_key] = mint_keyed_owner(fixed_array_owner<int, 4>, FixedArray<int, 4>{4, 3, 2, 1});

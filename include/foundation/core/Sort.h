@@ -195,6 +195,7 @@ concept KeyProjection =
 template <class Project, KeyDirection Direction>
 class KeyOrder final {
 public:
+    using projection_type = Project;
     static constexpr KeyDirection direction = Direction;
 
     constexpr explicit KeyOrder(Project project) noexcept : project_{project} {}
@@ -1314,24 +1315,25 @@ constexpr void decode_radix_keys_(View<T> run) noexcept {
     }
 }
 
-// True for an order by key whose key has at most eight bytes: an order that
-// the radix sort can take.
-template <class Less, class T>
-inline constexpr bool is_radix_order_by_key_v = false;
-
-template <class Project, KeyDirection Direction, class T>
-    requires KeyProjection<Project, T>
-inline constexpr bool is_radix_order_by_key_v<KeyOrder<Project, Direction>, T> =
-    sizeof(projected_key_t<Project, T>) <= 8;
-
 }  // namespace detail
+
+// An order that the radix sort can take: a KeyOrder whose key of a T has at
+// most eight bytes.  Only a KeyOrder is the KeyOrder of its own projection
+// and direction, so a class that states the two members and is not a KeyOrder
+// gets the answer no.  A concept has no specialization, so no translation
+// unit can select the radix sort for an order of its own.
+template <class Less, class T>
+concept RadixKeyOrder =
+    requires { requires std::same_as<Less, KeyOrder<typename Less::projection_type, Less::direction>>; }
+    && KeyProjection<typename Less::projection_type, T>
+    && sizeof(detail::projected_key_t<typename Less::projection_type, T>) <= 8;
 
 // Sorts the elements by less, and keeps two equivalent elements in their
 // order in the input.  The scratch holds as many elements as the elements,
 // and its values after the call have no meaning.  Two counts that differ give
 // LengthMismatch with no write.  The two are unique borrows, so they share no
 // element.  With the order Ascending, or an order by a key of at most eight
-// bytes (KeyOrder), and at least stable_sort_radix_count elements, the sort
+// bytes (RadixKeyOrder), and at least stable_sort_radix_count elements, the sort
 // is the radix sort of the keys of the elements.  Each other sort is
 // driftsort (detail::StableSort).  The two give the same bits (the order).
 // Complexity: O(n) for the radix sort, with one pass for each digit of the
@@ -1370,7 +1372,7 @@ template <class T, class Brand, std::size_t Extent, class ScratchBrand, std::siz
                 run, room, [](T const& element) noexcept { return detail::radix_key_(element); });
             return Unit{};
         }
-    } else if constexpr (detail::is_radix_order_by_key_v<Less, T>) {
+    } else if constexpr (RadixKeyOrder<Less, T>) {
         if (count >= stable_sort_radix_count) {
             // The complement of the key of a descending order sorts it as an
             // ascending one, and two elements of one key keep their order.

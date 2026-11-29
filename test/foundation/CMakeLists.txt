@@ -6890,6 +6890,16 @@ foundation_neg_compile_test(neg_core_sort_run_door_forged
 foundation_neg_compile_test(neg_core_sort_run_door_not_friend
   "foundation::core::SortRunDoor::fixed_run_\\(Element\\*\\) \\[with long unsigned int Count = 4; Element = int\\]. is private within this context"
   "Sort\\.h:[0-9]+:[0-9]+: note: declared private here")
+# The concept RadixKeyOrder selects the radix sort of sort_stably, and a
+# concept has no specialization.  A unit that states the answer yes for a
+# comparator of its own, in an explicit specialization in the form of a
+# variable template, is refused by the language.  The compiler then reads a
+# new variable of the namespace of the base, so the rule base-namespace gives
+# the third error.
+foundation_neg_compile_test(neg_core_sort_forged_radix_order
+  "neg_core_sort_forged_radix_order\\.cpp:22:[0-9]+: error: template-id .RadixKeyOrder<LargestFirstOrder, unsigned int>. used as a declarator"
+  "neg_core_sort_forged_radix_order\\.cpp:22:[0-9]+: error: too many template headers for .foundation::core::RadixKeyOrder."
+  "neg_core_sort_forged_radix_order\\.cpp:22:[0-9]+: error: this file declares .foundation::core::RadixKeyOrder. in a namespace of the base, outside the base")
 # The former door of the branded scope built a BrandedView of any brand and
 # any count.  The mint and parallel() are the only builders of a BrandedView.
 foundation_neg_compile_test(neg_core_branded_scope_door_removed
