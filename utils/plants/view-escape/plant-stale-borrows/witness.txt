@@ -20,7 +20,12 @@
 # behind a pointer (93), an array of bytes in a class behind a pointer (99), the storage
 # at an address that is a number (105), an element of a list (111), and a walk of the
 # state of a list (117).  The unit pointer_arrays has an owner with an array of pointers
-# (24), and the rule quarantine gives its lines for the array.  The unit early has a
+# (24), and the rule quarantine gives its lines for the array.  In the unit
+# pointer_views a View names the pointers that an owner holds: a View of void* (25)
+# and of int* (31) after an assignment of a HeapArray, and the slots of a
+# SwissTableBuffer after reset(), with a read of the size (37) and a loop (44, 45).
+# A read of one element after an assignment (56) and after reset() (63) reads freed
+# storage at run time.  The unit early has a
 # class that the unit completes after the body that reads it (27), and a class that the
 # unit never completes (39).  The second compile of the unit stale shows that a parse
 # with no object gives the same errors.
@@ -230,6 +235,24 @@ exit pointer_arrays fail
 finding pointer_arrays view-escape stale-borrow src/pointer_arrays.cpp:24:12 | borrow of segments in element after a call of planted::change with segments, which reaches a function with no body in this unit
 finding pointer_arrays quarantine c-array-object src/pointer_arrays.cpp:16:10 | segments_
 error pointer_arrays src/pointer_arrays.cpp:24 | this use reads a borrow of segments in element after a call of planted::change with segments, which reaches a function with no body in this unit
+
+compile pointer_views src/pointer_views.cpp
+flag pointer_views -freflection
+exit pointer_views fail
+finding pointer_views view-escape stale-borrow src/pointer_views.cpp:25:12 | borrow of items in view after an assignment of items
+finding pointer_views view-escape stale-borrow src/pointer_views.cpp:31:12 | borrow of items in view after an assignment of items
+finding pointer_views view-escape stale-borrow src/pointer_views.cpp:37:12 | borrow of table in view after a call of foundation::SwissTableBuffer::reset with table
+finding pointer_views view-escape stale-borrow src/pointer_views.cpp:44:29 | borrow of table in view after a call of foundation::SwissTableBuffer::reset with table
+finding pointer_views view-escape stale-borrow src/pointer_views.cpp:45:24 | borrow of table in slot after a call of foundation::SwissTableBuffer::reset with table
+finding pointer_views view-escape stale-borrow src/pointer_views.cpp:56:13 | borrow of owner in view after an assignment of owner
+finding pointer_views view-escape stale-borrow src/pointer_views.cpp:63:13 | borrow of table in view after a call of foundation::SwissTableBuffer::reset with table
+error pointer_views src/pointer_views.cpp:25 | this use reads a borrow of items in view after an assignment of items
+error pointer_views src/pointer_views.cpp:31 | this use reads a borrow of items in view after an assignment of items
+error pointer_views src/pointer_views.cpp:37 | this use reads a borrow of table in view after a call of foundation::SwissTableBuffer::reset with table
+error pointer_views src/pointer_views.cpp:44 | this use reads a borrow of table in view after a call of foundation::SwissTableBuffer::reset with table
+error pointer_views src/pointer_views.cpp:45 | this use reads a borrow of table in slot after a call of foundation::SwissTableBuffer::reset with table
+error pointer_views src/pointer_views.cpp:56 | this use reads a borrow of owner in view after an assignment of owner
+error pointer_views src/pointer_views.cpp:63 | this use reads a borrow of table in view after a call of foundation::SwissTableBuffer::reset with table
 
 compile inner_owners src/inner_owners.cpp
 flag inner_owners -freflection

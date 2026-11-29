@@ -1,0 +1,49 @@
+// A View of the pointers of an owner reads live storage until an event ends that
+// owner.  A read before the end, a View that the function takes again after the
+// end, and the end of a different owner of the same type give no finding.
+#include <foundation/SwissTableBuffer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Table = ::foundation::SwissTableBuffer<void*>;
+
+unsigned long read_before_the_assignment(fc::HeapArray<void*>& items) noexcept {
+    auto const view = items.view();
+    unsigned long const count = view.size();
+    items = fc::HeapArray<void*>{};
+    return count;
+}
+
+unsigned long view_again_after_the_assignment(fc::HeapArray<int*>& items) noexcept {
+    items = fc::HeapArray<int*>{};
+    auto const view = items.view();
+    return view.size();
+}
+
+unsigned long slots_again_after_reset(Table& table) noexcept {
+    table.reset();
+    auto const view = table.slots();
+    return view.size();
+}
+
+unsigned long end_of_a_different_array() noexcept {
+    fc::HeapArray<void*> items{};
+    fc::HeapArray<void*> other{};
+    auto const view = items.view();
+    other = fc::HeapArray<void*>{};
+    return view.size() + other.size();
+}
+
+unsigned long reset_of_a_different_table() noexcept {
+    Table table{};
+    Table other{};
+    auto const view = table.slots();
+    other.reset();
+    return view.size() + other.capacity();
+}
+
+}  // namespace planted

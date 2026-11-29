@@ -1,0 +1,66 @@
+// A View of an owner whose elements are pointers names the pointers that the owner
+// holds.  So the end of the owner ends the View, as for elements of each other
+// type.  The first part has a View of void* and a View of int* after an
+// assignment of a HeapArray, and the slots of a SwissTableBuffer after reset(),
+// with a read of the size and a loop.  The second part reads one element after the
+// end, which reads freed storage at run time.
+#include <foundation/SwissTableBuffer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Effect.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Table = ::foundation::SwissTableBuffer<void*>;
+
+fc::Alloc alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
+// ── The views ──
+
+unsigned long view_of_void_pointers(fc::HeapArray<void*>& items) noexcept {
+    auto const view = items.view();
+    items = fc::HeapArray<void*>{};
+    return view.size();
+}
+
+unsigned long view_of_int_pointers(fc::HeapArray<int*>& items) noexcept {
+    auto const view = items.view();
+    items = fc::HeapArray<int*>{};
+    return view.size();
+}
+
+unsigned long slots_after_reset(Table& table) noexcept {
+    auto const view = table.slots();
+    table.reset();
+    return view.size();
+}
+
+unsigned long loop_over_slots_after_reset(Table& table) noexcept {
+    auto const view = table.slots();
+    table.reset();
+    unsigned long empty_slots = 0;
+    for (auto const& slot : view) {
+        empty_slots += slot == nullptr ? 1UL : 0UL;
+    }
+    return empty_slots;
+}
+
+// ── The reads of an element ──
+
+bool element_after_assignment() noexcept {
+    fc::HeapArray<void*> owner = fc::mint_heap_array<void*>(alloc(), 4, nullptr);
+    fc::View<void* const> const view = owner.view();
+    owner = fc::mint_heap_array<void*>(alloc(), 4, nullptr);
+    return *view.get(0).expect("the view holds one slot") == nullptr;
+}
+
+bool slot_after_reset() noexcept {
+    Table table = Table::allocate(16);
+    auto const view = table.slots();
+    table.reset();
+    return *view.get(0).expect("the view holds one entry") == nullptr;
+}
+
+}  // namespace planted

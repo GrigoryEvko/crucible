@@ -19,7 +19,10 @@
 //     fields and in the arguments of an owner.  A pointer to void, to a character
 //     or to std::byte can name each object.  A block of std::uint8_t or std::byte
 //     can hold an object of each type, so it is on the route of a target that no
-//     part of the argument names.
+//     part of the argument names.  A pointer to a pointer names objects of the
+//     pointer type, so the contents of an object hold each pointer in it and each
+//     pointer that an owner keeps behind its own pointers.  A View of the void* of
+//     a HeapArray reaches into the array, as a View of its int elements does.
 //
 // Numbers
 //     A class that states owns_by_number{} of foundation/Transfer.h owns a resource
@@ -336,6 +339,11 @@ void add_contents(tree type, TypeSet& set, Visits& visits, bool is_owned, bool i
         return;
     }
     if (is_indirect_type(type)) {
+        // A pointer is an object too, so a borrow of a run of pointers, such as a
+        // View of void*, names the pointers that the object holds (the targets).
+        if (TREE_CODE(type) == POINTER_TYPE) {
+            add_id(set, TYPE_UID(TYPE_MAIN_VARIANT(type)));
+        }
         if (!is_owned || is_in_owner) {
             add_contents(TREE_TYPE(type), set, visits, is_owned, false);
         }
