@@ -1,6 +1,7 @@
 # The rule table of this plant.  The unit of src/ is quarantined, and it can
-# name the vocabulary of the linear marker and of the byte seal.
+# name the vocabulary of the linear marker, of the byte seal and of the keys.
 
 admit foundation::lifetime | the byte seal, which the planted code names
 admit foundation::linear | the vocabulary of the linear marker, which the planted code names
+admit foundation::core | the mark of a keyed owner, a loan key, a keyed FixedArray and its mint, which the planted code names
 quarantine src/

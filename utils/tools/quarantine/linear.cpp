@@ -405,11 +405,14 @@
 //     A lambda initializes a capture by reference with the address of the
 //     object.  The closure hides each later consume, so the object gives no
 //     finding, and the rule linear-capture reports the capture.  A loan key,
-//     a linear class with the annotation loan_key_mark of
-//     foundation/core/Frame.h, owes no consume: the end of its scope is its
-//     door.  A nested frame of two keyed owners captures the key of the inner
-//     owner by reference, so a capture by reference of a loan key is no
-//     finding.  A capture by const reference reads the object and cannot
+//     the class LoanKey of foundation/core/Frame.h with the annotation
+//     loan_key_class_ of foundation/core/LoanKeyTrait.h, owes no consume: the
+//     end of its scope is its door.  A nested frame of two keyed owners
+//     captures the key of the inner owner by reference, so a capture by
+//     reference of a loan key is no finding.  A keyed owner, the state of a
+//     SlotMap and a token state loan_key_mark and not loan_key_class_.  Such a
+//     class can hold linear values, so its capture stays a finding.  A capture
+//     by const reference reads the object and cannot
 //     consume it, because an rvalue member and a move constructor do not bind
 //     to a const object.  So it is no finding, unless the class has a door
 //     that consumes a const object: a member function with the qualifier
@@ -6207,15 +6210,42 @@ bool consumes_through_const(tree type, int depth) {
     return false;
 }
 
+// True when the class TYPE states the annotation loan_key_class_ of
+// foundation/core/LoanKeyTrait.h, in the namespace foundation::core::detail.
+// Only the class LoanKey of foundation/core/Frame.h states it.  A keyed owner
+// and a token state loan_key_mark and not this annotation (the captures).
+// Complexity: linear in the attributes of the class.
+bool is_loan_key_class(tree type) {
+    static tree const mark = get_identifier("loan_key_class_");
+    static tree const scopes[] = {get_identifier("detail"), get_identifier("core"), get_identifier("foundation")};
+    for (tree attribute = TYPE_ATTRIBUTES(type); attribute != NULL_TREE; attribute = TREE_CHAIN(attribute)) {
+        tree const annotation = annotation_class(attribute);
+        tree const decl = annotation != NULL_TREE ? TYPE_NAME(annotation) : NULL_TREE;
+        if (decl == NULL_TREE || TREE_CODE(decl) != TYPE_DECL || DECL_NAME(decl) != mark) {
+            continue;
+        }
+        tree scope = CP_DECL_CONTEXT(decl);
+        for (tree name : scopes) {
+            bool const is_named_scope =
+                scope != NULL_TREE && TREE_CODE(scope) == NAMESPACE_DECL && DECL_NAME(scope) == name;
+            scope = is_named_scope ? CP_DECL_CONTEXT(scope) : NULL_TREE;
+        }
+        if (scope == global_namespace) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // True when FIELD of the class CLOSURE is a capture by reference of a linear
 // object that is no loan key, and that the closure can consume.  A loan key
-// is a linear class with the annotation loan_key_mark of
-// foundation/core/Frame.h, and the end of its scope is its door, so the
-// closure hides no consume of it.  A capture by const reference of a class
-// with no door that consumes a const object only reads it (the captures).
+// is the class LoanKey of foundation/core/Frame.h (is_loan_key_class), and the
+// end of its scope is its door, so the closure hides no consume of it.  A
+// keyed owner and a token state loan_key_mark too, but they can hold linear
+// values that the closure consumes, so their capture is a finding.  A capture
+// by const reference of a class with no door that consumes a const object only
+// reads it (the captures).
 bool is_linear_reference_capture(tree closure, tree field) {
-    static tree const loan_key_mark = get_identifier("loan_key_mark");
-    static tree const core = get_identifier("core");
     if (closure == NULL_TREE || !LAMBDA_TYPE_P(TYPE_MAIN_VARIANT(closure)) || field == NULL_TREE
         || TREE_CODE(field) != FIELD_DECL || !TYPE_REF_P(TREE_TYPE(field))) {
         return false;
@@ -6225,7 +6255,7 @@ bool is_linear_reference_capture(tree closure, tree field) {
         return false;
     }
     tree main = TYPE_MAIN_VARIANT(object);
-    bool const is_loan_key = CLASS_TYPE_P(main) && carries_base_annotation(TYPE_ATTRIBUTES(main), loan_key_mark, core);
+    bool const is_loan_key = CLASS_TYPE_P(main) && is_loan_key_class(main);
     bool const only_reads = TYPE_READONLY(object) && !consumes_through_const(main, 0);
     return !is_loan_key && !only_reads;
 }

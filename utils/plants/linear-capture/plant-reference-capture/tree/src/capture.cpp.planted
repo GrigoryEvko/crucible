@@ -2,6 +2,10 @@
 // capture.  No rule sees a consume through such a capture.
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Frame.h>
+#include <foundation/core/KeyedMint.h>
+#include <foundation/core/LoanKeyTrait.h>
 
 namespace planted {
 
@@ -68,6 +72,54 @@ void consumes_through_const() {
     auto spend = [&held_view] { held_view.spent = 1; };
     static_cast<void>(drain());
     spend();
+}
+
+// A class with the mark loan_key_mark that is no loan key stays a finding: a
+// holder of a linear value, a token with a door at the end of its scope, and a
+// keyed FixedArray of linear tokens.  Only the class LoanKey states the
+// annotation loan_key_class_.  A class that holds a LoanKey by value and states
+// no mark stays a finding too.
+struct [[= ::foundation::core::loan_key_mark{}]] MarkedHolder {
+    Token held;
+};
+
+struct [[= ::foundation::linear::linear{}, = ::foundation::linear::scope_end_door{},
+         = ::foundation::core::loan_key_mark{}, = ::foundation::lifetime::no_start_over_bytes{}]] MarkedToken {
+    constexpr MarkedToken() noexcept = default;
+    constexpr MarkedToken(MarkedToken&&) noexcept = default;
+    constexpr MarkedToken& operator=(MarkedToken&&) noexcept { return *this; }
+    MarkedToken(const MarkedToken&) = delete;
+};
+
+// A token with a trivial move, so a keyed FixedArray of it can move.
+struct [[= ::foundation::linear::linear{}, = ::foundation::lifetime::no_start_over_bytes{}]] PlainToken {
+    constexpr PlainToken() noexcept = default;
+    constexpr PlainToken(PlainToken&&) noexcept = default;
+    constexpr PlainToken& operator=(PlainToken&&) noexcept = default;
+    PlainToken(const PlainToken&) = delete;
+};
+
+struct KeyBrand final {};
+
+struct KeyHolder {
+    ::foundation::core::LoanKey<KeyBrand> key;
+};
+
+void lend(MarkedToken& token) noexcept;
+void lend(KeyHolder& holder) noexcept;
+
+void captures_marked(KeyHolder& key_holder) {
+    MarkedHolder holder;
+    MarkedToken token;
+    auto [array, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<PlainToken, 2>);
+    auto drain = [&holder] { take(static_cast<Token&&>(holder.held)); };
+    auto lent = [&token] { lend(token); };
+    auto read = [&array] { static_cast<void>(array); };
+    auto lent_key = [&key_holder] { lend(key_holder); };
+    drain();
+    lent();
+    read();
+    lent_key();
 }
 
 }  // namespace planted

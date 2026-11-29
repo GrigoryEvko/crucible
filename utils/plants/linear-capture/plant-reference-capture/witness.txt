@@ -2,14 +2,21 @@
 # capture, gives one line for each capture.  A class with a door at the end
 # of its scope that is no loan key gives its line too.  A capture by const
 # reference gives a line when the class has a const&& member or a mutable
-# field.
+# field.  A class with the mark loan_key_mark that is no LoanKey gives its
+# line: a holder of a linear value (115), a token with a door at the end of
+# its scope (116), and a keyed FixedArray of linear tokens (117).  A class
+# that holds a LoanKey and states no mark gives its line too (118).
 
 compile capture src/capture.cpp linear-shapes=on
 flag capture -freflection
 exit capture pass
 judge capture
-finding capture linear-capture reference-capture src/capture.cpp:20:22 | planted::captures: named
-finding capture linear-capture reference-capture src/capture.cpp:21:23 | planted::captures: defaulted
-finding capture linear-capture reference-capture src/capture.cpp:40:19 | planted::lends_scoped: scoped
-finding capture linear-capture reference-capture src/capture.cpp:67:18 | planted::consumes_through_const: consumed_view
-finding capture linear-capture reference-capture src/capture.cpp:68:18 | planted::consumes_through_const: held_view
+finding capture linear-capture reference-capture src/capture.cpp:24:22 | planted::captures: named
+finding capture linear-capture reference-capture src/capture.cpp:25:23 | planted::captures: defaulted
+finding capture linear-capture reference-capture src/capture.cpp:44:19 | planted::lends_scoped: scoped
+finding capture linear-capture reference-capture src/capture.cpp:71:18 | planted::consumes_through_const: consumed_view
+finding capture linear-capture reference-capture src/capture.cpp:72:18 | planted::consumes_through_const: held_view
+finding capture linear-capture reference-capture src/capture.cpp:115:20 | planted::captures_marked: holder
+finding capture linear-capture reference-capture src/capture.cpp:116:19 | planted::captures_marked: token
+finding capture linear-capture reference-capture src/capture.cpp:117:17 | planted::captures_marked: array
+finding capture linear-capture reference-capture src/capture.cpp:118:21 | planted::captures_marked: key_holder

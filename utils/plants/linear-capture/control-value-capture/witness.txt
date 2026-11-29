@@ -1,5 +1,5 @@
 # A move into the closure, a capture by reference of a value that is not
-# linear, the capture of this, a capture by reference of a loan key, and a
+# linear, the capture of this, a capture by reference of a LoanKey, and a
 # capture by const reference of a token that the body only reads give no
 # line.
 

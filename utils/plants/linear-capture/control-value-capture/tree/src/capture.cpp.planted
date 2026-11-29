@@ -1,8 +1,8 @@
 // The captures that the rule linear-capture admits: a move of a linear object
 // into the closure, a capture by reference of a value that is not linear, the
-// capture of this, a capture by reference of a loan key, a linear class with
-// the annotation loan_key_mark of foundation/core/Frame.h, and a capture by
-// const reference of a token that the body only reads.
+// capture of this, a capture by reference of a loan key, the class LoanKey of
+// foundation/core/Frame.h, and a capture by const reference of a token that
+// the body only reads.
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/core/Frame.h>
@@ -16,18 +16,15 @@ struct [[= ::foundation::linear::linear{}, = ::foundation::lifetime::no_start_ov
     Token(const Token&) = delete;
 };
 
-struct [[= ::foundation::linear::linear{}, = ::foundation::linear::scope_end_door{},
-         = ::foundation::core::loan_key_mark{}, = ::foundation::lifetime::no_start_over_bytes{}]] KeyToken {
-    constexpr KeyToken() noexcept = default;
-    constexpr KeyToken(KeyToken&&) noexcept = default;
-    constexpr KeyToken& operator=(KeyToken&&) noexcept { return *this; }
-    KeyToken(const KeyToken&) = delete;
-};
+struct KeyBrand final {};
 
-void lend(KeyToken& key) noexcept;
+using Key = ::foundation::core::LoanKey<KeyBrand>;
 
-void lends_key() {
-    KeyToken key;
+void lend(Key& key) noexcept;
+
+// The sizeof completes the class, so the rule reads the key as a linear class.
+void lends_key(Key& key) {
+    static_cast<void>(sizeof(Key));
     auto lent = [&key] { lend(key); };
     lent();
 }
