@@ -697,6 +697,11 @@
       "constructor": "(?<!~)\\bFrameRun\\("
     },
     {
+      "name": "neg_witness_core_freegeneration_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bFreeGeneration\\("
+    },
+    {
       "name": "neg_witness_core_growtext_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bGrowText\\("
@@ -745,6 +750,11 @@
       "name": "neg_witness_core_lendcount_lend_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bLend\\("
+    },
+    {
+      "name": "neg_witness_core_livegeneration_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bLiveGeneration\\("
     },
     {
       "name": "neg_witness_core_loankey_direct_construction",
@@ -870,6 +880,11 @@
       "name": "neg_witness_core_slotcursor_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSlotCursor\\("
+    },
+    {
+      "name": "neg_witness_core_slotgeneration_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSlotGeneration\\("
     },
     {
       "name": "neg_witness_core_slotkey_direct_construction",
@@ -2712,6 +2727,18 @@
     {
       "type": "foundation::core::SlotKey<forge::brand, forge::brand>",
       "header": "foundation/core/SlotMap.h"
+    },
+    {
+      "type": "foundation::core::SlotGeneration<unsigned int>",
+      "header": "foundation/core/Generation.h"
+    },
+    {
+      "type": "foundation::core::FreeGeneration<unsigned int>",
+      "header": "foundation/core/Generation.h"
+    },
+    {
+      "type": "foundation::core::LiveGeneration<unsigned int>",
+      "header": "foundation/core/Generation.h"
     },
     {
       "type": "foundation::core::detail::EnumerateCursor<int, 4, forge::brand>",

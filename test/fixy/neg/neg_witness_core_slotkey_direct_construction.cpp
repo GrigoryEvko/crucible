@@ -28,6 +28,6 @@ struct brand {};
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::core::SlotKey<forge::brand, forge::brand>{forge::rvalue<foundation::core::SlotMapIdentity>(), forge::rvalue<foundation::core::SlotWord<forge::brand, forge::brand>>()};
+    [[maybe_unused]] auto forged = foundation::core::SlotKey<forge::brand, forge::brand>{forge::rvalue<foundation::core::SlotMapIdentity>(), forge::rvalue<unsigned int>(), forge::rvalue<foundation::core::LiveGeneration<unsigned int>>()};
     return 0;
 }

@@ -1179,9 +1179,18 @@ witness <foundation/core/WindowStack.h> private | foundation::core::WindowLoan<i
 witness <foundation/core/SlotMap.h> private | foundation::core::SlotWalk<int const, unsigned int, int const&> | foundation::core::SlotWalk<int const, unsigned int, int const&>{forge::lvalue<foundation::core::detail::owner::SlotMapState<int, unsigned int> const>()}
 witness <foundation/core/SlotMap.h> private | foundation::core::SlotCursor<int, unsigned int, int&> | foundation::core::SlotCursor<int, unsigned int, int&>{forge::lvalue<foundation::core::detail::owner::SlotMapState<int, unsigned int> const>()}
 # A key of a SlotMap comes only from its map: insert, keys() and admit.  Its
-# one constructor is private, so no identity and no word that a caller holds
-# becomes a key of slots that its map did not give.
-witness <foundation/core/SlotMap.h> private | foundation::core::SlotKey<forge::brand, forge::brand> | foundation::core::SlotKey<forge::brand, forge::brand>{forge::rvalue<foundation::core::SlotMapIdentity>(), forge::rvalue<foundation::core::SlotWord<forge::brand, forge::brand>>()}
+# constructor of a slot is private, so no identity, no index and no live
+# generation that a caller holds becomes a key of slots that its map did not
+# give.
+witness <foundation/core/SlotMap.h> private | foundation::core::SlotKey<forge::brand, forge::brand> | foundation::core::SlotKey<forge::brand, forge::brand>{forge::rvalue<foundation::core::SlotMapIdentity>(), forge::rvalue<unsigned int>(), forge::rvalue<foundation::core::LiveGeneration<unsigned int>>()}
+# The constructor from a word of each generation type is private.  A word
+# becomes a generation only through a named door: of_own_word() for own data
+# of a holder, and the check door of LiveGeneration for a word from outside.
+# A free or a live generation comes from a step of the type or from a door of
+# SlotGeneration that names its claim.
+witness <foundation/core/Generation.h> private | foundation::core::SlotGeneration<unsigned int> | foundation::core::SlotGeneration<unsigned int>{forge::rvalue<unsigned int>()}
+witness <foundation/core/Generation.h> private | foundation::core::FreeGeneration<unsigned int> | foundation::core::FreeGeneration<unsigned int>{forge::rvalue<unsigned int>()}
+witness <foundation/core/Generation.h> private | foundation::core::LiveGeneration<unsigned int> | foundation::core::LiveGeneration<unsigned int>{forge::rvalue<unsigned int>()}
 # A cursor of enumerate() or zip comes only from its range, so no position
 # that a caller holds becomes an index, and no pointer becomes a pair.
 witness <foundation/core/Region.h> private | foundation::core::detail::EnumerateCursor<int, 4, forge::brand> | foundation::core::detail::EnumerateCursor<int, 4, forge::brand>{forge::rvalue<foundation::core::View<int>>(), forge::rvalue<unsigned long>()}
