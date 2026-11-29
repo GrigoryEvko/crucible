@@ -11,25 +11,23 @@
 // The children are singleton roots, so each tag has a stable identity and
 // external linkage.
 namespace neg_permission_combine_of_singleton_roots_types {
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 }  // namespace neg_permission_combine_of_singleton_roots_types
 
 using namespace neg_permission_combine_of_singleton_roots_types;
-
-namespace foundation::permissions {
-template <>
-struct can_split_into<Whole, Left, Right> : std::true_type {};
-template <>
-struct has_split_authoring_witness<Whole, Left, Right> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     [[maybe_unused]] auto whole = ::foundation::permissions::mint_permission_combine<Whole>(

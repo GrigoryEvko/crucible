@@ -1,9 +1,9 @@
 // Negative-compile test. This file must fail to compile.
 //
 // A split hands out one token per child, so two children of one tag
-// would be two owners of one region.  The manifest here declares the
-// parent split into the same tag twice, with its witness, and the
-// distinctness check in the body of the split refuses it.
+// would be two owners of one region.  The parent here states the same
+// tag two times as its children, and the distinctness check in the body
+// of the split refuses it.
 //
 // Expected diagnostic: the static_assert in mint_permission_split that
 // asks for two distinct child tags.
@@ -14,20 +14,16 @@
 #include <utility>
 
 namespace {
+struct Half;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Half, Half>;
 };
 struct Half {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into<Whole, Half, Half> : std::true_type {};
-template <>
-struct has_split_authoring_witness<Whole, Half, Half> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     namespace perm = ::foundation::permissions;

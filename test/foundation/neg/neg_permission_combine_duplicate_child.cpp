@@ -3,8 +3,8 @@
 // Folding two tokens of one tag back into a parent would require two
 // owners of one region to have existed.  A brand names a mint site, not a
 // mint call, so two root mints through one site give two tokens of one tag
-// and one brand, and the brand agreement admits them.  The manifest here
-// names the same tag twice, with its witness, and the distinctness check
+// and one brand, and the brand agreement admits them.  The parent here
+// states the same tag two times as its children, and the distinctness check
 // in the body of the binary combine refuses the call.
 //
 // Expected diagnostic: the static_assert in mint_permission_combine that
@@ -16,23 +16,19 @@
 #include <utility>
 
 namespace {
+struct Half;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Half, Half>;
 };
 struct Half {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 
 // One mint site, so both calls return one type.
 [[nodiscard]] auto mint_half() noexcept { return ::foundation::permissions::mint_permission_root<Half>(); }
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into<Whole, Half, Half> : std::true_type {};
-template <>
-struct has_split_authoring_witness<Whole, Half, Half> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     namespace perm = ::foundation::permissions;

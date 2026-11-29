@@ -1837,7 +1837,8 @@ foundation_neg_compile_test(neg_permission_split_duplicate_child
   "foundation::permissions::tags_are_distinct\\(std::initializer_list<std::meta::info>\\{.*\\{\\^\\^.anonymous.::Half, \\^\\^.anonymous.::Half\\}.*\\). evaluates to false")
 foundation_neg_compile_test(neg_permission_combine_child_row_undeclared
   "static assertion failed: mint_permission_combine<In>: a tag named here declares no effect row"
-  "foundation::permissions::has_permission_row\\(\\^\\^.anonymous.::RowlessWhole\\). evaluates to false")
+  "foundation::permissions::has_permission_row\\(\\^\\^.anonymous.::RowlessWhole\\). evaluates to false"
+  "static assertion failed: a split of a permission: a child tag does not state this parent")
 foundation_neg_compile_test(neg_permission_combine_without_ctx_refuses_row
   "static assertion failed: mint_permission_combine<In>\\(Permission<L>&&, Permission<R>&&\\) without ExecCtx is only valid"
   "mint_permission_combine\\(Args&& \\.\\.\\.\\) \\[with In = .anonymous.::Whole")
@@ -1883,7 +1884,8 @@ foundation_neg_compile_test(neg_permission_split_n_duplicate_child
 foundation_neg_compile_test(neg_permission_combine_n_parent_row_undeclared
   "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.>: a tag named here declares no effect row"
   "mint_permission_combine_n\\(Args&& \\.\\.\\.\\) .with Parent = .anonymous.::RowlessWhole. Args = \\{Permission<.anonymous.::Left, "
-  "manifest.foundation::permissions::detail::combine_n_manifest::rows_declared. evaluates to false")
+  "manifest.foundation::permissions::detail::combine_n_manifest::rows_declared. evaluates to false"
+  "static assertion failed: a split of a permission: a child tag does not state this parent")
 foundation_neg_compile_test(neg_permission_combine_n_without_ctx_refuses_row
   "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.>\\(\\.\\.\\.\\) without ExecCtx is only valid"
   "mint_permission_combine_n\\(Args&& \\.\\.\\.\\) .with Parent = .anonymous.::Whole. Args = \\{Permission<.anonymous.::Left, "

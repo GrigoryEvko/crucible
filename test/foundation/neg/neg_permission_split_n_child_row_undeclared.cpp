@@ -13,21 +13,20 @@
 #include <utility>
 
 namespace {
+struct Left;
+struct RowlessRight;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, RowlessRight>;
 };
 struct Left {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
-struct RowlessRight {};
+struct RowlessRight {
+    using permission_parent = Whole;
+};
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<Whole, Left, RowlessRight> : std::true_type {};
-template <>
-struct has_split_pack_authoring_witness<Whole, Left, RowlessRight> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     namespace perm = ::foundation::permissions;

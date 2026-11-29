@@ -1,7 +1,7 @@
 // Negative-compile test. This file must fail to compile.
 //
-// A manifest that lists one child tag twice would hand two bodies a token
-// for the same region.  The pack trait and its witness below say exactly
+// A split that lists one child tag two times would hand two bodies a token
+// for the same region.  The members of the tags below state exactly
 // that, so the fork's door admits the call, and the fork's own check
 // refuses it inside the body.  Its message names the arm, so a reader
 // sees the fork and not only the split under it.
@@ -18,22 +18,18 @@
 #include <utility>
 
 namespace {
+struct Half;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Half, Half>;
 };
 struct Half {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 
 using FgCtx = ::foundation::effects::detail::ctx_witnesses::FgWitness;
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<Whole, Half, Half> : std::true_type {};
-template <>
-struct has_split_pack_authoring_witness<Whole, Half, Half> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     auto whole = ::foundation::permissions::mint_permission_root<Whole>();

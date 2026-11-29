@@ -1,8 +1,8 @@
 // Negative-compile test. This file must fail to compile.
 //
 // An n-ary split hands out one token per child, so two children of one
-// tag would be two owners of one region.  The manifest here names the
-// same tag twice, with its witness, and the distinctness check in the
+// tag would be two owners of one region.  The parent here states the
+// same tag two times as its children, and the distinctness check in the
 // body of split_n refuses it.
 //
 // Expected diagnostic: the static_assert in mint_permission_split_n that
@@ -14,20 +14,16 @@
 #include <utility>
 
 namespace {
+struct Half;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Half, Half>;
 };
 struct Half {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<Whole, Half, Half> : std::true_type {};
-template <>
-struct has_split_pack_authoring_witness<Whole, Half, Half> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     namespace perm = ::foundation::permissions;
