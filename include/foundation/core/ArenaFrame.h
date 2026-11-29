@@ -154,12 +154,22 @@ public:
     [[nodiscard]] constexpr LinkCursor<T const, Family> end() const& noexcept { return link_.end(); }
 
     // on_some with the Ref, or on_none, as match of a Link.  A const slot gives
-    // on_some a Ref of const.
+    // on_some a Ref of const.  The constraint is the call of the match of the
+    // Link, so arms that a match of a Link refuses make no candidate here, and
+    // a requires test of such arms gives false.  The deduced result type of
+    // the forward would else read the refused call in the body, and stop the
+    // build.
     template <class OnSome, class OnNone>
+        requires requires(Link<T, Family>& link, OnSome&& on_some, OnNone&& on_none) {
+            link.match(static_cast<OnSome&&>(on_some), static_cast<OnNone&&>(on_none));
+        }
     constexpr auto match(OnSome&& on_some, OnNone&& on_none) & {
         return link_.match(static_cast<OnSome&&>(on_some), static_cast<OnNone&&>(on_none));
     }
     template <class OnSome, class OnNone>
+        requires requires(Link<T, Family> const& link, OnSome&& on_some, OnNone&& on_none) {
+            link.match(static_cast<OnSome&&>(on_some), static_cast<OnNone&&>(on_none));
+        }
     constexpr auto match(OnSome&& on_some, OnNone&& on_none) const& {
         return link_.match(static_cast<OnSome&&>(on_some), static_cast<OnNone&&>(on_none));
     }

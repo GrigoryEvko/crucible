@@ -55,6 +55,29 @@ static_assert(sizeof(WithSlots) == sizeof(WithFamilyForms));
 static_assert(sizeof(FrameLink<WithSlots, Family>) == sizeof(Link<WithSlots, Family>));
 static_assert(sizeof(FrameRunSlot<std::uint32_t const, Family>) == sizeof(ArenaRun<std::uint32_t const, Family>));
 
+// The match of a slot forwards to the match of its Link, and its constraint
+// is that call, so a requires test of arms that the Link refuses gives false
+// and does not stop the build.  An arm that can store a borrow of the Ref
+// outside the match is such an arm (the store twin of the match of a Link):
+// it holds a pointer that it can write, so the store check refuses it.  An
+// arm that takes the Ref by value passes.
+struct KeepsPointerOfSlot {
+    int*& slot;
+    template <class Given>
+    [[nodiscard]] constexpr int operator()(Given const&) const noexcept {
+        return 0;
+    }
+};
+using TakesSlotCopy = decltype([](auto) noexcept { return 0; });
+using SlotNoneArm = decltype([]() noexcept { return 0; });
+template <class Target, class Arm>
+concept MatchesSlot =
+    requires(Target slot, Arm arm) { static_cast<Target>(slot).match(static_cast<Arm&&>(arm), SlotNoneArm{}); };
+static_assert(MatchesSlot<FrameLink<WithSlots, Family>&, TakesSlotCopy>
+              && MatchesSlot<FrameLink<WithSlots, Family> const&, TakesSlotCopy>);
+static_assert(!MatchesSlot<FrameLink<WithSlots, Family>&, KeepsPointerOfSlot>
+              && !MatchesSlot<FrameLink<WithSlots, Family> const&, KeepsPointerOfSlot>);
+
 // A set of runs with two slots of counts: two counts of 16 bits and two
 // addresses, with bytes of pad at its end.
 using CountedRuns = ArenaRunSet<std::uint16_t, Family, RunOf<std::uint32_t const, 0>, RunOf<std::uint64_t const, 1>>;
