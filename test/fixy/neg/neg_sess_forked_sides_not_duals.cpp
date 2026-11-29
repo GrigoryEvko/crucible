@@ -23,14 +23,19 @@ namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
 namespace perm = ::foundation::permissions;
 
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = eff::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 
 struct Msg {};
@@ -38,13 +43,6 @@ struct Wire {};
 using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Proto = s::Send<Msg, s::End>;
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<Whole, Left, Right> : std::true_type {};
-template <>
-struct has_split_pack_authoring_witness<Whole, Left, Right> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     const BgCtx ctx{eff::testing::bg()};

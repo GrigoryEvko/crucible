@@ -15,14 +15,19 @@
 #include <type_traits>
 
 namespace {
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 
 using BgCtx = ::foundation::effects::detail::ctx_witnesses::BgWitness;
@@ -37,13 +42,6 @@ struct RightBody {
     void operator()(auto const& /*right_view*/, BgCtx const&) const noexcept {}
 };
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<Whole, Left, Right> : std::true_type {};
-template <>
-struct has_split_pack_authoring_witness<Whole, Left, Right> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     // The target type deduces everything after the child pack.

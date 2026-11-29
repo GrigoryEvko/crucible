@@ -28,14 +28,19 @@ namespace async_pole_fixture {
 namespace c = ::fixy::concurrent;
 namespace eff = ::foundation::effects;
 struct Tag {};
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = eff::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 inline auto channel_root() noexcept {
     return ::foundation::permissions::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::wire, Tag>>();
@@ -69,13 +74,6 @@ struct AnyBody {
     }
 };
 }  // namespace async_pole_fixture
-
-template <>
-struct foundation::permissions::can_split_into_pack<async_pole_fixture::Whole, async_pole_fixture::Left,
-                                                    async_pole_fixture::Right> : std::true_type {};
-template <>
-struct foundation::permissions::has_split_pack_authoring_witness<async_pole_fixture::Whole, async_pole_fixture::Left,
-                                                                 async_pole_fixture::Right> : std::true_type {};
 
 int main() {
     using namespace async_pole_fixture;

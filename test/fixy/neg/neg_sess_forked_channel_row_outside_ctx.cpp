@@ -24,14 +24,19 @@ namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
 namespace perm = ::foundation::permissions;
 
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = eff::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 
 struct Wire {};
@@ -39,15 +44,6 @@ using IoWork = eff::Computation<eff::Row<eff::Effect::IO>, int>;
 using Proto = s::Send<IoWork, s::End>;
 using BgCtx = eff::detail::ctx_witnesses::BgWitness;
 }  // namespace forked_row_fixture
-
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<forked_row_fixture::Whole, forked_row_fixture::Left, forked_row_fixture::Right>
-    : std::true_type {};
-template <>
-struct has_split_pack_authoring_witness<forked_row_fixture::Whole, forked_row_fixture::Left, forked_row_fixture::Right>
-    : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     using namespace forked_row_fixture;

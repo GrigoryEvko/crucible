@@ -15,14 +15,19 @@
 #include <utility>
 
 namespace {
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 
 struct[[= ::foundation::transfer::thread_bound{}]] OwnerThreadValue {
@@ -32,13 +37,6 @@ struct[[= ::foundation::transfer::thread_bound{}]] OwnerThreadValue {
 using BgCtx = ::foundation::effects::ExecCtx<::foundation::effects::Bg,
                                              ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<Whole, Left, Right> : std::true_type {};
-template <>
-struct has_split_pack_authoring_witness<Whole, Left, Right> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     namespace fp = ::foundation::permissions;
