@@ -1301,6 +1301,43 @@ static_assert(option_form_of<Token> == OptionForm::owning && option_form_of<Hold
 static_assert(!std::is_copy_constructible_v<Option<HoldsToken>> && !std::is_trivially_copyable_v<Option<HoldsToken>>);
 static_assert(!std::is_copy_constructible_v<Result<HoldsToken, Code>>);
 
+// ── The size of each storage form ─────────────────────────────────────
+
+// An owning sum counts its lends in one byte (the lend count), and a plain or
+// a niche sum counts none.  The mark of a linear end exists only with the test
+// oracles (the end of a linear alternative), so a linear payload of one byte
+// gives a Result and a OneOf a second layout there.  Each pin holds the size
+// of the Release layout, and the size with the test oracles.
+struct OwnedByte {
+    unsigned char handle = 0;
+    constexpr explicit OwnedByte(unsigned char value) noexcept : handle{value} {}
+    constexpr OwnedByte(OwnedByte&& other) noexcept : handle{other.handle} { other.handle = 0; }
+    OwnedByte(OwnedByte const&) = delete;
+    OwnedByte& operator=(OwnedByte const&) = delete;
+    OwnedByte& operator=(OwnedByte&&) = delete;
+    constexpr ~OwnedByte() {}
+};
+struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] TokenByte {
+    unsigned char handle = 0;
+    constexpr explicit TokenByte(unsigned char value) noexcept : handle{value} {}
+    TokenByte(TokenByte&&) noexcept = default;
+    TokenByte(TokenByte const&) = delete;
+    constexpr TokenByte& operator=(TokenByte&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+};
+static_assert(option_form_of<OwnedByte> == OptionForm::owning && option_form_of<TokenByte> == OptionForm::owning);
+static_assert(sizeof(Option<SlotNumber>) == 4 && sizeof(Option<std::uint8_t>) == 2);
+static_assert(sizeof(Option<Owner>) == 8 && sizeof(Option<OwnedByte>) == 3);
+static_assert(sizeof(Option<Token>) == 8 && sizeof(Option<TokenByte>) == 3);
+static_assert(sizeof(Result<std::uint32_t, Code>) == 8 && sizeof(Result<Owner, Code>) == 8);
+static_assert(sizeof(Result<OwnedByte, Code>) == 3 && sizeof(Result<Token, Code>) == 8);
+static_assert(sizeof(Result<TokenByte, Code>) == (::foundation::has_test_oracles ? 4 : 3));
+static_assert(sizeof(OneOf<std::uint8_t, std::uint16_t>) == 4 && sizeof(OneOf<Owner, std::uint32_t>) == 8);
+static_assert(sizeof(OneOf<OwnedByte, Code>) == 3 && sizeof(OneOf<Token, std::uint32_t>) == 8);
+static_assert(sizeof(OneOf<TokenByte, Code>) == (::foundation::has_test_oracles ? 4 : 3));
+
 // A linear payload has no value_or().  The loop of a niche or a plain Option
 // takes the const cursor, also of an Option that is not const.  An owning
 // Option, of a linear payload or of an owner, has no loop, because a cursor
