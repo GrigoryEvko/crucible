@@ -1244,9 +1244,16 @@ class Box;
 // The word names an authority in its type, and each door takes the key of
 // that authority.  box_word_key<Authority> has one friend, Authority, so only
 // a member of the authority builds a key, and only the authority claims the
-// words that it made.  The authority gives each word to claim_box at most one
-// time.  At its own end it claims each word that it still holds, so the Box
-// of the claim ends the object.  A word that no claim takes leaks its object.
+// words that it made.
+//
+// claim_box takes the word that the authority gives up, as an rvalue, and
+// leaves the word empty.  A named word goes to the claim through std::move,
+// and a deleted twin refuses a named word with no move.  The rule
+// use-after-move refuses a second claim of one name, and a claim of an empty
+// word ends the process.  A copy of a word is a second name that no rule
+// reads, so the authority claims each word that it made one time.  At its own
+// end it claims each word that it still holds, so the Box of the claim ends
+// the object.  A word that no claim takes leaks its object.
 //
 // An authority that holds a word for a long time, such as a table of handles,
 // reads the object through borrow, which takes the key and a body.  borrow
@@ -1508,12 +1515,15 @@ public:
                          T(static_cast<Build&&>(build)())}} {}
 
     // A Box of the object of a word of the authority of the key (the word of
-    // a Box).  claim_box calls it.  The empty word ends the process through
-    // fatal().  An explicit specialization of this constructor is a
-    // specialization of Box outside its home, as above.
+    // a Box), and the word then holds no object.  claim_box calls it.  The
+    // empty word ends the process through fatal().  An explicit
+    // specialization of this constructor is a specialization of Box outside
+    // its home, as above.
     template <class Authority>
-    explicit Box(BoxWord<T, Authority> word, box_word_key<Authority> const& /*key*/) noexcept
-        : Core{State{claimed_(word.object_)}} {}
+    explicit Box(BoxWord<T, Authority>&& word, box_word_key<Authority> const& /*key*/) noexcept
+        : Core{State{claimed_(word.object_)}} {
+        word.object_ = nullptr;
+    }
 
     // Gives the object to a word of the authority of the key, and the Box
     // then holds no object (the word of a Box).  A Box that holds no object
@@ -1631,12 +1641,23 @@ template <class T, class Marker, class Build>
     requires(!::foundation::linear::HoldsNoLinearValue<Build>)
 void mint_box_built(Marker /*allocation*/, Build&& build) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-// The Box of the object of a word (the word of a Box).  The authority claims
-// each word that it made at most one time.
+// The Box of the object of a word that the authority gives up (the word of a
+// Box).  The word holds no object after the claim, so a second claim of it
+// ends the process.
 template <BoxPayload T, class Authority>
-[[nodiscard]] Box<T> claim_box(BoxWord<T, Authority> word, box_word_key<Authority> const& key) noexcept {
-    return Box<T>{word, key};
+[[nodiscard]] Box<T> claim_box(BoxWord<T, Authority>&& word, box_word_key<Authority> const& key) noexcept {
+    return Box<T>{std::move(word), key};
 }
+
+// A named word stays with the authority after the call, so a second claim of
+// the same name would end the object of the first Box again.  This twin
+// refuses a named word and a const one, which the claim cannot empty.
+template <class Word, class Authority>
+    requires(std::is_lvalue_reference_v<Word> || std::is_const_v<std::remove_reference_t<Word>>)
+             && ::foundation::reflect::IsInstanceOf<std::remove_cvref_t<Word>, ^^BoxWord>
+void claim_box(Word&& word, box_word_key<Authority> const& key) =
+    delete("claim_box takes the word that the authority gives up and leaves the word empty, so no second claim of the "
+           "name frees the object again: pass std::move(word)");
 
 // Frame of a Box
 //   with_mut(std::move(box), body) is the frame door of a Box, in the form of

@@ -3,11 +3,13 @@
 
 #include <foundation/core/Ref.h>
 
+#include <utility>
+
 struct Channel {};
 
 int main() {
-    ::foundation::core::BoxWord<int, Channel> const word{};
+    ::foundation::core::BoxWord<int, Channel> word{};
     ::foundation::core::Box<int> const stolen =
-        ::foundation::core::claim_box(word, ::foundation::core::box_word_key<Channel>{});
+        ::foundation::core::claim_box(std::move(word), ::foundation::core::box_word_key<Channel>{});
     return *stolen;
 }

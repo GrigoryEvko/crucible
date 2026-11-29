@@ -4308,8 +4308,14 @@ foundation_neg_compile_test(neg_core_box_word_key_outside_authority
   "is private within this context"
   "foundation::core::box_word_key<Authority>::box_word_key\\(\\) \\[with Authority = Channel\\]")
 foundation_neg_compile_test(neg_core_box_word_claim_by_another_authority
-  "no matching function for call to .claim_box\\(foundation::core::BoxWord<int, Channel>&, foundation::core::box_word_key<Thief>\\)."
+  "no matching function for call to .claim_box\\(std::remove_reference<foundation::core::BoxWord<int, Channel>&>::type, foundation::core::box_word_key<Thief>\\)."
   "deduced conflicting types for parameter .Authority. \\(.Channel. and .Thief.\\)")
+# A claim takes the word that the authority gives up and leaves it empty, so a
+# claim of a named word with no move is refused.  The fixture holds the two
+# claims of one named word that freed one object two times.
+foundation_neg_compile_test(neg_core_box_word_second_claim
+  "use of deleted function .void foundation::core::claim_box\\(Word&&, const box_word_key<Authority>&\\) \\[with Word = BoxWord<int, Table>&. Authority = Table\\]."
+  "claim_box takes the word that the authority gives up and leaves the word empty")
 # The borrow of a word takes the key of its own authority and a body, so a
 # call with no key and a call with the key of another authority find no door.
 foundation_neg_compile_test(neg_core_box_word_borrow_with_no_key

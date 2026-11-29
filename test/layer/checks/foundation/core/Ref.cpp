@@ -103,6 +103,16 @@ static_assert(!BorrowsWith<BoxWord<int, WordAuthority>, box_word_key<WordAuthori
 static_assert(!BorrowsWithNoBody<BoxWord<int, WordAuthority>, box_word_key<WordAuthority>>);
 static_assert(!BorrowsWithNoKey<BoxWord<int, WordAuthority>, ReadsWordObject>);
 
+// The Box of a claim takes the word that the authority gives up, with the key
+// of its own authority, so the claim leaves the word that it takes empty.  A
+// named word and a const word build no Box.  The fixture
+// neg_core_box_word_second_claim shows the refusal of claim_box with its
+// diagnostic.
+static_assert(std::is_constructible_v<Box<int>, BoxWord<int, WordAuthority>, box_word_key<WordAuthority> const&>);
+static_assert(!std::is_constructible_v<Box<int>, BoxWord<int, WordAuthority>&, box_word_key<WordAuthority> const&>);
+static_assert(
+    !std::is_constructible_v<Box<int>, BoxWord<int, WordAuthority> const&, box_word_key<WordAuthority> const&>);
+
 // The hatch of the borrow gives a Ref out of the call with the key of its own
 // authority, and no other key.  A call with no key is deleted.
 template <class Word, class Key>

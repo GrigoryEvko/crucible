@@ -435,7 +435,8 @@ private:
     }
 
     [[nodiscard]] static value_type open_(word_type word) noexcept {
-        return ::foundation::core::claim_box(word, ::foundation::core::box_word_key<PermissionedBoxChannel>{});
+        return ::foundation::core::claim_box(std::move(word),
+                                             ::foundation::core::box_word_key<PermissionedBoxChannel>{});
     }
 
     // The drop of the drain at the end: the object of each word ends.  The

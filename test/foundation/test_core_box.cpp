@@ -636,9 +636,11 @@ public:
         return std::move(box).release_to_word(::foundation::core::box_word_key<WordCourier>{});
     }
 
+    // The claim of a word that the caller gives up, which leaves the word of
+    // the caller empty.
     template <class T>
-    [[nodiscard]] static Box<T> receive(::foundation::core::BoxWord<T, WordCourier> word) noexcept {
-        return ::foundation::core::claim_box(word, ::foundation::core::box_word_key<WordCourier>{});
+    [[nodiscard]] static Box<T> receive(::foundation::core::BoxWord<T, WordCourier>&& word) noexcept {
+        return ::foundation::core::claim_box(std::move(word), ::foundation::core::box_word_key<WordCourier>{});
     }
 
     // The label of the object of a word that the courier holds, read through
@@ -675,13 +677,13 @@ void test_word_round_trip(::fixy::TestRunnerCtx const& test) {
     {
         Box<CountedObject> sent = mint_box<CountedObject>(alloc, 21);
         ::foundation::core::Address const address = address_in(sent);
-        ::foundation::core::BoxWord<CountedObject, WordCourier> const word = WordCourier::send(std::move(sent));
+        ::foundation::core::BoxWord<CountedObject, WordCourier> word = WordCourier::send(std::move(sent));
         CRUCIBLE_FATAL_INVARIANT(!word.is_empty());
         CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
         ::fixy::check::expect_dies(
             test, [&sent] { static_cast<void>(*sent); }, "a borrow of a Box that holds no object");
 
-        Box<CountedObject> received = WordCourier::receive(word);
+        Box<CountedObject> received = WordCourier::receive(std::move(word));
         CRUCIBLE_FATAL_INVARIANT(address_in(received) == address);
         CRUCIBLE_FATAL_INVARIANT(received->label() == 21);
         CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
@@ -706,6 +708,23 @@ void test_word_of_no_object_aborts(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_FATAL_INVARIANT(*target == 3);
 }
 
+// A claim takes the word that the authority gives up and leaves it empty.  So
+// a second claim of the same name ends the process, and the object of the
+// first Box does not end two times.
+void test_word_second_claim_aborts(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] {
+            ::foundation::core::BoxWord<int, WordCourier> word =
+                WordCourier::send(mint_box<int>(::foundation::effects::testing::test().alloc, 4));
+            Box<int> const first = WordCourier::receive(std::move(word));
+            Box<int> const second = WordCourier::receive(std::move(word));
+            static_cast<void>(first);
+            static_cast<void>(second);
+        },
+        "a claim of the empty box word");
+}
+
 // The authority borrows the object of a word that it holds, two times, and
 // writes it through a borrow.  The word keeps the object: the claim after the
 // borrows gives a Box of the same object with the new label, and the object
@@ -716,14 +735,14 @@ void test_word_borrow(::fixy::TestRunnerCtx const& test) {
     {
         Box<CountedObject> sent = mint_box<CountedObject>(alloc, 5);
         ::foundation::core::Address const address = address_in(sent);
-        ::foundation::core::BoxWord<CountedObject, WordCourier> const word = WordCourier::send(std::move(sent));
+        ::foundation::core::BoxWord<CountedObject, WordCourier> word = WordCourier::send(std::move(sent));
         CRUCIBLE_FATAL_INVARIANT(WordCourier::address_of(word) == address);
         CRUCIBLE_FATAL_INVARIANT(WordCourier::label_of(word) == 5);
         WordCourier::relabel(word, 8);
         CRUCIBLE_FATAL_INVARIANT(WordCourier::label_of(word) == 8);
         CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
 
-        Box<CountedObject> received = WordCourier::receive(word);
+        Box<CountedObject> received = WordCourier::receive(std::move(word));
         CRUCIBLE_FATAL_INVARIANT(address_in(received) == address);
         CRUCIBLE_FATAL_INVARIANT(received->label() == 8);
         CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
@@ -759,6 +778,7 @@ int main() {
     test_option_of_a_box_of_a_declared_type();
     test_word_round_trip(test);
     test_word_of_no_object_aborts(test);
+    test_word_second_claim_aborts(test);
     test_word_borrow(test);
     return 0;
 }

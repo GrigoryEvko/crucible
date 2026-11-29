@@ -245,9 +245,9 @@ public:
         // its store of 0 into live, so no other owner and no Ref of a borrow
         // holds them (the end of a Vigil above).
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the bits of an owner are the bits of a BoxWord of the slot")
-        const auto word = std::bit_cast<::fixy::BoxWord<Vigil, VigilSlot>>(bits);
+        auto word = std::bit_cast<::fixy::BoxWord<Vigil, VigilSlot>>(bits);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        return ::fixy::claim_box(word, ::fixy::box_word_key<VigilSlot>{});
+        return ::fixy::claim_box(std::move(word), ::fixy::box_word_key<VigilSlot>{});
     }
 
     // The claim door of a live handle.  The proof for the calling thread when
