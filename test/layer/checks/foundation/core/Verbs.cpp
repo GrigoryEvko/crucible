@@ -124,6 +124,8 @@ public:
     [[nodiscard]] constexpr bool is_empty() const noexcept { return held_ == 0; }
     [[nodiscard]] constexpr int& get_mut() noexcept { return held_; }
     [[nodiscard]] constexpr int window() const noexcept { return held_; }
+    [[nodiscard]] constexpr int read() const noexcept { return held_; }
+    constexpr void write(int value) noexcept { held_ = value; }
     template <class Body>
     constexpr void with_mut(Body&& body) noexcept {
         body(held_);

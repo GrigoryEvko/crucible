@@ -22,7 +22,12 @@
 //   borrow in a frame     with_mut(body)  calls body with the ViewMut of the
 //                                         elements.  Two forms stay, by the
 //                                         fact below
-//   fatal unwrap          expect(why)     gives the value, or ends the
+//   copy an element       read(place)     gives a copy of the element at the
+//                                         place, and no borrow of the storage
+//   write an element      write(place, value)
+//                                         puts value at the place in one
+//                                         assignment, with no body
+//   fatal unwrap         expect(why)     gives the value, or ends the
 //                                         process with the reason
 //   consume               consume()       ends the object and gives the
 //                                         value that it holds
@@ -50,7 +55,9 @@
 //
 // The integer and byte changes narrow, widen, decode, enum_from and bit_cast
 // are free functions of foundation/core/Convert.h.  They keep these names.
-// A member type that names the element of an owner is element_type.
+// A member type that names the element of an owner is element_type.  A member
+// whose place is a masked key adds _masked to the name of its kind, such as
+// read_masked(key) and write_masked(key, value).
 //
 // Two forms of with_mut, by a fact of the storage.  An owner that holds its
 // elements inline cannot give its storage to a frame with no copy of an
@@ -65,8 +72,8 @@
 // member into_* consumes its object, and CountsByVerbTable states the two
 // lines of a count.  The check reads no result type and no parameter of a
 // member function, and it does not read a free function.  So no type
-// enforces these lines: the result of get, get_mut, at, view, window, size,
-// expect, try_*, as_* and to_*, the && of consume, the capability of to_*,
+// enforces these lines: the result of get, get_mut, at, read, view, window,
+// size, expect, try_*, as_* and to_*, the && of consume, the capability of to_*,
 // the choice between get and at, the prefix of a mint, the form of a
 // with_mut by the storage, and the name element_type.
 //
@@ -76,10 +83,11 @@
 // are the shared operations of the families.  Each public member of a family
 // type is one of these three:
 //
-//   a shared verb     match, expect, get, get_mut, at, view, window, with_mut,
-//                     size, is_empty, push, append, consume, the iteration
-//                     verbs enumerate, reverse, windows, chunks and walk, and
-//                     begin and end, the members that `for (x : c)` calls.
+//   a shared verb     match, expect, get, get_mut, at, read, write, view,
+//                     window, with_mut, size, is_empty, push, append,
+//                     consume, the iteration verbs enumerate, reverse,
+//                     windows, chunks and walk, and begin and end, the
+//                     members that `for (x : c)` calls.
 //                     The mints are free functions, so no member takes
 //                     their names.  zip is a name of the family list of
 //                     Walk (foundation/core/Walk.h)
@@ -125,8 +133,8 @@
 namespace foundation::core {
 
 // The names of the shared verbs that a member can take.
-inline constexpr TextView shared_verbs{"match expect get get_mut at view window with_mut size is_empty push append "
-                                       "consume enumerate reverse windows chunks walk begin end"};
+inline constexpr TextView shared_verbs{"match expect get get_mut at read write view window with_mut size is_empty "
+                                       "push append consume enumerate reverse windows chunks walk begin end"};
 
 // The names that the table retires.  Each one names a borrow, and the table
 // gives the borrow a name: a run is view(), and the first element is first()
