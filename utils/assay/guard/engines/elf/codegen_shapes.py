@@ -794,9 +794,10 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "slot_map_get",
-        "get of a SlotMap is the compare of the index with the used slots, the test of the low bit of the generation "
-        "of the key, the load of the generation of the slot, its compare with the key, and the load of the value, as "
-        "the lookup of a raw generational table.  The raw form tests the low bit of the loaded generation after the "
+        "get of a SlotMap is the compare of the identity of the key with the identity of the map, the compare of the "
+        "index with the used slots, the test of the low bit of the generation of the key, the load of the generation "
+        "of the slot, its compare with the key, and the load of the value, as the lookup of a raw generational table "
+        "with an identity.  The raw form tests the low bit of the loaded generation after the "
         "compare.  The loop over the Option puts the path of a found value after the compare of the generation, and "
         "the raw form puts the path of no value there, so the targets of the branches are different",
         branches=True,

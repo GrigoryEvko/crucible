@@ -966,8 +966,9 @@ using ShapeKinds =
     return word;
 }
 
-// get of a SlotMap: the compare of the index with the used slots, the test of
-// the low bit of the generation of the key, the load of the generation of the
+// get of a SlotMap: the compare of the identity of the key with the identity
+// of the map, the compare of the index with the used slots, the test of the
+// low bit of the generation of the key, the load of the generation of the
 // slot, its compare with the key, and the load of the value.
 [[gnu::used]] std::uint32_t slot_map_get(fixy::SlotMap<std::uint32_t, ShapeHandleTag, ShapeMapBrand> const& map,
                                          fixy::SlotKey<ShapeHandleTag, ShapeMapBrand> key) noexcept {
@@ -2573,8 +2574,8 @@ struct RawBits final {
     return ((set.words[position / 64] >> (position % 64)) & 1u) != 0;
 }
 
-// A generational table: the values, the free indexes, the generations, and
-// the counts of the slots.
+// A generational table: the values, the free indexes, the generations, the
+// counts of the slots, and the identity of the table.
 struct RawSlots final {
     std::uint32_t* values = nullptr;
     std::uint32_t* free_stack = nullptr;
@@ -2583,15 +2584,26 @@ struct RawSlots final {
     std::uint32_t used = 0;
     std::uint32_t free_count = 0;
     std::uint32_t live = 0;
+    std::uint64_t identity = 0;
 };
 
-[[gnu::used]] std::uint32_t slot_map_get_raw(RawSlots const& map, std::uint64_t key) noexcept {
-    std::uint32_t const index = static_cast<std::uint32_t>(key);
+// A key of a generational table: the identity of its table, and the index and
+// the generation of its slot in one word.
+struct RawSlotKey final {
+    std::uint64_t identity = 0;
+    std::uint64_t word = 0;
+};
+
+[[gnu::used]] std::uint32_t slot_map_get_raw(RawSlots const& map, RawSlotKey key) noexcept {
+    if (key.identity != map.identity) {
+        return 0;
+    }
+    std::uint32_t const index = static_cast<std::uint32_t>(key.word);
     if (index >= map.used) {
         return 0;
     }
     std::uint32_t const generation = map.generations[index];
-    if ((key >> 32) != generation || (generation & 1u) == 0) {
+    if ((key.word >> 32) != generation || (generation & 1u) == 0) {
         return 0;
     }
     return map.values[index];

@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -42,11 +43,11 @@ constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::
 // The index and the generation of a key.
 template <class Key>
 [[nodiscard]] std::uint32_t index_of(Key key) noexcept {
-    return static_cast<std::uint32_t>(key.raw());
+    return static_cast<std::uint32_t>(key.word().raw());
 }
 template <class Key>
 [[nodiscard]] std::uint64_t generation_of(Key key) noexcept {
-    return key.raw() >> 32;
+    return key.word().raw() >> 32;
 }
 
 void test_insert_get_remove() {
@@ -111,23 +112,30 @@ void test_linear_values() {
     std::move(map).expect_empty("the test took each token out of the map");
 }
 
-// A key that a caller builds from a word is a claim: an index past the used
-// slots, an even generation, a generation past the word, and the empty value
-// of an Option are each refused.  A key that goes out as a word and comes back
-// finds its value.
-void test_forged_keys() {
+// A word from outside is a claim, and admit checks it: an index past the used
+// slots, an even generation, the word of a removed value, a generation past
+// the word of the generation, and the empty value of an Option are each
+// refused.  A key that goes out as a word and comes back through admit is the
+// same key, and it finds its value.
+void test_admitted_words() {
     auto map = mint_slot_map<int, HandleTag, std::uint8_t>(kAlloc, Capacity{8});
     using Key = decltype(map)::key_type;
+    using Word = Key::word_type;
     Key const live = map.insert(7).expect("the map has a free slot");
     Key const removed = map.insert(8).expect("the map has a free slot");
     static_cast<void>(map.remove(removed).expect("the key is live"));
-    CRUCIBLE_FATAL_INVARIANT(*map.get(Key{live.raw()}).expect("the word of a live key finds its value") == 7);
-    CRUCIBLE_FATAL_INVARIANT(map.get(Key{(std::uint64_t{1} << 32) | 5u}).is_none());
-    CRUCIBLE_FATAL_INVARIANT(map.get(Key{std::uint64_t{2} << 32}).is_none());
-    CRUCIBLE_FATAL_INVARIANT(map.get(Key{std::uint64_t{2} << 32 | 1u}).is_none());
-    CRUCIBLE_FATAL_INVARIANT(map.get(Key{live.raw() + (std::uint64_t{256} << 32)}).is_none());
-    CRUCIBLE_FATAL_INVARIANT(map.get(Key{~std::uint64_t{0}}).is_none() && map.remove(Key{0}).is_none());
+    Key const back = map.admit(live.word()).expect("the word of a live key names its value");
+    CRUCIBLE_FATAL_INVARIANT(back == live && *map.get(back).expect("the key is live") == 7);
+    CRUCIBLE_FATAL_INVARIANT(map.admit(Word{(std::uint64_t{1} << 32) | 5u}).is_none());
+    CRUCIBLE_FATAL_INVARIANT(map.admit(Word{std::uint64_t{2} << 32}).is_none());
+    CRUCIBLE_FATAL_INVARIANT(map.admit(Word{std::uint64_t{2} << 32 | 1u}).is_none());
+    CRUCIBLE_FATAL_INVARIANT(map.admit(removed.word()).is_none());
+    CRUCIBLE_FATAL_INVARIANT(map.admit(Word{live.word().raw() + (std::uint64_t{256} << 32)}).is_none());
+    CRUCIBLE_FATAL_INVARIANT(map.admit(Word{~std::uint64_t{0}}).is_none() && map.admit(Word{0}).is_none());
     CRUCIBLE_FATAL_INVARIANT(map.size() == 1);
+    // A map with no slots admits no word.
+    decltype(map) const empty{};
+    CRUCIBLE_FATAL_INVARIANT(empty.admit(live.word()).is_none() && empty.admit(Word{0}).is_none());
 }
 
 // With a generation of 8 bits a slot takes 128 values, and the remove of the
@@ -149,7 +157,8 @@ void test_generation_wrap_retires_the_slot() {
     for (Key const key : keys) {
         CRUCIBLE_FATAL_INVARIANT(map.get(key).is_none());
     }
-    CRUCIBLE_FATAL_INVARIANT(map.get(Key{0}).is_none() && map.get(Key{std::uint64_t{1} << 32}).is_none());
+    using Word = Key::word_type;
+    CRUCIBLE_FATAL_INVARIANT(map.admit(Word{0}).is_none() && map.admit(Word{std::uint64_t{1} << 32}).is_none());
     static_cast<void>(map.remove(next).expect("the key is live"));
     Key const again = map.insert(502).expect("the second slot is free again");
     CRUCIBLE_FATAL_INVARIANT(index_of(again) == 1 && generation_of(again) == 3);
@@ -160,13 +169,14 @@ void test_generation_wrap_retires_the_slot() {
 void test_walk_in_slot_order() {
     auto map = mint_slot_map<int, HandleTag>(kAlloc, Capacity{8});
     using Key = decltype(map)::key_type;
-    FixedArray<Key, 6> keys{Key{0}, Key{0}, Key{0}, Key{0}, Key{0}, Key{0}};
-    for (Index<6> const position : keys.indices()) {
-        Key const inserted = map.insert(static_cast<int>(position.raw()) * 10).expect("the map has a free slot");
-        keys.set(position, inserted);
-    }
-    static_cast<void>(map.remove(keys.at(::foundation::core::index<0>())).expect("the key is live"));
-    static_cast<void>(map.remove(keys.at(::foundation::core::index<3>())).expect("the key is live"));
+    Key const first = map.insert(0).expect("the map has a free slot");
+    static_cast<void>(map.insert(10).expect("the map has a free slot"));
+    static_cast<void>(map.insert(20).expect("the map has a free slot"));
+    Key const fourth = map.insert(30).expect("the map has a free slot");
+    static_cast<void>(map.insert(40).expect("the map has a free slot"));
+    Key const sixth = map.insert(50).expect("the map has a free slot");
+    static_cast<void>(map.remove(first).expect("the key is live"));
+    static_cast<void>(map.remove(fourth).expect("the key is live"));
     int expected_sum = 0;
     int last = -1;
     for (int const value : map) {
@@ -187,7 +197,7 @@ void test_walk_in_slot_order() {
     for (int& value : map) {
         value += 1;
     }
-    CRUCIBLE_FATAL_INVARIANT(*map.get(keys.at(::foundation::core::index<5>())).expect("the key is live") == 51);
+    CRUCIBLE_FATAL_INVARIANT(*map.get(sixth).expect("the key is live") == 51);
     decltype(map) const empty{};
     for (int const value : empty) {
         static_cast<void>(value);
@@ -255,15 +265,12 @@ void test_each_value_ends_once_in_slot_order() {
     using Value = Logged<std::remove_const_t<decltype(log_ref)>>;
     {
         auto map = mint_slot_map<Value, HandleTag>(kAlloc, Capacity{8});
-        using Key = decltype(map)::key_type;
-        FixedArray<Key, 4> keys{Key{0}, Key{0}, Key{0}, Key{0}};
-        for (Index<4> const position : keys.indices()) {
-            Key const inserted =
-                map.insert(Value{log_ref, static_cast<int>(position.raw())}).expect("the map has a free slot");
-            keys.set(position, inserted);
-        }
+        static_cast<void>(map.insert(Value{log_ref, 0}).expect("the map has a free slot"));
+        auto const second = map.insert(Value{log_ref, 1}).expect("the map has a free slot");
+        static_cast<void>(map.insert(Value{log_ref, 2}).expect("the map has a free slot"));
+        static_cast<void>(map.insert(Value{log_ref, 3}).expect("the map has a free slot"));
         {
-            Value const taken = map.remove(keys.at(::foundation::core::index<1>())).expect("the key is live");
+            Value const taken = map.remove(second).expect("the key is live");
             CRUCIBLE_FATAL_INVARIANT(taken.label == 1 && log.size() == 0);
         }
         CRUCIBLE_FATAL_INVARIANT(log.size() == 1);
@@ -308,6 +315,83 @@ void test_member_map() {
     CRUCIBLE_FATAL_INVARIANT(second.map.remove(key).expect("the key is live") == 5 && second.map.is_empty());
 }
 
+// Two objects of a class share the member tag of their maps, so a key of the
+// map of one object compiles against the map of the second object.  The key
+// holds the identity of its map, so the second map gives no value for it and
+// keeps its own value.  Each slot of the two maps has the same index and the
+// same generation.
+void test_key_of_second_object_of_member_map() {
+    HandleTable first{};
+    HandleTable second{};
+    HandleTable::Key const key = first.map.insert(5).expect("the map has a free slot");
+    HandleTable::Key const other = second.map.insert(6).expect("the map has a free slot");
+    CRUCIBLE_FATAL_INVARIANT(second.map.get(key).is_none());
+    CRUCIBLE_FATAL_INVARIANT(second.map.remove(key).is_none() && second.map.size() == 1);
+    decltype(second.map) const& view = second.map;
+    CRUCIBLE_FATAL_INVARIANT(view.get(key).is_none() && first.map.get(other).is_none());
+    CRUCIBLE_FATAL_INVARIANT(*first.map.get(key).expect("the key is live") == 5);
+    CRUCIBLE_FATAL_INVARIANT(*second.map.get(other).expect("the key is live") == 6);
+}
+
+// The run of the recursion that holds a map, and what the inner run read with
+// the key of the outer run.
+enum class Run : std::uint8_t {
+    Outer,
+    Inner
+};
+enum class OuterKeyRead : std::uint8_t {
+    HadNoKeyOfTheMap,
+    GaveNoValue,
+    GaveValue
+};
+struct NoKey final {};
+
+// The outer run is one instance of this function template, and the inner run
+// is a second one, with the key of the outer map as its argument.  The inner
+// run has the key type of the outer map: the result HadNoKeyOfTheMap tells
+// when it does not.  The two runs then hold two live maps of one type, and the
+// key of the outer map compiles against the inner map.  Each of the two maps
+// holds one value in its first slot, with one index and one generation.
+[[nodiscard]] OuterKeyRead read_inner_map_with_outer_key(Run run, auto outer) {
+    auto map = mint_slot_map<int, HandleTag>(kAlloc, Capacity{4});
+    using Key = decltype(map)::key_type;
+    Key const key = map.insert(run == Run::Outer ? 100 : 101).expect("the map has a free slot");
+    if (run == Run::Outer) {
+        return read_inner_map_with_outer_key(Run::Inner, key);
+    }
+    if constexpr (std::is_same_v<decltype(outer), Key>) {
+        bool const is_refused = map.get(outer).is_none() && map.remove(outer).is_none() && !(outer == key);
+        if (!is_refused) {
+            return OuterKeyRead::GaveValue;
+        }
+        CRUCIBLE_FATAL_INVARIANT(map.size() == 1 && *map.get(key).expect("the key is live") == 101);
+        return OuterKeyRead::GaveNoValue;
+    } else {
+        return OuterKeyRead::HadNoKeyOfTheMap;
+    }
+}
+
+// Two live maps of one site brand: the inner map gives no value for the key
+// of the outer map.
+void test_key_of_second_map_of_one_site() {
+    CRUCIBLE_FATAL_INVARIANT(read_inner_map_with_outer_key(Run::Outer, NoKey{}) == OuterKeyRead::GaveNoValue);
+}
+
+// A key of slots that ended is stale.  The member of the first object takes
+// the slots of the second object, and its own slots end.  The member then
+// gives no value for a key of the ended slots, also when the slot of that
+// index holds a value of the same generation.
+void test_stale_key_of_ended_slots() {
+    HandleTable first{};
+    HandleTable second{};
+    HandleTable::Key const stale = first.map.insert(5).expect("the map has a free slot");
+    HandleTable::Key const live = second.map.insert(6).expect("the map has a free slot");
+    first.map = std::move(second.map);
+    CRUCIBLE_FATAL_INVARIANT(first.map.get(stale).is_none());
+    CRUCIBLE_FATAL_INVARIANT(first.map.remove(stale).is_none() && first.map.size() == 1);
+    CRUCIBLE_FATAL_INVARIANT(*first.map.get(live).expect("the key is live") == 6);
+}
+
 void test_refusals(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
@@ -341,24 +425,31 @@ struct SlotModel {
 };
 
 // The property: random inserts, removes and reads, with live keys, stale keys
-// and forged keys, against a model of the slots that knows nothing of the
+// and forged words, against a model of the slots that knows nothing of the
 // stack of the free slots.  Each key that insert gives has a generation above
 // each earlier generation of its slot, so no two keys are equal.  A read finds
-// a value exactly when the model holds it, the count agrees, the walk gives
+// a value exactly when the model holds it, admit gives a key for a word
+// exactly when the model holds the word, the count agrees, the walk gives
 // the live values in the order of the slots, and an insert gives Full exactly
-// when each slot holds a value or retired.  A probe is a forged key, the key
+// when each slot holds a value or retired.  A probe is a forged word, the key
 // of the last insert, or a recent key, so the stack reuses its top slot often
-// and the slots of a narrow generation retire.  The result is the count of
-// the retired slots.
+// and the slots of a narrow generation retire.  A probe with a key of the map
+// reads and removes with that key, which can be stale.  A probe with only a
+// word reads and removes with the key that admit gave.  The result is the
+// count of the retired slots.
 template <class Generation, std::uint32_t Capacity>
 [[nodiscard]] std::size_t expect_property(std::uint64_t seed, int steps) {
     ::crucible::test::PhiloxStream stream{seed};
     auto map = mint_slot_map<std::uint64_t, HandleTag, Generation>(
         kAlloc, ::foundation::core::Quantity<unit::Element, std::uint32_t>{Capacity});
     using Key = typename decltype(map)::key_type;
+    using Word = typename Key::word_type;
+    using ::foundation::core::Option;
     FixedArray<SlotModel, Capacity> model{};
-    // The words of some recent keys, and at the start some forged words.
+    // The words of some recent keys, and at the start some forged words.  A
+    // position with the word of a key holds that key too.
     FixedArray<std::uint64_t, 64> recent{};
+    FixedArray<Option<Key>, 64> recent_keys{};
     for (Index<64> const position : recent.indices()) {
         std::uint64_t const word = stream.next_wide();
         recent.set(position, word);
@@ -366,19 +457,31 @@ template <class Generation, std::uint32_t Capacity>
     std::size_t live = 0;
     std::size_t retired = 0;
     std::uint64_t const largest = ::foundation::core::max_of<Generation>;
-    auto const model_holds = [&model](Key key) noexcept {
-        auto slot = Index<Capacity>::check(index_of(key));
+    auto const model_holds = [&model](std::uint64_t word) noexcept {
+        auto slot = Index<Capacity>::check(static_cast<std::uint32_t>(word));
         if (slot.is_none()) return false;
         SlotModel const& entry = model.at(std::move(slot).expect("the index is below the capacity"));
-        return entry.is_live && entry.generation == generation_of(key);
+        return entry.is_live && entry.generation == word >> 32;
     };
     std::uint64_t last_inserted = 0;
+    Option<Key> last_key{};
     for (int step = 0; step < steps; ++step) {
         std::uint64_t const choice = stream.below(10);
         std::uint64_t const source = stream.below(16);
-        Key const probe = source == 0 ? Key{stream.next_wide() & 0x000001FF0000007Full}
-                        : source < 8  ? Key{last_inserted}
-                                      : Key{recent.at(Index<64>::check(stream.below(64)).expect("below 64"))};
+        std::uint64_t probe_word = last_inserted;
+        Option<Key> typed = last_key;
+        if (source == 0) {
+            probe_word = stream.next_wide() & 0x000001FF0000007Full;
+            typed = Option<Key>{};
+        } else if (source >= 8) {
+            Index<64> const position = Index<64>::check(stream.below(64)).expect("below 64");
+            probe_word = recent.at(position);
+            typed = recent_keys.at(position);
+        }
+        bool const is_held = model_holds(probe_word);
+        Option<Key> const admitted = map.admit(Word{probe_word});
+        CRUCIBLE_FATAL_INVARIANT(admitted.is_some() == is_held);
+        Option<Key> const probe = typed.is_some() ? typed : admitted;
         if (choice < 5) {
             std::uint64_t const value = stream.next_wide();
             auto inserted = map.insert(value);
@@ -393,34 +496,39 @@ template <class Generation, std::uint32_t Capacity>
                                  entry = SlotModel{generation_of(key), value, true, false};
                              });
                 ++live;
-                std::uint64_t const word = key.raw();
-                recent.set(Index<64>::check(stream.below(64)).expect("below 64"), word);
-                last_inserted = key.raw();
+                Index<64> const position = Index<64>::check(stream.below(64)).expect("below 64");
+                recent.set(position, key.word().raw());
+                recent_keys.set(position, Option<Key>::some(key));
+                last_inserted = key.word().raw();
+                last_key = Option<Key>::some(key);
             }
         } else if (choice < 8) {
-            bool const is_held = model_holds(probe);
-            auto removed = map.remove(probe);
-            CRUCIBLE_FATAL_INVARIANT(removed.is_some() == is_held);
-            if (is_held) {
-                model.update(Index<Capacity>::check(index_of(probe)).expect("an index below the capacity"),
-                             [&removed, &live, &retired, largest](SlotModel& entry) noexcept {
-                                 CRUCIBLE_FATAL_INVARIANT(std::move(removed).expect("the key is live") == entry.value);
-                                 entry.is_live = false;
-                                 --live;
-                                 if (entry.generation == largest) {
-                                     entry.is_retired = true;
-                                     ++retired;
-                                 }
-                             });
+            for (Key const key : probe) {
+                auto removed = map.remove(key);
+                CRUCIBLE_FATAL_INVARIANT(removed.is_some() == is_held);
+                if (is_held) {
+                    model.update(Index<Capacity>::check(index_of(key)).expect("an index below the capacity"),
+                                 [&removed, &live, &retired, largest](SlotModel& entry) noexcept {
+                                     CRUCIBLE_FATAL_INVARIANT(std::move(removed).expect("the key is live")
+                                                              == entry.value);
+                                     entry.is_live = false;
+                                     --live;
+                                     if (entry.generation == largest) {
+                                         entry.is_retired = true;
+                                         ++retired;
+                                     }
+                                 });
+                }
             }
         } else {
-            bool const is_held = model_holds(probe);
-            auto found = map.get(probe);
-            CRUCIBLE_FATAL_INVARIANT(found.is_some() == is_held);
-            if (is_held) {
-                std::uint64_t const held = *std::move(found).expect("the key is live");
-                CRUCIBLE_FATAL_INVARIANT(held
-                                         == model.at(Index<Capacity>::check(index_of(probe)).expect("below")).value);
+            for (Key const key : probe) {
+                auto found = map.get(key);
+                CRUCIBLE_FATAL_INVARIANT(found.is_some() == is_held);
+                if (is_held) {
+                    std::uint64_t const held = *std::move(found).expect("the key is live");
+                    CRUCIBLE_FATAL_INVARIANT(held
+                                             == model.at(Index<Capacity>::check(index_of(key)).expect("below")).value);
+                }
             }
         }
         CRUCIBLE_FATAL_INVARIANT(map.size() == live && map.is_empty() == (live == 0));
@@ -431,7 +539,7 @@ template <class Generation, std::uint32_t Capacity>
                 ++at;
             }
             std::uint64_t const expected = model.at(Index<Capacity>::check(at).expect("below the capacity")).value;
-            CRUCIBLE_FATAL_INVARIANT(index_of(key) == at && model_holds(key));
+            CRUCIBLE_FATAL_INVARIANT(index_of(key) == at && model_holds(key.word().raw()));
             CRUCIBLE_FATAL_INVARIANT(*map.get(key).expect("the key is live") == expected);
             ++at;
             ++walked;
@@ -455,7 +563,7 @@ int main() {
     test_insert_get_remove();
     test_full_map();
     test_linear_values();
-    test_forged_keys();
+    test_admitted_words();
     test_generation_wrap_retires_the_slot();
     test_walk_in_slot_order();
     test_ref_survives_inserts();
@@ -463,6 +571,9 @@ int main() {
     test_each_value_ends_once_in_slot_order();
     test_moves();
     test_member_map();
+    test_key_of_second_object_of_member_map();
+    test_key_of_second_map_of_one_site();
+    test_stale_key_of_ended_slots();
     test_refusals(test);
     test_map_agrees_with_the_model();
     return 0;

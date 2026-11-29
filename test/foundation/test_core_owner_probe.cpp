@@ -600,7 +600,8 @@ struct SlotMapProbe {
         {
             Holder source{};
             fill_probe_map(source.child, 2);
-            Owner::key_type const first{std::uint64_t{1} << 32};
+            Owner::key_type const first = source.child.admit(Owner::key_type::word_type{std::uint64_t{1} << 32})
+                                              .expect("the first slot of the map holds a value");
             Holder target{};
             target.child = static_cast<Owner&&>(through(source.child));
             CRUCIBLE_FATAL_INVARIANT(target.child.size() == 2 && target.child.get(first).is_some());

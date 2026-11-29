@@ -5597,24 +5597,35 @@ foundation_neg_compile_test(neg_core_packed_word_low_bits_tag_of_no_field
   "no matching function for call to .*with_low_bits<Other>\\(uint8_t\\)."
   "NamesOneField<Tag, Fields \\.\\.\\.>.*\\[with Tag = Other")
 
-# A SlotMap gives each value a key of its slot and its generation, refuses a
-# stale, a forged or a removed key, retires a slot at the wrap of its
-# generation, walks its values in the order of the slots, and agrees with a
-# model of the slots under random inserts, removes and reads.
+# A SlotMap gives each value a key of its map, its slot and its generation,
+# gives no value for a key of a second map of its type, for a key of slots
+# that ended and for a removed key, admits a word from outside only when the
+# word names a value, retires a slot at the wrap of its generation, walks its
+# values in the order of the slots, and agrees with a model of the slots under
+# random inserts, removes and reads.
 foundation_test(test_core_slot_map)
 
 # A SlotMap takes the key of its own domain and no number, does not copy, and
 # its mint takes the allocation capability, a value that moves with no throw
 # and a word of a generation of at most 32 bits.
 foundation_neg_compile_test(neg_core_slot_map_key_of_other_domain
-  "no matching function for call to .foundation::core::SlotMap<int, HandleTag, foundation::core::<lambda\\(\\)>, unsigned int>::get\\(const foundation::core::Id<foundation::core::SlotDomain<OtherTag, "
-  "SlotDomain<OtherTag, foundation::core::<lambda\\(\\)> >")
+  "no matching function for call to .foundation::core::SlotMap<int, HandleTag, foundation::core::<lambda\\(\\)>, unsigned int>::get\\(const foundation::core::SlotKey<OtherTag, "
+  "cannot convert .key. \\(type .const foundation::core::SlotKey<OtherTag, foundation::core::<lambda\\(\\)> >.\\) to type .foundation::core::SlotKey<HandleTag, ")
 # Two maps of one domain from two calls of the mint: each call gives its own
 # brand, so the key of one does not compile against the other.  A caller that
 # names a brand of its own is refused by the pack of the mint.
 foundation_neg_compile_test(neg_core_slot_map_key_of_other_map
-  "cannot convert .Id<SlotDomain<"
+  "cannot convert .SlotKey<"
   "remove\\(foundation::core::SlotKey<Tag, Brand>\\)")
+# Only a map builds a key.  The one constructor of a key takes the identity of
+# a map, so a word alone builds none.  A key holds a byte seal, so it is not
+# bit valid, and the bit cast of the Scalar family builds none from bytes.
+foundation_neg_compile_test(neg_core_slot_map_key_forged_from_word
+  "no matching function for call to .foundation::core::SlotKey<HandleTag, foundation::core::<lambda\\(\\)> >::SlotKey\\(<brace-enclosed initializer list>\\)."
+  "constexpr foundation::core::SlotKey<Tag, Brand>::SlotKey\\(foundation::core::SlotMapIdentity, foundation::core::SlotWord<Tag, Brand>\\)")
+foundation_neg_compile_test(neg_core_slot_map_key_bit_cast
+  "no matching function for call to .bit_cast<Key>\\(TwoWords\\)."
+  "required for the satisfaction of .BitValid<To>. \\[with To = foundation::core::SlotKey<HandleTag, ")
 foundation_neg_compile_test(neg_core_slot_map_named_brand
   "no matching function for call to .mint_slot_map<int, HandleTag, uint32_t, HeldBrand>\\(foundation::core::Alloc,"
   "the expression .sizeof \\.\\.\\. \\(Refused \\.\\.\\.\\) == 0 \\[with Refused = \\{HeldBrand\\}\\]. evaluated to .false.")

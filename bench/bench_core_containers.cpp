@@ -487,18 +487,21 @@ template <class Log>
     auto map = fixy::mint_slot_map<std::uint32_t, BenchHandleTag>(
         kAlloc, fixy::Quantity<fixy::unit::Element, std::uint32_t>{static_cast<std::uint32_t>(kOperations)});
     using Key = decltype(map)::key_type;
-    fixy::FixedArray<std::uint64_t, kOperations> keys{};
-    for (fixy::Index<kOperations> const index : keys.indices()) {
-        std::uint64_t const key =
-            map.insert(static_cast<std::uint32_t>(index.raw())).expect("the map has a free slot").raw();
-        keys.set(index, key);
+    // A key has no default value, so each element of the array starts as the
+    // key of the first value.  The key at each index is the key of the value
+    // of that index.
+    Key const first = map.insert(0).expect("the map has a free slot");
+    auto keys = fixy::mint_fixed_heap_array<Key, kOperations>(kAlloc, first);
+    for (std::size_t number = 1; number != kOperations; ++number) {
+        keys.set(fixy::Index<kOperations>::check(number).expect("the number is below the count of the keys"),
+                 map.insert(static_cast<std::uint32_t>(number)).expect("the map has a free slot"));
     }
     return SlotReports{
         .get = bench::run("SlotMap get",
                           [&] {
                               std::uint32_t sum = 0;
                               for (fixy::Index<kOperations> const position : positions) {
-                                  for (auto const found : map.get(Key{keys.at(position)})) {
+                                  for (auto const found : map.get(keys.at(position))) {
                                       sum += *found;
                                   }
                               }
@@ -507,9 +510,8 @@ template <class Log>
         .remove_insert = bench::run("SlotMap remove and insert",
                                     [&] {
                                         for (fixy::Index<kOperations> const position : positions) {
-                                            for (std::uint32_t const value : map.remove(Key{keys.at(position)})) {
-                                                keys.set(position,
-                                                         map.insert(value).expect("the remove freed a slot").raw());
+                                            for (std::uint32_t const value : map.remove(keys.at(position))) {
+                                                keys.set(position, map.insert(value).expect("the remove freed a slot"));
                                             }
                                         }
                                         bench::do_not_optimize(map);

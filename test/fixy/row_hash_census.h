@@ -1449,6 +1449,12 @@ inline constexpr StatedZero kZeros[] = {
      "values hold"},
     {^^::foundation::core::SlotDomain,
      "the domain of the keys of a slot map: an empty tag that names a tag and a brand, and no value of it exists"},
+    {^^::foundation::core::SlotKey,
+     "the key of one value of a slot map: the run-time identity of the map and the word of a slot, so it changes from "
+     "run to run and is never a value in a kernel signature"},
+    {^^::foundation::core::SlotMapIdentity,
+     "the run-time identity of the slots of one slot map: a word of the identity counter of the process, so it "
+     "changes from run to run and is never a value in a kernel signature"},
     {^^::foundation::core::SlotWalk,
      "a walk over the values of a slot map: it borrows the map, lives inside the loop, and is never a value in a "
      "signature"},

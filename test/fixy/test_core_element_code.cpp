@@ -290,14 +290,21 @@ void take_step(Step& step) noexcept {
             for (Mapped const& value : ::fixy::as_const(reached_map()))
                 is_ended_element_seen = is_ended_element_seen || !value.is_live();
             return;
+        // The code holds the word of the key, and the map gives the key of a
+        // word only while the slot of the word holds its value.
         case Step::Get:
             ++reads_of_an_owner;
-            is_ended_element_seen =
-                is_ended_element_seen || ::fixy::as_const(reached_map()).get(Map::key_type{reached_key_word}).is_some();
+            for (Map::key_type const reached :
+                 ::fixy::as_const(reached_map()).admit(Map::key_type::word_type{reached_key_word})) {
+                is_ended_element_seen = is_ended_element_seen || ::fixy::as_const(reached_map()).get(reached).is_some();
+            }
             return;
         case Step::Remove:
             ++reads_of_an_owner;
-            if (reached_map().remove(Map::key_type{reached_key_word}).is_some()) ++values_taken_by_the_code;
+            for (Map::key_type const reached :
+                 ::fixy::as_const(reached_map()).admit(Map::key_type::word_type{reached_key_word})) {
+                if (reached_map().remove(reached).is_some()) ++values_taken_by_the_code;
+            }
             return;
         case Step::Insert:
             ++reads_of_an_owner;
@@ -316,7 +323,7 @@ void run_map_door(bool is_insert, Step at_end, Step at_move) {
     reached_map() = make_map();
     static_cast<void>(insert_value());
     Map::key_type const key = insert_value();
-    reached_key_word = key.raw();
+    reached_key_word = key.word().raw();
     step_at_end = at_end;
     step_at_move = at_move;
     if (is_insert) {

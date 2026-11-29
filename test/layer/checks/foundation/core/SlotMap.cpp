@@ -45,12 +45,39 @@ template <class T, class Generation = std::uint32_t>
 using HandleMap = SlotMap<T, HandleTag, MapBrand, Generation>;
 using HandleKey = SlotKey<HandleTag, MapBrand>;
 
-// A key is one word, and an Option of a key has the size of the word.  A map
-// holds three pointers and four counts, moves, and does not copy.  Its state
-// is an owner state of the core.
-static_assert(sizeof(HandleKey) == sizeof(std::uint64_t));
-static_assert(sizeof(Option<HandleKey>) == sizeof(std::uint64_t));
-static_assert(sizeof(HandleMap<int>) == 3 * sizeof(void*) + 4 * sizeof(std::uint32_t));
+using HandleWord = SlotWord<HandleTag, MapBrand>;
+
+// A key is two words: the identity of its map and the word of its slot.  An
+// Option of a key has the size of the key.  The word of a key is one word,
+// and so is an Option of it.  A map holds three pointers, four counts and its
+// identity, moves, and does not copy.  Its state is an owner state of the
+// core.
+static_assert(sizeof(HandleKey) == 2 * sizeof(std::uint64_t) && alignof(HandleKey) == alignof(std::uint64_t));
+static_assert(sizeof(Option<HandleKey>) == sizeof(HandleKey));
+static_assert(sizeof(HandleWord) == sizeof(std::uint64_t) && sizeof(Option<HandleWord>) == sizeof(std::uint64_t));
+static_assert(std::is_same_v<HandleKey::word_type, HandleWord>);
+static_assert(sizeof(SlotMapIdentity) == sizeof(std::uint64_t) && std::is_trivially_copyable_v<SlotMapIdentity>);
+static_assert(SlotMapIdentity{} == SlotMapIdentity{} && !(SlotMapIdentity::of_no_map() == SlotMapIdentity{}));
+static_assert(sizeof(HandleMap<int>) == 3 * sizeof(void*) + 4 * sizeof(std::uint32_t) + sizeof(SlotMapIdentity));
+
+// Only a map builds a key: no word, no number, no pair of words and no
+// identity with a word builds one, and a key has no default value.  The seal
+// makes a key not trivially copyable, so std::bit_cast builds none from
+// bytes.  The ABI still passes a key in registers.  A key compares with ==
+// and has no order (the identity of a map).  Its word has an order.
+static_assert(!std::is_default_constructible_v<HandleKey>);
+static_assert(!std::is_constructible_v<HandleKey, HandleWord> && !std::is_constructible_v<HandleKey, std::uint64_t>);
+static_assert(!std::is_constructible_v<HandleKey, std::uint64_t, std::uint64_t>
+              && !std::is_constructible_v<HandleKey, SlotMapIdentity, HandleWord>);
+static_assert(!std::is_trivially_copyable_v<HandleKey> && TrivialCopyShape<HandleKey>);
+template <class Value>
+concept ComparesEqual = requires(Value const& left, Value const& right) {
+    { left == right } noexcept -> std::same_as<bool>;
+};
+template <class Value>
+concept HasOrder = requires(Value const& left, Value const& right) { left <=> right; };
+static_assert(ComparesEqual<HandleKey> && !HasOrder<HandleKey>);
+static_assert(ComparesEqual<HandleWord> && HasOrder<HandleWord>);
 
 // A map of a value whose move or end can be code of a caller holds one more word,
 // the count of the doors that run that code.  A map of an owner on the core, which
@@ -88,6 +115,18 @@ static_assert(!Gets<HandleMap<int>, SlotKey<HandleTag, OtherMapBrand>>
 static_assert(!Gets<HandleMap<int>, std::uint64_t> && !Gets<HandleMap<int>, Id<HandleTag, std::uint32_t>>);
 static_assert(Gets<HandleMap<int> const, HandleKey> && !Removes<HandleMap<int> const, HandleKey>);
 
+// get and remove take no word of a key.  admit takes the word of the domain
+// and the brand of the map, gives an Option of the key, and takes no number,
+// no key and no word of a different domain or brand.
+template <class Map, class Word>
+concept Admits = requires(Map const& map, Word word) {
+    { map.admit(word) } noexcept -> std::same_as<Option<typename Map::key_type>>;
+};
+static_assert(!Gets<HandleMap<int>, HandleWord> && !Removes<HandleMap<int>, HandleWord>);
+static_assert(Admits<HandleMap<int>, HandleWord> && !Admits<HandleMap<int>, std::uint64_t>);
+static_assert(!Admits<HandleMap<int>, HandleKey> && !Admits<HandleMap<int>, SlotWord<OtherTag, MapBrand>>);
+static_assert(!Admits<HandleMap<int>, SlotWord<HandleTag, OtherMapBrand>>);
+
 // A read, an insert and a walk of a temporary map are refused.
 template <class Map>
 concept GetsFromTemporary = requires(HandleKey key) { std::declval<Map>().get(key); };
@@ -97,6 +136,9 @@ template <class Map>
 concept WalksTemporary = requires { std::declval<Map>().begin(); };
 template <class Map>
 concept WalksKeysOfTemporary = requires { std::declval<Map>().keys(); };
+template <class Map>
+concept AdmitsIntoTemporary = requires(HandleWord word) { std::declval<Map>().admit(word); };
+static_assert(!AdmitsIntoTemporary<HandleMap<int>> && !AdmitsIntoTemporary<HandleMap<int> const>);
 static_assert(!GetsFromTemporary<HandleMap<int>> && !GetsFromTemporary<HandleMap<int> const>);
 static_assert(!InsertsIntoTemporary<HandleMap<int>> && !WalksTemporary<HandleMap<int>>);
 static_assert(!WalksKeysOfTemporary<HandleMap<int>> && !WalksKeysOfTemporary<HandleMap<int> const>);
@@ -145,8 +187,10 @@ static_assert(are_brands_of_two_mints_apart());
 
 // The surface of the map and its walk is closed over the shared verbs and
 // the names of the family.
-inline constexpr TextView slot_map_names{"element_type key_type insert remove is_empty expect_empty capacity keys"};
+inline constexpr TextView slot_map_names{"element_type key_type insert remove is_empty expect_empty capacity keys "
+                                         "admit word_type word"};
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleMap<int>);
+CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleKey);
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleMap<LinearToken, std::uint8_t>);
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, SlotWalk<int const, std::uint32_t, HandleKey>);
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, SlotCursor<int, std::uint32_t, int&>, CursorProtocol);

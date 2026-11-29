@@ -294,6 +294,7 @@ using ::foundation::core::SegmentPrefix;
 using ::foundation::core::shares_bytes;
 using ::foundation::core::SlotKey;
 using ::foundation::core::SlotMap;
+using ::foundation::core::SlotWord;
 using ::foundation::core::SmallList;
 using ::foundation::core::split_at;
 using ::foundation::core::split_chunks;
