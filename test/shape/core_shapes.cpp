@@ -967,9 +967,8 @@ using ShapeKinds =
 }
 
 // get of a SlotMap: the compare of the identity of the key with the identity
-// of the map, the compare of the index with the used slots, the test of the
-// low bit of the generation of the key, the load of the generation of the
-// slot, its compare with the key, and the load of the value.
+// of the map, the compare of the index with the used slots, the load of the
+// generation of the slot, its compare with the key, and the load of the value.
 [[gnu::used]] std::uint32_t slot_map_get(fixy::SlotMap<std::uint32_t, ShapeHandleTag, ShapeMapBrand> const& map,
                                          fixy::SlotKey<ShapeHandleTag, ShapeMapBrand> key) noexcept {
     std::uint32_t value = 0;
@@ -2602,8 +2601,7 @@ struct RawSlotKey final {
     if (index >= map.used) {
         return 0;
     }
-    std::uint32_t const generation = map.generations[index];
-    if ((key.word >> 32) != generation || (generation & 1u) == 0) {
+    if ((key.word >> 32) != map.generations[index]) {
         return 0;
     }
     return map.values[index];

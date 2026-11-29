@@ -445,6 +445,85 @@ void test_stale_key_of_ended_slots() {
     CRUCIBLE_FATAL_INVARIANT(*first.map.get(live).expect("the key is live") == 6);
 }
 
+// A class with a map of a member tag and the capacity of its constructor, so
+// two objects hold maps of one type with different counts of slots.  The
+// generation is one byte, so a slot retires after 128 values.
+struct SizedTable {
+    struct[[= ::foundation::brand::arena_member_brand{}]] MapTag final {};
+    using Key = ::foundation::core::SlotKey<HandleTag, MapTag>;
+    ::foundation::core::SlotMap<int, HandleTag, MapTag, std::uint8_t> map;
+    explicit SizedTable(Capacity capacity) noexcept
+        : map{::foundation::core::mint_member_slot_map<int, HandleTag, MapTag, std::uint8_t>(kAlloc, capacity)} {}
+};
+
+// get and remove read a key as a fact of its map: they do not test the low
+// bit of its generation.  Each case in which the slot of a key holds no value
+// of the key: the slot is free after the remove of the value, the slot holds
+// the next value, the slot retired, the map took the slots of a second map,
+// and the slots went to a second holder.
+void test_keys_after_each_change_of_their_slots() {
+    using Key = SizedTable::Key;
+    SizedTable first{Capacity{8}};
+    SizedTable second{Capacity{1}};
+    Key const removed = first.map.insert(10).expect("the map has a free slot");
+    static_cast<void>(first.map.insert(11).expect("the map has a free slot"));
+    static_cast<void>(first.map.insert(12).expect("the map has a free slot"));
+    static_cast<void>(first.map.insert(13).expect("the map has a free slot"));
+    static_cast<void>(first.map.insert(14).expect("the map has a free slot"));
+    Key const high = first.map.insert(15).expect("the map has a free slot");
+    Key const small = second.map.insert(20).expect("the map has a free slot");
+    CRUCIBLE_FATAL_INVARIANT(index_of(high) == 5 && index_of(small) == 0);
+
+    // The slot of the key is free, with an even generation.
+    CRUCIBLE_FATAL_INVARIANT(first.map.remove(removed).expect("the key is live") == 10);
+    CRUCIBLE_FATAL_INVARIANT(first.map.get(removed).is_none() && first.map.remove(removed).is_none());
+    // The slot holds the next value, with the next odd generation.
+    Key const reused = first.map.insert(16).expect("the map has a free slot");
+    CRUCIBLE_FATAL_INVARIANT(index_of(reused) == 0 && generation_of(reused) == 3);
+    CRUCIBLE_FATAL_INVARIANT(first.map.get(removed).is_none() && first.map.remove(removed).is_none());
+    CRUCIBLE_FATAL_INVARIANT(*first.map.get(reused).expect("the key is live") == 16 && first.map.size() == 6);
+
+    // The slot retires at the wrap of its generation, with the generation
+    // zero.  No key of the slot finds a value, and the first key of the slot
+    // has the generation 1 again in no later value.
+    Key last = reused;
+    for (int turn = 0; turn < 126; ++turn) {
+        static_cast<void>(first.map.remove(last).expect("the key is live"));
+        last = first.map.insert(100 + turn).expect("the map has a free slot");
+        CRUCIBLE_FATAL_INVARIANT(index_of(last) == 0);
+    }
+    CRUCIBLE_FATAL_INVARIANT(generation_of(last) == 255);
+    static_cast<void>(first.map.remove(last).expect("the key is live"));
+    CRUCIBLE_FATAL_INVARIANT(first.map.get(last).is_none() && first.map.get(removed).is_none());
+    CRUCIBLE_FATAL_INVARIANT(first.map.get(reused).is_none() && first.map.remove(last).is_none());
+    Key const fresh = first.map.insert(17).expect("the map has a free slot");
+    CRUCIBLE_FATAL_INVARIANT(index_of(fresh) == 6 && first.map.get(removed).is_none() && first.map.size() == 6);
+
+    // A key of a map with six used slots on a map of one slot.
+    CRUCIBLE_FATAL_INVARIANT(second.map.get(high).is_none() && second.map.remove(high).is_none());
+    CRUCIBLE_FATAL_INVARIANT(second.map.get(fresh).is_none() && first.map.get(small).is_none());
+
+    // The slots go to a second holder with their identity, and each key
+    // follows its slots: a live key finds its value there, and a stale key
+    // finds none.
+    SizedTable third{Capacity{0}};
+    CRUCIBLE_FATAL_INVARIANT(third.map.get(high).is_none() && third.map.remove(high).is_none());
+    third.map = std::move(first.map);
+    CRUCIBLE_FATAL_INVARIANT(*third.map.get(high).expect("the key is live") == 15 && third.map.size() == 6);
+    CRUCIBLE_FATAL_INVARIANT(third.map.get(removed).is_none() && third.map.get(last).is_none());
+    CRUCIBLE_FATAL_INVARIANT(third.map.remove(fresh).expect("the key is live") == 17);
+    CRUCIBLE_FATAL_INVARIANT(third.map.get(fresh).is_none() && third.map.get(small).is_none());
+
+    // The holder takes the slots of the small map, and the six slots end.
+    // No key of the ended slots finds a value, also not a key of the first
+    // slot, and the key of the small map finds its value.
+    third.map = std::move(second.map);
+    CRUCIBLE_FATAL_INVARIANT(third.map.get(high).is_none() && third.map.remove(high).is_none());
+    CRUCIBLE_FATAL_INVARIANT(third.map.get(reused).is_none() && third.map.get(removed).is_none());
+    CRUCIBLE_FATAL_INVARIANT(third.map.remove(small).expect("the key is live") == 20 && third.map.is_empty());
+    CRUCIBLE_FATAL_INVARIANT(third.map.get(small).is_none() && third.map.remove(small).is_none());
+}
+
 void test_refusals(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
@@ -628,6 +707,7 @@ int main() {
     test_key_of_second_object_of_member_map();
     test_key_of_second_map_of_one_site();
     test_stale_key_of_ended_slots();
+    test_keys_after_each_change_of_their_slots();
     test_refusals(test);
     test_map_agrees_with_the_model();
     return 0;

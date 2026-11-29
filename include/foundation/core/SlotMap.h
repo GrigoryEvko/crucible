@@ -664,11 +664,19 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // value.  The compare of the identity comes first: a key of a different
     // map, and a key of slots that ended, gives false with no read of a slot.
     // A map with no slots has the identity of no slots, which no key holds.
+    // The generation of a key is odd (the invariant of SlotKey), so a slot
+    // with the generation of the key holds a value, and this door does not
+    // test the low bit.  A free slot and a retired slot have an even
+    // generation, which no key has.
     [[nodiscard]] constexpr bool holds_(SlotKey<Tag, Brand> const& key) const noexcept {
         if (!(key.map_ == this->state_.identity)) {
             return false;
         }
-        return names_value_(key.word_);
+        std::uint32_t const index = detail::slot_index_of_(key.word_.raw());
+        if (index >= this->state_.used) {
+            return false;
+        }
+        return detail::slot_generation_of_(key.word_.raw()) == this->state_.generations[index];
     }
 
     // The value of a slot that holds_ or names_value_ admitted.  The used
