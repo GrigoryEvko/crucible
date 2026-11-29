@@ -1,6 +1,8 @@
 // Tests of CallRef of foundation/core/CallRef.h: a call through a lambda, a
 // function and a member function, the result of each form, and an argument
-// of a type that cannot move.
+// of a type that cannot move.  A test of ErasedAddress pins the one form of
+// static storage that the rule view-escape admits: a const erased address
+// with a constant initializer that names an object of static storage.
 
 #include <foundation/core/CallRef.h>
 
@@ -115,6 +117,20 @@ void test_walk_of_a_deep_chain() {
     CRUCIBLE_FATAL_INVARIANT(call_ref() == 6);
 }
 
+// An object of static storage, and a const erased address of it with a
+// constant initializer.  The object lives as long as the address, so the rule
+// view-escape admits the static address.
+int static_count = 11;
+constexpr ::foundation::core::ErasedAddress static_count_address =
+    ::foundation::core::mint_erased_address(static_count);
+
+// The const static address gives the static object back.
+void test_static_address_of_static_object() {
+    CRUCIBLE_FATAL_INVARIANT(static_count_address.restore<int>() == 11);
+    static_count_address.restore<int>() = 12;
+    CRUCIBLE_FATAL_INVARIANT(static_count == 12);
+}
+
 }  // namespace
 
 int main() {
@@ -125,5 +141,6 @@ int main() {
     test_two_words();
     test_walk_ends_on_a_cycle();
     test_walk_of_a_deep_chain();
+    test_static_address_of_static_object();
     return 0;
 }

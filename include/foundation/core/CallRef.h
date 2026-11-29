@@ -31,10 +31,15 @@
 //     in a member of an object that the frame holds.  A function, as of<>
 //     gives it, has no object, so it never dangles.
 //
+//     A CallRef holds an erased address, which is a borrow, so no object of
+//     static or thread storage duration holds a CallRef (the erased
+//     address).  A const object whose constant initializer names only
+//     objects of static storage, such as a CallRef of a function, passes.
+//
 //     What stays open, stated rather than implied: a member of an object
-//     that outlives the callable can still hold a CallRef, and a call
-//     through it then reads an object that ended.  The holder keeps the
-//     callable alive while a CallRef of it can run.
+//     of automatic storage that outlives the callable can still hold a
+//     CallRef, and a call through it then reads an object that ended.  The
+//     holder keeps the callable alive while a CallRef of it can run.
 //
 // Scope brand
 //     A CallRef erases the type of its callable, so its own type names no
@@ -61,6 +66,7 @@
 // scope brand reads the type by reflection.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Ref.h>
 
 #include <cstddef>
@@ -197,7 +203,21 @@ template <class T>
 //   gives, is undefined.  The seal refuses std::bit_cast and a lifetime start
 //   over bytes, so no address comes from bytes, and the ABI still passes the
 //   address in one register.
-class [[nodiscard]] ErasedAddress final {
+//
+//   An erased address is a borrow of its object, as a View is.  It states
+//   refers{} of foundation/Transfer.h with no target, because its type erases
+//   the type of the object.  So the rule view-escape of the quarantine plugin
+//   refuses an object of static or thread storage duration that holds an
+//   erased address (the kind static-borrow), also inside a CallRef or a
+//   class that holds one.  Such an object lives past each frame, and code that
+//   runs after the end of the object, or inside a frame of its owner, could
+//   reach the object through it.  A const object whose constant initializer
+//   names only objects of static storage passes.  The store check of a frame
+//   body, the walk of the transfer properties and HoldsNoBorrow read an erased
+//   address as a borrow with no target, as they read a pointer to void.  The
+//   walk of an erased object of foundation/core/Frame.h reads the pointer to
+//   void of the erased address.
+class [[nodiscard]][[= ::foundation::transfer::refers{}]] ErasedAddress final {
     void* address_ = nullptr;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 

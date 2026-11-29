@@ -4114,6 +4114,40 @@ foundation_neg_compile_test(neg_core_erased_address_of_bytes
 foundation_neg_compile_test(neg_core_erased_address_of_const
   "no matching function for call to .mint_erased_address\\(const int&\\)."
   "required for the satisfaction of .ErasableObject<T>. \\[with T = const int\\]")
+# An erased address is a borrow of its object, so no object of static or
+# thread storage duration holds one (the kind static-borrow of the rule
+# view-escape).  Each fixture reaches an object through such a static after
+# the end of the object, or inside a frame of its owner.
+foundation_neg_compile_test(neg_core_erased_address_in_static_after_frame
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_address"
+  "neg_core_erased_address_in_static_after_frame.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_erased_address_in_thread_local_after_frame
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_address"
+  "neg_core_erased_address_in_thread_local_after_frame.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_erased_address_in_static_reaches_walked_map
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_table"
+  "neg_core_erased_address_in_static_reaches_walked_map.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_erased_address_in_static_opens_second_frame
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_holder"
+  "neg_core_erased_address_in_static_opens_second_frame.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_erased_address_in_static_refills_its_box
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_box"
+  "neg_core_erased_address_in_static_refills_its_box.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_erased_address_in_function_static
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::read_first_seen\\(\\)::kept_first"
+  "neg_core_erased_address_in_function_static.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_erased_address_in_static_member
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_holder"
+  "neg_core_erased_address_in_static_member.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_erased_address_in_static_option
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_option"
+  "neg_core_erased_address_in_static_option.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_call_ref_in_static_of_local_closure
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::read_first_value\\(\\)::kept_call"
+  "neg_core_call_ref_in_static_of_local_closure.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_erased_address_in_const_static_mutable_member
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_holder"
+  "neg_core_erased_address_in_const_static_mutable_member.cpp:[0-9]+:[0-9]+: error")
 foundation_neg_compile_test(neg_core_link_const_writes
   "conversion from .Ref<const \\{anonymous\\}::Node,\\[\\.\\.\\.\\]>. to non-scalar type .Ref<\\{anonymous\\}::Node,\\[\\.\\.\\.\\]>. requested"
   "neg_core_link_const_writes.cpp:[0-9]+:[0-9]+: error")
