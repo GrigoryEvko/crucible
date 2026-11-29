@@ -1,9 +1,10 @@
 // A call through a reference that writes a holder can move an owner member out
 // into its result, as take() does.  A View of the storage then reads the result,
-// so it is stale after the end of the result: a holder class of the plant (31), a
-// discarded result of its take() (38), and a holder Keyed of a MaskedArray (48).
+// so it is stale after the end of the result: a holder class of the plant (31) and
+// a discarded result of its take() (38).  A holder Keyed lends its View only in a
+// body, so the type refuses that route for it (the fixture
+// neg_core_keyed_view_kept_past_take).
 #include <foundation/core/Array.h>
-#include <foundation/core/Keyed.h>
 #include <foundation/effects/Effect.h>
 
 #include <utility>
@@ -13,7 +14,6 @@ namespace planted {
 namespace fc = ::foundation::core;
 
 using Alloc = ::foundation::effects::Alloc;
-struct TableBrand final {};
 
 struct Holder {
     fc::HeapArray<int> storage_;
@@ -35,16 +35,6 @@ int read_after_a_discarded_result(Alloc alloc) noexcept {
     Holder holder{fc::mint_heap_array<int>(alloc, 8, 1)};
     fc::View<int const> const before = holder.view();
     static_cast<void>(holder.take());
-    return *before.get(3).expect("the View holds 8 elements");
-}
-
-int read_after_the_end_of_a_keyed_array(Alloc alloc) noexcept {
-    fc::Keyed<fc::MaskedArray<int>, TableBrand> table{fc::mint_masked_array<int>(alloc, 8)};
-    fc::View<int const> const before = table.view();
-    {
-        fc::MaskedArray<int> const given = table.take();
-        static_cast<void>(given.size());
-    }
     return *before.get(3).expect("the View holds 8 elements");
 }
 

@@ -13,5 +13,5 @@ namespace core = ::foundation::core;
 int main() {
     auto first = core::mint_keyed(core::fixed_array_owner<int, 4>);
     auto second = std::move(first);
-    return second.at(core::index<0>());
+    return second.read(core::index<0>());
 }

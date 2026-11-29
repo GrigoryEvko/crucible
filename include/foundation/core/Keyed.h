@@ -77,9 +77,6 @@
 //   - A cast of a pointer to void that a variable keeps, and a cast of a
 //     pointer to member, are open: no type and no rule refuses a body that
 //     reaches its holder through one of them.
-//   - A read gives a borrow of the storage out of its call, and replace and
-//     take free that storage.  The reads take no key, and no type of this
-//     header ends such a borrow before the write.
 //   Three forms of a key stand beside the holder, and a holder closes none of
 //   them:
 //   - A keyed FixedArray and a keyed FixedHeapArray take the brand of their
@@ -91,15 +88,12 @@
 //   - A root door mints a key of a named brand.  Such a key opens no holder,
 //     because the brand of the key of a holder is private.
 //
-// Reads, with no key
-//   size(), view()      as the owner gives them: each element is const
-//   at_masked(key)      of a MaskedArray: the const element at
-//                       key & (count - 1)
-//   get(position)       of a HeapArray: an Option of a Ref of the const
-//                       element, with the code of get of the HeapArray, and
-//                       the loop `for (x : holder)`
-//   at(index)           of a FixedArray or of a FixedHeapArray: the const
-//                       element at a proven index
+// Borrows
+//   No door of a holder gives a borrow of its storage out of a call.  A value
+//   read gives a copy, and the read door with_view lends the View of the
+//   elements to a body that cannot reach the holder.  replace and take end the
+//   storage, and no View, Ref, cursor or reference of that storage lives at
+//   that time.  size() gives the count of the elements.
 //
 // Value reads and value writes, of an element that copies by its bytes
 //   read(position)      of a HeapArray, a FixedArray or a FixedHeapArray: an
@@ -520,72 +514,6 @@ public:
         return IndexRange<extent_>{};
     }
 
-    // The View of the const elements, as the owner gives it.  It borrows this
-    // holder.
-    [[nodiscard]] constexpr auto view() const& noexcept { return owner_.view(); }
-    void view() && = delete("a view of a temporary keyed holder points into storage that the full expression ends");
-    void
-    view() const&& = delete("a view of a temporary keyed holder points into storage that the full expression ends");
-
-    // The const element at key & (count - 1) of a MaskedArray, as at_masked
-    // of the array gives it.  Complexity: O(1).
-    [[nodiscard]] constexpr T const& at_masked(std::uint64_t key) const& noexcept
-        requires HoldsMaskedArray<Owner>
-    {
-        return owner_.at_masked(key);
-    }
-    void at_masked(std::uint64_t) && = delete("an element of a temporary keyed holder dangles at the end of the full "
-                                              "expression");
-    void at_masked(std::uint64_t) const&& = delete("an element of a temporary keyed holder dangles at the end of the "
-                                                   "full expression");
-
-    // The element at position of a HeapArray, for a read, as an Option of a
-    // Ref with the fresh brand of the call, or no value at or past the count:
-    // the body of get of the held HeapArray, one compare.  The read takes no
-    // View, so its code is the code of get of a HeapArray.  The pack refuses
-    // each explicit argument, and the result type holds the brand in
-    // undeducible_brand_t.
-    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-        requires HoldsHeapArray<Owner> && NamesNoArgument<Refused...>
-    [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
-    get(std::size_t position) const& noexcept {
-        return owner_.template element_of_<Fresh>(position);
-    }
-    void get(std::size_t) && = delete("an element of a temporary keyed holder dangles at the end of the full "
-                                      "expression");
-    void get(std::size_t) const&& = delete("an element of a temporary keyed holder dangles at the end of the full "
-                                           "expression");
-
-    // The loop `for (T const& element : holder)` of a HeapArray.
-    [[nodiscard]] constexpr ViewCursor<T const> begin() const& noexcept
-        requires HoldsHeapArray<Owner>
-    {
-        return owner_.begin();
-    }
-    [[nodiscard]] constexpr ViewCursor<T const> end() const& noexcept
-        requires HoldsHeapArray<Owner>
-    {
-        return owner_.end();
-    }
-    void begin() && = delete("a cursor of a temporary keyed holder points into storage that the full expression ends");
-    void end() && = delete("a cursor of a temporary keyed holder points into storage that the full expression ends");
-    void
-    begin() const&& = delete("a cursor of a temporary keyed holder points into storage that the full expression ends");
-    void
-    end() const&& = delete("a cursor of a temporary keyed holder points into storage that the full expression ends");
-
-    // The const element at a proven index of a FixedArray or of a
-    // FixedHeapArray.
-    [[nodiscard]] constexpr T const& at(index_type_ index) const& noexcept
-        requires HoldsFixedRun<Owner>
-    {
-        return owner_.at(index);
-    }
-    void at(index_type_) && = delete("an element of a temporary keyed holder dangles at the end of the full "
-                                     "expression");
-    void at(index_type_) const&& = delete("an element of a temporary keyed holder dangles at the end of the full "
-                                          "expression");
-
     // The element door of a MaskedArray: body gets the element at
     // key & (count - 1) in place, as T&, for the time of the call, and the
     // door gives the result of body.  The private slot door of the array runs
@@ -698,7 +626,7 @@ public:
     template <class Body>
         requires HoldsFixedRun<Owner>
     void with_mut(Body&& body) const& = delete("a const keyed holder lends no writer of its elements: read them "
-                                               "through view()");
+                                               "through with_view or a value read");
     template <class Body>
         requires HoldsFixedRun<Owner>
     void with_mut(Body&& body) && = delete("a frame door of a temporary keyed holder lends elements that the full "

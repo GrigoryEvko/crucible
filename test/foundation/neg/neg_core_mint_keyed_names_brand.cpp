@@ -15,5 +15,5 @@ struct HeldBrand final {};
 int main() {
     auto holder = ::foundation::core::mint_keyed<HeldBrand>(::foundation::core::fixed_array_owner<int, 4>);
     holder.with_mut([](auto run) noexcept { static_cast<void>(run.size()); });
-    return holder.at(::foundation::core::index<0>());
+    return holder.read(::foundation::core::index<0>());
 }

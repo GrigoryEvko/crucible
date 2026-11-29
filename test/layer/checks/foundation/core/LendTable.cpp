@@ -17,10 +17,11 @@
 //   MaskedArray       view, at_masked          none                            none         flow_kind       agrees
 //   FixedHeapArray    view, cursor, at         none                            none         flow_kind       agrees
 //   HeapText          view, cursor             none                            none         flow_kind       agrees
-//   Keyed, heap       view, cursor, get        replace, take                   none         flow_kind       open
-//   Keyed, masked     view, at_masked          replace, take                   none         flow_kind       open
-//   Keyed, fixed      view, at                 none (writes are in place)      none         flow_kind       agrees
-//   Keyed, fixed heap view, at                 none (writes are in place)      none         flow_kind       agrees
+//   Keyed, heap       nothing: with_view, read replace, take                   none         capture_gate    agrees
+//   Keyed, masked     nothing: with_view,      replace, take                   none         capture_gate    agrees
+//                     read_masked
+//   Keyed, fixed      nothing: with_view, read none (writes are in place)      none         capture_gate    agrees
+//   Keyed, fixed heap nothing: with_view, read none (writes are in place)      none         capture_gate    agrees
 //   FixedList         view, cursor, get        append, insert, set, exchange,  none         flow_kind       open
 //                                              remove, take_last, clear, drain
 //   SlotMap           get(key)                 insert, remove                  none         flow_kind       open
@@ -81,8 +82,8 @@
 //   them changes its pin in this file.
 //
 // Open rows
-//   A holder Keyed of a HeapArray or of a MaskedArray, and AlignedBytes, give
-//   a borrow out beside a door that frees the storage.  A SwissTableBuffer
+//   AlignedBytes gives a borrow out beside a door that frees the storage, and
+//   a holder Keyed, which has such doors, lends only in a body.  A SwissTableBuffer
 //   does the same: ctrl() and slots() give a View beside reset(), which gives
 //   the allocation back.  A FixedList gives a borrow out beside doors that end
 //   an element in storage that stays, and a SlotMap gives one beside remove,
@@ -240,36 +241,31 @@ static_assert(holds_row<FixedHeap>(LendClass::gives_out, StorageMark::bare, Lend
 static_assert(GivesView<Frozen> && GivesCursor<Frozen> && !GivesElement<Frozen> && !GivesMaskedElement<Frozen>);
 static_assert(holds_row<Frozen>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
-// A holder Keyed of a FixedArray gives a View and an element at a proven
-// index.  No door of it frees or moves its storage: the check file of
-// foundation/core/Keyed.h pins that it has no replace and no take.
-static_assert(GivesView<KeyedLine> && !GivesCursor<KeyedLine> && !GivesElement<KeyedLine>
-              && !GivesMaskedElement<KeyedLine>);
-static_assert(requires(KeyedLine const& line) { line.at(index<0>()); });
-static_assert(holds_row<KeyedLine>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
-
-// A holder Keyed of a FixedHeapArray gives the same two reads.  Its array does
-// not move and has no door that gives new storage, so its storage lives from
-// the build of the holder to its end.
-static_assert(GivesView<KeyedHeapLine> && !GivesCursor<KeyedHeapLine> && !GivesElement<KeyedHeapLine>
-              && !GivesMaskedElement<KeyedHeapLine>);
-static_assert(requires(KeyedHeapLine const& line) { line.at(index<0>()); });
-static_assert(is_keyed_owner<KeyedHeapLine> && !std::is_move_constructible_v<KeyedHeapLine>
-              && !std::is_move_assignable_v<KeyedHeapLine>);
-static_assert(holds_row<KeyedHeapLine>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
-
-// The open rows.  A holder Keyed carries the mark of a keyed owner.  The read
-// verbs of a holder of a heap array give a borrow out, and replace and take
-// free the storage below a View.
-static_assert(GivesView<KeyedWords> && GivesCursor<KeyedWords> && GivesElement<KeyedWords>
-              && !GivesMaskedElement<KeyedWords>);
+// A holder Keyed lends in a body.  It gives no borrow of its storage out of a
+// call: a value read gives a copy, and the read door with_view lends the View
+// to a body.  The gate of each door refuses a body that reaches the holder,
+// and the kind loan-key-static of the plugin holds the static route (the
+// step capture_gate).  So replace and take of the two heap kinds end no
+// storage below a borrow, and each row agrees.  A holder carries the mark of
+// a keyed owner.
+static_assert(!GivesBorrowOut<KeyedWords> && !GivesBorrowOut<KeyedTable> && !GivesBorrowOut<KeyedLine>
+              && !GivesBorrowOut<KeyedHeapLine>);
+static_assert(requires(KeyedLine const& line) { line.read(index<0>()); });
+static_assert(requires(KeyedHeapLine const& line) { line.read(index<0>()); });
+static_assert(requires(KeyedWords const& words) { words.read(std::size_t{0}); });
+static_assert(requires(KeyedTable const& table) { table.read_masked(std::uint64_t{0}); });
 static_assert(is_keyed_owner<KeyedWords> && is_keyed_owner<KeyedTable> && is_keyed_owner<KeyedLine>
               && !is_keyed_owner<Heap>);
-static_assert(holds_row<KeyedWords>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
-
-static_assert(GivesView<KeyedTable> && !GivesCursor<KeyedTable> && !GivesElement<KeyedTable>
-              && GivesMaskedElement<KeyedTable>);
-static_assert(holds_row<KeyedTable>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
+static_assert(is_keyed_owner<KeyedHeapLine> && !std::is_move_constructible_v<KeyedHeapLine>
+              && !std::is_move_assignable_v<KeyedHeapLine>);
+static_assert(holds_row<KeyedWords>(LendClass::lends_in_body, StorageMark::bare, LendStep::capture_gate,
+                                    LendRule::agrees));
+static_assert(holds_row<KeyedTable>(LendClass::lends_in_body, StorageMark::bare, LendStep::capture_gate,
+                                    LendRule::agrees));
+static_assert(holds_row<KeyedLine>(LendClass::lends_in_body, StorageMark::bare, LendStep::capture_gate,
+                                   LendRule::agrees));
+static_assert(holds_row<KeyedHeapLine>(LendClass::lends_in_body, StorageMark::bare, LendStep::capture_gate,
+                                       LendRule::agrees));
 
 // A FixedList gives its read verbs beside the doors that end an element.
 static_assert(GivesView<List> && GivesCursor<List> && GivesElement<List> && !GivesMaskedElement<List>);

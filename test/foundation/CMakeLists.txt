@@ -6731,9 +6731,9 @@ foundation_neg_compile_test(neg_core_keyed_moved
 foundation_neg_compile_test(neg_core_keyed_assigned
   "use of deleted function .foundation::core::Keyed<Owner, Brand>& foundation::core::Keyed<Owner, Brand>::operator=\\(foundation::core::Keyed<Owner, Brand>&&\\)"
   "a keyed holder does not move, so a body of a door finds no second holder of its storage")
-foundation_neg_compile_test(neg_core_keyed_get_of_temporary
-  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::get\\(std::size_t\\) &&"
-  "an element of a temporary keyed holder dangles at the end of the full expression")
+foundation_neg_compile_test(neg_core_keyed_read_door_of_temporary
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) &&"
+  "a read door of a temporary keyed holder lends elements that the full expression ends")
 foundation_neg_compile_test(neg_core_keyed_frame_of_const_holder
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) const &"
   "a const keyed holder lends no writer of its elements")

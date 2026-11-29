@@ -80,25 +80,18 @@ static_assert(!NamesHeapHolder<int const, alignof(int), CheckBrand>
 static_assert(!NamesHeapHolder<int, 3, CheckBrand> && !NamesMaskedHolder<int, 3, CheckBrand>);
 static_assert(!NamesHeapHolder<int, 1, CheckBrand> && NamesHeapHolder<int, 64, CheckBrand>);
 
-// The reads give const elements.
-static_assert(std::is_same_v<decltype(std::declval<Words&>().view()), View<int const>>);
-static_assert(std::is_same_v<decltype(std::declval<Line&>().view()), View<int const, 4>>);
-static_assert(std::is_same_v<decltype(std::declval<Table&>().at_masked(3)), int const&>);
-static_assert(std::is_same_v<decltype(std::declval<Line&>().at(index<2>())), int const&>);
-
-// Each owner kind has its own reads and its own doors.
+// No holder gives a borrow of its storage out of a call: no view(), get(),
+// at(), at_masked() and no cursor of a range loop, for each kind.
 template <class Holder>
-concept ReadsMasked = requires(Holder const& holder) { holder.at_masked(std::uint64_t{0}); };
-template <class Holder>
-concept ReadsPosition = requires(Holder const& holder) { holder.get(std::size_t{0}); };
-template <class Holder>
-concept ReadsIndex = requires(Holder const& holder) { holder.at(index<0>()); };
-template <class Holder>
-concept WalksElements = requires(Holder const& holder) { holder.begin(); };
-static_assert(ReadsMasked<Table> && !ReadsMasked<Words> && !ReadsMasked<Line>);
-static_assert(ReadsPosition<Words> && !ReadsPosition<Table> && !ReadsPosition<Line>);
-static_assert(ReadsIndex<Line> && !ReadsIndex<Words> && !ReadsIndex<Table>);
-static_assert(WalksElements<Words> && !WalksElements<Table> && !WalksElements<Line>);
+concept GivesBorrowOfStorage =
+    requires(Holder const& holder) { holder.view(); } || requires(Holder const& holder) { holder.get(std::size_t{0}); }
+    || requires(Holder const& holder) { holder.at(index<0>()); }
+    || requires(Holder const& holder) { holder.at_masked(std::uint64_t{0}); }
+    || requires(Holder const& holder) { holder.begin(); };
+static_assert(!GivesBorrowOfStorage<Words> && !GivesBorrowOfStorage<Table> && !GivesBorrowOfStorage<Line>);
+// The control: the owners of the holders give these reads.
+static_assert(GivesBorrowOfStorage<HeapArray<int>> && GivesBorrowOfStorage<MaskedArray<int>>
+              && GivesBorrowOfStorage<FixedArray<int, 4>>);
 
 // The value reads give a copy, and no borrow.  A position read gives an
 // Option of the copy, a read at a proven index or at a masked key gives the
@@ -349,7 +342,7 @@ static_assert(::foundation::transfer::Sendable<Words> && ::foundation::transfer:
         element += 10;
         return element;
     });
-    return third == 13 && line.at(index<0>()) == 1 && line.at(index<2>()) == 13 && line.size() == 4;
+    return third == 13 && line.read(index<0>()) == 1 && line.read(index<2>()) == 13 && line.size() == 4;
 }
 static_assert(writes_through_its_doors());
 
@@ -447,9 +440,10 @@ static_assert(!HoldsFixedRun<HeapArray<int>> && !HoldsFixedRun<MaskedArray<int>>
 
 // The reads and the doors of a holder of a FixedHeapArray are the reads and
 // the doors of a holder of a FixedArray, with the same gates.
-static_assert(std::is_same_v<decltype(std::declval<HeapLine&>().view()), View<int const, 4>>);
-static_assert(std::is_same_v<decltype(std::declval<HeapLine&>().at(index<2>())), int const&>);
-static_assert(ReadsIndex<HeapLine> && !ReadsMasked<HeapLine> && !ReadsPosition<HeapLine> && !WalksElements<HeapLine>);
+static_assert(std::is_same_v<decltype(std::declval<HeapLine const&>().read(index<2>())), int>);
+static_assert(CopiesIndex<HeapLine> && CopiesPosition<HeapLine> && !CopiesMasked<HeapLine>);
+static_assert(!GivesBorrowOfStorage<HeapLine> && GivesBorrowOfStorage<FixedHeapArray<int, 4>>);
+static_assert(LendsView<HeapLine, CountsRun> && !LendsView<HeapLine, GivesRun>);
 static_assert(LendsIndex<HeapLine, WriteWord> && LendsRun<HeapLine, WritesRun>);
 static_assert(!LendsPosition<HeapLine, WriteWord> && !LendsMasked<HeapLine, WriteWord>);
 static_assert(!LendsIndex<HeapLine const, WriteWord> && !LendsRun<HeapLine const, WritesRun>);
@@ -505,7 +499,7 @@ static_assert(noexcept(mint_keyed(fixed_array_owner<int, 4>)));
         element += 1;
         return element;
     });
-    return last == 7 && holder.at(index<0>()) == 2 && holder.at(index<1>()) == 4 && holder.size() == 3;
+    return last == 7 && holder.read(index<0>()) == 2 && holder.read(index<1>()) == 4 && holder.size() == 3;
 }
 static_assert(mints_and_writes());
 

@@ -1,6 +1,6 @@
-// get of a keyed holder of a HeapArray gives a Ref into the storage of the
-// holder.  A temporary holder ends at the end of the full expression, so get of
-// an rvalue holder does not compile.
+// The read door of a keyed holder of a HeapArray lends the View of the storage
+// of the holder to a body.  A temporary holder ends at the end of the full
+// expression, so the read door of an rvalue holder does not compile.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Keyed.h>
@@ -19,7 +19,7 @@ using Words = core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand>;
 
 int main() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    auto dangling = Words{core::mint_heap_array(alloc, 4, std::uint64_t{1})}.get(0);
-    static_cast<void>(dangling);
+    Words{core::mint_heap_array(alloc, 4, std::uint64_t{1})}.with_view(
+        [](core::View<std::uint64_t const> run) noexcept { return run.size(); });
     return 0;
 }

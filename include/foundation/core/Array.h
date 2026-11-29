@@ -1873,7 +1873,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     friend class Keyed;
 
     // The body of get with the brand that the caller gives: the fresh brand of
-    // the call of get, or of the call of get of a keyed holder of this array.
+    // the call of get.
     template <::foundation::brand::IsBrand Brand>
     [[nodiscard]] CRUCIBLE_INLINE constexpr Option<Ref<T const, Brand>>
     element_of_(std::size_t position) const noexcept {

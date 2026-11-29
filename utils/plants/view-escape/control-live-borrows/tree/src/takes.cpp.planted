@@ -1,8 +1,7 @@
 // A View of the storage that take() moves out into its result lives while the
-// result lives: a holder class of the plant and a holder Keyed of a MaskedArray,
-// read while the result lives.  A View of the result itself lives too.
+// result lives: a holder class of the plant, read while the result lives.  A
+// holder Keyed lends its View only in a body, so it has no such View.
 #include <foundation/core/Array.h>
-#include <foundation/core/Keyed.h>
 #include <foundation/effects/Effect.h>
 
 #include <utility>
@@ -12,7 +11,6 @@ namespace planted {
 namespace fc = ::foundation::core;
 
 using Alloc = ::foundation::effects::Alloc;
-struct TableBrand final {};
 
 struct Holder {
     fc::HeapArray<int> storage_;
@@ -25,14 +23,6 @@ int read_while_the_result_lives(Alloc alloc) noexcept {
     fc::View<int const> const before = holder.view();
     fc::HeapArray<int> const given = holder.take();
     return *before.get(3).expect("the View holds 8 elements") + static_cast<int>(given.size());
-}
-
-int read_while_the_keyed_result_lives(Alloc alloc) noexcept {
-    fc::Keyed<fc::MaskedArray<int>, TableBrand> table{fc::mint_masked_array<int>(alloc, 8)};
-    fc::View<int const> const before = table.view();
-    fc::MaskedArray<int> const given = table.take();
-    fc::View<int const> const after = given.view();
-    return *before.get(3).expect("the View holds 8 elements") + *after.get(3).expect("the View holds 8 elements");
 }
 
 }  // namespace planted
