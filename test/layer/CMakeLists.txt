@@ -176,6 +176,11 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/walk-headers.cmake")
 # build them.  The gate builds this target in the build of the preset default.
 add_custom_target(layer_alone)
 
+# The roster test of the product borrows (test/test_product_borrow_roster.cpp)
+# reads each class of the namespace crucible by reflection.  The loop below
+# writes each crucible header that compiles alone into product_headers.h, which
+# that test includes.  So a new header joins the walk with no edit of the test.
+set(_product_header_lines "")
 set(_walk_header_lines "")
 foreach(_layer foundation fixy crucible)
   if(_layer STREQUAL "crucible")
@@ -215,6 +220,9 @@ foreach(_layer foundation fixy crucible)
     endif()
     if(NOT _layer STREQUAL "crucible" OR _header IN_LIST CRUCIBLE_WALK_HEADERS)
       string(APPEND _walk_header_lines "#include <${_header}>\n")
+    endif()
+    if(_layer STREQUAL "crucible")
+      string(APPEND _product_header_lines "#include <${_header}>\n")
     endif()
     string(MAKE_C_IDENTIFIER "${_header}" _stem)
     set(_sentinel "${CMAKE_CURRENT_BINARY_DIR}/sentinels/${_layer}/${_stem}.cpp")
@@ -271,6 +279,11 @@ foreach(_layer foundation fixy crucible)
     endif()
   endforeach()
 endforeach()
+
+# The list of the product headers.  file(CONFIGURE) rewrites the file only
+# when its text changes, so a configure run does not force a rebuild.
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/product_headers/product_headers.h"
+     CONTENT "#pragma once\n${_product_header_lines}" @ONLY)
 
 # The walks of the check files, across the headers.  A check file includes
 # only its header and the includes of that header, so a walk in it does not

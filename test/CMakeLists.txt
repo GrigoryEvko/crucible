@@ -673,6 +673,12 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/permission_row/permission_row
      CONTENT "#pragma once\n@_permission_row_includes@" @ONLY)
 crucible_test(test_permission_row_roster)
 target_include_directories(test_permission_row_roster PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/permission_row")
+# The roster test of the product borrows reads each class of the namespace
+# crucible by reflection, and it compares each class that holds a borrow with
+# its roster.  It includes product_headers.h, which test/layer/CMakeLists.txt
+# writes with each crucible header that compiles alone.
+crucible_test(test_product_borrow_roster)
+target_include_directories(test_product_borrow_roster PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/layer/product_headers")
 crucible_test(test_fits_cog)
 crucible_test(test_cog_mimic)
 # Writes the files of one CPU of a planted sysfs tree under ROOT: the id of
