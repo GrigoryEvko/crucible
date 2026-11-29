@@ -38,6 +38,20 @@ static_assert(!IsAccepted<int, ::fixy::atom::borrow, ::fixy::atom::coroutine>, "
 static_assert(!IsAccepted<int, ::fixy::atom::capability_usage, ::fixy::atom::trust<::fixy::tags::trust::Unverified>>,
               "T001 refuses it");
 
+// The refinement half of tier 5.  A pack with no refined_with passes, and a
+// predicate with no call operator does not.  A pack with an entry that is no
+// atom has no grade, so the half answers no for it.  The grade is the grade
+// that collision::grades gives.
+struct no_call_predicate final {};
+static_assert(RefinementDefinedOnPayload<int> && RefinementDefinedOnPayload<int, ::fixy::atom::borrow>);
+static_assert(!RefinementDefinedOnPayload<int, ::fixy::atom::refined_with<no_call_predicate>>);
+static_assert(!RefinementDefinedOnPayload<int, not_an_atom>);
+static_assert(std::is_same_v<::fixy::detail::reject::refinement_grade_t<::fixy::atom::borrow>,
+                             ::fixy::collision::grades<::fixy::atom::borrow>::on<Axis::Refinement>>);
+static_assert(
+    std::is_same_v<::fixy::detail::reject::refinement_grade_t<::fixy::atom::refined_with<no_call_predicate>>,
+                   ::fixy::collision::grades<::fixy::atom::refined_with<no_call_predicate>>::on<Axis::Refinement>>);
+
 // The corpus reaches the gate through the same tier.  An IO row with
 // no Security atom is a classified value on an observable channel, and
 // the pack that names the public grade is the same binding admitted.

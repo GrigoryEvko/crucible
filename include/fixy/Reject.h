@@ -146,15 +146,19 @@ concept NotInCorpus = !::fixy::corpus::IsInCorpus<T, Atoms...>;
 // type, refines nothing on this payload.  A pack with no refined_with
 // passes.
 //
-// The answer comes through two alias templates and two concepts.  An alias
-// template and a concept have no specialization, so no translation unit can
-// change one of the four.  The class template collision::grades gives the
-// grade, and it is not part of this seal.
+// The answer comes through alias templates and concepts.  An alias template
+// and a concept have no specialization, so no translation unit can change
+// one of them.  The grade comes from the sealed record of the pack in
+// fixy/Collision.h, through the alias template that collision::grades reads.
+// The class template collision::grades is not on this path, so a
+// specialization of it changes no answer of this tier.
 namespace detail::reject {
 
-// The grade of the pack on the Refinement axis.
+// The grade of the pack on the Refinement axis.  A pack with an entry that is
+// no atom has no grade, as collision::grades has none for it.
 template <class... Atoms>
-using refinement_grade_t = typename ::fixy::collision::grades<Atoms...>::template on<Axis::Refinement>;
+    requires AllAtomsWellFormed<Atoms...>
+using refinement_grade_t = ::fixy::collision::detail::grade_on_t<Axis::Refinement, Atoms...>;
 
 // The predicate that the pack states, or void for a pack with no
 // refined_with.

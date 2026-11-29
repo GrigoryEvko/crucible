@@ -1453,6 +1453,14 @@ fixy_neg_compile_test(neg_reject_forged_refinement_on_payload
   "neg_reject_forged_refinement_on_payload\\.cpp:13:[0-9]+: error: too many template headers for .fixy::RefinementDefinedOnPayload."
   "neg_reject_forged_refinement_on_payload\\.cpp:13:[0-9]+: error: this file declares .fixy::RefinementDefinedOnPayload. in a namespace of the base, outside the base"
   "The predicate of refined_with has no sealed call on the payload int")
+# Tier 5 reads the grade of the pack from the sealed record of the pack, and
+# not through the class template collision::grades.  A unit that states the
+# grades of its pack in a specialization of the class template is refused by
+# the rule specialization-home, and tier 5 still refuses the binding.
+fixy_neg_compile_test(neg_reject_forged_grades
+  "neg_reject_forged_grades\\.cpp:19:[0-9]+: error: this file specializes the template .fixy::collision::grades. outside its home .include/fixy/Collision\\.h."
+  "${_fixy_tier5_reason}"
+  "The predicate of refined_with has no sealed call on the payload int")
 
 # The declassification policies are closed the same way: the namespace
 # and the file of the declaration, read by IsDeclassificationPolicy.
