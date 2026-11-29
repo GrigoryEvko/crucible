@@ -1441,6 +1441,18 @@ fixy_neg_compile_test(neg_atom_refined_with_wrong_argument_type
   "${_fixy_tier5_reason}"
   "The predicate of refined_with has no sealed call on the payload int"
   "fixy::atom::refined_with<ratio_is_non_negative> >::tier5_composition_ok_.+ evaluates to false")
+# The answer of tier 5 on the predicate comes through alias templates and
+# concepts, which have no specialization.  A unit that states the answer
+# yes in an explicit specialization of the concept is refused by the
+# language, and tier 5 still refuses the binding.  The fixture writes the
+# specialization as a variable template, the form that the parse kit of the
+# guard reads.  The compiler then reads a new variable of the namespace of
+# the base, so the rule base-namespace gives the third error.
+fixy_neg_compile_test(neg_reject_forged_refinement_on_payload
+  "neg_reject_forged_refinement_on_payload\\.cpp:13:[0-9]+: error: template-id .RefinementDefinedOnPayload<int, fixy::atom::refined_with<parser_bounds_proved> >. used as a declarator"
+  "neg_reject_forged_refinement_on_payload\\.cpp:13:[0-9]+: error: too many template headers for .fixy::RefinementDefinedOnPayload."
+  "neg_reject_forged_refinement_on_payload\\.cpp:13:[0-9]+: error: this file declares .fixy::RefinementDefinedOnPayload. in a namespace of the base, outside the base"
+  "The predicate of refined_with has no sealed call on the payload int")
 
 # The declassification policies are closed the same way: the namespace
 # and the file of the declaration, read by IsDeclassificationPolicy.

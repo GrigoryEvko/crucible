@@ -145,24 +145,32 @@ concept NotInCorpus = !::fixy::corpus::IsInCorpus<T, Atoms...>;
 // A predicate with no call operator, or with a call operator for another
 // type, refines nothing on this payload.  A pack with no refined_with
 // passes.
+//
+// The answer comes through two alias templates and two concepts.  An alias
+// template and a concept have no specialization, so no translation unit can
+// state that a predicate with no call refines a payload.
 namespace detail::reject {
 
-template <class T, class... Atoms>
-[[nodiscard]] consteval bool is_refinement_defined_on_payload_() noexcept {
-    using Grade = typename ::fixy::collision::grades<Atoms...>::template on<Axis::Refinement>;
-    constexpr std::meta::info predicate = ::fixy::atom::refinement_predicate_of(^^Grade);
-    if constexpr (predicate == ^^void) {
-        return true;
-    } else {
-        using Predicate = [:predicate:];
-        return PredicateInvocableOn<Predicate{}, T>;
-    }
-}
+// The grade of the pack on the Refinement axis.
+template <class... Atoms>
+using refinement_grade_t = typename ::fixy::collision::grades<Atoms...>::template on<Axis::Refinement>;
+
+// The predicate that the pack states, or void for a pack with no
+// refined_with.
+template <class... Atoms>
+using refinement_predicate_t = [:atom::refinement_predicate_of(^^refinement_grade_t<Atoms...>):];
+
+// True for void, which states no predicate, and for a predicate whose
+// sealed call runs on the payload.  The second operand is read only for a
+// predicate.
+template <class Predicate, class T>
+concept PredicateDefinedOn = std::is_void_v<Predicate> || PredicateInvocableOn<Predicate{}, T>;
 
 }  // namespace detail::reject
 
 template <class T, class... Atoms>
-concept RefinementDefinedOnPayload = detail::reject::is_refinement_defined_on_payload_<T, Atoms...>();
+concept RefinementDefinedOnPayload =
+    detail::reject::PredicateDefinedOn<detail::reject::refinement_predicate_t<Atoms...>, T>;
 
 // ---------------------------------------------------------------------
 // The whole gate.  This is what the negative corpus asserts against and
