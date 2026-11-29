@@ -122,7 +122,9 @@
 // Alias proof
 //   A frame of a heap owner holds its owner by value, and a frame of an inline
 //   owner holds the one key of its brand, so no two live frames hold one
-//   object.  An owner owns its storage alone, so the runs of two frames do not
+//   object.  A second key of the brand from a second run of its mint call is
+//   the one route past this for a keyed owner of the class form (the brand of
+//   a key), and a holder Keyed closes it.  An owner owns its storage alone, so the runs of two frames do not
 //   overlap.  Thus two ViewMuts of two different brands name storage that does
 //   not overlap.  A call site that runs two times, in a loop or in
 //   a recursion, gives its two frames one brand.  One brand proves no
@@ -185,9 +187,11 @@
 //   reaches through a pointer, and it refuses a class whose members it cannot
 //   read, such as an incomplete class behind a pointer.  So a body reaches no
 //   key, and a function that the body calls gets only what the body gives it.
-//   No code inside the body thus opens a second frame of an owner of the brand.
-//   A value behind type erasure hides its type from the walk (the erased
-//   object).
+//   No code inside the body thus opens a second frame of an owner of the brand
+//   with a key of the caller.  A function that mints a key of the same brand
+//   again is a second route, which the gate of a keyed owner of the class form
+//   does not close (the brand of a key).  A value behind type erasure hides
+//   its type from the walk (the erased object).
 //
 // Erased object
 //   A pointer to void names no class.  An ErasedAddress and a CallRef of
@@ -214,12 +218,22 @@
 //
 // Brand of a key
 //   A mint gives the fresh brand of its call site (CRUCIBLE_FRESH_BRAND), so
-//   the brand names one site and not one object.  Two objects of one brand,
-//   from two runs of one site or from a copy of an owner, need no brand of
-//   their own: one key opens either one, and the gate keeps a second key of the
-//   brand out of each body, so the frames of the brand open one at a time.  The
-//   rule brand-escape keeps a fresh brand out of a result, a member and an
-//   object of static storage duration.  So a key of a fresh brand lives in the
+//   the brand names one mint call and not one object.  Two objects of one
+//   brand come from two runs of the call or from a copy of an owner, and one
+//   key of the brand opens either one.  The gate keeps each key of the brand
+//   out of a body.  It does not keep the owner out: a keyed owner of the class
+//   form, such as a keyed FixedArray, is no key, so a body can capture it.  A
+//   function that the body calls can run the same mint call again, and that
+//   run gives a second key of the brand: a mint call that depends on no
+//   template parameter gives one brand to each instance of a function
+//   template.  With the owner from the body and that key, the function opens
+//   a second frame of the owner while the first frame is open.  No type and no
+//   rule refuses this shape for a keyed owner of the class form, so the frames
+//   of such an owner do not always open one at a time.  A holder Keyed of
+//   foundation/core/Keyed.h holds its key as a member, so its gate refuses a
+//   body that reaches the holder, and the shape does not compile.  The rule
+//   brand-escape keeps a fresh brand out of a result, a member and an object
+//   of static storage duration.  So a key of a fresh brand lives in the
 //   automatic storage of the scope of its mint.  A move or a copy of an owner
 //   keeps its brand, because the brand is in its type.
 //
