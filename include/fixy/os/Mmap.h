@@ -218,14 +218,25 @@ struct fold_modifiers<List, First, Rest...>
 template <typename... Atoms>
 using region_modifiers_t = typename fold_modifiers<region_modifiers<>, Atoms...>::type;
 
+// The gates of the region doors, read over the modifier list of a pack.  A
+// deduction takes the list apart, and the return type of the member is the
+// answer.  The class is not a template, so no file can specialize it or add
+// an overload to it.  An explicit specialization of a member keeps the
+// return type of the template, so no file can change the answer.  Only a
+// decltype names a member, so no call runs its body.
+struct region_gates_ {
+    template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
+    [[nodiscard]] static constexpr std::bool_constant<CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...>>
+    region(region_modifiers<Modifiers...> /*list*/) noexcept {
+        return {};
+    }
+};
+
 // The gate of the region door, read over the modifier list of a pack.  A
 // pack that names no prot or no primary share gives void, and the door
 // refuses void.
 template <typename Ctx, typename Prot, typename Share, typename List>
-inline constexpr bool region_mint_admits_v = false;
-template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
-inline constexpr bool region_mint_admits_v<Ctx, Prot, Share, region_modifiers<Modifiers...>> =
-    CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...>;
+concept RegionMintAdmits = decltype(region_gates_::region<Ctx, Prot, Share>(List{}))::value;
 
 // The region of a map through the door form of OwnedMmap::mint_region that
 // the source arguments name: the length alone for a map of no file, or the
@@ -246,7 +257,7 @@ map_foreign_region_with_(region_modifiers<Modifiers...>, Ctx const& ctx, Owner c
 }
 
 // The gate of the map of a file, read over the modifier list of a pack, as
-// region_mint_admits_v reads the gate of a region.
+// RegionMintAdmits reads the gate of a region.
 template <typename Ctx, typename Prot, typename Share, typename Kind, ::fixy::os::RightSet Held, typename List>
 inline constexpr bool file_region_mint_admits_v = false;
 template <typename Ctx, typename Prot, typename Share, typename Kind, ::fixy::os::RightSet Held, typename... Modifiers>
@@ -287,8 +298,8 @@ concept CtxFitsMmapMint =
     ::fixy::atom_pack::CtxAdmitsAtomRow<Ctx, Atoms...> && detail::all_atom_tags_known_v<Atoms...>
     && ::fixy::atom_pack::HasOneAtomOf<^^::fixy::atom::mmap::with_prot, Atoms...>
     && detail::HasOnePrimaryShareAtom<Atoms...>
-    && detail::region_mint_admits_v<Ctx, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>,
-                                    detail::region_modifiers_t<Atoms...>>;
+    && detail::RegionMintAdmits<Ctx, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>,
+                                detail::region_modifiers_t<Atoms...>>;
 
 template <typename Ctx, typename... Atoms>
 concept CtxFitsAnonMmapMint = CtxFitsMmapMint<Ctx, Atoms...> && detail::pack_has_anonymous_v<Atoms...>;

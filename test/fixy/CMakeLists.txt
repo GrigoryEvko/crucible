@@ -6934,6 +6934,15 @@ fixy_neg_compile_test(neg_os_mmap_file_lacks_map_right
   "required for the satisfaction of .CtxFitsFileMmapMint<Ctx, Kind, Rights, Atoms ...>."
   "the expression .file_region_mint_admits_v<Ctx, ")
 
+# The gate of mint_mmap reads the gate of the region door through a member
+# of a class that is not a template, and the return type of the member is
+# the answer.  A unit that states a different answer in an explicit
+# specialization of the member does not keep that return type, so the
+# language refuses it.
+fixy_neg_compile_test(neg_os_mmap_forged_region_gate
+  "error: template-id .region<\\{anonymous\\}::IoBlockCtx, fixy::mmap::prot::Exec, fixy::mmap::share::Anonymous>. for .constexpr std::true_type fixy::mmap::detail::region_gates_::region\\("
+  "does not match any template declaration")
+
 # A shared map of a regular file can fault past an end that another process
 # moved, so the pack names the atom faults_on_truncate (the end of a shared
 # file of fixy/os/OwnedMmap.h).
