@@ -545,6 +545,130 @@ using permission_tag_t = typename std::remove_cvref_t<T>::tag_type;
 template <typename T, typename Tag>
 concept IsPermissionFor = IsPermission<T> && std::is_same_v<permission_tag_t<T>, Tag>;
 
+// ── The split of a permission tag ────────────────────────────────────
+//
+// Split statement
+//   A parent tag states its children, and each child tag states its parent:
+//       struct Left;
+//       struct Right;
+//       struct Whole { using permission_split = split_into<Left, Right>; };
+//       struct Left { using permission_parent = Whole; };
+//       struct Right { using permission_parent = Whole; };
+//   The two statements are members of the classes of the tags.  A member of
+//   a class has one author, the definition of the class.  So no unit states
+//   a split for a tag of a different file: the language gives the orphan
+//   rule.  The two statements are both necessary.  With the statement of the
+//   parent alone, a parent of a different file takes a child that it does
+//   not own.  With the statement of the child alone, a child of a different
+//   file takes a part of a parent.
+//
+//   The order and the count of the children are a part of the statement.  A
+//   parent states one split, and a child states one parent.
+//
+// Shards
+//   The shards of a region are the second form of a split.  Each tag is a
+//   parent of its shards, so no parent states them.  A shard is the tag
+//   Slice<Parent, I, Count, SplitName> below, and the relation SlicesOf reads
+//   the template of the child and its arguments.  It reads no member of the
+//   child, so a class that only states the members of a shard is no shard.
+//
+// What the relation fences
+//   Each root mint gives a token on a fresh brand, also for a tag of a
+//   different file, and a split and a combine keep the brand of the token
+//   that they take.  So the relation fences a brand and not a tag.  It says
+//   which tokens of one brand a holder can trade for which other tokens of
+//   that brand.  It does not say who can hold a token of a tag.
+//
+// Limit
+//   A tag can be a class template, such as the Whole of a channel over the
+//   tag of a user.  A unit can specialize such a template for a tag of its
+//   own and state a different split in the specialization.  The rule
+//   specialization-home refuses a specialization outside the file of the
+//   template, and that rule is the one fence of this case.
+
+// The children of a split, as the arguments of one type.  The relation
+// reads only the arguments, so a specialization changes no answer.
+template <typename... Children>
+struct split_into final {};
+
+// The name that a shard has when no split wrote it: the spelling that a
+// reader uses for the shape of a split, and not for the shards of one split.
+struct Unsplit {};
+
+// The tag of one shard of a parent: the shards of a parent, with an index.
+//
+// parent_type is also how a shard finds its effect row: the row relation
+// reads the parent of a derived tag, so a shard has the row of the whole.
+//
+// Count is the number of shards of the split that cut the shard.  A set of
+// shards is a split of the parent only when it holds each index from 0 to
+// Count - 1.  So one shard of a split of two does not combine into the
+// parent while the other shard lives.
+//
+// SplitName says which split cut the shard.  Two splits are two names, so
+// their shards are two types, and a set that takes one shard from each is
+// no split.
+template <typename Parent, std::size_t I, std::size_t Count, typename SplitName = Unsplit>
+struct Slice {
+    using parent_type = Parent;
+    using split_name_type = SplitName;
+    static constexpr std::size_t index = I;
+    static constexpr std::size_t count = Count;
+};
+
+namespace detail {
+
+// True when the parent tag states exactly these children, in this order.
+template <typename Parent, typename... Children>
+concept StatesChildren = requires { typename Parent::permission_split; }
+                      && std::same_as<typename Parent::permission_split, split_into<Children...>>;
+
+// True when the child tag states this parent.
+template <typename Child, typename Parent>
+concept StatesParent =
+    requires { typename Child::permission_parent; } && std::same_as<typename Child::permission_parent, Parent>;
+
+// The split name of a shard tag, read from the arguments of the template
+// Slice, or void when the type is no shard.
+template <typename Child>
+using slice_name_t = [:instance_argument(^^Child, ^^Slice, 3):];
+
+// Only the decltype of slices_t names slices_of_, so no call instantiates
+// its body.  The body keeps its definition in this header.
+template <typename Parent, typename SplitName, std::size_t... Positions>
+consteval auto slices_of_(std::index_sequence<Positions...>) noexcept
+    -> split_into<Slice<Parent, Positions, sizeof...(Positions), SplitName>...> {
+    return {};
+}
+
+// The shards of one split of the parent into Count parts, in the order of
+// their indexes.
+template <typename Parent, typename SplitName, std::size_t Count>
+using slices_t = decltype(slices_of_<Parent, SplitName>(std::make_index_sequence<Count>{}));
+
+}  // namespace detail
+
+// True when the children are the shards of one split of the parent: each
+// index from 0 to the count of the children less one, in order, each with
+// that count, of this parent and of one split name.  The test names the
+// template Slice and reads the arguments of the first child by reflection.
+// It reads no member of a child (the shards).
+template <typename Parent, typename... Children>
+concept SlicesOf = sizeof...(Children) > 0
+                && std::same_as<split_into<Children...>,
+                                detail::slices_t<Parent, detail::slice_name_t<Children...[0]>, sizeof...(Children)>>;
+
+// True when the children are a split of the parent: the parent states them
+// and each of them states the parent (the split statement), or they are the
+// shards of one split of the parent.  A concept has no specialization, so no
+// unit states a split through this relation.  The relation fences a brand and
+// not a tag (what the relation fences).  For a tag that is a class template,
+// the rule specialization-home is the fence (the limit).
+template <typename Parent, typename... Children>
+concept SplitsInto = (sizeof...(Children) > 0
+                      && detail::StatesChildren<Parent, Children...> && (detail::StatesParent<Children, Parent> && ...))
+                  || SlicesOf<Parent, Children...>;
+
 // The shape of a mint's argument list: zero, one or two execution
 // contexts, then the permissions.  A context argument is anything the
 // context test recognizes after the reference is stripped; a permission

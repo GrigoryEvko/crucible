@@ -59,36 +59,14 @@
 
 namespace fixy {
 
-// A generated tag tree: the shards of a parent, indexed.  Index-pack
-// deduction covers every arity in one specialization, so a caller
-// splitting a parent into N shards declares nothing per N.
-//
-// parent_type is also how a shard finds its effect row: the row
-// relation reads a derived tag's parent, so a shard touches the region
-// under the same row as the whole.
-
-// The name a shard carries when no split wrote it: the spelling a
-// reader uses to talk about the shape of a split rather than about one
-// split's shards.
-struct Unsplit {};
-
-// Count is the number of shards of the split that cut the shard.  A set of
-// shards is a split of the parent only when it holds each index from 0 to
-// Count - 1.  So one shard of a split of two does not combine into the
-// parent while the other shard lives.
-//
-// SplitName is a parameter because a shard has to say which
-// split cut it.  Two splits are two names, so their shards are two
-// types, and a tuple that takes one shard from each does not satisfy
-// recombine.  The receipt alone cannot say this: nothing in a tuple of
-// shards would contradict it.
-template <typename Parent, std::size_t I, std::size_t Count, typename SplitName = Unsplit>
-struct Slice {
-    using parent_type = Parent;
-    using split_name_type = SplitName;
-    static constexpr std::size_t index = I;
-    static constexpr std::size_t count = Count;
-};
+// The tag of a shard and the name of no split are in
+// foundation/permissions/Permission.h, beside the relation that reads them.
+// A shard has to say which split cut it.  Two splits are two names, so
+// their shards are two types, and a tuple that takes one shard from each
+// does not satisfy recombine.  The receipt alone cannot say this: nothing
+// in a tuple of shards would contradict it.
+using ::foundation::permissions::Slice;
+using ::foundation::permissions::Unsplit;
 
 namespace detail {
 

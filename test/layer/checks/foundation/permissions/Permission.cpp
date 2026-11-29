@@ -80,6 +80,123 @@ template <>
 struct has_split_authoring_witness<detail::seplog_test_tag, detail::seplog_test_left, detail::seplog_test_right>
     : std::true_type {};
 
+// The split relation, each answer.  The tags state their split in their
+// own members.
+namespace detail::seplog_split {
+
+struct Left;
+struct Right;
+struct Whole {
+    using permission_split = split_into<Left, Right>;
+};
+struct Left {
+    using permission_parent = Whole;
+};
+struct Right {
+    using permission_parent = Whole;
+};
+
+static_assert(SplitsInto<Whole, Left, Right>);
+static_assert(!SlicesOf<Whole, Left, Right>);
+static_assert(!SplitsInto<Whole, Right, Left>, "the order of the children is a part of the statement");
+static_assert(!SplitsInto<Whole, Left>, "the count of the children is a part of the statement");
+static_assert(!SplitsInto<Whole, Left, Right, Right>);
+static_assert(!SplitsInto<Whole>);
+static_assert(!SplitsInto<Left, Whole, Right>, "a child is no parent of its parent");
+static_assert(!SplitsInto<const Whole, Left, Right>);
+static_assert(!SplitsInto<Whole, const Left, Right>);
+
+// A tag with no statement, and a parent that states no child.
+struct Bare {};
+struct Barren {
+    using permission_split = split_into<>;
+};
+static_assert(!SplitsInto<Bare, Left, Right>);
+static_assert(!SplitsInto<Whole, Bare, Right>);
+static_assert(!SplitsInto<Barren>, "a split gives one child or more");
+
+// A child that states a parent that does not name it.
+struct Claimant {
+    using permission_parent = Whole;
+};
+static_assert(!SplitsInto<Whole, Claimant>);
+static_assert(!SplitsInto<Whole, Claimant, Right>);
+
+// A second parent that names the children of the first one.
+struct Second {
+    using permission_split = split_into<Left, Right>;
+};
+static_assert(!SplitsInto<Second, Left, Right>, "a child states one parent");
+
+// A class that inherits the statement of a child, or of a parent.
+struct Heir : Left {};
+struct Usurper : Whole {};
+static_assert(!SplitsInto<Whole, Heir, Right>);
+static_assert(!SplitsInto<Usurper, Left, Right>);
+
+// A statement that is no type, and a statement that is no split_into.
+struct ValueStatement {
+    static constexpr int permission_split = 0;
+};
+struct WrongStatement {
+    using permission_split = Left;
+};
+static_assert(!SplitsInto<ValueStatement, Left>);
+static_assert(!SplitsInto<WrongStatement, Left>);
+
+// A child that is also a parent.
+struct Leaf;
+struct Trunk;
+struct Branch {
+    using permission_parent = Trunk;
+    using permission_split = split_into<Leaf>;
+};
+struct Trunk {
+    using permission_split = split_into<Branch>;
+};
+struct Leaf {
+    using permission_parent = Branch;
+};
+static_assert(SplitsInto<Trunk, Branch>);
+static_assert(SplitsInto<Branch, Leaf>);
+static_assert(!SplitsInto<Trunk, Leaf>);
+
+// The shards.
+struct Name {};
+struct OtherName {};
+static_assert(SlicesOf<Bare, Slice<Bare, 0, 1, Name>>);
+static_assert(SlicesOf<Bare, Slice<Bare, 0, 2, Name>, Slice<Bare, 1, 2, Name>>);
+static_assert(SlicesOf<Bare, Slice<Bare, 0, 2>, Slice<Bare, 1, 2>>, "the name of no split is a name");
+static_assert(SplitsInto<Bare, Slice<Bare, 0, 2, Name>, Slice<Bare, 1, 2, Name>>);
+static_assert(SplitsInto<Whole, Slice<Whole, 0, 1, Name>>, "a parent with a stated split also has shards");
+static_assert(!SlicesOf<Bare>);
+static_assert(!SlicesOf<Bare, Slice<Bare, 0, 2, Name>>, "the first shard of two alone");
+static_assert(!SlicesOf<Bare, Slice<Bare, 1, 2, Name>>, "the second shard of two alone");
+static_assert(!SlicesOf<Bare, Slice<Bare, 0, 3, Name>, Slice<Bare, 1, 3, Name>>, "a prefix");
+static_assert(!SlicesOf<Bare, Slice<Bare, 1, 2, Name>, Slice<Bare, 0, 2, Name>>, "an order that differs");
+static_assert(!SlicesOf<Bare, Slice<Bare, 0, 2, Name>, Slice<Bare, 2, 2, Name>>, "an index past the count");
+static_assert(!SlicesOf<Bare, Slice<Bare, 0, 2, Name>, Slice<Bare, 1, 3, Name>>, "two counts");
+static_assert(!SlicesOf<Bare, Slice<Bare, 0, 2, Name>, Slice<Bare, 1, 2, OtherName>>, "two names");
+static_assert(!SlicesOf<Bare, Slice<Whole, 0, 1, Name>>, "a shard of a different parent");
+static_assert(!SlicesOf<Bare, const Slice<Bare, 0, 1, Name>>);
+static_assert(!SplitsInto<Bare, Slice<Bare, 0, 2, Name>>);
+
+// A class that is no shard and states the members of one, and a class that
+// inherits a shard.
+struct Lookalike {
+    using parent_type = Bare;
+    using permission_parent = Bare;
+    using split_name_type = Name;
+    static constexpr std::size_t index = 0;
+    static constexpr std::size_t count = 1;
+};
+struct ShardHeir : Slice<Bare, 0, 1, Name> {};
+static_assert(!SlicesOf<Bare, Lookalike>);
+static_assert(!SplitsInto<Bare, Lookalike>);
+static_assert(!SlicesOf<Bare, ShardHeir>);
+
+}  // namespace detail::seplog_split
+
 // No route builds the key without a constructor.  std::bit_cast builds
 // any trivially copyable type from bytes, and std::start_lifetime_as
 // builds any implicit-lifetime type over a buffer, and neither names a
