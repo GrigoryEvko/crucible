@@ -4,7 +4,7 @@
 // executable map with no trusted_jit has the answer no.  This file states the
 // answer yes in an explicit specialization of the member.  The language
 // refuses it, because the specialization does not keep the return type of the
-// template.  So no unit changes the answer of the gate.
+// template.  So no unit changes the answer of this member.
 
 #include <fixy/os/Mmap.h>
 

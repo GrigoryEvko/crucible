@@ -148,7 +148,8 @@ concept NotInCorpus = !::fixy::corpus::IsInCorpus<T, Atoms...>;
 //
 // The answer comes through two alias templates and two concepts.  An alias
 // template and a concept have no specialization, so no translation unit can
-// state that a predicate with no call refines a payload.
+// change one of the four.  The class template collision::grades gives the
+// grade, and it is not part of this seal.
 namespace detail::reject {
 
 // The grade of the pack on the Refinement axis.

@@ -3,7 +3,7 @@
 // no specialization.  The predicate of this file has no call operator, so the
 // answer is no.  This file states the answer yes in an explicit specialization
 // of the concept, in the form of a variable template.  The language refuses
-// it, so no unit binds a predicate that refines nothing.
+// it, and tier 5 still refuses the binding of this file.
 
 #include <fixy/Fn.h>
 

@@ -222,8 +222,10 @@ using region_modifiers_t = typename fold_modifiers<region_modifiers<>, Atoms...>
 // deduction takes the list apart, and the return type of the member is the
 // answer.  The class is not a template, so no file can specialize it or add
 // an overload to it.  An explicit specialization of a member keeps the
-// return type of the template, so no file can change the answer.  Only a
-// decltype names a member, so no call runs its body.
+// return type of the template, so no file can change the answer of a member.
+// Only a decltype names a member, so no call runs its body.  The class
+// templates that give the prot, the share and the list of a pack are not part
+// of this seal.
 struct region_gates_ {
     template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
     [[nodiscard]] static constexpr std::bool_constant<CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...>>

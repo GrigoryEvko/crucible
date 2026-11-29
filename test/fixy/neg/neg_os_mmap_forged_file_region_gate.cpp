@@ -4,7 +4,7 @@
 // handle with only the write right has the answer no, because a map reads the
 // file.  This file states the answer yes in an explicit specialization of the
 // member.  The language refuses it, because the specialization does not keep
-// the return type of the template.  So no unit changes the answer of the gate.
+// the return type of the template.  So no unit changes the answer of this member.
 
 #include <fixy/os/Fs.h>
 #include <fixy/os/Mmap.h>
