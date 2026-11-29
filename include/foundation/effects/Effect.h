@@ -137,16 +137,17 @@ concept IsEffect = is_effect_atom(E);
 // changes whether the program ends.  Init and Test are scoped to compile
 // time and to the test harness.  Nondet reads the outside world and writes
 // nothing there, so a ghost binding that only reads a clock can go.
-namespace detail {
-
+//
 // The build requires a default arm on every switch, so the switch
 // below cannot itself trap an unclassified new atom: it would quietly
 // answer "not observable".  A cardinality pin in the check file of this
 // header, test/layer/checks/foundation/effects/Effect.cpp, is the trap
 // instead.
-template <Effect E>
-[[nodiscard]] consteval bool is_observable_effect_atom_() noexcept {
-    switch (E) {
+//
+// The answer is a function at namespace scope that is not a template, so
+// no translation unit can specialize it to hide an observable atom.
+[[nodiscard]] consteval bool is_observable(Effect effect) noexcept {
+    switch (effect) {
         case Effect::Alloc:
         case Effect::IO:
         case Effect::Block:
@@ -160,13 +161,6 @@ template <Effect E>
         default:
             return false;
     }
-}
-
-}  // namespace detail
-
-template <Effect E>
-[[nodiscard]] consteval bool is_observable() noexcept {
-    return detail::is_observable_effect_atom_<E>();
 }
 
 // The owner of the bare value atoms, defined below.  foundation/core/AllocTag.h

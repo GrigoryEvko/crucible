@@ -322,6 +322,12 @@ foundation_neg_compile_test(neg_row_descriptor_specialized
 foundation_neg_compile_test(neg_row_descriptor_v_specialized
   "expected initializer before .<. token"
   "neg_row_descriptor_v_specialized\\.cpp:13:[0-9]+: error:")
+# The observable atoms come from a function at namespace scope that is not
+# a template, so an explicit specialization of the function matches no
+# template.
+foundation_neg_compile_test(neg_effect_forged_is_observable
+  "template-id .is_observable<>. for .consteval bool foundation::effects::is_observable\\(Effect\\). does not match any template declaration"
+  "neg_effect_forged_is_observable\\.cpp:10:[0-9]+: error:")
 foundation_neg_compile_test(neg_graded_default_value_claims_bytes
   "no matching function for call to .foundation::algebra::Graded<.*OneByteValue>::Graded\\(\\)."
   "required by the constraints of .template<foundation::algebra::ModalityKind M, class L, class T> constexpr foundation::algebra::Graded<M, L, T>::Graded\\(\\) requires ! foundation::algebra::Graded<M, L, T>::stores_grade_ \\|\\| \\(GradeIgnoresBytes<L>\\).")

@@ -50,7 +50,7 @@ consteval bool every_effect_observability_classified_() noexcept {
         ::foundation::reflect::reflection_list(std::meta::enumerators_of(^^Effect));
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
-    template for (constexpr auto en : enumerators) { (void)is_observable_effect_atom_<([:en:])>(); }
+    template for (constexpr auto en : enumerators) { (void)is_observable([:en:]); }
 #pragma GCC diagnostic pop
     return true;
 }
@@ -119,12 +119,11 @@ namespace detail {
 static_assert(effect_count == ::foundation::reflect::enum_count<Effect>,
               "effect_count is a literal count of the enumerators of Effect, so that no includer of the header "
               "walks the enum.  A new Effect enumerator needs a deliberate observable-or-not decision in "
-              "is_observable_effect_atom_, a name pin and a value pin below, and this count raised to match.  "
+              "is_observable, a name pin and a value pin below, and this count raised to match.  "
               "CT and Fail are not atoms: the note at the top of the header says where each one lives, and "
               "why a row cannot hold it.");
 
-static_assert(every_effect_observability_classified_(),
-              "Every Effect atom must reach a case arm of is_observable_effect_atom_.");
+static_assert(every_effect_observability_classified_(), "Every Effect atom must reach a case arm of is_observable.");
 
 }  // namespace detail
 
@@ -148,13 +147,13 @@ static_assert(sizeof(cap::Nondet) == 1);
 
 // Nondet is an atom of input.  A ghost binding that only reads a clock
 // changes nothing outside the process, so elision can drop it.
-static_assert(!is_observable<Effect::Nondet>());
-static_assert(is_observable<Effect::IO>());
+static_assert(!is_observable(Effect::Nondet));
+static_assert(is_observable(Effect::IO));
 
 // Div is observable: a drop of a body that can run with no end changes
 // whether the program ends.  It has no token, so no door takes a bare tag
 // of it.
-static_assert(is_observable<Effect::Div>());
+static_assert(is_observable(Effect::Div));
 static_assert(!HasBareTag<Effect::Div>);
 
 // Each context holds the bare tag of Nondet, so a context of a full row

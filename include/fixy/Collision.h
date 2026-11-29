@@ -578,7 +578,7 @@ namespace detail {
 // The set is a concept over one effect, and a concept has no
 // specialization.
 template <::foundation::effects::Effect E>
-concept IsObservableWithoutBg = ::foundation::effects::is_observable<E>() && E != ::foundation::effects::Effect::Bg;
+concept IsObservableWithoutBg = ::foundation::effects::is_observable(E) && E != ::foundation::effects::Effect::Bg;
 
 // The reader takes the reflection of a Row.  The pass of the premises gives
 // it the row of the binding, which is a canonical Row.  The function is not a
