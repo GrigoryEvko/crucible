@@ -91,10 +91,15 @@ void record_ops(Vigil& vigil, Iteration iter, uint32_t count) {
 // The value of the data slot of the op that the replay bound last.
 [[nodiscard]] int64_t bound_value_of(Vigil& vigil, OpIndex op) {
     const VigilFgCtx fg = vigil.mint_producer_context();
-    for (const Vigil::BoundScalar& bound : vigil.bound_scalars(fg)) {
-        if (bound.op == op) return bound.value;
-    }
-    ::fixy::fatal("the region binds no data slot of the op");
+    return vigil
+        .with_bound_scalars(fg,
+                            [op](::fixy::View<const Vigil::BoundScalar> slots) noexcept {
+                                for (const Vigil::BoundScalar& bound : slots) {
+                                    if (bound.op == op) return ::fixy::some(bound.value);
+                                }
+                                return ::fixy::Option<int64_t>{::fixy::none};
+                            })
+        .expect("the region binds a data slot of the op");
 }
 
 }  // namespace
@@ -120,7 +125,9 @@ void test_dispatch_binds_each_data_scalar() {
     }
     {
         const VigilFgCtx fg = vigil.mint_producer_context();
-        CRUCIBLE_FATAL_INVARIANT(vigil.bound_scalars(fg).size() == 2 && "the region has two data slots");
+        const std::size_t slots = vigil.with_bound_scalars(
+            fg, [](::fixy::View<const Vigil::BoundScalar> run) noexcept { return run.size(); });
+        CRUCIBLE_FATAL_INVARIANT(slots == 2 && "the region has two data slots");
     }
     // The alignment replays the op of the scale, so its slot holds the value
     // of this iteration.

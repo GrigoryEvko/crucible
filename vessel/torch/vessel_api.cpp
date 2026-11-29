@@ -963,16 +963,18 @@ uint32_t crucible_bound_scalars(CrucibleHandle h, CrucibleBoundScalar* out, uint
     CrucibleBoundScalar* const first = std::move(checked_out).expect("the test above found the out array").value();
     return answer(h, out_count, [first, capacity](crucible::Vigil& vigil) noexcept -> uint32_t {
         const crucible::VigilFgCtx fg = vigil.mint_producer_context();
-        const ::fixy::View<const crucible::Vigil::BoundScalar> bound = vigil.bound_scalars(fg);
-        uint32_t written = 0;
-        for (const crucible::Vigil::BoundScalar& source : bound) {
-            if (written == capacity) break;
-            first[written] = CrucibleBoundScalar{.op_index = source.op.raw(),
-                                                 .slot = static_cast<uint32_t>(source.slot.value().raw()),
-                                                 .value = source.value};
-            ++written;
-        }
-        return ::fixy::narrow<uint32_t>(bound.size()).expect("a region holds fewer data slots than 2^32");
+        return vigil.with_bound_scalars(
+            fg, [first, capacity](::fixy::View<const crucible::Vigil::BoundScalar> bound) noexcept -> uint32_t {
+                uint32_t written = 0;
+                for (const crucible::Vigil::BoundScalar& source : bound) {
+                    if (written == capacity) break;
+                    first[written] = CrucibleBoundScalar{.op_index = source.op.raw(),
+                                                         .slot = static_cast<uint32_t>(source.slot.value().raw()),
+                                                         .value = source.value};
+                    ++written;
+                }
+                return ::fixy::narrow<uint32_t>(bound.size()).expect("a region holds fewer data slots than 2^32");
+            });
     });
 }
 

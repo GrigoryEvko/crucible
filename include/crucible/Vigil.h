@@ -686,11 +686,19 @@ public:
     // after the replay of an op, its slots hold the values of this iteration,
     // and a kernel of the region reads its scalar arguments here.  Each slot
     // keeps its value while the Vigil records after a divergence.
-    [[nodiscard]] ::fixy::View<const BoundScalar> bound_scalars(VigilFgCtx const&) const& noexcept {
-        return bound_scalars_.slots.view();
+    //
+    // body gets the View of the slots for the time of the call (the read door
+    // of the holder of the slots, foundation/core/Keyed.h), and the door gives
+    // the result of body, which holds no borrow.  So no View of the slots lives
+    // past the call, and the next activation can give the list new storage.
+    template <class Body>
+        requires std::is_nothrow_invocable_v<Body&&, ::fixy::View<const BoundScalar>>
+    auto with_bound_scalars(VigilFgCtx const&, Body&& body) const& noexcept {
+        return bound_scalars_.slots.with_view(static_cast<Body&&>(body));
     }
 
-    ::fixy::View<const BoundScalar> bound_scalars(VigilFgCtx const&) const&& =
+    template <class Body>
+    void with_bound_scalars(VigilFgCtx const&, Body&& body) const&& =
         delete("a temporary Vigil releases its slots at the end of the statement. Use a Vigil that has a name");
 
     // The count of loads whose arena the Vigil keeps: the last load, and each
