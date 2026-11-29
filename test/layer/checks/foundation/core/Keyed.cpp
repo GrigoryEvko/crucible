@@ -334,6 +334,60 @@ concept SetsIndex = requires(Holder& holder) { holder.set(index<0>(), 2); };
 static_assert(SetsIndex<FixedHeapArray<int, 4>> && !SetsIndex<HeapLine> && !SetsIndex<Line>);
 static_assert(::foundation::transfer::Sendable<HeapLine>);
 
+// The mint of a local holder takes a maker of the owner of a holder and its
+// arguments, with no throw.  A caller names no brand.
+template <class Make, class... Arguments>
+concept MintsHolder =
+    requires(Make const& make, Arguments&&... arguments) { mint_keyed(make, static_cast<Arguments&&>(arguments)...); };
+template <class Brand>
+concept MintsNamedBrand = requires { mint_keyed<Brand>(fixed_array_owner<int, 4>); };
+static_assert(MintsHolder<FixedArrayOwner<int, 4>> && MintsHolder<FixedArrayOwner<int, 4>, FixedArray<int, 4> const&>);
+static_assert(MintsHolder<FixedHeapArrayOwner<int, 4>, Alloc, int const&>);
+static_assert(!MintsHolder<FixedHeapArrayOwner<int, 4>> && !MintsHolder<PlainOwnerMaker>);
+static_assert(!MintsHolder<KeyedOnlyMaker> && !MintsHolder<MakerWithState> && !MintsHolder<NoOwnerMaker>);
+static_assert(!MintsNamedBrand<CheckBrand> && !MintsNamedBrand<Unkeyed>);
+static_assert(noexcept(mint_keyed(fixed_array_owner<int, 4>)));
+
+// Two mint calls give two classes of a holder of one owner type.  A minted
+// holder is a holder: it is the owner with no other byte, it does not move,
+// and its doors have the gate of the key.  A body of a door of one class can
+// reach a holder of the second class, and no holder of its own class.  The
+// fresh brand of a mint does not leave the body of its call, so the aliases
+// stand in the body.  A minted holder writes its elements through its doors in
+// a constant evaluation.
+[[nodiscard]] consteval bool mints_and_writes() {
+    auto first = mint_keyed(fixed_array_owner<int, 4>);
+    auto second = mint_keyed(fixed_array_owner<int, 4>);
+    using Minted = decltype(first);
+    using MintedAgain = decltype(second);
+    using MintedHeap = decltype(mint_keyed(fixed_heap_array_owner<int, 4, 64>, std::declval<Alloc>(), 0));
+    static_assert(!std::is_same_v<Minted, MintedAgain>);
+    static_assert(std::is_same_v<typename Minted::owner_type, FixedArray<int, 4>>
+                  && sizeof(Minted) == sizeof(FixedArray<int, 4>));
+    static_assert(std::is_same_v<typename MintedHeap::owner_type, FixedHeapArray<int, 4, 64>>);
+    static_assert(!std::is_copy_constructible_v<Minted> && !std::is_move_constructible_v<Minted>);
+    static_assert(!std::is_same_v<typename Minted::brand_type, typename MintedAgain::brand_type>
+                  && IsKeyBrand<typename Minted::brand_type>);
+    static_assert(LendsRun<Minted, WritesRun> && LendsIndex<Minted, WriteWord> && LendsIndex<MintedHeap, WriteWord>);
+    static_assert(!LendsIndex<Minted, ReachingBody<Minted&>> && !LendsIndex<Minted, ReachingBody<Minted const*>>);
+    static_assert(LendsIndex<Minted, ReachingBody<MintedAgain&>> && LendsIndex<MintedAgain, ReachingBody<Minted&>>);
+    static_assert(LendsIndex<Minted, ReachingBody<Line&>> && LendsIndex<Line, ReachingBody<Minted&>>);
+    static_cast<void>(first.size() + second.size());
+
+    auto holder = mint_keyed(fixed_array_owner<int, 3>, FixedArray<int, 3>{1, 2, 3});
+    holder.with_mut([](auto run) noexcept {
+        for (int& element : run) {
+            element *= 2;
+        }
+    });
+    int const last = holder.with_element(index<2>(), [](int& element) noexcept {
+        element += 1;
+        return element;
+    });
+    return last == 7 && holder.at(index<0>()) == 2 && holder.at(index<1>()) == 4 && holder.size() == 3;
+}
+static_assert(mints_and_writes());
+
 }  // namespace detail::keyed_checks
 
 }  // namespace foundation::core

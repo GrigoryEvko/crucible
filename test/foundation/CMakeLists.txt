@@ -6607,7 +6607,7 @@ foundation_neg_compile_test(neg_core_keyed_brand_names_key_proof
   "static assertion failed: the brand of a keyed holder names no key_proof"
   "Keyed\\.h:[0-9]+:[0-9]+: error")
 foundation_neg_compile_test(neg_core_keyed_brand_is_no_key_brand
-  "static assertion failed: the brand of a keyed holder is a named class that is no dispatch brand"
+  "static assertion failed: the brand of a keyed holder is a named class or the fresh brand of mint_keyed, and no dispatch brand"
   "Keyed\\.h:[0-9]+:[0-9]+: error")
 foundation_neg_compile_test(neg_core_keyed_key_brand_private
   "TableBrand>::key_brand. is private within this context"
@@ -6679,6 +6679,21 @@ foundation_neg_compile_test(neg_core_keyed_fixed_heap_element_reads_a_view
 foundation_neg_compile_test(neg_core_keyed_fixed_heap_frame_reads_a_view
   "neg_core_keyed_fixed_heap_frame_reads_a_view\\.cpp:22:[0-9]+: error: this use reads a borrow of words in a closure argument after a call of foundation::core::Keyed::with_mut with words, which lends the object to a closure under a unique borrow"
   "take the borrow again after the change")
+# The fixtures of mint_keyed (foundation/core/Keyed.h): a brand that the
+# caller names, a maker that gives only a keyed owner, a maker that holds a
+# linear value, and a move of the minted holder.
+foundation_neg_compile_test(neg_core_mint_keyed_names_brand
+  "no matching function for call to .mint_keyed<.anonymous.::HeldBrand>\\(const foundation::core::FixedArrayOwner<int, 4>&\\)."
+  "the expression .sizeof \\.\\.\\. \\(Refused \\.\\.\\.\\) == 0 \\[with Refused = .<unnamed>::HeldBrand.\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_mint_keyed_maker_gives_keyed_owner
+  "no matching function for call to .mint_keyed\\(.anonymous.::KeyedArrayOwner\\)."
+  "the expression .is_nothrow_invocable_v<const Make&, foundation::core::MintedBrand<foundation::core::Unkeyed>, Arguments&&...> \\[with Make = <unnamed>::KeyedArrayOwner; Arguments = \\{\\}\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_mint_keyed_linear_maker
+  "use of deleted function .void foundation::core::mint_keyed\\(const Make&, Arguments&& ...\\) \\[with Refused = \\{\\}; Make = TokenArrayOwner; Arguments = \\{\\}\\]."
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_mint_keyed_moved
+  "use of deleted function .foundation::core::Keyed<Owner, Brand>::Keyed\\(foundation::core::Keyed<Owner, Brand>&&\\) \\[with Owner = foundation::core::FixedArray<int, 4, foundation::core::Unkeyed>; Brand = foundation::core::<lambda\\(\\)>\\]."
+  "a keyed holder does not move, so a body of a door finds no second holder of its storage")
 # The body of an element door or a frame door holds no linear value by value:
 # a by-move capture of a linear end, and a by-value capture of a struct that
 # holds one, each bind to the linear twin of the door.

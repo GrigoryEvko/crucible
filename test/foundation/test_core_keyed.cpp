@@ -16,6 +16,10 @@
 //   a fixed heap array  a holder that builds its array in place from a maker:
 //                       the element door, the frame door, at, view and size,
 //                       as a local and as a member
+//   a minted holder     the local holders of mint_keyed: each mint call gives
+//                       a class of its own, so a nest of frames names no
+//                       brand, also across two instances of a function
+//                       template
 //   a typed callable    a body calls a closure that it captures by reference
 //   a data address      the element and the arm hold a RunAddress
 
@@ -32,6 +36,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -351,6 +356,125 @@ void test_fixed_heap_array() {
     CRUCIBLE_FATAL_INVARIANT(holder.word(core::index<5>()) == 4 && holder.frames() == 2);
 }
 
+// The local holders of mint_keyed.  Each mint call gives a holder of a class of
+// its own, so a body of one holder names the holders that it opens next, with
+// no named brand.
+void test_mint_local_holders() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    auto words = core::mint_keyed(core::fixed_array_owner<std::uint64_t, 4>);
+    auto copied = core::mint_keyed(core::fixed_array_owner<int, 3>, core::FixedArray<int, 3>{1, 2, 3});
+    auto ring = core::mint_keyed(core::fixed_heap_array_owner<std::uint64_t, 8>, alloc, std::uint64_t{2});
+    CRUCIBLE_FATAL_INVARIANT(words.size() == 4 && words.at(core::index<3>()) == 0);
+    CRUCIBLE_FATAL_INVARIANT(copied.at(core::index<0>()) == 1 && copied.at(core::index<2>()) == 3);
+    CRUCIBLE_FATAL_INVARIANT(ring.size() == 8 && ring.at(core::index<7>()) == 2);
+
+    std::uint64_t const total = words.with_mut([&copied, &ring](auto word_run) noexcept {
+        return copied.with_mut([&ring, &word_run](auto copied_run) noexcept {
+            return ring.with_mut([&word_run, &copied_run](auto ring_run) noexcept {
+                std::uint64_t sum = 0;
+                for (std::uint64_t& word : word_run) {
+                    word = 5;
+                    sum += word;
+                }
+                for (int& value : copied_run) {
+                    value += 1;
+                    sum += 1;
+                }
+                for (std::uint64_t& slot : ring_run) {
+                    slot += 1;
+                    sum += slot;
+                }
+                return sum;
+            });
+        });
+    });
+    CRUCIBLE_FATAL_INVARIANT(total == 20 + 3 + 24);
+    CRUCIBLE_FATAL_INVARIANT(words.at(core::index<0>()) == 5 && copied.at(core::index<1>()) == 3);
+    CRUCIBLE_FATAL_INVARIANT(ring.at(core::index<0>()) == 3);
+
+    // Two mint calls with one maker give two classes, so a body of the element
+    // door of the first holder opens the element door of the second one.
+    auto other = core::mint_keyed(core::fixed_array_owner<std::uint64_t, 4>);
+    words.with_element(core::index<1>(), [&other](std::uint64_t& word) noexcept {
+        word += 1;
+        other.with_element(core::index<1>(), [&word](std::uint64_t& inner) noexcept { inner = word + 1; });
+    });
+    CRUCIBLE_FATAL_INVARIANT(words.at(core::index<1>()) == 6 && other.at(core::index<1>()) == 7);
+
+    // The end of a minted holder ends each element one time.
+    {
+        auto items = core::mint_keyed(core::fixed_heap_array_owner<Counted, 2>, alloc, Counted{8});
+        CRUCIBLE_FATAL_INVARIANT(live_counted == 2 && items.at(core::index<1>()).label() == 8);
+    }
+    CRUCIBLE_FATAL_INVARIANT(live_counted == 0);
+}
+
+// The turn of a call of a function that calls itself one time.
+enum class Turn : unsigned char {
+    outer,
+    inner
+};
+
+struct NoHolder final {};
+
+// A function template whose mint call depends on no template parameter: its
+// instances have one class of a holder.  The inner call opens a frame of the
+// holder of the outer call, which holds no frame at that time.  Gives 78 when
+// the inner call wrote 77 into the outer holder.
+[[nodiscard]] int write_outer_holder(Turn turn, auto& outer) noexcept {
+    auto holder = core::mint_keyed(core::fixed_array_owner<int, 4>);
+    using Holder = decltype(holder);
+    if (turn == Turn::outer) {
+        int const inner = write_outer_holder(Turn::inner, holder);
+        return inner + holder.at(core::index<0>());
+    }
+    if constexpr (std::is_same_v<std::remove_cvref_t<decltype(outer)>, Holder>) {
+        outer.with_mut([](auto run) noexcept {
+            for (int& element : run) {
+                element = 77;
+            }
+        });
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+// A function template whose mint call depends on its parameter: each instance
+// has a class of a holder of its own.  A body of the holder of the inner
+// instance captures the holder of the outer instance and opens its frame.  The
+// outer instance holds no frame at that time, and a body of its own holder
+// cannot reach that holder.  Gives 6 when each instance wrote its holder.
+template <int Depth>
+[[nodiscard]] int write_through_two_instances(auto& outer) noexcept {
+    auto holder = core::mint_keyed(core::fixed_array_owner<int, 4 + 0 * sizeof(outer)>);
+    if constexpr (Depth == 0) {
+        int const inner = write_through_two_instances<1>(holder);
+        return inner + holder.at(core::index<0>());
+    } else {
+        static_assert(!std::is_same_v<std::remove_cvref_t<decltype(outer)>, decltype(holder)>);
+        return holder.with_mut([&outer](auto run) noexcept {
+            outer.with_mut([](auto inner) noexcept {
+                for (int& element : inner) {
+                    element = 2;
+                }
+            });
+            int sum = 0;
+            for (int& element : run) {
+                element = 1;
+                sum += element;
+            }
+            return sum;
+        });
+    }
+}
+
+void test_mint_in_a_function_template() {
+    NoHolder none{};
+    CRUCIBLE_FATAL_INVARIANT(write_outer_holder(Turn::outer, none) == 78);
+    CRUCIBLE_FATAL_INVARIANT(write_through_two_instances<0>(none) == 6);
+}
+
 // replace gives the holder the elements of a fresh array and ends the old
 // elements.  take gives the array back, and the holder is then empty and takes
 // new storage.  The end of a holder ends each element that it holds.
@@ -427,6 +551,8 @@ int main() {
     test_heap_array();
     test_masked_array();
     test_fixed_heap_array();
+    test_mint_local_holders();
+    test_mint_in_a_function_template();
     test_replace_and_take();
     test_typed_callable_in_a_body();
     test_data_address_column();

@@ -28,6 +28,9 @@
 //     Keyed<FixedHeapArray<T, N>, Brand> holder{fixed_heap_array_owner<T, N>, alloc, fill}
 //                       the holder builds the owner of a maker in place, so an
 //                       owner that does not move has a holder
+//     auto holder = mint_keyed(fixed_array_owner<T, N>)
+//                       a local holder with the fresh brand of its call site
+//                       (the mint at the end of this header)
 //   The holder adds no logic of an array: each door calls the door of the
 //   owner that it holds.  A heap array lends a plain element in place only to
 //   its holder: the holder is a friend of the array, and its element door
@@ -51,7 +54,9 @@
 //   refuses a body that reaches either.  Two holders with two brands, or with
 //   two owner types, are two classes: a body of a door of one can capture the
 //   other and open its frame.  So each holder member of one class takes a
-//   brand of its own, when a body of one must reach a second one.
+//   brand of its own, when a body of one must reach a second one.  A local
+//   holder takes the fresh brand of its mint call, so two mint calls give two
+//   classes with no named brand.
 //
 // Erased object
 //   The gate of the key reads types, and an erased object, such as a CallRef,
@@ -259,8 +264,8 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= loan_key_m
     static_assert(KeyedOwner<Owner>, "a keyed holder holds a HeapArray, a MaskedArray, or a FixedArray or a "
                                      "FixedHeapArray with no key");
     static_assert(IsKeyBrand<Brand> && !IsDispatchBrand<Brand>,
-                  "the brand of a keyed holder is a named class that is no dispatch brand: only the dispatch door "
-                  "mints a key of a dispatch brand");
+                  "the brand of a keyed holder is a named class or the fresh brand of mint_keyed, and no dispatch "
+                  "brand: only the dispatch door mints a key of a dispatch brand");
     static_assert(!HeldKeyBrand<Brand>,
                   "the brand of a keyed holder names no key_proof: the holder mints its one key itself, and no other "
                   "code mints a key for it");
@@ -542,5 +547,34 @@ public:
         return static_cast<Owner&&>(owner_);
     }
 };
+
+// A holder of the fresh brand of the call site, for a local of a function:
+//   auto holder = mint_keyed(fixed_array_owner<int, 64>);
+// The maker builds the owner with no key from the arguments, and the holder
+// holds it beside its one key.  The holder comes back as a prvalue, so it is
+// the object that the call initializes, and nothing moves.  The brand is the
+// fresh brand of the call site (CRUCIBLE_FRESH_BRAND), in undeducible_brand_t,
+// so no caller names it, and the pack refuses each explicit argument.
+//
+// One mint call gives one brand for each instance of the function that holds
+// it.  A call that depends on no template parameter gives one brand to each
+// instance of a function template, and a call that depends on a parameter
+// gives each instance a brand of its own.  Two holders of one class refuse
+// each other: the gate of each door refuses a body that reaches either of them
+// (the key brand).  Two holders of two classes can open each other, and never
+// a holder whose frame is open, because the body of that frame cannot reach
+// it.  Complexity: the cost of the maker.
+template <class... Refused, class Make, class... Arguments, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
+    requires(sizeof...(Refused) == 0) && HeldOwnerMake<Make, Arguments...>
+[[nodiscard]] constexpr Keyed<held_owner_t<Make, Arguments...>, ::foundation::brand::undeducible_brand_t<Fresh>>
+mint_keyed(Make const& make, Arguments&&... arguments) noexcept {
+    return Keyed<held_owner_t<Make, Arguments...>, Fresh>{make, static_cast<Arguments&&>(arguments)...};
+}
+
+// A maker that holds a linear value by value binds to this overload, so the
+// refusal gives its reason.
+template <class... Refused, class Make, class... Arguments>
+    requires(!::foundation::linear::HoldsNoLinearValue<Make>)
+void mint_keyed(Make const& make, Arguments&&... arguments) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace foundation::core

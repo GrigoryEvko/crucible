@@ -1424,6 +1424,7 @@ struct CopiedArrayMaker_<T, N, std::index_sequence<Positions...>> {
 // only inside a mint.  The array comes back as a prvalue, so no element
 // moves.  The maker is also the maker of the array of a holder Keyed
 // (foundation/core/Keyed.h):
+//   auto holder = mint_keyed(fixed_array_owner<T, N>);
 //   Keyed<FixedArray<T, N>, Brand> holder{fixed_array_owner<T, N>, values};
 // A holder gives the maker the proof of Unkeyed, and the maker gives the array
 // with no key, which the holder holds beside its one key.  Complexity: O(N)

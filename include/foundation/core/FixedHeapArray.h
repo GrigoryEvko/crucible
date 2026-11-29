@@ -499,6 +499,7 @@ template <class T, std::size_t N, std::size_t Align = alignof(T), ::foundation::
 // so the allocation shows at the call.  The maker is also the maker of the
 // array of a holder Keyed (foundation/core/Keyed.h), which builds the array in
 // place, because the array does not move:
+//   auto holder = mint_keyed(fixed_heap_array_owner<T, N>, alloc, fill);
 //   Keyed<FixedHeapArray<T, N>, Brand> holder{fixed_heap_array_owner<T, N>, alloc, fill};
 // A holder gives the maker the proof of Unkeyed, and the maker gives the array
 // with no key.  Complexity: one allocation and N copies.
