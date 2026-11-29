@@ -24,6 +24,7 @@
 #include <foundation/Platform.h>
 #include <foundation/algebra/Lattice.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Side.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/reflect/EnumName.h>
@@ -36,6 +37,16 @@
 #include <meta>
 #include <type_traits>
 #include <utility>
+#include <vector>
+
+namespace foundation::core::side {
+
+// The row on the right of a difference or an intersection of effect rows.
+// It selects the atoms of the row on the left, so the two rows have two
+// roles, and a call cannot swap them.
+struct RowFilter final {};
+
+}  // namespace foundation::core::side
 
 namespace foundation::effects {
 
@@ -146,13 +157,7 @@ public:
 };
 
 template <typename R>
-using canonical_row_t = typename canonical_row<R>::type;
-
-template <typename R>
 inline constexpr std::size_t row_pack_size_v = R::size;
-
-template <typename R>
-inline constexpr std::size_t row_unique_size_v = row_pack_size_v<canonical_row_t<R>>;
 
 // The number of atoms that the row names, duplicates counted, as
 // row_pack_size_v counts them.  The count comes from the template
@@ -337,14 +342,166 @@ struct row_intersection_impl<Row<E1s...>, R2> {
 
 }  // namespace detail
 
-template <typename R1, typename R2>
-using row_union_t = canonical_row_t<typename detail::row_union_recursive<R1, R2>::type>;
+// The algebra of rows: the canonical form of a row, and the union, the
+// difference and the intersection of two rows.  Each result is a function at
+// namespace scope that is not a template, and each public name is an alias
+// template that splices the result.  So no translation unit can specialize a
+// result of the algebra, and the effect row of a function is the row that the
+// algebra gives.  Each result sorts its atoms by the underlying value of
+// Effect, and it holds one copy of each atom.
+namespace detail {
+
+// True when the type is a specialization of Row with no qualifier, read
+// through its aliases.  The canonical form and the union take such a type,
+// and so does the left row of a difference or an intersection.  A const row
+// is no such type, although is_row_specialization admits it.
+[[nodiscard]] consteval bool is_unqualified_row(std::meta::info type) {
+    const std::meta::info dealiased = std::meta::dealias(type);
+    return is_row_specialization(dealiased) && !std::meta::is_const_type(dealiased)
+        && !std::meta::is_volatile_type(dealiased);
+}
+
+template <typename R>
+concept UnqualifiedRow = is_unqualified_row(^^R);
+
+// The atoms of the left row that a filter keeps: the atoms that the filter
+// row names, for an intersection, or the atoms that it does not name, for a
+// difference.
+enum class FilterKeeps : std::uint8_t {
+    named_atoms,
+    unnamed_atoms
+};
+
+// A set of atoms in a constant evaluation, with one bit for each value of
+// the underlying type of Effect.  An atom that the catalog does not name
+// keeps its bit, so a set checks no atom against the catalog.
+class AtomSet {
+public:
+    // Adds each atom that the row names.  A second copy of an atom changes
+    // nothing.  Complexity: linear in the size of the row.
+    consteval void add_atoms_of(std::meta::info row) {
+        for (const std::meta::info argument : std::meta::template_arguments_of(std::meta::dealias(row))) {
+            add_(std::meta::extract<Effect>(argument));
+        }
+    }
+
+    // The set of the atoms of this set that the filter keeps.  The mask of
+    // the filter row and the test of each atom read the catalog, as
+    // row_contains reads it.  The empty set reads no atom of the filter row.
+    // Complexity: linear in the size of the filter row and in the largest
+    // value of this set.
+    [[nodiscard]] consteval AtomSet filtered_by(core::Side<core::side::RowFilter, std::meta::info> const& filter,
+                                                FilterKeeps keeps) const {
+        AtomSet kept{};
+        if (end_ == 0) return kept;
+        const EffectRowLattice::element_type named = row_descriptor(filter.value());
+        const bool keeps_named = keeps == FilterKeeps::named_atoms;
+        for (std::size_t value = 0; value < end_; ++value) {
+            const Effect atom = static_cast<Effect>(value);
+            if (holds_(atom) && EffectRowLattice::contains(named, atom) == keeps_named) kept.add_(atom);
+        }
+        return kept;
+    }
+
+    // The row of the atoms of the set, in the order of their underlying
+    // values.  Complexity: linear in the largest value of the set.
+    [[nodiscard]] consteval std::meta::info row() const {
+        std::vector<std::meta::info> arguments;
+        for (std::size_t value = 0; value < end_; ++value) {
+            const Effect atom = static_cast<Effect>(value);
+            if (holds_(atom)) arguments.push_back(std::meta::reflect_constant(atom));
+        }
+        return std::meta::substitute(^^Row, arguments);
+    }
+
+private:
+    using underlying_type = std::underlying_type_t<Effect>;
+    static constexpr std::size_t word_bits = 64;
+    static constexpr std::size_t value_count = std::size_t{1} << (8 * sizeof(underlying_type));
+
+    consteval void add_(Effect atom) noexcept {
+        const std::size_t value = static_cast<underlying_type>(atom);
+        words_[value / word_bits] |= std::uint64_t{1} << (value % word_bits);
+        if (value >= end_) end_ = value + 1;
+    }
+
+    [[nodiscard]] consteval bool holds_(Effect atom) const noexcept {
+        const std::size_t value = static_cast<underlying_type>(atom);
+        return ((words_[value / word_bits] >> (value % word_bits)) & std::uint64_t{1}) != 0;
+    }
+
+    std::uint64_t words_[value_count / word_bits] = {};
+    // One past the largest value of the set, and 0 for the empty set.
+    std::size_t end_ = 0;
+};
+
+}  // namespace detail
+
+// The canonical row of a row: its atoms in the order of their underlying
+// values, with one copy of each atom.  The catalog plays no part.  A type
+// that is not a row with no qualifier has no canonical row, and a call for
+// one is not a constant expression.  Complexity: linear in the size of the
+// row.
+[[nodiscard]] consteval std::meta::info canonical_row_of(std::meta::info row) {
+    if (!detail::is_unqualified_row(row)) detail::type_is_not_an_effect_row();
+    detail::AtomSet atoms{};
+    atoms.add_atoms_of(row);
+    return atoms.row();
+}
+
+// The canonical row of the atoms of two rows.  The catalog plays no part.
+// The union is commutative, so the two arguments can swap with no change of
+// the result.  Complexity: linear in the sum of the two sizes.
+[[nodiscard]] consteval std::meta::info row_union_of(std::meta::info first, std::meta::info second) {
+    if (!detail::is_unqualified_row(first) || !detail::is_unqualified_row(second)) {
+        detail::type_is_not_an_effect_row();
+    }
+    detail::AtomSet atoms{};
+    atoms.add_atoms_of(first);
+    atoms.add_atoms_of(second);
+    return atoms.row();
+}
+
+// The canonical row of the atoms of the row that the filter does not name.
+// A filter that is not a row has the empty mask, so it names no atom.
+// Complexity: linear in the sum of the two sizes.
+[[nodiscard]] consteval std::meta::info
+row_difference_of(std::meta::info row, core::Side<core::side::RowFilter, std::meta::info> const& filter) {
+    if (!detail::is_unqualified_row(row)) detail::type_is_not_an_effect_row();
+    detail::AtomSet atoms{};
+    atoms.add_atoms_of(row);
+    return atoms.filtered_by(filter, detail::FilterKeeps::unnamed_atoms).row();
+}
+
+// The canonical row of the atoms of the row that the filter names.  A filter
+// that is not a row has the empty mask, so the result is the empty row.
+// Complexity: linear in the sum of the two sizes.
+[[nodiscard]] consteval std::meta::info
+row_intersection_of(std::meta::info row, core::Side<core::side::RowFilter, std::meta::info> const& filter) {
+    if (!detail::is_unqualified_row(row)) detail::type_is_not_an_effect_row();
+    detail::AtomSet atoms{};
+    atoms.add_atoms_of(row);
+    return atoms.filtered_by(filter, detail::FilterKeeps::named_atoms).row();
+}
+
+template <typename R>
+    requires detail::UnqualifiedRow<R>
+using canonical_row_t = [:canonical_row_of(^^R):];
+
+template <typename R>
+inline constexpr std::size_t row_unique_size_v = row_pack_size_v<canonical_row_t<R>>;
 
 template <typename R1, typename R2>
-using row_difference_t = canonical_row_t<typename detail::row_difference_impl<R1, R2>::type>;
+    requires detail::UnqualifiedRow<R1> && detail::UnqualifiedRow<R2>
+using row_union_t = [:row_union_of(^^R1, ^^R2):];
 
 template <typename R1, typename R2>
-using row_intersection_t = canonical_row_t<typename detail::row_intersection_impl<R1, R2>::type>;
+    requires detail::UnqualifiedRow<R1>
+using row_difference_t = [:row_difference_of(^^R1, core::side_as<core::side::RowFilter>(^^R2)):];
+
+template <typename R1, typename R2>
+    requires detail::UnqualifiedRow<R1>
+using row_intersection_t = [:row_intersection_of(^^R1, core::side_as<core::side::RowFilter>(^^R2)):];
 
 // True when each atom of the narrow row is in the wide row: the mask of
 // the narrow row is below the mask of the wide row.  A type that is not a

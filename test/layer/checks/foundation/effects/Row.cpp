@@ -228,6 +228,47 @@ static_assert(std::is_same_v<row_intersection_t<Row<Effect::Bg, Effect::IO>, Row
 static_assert(std::is_same_v<row_union_t<Row<Effect::Test, Effect::Alloc>, Row<Effect::Bg>>,
                              row_union_t<Row<Effect::Bg>, Row<Effect::Alloc, Effect::Test>>>);
 
+// The functions of the algebra give the rows that the aliases splice.  A
+// reflection of an alias is not the reflection of its type, so each expected
+// row is spelled as a specialization of Row.
+static_assert(canonical_row_of(^^Row<Effect::Bg, Effect::IO, Effect::Bg>) == ^^Row<Effect::IO, Effect::Bg>);
+static_assert(canonical_row_of(^^R_empty) == ^^Row<>);
+static_assert(row_union_of(^^R_io, ^^R_alloc) == ^^Row<Effect::Alloc, Effect::IO>);
+static_assert(row_union_of(^^R_alloc, ^^R_io) == ^^Row<Effect::Alloc, Effect::IO>);
+static_assert(row_difference_of(^^R_alloc_io_bg,
+                                ::foundation::core::side_as<::foundation::core::side::RowFilter>(^^R_io))
+              == ^^Row<Effect::Alloc, Effect::Bg>);
+static_assert(row_intersection_of(^^R_io_alloc,
+                                  ::foundation::core::side_as<::foundation::core::side::RowFilter>(^^R_io))
+              == ^^Row<Effect::IO>);
+
+// The answers for a type that is not a row with no qualifier.  A canonical
+// form and a union take only such a row, and so does the left row of a
+// difference or an intersection.  The right row of the two is read through
+// its mask, and a type that is not a row has the empty mask.
+template <typename R>
+concept HasCanonicalRow = requires { typename canonical_row_t<R>; };
+template <typename R1, typename R2>
+concept HasRowUnion = requires { typename row_union_t<R1, R2>; };
+template <typename R1, typename R2>
+concept HasRowDifference = requires { typename row_difference_t<R1, R2>; };
+template <typename R1, typename R2>
+concept HasRowIntersection = requires { typename row_intersection_t<R1, R2>; };
+
+using R_io_const = R_io const;
+using R_io_volatile = R_io volatile;
+
+static_assert(HasCanonicalRow<R_io> && !HasCanonicalRow<R_io_const> && !HasCanonicalRow<R_io_volatile>);
+static_assert(!HasCanonicalRow<R_io&> && !HasCanonicalRow<int>);
+static_assert(HasRowUnion<R_io, R_empty> && !HasRowUnion<R_io_const, R_empty> && !HasRowUnion<R_empty, R_io_const>);
+static_assert(!HasRowUnion<int, R_empty> && !HasRowUnion<R_empty, int>);
+static_assert(!HasRowDifference<R_io_const, R_io> && !HasRowDifference<int, R_io>);
+static_assert(!HasRowIntersection<R_io_const, R_io> && !HasRowIntersection<int, R_io>);
+static_assert(std::is_same_v<row_difference_t<R_io, int>, R_io>
+              && std::is_same_v<row_intersection_t<R_io, int>, R_empty>);
+static_assert(std::is_same_v<row_difference_t<R_io, R_io_const>, R_empty>
+              && std::is_same_v<row_intersection_t<R_io, R_io_const>, R_io>);
+
 }  // namespace detail::effect_row_self_test
 
 static_assert(effect_count <= 64, "The EffectRowLattice carrier is uint64_t.  Extend it to a wider carrier "
