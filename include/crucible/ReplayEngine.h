@@ -11,12 +11,14 @@
 // comparison that starts the next one reads them from here and never follows
 // a pointer to reach them.
 //
-// The slot table is a View of the column of addresses of the pool. A slot id
-// is a plain SlotId of a trace array, so no type proves it below the count
-// of the table. The read of the table compares the id with the count, and
-// that one compare also refuses the id with no slot, whose word is above
-// each count. Init checks each slot id of the region against the count once,
-// so an id of a region never misses the table.
+// The engine keeps no View of the pool.  Each address door takes the pool of
+// the context, and reads one slot of the column of addresses by value (the
+// value read of a keyed holder, foundation/core/Keyed.h).  A slot id is a
+// plain SlotId of a trace array, so no type proves it below the count of the
+// column.  The read compares the id with the count, and that one compare also
+// refuses the id with no slot, whose word is above each count.  Init checks
+// each slot id of the region against the count once, so an id of a region
+// never misses the column.
 
 #include <crucible/MerkleDag.h>
 #include <crucible/PoolAllocator.h>
@@ -142,10 +144,10 @@ private:
     OpIndex matched_{};
 };
 
-// The engine keeps a View of the column of addresses of its pool from an init
-// to the next init or clear.  So only the context, which owns the engine and
-// that pool, builds an engine and binds it to a pool.  It clears the engine
-// before the pool ends.  A test reaches the engine of a context through the test
+// Only the context, which owns the engine and its pool, builds an engine and
+// binds it to a region and to the slots of the pool.  Each address door of the
+// engine takes that pool, so no View of the pool lives in the engine from one
+// door to the next.  A test reaches the engine of a context through the test
 // door CrucibleContext::engine.
 struct ReplayEngine {
     ReplayEngine(const ReplayEngine&) = delete("ReplayEngine tracks mutable cursor position");
@@ -234,22 +236,25 @@ struct ReplayEngine {
     }
 
     // The address of the slot of an output of the last matched op: the first
-    // byte of the storage of the output.  A view at an offset starts
-    // storage_offset elements later.  It points into the pool, and the engine
-    // does not own the pool.  An output with no slot, or an external slot that
-    // its owner did not register, gives no address.  A position past the
-    // outputs of the op gives NoPosition, and an engine with no matched op
-    // gives NoMatchedOp.  The window of one slot id is the one compare of the
-    // position.  Complexity: O(1).
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress output_ptr(OutputPosition position, ActiveView const&) const {
+    // byte of the storage of the output, from the column of addresses of pool,
+    // the pool of the context.  A view at an offset starts storage_offset
+    // elements later.  It points into the pool, and the engine does not own
+    // the pool.  An output with no slot, or an external slot that its owner did
+    // not register, gives no address.  A position past the outputs of the op
+    // gives NoPosition, and an engine with no matched op gives NoMatchedOp.
+    // The window of one slot id is the one compare of the position.
+    // Complexity: O(1).
+    [[nodiscard]] CRUCIBLE_HOT SlotAddress output_ptr(OutputPosition position, PoolAllocator const& pool,
+                                                      ActiveView const&) const {
         CRUCIBLE_TRY(sid, output_slot_(position));
-        return address_of_slot_(sid);
+        return address_of_slot_(sid, pool);
     }
 
     // The same for one of the inputs.
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress input_ptr(InputPosition position, ActiveView const&) const {
+    [[nodiscard]] CRUCIBLE_HOT SlotAddress input_ptr(InputPosition position, PoolAllocator const& pool,
+                                                     ActiveView const&) const {
         CRUCIBLE_TRY(sid, input_slot_(position));
-        return address_of_slot_(sid);
+        return address_of_slot_(sid, pool);
     }
 
     // The proof of the op that the last advance matched, for its step, or no
@@ -264,22 +269,22 @@ struct ReplayEngine {
     }
 
     // The address of the slot of an output of the op that the token names,
-    // for a caller in the replay that holds the proof of the match.  The
-    // token proves a matched op, so the door tests none.  The position comes
-    // from code of the program, so a position past the outputs of the op is
-    // a defect of the caller, and the precondition ends the process for it.
-    // The window of one slot id folds into the precondition.  An output with
-    // no slot, or an external slot that its owner did not register, gives no
-    // address.  Complexity: O(1).
-    [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress> output_address(MatchedOp const& op,
-                                                                                 OutputPosition position) const {
-        return address_at_(op.entry().output_slot_ids(), position.raw());
+    // from the column of addresses of pool, for a caller in the replay that
+    // holds the proof of the match.  The token proves a matched op, so the
+    // door tests none.  The position comes from code of the program, so a
+    // position past the outputs of the op is a defect of the caller, and the
+    // precondition ends the process for it.  The window of one slot id folds
+    // into the precondition.  An output with no slot, or an external slot that
+    // its owner did not register, gives no address.  Complexity: O(1).
+    [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress>
+    output_address(MatchedOp const& op, OutputPosition position, PoolAllocator const& pool) const {
+        return address_at_(op.entry().output_slot_ids(), position.raw(), pool);
     }
 
     // The same for one of the inputs.
-    [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress> input_address(MatchedOp const& op,
-                                                                                InputPosition position) const {
-        return address_at_(op.entry().input_slot_ids(), position.raw());
+    [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress>
+    input_address(MatchedOp const& op, InputPosition position, PoolAllocator const& pool) const {
+        return address_at_(op.entry().input_slot_ids(), position.raw(), pool);
     }
 
     CRUCIBLE_INLINE void reset(ActiveView const&) { reset(); }
@@ -332,11 +337,12 @@ private:
             stepped == ::foundation::core::CycleStep::wrapped ? ReplayStatus::COMPLETE : ReplayStatus::MATCH, matched};
     }
 
-    // Binds the engine to the region and to the column of addresses of the
-    // pool, from the first op.  An empty region is legitimate, but a non-empty
-    // one must have operations.  The context calls it at the activation and at
-    // the switch of a region, and the check of the slot ids reads each slot id
-    // of the region once: O(ops + slot ids).
+    // Binds the engine to the region, from the first op, and checks each slot
+    // id of the region against the count of the slots of the pool.  An empty
+    // region is legitimate, but a non-empty one must have operations.  The
+    // context calls it at the activation and at the switch of a region, and the
+    // check of the slot ids reads each slot id of the region once: O(ops + slot
+    // ids).
     void init_(const RegionNode& region, const PoolAllocator& pool) CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(pool.is_initialized());
         // A region counts its ops in 32 bits, so each position below fits the
@@ -352,29 +358,20 @@ private:
                     : ::foundation::core::CyclicCursor<const TraceEntry>::cycle_from(region.ops.view().begin());
         current_ = ::fixy::none;
         // The precondition above established that the pool is live, and an
-        // initialized pool holds at least one slot.  The engine is a friend of
-        // the pool, so it takes the column itself.
-        slot_table_ = pool.addresses_.view();
+        // initialized pool holds at least one slot.
         check_slot_ids_(region.ops.view(), pool.num_slots());
         // Load the first operation's guard values, so the first advance finds
         // them here like every later one does.
         load_guard_();
-
-        // A contract predicate that reads a member through `this` is skipped
-        // when the compiler folds the body at compile time, so every such
-        // check in this file runs from the body rather than a clause.
-        CRUCIBLE_POST(0, slot_table_.size() == pool.num_slots());
     }
 
-    // Takes the engine back to its state before an init: no region, no matched
-    // op and no slot table.  The context calls it before its pool ends, so no
-    // read of the engine names the ended column of the pool, and a stale proof
-    // of the active mode ends the process at its precondition.
+    // Takes the engine back to its state before an init: no region and no
+    // matched op.  The context calls it when it stops the replay, so a stale
+    // proof of the active mode ends the process at its precondition.
     void clear_() noexcept {
         num_ops_ = 0;
         cursor_ = no_region_cursor_();
         current_ = ::fixy::none;
-        slot_table_ = SlotTable{};
         load_guard_();
     }
 
@@ -480,31 +477,28 @@ private:
         return ::fixy::none;
     }
 
-    // The address of the slot of the id at position of slot_ids.  The
-    // precondition bounds the position, and the window of one id folds into
-    // it.
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<::fixy::RunAddress> address_at_(::fixy::View<const SlotId> slot_ids,
-                                                                                 uint16_t position) const noexcept {
+    // The address of the slot of the id at position of slot_ids, in the column
+    // of pool.  The precondition bounds the position, and the window of one id
+    // folds into it.
+    [[nodiscard]] CRUCIBLE_INLINE static ::fixy::Option<::fixy::RunAddress>
+    address_at_(::fixy::View<const SlotId> slot_ids, uint16_t position, PoolAllocator const& pool) noexcept {
         CRUCIBLE_PRE(position < slot_ids.size());
         const SlotId sid =
             slot_ids.window<1>(position).expect("the precondition bounds the position").at(::fixy::index<0>());
-        return address_of_slot_(sid);
+        return address_of_slot_(sid, pool);
     }
 
-    // The address of the slot sid, or no address for the id with no slot and
-    // for an external slot that its owner did not register.  The word of the
-    // id with no slot is the largest word, and the count of the table is at
-    // most kMaxNumSlots, so the one compare of the window refuses that id
-    // too.  The window of one entry is the read of the table that needs no
-    // second test: its View is never the empty value of its Option.
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<::fixy::RunAddress> address_of_slot_(SlotId sid) const noexcept {
-        const SlotTable table = slot_table_;
-        const auto entry = table.window<1>(sid.raw());
-        return entry.match(
-            [](::fixy::View<const ::fixy::Option<::fixy::RunAddress>, 1> found) noexcept {
-                return found.at(::fixy::index<0>());
-            },
-            [] noexcept { return ::fixy::Option<::fixy::RunAddress>{::fixy::none}; });
+    // The address of the slot sid in the column of addresses of pool, or no
+    // address for the id with no slot and for an external slot that its owner
+    // did not register.  The word of the id with no slot is the largest word,
+    // and the count of the column is at most kMaxNumSlots, so the one compare
+    // of the value read refuses that id too.  The engine is a friend of the
+    // pool, so it reads the column itself.
+    [[nodiscard]] CRUCIBLE_INLINE static ::fixy::Option<::fixy::RunAddress>
+    address_of_slot_(SlotId sid, PoolAllocator const& pool) noexcept {
+        const ::fixy::Option<::fixy::Option<::fixy::RunAddress>> found = pool.addresses_.read(sid.raw());
+        return found.match([](::fixy::Option<::fixy::RunAddress> const& address) noexcept { return address; },
+                           [] noexcept { return ::fixy::Option<::fixy::RunAddress>{::fixy::none}; });
     }
 
     // Each slot id of each op of ops is the id with no slot or an id below
@@ -528,21 +522,18 @@ private:
         }
     }
 
-    using SlotTable = ::fixy::View<const ::fixy::Option<::fixy::RunAddress>>;
-
     // Ordered so that an advance reads and writes them front to back.  The
-    // members that each operation reads take bytes 0 to 63: the guard
-    // values, the cursor, the matched op and the slot table.  The context
-    // puts the engine at the start of a cache line, so they share one line.
-    // The count of the ops, which only the position queries read, comes last
-    // on the next line, beside the mode of the context that each dispatch
-    // reads too.  The check file of this header pins the size.
+    // members that each operation reads take bytes 0 to 47: the guard values,
+    // the cursor and the matched op.  The count of the ops, which only the
+    // position queries read, comes after them.  The context puts the engine at
+    // the start of a cache line, and the mode of the context that each dispatch
+    // reads follows the engine on that line.  The check file of this header
+    // pins the size.
     SchemaHash expected_schema_{};
     ShapeHash expected_shape_{};
     // Where the next operation is read: its first op, its position and its end.
     ::foundation::core::CyclicCursor<const TraceEntry> cursor_ = no_region_cursor_();
     ::fixy::Option<::fixy::Ref<const TraceEntry>> current_{};  // the last operation that matched
-    SlotTable slot_table_{};
     uint32_t num_ops_ = 0;  // the count of the ops of the region, 0 before an init
     [[maybe_unused]] ::fixy::FixedArray<uint8_t, 4> pad_{};
 };

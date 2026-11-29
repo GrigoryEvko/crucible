@@ -169,7 +169,7 @@ static void test_linear_match() {
         CRUCIBLE_TEST_ASSERT(kTest, engine.matched_op_index().value() == OpIndex{i});
 
         const ::fixy::Option<::fixy::RunAddress> ptr =
-            engine.output_ptr(OutputPosition{0}, av).expect("each op of the region has an output");
+            engine.output_ptr(OutputPosition{0}, pool, av).expect("each op of the region has an output");
         CRUCIBLE_TEST_ASSERT(kTest, ptr == pool.slot_ptr(SlotId{i}, pv));
     }
 
@@ -182,7 +182,7 @@ static void test_linear_match() {
         CRUCIBLE_TEST_ASSERT(kTest, engine.ops_matched() == 0);
         CRUCIBLE_TEST_ASSERT(kTest, engine.matched_op_index().value() == OpIndex{2});
         const ::fixy::Option<::fixy::RunAddress> ptr =
-            engine.output_ptr(OutputPosition{0}, av).expect("each op of the region has an output");
+            engine.output_ptr(OutputPosition{0}, pool, av).expect("each op of the region has an output");
         CRUCIBLE_TEST_ASSERT(kTest, ptr == pool.slot_ptr(SlotId{2}, pv));
     }
     // The next iteration starts at the first op with no reset.
@@ -346,13 +346,13 @@ static void test_input_ptr() {
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground);
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{50}, ShapeHash{60}, av).status() == ReplayStatus::MATCH);
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, av).expect("op 0 has an output")
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, pool, av).expect("op 0 has an output")
                                     == pool.slot_ptr(SlotId{0}, pv));
 
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{51}, ShapeHash{61}, av).status() == ReplayStatus::COMPLETE);
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, av).expect("op 1 has an output")
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, pool, av).expect("op 1 has an output")
                                     == pool.slot_ptr(SlotId{1}, pv));
-    CRUCIBLE_TEST_ASSERT(kTest, engine.input_ptr(InputPosition{0}, av).expect("op 1 has an input")
+    CRUCIBLE_TEST_ASSERT(kTest, engine.input_ptr(InputPosition{0}, pool, av).expect("op 1 has an input")
                                     == pool.slot_ptr(SlotId{0}, pv));
 
     // A position past the inputs or the outputs of the matched op gives its
@@ -360,11 +360,11 @@ static void test_input_ptr() {
     const auto is_no_position = [](AddressRefusal const& refusal) noexcept {
         return refusal == AddressRefusal::NoPosition;
     };
-    CRUCIBLE_TEST_ASSERT(kTest, engine.input_ptr(InputPosition{1}, av).err().is_some_and(is_no_position));
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{1}, av).err().is_some_and(is_no_position));
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0xFFFF}, av).err().is_some_and(is_no_position));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.input_ptr(InputPosition{1}, pool, av).err().is_some_and(is_no_position));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{1}, pool, av).err().is_some_and(is_no_position));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0xFFFF}, pool, av).err().is_some_and(is_no_position));
 
-    CRUCIBLE_TEST_ASSERT(kTest, engine.input_ptr(InputPosition{0}, av).expect("op 1 has an input")
+    CRUCIBLE_TEST_ASSERT(kTest, engine.input_ptr(InputPosition{0}, pool, av).expect("op 1 has an input")
                                     == pool.slot_ptr(SlotId{0}, pv));
 
     ::fixy::check::pass(kTest, "  test_input_ptr: PASSED\n");
@@ -394,8 +394,10 @@ static void test_invalid_slot() {
     auto av = engine.mint_active_view(kVigilForeground);
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{77}, ShapeHash{88}, av).status() == ReplayStatus::COMPLETE);
 
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, av).expect("the op has two outputs").is_some());
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{1}, av).expect("the op has two outputs").is_none());
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         engine.output_ptr(OutputPosition{0}, pool, av).expect("the op has two outputs").is_some());
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         engine.output_ptr(OutputPosition{1}, pool, av).expect("the op has two outputs").is_none());
 
     ::fixy::check::pass(kTest, "  test_invalid_slot: PASSED\n");
 }
@@ -558,8 +560,9 @@ static void test_rewind_in_the_middle_drops_the_matched_op(::fixy::TestRunnerCtx
     const auto is_no_matched_op = [](AddressRefusal const& refusal) noexcept {
         return refusal == AddressRefusal::NoMatchedOp;
     };
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, av).err().is_some_and(is_no_matched_op));
-    CRUCIBLE_TEST_ASSERT(kTest, engine.input_ptr(InputPosition{0}, av).err().is_some_and(is_no_matched_op));
+    const PoolAllocator& pool = ctx.pool();
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, pool, av).err().is_some_and(is_no_matched_op));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.input_ptr(InputPosition{0}, pool, av).err().is_some_and(is_no_matched_op));
     CRUCIBLE_FATAL_INVARIANT(engine.advance(SchemaHash{700}, ShapeHash{800}, av).status() == ReplayStatus::MATCH);
     require_matched(engine, 0);
 
@@ -754,26 +757,27 @@ static void test_integration_with_pool() {
     auto av = engine.mint_active_view(kVigilForeground);
     CRUCIBLE_TEST_ASSERT(kTest,
                          engine.advance(SchemaHash{0xAAAA}, ShapeHash{0xBBBB}, av).status() == ReplayStatus::MATCH);
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, av).expect("op 0 has an output")
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, pool, av).expect("op 0 has an output")
                                     == pool.slot_ptr(SlotId{0}, pv));
     // The external slot resolves to registered storage, not into the pool.
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         crucible::test::host_ptr(engine.input_ptr(InputPosition{0}, av).expect("op 0 has an input"))
-                             == fake_param);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, crucible::test::host_ptr(engine.input_ptr(InputPosition{0}, pool, av).expect("op 0 has an input"))
+                   == fake_param);
 
-    std::memset(crucible::test::host_ptr(engine.output_ptr(OutputPosition{0}, av).expect("op 0 has an output")), 0x11,
-                512);
+    std::memset(crucible::test::host_ptr(engine.output_ptr(OutputPosition{0}, pool, av).expect("op 0 has an output")),
+                0x11, 512);
 
     CRUCIBLE_TEST_ASSERT(kTest,
                          engine.advance(SchemaHash{0xCCCC}, ShapeHash{0xDDDD}, av).status() == ReplayStatus::COMPLETE);
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, av).expect("op 1 has an output")
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_ptr(OutputPosition{0}, pool, av).expect("op 1 has an output")
                                     == pool.slot_ptr(SlotId{1}, pv));
-    CRUCIBLE_TEST_ASSERT(kTest, engine.input_ptr(InputPosition{0}, av).expect("op 1 has an input")
+    CRUCIBLE_TEST_ASSERT(kTest, engine.input_ptr(InputPosition{0}, pool, av).expect("op 1 has an input")
                                     == pool.slot_ptr(SlotId{0}, pv));
 
     // Reading op 1's input back finds op 0's fill, which is what proves
     // the two entries name the same pool bytes.
-    auto* p = crucible::test::host_ptr<uint8_t>(engine.input_ptr(InputPosition{0}, av).expect("op 1 has an input"));
+    auto* p =
+        crucible::test::host_ptr<uint8_t>(engine.input_ptr(InputPosition{0}, pool, av).expect("op 1 has an input"));
     for (uint32_t i = 0; i < 512; i++)
         CRUCIBLE_TEST_ASSERT(kTest, p[i] == 0x11);
 
@@ -833,22 +837,26 @@ static void test_matched_op_token(::fixy::TestRunnerCtx const& test) {
     const ReplayStep diverged = engine.advance(SchemaHash{98}, ShapeHash{61}, av);
     CRUCIBLE_TEST_ASSERT(kTest, diverged.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, engine.matched_op(diverged, av).is_none());
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_address(first, OutputPosition{0}) == pool.slot_ptr(SlotId{0}, pv));
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_address(first, OutputPosition{0})
-                                    == engine.output_ptr(OutputPosition{0}, av).expect("op 0 has an output"));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_address(first, OutputPosition{0}, pool) == pool.slot_ptr(SlotId{0}, pv));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_address(first, OutputPosition{0}, pool)
+                                    == engine.output_ptr(OutputPosition{0}, pool, av).expect("op 0 has an output"));
 
     const crucible::MatchedOp second = engine.matched_op(engine.advance(SchemaHash{51}, ShapeHash{61}, av), av)
                                            .expect("a COMPLETE step gives the proof of its op");
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_address(second, OutputPosition{0}) == pool.slot_ptr(SlotId{1}, pv));
-    CRUCIBLE_TEST_ASSERT(kTest, engine.input_address(second, InputPosition{0}) == pool.slot_ptr(SlotId{0}, pv));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_address(second, OutputPosition{0}, pool) == pool.slot_ptr(SlotId{1}, pv));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.input_address(second, InputPosition{0}, pool) == pool.slot_ptr(SlotId{0}, pv));
     // The proof of op 0 still names op 0 after the advance over op 1.
-    CRUCIBLE_TEST_ASSERT(kTest, engine.output_address(first, OutputPosition{0}) == pool.slot_ptr(SlotId{0}, pv));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.output_address(first, OutputPosition{0}, pool) == pool.slot_ptr(SlotId{0}, pv));
 
     ::fixy::check::expect_dies(
-        test, [&engine, &second] noexcept { static_cast<void>(engine.output_address(second, OutputPosition{1})); },
+        test,
+        [&engine, &second, &pool] noexcept {
+            static_cast<void>(engine.output_address(second, OutputPosition{1}, pool));
+        },
         ::fixy::TextView{"contract violation: position < slot_ids.size()"});
     ::fixy::check::expect_dies(
-        test, [&engine, &first] noexcept { static_cast<void>(engine.input_address(first, InputPosition{0})); },
+        test,
+        [&engine, &first, &pool] noexcept { static_cast<void>(engine.input_address(first, InputPosition{0}, pool)); },
         ::fixy::TextView{"contract violation: position < slot_ids.size()"});
 
     ::fixy::check::pass(kTest, "  test_matched_op_token: PASSED\n");

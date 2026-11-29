@@ -4,10 +4,10 @@
 
 namespace crucible {
 
-// The guard values, the cyclic cursor, the matched op and the slot table take
-// the first 64 bytes, and the count of the ops and its pad take the last 8.
-static_assert(sizeof(ReplayEngine) == 72,
-              "ReplayEngine: 16 guard + 24 cursor + 8 matched + 16 table + 4 count + 4 pad = 72");
+// The guard values, the cyclic cursor and the matched op take the first 48
+// bytes, and the count of the ops and its pad take the last 8.  The engine
+// keeps no View of the pool.
+static_assert(sizeof(ReplayEngine) == 56, "ReplayEngine: 16 guard + 24 cursor + 8 matched + 4 count + 4 pad = 56");
 
 // Only the context builds an engine: no code outside it constructs one, and no
 // copy of bytes makes one.

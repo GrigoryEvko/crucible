@@ -264,8 +264,8 @@ struct CrucibleContext {
     void deactivate(ContextKey& /*key*/) {
         mode_ = ContextMode::RECORD;
         drop_external_reads_();
-        // The slot table of the engine is a View of the column of the pool, so
-        // the engine lets it go before the pool ends.
+        // The engine lets its region go, so a stale proof of the active mode
+        // ends the process.
         engine_.clear_();
         pool_.destroy();
         active_region_ = ActiveRegionLink{};
@@ -353,8 +353,8 @@ struct CrucibleContext {
         const RegionNode& old_region =
             *::fixy::Option<DagRef<RegionNode const>>{active_region_.value()}.expect("the check above found it");
 
-        // The engine holds a View of the column of the pool that detach ends,
-        // and the init of the engine below gives it the column of the new one.
+        // The engine lets the old region go, and the init of the engine below
+        // binds it to the new region.
         engine_.clear_();
         // Detaching empties the pool, which makes the view stale, but it goes
         // out of scope before anything touches the pool again.
@@ -437,15 +437,16 @@ private:
         return engine_.matched_op_(step);
     }
 
-    // The addresses of the slots of the matched op (ReplayEngine::output_ptr
-    // and input_ptr).  The engine checks that it is live.
+    // The addresses of the slots of the matched op in the pool of this context
+    // (ReplayEngine::output_ptr and input_ptr).  The engine checks that it is
+    // live.
     [[nodiscard]] CRUCIBLE_INLINE SlotAddress output_ptr_(OutputPosition position) const {
         auto av = engine_.active_view_();
-        return engine_.output_ptr(position, av);
+        return engine_.output_ptr(position, pool_, av);
     }
     [[nodiscard]] CRUCIBLE_INLINE SlotAddress input_ptr_(InputPosition position) const {
         auto av = engine_.active_view_();
-        return engine_.input_ptr(position, av);
+        return engine_.input_ptr(position, pool_, av);
     }
 
     // The column of addresses of the pool for body (PoolAllocator::with_addresses).
@@ -1066,19 +1067,20 @@ private:
     }
 
     // The engine sits at offset zero, so its own hot cache line is this
-    // object's hot cache line. The View of the ops of the engine, the mode,
-    // the count of iterations, the active region and the list of the external
-    // reads with its cursor share the next one, so the replay of an op that
-    // reads no external touches no other line of this object. The pool
-    // follows. The count of divergences is cold, and it goes after the pool.
-    // The check file of this header pins the size.
-    ReplayEngine engine_;  // 72 bytes, offset 0
-    ContextMode mode_ = ContextMode::RECORD;  // offset 72
+    // object's hot cache line, and the mode that each dispatch reads follows
+    // it on that line.  The count of iterations, the active region and the
+    // list of the external reads with its cursor share the next one, so the
+    // replay of an op that reads no external touches no other line of this
+    // object.  The pool follows, and its three columns share the third line.
+    // The count of divergences is cold, and it goes after the pool.  The check
+    // file of this header pins the size.
+    ReplayEngine engine_;  // 56 bytes, offset 0
+    ContextMode mode_ = ContextMode::RECORD;  // offset 56
     [[maybe_unused]] ::fixy::FixedArray<uint8_t, 7> pad_{};
     // The count of completed iterations only goes up, and it is never reset.
     // Its type starts it at zero and steps it by one, so no bump can wrap it
     // (the wide counter of fixy/Mutation.h).
-    ::fixy::WideMonotonic<1> compiled_iterations_ = ::fixy::mint_wide_monotonic<1>();  // offset 80
+    ::fixy::WideMonotonic<1> compiled_iterations_ = ::fixy::mint_wide_monotonic<1>();  // offset 64
     // The tag records that the background worker of the owning foreground
     // published this region. A region allocated somewhere else has a
     // different lifetime regime, and without the tag the two would be
@@ -1094,17 +1096,19 @@ private:
         return ::fixy::mint_tagged<::fixy::tags::source::Vigil>(::fixy::some(::fixy::to(region)));
     }
 
-    ActiveRegionLink active_region_{};  // offset 88
+    ActiveRegionLink active_region_{};  // offset 72
     // The reads of the external slots of the active region, in the order of
     // the ops (list_external_reads), and the next read of the iteration, at
     // most the count of the reads.  The list is empty while the context
     // records, and from a change of the active region to the next list.
-    ::fixy::HeapArray<ExternalRead> external_reads_{};  // 16 bytes, offset 96
-    uint32_t next_external_read_ = 0;  // offset 112
+    ::fixy::HeapArray<ExternalRead> external_reads_{};  // 16 bytes, offset 80
+    uint32_t next_external_read_ = 0;  // offset 96
     [[maybe_unused]] ::fixy::FixedArray<uint8_t, 4> cursor_pad_{};
-    PoolAllocator pool_;  // 80 bytes, offset 120
+    // The three columns of the pool take bytes 24 to 71 of it, so they take
+    // bytes 128 to 175 of this object: one cache line.
+    PoolAllocator pool_;  // 80 bytes, offset 104
     // The count of divergences, with the type of the count of iterations.
-    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 200
+    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 184
     // The allocation capability that the constructor received.  The pool of
     // each activated region allocates only through it.  The tag is empty, so
     // it adds no storage.  It has no initializer, because the one
@@ -1170,11 +1174,11 @@ public:
     // process.  input_address gives the same for an input.
     [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress> output_address(MatchedOp const& op,
                                                                                  OutputPosition position) const& {
-        return context_->engine_.output_address(op, position);
+        return context_->engine_.output_address(op, position, context_->pool_);
     }
     [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress> input_address(MatchedOp const& op,
                                                                                 InputPosition position) const& {
-        return context_->engine_.input_address(op, position);
+        return context_->engine_.input_address(op, position, context_->pool_);
     }
 
     // The address of an external slot and the device of its owner.  A slot

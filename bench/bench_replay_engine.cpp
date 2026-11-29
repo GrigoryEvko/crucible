@@ -117,7 +117,8 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
     return last;
 }
 
-::fixy::Option<::fixy::RunAddress> walk_advance_output(ReplayEngine& engine, ::fixy::View<const TraceEntry> ops) {
+::fixy::Option<::fixy::RunAddress> walk_advance_output(ReplayEngine& engine, crucible::PoolAllocator const& pool,
+                                                       ::fixy::View<const TraceEntry> ops) {
     auto av = engine.mint_active_view(kVigilForeground);
     engine.reset(av);
     ::fixy::Option<::fixy::RunAddress> last_ptr{::fixy::none};
@@ -125,20 +126,21 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
         // Each op of the walk matches, so each step gives the proof of its op.
         const crucible::ReplayStep step = engine.advance(op.schema_hash, op.shape_hash, av);
         for (const crucible::MatchedOp& matched : engine.matched_op(step, av))
-            last_ptr = engine.output_address(matched, crucible::OutputPosition{0});
+            last_ptr = engine.output_address(matched, crucible::OutputPosition{0}, pool);
     }
     return last_ptr;
 }
 
-::fixy::Option<::fixy::RunAddress> walk_advance_both(ReplayEngine& engine, ::fixy::View<const TraceEntry> ops) {
+::fixy::Option<::fixy::RunAddress> walk_advance_both(ReplayEngine& engine, crucible::PoolAllocator const& pool,
+                                                     ::fixy::View<const TraceEntry> ops) {
     auto av = engine.mint_active_view(kVigilForeground);
     engine.reset(av);
     ::fixy::Option<::fixy::RunAddress> last_ptr{::fixy::none};
     for (const TraceEntry& op : ops) {
         const crucible::ReplayStep step = engine.advance(op.schema_hash, op.shape_hash, av);
         for (const crucible::MatchedOp& matched : engine.matched_op(step, av)) {
-            last_ptr = engine.output_address(matched, crucible::OutputPosition{0});
-            bench::do_not_optimize(engine.input_address(matched, crucible::InputPosition{0}));
+            last_ptr = engine.output_address(matched, crucible::OutputPosition{0}, pool);
+            bench::do_not_optimize(engine.input_address(matched, crucible::InputPosition{0}, pool));
         }
     }
     return last_ptr;
@@ -211,11 +213,11 @@ int main() {
                               bench::do_not_optimize(s);
                           }));
         bench::add_report(reports, bench::run(label2, [&] {
-                              auto p = walk_advance_output(engine, region_ops);
+                              auto p = walk_advance_output(engine, engine_owner.pool(), region_ops);
                               bench::do_not_optimize(p);
                           }));
         bench::add_report(reports, bench::run(label3, [&] {
-                              auto p = walk_advance_both(engine, region_ops);
+                              auto p = walk_advance_both(engine, engine_owner.pool(), region_ops);
                               bench::do_not_optimize(p);
                           }));
         bench::add_report(reports, bench::run(label4, [&] {
