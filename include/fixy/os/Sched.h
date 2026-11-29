@@ -29,6 +29,7 @@
 #include <foundation/algebra/Graded.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Ref.h>
 #include <foundation/diag/RowHash.h>
@@ -320,7 +321,7 @@ using frame_value_of_t = detail::frame_value_t<detail::frame_result_t<Body, Proo
 template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t RuntimeNs = 0,
           std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires CtxFitsSchedPolicyMint<Ctx, Policy> && (sizeof...(Refused) == 0)
+    requires CtxFitsSchedPolicyMint<Ctx, Policy> && ::foundation::core::NamesNoArgument<Refused...>
           && RealTimePriorityFits<Policy, RtPriority>
           && detail::SchedFrameLeaves<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>
 [[nodiscard]] ::foundation::core::Result<
@@ -329,47 +330,52 @@ mint_scheduler_policy(Ctx const&, Body&& body) noexcept;
 
 template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires CtxFitsPriorityMint<Ctx, Nice> && (sizeof...(Refused) == 0)
+    requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
           && detail::SchedFrameLeaves<Body, SchedPriority<Nice>, Fresh>
 [[nodiscard]] ::foundation::core::Result<frame_value_of_t<Body, SchedPriority<Nice>, Fresh>, ::foundation::os::Errno>
 mint_priority(Ctx const&, Body&& body) noexcept;
 
-// A body whose result holds a borrow, an address or the brand of the frame
-// binds to these two overloads, so the refusal gives its reason.  The proof
-// ends with the frame, so such a result names an object that no longer
-// exists.
+// A body that passes the gates of a frame and that the mint refuses binds to
+// these two overloads, so the refusal gives its reason: its result does not
+// leave the frame, or it does not take the borrow of the proof with no throw.
+// The proof ends with the frame, so a result that holds a borrow, an address
+// or the brand of the frame names an object that no longer exists.  The
+// overloads state the gates alone and read no call of the body.  For a correct
+// body the mint and the overload bind, and the compiler takes the mint,
+// because its constraints contain those of the overload.  So a call of the
+// mint instantiates its body one time (FrameBody of foundation/core/Region.h).
 template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t RuntimeNs = 0,
           std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires CtxFitsSchedPolicyMint<Ctx, Policy> && (sizeof...(Refused) == 0)
-              && RealTimePriorityFits<Policy, RtPriority>
-              && detail::SchedFrameBody<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>
-              && (!detail::SchedFrameLeaves<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>)
-void mint_scheduler_policy(Ctx const&, Body&& body) = delete(
-    "the result of a scheduling frame leaves the frame, so it holds no reference and no address, and it names no "
-    "brand of the frame: the proof ends with the frame, so give a plain value");
+    requires CtxFitsSchedPolicyMint<Ctx, Policy> && ::foundation::core::NamesNoArgument<Refused...>
+              && RealTimePriorityFits<Policy, RtPriority> && ::foundation::linear::HoldsNoLinearValue<Body>
+              && ::foundation::core::StoresNoBorrowOutside<Body>
+void mint_scheduler_policy(Ctx const&, Body&& body) =
+    delete("a body of a scheduling frame takes the borrow of the proof with no throw, and the result of a scheduling "
+           "frame leaves the frame, so it holds no reference and no address, and it names no brand of the frame: the "
+           "proof ends with the frame, so give a plain value");
 
 template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires CtxFitsPriorityMint<Ctx, Nice> && (sizeof...(Refused) == 0)
-              && detail::SchedFrameBody<Body, SchedPriority<Nice>, Fresh>
-              && (!detail::SchedFrameLeaves<Body, SchedPriority<Nice>, Fresh>)
-void mint_priority(Ctx const&, Body&& body) = delete(
-    "the result of a scheduling frame leaves the frame, so it holds no reference and no address, and it names no "
-    "brand of the frame: the proof ends with the frame, so give a plain value");
+    requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
+              && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+void mint_priority(Ctx const&, Body&& body) =
+    delete("a body of a scheduling frame takes the borrow of the proof with no throw, and the result of a scheduling "
+           "frame leaves the frame, so it holds no reference and no address, and it names no brand of the frame: the "
+           "proof ends with the frame, so give a plain value");
 
 // A body that holds a linear value by value binds to these overloads, so the
 // refusal gives its reason.
 template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t RuntimeNs = 0,
           std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires CtxFitsSchedPolicyMint<Ctx, Policy> && (sizeof...(Refused) == 0)
+    requires CtxFitsSchedPolicyMint<Ctx, Policy> && ::foundation::core::NamesNoArgument<Refused...>
               && detail::SchedLinearFrameBody<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>
 void mint_scheduler_policy(Ctx const&, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires CtxFitsPriorityMint<Ctx, Nice> && (sizeof...(Refused) == 0)
+    requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
               && detail::SchedLinearFrameBody<Body, SchedPriority<Nice>, Fresh>
 void mint_priority(Ctx const&, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -413,7 +419,8 @@ class SchedProofDoor final : ::foundation::NoObject<SchedProofDoor> {
     template <SchedulerPolicy_v FriendPolicy, std::uint8_t FriendRtPriority, std::uint64_t FriendRuntimeNs,
               std::uint64_t FriendDeadlineNs, std::uint64_t FriendPeriodNs, class... FriendRefused,
               eff::IsExecCtx FriendCtx, class FriendBody, ::foundation::brand::IsBrand FriendFresh>
-        requires CtxFitsSchedPolicyMint<FriendCtx, FriendPolicy> && (sizeof...(FriendRefused) == 0)
+        requires CtxFitsSchedPolicyMint<FriendCtx, FriendPolicy>
+              && ::foundation::core::NamesNoArgument<FriendRefused...>
               && RealTimePriorityFits<FriendPolicy, FriendRtPriority>
               && detail::SchedFrameLeaves<FriendBody,
                                           PolicyProof<FriendPolicy, FriendRuntimeNs, FriendDeadlineNs, FriendPeriodNs>,
@@ -425,7 +432,7 @@ class SchedProofDoor final : ::foundation::NoObject<SchedProofDoor> {
 
     template <int FriendNice, class... FriendRefused, eff::IsExecCtx FriendCtx, class FriendBody,
               ::foundation::brand::IsBrand FriendFresh>
-        requires CtxFitsPriorityMint<FriendCtx, FriendNice> && (sizeof...(FriendRefused) == 0)
+        requires CtxFitsPriorityMint<FriendCtx, FriendNice> && ::foundation::core::NamesNoArgument<FriendRefused...>
               && detail::SchedFrameLeaves<FriendBody, SchedPriority<FriendNice>, FriendFresh>
     friend auto mint_priority(FriendCtx const&, FriendBody&&) noexcept
         -> ::foundation::core::Result<frame_value_of_t<FriendBody, SchedPriority<FriendNice>, FriendFresh>,
@@ -444,7 +451,7 @@ class SchedProofDoor final : ::foundation::NoObject<SchedProofDoor> {
 
 template <SchedulerPolicy_v Policy, std::uint8_t RtPriority, std::uint64_t RuntimeNs, std::uint64_t DeadlineNs,
           std::uint64_t PeriodNs, class... Refused, eff::IsExecCtx Ctx, class Body, ::foundation::brand::IsBrand Fresh>
-    requires CtxFitsSchedPolicyMint<Ctx, Policy> && (sizeof...(Refused) == 0)
+    requires CtxFitsSchedPolicyMint<Ctx, Policy> && ::foundation::core::NamesNoArgument<Refused...>
           && RealTimePriorityFits<Policy, RtPriority>
           && detail::SchedFrameLeaves<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>
 [[nodiscard]] ::foundation::core::Result<
@@ -458,7 +465,7 @@ mint_scheduler_policy(Ctx const&, Body&& body) noexcept {
 // The nice value is a value of the calling thread, not of the whole process
 // (setpriority_sys).
 template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body, ::foundation::brand::IsBrand Fresh>
-    requires CtxFitsPriorityMint<Ctx, Nice> && (sizeof...(Refused) == 0)
+    requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
           && detail::SchedFrameLeaves<Body, SchedPriority<Nice>, Fresh>
 [[nodiscard]] ::foundation::core::Result<frame_value_of_t<Body, SchedPriority<Nice>, Fresh>, ::foundation::os::Errno>
 mint_priority(Ctx const&, Body&& body) noexcept {
