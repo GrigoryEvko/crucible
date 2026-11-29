@@ -267,19 +267,46 @@ using primary_share_of_t = atom_share_t<first_primary_share_atom_t<Atoms...>>;
 template <typename... Modifiers>
 struct region_modifiers {};
 
-template <typename List, typename A>
-struct push_modifier {
-    using type = List;
+// The modifiers of one atom and the join of two lists, as the return types of
+// the members of a class that is not a template.  No file can specialize the
+// class or add an overload to it, and an explicit specialization of a member
+// keeps the return type of the template.  So no file can change the list
+// that a member gives.  Only a decltype names a member, so no call runs its
+// body.
+struct modifier_parts_ {
+    // The share of a share atom that is no primary share.
+    template <typename Share>
+        requires(!PrimaryShare<Share>)
+    [[nodiscard]] static constexpr region_modifiers<Share>
+    of(std::type_identity<atom_mmap::with_share<Share>> /*atom*/) noexcept {
+        return {};
+    }
+    // A licence.
+    template <RegionLicence Licence>
+    [[nodiscard]] static constexpr region_modifiers<Licence> of(std::type_identity<Licence> /*atom*/) noexcept {
+        return {};
+    }
+    // Each other atom adds no modifier.
+    template <typename Other>
+    [[nodiscard]] static constexpr region_modifiers<> of(std::type_identity<Other> /*atom*/) noexcept {
+        return {};
+    }
+
+    // The modifiers of the first list, then the modifiers of the second list.
+    template <typename... First, typename... Second>
+    [[nodiscard]] static constexpr region_modifiers<First..., Second...>
+    join(region_modifiers<First...> /*first*/, region_modifiers<Second...> /*second*/) noexcept {
+        return {};
+    }
 };
-template <typename... Modifiers, typename Share>
-    requires(!PrimaryShare<Share>)
-struct push_modifier<region_modifiers<Modifiers...>, atom_mmap::with_share<Share>> {
-    using type = region_modifiers<Modifiers..., Share>;
-};
-template <typename... Modifiers, RegionLicence Licence>
-struct push_modifier<region_modifiers<Modifiers...>, Licence> {
-    using type = region_modifiers<Modifiers..., Licence>;
-};
+
+// The list of the modifiers that one atom adds.
+template <typename A>
+using atom_modifiers_t = decltype(modifier_parts_::of(std::type_identity<A>{}));
+
+// The list of the modifiers of two lists.
+template <typename FirstList, typename SecondList>
+using joined_modifiers_t = decltype(modifier_parts_::join(FirstList{}, SecondList{}));
 
 template <typename List, typename... Atoms>
 struct fold_modifiers {
@@ -287,7 +314,7 @@ struct fold_modifiers {
 };
 template <typename List, typename First, typename... Rest>
 struct fold_modifiers<List, First, Rest...>
-    : fold_modifiers<typename push_modifier<List, std::remove_cvref_t<First>>::type, Rest...> {};
+    : fold_modifiers<joined_modifiers_t<List, atom_modifiers_t<std::remove_cvref_t<First>>>, Rest...> {};
 
 template <typename... Atoms>
 using region_modifiers_t = typename fold_modifiers<region_modifiers<>, Atoms...>::type;

@@ -6978,6 +6978,13 @@ fixy_neg_compile_test(neg_os_mmap_forged_pack_prot
 fixy_neg_compile_test(neg_os_mmap_forged_pack_share
   "error: template-id .share<fixy::mmap::share::Private>. for .constexpr std::type_identity<fixy::mmap::share::Shared> fixy::mmap::detail::atom_parts_::share\\("
   "does not match any template declaration")
+# The modifiers that one atom adds to the list of the region door come from a
+# member of a class that is not a template, and its return type is the list.
+# A unit that states a licence for an atom that adds none does not keep that
+# return type, so the language refuses it.
+fixy_neg_compile_test(neg_os_mmap_forged_pack_modifier
+  "error: template-id .of<fixy::atom::mmap::with_prot<fixy::mmap::prot::Exec> >. for .constexpr fixy::mmap::detail::region_modifiers<fixy::atom::mmap::trusted_jit> fixy::mmap::detail::modifier_parts_::of\\("
+  "does not match any template declaration")
 
 # A shared map of a regular file can fault past an end that another process
 # moved, so the pack names the atom faults_on_truncate (the end of a shared

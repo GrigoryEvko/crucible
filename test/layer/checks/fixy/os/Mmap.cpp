@@ -76,6 +76,21 @@ static_assert(std::is_same_v<region_modifiers_t<A_Shared, A_Exec, A_Locked, A_Ji
                              region_modifiers<share::Locked, ::fixy::atom::mmap::trusted_jit>>);
 static_assert(std::is_same_v<region_modifiers_t<A_RO, A_Faults, A_Shared>,
                              region_modifiers<::fixy::atom::mmap::faults_on_truncate>>);
+// The modifiers of one atom: the share of a share atom that is no primary
+// share, a licence, and none for each other atom.
+static_assert(std::is_same_v<atom_modifiers_t<A_Locked>, region_modifiers<share::Locked>>);
+static_assert(std::is_same_v<atom_modifiers_t<A_Jit>, region_modifiers<A_Jit>>);
+static_assert(std::is_same_v<atom_modifiers_t<A_Shared>, region_modifiers<>>);
+static_assert(std::is_same_v<atom_modifiers_t<A_Exec>, region_modifiers<>>);
+static_assert(std::is_same_v<joined_modifiers_t<region_modifiers<share::Locked>, region_modifiers<>>,
+                             region_modifiers<share::Locked>>);
+static_assert(std::is_same_v<joined_modifiers_t<region_modifiers<share::Locked>, region_modifiers<A_Jit>>,
+                             region_modifiers<share::Locked, A_Jit>>);
+// The list keeps the order of the pack, and a modifier with a cv qualifier or
+// a reference stays a modifier.
+static_assert(std::is_same_v<region_modifiers_t<>, region_modifiers<>>);
+static_assert(std::is_same_v<region_modifiers_t<A_Jit, A_RO, A_Locked const&, A_Shared, A_Faults&&>,
+                             region_modifiers<A_Jit, share::Locked, A_Faults>>);
 
 // The row derived from the pack is IO and Block.  This is the pin on
 // that equality: it fails if an mmap atom
