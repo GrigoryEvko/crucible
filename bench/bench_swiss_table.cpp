@@ -383,10 +383,14 @@ int main() {
         };
         // The two rows run in the read frames of the table and of the two
         // arrays of hashes, so each probe reads through references that the
-        // frames tested one time.
+        // frames tested one time.  The frames name the two Boxes of hashes
+        // through const references, so no body reaches a writer of a Box of
+        // the type that its frame reads.
+        ::fixy::Box<Hashes> const& inserted_box = inserted_hashes;
+        ::fixy::Box<Hashes> const& absent_box = absent_hashes;
         ::foundation::core::with_view(table, [&](MiniSwissTable const& probed) noexcept {
-            ::foundation::core::with_view(inserted_hashes, [&](Hashes const& inserted) noexcept {
-                ::foundation::core::with_view(absent_hashes, [&](Hashes const& absent) noexcept {
+            ::foundation::core::with_view(inserted_box, [&](Hashes const& inserted) noexcept {
+                ::foundation::core::with_view(absent_box, [&](Hashes const& absent) noexcept {
                     add_rows(probed, inserted.view(), absent.view());
                 });
             });
