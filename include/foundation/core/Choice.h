@@ -3313,10 +3313,10 @@ public:
     //   A linear payload leaves only through a consumer, so a full Option of
     //   a linear payload at its end would drop a value that each path must
     //   use one time.  The rule must-consume refuses such an end of a named
-    //   Option and of a temporary at compile time.  It does not see an Option
-    //   that a data member, a static object or a capture holds, or an end in
-    //   the body of a door.  So the end of a full Option of a linear payload
-    //   ends the process, in each build.  An empty one holds no payload to
+    //   Option, of a temporary, and of an Option that a data member, a static
+    //   object or a capture holds, at compile time.  An end in the body of a
+    //   door has no proof of a refusal.  So the end of a full Option of a
+    //   linear payload ends the process, in each build.  An empty one holds no payload to
     //   end.  A droppable payload keeps the end of its payload.
     constexpr ~OptionSlot() {
         lends_.refuse_while_lent<detail::report_lent_write_>();

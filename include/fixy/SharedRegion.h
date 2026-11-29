@@ -44,11 +44,10 @@
 //   after the scope of the guard ends does not compile, and no View of its
 //   elements outlives a call of its doors.  The guard parameter carries the
 //   lifetime annotation and its rvalue twin refuses a guard that dies at
-//   the end of the statement.  But a function can still return the read
-//   that its mint gives, with no copy, while the guard is a local of that
-//   function.  That is the flow-sensitive half, the same half
-//   fixy/OwnedRegion.h names for a spent receipt: a borrow checker reasons
-//   from one program point to another, and a template argument does not.
+//   the end of the statement.  A function that returns the read that its
+//   mint gives, while the guard is a local of that function, meets the rule
+//   view-escape (the kind escaped-borrow): the result names a borrow of a
+//   local, and the plugin refuses the return.
 //
 //   Nothing about two regions a compiler cannot tell apart, at compile
 //   time.  A brand names a mint SITE, not a mint CALL, per fact 2 of
@@ -244,9 +243,9 @@ SharedRegion(OwnedRegion<T, Tag, Brand>&&) -> SharedRegion<T, Tag, Brand>;
 // outlives the call.  The read itself does not copy and does not move, so
 // it lives only where its mint made it, beside a guard that is alive at the
 // mint.  A read kept in a longer-lived name, such as an Option outside the
-// scope of the guard, does not compile.  What stays open is the return of
-// a read from a function whose guard is a local of that function: the
-// class of a returned borrow of a local, which no template argument sees.
+// scope of the guard, does not compile.  The return of a read from a
+// function whose guard is a local of that function is a returned borrow of a
+// local, and the rule view-escape (the kind escaped-borrow) refuses it.
 template <typename T, typename Tag, typename Brand>
 class [[nodiscard]] SharedRead {
     static_assert(::foundation::brand::IsBrand<Brand>, "SharedRead<T, Tag, Brand>: Brand must be an empty class "

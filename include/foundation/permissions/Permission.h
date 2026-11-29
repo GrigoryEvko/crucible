@@ -36,9 +36,10 @@
 //
 // Linearity in the type is the deleted copy and the move-only transfer.  A
 // token keeps no record of a move, so the type does not refuse a second
-// consume of a moved-from token.  The static rule use-after-move refuses a
-// use of a moved-from local token, and that rule is the one check of this
-// case.  A consumed byte in the token was rejected, because the token is an
+// consume of a moved-from token.  The rule must-consume (the kind
+// double-consume) refuses a second consume of a moved-from token, also
+// through a local reference and a returned reference, and the static rule
+// use-after-move refuses a use of a moved-from local token.  A consumed byte in the token was rejected, because the token is an
 // empty class in each build, and the layout pins of its holders rest on that.
 //
 // Every mint below is one template.  A call may lead with an execution

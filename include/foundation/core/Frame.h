@@ -146,9 +146,10 @@
 //   the door (StoresNoBorrowOutside of foundation/core/CaptureStore.h) refuses a
 //   body that can write a borrow into an object that it reaches through a
 //   capture, whatever the type of that borrow.  The result of the body holds no
-//   borrow.  What stays open: a body can store an address in a type that is no
-//   borrow, such as an integer, and it can store a plain View in an object of
-//   static or thread storage duration, which no capture names.
+//   borrow.  A body that stores a View or an erased address in an object of
+//   static or thread storage duration meets the rule view-escape (the kind
+//   static-borrow).  What stays open: a body can store an address in a type
+//   that is no borrow, such as an integer.
 //
 // A RefMut holds one address.  It does not copy.  A move leaves the source
 // with its address, and the rule use-after-move refuses a later use of the
