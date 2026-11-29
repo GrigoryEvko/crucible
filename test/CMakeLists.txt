@@ -4741,6 +4741,14 @@ crucible_neg_compile_test(neg_pool_allocator_mint_initialized_view_cross_carrier
 crucible_neg_compile_test(neg_pool_allocator_mint_initialized_view_in_field
   "static assertion failed: Type contains a fixy::ScopedView<> in some field"
   "! fixy::contains_scoped_view<OffendingPoolContainer>\\(\\). evaluates to false")
+# The roster test of the product borrows stops at a planted class that holds a
+# View with no row, and at a planted class that the unit cannot read.  The
+# fixture includes the test, so it needs the list of the product headers.
+crucible_neg_compile_test(neg_product_class_borrow_without_row
+  "static assertion failed: the product class crucible::BorrowRosterProbe holds a borrow in its part crucible::BorrowRosterProbe::held and has no row in kBorrowRoster"
+  "the product class crucible::BorrowRosterUnreadProbe is not complete in this unit, so the walk cannot read it")
+target_include_directories(neg_product_class_borrow_without_row PRIVATE
+  "${CMAKE_CURRENT_BINARY_DIR}/layer/product_headers")
 
 crucible_neg_compile_test(neg_replay_engine_mint_active_view_cross_carrier
   "invalid initialization of reference of type .const crucible::CKernelTable::MutableView&."
