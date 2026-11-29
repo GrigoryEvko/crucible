@@ -6737,7 +6737,7 @@ foundation_neg_compile_test(neg_core_keyed_read_door_of_temporary
 foundation_neg_compile_test(neg_core_keyed_frame_of_const_holder
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) const &"
   "a const keyed holder lends no writer of its elements")
-# A holder has no value door.
+# A holder has no door set.  Its value write is write, the verb of the table.
 foundation_neg_compile_test(neg_core_keyed_has_no_value_door
   "WordsBrand>. has no member named .set."
   "neg_core_keyed_has_no_value_door\\.cpp:[0-9]+:[0-9]+: error")

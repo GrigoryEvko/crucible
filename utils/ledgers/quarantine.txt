@@ -283,8 +283,8 @@ include/foundation/diag/ | replace-pending:<string_view> | 1 | - | -
 include/foundation/diag/ | replace-pending:<tuple> | 1 | - | -
 include/foundation/diag/ | replace-pending:<vector> | 2 | - | -
 include/foundation/effects/ | base-std-entity | 56 | - | code that reads reflections has no other type: std::meta::template_arguments_of gives a std::vector of std::meta::info, and std::meta::substitute takes such a range. Row.h walks the arguments of a row in AtomSet::add_atoms_of (7 entities of one range-for) and builds a row with std::vector::push_back in AtomSet::row (the decision of 2026-11-29 on the row algebra)
-include/foundation/effects/ | base-std-object | 15 | - | -
-include/foundation/effects/ | replace-pending:<array> | 3 | - | -
+include/foundation/effects/ | base-std-object | 14 | - | -
+include/foundation/effects/ | replace-pending:<array> | 2 | - | -
 include/foundation/effects/ | replace-pending:<atomic> | 1 | - | -
 include/foundation/effects/ | replace-pending:<bit> | 2 | - | -
 include/foundation/effects/ | replace-pending:<string_view> | 2 | - | -
