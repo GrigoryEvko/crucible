@@ -377,13 +377,18 @@ public:
     //   through with_view or through an element door.
 
     // The copy of the element at position of a HeapArray, or no value at or
-    // past size().  Complexity: one compare.
+    // past size().  The read takes the window of one element of the run: the
+    // window states that its first element is not null, so the match of the
+    // window needs no test of the null address, and the read costs one
+    // compare.  A Ref of the element would keep that test.  Complexity: one
+    // compare.
     [[nodiscard]] CRUCIBLE_INLINE constexpr Option<T> read(std::size_t position) const noexcept
         requires HoldsHeapArray<Owner> && PlainPayload<T>
     {
-        Option<Ref<T const, key_brand>> const found = owner_.template element_of_<key_brand>(position);
-        return found.match([](Ref<T const, key_brand> const& element) noexcept { return Option<T>::some(*element); },
-                           [] noexcept { return Option<T>{none}; });
+        Option<View<T const, 1>> const found = owner_.view().template window<1>(position);
+        return found.match(
+            [](View<T const, 1> const& element) noexcept { return Option<T>::some(element.at(index<0>())); },
+            [] noexcept { return Option<T>{none}; });
     }
 
     // The copy of the element at position of a FixedArray or of a
