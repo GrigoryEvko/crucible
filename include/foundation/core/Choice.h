@@ -1936,17 +1936,26 @@ concept OptionFrameCallables =
     && std::is_nothrow_invocable_v<OnNone&&>
     && std::same_as<std::invoke_result_t<OnSome&&, RefMut<T, Brand>>, std::invoke_result_t<OnNone&&>>;
 
-// The arms of the frame door of an Option: callables of OptionFrameCallables
-// that hold no linear value by value (ArmsHoldNoLinearValue).
-template <class T, class OnSome, class OnNone, class Brand>
-concept OptionFrameArms = OptionFrameCallables<T, OnSome, OnNone, Brand> && ArmsHoldNoLinearValue<OnSome, OnNone>
-                       && ArmsStoreNoBorrowOutside<OnSome, OnNone>;
+// The gates of the arms of a frame door of a sum, which read the captures of
+// each arm and no call of it: no arm holds a linear value by value
+// (ArmsHoldNoLinearValue), and no arm stores a borrow outside the frame
+// (ArmsStoreNoBorrowOutside).
+template <class... Arms>
+concept ArmsFrameGates = ArmsHoldNoLinearValue<Arms...> && ArmsStoreNoBorrowOutside<Arms...>;
 
-// Callables of OptionFrameCallables of which one holds a linear value by
-// value: the linear twin of the frame door binds to them.
+// The gates of the frame door of an Option: a payload that is droppable, and
+// arms that pass the gates (ArmsFrameGates).  They read no call of an arm.
+template <class T, class OnSome, class OnNone>
+concept OptionFrameGates = DroppablePayload<T> && ArmsFrameGates<OnSome, OnNone>;
+
+// The arms of the frame door of an Option: arms that pass the gates, are
+// callables of OptionFrameCallables, and give a result that leaves the frame
+// (FrameResult).  The gates come first, so the refused twin of the gates
+// alone reads no call of an arm, and the door wins over that twin by its
+// constraints.
 template <class T, class OnSome, class OnNone, class Brand>
-concept LinearOptionFrameArms =
-    (!ArmsHoldNoLinearValue<OnSome, OnNone>) && OptionFrameCallables<T, OnSome, OnNone, Brand>;
+concept OptionFrameArms = OptionFrameGates<T, OnSome, OnNone> && OptionFrameCallables<T, OnSome, OnNone, Brand>
+                       && FrameResult<std::invoke_result_t<OnNone&&>, Brand>;
 
 // The callables of the frame door of a Result: on_ok takes the RefMut of the
 // value and on_err the RefMut of the error, each with no throw, and the two
@@ -2376,8 +2385,7 @@ public:
     // constraint reads the open template niche.  The brand comes after the
     // deduced arms and a pack, so no caller names it.  One branch.
     template <class OnSome, class OnNone, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0)
-             && OptionFrameArms<T, OnSome, OnNone, Fresh> && FrameResult<std::invoke_result_t<OnNone&&>, Fresh>
+        requires NamesNoArgument<Refused...> && OptionFrameArms<T, OnSome, OnNone, Fresh>
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<OnNone&&>
         with_mut(OnSome&& on_some, OnNone&& on_none) & noexcept {
         static_assert(detail::UndeclaredNicheOf<T> || detail::NicheRead<T>::is_empty_never_built(),
@@ -2389,18 +2397,28 @@ public:
         return static_cast<OnSome&&>(on_some)(RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.payload_()});
     }
 
-    // Arms whose result holds a borrow or names the brand of the frame bind
-    // to this overload, so the refusal gives its reason.
+    // Arms that pass the gates and are no arms of the door bind to this
+    // overload, so the refusal gives its reason: an arm that does not take
+    // the RefMut, an arm that can throw, arms of two result types, and a
+    // result that does not leave the frame.  The twin states the gates alone
+    // (OptionFrameGates), so it reads no call of an arm, and the door wins
+    // over it by its constraints for correct arms (FrameBody of
+    // foundation/core/Region.h).
     template <class OnSome, class OnNone, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0)
-                 && OptionFrameArms<T, OnSome, OnNone, Fresh> && (!FrameResult<std::invoke_result_t<OnNone &&>, Fresh>)
-    void with_mut(OnSome&& on_some, OnNone&& on_none) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
+        requires NamesNoArgument<Refused...> && OptionFrameGates<T, OnSome, OnNone>
+    void with_mut(OnSome&& on_some, OnNone&& on_none) & = delete(CRUCIBLE_SUM_FRAME_ARM_REFUSAL);
 
-    // Arms that hold a linear value by value bind to this overload, so the
-    // refusal gives its reason (ArmsHoldNoLinearValue).
+    // Arms that hold a linear value by value, and arms that store a borrow
+    // outside the frame, bind to these overloads, so each refusal gives its
+    // reason (ArmsHoldNoLinearValue, ArmsStoreNoBorrowOutside).  Each states
+    // its negated gate first, so it reads no call of an arm.
     template <class OnSome, class OnNone, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && LinearOptionFrameArms<T, OnSome, OnNone, Fresh>
+        requires NamesNoArgument<Refused...> && (!ArmsHoldNoLinearValue<OnSome, OnNone>) && DroppablePayload<T>
     void with_mut(OnSome&& on_some, OnNone&& on_none) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class OnSome, class OnNone, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+        requires NamesNoArgument<Refused...> && (!ArmsStoreNoBorrowOutside<OnSome, OnNone>)
+                  && ArmsHoldNoLinearValue<OnSome, OnNone> && DroppablePayload<T>
+    void with_mut(OnSome&& on_some, OnNone&& on_none) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <class OnSome, class OnNone>
     void with_mut(OnSome&& on_some, OnNone&& on_none) && =

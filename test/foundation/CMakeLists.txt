@@ -3798,11 +3798,11 @@ foundation_neg_compile_test(neg_core_masked_array_element_ref_kept_past_its_fram
   "no matching function for call to .foundation::core::MaskedArray<.anonymous.::Node>::with_masked"
   "StoresNoBorrowOutside")
 foundation_neg_compile_test(neg_core_option_frame_ref_kept_past_its_frame
-  "no matching function for call to .foundation::core::Option<foundation::core::Box<.anonymous.::Node> >::with_mut"
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::Option<T>::with_mut\\(OnSome&&, OnNone&&\\) & \\[with OnSome = main\\(\\)::<lambda\\(auto:[0-9]+\\)>; OnNone = main\\(\\)::<lambda\\(\\)>; Refused = \\{\\}; Fresh = main\\(\\)::<lambda\\(\\)>; T = foundation::core::Box<.anonymous.::Node>\\]."
+  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_box_chain_ref_kept_past_its_frame
-  "no matching function for call to .foundation::core::Option<.anonymous.::Link>::with_mut"
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::Option<T>::with_mut\\(OnSome&&, OnNone&&\\) & \\[with OnSome = main\\(\\)::<lambda\\(auto:[0-9]+\\)>; OnNone = main\\(\\)::<lambda\\(\\)>; Refused = \\{\\}; Fresh = main\\(\\)::<lambda\\(\\)>; T = .anonymous.::Link\\]."
+  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_small_list_view_kept_past_its_frame
   "no matching function for call to .foundation::core::SmallList<long unsigned int, 2>::with_view"
   "StoresNoBorrowOutside")
@@ -6014,6 +6014,11 @@ foundation_neg_compile_test(neg_core_with_mut_gives_brand
 foundation_neg_compile_test(neg_core_with_mut_sum_gives_reference
   "use of deleted function .void foundation::core::Option<T>::with_mut\\(OnSome&&, OnNone&&\\) &"
   "the result of a frame door leaves the frame, so it holds no reference and no address")
+# An arm of a frame door of a sum that can throw passes the gates and is no
+# arm of the door, so the twin of the gates alone refuses it with its reason.
+foundation_neg_compile_test(neg_core_with_mut_sum_arm_can_throw
+  "use of deleted function .void foundation::core::Option<T>::with_mut\\(OnSome&&, OnNone&&\\) &"
+  "an arm of the frame door of a sum takes the RefMut of its part and throws nothing")
 foundation_neg_compile_test(neg_core_with_mut_static_borrow
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
   "KeepsFirst::operator\\(\\): kept")

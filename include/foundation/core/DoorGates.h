@@ -33,7 +33,9 @@
 //
 // The header also holds each reason that more than one door family gives for
 // a fact of its own: a result that does not leave the frame
-// (CRUCIBLE_FRAME_RESULT_REFUSAL), a body that reaches a key of its owner
+// (CRUCIBLE_FRAME_RESULT_REFUSAL), arms of a frame door of a sum that pass
+// the gates and are no arms of the door (CRUCIBLE_SUM_FRAME_ARM_REFUSAL), a
+// body that reaches a key of its owner
 // (CRUCIBLE_KEY_REACHING_FRAME_REFUSAL, CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL),
 // a body that reaches its keyed holder (CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL),
 // a body or an element that reaches an erased object
@@ -98,11 +100,20 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
     "so it holds no reference and no address, and it names no brand of the frame: give a plain value"
 
 // The reason of the result twin of a frame door: the result does not leave
-// the frame (FrameResult of foundation/core/Choice.h).  The frame doors of an
-// Option, a Result and a OneOf give it, and so do the window doors of
+// the frame (FrameResult of foundation/core/Choice.h).  The frame doors of a
+// Result and a OneOf give it, and so do the window doors of
 // foundation/core/WindowStack.h and of foundation/AlignedBytes.h.
 #define CRUCIBLE_FRAME_RESULT_REFUSAL                                                                              \
     "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand " \
+    "of the frame: give a plain value"
+
+// The reason of the gates-alone twin of the frame door of a sum: the arms pass
+// the gates, and an arm does not take the RefMut of its part, an arm can
+// throw, the arms give two types, or the result does not leave the frame.
+// The frame door of an Option gives it.
+#define CRUCIBLE_SUM_FRAME_ARM_REFUSAL                                                                                \
+    "an arm of the frame door of a sum takes the RefMut of its part and throws nothing, the arms give one type, and " \
+    "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand "    \
     "of the frame: give a plain value"
 
 // The reason of the key twin of a keyed frame door: the body reaches a key of
