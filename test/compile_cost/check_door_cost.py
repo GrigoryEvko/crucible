@@ -9,7 +9,19 @@ Probe
     forms with a body that gives a small class (DOORS).  Each call of a door
     instantiates a body of its own and a ViewMut class of a fresh brand, so a
     cost of the door for each call is a cost of each unit that calls it.  The
-    raw loop is the floor, and no door of an owner changes it.
+    raw loop is the floor, and no door of an owner changes it.  The probe also
+    gives the frame door of a holder Keyed with the same loop, and a nest of
+    four such frames (NESTS).
+
+Nest
+    A door instantiates its body one time for each call.  A candidate of the
+    overload set of a door that has a scope brand of its own, and that tests
+    the call of a body before an atom that refuses it, instantiates the body
+    one more time.  In a nest of depth d the innermost body then instantiates
+    2^d times.  So one call of a nest of NEST_DEPTH frames costs at most
+    NEST_CEILINGS times NEST_DEPTH calls of one frame of its holder, in each
+    kind.  A nest whose bodies instantiate two times each costs 1.5 to 2.2
+    times its ceiling.
 
 Compile
     The compile of the probe is the compile of REFERENCE_UNIT, the check of
@@ -56,9 +68,9 @@ Ceilings
 
 --measure prints the cost of each form and judges no ceiling.  --selftest
 compiles nothing and checks the kind of the words of each preset.  Exit 0 when
-each door is at or below its ceiling, 1 when one is above it or a compile
-fails, 2 on a usage error, 77 for a skip.  Complexity: at most 1 + 2 x
-len(DOORS) compiles.
+each door and each nest is at or below its ceiling, 1 when one is above it or
+a compile fails, 2 on a usage error, 77 for a skip.  Complexity: at most 1 +
+2 x len(DOORS) + 2 x len(NESTS) compiles.
 """
 
 from __future__ import annotations
@@ -76,6 +88,16 @@ PROBE_NAME = "door_cost_with_mut.cpp"
 CALLS = 32
 # Each door form and the raw loop form of its body (the probe).
 DOORS = {"DoorWriter": "RawWriter", "DoorSummer": "RawSummer"}
+# Each nest form and the form of one frame of its holder (the nest).
+NESTS = {"HolderNest": "HolderWriter"}
+# The frames of a nest (the nest).
+NEST_DEPTH = 4
+# The most that one call of a nest costs, as a multiple of NEST_DEPTH calls of one frame, for each kind of the
+# ceilings (the nest).  Each optimized kind takes the ceiling of the key "optimized".  The measures on main
+# 086cc0a99, with each body instantiated one time: asan 0.579, tsan 0.997, optimized x86-64-v3 0.960.  With the
+# erasure twin of the frame door of a holder that tested the call first, so each body instantiated two times:
+# asan 1.113, tsan 2.684, optimized x86-64-v3 2.517.  Each ceiling is its measure with a margin of 25 %.
+NEST_CEILINGS = {"asan": 0.72, "tsan": 1.25, "optimized": 1.20}
 # The most that one call of a door costs, as a multiple of one call of the loop on the array (the ceilings).  An
 # emptied source of a moved unique view and the test of a large fixed run raise the keyed doors in the asan kind to
 # 0.1081 G and 0.1276 G, which is 1.112 and 1.118 times the loop.  The ceiling keeps a margin of 2 % over the higher
@@ -190,6 +212,17 @@ def verdict(kind: str, door: str, per_call: dict[str, float]) -> bool:
     return is_over
 
 
+def nest_verdict(kind: str, nest: str, per_call: dict[str, float]) -> bool:
+    """Print the verdict of one nest in a build of the kind, and return True when it is above its ceiling."""
+    single = NESTS[nest]
+    ceiling = NEST_CEILINGS[kind.split()[0]]
+    ratio = per_call[nest] / (NEST_DEPTH * per_call[single])
+    is_over = ratio > ceiling
+    print(f"check_door_cost: {nest} is {ratio:.2f} x {NEST_DEPTH} calls of {single}, ceiling {ceiling:.2f} "
+          f"(the nest){'  ABOVE THE CEILING' if is_over else ''}")
+    return is_over
+
+
 def selftest() -> int:
     """Check the kind of the compile words of each preset (KIND_CASES), and return the exit."""
     failures = 0
@@ -227,6 +260,7 @@ def main(argv: list[str]) -> int:
     # A build of an absolute kind needs no raw loop.  --measure counts each form.
     forms = [form for door, raw in DOORS.items()
              for form in ((raw, door) if is_measure or kind == "asan" else (door,))]
+    forms += [form for nest, single in NESTS.items() for form in (single, nest)]
     per_call: dict[str, float] = {}
     with tempfile.TemporaryDirectory() as scratch:
         out = Path(scratch) / "probe.o"
@@ -248,6 +282,7 @@ def main(argv: list[str]) -> int:
     if is_measure or kind is None:
         return OK
     failures = sum(int(verdict(kind, door, per_call)) for door in DOORS)
+    failures += sum(int(nest_verdict(kind, nest, per_call)) for nest in NESTS)
     return FAILED if failures else OK
 
 

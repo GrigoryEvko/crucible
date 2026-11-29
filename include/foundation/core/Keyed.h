@@ -603,10 +603,15 @@ public:
     }
     // The erasure twin.  Its constraint names each concept of the twin of the
     // frame body below, so it is the more constrained one, and a body that
-    // only the erasure atom refuses binds to it.
+    // only the erasure atom refuses binds to it.  The scope brand of the twin
+    // is its own, so its test of the call instantiates a generic body a
+    // second time.  The erasure atom stands before that test, so the twin
+    // reads no call of a body that the door admits (FrameBody of
+    // foundation/core/Region.h).  The key gates stand first, so they refuse
+    // a body that reaches a class that the walk cannot read before the walk.
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...>
-                  && KeyedFrameBody<Body, T, key_brand, Fresh, extent_> && (!ReachesNoErasedObject<Body>)
+        requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...> && KeyedFrameGates<Body, T, key_brand>
+                  && (!ReachesNoErasedObject<Body>) && FrameCallable<Body, T, Fresh, extent_>
     void with_mut(Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...>
