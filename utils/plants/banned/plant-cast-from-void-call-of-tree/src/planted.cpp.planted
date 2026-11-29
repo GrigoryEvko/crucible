@@ -1,0 +1,19 @@
+namespace crucible::planted {
+
+struct Counted {
+    int count = 0;
+};
+
+struct Holder : Counted {
+    int value = 0;
+};
+
+void* erase(Counted* object) {
+    return object;
+}
+
+int read_through_call(Counted& base) {
+    return static_cast<Holder*>(erase(&base))->value;
+}
+
+}  // namespace crucible::planted

@@ -1,0 +1,9 @@
+#include <cstdlib>
+
+namespace crucible::planted {
+
+long* start_slots() {
+    return static_cast<long*>(std::calloc(8, sizeof(long)));
+}
+
+}  // namespace crucible::planted

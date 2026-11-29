@@ -1,0 +1,5 @@
+# A planted ledger of the rule banned.  The row admits the cast from a pointer to void of src/planted.cpp, so the
+# rule gives no error.  A row of the kind cast-from-void admits its sites.
+format 1
+rule banned
+src/planted.cpp | cast-from-void | admit | crucible::planted::start_slots(): static_cast<long*> | a planted row of a lifetime start over fresh storage

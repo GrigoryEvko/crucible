@@ -1,0 +1,18 @@
+namespace crucible::planted {
+
+struct Counted {
+    int count = 0;
+};
+
+struct Table : Counted {
+    int slots = 0;
+    void refill() { slots = 0; }
+};
+
+// A body that captures a reference to the base class reaches the derived object through void, and no capture gate
+// reads the cast.
+void refill_through_void(Counted& base) {
+    static_cast<Table*>(static_cast<void*>(&base))->refill();
+}
+
+}  // namespace crucible::planted

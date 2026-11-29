@@ -1,0 +1,14 @@
+namespace crucible::planted {
+
+struct Holder {
+    int value = 0;
+};
+
+using Erased = void*;
+using Target = Holder*;
+
+int read_through_aliases(Erased erased) {
+    return static_cast<Target>(erased)->value;
+}
+
+}  // namespace crucible::planted

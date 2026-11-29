@@ -1,0 +1,17 @@
+namespace crucible::planted {
+
+struct Counted {
+    int count = 0;
+};
+
+struct Holder : Counted {
+    int value = 0;
+};
+
+int read_through_kept_void(Counted& base) {
+    void* raw = &base;
+    Holder& reached = *static_cast<Holder*>(raw);
+    return reached.value;
+}
+
+}  // namespace crucible::planted

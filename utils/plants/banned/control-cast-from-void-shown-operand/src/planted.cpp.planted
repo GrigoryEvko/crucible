@@ -1,0 +1,29 @@
+namespace crucible::planted {
+
+struct Counted {
+    int count = 0;
+};
+
+struct Holder : Counted {
+    int value = 0;
+    Holder const* self() const { return static_cast<Holder const*>(this); }
+};
+
+Holder* find_holder();
+
+// The parse tree shows that no operand is a pointer to void: a typed pointer, an address, nullptr, this and the
+// result of a function that gives a typed pointer.  A cast to a reference and a cast to a pointer to a function
+// make no pointer to data.
+int read_shown(Holder* holder, Counted* base, Counted& reference) {
+    Holder const* first = static_cast<Holder const*>(holder);
+    Holder* second = static_cast<Holder*>(&reference);
+    Holder* third = static_cast<Holder*>(nullptr);
+    Holder* fourth = static_cast<Holder*>(base);
+    Holder const* fifth = static_cast<Holder const*>(find_holder());
+    Holder& sixth = static_cast<Holder&>(reference);
+    int (*seventh)(int) = static_cast<int (*)(int)>(nullptr);
+    return first->value + second->value + (third == nullptr ? 0 : 1) + fourth->value + fifth->value + sixth.value +
+           (seventh == nullptr ? 0 : 1);
+}
+
+}  // namespace crucible::planted

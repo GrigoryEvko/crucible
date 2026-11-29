@@ -1,0 +1,17 @@
+namespace crucible::planted {
+
+struct Holder {
+    int value = 0;
+};
+
+using Untyped = void const*;
+
+// Each cast makes a pointer to void, which reads no object.
+void const* erase(Holder& holder, Holder const* fixed) {
+    void* first = static_cast<void*>(&holder);
+    void const* second = static_cast<void const*>(fixed);
+    Untyped third = static_cast<Untyped>(first);
+    return third == second ? third : second;
+}
+
+}  // namespace crucible::planted

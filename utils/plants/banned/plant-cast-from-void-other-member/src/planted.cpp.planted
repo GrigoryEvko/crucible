@@ -1,0 +1,15 @@
+namespace crucible::planted {
+
+struct Frame {
+    void const* context = nullptr;
+};
+
+struct Context {
+    int depth = 0;
+};
+
+int read_depth(Frame const& frame) {
+    return static_cast<Context const*>(frame.context)->depth;
+}
+
+}  // namespace crucible::planted

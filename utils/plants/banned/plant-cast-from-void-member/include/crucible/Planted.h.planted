@@ -1,0 +1,13 @@
+#pragma once
+
+namespace crucible::planted {
+
+class Erased {
+public:
+    int read() const { return *static_cast<int const*>(this->storage_); }
+
+private:
+    void* storage_ = nullptr;
+};
+
+}  // namespace crucible::planted

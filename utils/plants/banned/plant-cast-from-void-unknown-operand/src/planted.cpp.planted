@@ -1,0 +1,11 @@
+namespace crucible::planted {
+
+auto make_raw();
+
+// The parse tree does not show the type of `raw`, so the rule refuses the cast.
+int read_unknown() {
+    auto raw = make_raw();
+    return *static_cast<int*>(raw);
+}
+
+}  // namespace crucible::planted

@@ -1,0 +1,12 @@
+// A callback of the GCC host gets its data as a pointer to void.  The kind cast-from-void reads no file under utils/.
+namespace planted {
+
+struct Walk {
+    int depth = 0;
+};
+
+void visit(void* gcc_data, void* user_data) {
+    static_cast<Walk*>(user_data)->depth += gcc_data == nullptr ? 0 : 1;
+}
+
+}  // namespace planted

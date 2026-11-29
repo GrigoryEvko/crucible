@@ -1,0 +1,10 @@
+#pragma once
+
+namespace crucible::planted {
+
+template <class T>
+T* restore(void* raw) {
+    return static_cast<T*>(raw);
+}
+
+}  // namespace crucible::planted

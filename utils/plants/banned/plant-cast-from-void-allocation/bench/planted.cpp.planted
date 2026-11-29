@@ -1,0 +1,13 @@
+#include <cstdlib>
+
+namespace crucible::planted {
+
+struct Entry {
+    long key = 0;
+};
+
+Entry* allocate_entries() {
+    return static_cast<Entry*>(std::malloc(16 * sizeof(Entry)));
+}
+
+}  // namespace crucible::planted

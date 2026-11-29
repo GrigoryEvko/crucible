@@ -1,0 +1,7 @@
+namespace crucible::planted {
+
+int** restore_table(void* raw) {
+    return static_cast<int**>(raw);
+}
+
+}  // namespace crucible::planted

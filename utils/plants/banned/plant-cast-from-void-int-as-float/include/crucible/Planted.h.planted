@@ -1,0 +1,10 @@
+#pragma once
+
+namespace crucible::planted {
+
+// A caller can give the address of an int, and the read is then undefined.
+inline float read_as_float(void* bytes) {
+    return *static_cast<float*>(bytes);
+}
+
+}  // namespace crucible::planted

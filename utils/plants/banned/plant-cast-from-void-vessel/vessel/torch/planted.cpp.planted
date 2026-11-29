@@ -1,0 +1,11 @@
+namespace crucible::vessel::planted {
+
+struct Header {
+    long generation = 0;
+};
+
+long generation_of(void const* storage) {
+    return static_cast<Header const*>(storage)->generation;
+}
+
+}  // namespace crucible::vessel::planted

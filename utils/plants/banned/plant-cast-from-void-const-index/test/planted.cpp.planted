@@ -1,0 +1,17 @@
+#include <cstdint>
+
+namespace crucible::planted {
+
+struct Index {
+    std::uint32_t raw = 0;
+};
+
+std::uint32_t carried_raw = 0;
+
+// The raw word of an index of a different scope reads as an index of this scope.
+Index read_carried() {
+    void const* erased = &carried_raw;
+    return *static_cast<Index const*>(erased);
+}
+
+}  // namespace crucible::planted

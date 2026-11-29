@@ -1,7 +1,7 @@
 """banned — no reserve call on a std container, no file stream or process start, no reinterpret_cast or const_cast,
-no line directive.
+no line directive, no static_cast from a pointer to void to a pointer of a type that is no byte type.
 
-Six kinds
+Seven kinds
     vector-reserve  CLAUDE.md section IV bans `std::vector::reserve`.  The
                     kind reads each call with a member access named `reserve`
                     as its callee: `v.reserve(n)`, `p->reserve(n)`,
@@ -74,6 +74,27 @@ Six kinds
                     C++ file of the tree, also under test/, bench/ and fuzz/.
                     A file that the build writes is not in the tree, and the
                     rule does not read it.
+    cast-from-void  A static_cast from a pointer to void to a pointer to a
+                    type that is no byte type.  A read through the result is
+                    undefined when the object has a different type, and GCC
+                    has no sanitizer of the type rules.  A capture gate of
+                    the base reads the type of each capture, so a cast
+                    through void also reaches an object that the gate refuses
+                    by its type.  The byte types are char, unsigned char,
+                    std::byte, std::uint8_t and uint8_t (glibc defines the
+                    last two as unsigned char), a type with the attribute
+                    gnu::may_alias, and an array of one of them.  The kind
+                    reads the target through the type aliases of the scopes
+                    around the cast and of the files of the kind, and through
+                    std::conditional_t when its two arms have one shape.  A
+                    target with no pointer, such as a reference or a template
+                    parameter, is no site.  The kind refuses the cast when the
+                    operand is a pointer to void, and when the parse tree does
+                    not show the type of the operand (the operand rules).  It
+                    reads each C++ file of the tree, also under test/, bench/
+                    and examples/, but no file under utils/: the quarantine
+                    plugin there is code of the GCC host with the C callback
+                    ABI of GCC.
     The rule quarantine counts the calls of the first three kinds in a
     quarantined file that a counted configuration compiles.  But its ledger
     admits each count of the tree, it gives a reserve call no kind of its
@@ -98,7 +119,31 @@ Macro bodies
     counts after a `.` or `->` and before `(` or `<`.  A file stream counts
     when no `.` or `->` is before it.  A name of a process start counts only
     when no `.` or `->` and no namespace other than std or an alias of std is
-    before it.  Each token `reinterpret_cast` and `const_cast` counts.
+    before it.  Each token `reinterpret_cast` and `const_cast` counts.  A
+    token `static_cast` counts for cast-from-void when the tokens of its
+    target end with `*` and do not spell void or a byte type behind one
+    pointer, because the tokens do not show the operand.
+
+Operand rules
+    The kind cast-from-void reads the operand of a cast with no parentheses
+    around it:
+      * An address, this, nullptr, a literal and a sum of a pointer and a
+        number are no pointer to void.  A call of addressof is an address.
+      * A cast to a type gives that type.
+      * A name or this->name gives the type of its declaration, as the
+        receiver types find it.  A declaration of the type void declares a
+        pointer to void.  A type of a header outside the tree is no pointer
+        to void.
+      * A call gives the result of the function: the result of a function of
+        C, of POSIX or of GCC that gives a pointer to void (VOID_RESULTS), or
+        the result of each declaration of a function with the name.
+      * A member access other than this->name gives the type of each data
+        member with the name.
+    The declarations that the kind reads are the declarations of the file of
+    the cast and of each header that it reads, because a source file sees
+    only its own declarations and the headers that it includes.  The
+    declarations of a name with different types, a template parameter, auto,
+    a read through a pointer and each other expression do not show the type.
 
 Receiver types
     The receiver of a reserve call is a name, a name in parentheses, or
@@ -127,13 +172,18 @@ Receiver types
 What the rule cannot see
     A name that a macro makes with `##`, a system call number that the source
     writes as a literal, and a call through a namespace of a different file
-    that holds a `using` directive of std.
+    that holds a `using` directive of std.  For cast-from-void: an alias of
+    a pointer to void in a header outside the tree, a function or a data
+    member that a header outside the tree declares with the name of a
+    declaration of the tree, a cast to a template parameter with no `*`, and
+    a functional cast.  The warning -Wold-style-cast refuses a cast of C.
 
 Entity
     The entity of a finding is `HOLDER: CALLEE` for vector-reserve,
     `HOLDER: NAME` for file-stream and process-start, and
-    `HOLDER: reinterpret_cast<TYPE>` for reinterpret-cast and
-    `HOLDER: const_cast<TYPE>` for const-cast, with the spelling of the
+    `HOLDER: reinterpret_cast<TYPE>` for reinterpret-cast,
+    `HOLDER: const_cast<TYPE>` for const-cast and
+    `HOLDER: static_cast<TYPE>` for cast-from-void, with the spelling of the
     source (`tsast.spelled()`).  It is `HOLDER: DIRECTIVE` for
     line-directive, with the preprocessing tokens of the directive.  An
     include of `<fstream>` has the
@@ -147,12 +197,14 @@ Entity
 Scope
     The scope of the registry is tracked: each C++ file of the tree
     (assay.guard.engines.tsast.runner, the scope).  The kind line-directive
-    reads each file of that scope.  Each other kind reads the files in its
-    directories, less each directory test, examples, third_party, external
-    and vendor.  The rule keeps only the trees of those files, and it reads
-    the macro bodies of those files only.
+    reads each file of that scope.  The kind cast-from-void reads each file
+    of that scope less the files under utils/.  Each other kind reads the
+    files in its directories, less each directory test, examples,
+    third_party, external and vendor.  The rule keeps only the trees of those
+    files, and it reads the macro bodies of those files only.
 
-Complexity: linear in the bytes of the scope and of its macro bodies, plus a walk of the scopes around each reserve call.
+Complexity: linear in the bytes of the scope and of its macro bodies, plus a walk of the scopes around each reserve call
+and each cast to a pointer, and one pass over the declarations of the files of cast-from-void when a cast needs them.
 """
 
 import enum
@@ -174,6 +226,60 @@ START_KIND = "process-start"
 CAST_KIND = "reinterpret-cast"
 CONST_CAST_KIND = "const-cast"
 LINE_KIND = "line-directive"
+VOID_CAST_KIND = "cast-from-void"
+VOID_CAST_KEYWORD = "static_cast"
+# The byte types: a pointer to one of them reads the bytes of each object.  glibc defines std::uint8_t and uint8_t
+# as unsigned char on each platform of the tree.
+BYTE_PRIMITIVES = frozenset({"char"})
+BYTE_SIZED = frozenset({"unsigned char"})
+BYTE_STD_NAMES = frozenset({"byte", "uint8_t"})
+BYTE_GLOBAL_NAMES = frozenset({"uint8_t"})
+# The attribute of GCC that lets a type read each object, as a byte type does (tsast.attribute_names).
+MAY_ALIAS = frozenset({"gnu::may_alias", "gnu::__may_alias__"})
+# The alias template of std that names one of its two type arguments.
+CONDITIONAL_NAMES = frozenset({"conditional_t"})
+# The functions of C, of POSIX and of GCC that give a pointer to void, by their last name.
+VOID_RESULTS = frozenset(
+    {
+        "malloc",
+        "calloc",
+        "realloc",
+        "aligned_alloc",
+        "memcpy",
+        "memmove",
+        "memset",
+        "memchr",
+        "mmap",
+        "mremap",
+        "dlsym",
+        "bsearch",
+        "operator new",
+        "operator new[]",
+        "__builtin_malloc",
+        "__builtin_calloc",
+        "__builtin_realloc",
+        "__builtin_aligned_alloc",
+        "__builtin_alloca",
+        "__builtin_alloca_with_align",
+        "__builtin_memcpy",
+        "__builtin_memmove",
+        "__builtin_memset",
+        "__builtin_memchr",
+        "__builtin_assume_aligned",
+    }
+)
+# The functions that give the address of their argument, which is no pointer to void.
+ADDRESS_RESULTS = frozenset({"addressof", "__builtin_addressof"})
+# The directory that the kind cast-from-void does not read: the tools of the tree, such as the quarantine plugin,
+# which is code of the GCC host with the C callback ABI of GCC.
+VOID_CAST_EXCLUDED = ("utils/",)
+# The suffixes of a header: a file that other files include, so its declarations go into the shared index.
+HEADER_SUFFIXES = frozenset({".h", ".hpp"})
+# The targets behind one pointer that a static_cast of an unparsed macro body can name, as its tokens spell them:
+# void and the byte types.
+TOKEN_UNREAD_TARGETS = frozenset(
+    {"void", "char", "unsigned char", "byte", "uint8_t", "std::byte", "::std::byte", "std::uint8_t", "::std::uint8_t"}
+)
 # The kinds that no ledger row admits (the refused kinds).
 REFUSED_KINDS = frozenset({CAST_KIND, CONST_CAST_KIND, LINE_KIND})
 CAST_KEYWORD = "reinterpret_cast"
@@ -305,7 +411,14 @@ LINE_MESSAGE = (
     "the header of the family, and each atom must be in the file of its seal.  A directive that names a family "
     "header forges that seal check, and no type can refuse it.  Remove the directive.  No ledger row admits it"
 )
+VOID_CAST_MESSAGE = (
+    "`{entity}` makes a pointer to a type that is no byte type from a pointer to void: {why}.  A read through the "
+    "result is undefined when the object has a different type, and no sanitizer of GCC finds it.  Keep the typed "
+    "pointer, read the bytes through a pointer to std::byte, start the lifetime through a door of the base, or add a "
+    "row with a reason"
+)
 TOKEN_RESERVE_WHY = "the macro body does not parse, so the parse tree does not show the type of the receiver"
+TOKEN_VOID_CAST_WHY = "the macro body does not parse, so the parse tree does not show the target and the operand"
 
 
 class TypeIndex:
@@ -313,14 +426,21 @@ class TypeIndex:
 
     A declaration in a function body is local, and the index does not hold
     it.  The receiver rule finds a local declaration through the scopes
-    around its use.  The index makes its tables on the first query.
+    around its use.  The index makes its tables on the first query.  An index
+    with a shared index also gives the declarations of the shared index: the
+    kind cast-from-void gives each source file an index of its own tree with
+    the index of the headers as the shared index.
     """
 
-    def __init__(self, trees: Sequence[tsast.Tree]) -> None:
-        """Keep the trees of the files of the kind."""
+    def __init__(self, trees: Sequence[tsast.Tree], shared: TypeIndex | None = None) -> None:
+        """Keep the trees of the files of the kind, and the shared index of the declarations that they also see."""
         self._trees = tuple(trees)
+        self._shared = shared
         self._std_names: dict[str, frozenset[str]] = {}
         self._aliases: dict[str, list[tsast.NamespaceAlias]] = {}
+        self._usings: dict[str, list[tsast.UsingDecl]] = {}
+        # The shape of each class head and alias that the kind cast-from-void read (head_pointee).
+        self.pointees: dict[tsast.Node, Pointee] = {} if shared is None else shared.pointees
 
     @staticmethod
     def place(node: tsast.Node) -> str:
@@ -345,11 +465,52 @@ class TypeIndex:
 
     def classes(self, name: str) -> list[tsast.Node]:
         """Return each class, struct, union and enum head at namespace or class scope with the name."""
-        return self._tables[0].get(name, [])
+        found = self._tables[0].get(name, [])
+        return found if self._shared is None else found + self._shared.classes(name)
 
     def aliases(self, name: str) -> list[tsast.Node]:
         """Return each alias declaration and typedef at namespace or class scope that declares the name."""
-        return self._tables[1].get(name, [])
+        found = self._tables[1].get(name, [])
+        return found if self._shared is None else found + self._shared.aliases(name)
+
+    @functools.cached_property
+    def _declared(self) -> tuple[dict[str, list[Typed]], dict[str, list[Typed]]]:
+        """Return the functions and the data members by name, each with its type and its declarator.
+
+        Only the kind cast-from-void reads these tables.  A declaration that declares no function and no data member
+        costs no walk to its scope.  Complexity: O(total nodes of the trees), one time.
+        """
+        functions: defaultdict[str, list[Typed]] = defaultdict(list)
+        members: defaultdict[str, list[Typed]] = defaultdict(list)
+        for tree in self._trees:
+            for item in tree.find("function_definition", "declaration", "field_declaration"):
+                declarators = [
+                    child
+                    for child in item.children
+                    if child.field == "declarator"
+                    and (item.type == "field_declaration" or is_function_declarator(child))
+                ]
+                if not declarators or is_local(item):
+                    continue
+                for declarator in declarators:
+                    name = tsast.leaf_name(declarator)
+                    if not name:
+                        continue
+                    if is_function_declarator(declarator):
+                        functions[name].append(Typed(item.child_by_field("type"), declarator))
+                    else:
+                        members[name].append(Typed(item.child_by_field("type"), declarator))
+        return dict(functions), dict(members)
+
+    def functions(self, name: str) -> list[Typed]:
+        """Return each declaration and definition of a function with the name, at namespace or class scope."""
+        found = self._declared[0].get(name, [])
+        return found if self._shared is None else found + self._shared.functions(name)
+
+    def members(self, name: str) -> list[Typed]:
+        """Return each data member with the name, in each class of the trees."""
+        found = self._declared[1].get(name, [])
+        return found if self._shared is None else found + self._shared.members(name)
 
     def std_names(self, tree: tsast.Tree) -> frozenset[str]:
         """Return std and the namespace aliases of std of one tree, one time for each tree."""
@@ -364,6 +525,13 @@ class TypeIndex:
         if key not in self._aliases:
             self._aliases[key] = tsast.namespace_aliases(tree)
         return self._aliases[key]
+
+    def using_names(self, tree: tsast.Tree) -> list[tsast.UsingDecl]:
+        """Return the using-declarations and the using-directives of one tree, one time for each tree."""
+        key = PurePosixPath(tree.path).as_posix()
+        if key not in self._usings:
+            self._usings[key] = tsast.using_names(tree)
+        return self._usings[key]
 
 
 class Shown(enum.IntEnum):
@@ -380,6 +548,39 @@ class Verdict:
 
     shown: Shown
     why: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Typed:
+    """A declaration of a function or a data member: its type and the declarator of its name."""
+
+    type: tsast.Node | None
+    declarator: tsast.Node
+
+
+class Base(enum.IntEnum):
+    """The type at the end of the pointers of a type (the kind cast-from-void)."""
+
+    OTHER = 0
+    BYTE = 1
+    VOID = 2
+    UNKNOWN = 3
+
+
+@dataclass(frozen=True, slots=True)
+class Pointee:
+    """The pointers of a type and the type at their end, with the reason when the parse tree does not show the type.
+
+    A function type has no pointer to data, so it is depth 0 and OTHER.  An array has the shape of its element.
+    """
+
+    depth: int
+    base: Base
+    why: str = ""
+
+    def deeper(self, layers: int) -> Pointee:
+        """Return the same type behind more pointers."""
+        return Pointee(self.depth + layers, self.base, self.why)
 
 
 def after_member_access(tokens: Sequence[tsast.Token], index: int) -> bool:
@@ -687,7 +888,7 @@ def std_using(name: str, at: tsast.Node, types: TypeIndex) -> str | None:
     """Return the reason when a using-declaration or a using-directive of std applies to NAME at a node, or None."""
     aliases = types.namespace_aliases(at.tree)
     names = types.std_names(at.tree)
-    for using in tsast.using_names(at.tree):
+    for using in types.using_names(at.tree):
         if using.kind == "enum" or not tsast.encloses(using.scope, at) or using.node.end > at.start:
             continue
         target = tsast.resolve_namespace(using.target, using.node, aliases, is_global=using.is_global)
@@ -915,6 +1116,273 @@ def cast_references(root: tsast.Node) -> Iterator[tuple[str, tsast.Node, str]]:
         yield CAST_KINDS[node.text], node, cast_of(node)
 
 
+def pointer_layers(declarator: tsast.Node | None, *, is_function: bool) -> int | None:
+    """Return the pointers that a declarator adds to its type, or None when it declares no pointer to data.
+
+    A reference adds no pointer, and an array has the shape of its element.  With is_function, the count stops at
+    the declarator of the function, and it gives the pointers of the result.  Without it, a function gives None.
+    """
+    depth = 0
+    current = declarator
+    while current is not None:
+        kind = current.type
+        if kind in ("pointer_declarator", "abstract_pointer_declarator"):
+            depth += 1
+        elif kind in ("function_declarator", "abstract_function_declarator"):
+            return depth if is_function else None
+        elif kind not in (
+            "init_declarator",
+            "reference_declarator",
+            "abstract_reference_declarator",
+            "attributed_declarator",
+            "parenthesized_declarator",
+            "abstract_parenthesized_declarator",
+            "array_declarator",
+            "abstract_array_declarator",
+        ):
+            return depth
+        current = current.child_by_field("declarator")
+    return depth
+
+
+def agree(pointees: Iterator[Pointee], name: str) -> Pointee:
+    """Return the one shape of the declarations of a name, or UNKNOWN when they differ or none is given."""
+    found = set(pointees)
+    shapes = {(item.depth, item.base) for item in found}
+    if len(shapes) == 1:
+        return next(iter(found))
+    if not shapes:
+        return Pointee(0, Base.UNKNOWN, f"the aliases of `{name}` form a cycle")
+    return Pointee(0, Base.UNKNOWN, f"the declarations of `{name}` give different types")
+
+
+def conditional_pointee(node: tsast.Node, types: TypeIndex, seen: frozenset[tsast.Node]) -> Pointee:
+    """Return the shape of std::conditional_t when its two type arguments have one shape (a name of std)."""
+    current: tsast.Node | None = node
+    while current is not None and current.type == "qualified_identifier":
+        current = current.child_by_field("name")
+    arguments = None if current is None else current.child_by_field("arguments")
+    items = [] if arguments is None else tsast.non_comment_children(arguments)
+    if len(items) != 3:
+        return Pointee(0, Base.UNKNOWN, f"`{tsast.spelled(node)}` has no two type arguments that the parser reads")
+    return agree((type_pointee(item, types, seen) for item in items[1:]), tsast.spelled(node))
+
+
+def std_pointee(node: tsast.Node, name: str, types: TypeIndex, seen: frozenset[tsast.Node]) -> Pointee:
+    """Return the shape of a type of namespace std: std::byte and std::uint8_t are byte types."""
+    if name in BYTE_STD_NAMES:
+        return Pointee(0, Base.BYTE)
+    if name in CONDITIONAL_NAMES:
+        return conditional_pointee(node, types, seen)
+    return Pointee(0, Base.OTHER)
+
+
+def head_pointee(head: tsast.Node, name: str, types: TypeIndex, seen: frozenset[tsast.Node]) -> Pointee | None:
+    """Return the shape of one declaration of a type name, or None for an alias that the chain read before.
+
+    The index keeps the shape of each head, so a chain reads each alias one time (TypeIndex.pointees).
+    """
+    if tsast.attribute_names(head) & MAY_ALIAS:
+        return Pointee(0, Base.BYTE)
+    if head.type in CLASS_SPECIFIERS:
+        is_std = tsast.namespace_path(head)[:1] == ("std",)
+        return std_pointee(head, name, types, seen) if is_std else Pointee(0, Base.OTHER)
+    if head in types.pointees:
+        return types.pointees[head]
+    if head in seen:
+        return None
+    if len(seen) >= MAX_ALIAS_DEPTH:
+        return Pointee(0, Base.UNKNOWN, f"the aliases of `{name}` form a chain longer than {MAX_ALIAS_DEPTH}")
+    inner = type_pointee(head.child_by_field("type"), types, seen | {head})
+    if head.type == "type_definition":
+        declarators = [
+            child for child in head.children if child.field == "declarator" and tsast.leaf_name(child) == name
+        ]
+        layers = pointer_layers(declarators[0], is_function=False) if declarators else 0
+        inner = Pointee(0, Base.OTHER) if layers is None else inner.deeper(layers)
+    types.pointees[head] = inner
+    return inner
+
+
+def named_pointee(node: tsast.Node, types: TypeIndex, seen: frozenset[tsast.Node]) -> Pointee:
+    """Return the shape of a type that a name gives, through the aliases of the trees and of the scopes around it.
+
+    Complexity: O(declarations of the name in the index), and one walk to the root of the tree for each alias.
+    """
+    parts = tsast.qualified_parts(node)
+    if parts is None or not parts[1]:
+        return Pointee(0, Base.UNKNOWN, f"the type `{tsast.spelled(node)}` is not a name")
+    is_global, names = parts
+    resolved = tsast.resolve_namespace(names, node, types.namespace_aliases(node.tree), is_global=is_global)
+    name = resolved[-1]
+    if len(resolved) > 1 and (resolved[0] == "std" or (not is_global and names[0] in types.std_names(node.tree))):
+        return std_pointee(node, name, types, seen)
+    if not is_global and resolved[0] in template_parameters_around(node):
+        return Pointee(0, Base.UNKNOWN, f"`{resolved[0]}` is a template parameter")
+    if len(resolved) == 1 and not is_global:
+        local = local_type_heads(name, at=node)
+        if local:
+            return agree((shape for head in local if (shape := head_pointee(head, name, types, seen))), name)
+        if std_using(name, node, types) is not None:
+            return std_pointee(node, name, types, seen)
+        if name in BYTE_GLOBAL_NAMES:
+            return Pointee(0, Base.BYTE)
+    heads = types.aliases(name) + types.classes(name)
+    if not heads:
+        # A type of a header outside the tree, such as a class of PyTorch or of GCC.
+        return Pointee(0, Base.OTHER)
+    return agree((shape for head in heads if (shape := head_pointee(head, name, types, seen))), name)
+
+
+def type_pointee(type_node: tsast.Node | None, types: TypeIndex, seen: frozenset[tsast.Node]) -> Pointee:
+    """Return the shape of a type: a type descriptor, or the `type` field of a declaration, a parameter or an alias."""
+    if type_node is None:
+        return Pointee(0, Base.UNKNOWN, "the declaration has no type that the parser reads")
+    kind = type_node.type
+    if kind == "type_descriptor":
+        layers = pointer_layers(type_node.child_by_field("declarator"), is_function=False)
+        inner = type_pointee(type_node.child_by_field("type"), types, seen)
+        return Pointee(0, Base.OTHER) if layers is None else inner.deeper(layers)
+    if kind == "primitive_type":
+        if type_node.text == "void":
+            return Pointee(0, Base.VOID)
+        return Pointee(0, Base.BYTE if type_node.text in BYTE_PRIMITIVES else Base.OTHER)
+    if kind == "sized_type_specifier":
+        return Pointee(0, Base.BYTE if tsast.spelled(type_node) in BYTE_SIZED else Base.OTHER)
+    if kind in ("placeholder_type_specifier", "decltype", "auto"):
+        return Pointee(0, Base.UNKNOWN, f"the declaration spells `{tsast.spelled(type_node)}` and not a type")
+    if kind in CLASS_SPECIFIERS:
+        return Pointee(0, Base.OTHER)
+    return named_pointee(type_node, types, seen)
+
+
+def declared_pointee(declared: list[tsast.Node | None] | str, name: str, types: TypeIndex) -> Pointee:
+    """Return the shape of the declared type of a name, from its type nodes, or UNKNOWN with the reason."""
+    if isinstance(declared, str):
+        return Pointee(0, Base.UNKNOWN, declared)
+    return agree((type_pointee(type_node, types, frozenset()) for type_node in declared), name)
+
+
+def typed_pointee(found: list[Typed], name: str, types: TypeIndex, *, is_function: bool) -> Pointee:
+    """Return the shape of the result of the functions, or of the data members, of one name in the index."""
+    if not found:
+        what = "function" if is_function else "data member"
+        return Pointee(0, Base.UNKNOWN, f"no file that the rule reads declares a {what} `{name}`")
+    shapes = []
+    for item in found:
+        layers = pointer_layers(item.declarator, is_function=is_function)
+        inner = type_pointee(item.type, types, frozenset())
+        shapes.append(Pointee(0, Base.OTHER) if layers is None else inner.deeper(layers))
+    return agree(iter(shapes), name)
+
+
+def is_void_source(shape: Pointee) -> bool:
+    """Return True when a shape is a pointer to void: void at the end of at most one pointer.
+
+    A declared name gives its type with no declarator, so `void* p` gives void at depth 0.
+    """
+    return shape.base is Base.VOID and shape.depth <= 1
+
+
+def is_shown_source(shape: Pointee) -> bool:
+    """Return True when a shape shows a source that is no pointer to void."""
+    return not is_void_source(shape) and (shape.base is not Base.UNKNOWN or shape.depth >= 2)
+
+
+def static_cast_target(cast: tsast.Node) -> tsast.Node | None:
+    """Return the type descriptor of a call `static_cast<TYPE>(...)`, or None for each other call."""
+    function = cast.child_by_field("function")
+    if function is None or function.type != "template_function":
+        return None
+    name = function.child_by_field("name")
+    if name is None or name.text != VOID_CAST_KEYWORD:
+        return None
+    arguments = function.child_by_field("arguments")
+    items = [] if arguments is None else tsast.non_comment_children(arguments)
+    return items[0] if len(items) == 1 and items[0].type == "type_descriptor" else None
+
+
+def operand_pointee(operand: tsast.Node | None, types: TypeIndex) -> Pointee:
+    """Return the shape of the operand of a cast (the operand rules of the kind cast-from-void).
+
+    Complexity: a walk of the scopes around a name, or a look-up of a function or a data member in the index.
+    """
+    node = operand
+    while node is not None and node.type == "parenthesized_expression":
+        inner = tsast.non_comment_children(node)
+        node = inner[0] if len(inner) == 1 else None
+    if node is None:
+        return Pointee(0, Base.UNKNOWN, "the cast has no single operand")
+    kind = node.type
+    if kind in ("null", "this", "string_literal", "raw_string_literal", "concatenated_string", "number_literal"):
+        return Pointee(1, Base.OTHER)
+    if kind == "pointer_expression":
+        is_address = node.text.lstrip().startswith("&")
+        return Pointee(1, Base.OTHER) if is_address else Pointee(0, Base.UNKNOWN, "it is a read through a pointer")
+    if kind == "binary_expression":
+        return Pointee(1, Base.OTHER)
+    if kind == "call_expression":
+        target = static_cast_target(node)
+        if target is not None:
+            return type_pointee(target, types, frozenset())
+        callee = node.child_by_field("function")
+        name = None if callee is None else tsast.leaf_name(callee)
+        if not name:
+            return Pointee(0, Base.UNKNOWN, "the parser reads no name of the function")
+        if name in VOID_RESULTS:
+            return Pointee(1, Base.VOID)
+        if name in ADDRESS_RESULTS:
+            return Pointee(1, Base.OTHER)
+        return typed_pointee(types.functions(name), name, types, is_function=True)
+    if kind == "identifier":
+        return declared_pointee(receiver_types(node.text, node, types, is_member=False), node.text, types)
+    if kind == "field_expression":
+        argument = node.child_by_field("argument")
+        field = node.child_by_field("field")
+        name = None if field is None else tsast.leaf_name(field)
+        if not name:
+            return Pointee(0, Base.UNKNOWN, "the parser reads no name of the member")
+        if argument is not None and argument.type == "this":
+            return declared_pointee(receiver_types(name, node, types, is_member=True), name, types)
+        return typed_pointee(types.members(name), name, types, is_function=False)
+    return Pointee(0, Base.UNKNOWN, "it is no name, call, address or cast")
+
+
+def void_casts(root: tsast.Node, types: TypeIndex) -> Iterator[tuple[tsast.Node, str, str]]:
+    """Yield the keyword node, the spelling and the reason of each refused cast from a pointer to void in a root.
+
+    A cast counts when its target is a pointer to a type that is no byte type, and the operand is a pointer to void
+    or the parse tree does not show its type (the operand rules).  A source with no keyword static_cast in its bytes
+    holds no site, and that test reads no node.
+    """
+    if VOID_CAST_KEYWORD.encode() not in root.tree.source:
+        return
+    for function in root.descendants("template_function"):
+        cast = function.parent
+        keyword = function.child_by_field("name")
+        if cast is None or cast.type != "call_expression" or keyword is None:
+            continue
+        target = static_cast_target(cast)
+        if target is None:
+            continue
+        shape = type_pointee(target, types, frozenset())
+        if shape.depth == 0 or (shape.depth == 1 and shape.base in (Base.BYTE, Base.VOID)):
+            continue
+        arguments = cast.child_by_field("arguments")
+        operands = [] if arguments is None else tsast.non_comment_children(arguments)
+        operand = operands[0] if len(operands) == 1 else None
+        source = operand_pointee(operand, types)
+        if is_shown_source(source):
+            continue
+        spelled_operand = tsast.spelled(operand) if operand is not None else "?"
+        why = (
+            f"the operand `{spelled_operand}` is a pointer to void"
+            if is_void_source(source)
+            else f"the parse tree does not show the type of the operand `{spelled_operand}`: {source.why}"
+        )
+        yield keyword, f"{VOID_CAST_KEYWORD}<{tsast.spelled(target)}>", why
+
+
 def line_directive(text: str) -> str | None:
     """Return the spelling of a directive when its text is `#line` or a GNU line marker, else None.
 
@@ -974,6 +1442,7 @@ def finding(kind: str, path: str, line: int, entity: str, why: str = "") -> chec
         CAST_KIND: CAST_MESSAGE,
         CONST_CAST_KIND: CONST_CAST_MESSAGE,
         LINE_KIND: LINE_MESSAGE,
+        VOID_CAST_KIND: VOID_CAST_MESSAGE,
     }[kind]
     return check_report.Finding("error", path, line, RULE, message.format(entity=entity, why=why), kind, entity)
 
@@ -986,28 +1455,71 @@ class Kinds:
     stream: bool
     start: bool
     cast: bool
+    void_cast: bool
 
     @classmethod
     def of(cls, path: str) -> Self:
         """Return the kinds with directories that hold a file, or no kind for a file in a directory that none reads."""
+        void_cast = not path.startswith(VOID_CAST_EXCLUDED)
         if has_directory(path, EXCLUDED_DIRECTORIES):
-            return cls(False, False, False, False)
+            return cls(False, False, False, False, void_cast)
         return cls(
             holds(RESERVE_ROOTS, path),
             holds(RUNTIME_DIRECTORIES, path),
             holds(START_ROOTS, path, START_EXCLUDED),
             holds(CAST_ROOTS, path),
+            void_cast,
         )
 
     @property
     def reads_sites(self) -> bool:
-        """Return True when one of the kinds reads the file, so the rule keeps its tree and reads its macro bodies."""
-        return self.reserve or self.stream or self.start or self.cast
+        """Return True when one of the kinds reads the file, so the rule reads its tree and its macro bodies."""
+        return self.reserve or self.stream or self.start or self.cast or self.void_cast
 
 
-def file_findings(tree: tsast.Tree, kinds: Kinds, types: TypeIndex) -> Iterator[check_report.Finding]:
-    """Yield the error of each site of the kinds of one file, but not of its macro bodies."""
+# The kinds of a file that only cast-from-void reads, such as a file of test/.
+ONLY_VOID_CAST = Kinds(reserve=False, stream=False, start=False, cast=False, void_cast=True)
+
+
+def is_void_cast_token(tokens: Sequence[tsast.Token], index: int) -> bool:
+    """Return True when a token of an unparsed body starts a static_cast to a pointer to a type that is no byte type.
+
+    The tokens between `<` and its `>` are the target.  The target counts when its last token other than const and
+    volatile is `*`, and when its other words do not spell void or a byte type behind one pointer.  Complexity:
+    linear in the tokens of the target.
+    """
+    if tsast.lexeme(tokens[index]) != VOID_CAST_KEYWORD or index + 2 >= len(tokens) or tokens[index + 1].text != "<":
+        return False
+    depth = 1
+    target: list[str] = []
+    for token in tokens[index + 2 :]:
+        if token.text == "<":
+            depth += 1
+        elif token.text in (">", ">>"):
+            depth -= len(token.text)
+            if depth <= 0:
+                break
+        target.append(token.text)
+    words = [word for word in target if word not in ("const", "volatile")]
+    if not words or words[-1] != "*":
+        return False
+    spelled = " ".join(words[:-1]).replace(" ::", "::").replace(":: ", "::")
+    return not (words.count("*") == 1 and spelled in TOKEN_UNREAD_TARGETS)
+
+
+def file_findings(tree: tsast.Tree, kinds: Kinds, types: TypeIndex, casts: TypeIndex) -> Iterator[check_report.Finding]:
+    """Yield the error of each site of the kinds of one file, but not of its macro bodies.
+
+    Args:
+        tree: The tree of the file
+        kinds: The kinds that read the file
+        types: The classes and the aliases of the files of the kind vector-reserve
+        casts: The classes, the aliases, the functions and the data members that the file sees, for cast-from-void
+    """
     path = tree.path.as_posix()
+    if kinds.void_cast:
+        for node, spelling, why in void_casts(tree.root, casts):
+            yield finding(VOID_CAST_KIND, path, node.line, f"{holder_of(node)}: {spelling}", why)
     if kinds.reserve:
         for node, callee, why in reserve_calls(tree.root, types):
             yield finding(RESERVE_KIND, path, node.line, f"{holder_of(node)}: {callee}", why)
@@ -1022,13 +1534,22 @@ def file_findings(tree: tsast.Tree, kinds: Kinds, types: TypeIndex) -> Iterator[
             yield finding(kind, path, node.line, f"{holder_of(node)}: {spelling}")
 
 
-def body_findings(body: tsast.MacroBody, kinds: Kinds, types: TypeIndex) -> Iterator[check_report.Finding]:
-    """Yield the error of each site of the kinds of the file of one macro body, in the body (the macro bodies)."""
+def body_findings(
+    body: tsast.MacroBody, kinds: Kinds, types: TypeIndex, casts: TypeIndex
+) -> Iterator[check_report.Finding]:
+    """Yield the error of each site of the kinds of the file of one macro body, in the body (the macro bodies).
+
+    The two indexes are the indexes of file_findings().
+    """
     path = PurePosixPath(body.define.tree.path).as_posix()
     holder = f"#define {body.name}"
     names = types.std_names(body.define.tree)
     if body.is_parsed:
         sites: list[tuple[str, tsast.Node, str, str]] = []
+        if kinds.void_cast:
+            sites += [
+                (VOID_CAST_KIND, node, spelling, why) for node, spelling, why in void_casts(body.tree.root, casts)
+            ]
         if kinds.reserve:
             sites += [(RESERVE_KIND, node, callee, why) for node, callee, why in reserve_calls(body.tree.root, types)]
         if kinds.stream:
@@ -1047,6 +1568,8 @@ def body_findings(body: tsast.MacroBody, kinds: Kinds, types: TypeIndex) -> Iter
         if token.kind != "identifier":
             continue
         entity = f"{holder}: {tsast.lexeme(token)}"
+        if kinds.void_cast and is_void_cast_token(tokens, index):
+            yield finding(VOID_CAST_KIND, path, token.row + 1, entity, TOKEN_VOID_CAST_WHY)
         if kinds.reserve and is_reserve_token(tokens, index):
             yield finding(RESERVE_KIND, path, token.row + 1, entity, TOKEN_RESERVE_WHY)
         if kinds.stream and is_stream_token(tokens, index):
@@ -1059,21 +1582,46 @@ def body_findings(body: tsast.MacroBody, kinds: Kinds, types: TypeIndex) -> Iter
 
 def findings(context: TsastContext) -> list[check_report.Finding]:
     """Give an error for each line directive of the scope, and for each site of each other kind in the files of its
-    directories (the six kinds, the scope)."""
+    directories (the seven kinds, the scope)."""
     found: list[check_report.Finding] = []
     kept: list[tsast.Tree] = []
-    for tree in context.trees(context.scope_files()):
+    header_trees: list[tsast.Tree] = []
+    headers: TypeIndex | None = None
+    # The headers come first, so the index of the headers is whole before the kind cast-from-void reads a source.
+    paths = sorted(context.scope_files(), key=lambda path: PurePosixPath(path).suffix not in HEADER_SUFFIXES)
+    for tree in context.trees(paths):
         path = tree.path.as_posix()
         found += [
             finding(LINE_KIND, path, node.line, f"{holder_of(node)}: {spelling}")
             for node, spelling in line_directives(tree.root)
         ]
-        if Kinds.of(path).reads_sites:
+        kinds = Kinds.of(path)
+        is_header = tree.path.suffix in HEADER_SUFFIXES
+        if is_header and kinds.void_cast:
+            header_trees.append(tree)
+        if not is_header and headers is None:
+            headers = TypeIndex(header_trees)
+        if kinds == ONLY_VOID_CAST and not is_header:
+            # A source that only cast-from-void reads goes after its read, so the run keeps few trees.  Its macro
+            # bodies hold no site when its bytes hold no static_cast.
+            casts = TypeIndex([tree], headers)
+            found += file_findings(tree, kinds, casts, casts)
+            bodies = context.macro_bodies([tree]) if VOID_CAST_KEYWORD.encode() in tree.source else []
+            for body in bodies:
+                found += body_findings(body, kinds, casts, casts)
+        elif kinds.reads_sites:
             kept.append(tree)
-    kinds = {tree.path.as_posix(): Kinds.of(tree.path.as_posix()) for tree in kept}
-    types = TypeIndex([tree for tree in kept if kinds[tree.path.as_posix()].reserve])
+    headers = TypeIndex(header_trees) if headers is None else headers
+    kinds_of = {tree.path.as_posix(): Kinds.of(tree.path.as_posix()) for tree in kept}
+    types = TypeIndex([tree for tree in kept if kinds_of[tree.path.as_posix()].reserve])
+    # A source file sees its own declarations and the declarations of the headers.
+    casts_of = {
+        tree.path.as_posix(): headers if tree.path.suffix in HEADER_SUFFIXES else TypeIndex([tree], headers)
+        for tree in kept
+    }
     for tree in kept:
-        found += file_findings(tree, kinds[tree.path.as_posix()], types)
+        found += file_findings(tree, kinds_of[tree.path.as_posix()], types, casts_of[tree.path.as_posix()])
     for body in context.macro_bodies(kept):
-        found += body_findings(body, kinds[PurePosixPath(body.define.tree.path).as_posix()], types)
+        path = PurePosixPath(body.define.tree.path).as_posix()
+        found += body_findings(body, kinds_of[path], types, casts_of[path])
     return found

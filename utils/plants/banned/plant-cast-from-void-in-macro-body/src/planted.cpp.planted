@@ -1,0 +1,9 @@
+#define PLANTED_RESTORE(raw) static_cast<int*>(raw)
+
+namespace crucible::planted {
+
+int read_restored(void* raw) {
+    return *PLANTED_RESTORE(raw);
+}
+
+}  // namespace crucible::planted

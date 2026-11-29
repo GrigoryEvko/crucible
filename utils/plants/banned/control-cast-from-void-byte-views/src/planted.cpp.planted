@@ -1,0 +1,28 @@
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+namespace crucible::planted {
+
+// Each cast makes a pointer to a byte type from a pointer to void.  A byte type reads the bytes of each object.
+using Word [[gnu::may_alias]] = std::uint64_t;
+using Block = unsigned char[16];
+using Byte = std::byte;
+
+template <class T>
+using Bytes = std::conditional_t<std::is_const_v<T>, unsigned char const, unsigned char>;
+
+std::size_t count_views(void* raw, void const* fixed) {
+    std::byte const* first = static_cast<std::byte const*>(fixed);
+    unsigned char* second = static_cast<unsigned char*>(raw);
+    char const* third = static_cast<char const*>(fixed);
+    std::uint8_t* fourth = static_cast<std::uint8_t*>(raw);
+    Word* fifth = static_cast<Word*>(raw);
+    Block* sixth = static_cast<Block*>(raw);
+    Byte* seventh = static_cast<Byte*>(raw);
+    Bytes<int>* eighth = static_cast<Bytes<int>*>(raw);
+    return sizeof(first) + sizeof(second) + sizeof(third) + sizeof(fourth) + sizeof(fifth) + sizeof(sixth) +
+           sizeof(seventh) + sizeof(eighth);
+}
+
+}  // namespace crucible::planted
