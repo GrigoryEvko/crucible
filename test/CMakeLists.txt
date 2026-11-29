@@ -768,6 +768,9 @@ if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
   crucible_test(test_release_traps)
 endif()
 crucible_test(test_trace_ring_pop_batch)
+# A class of five keyed holders, in the form of the trace batch of the drain
+# stage, moves in a Box through a parked Box channel between two stages.
+crucible_test(test_trace_batch_channel)
 # Each group of tests that drives a Vigil is a source file of its own, so
 # that no translation unit compiles all of them.
 crucible_test(test_region_cache test_region_cache.cpp test_region_cache_switch.cpp test_region_cache_migration.cpp
