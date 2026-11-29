@@ -22,7 +22,6 @@ using FlopRate = ::fixy::Quantity<::fixy::unit::FlopPerSecond, double>;
 using FlopsPerByte = ::fixy::Quantity<::fixy::unit::FlopPerByte, double>;
 using Nanoseconds = ::fixy::Quantity<::fixy::unit::Nanosecond, double>;
 using FlopCount = ::fixy::Quantity<::fixy::unit::Flop, std::uint64_t>;
-using ByteCount = ::fixy::Quantity<::fixy::unit::Byte, std::uint64_t>;
 
 namespace cost_model_detail {
 
@@ -338,7 +337,7 @@ struct CostBreakdown {
     Nanoseconds total_ns{0.0};
 
     FlopCount flops{0};
-    ByteCount bytes{0};  // traffic at the bottleneck level of the hierarchy
+    ::fixy::ByteCount bytes{0};  // traffic at the bottleneck level of the hierarchy
 
     FlopsPerByte arithmetic_intensity{0.0};
     ValidUtilization wave_efficiency = ::fixy::mint_refined_constant<valid_utilization, 0.0f>();
@@ -413,7 +412,7 @@ template <class Ctx>
 
 template <class Ctx>
     requires CtxFitsCostModel<Ctx>
-[[nodiscard]] inline CostBreakdown evaluate_cost(Ctx const& ctx, FlopCount flops, ByteCount bytes,
+[[nodiscard]] inline CostBreakdown evaluate_cost(Ctx const& ctx, FlopCount flops, ::fixy::ByteCount bytes,
                                                  ::fixy::ElementCount elements, ScalarType dtype,
                                                  const KernelConfig& cfg, const HardwareProfile& hw) {
     CostBreakdown cb{};
@@ -423,7 +422,7 @@ template <class Ctx>
 
     auto const measured_flops = ::fixy::round_to_float<double>(flops);
     auto const measured_bytes = ::fixy::round_to_float<double>(bytes);
-    if (bytes > ByteCount{0}) cb.arithmetic_intensity = divide(measured_flops, measured_bytes);
+    if (bytes > ::fixy::ByteCount{0}) cb.arithmetic_intensity = divide(measured_flops, measured_bytes);
 
     cb.wave_efficiency = wave_efficiency(ctx, elements.raw(), hw);
     cb.occupancy = sm_occupancy(ctx, cfg.regs_per_thread, cfg.smem_bytes, cfg.warps_per_block, hw);
@@ -463,7 +462,7 @@ template <class Ctx>
 
 template <class Ctx>
     requires CtxFitsCostModel<Ctx>
-[[nodiscard]] inline CostBreakdown evaluate_cost(Ctx const& ctx, FlopCount flops, ByteCount bytes,
+[[nodiscard]] inline CostBreakdown evaluate_cost(Ctx const& ctx, FlopCount flops, ::fixy::ByteCount bytes,
                                                  ::fixy::ElementCount elements, ScalarType dtype,
                                                  const HardwareProfile& hw) {
     KernelConfig default_cfg{};
