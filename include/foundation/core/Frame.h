@@ -305,8 +305,6 @@ namespace foundation::core {
 // header, so no other file defines a second door of the same name.
 class RegionFrameKeyDoor;
 class ArrayFrameKeyDoor;
-class ListFrameKeyDoor;
-class SmallListFrameKeyDoor;
 class FixedHeapArrayFrameKeyDoor;
 class BoxFrameKeyDoor;
 class ChoiceFrameKeyDoor;
@@ -354,8 +352,6 @@ public:
 class FrameDoor final : ::foundation::NoObject<FrameDoor> {
     friend class ::foundation::core::RegionFrameKeyDoor;
     friend class ::foundation::core::ArrayFrameKeyDoor;
-    friend class ::foundation::core::ListFrameKeyDoor;
-    friend class ::foundation::core::SmallListFrameKeyDoor;
     friend class ::foundation::core::FixedHeapArrayFrameKeyDoor;
     friend class ::foundation::core::BoxFrameKeyDoor;
     friend class ::foundation::core::ChoiceFrameKeyDoor;

@@ -1042,11 +1042,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::RegionFrameKeyDoor,
      "a door of the Region family to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::ArrayFrameKeyDoor,
-     "a door of the arrays of Array.h to the key of the frame doors: static members only, never a value"},
-    {^^::foundation::core::ListFrameKeyDoor,
-     "a door of the frame door of a FixedList to the key of the frame doors: static members only, never a value"},
-    {^^::foundation::core::SmallListFrameKeyDoor,
-     "a door of the frame door of a SmallList to the key of the frame doors: static members only, never a value"},
+     "a door of the frame doors of Array.h, also the free door of a FixedList and a SmallList, to the key of the "
+     "frame doors: static members only, never a value"},
     {^^::foundation::core::FixedHeapArrayFrameKeyDoor,
      "a door of FixedHeapArray to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::BoxFrameKeyDoor,

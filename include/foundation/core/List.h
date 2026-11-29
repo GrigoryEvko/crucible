@@ -865,13 +865,4 @@ public:
     }
 };
 
-// The door of a FixedList to the key of the frame doors.  It has no friend:
-// the free frame door of foundation/core/Array.h takes a FixedList, and it
-// gets its key from ArrayFrameKeyDoor.  A home owner row of
-// utils/rule-table.txt keeps this definition in this header.
-class ListFrameKeyDoor final : ::foundation::NoObject<ListFrameKeyDoor> {
-    // The key of the frame doors.
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
-};
-
 }  // namespace foundation::core

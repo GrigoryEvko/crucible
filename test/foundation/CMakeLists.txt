@@ -3053,7 +3053,7 @@ foundation_neg_compile_test(neg_core_frame_door_private
 foundation_neg_compile_test(neg_core_frame_door_lookalike
   "static constexpr foundation::core::detail::FrameKey foundation::core::detail::FrameDoor::key\\(\\). is private within this context"
   "Frame\\.h:[0-9]+:[0-9]+: note: declared private here")
-foreach(_frame_key_door region:Region array:Array list:List small_list:SmallList
+foreach(_frame_key_door region:Region array:Array
         fixed_heap_array:FixedHeapArray box:Box choice:Choice one_of:OneOf
         window_loan:WindowLoan sort:Sort reduce:Reduce protocol:Protocol aligned_bytes:AlignedBytes
         keyed_mint:KeyedMint)

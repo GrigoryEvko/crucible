@@ -84,7 +84,7 @@ struct OpenKeyDoor final {
 static_assert(ReachesFrameKey<OpenKeyDoor> && ReachesDoorKey<OpenKeyDoor>);
 static_assert(!ReachesFrameKey<FrameDoor>);
 static_assert(!ReachesDoorKey<RegionFrameKeyDoor> && !ReachesDoorKey<ArrayFrameKeyDoor>);
-static_assert(!ReachesDoorKey<ListFrameKeyDoor> && !ReachesDoorKey<BoxFrameKeyDoor>);
+static_assert(!ReachesDoorKey<BoxFrameKeyDoor>);
 static_assert(!ReachesDoorKey<ChoiceFrameKeyDoor>);
 static_assert(!std::is_default_constructible_v<FrameDoor> && !std::is_trivially_copyable_v<FrameDoor>);
 static_assert(!std::is_default_constructible_v<RegionFrameKeyDoor>);

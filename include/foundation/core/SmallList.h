@@ -384,13 +384,4 @@ template <class T, std::size_t Inline>
     return SmallList<T, Inline>{Quantity<unit::Element, std::size_t>{wanted < largest ? wanted : largest}};
 }
 
-// The door of a SmallList to the key of the frame doors.  It has no friend:
-// the free frame door of foundation/core/Array.h takes a SmallList, and it
-// gets its key from ArrayFrameKeyDoor.  A home owner row of
-// utils/rule-table.txt keeps this definition in this header.
-class SmallListFrameKeyDoor final : ::foundation::NoObject<SmallListFrameKeyDoor> {
-    // The key of the frame doors.
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
-};
-
 }  // namespace foundation::core
