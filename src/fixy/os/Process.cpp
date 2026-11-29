@@ -18,6 +18,7 @@
 #include <fixy/os/Signal.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/ChildProcess.h>
 #include <foundation/os/Errno.h>
@@ -74,8 +75,8 @@ struct OutputRing {
     // The end of the reads: the error of a failed read, or no error at the
     // end of the output.  No end means that the output goes on.
     using ReadEnd = core::Option<core::Option<os::Errno>>;
-    auto [chunk, chunk_key] = core::mint_keyed_owner(core::fixed_array_owner<char, kReadChunk>);
-    return chunk.with_mut(chunk_key, [error_output, &ring](auto run) noexcept -> core::Option<os::Errno> {
+    auto chunk = core::mint_keyed(core::fixed_array_owner<char, kReadChunk>);
+    return chunk.with_mut([error_output, &ring](auto run) noexcept -> core::Option<os::Errno> {
         for (;;) {
             core::Result<core::View<char>, os::Errno> const taken =
                 os::detail::read_child_output_(error_output, core::detail::run_of_(run));

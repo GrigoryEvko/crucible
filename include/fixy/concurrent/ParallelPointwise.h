@@ -63,6 +63,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Pointwise.h>
 #include <foundation/core/Strided.h>
 #include <foundation/effects/Ctx.h>
@@ -186,14 +187,14 @@ write_pointwise_in_parallel_body_(Launch const& launch, ::foundation::core::Stri
         // out, which writes.  The door gives each body a view of const
         // elements of each input, because an input can be a view that writes.
         using Rows = detail::PointwiseRows<T, Rank>;
-        auto [parts, parts_key] = core::mint_keyed_owner(core::fixed_array_owner<Rows, Shards>);
+        auto parts = core::mint_keyed(core::fixed_array_owner<Rows, Shards>);
         for (std::size_t shard = 0; shard < Shards; ++shard) {
             std::size_t const first = ::fixy::detail::shard_start(positions, Shards, shard);
             std::size_t const count = ::fixy::detail::shard_start(positions, Shards, shard + 1) - first;
             if (count == 0) continue;
             auto const rows =
                 whole.slice(first_axis, first, count, 1).expect("the positions of a shard lie inside out");
-            parts.with_element(parts_key, core::Index<Shards>::check(shard).expect("each shard has a part"),
+            parts.with_element(core::Index<Shards>::check(shard).expect("each shard has a part"),
                                [rows](Rows& part) noexcept { part.hold(rows); });
         }
         auto const shard_body = [ruled = core::detail::ruled_op_<T>(op), apart, first_axis,
@@ -216,14 +217,13 @@ write_pointwise_in_parallel_body_(Launch const& launch, ::foundation::core::Stri
         // The region of the parts lives in the frame of the parts: the frame
         // door of the parts lends their run, and the region scope door covers
         // it.
-        parts.with_mut(parts_key,
-                       [&launch, budget, &shard_body,
+        parts.with_mut([&launch, budget, &shard_body,
                         ... reads = detail::read_only_(core::detail::plain_view_of_(inputs))](auto run) noexcept {
-                           static_cast<void>(::fixy::with_region<detail::ParallelPointwiseShards>(
-                               std::move(run), [&launch, budget, &shard_body, reads...](auto region) noexcept {
-                                   return launch(budget, std::move(region), shard_body, reads...);
-                               }));
-                       });
+            static_cast<void>(::fixy::with_region<detail::ParallelPointwiseShards>(
+                std::move(run), [&launch, budget, &shard_body, reads...](auto region) noexcept {
+                    return launch(budget, std::move(region), shard_body, reads...);
+                }));
+        });
         return core::Unit{};
     }
 }

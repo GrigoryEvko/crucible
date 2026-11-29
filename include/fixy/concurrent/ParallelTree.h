@@ -107,6 +107,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Heap.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
@@ -361,12 +362,12 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
     using Part = ::foundation::core::ViewMut<T, OutBrand>;
     // The maker is a value of this call, because its type names the brand of
     // out, and no object of static storage holds a value of a scope brand.
-    auto [parts, parts_key] = ::foundation::core::mint_keyed_owner(
-        ::foundation::core::FixedArrayOwner<detail::ScanPart<T, OutBrand>, Shards>{});
+    auto parts =
+        ::foundation::core::mint_keyed(::foundation::core::FixedArrayOwner<detail::ScanPart<T, OutBrand>, Shards>{});
     // The region of the parts lives in the frame of the parts: the frame door
     // of the parts lends their run, and the region scope door covers it.
-    parts.with_mut(parts_key, [&ctx, budget, in, &carried = std::as_const(scanned), kind, grains,
-                               rest = Part{std::move(out)}](auto run) mutable noexcept {
+    parts.with_mut([&ctx, budget, in, &carried = std::as_const(scanned), kind, grains,
+                    rest = Part{std::move(out)}](auto run) mutable noexcept {
         run = ::foundation::core::reborrow(std::move(run), [&rest, grains](auto lent) noexcept {
             detail::split_by_shards_(std::move(lent), std::move(rest), grains);
         });
