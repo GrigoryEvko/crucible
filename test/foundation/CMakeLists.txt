@@ -5713,6 +5713,31 @@ foundation_neg_compile_test(neg_core_slot_map_member_unmarked_tag
 foundation_neg_compile_test(neg_core_slot_map_member_family_tag
   "no matching function for call to .mint_member_slot_map<int, HandleTag, Family>\\(foundation::core::Alloc,"
   "required for the satisfaction of .ArenaMemberTag<MemberTag>. \\[with MemberTag = Family\\]")
+# A walk of a SlotMap is a body door, and its gate refuses a body that reaches
+# the map: a remove, an insert, an assignment and a move of the map in the
+# body, and a reach through an object that holds the map.  A static that
+# reaches a map is refused, because a body with no capture reaches it.  The
+# walk of the values also refuses a body that can store a borrow outside its
+# call, and a value that reaches its map.
+foreach(_slot_walk_fixture neg_core_slot_map_key_walk_removes neg_core_slot_map_key_walk_inserts
+                           neg_core_slot_map_key_walk_assigns neg_core_slot_map_key_walk_moves
+                           neg_core_slot_map_key_walk_through_holder)
+  foundation_neg_compile_test(${_slot_walk_fixture}
+    "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::for_each_key\\(Body&&\\) const &"
+    "a body of a walk of a SlotMap reaches a SlotMap of the same value type and generation word")
+endforeach()
+foundation_neg_compile_test(neg_core_slot_map_key_walk_static_map
+  "neg_core_slot_map_key_walk_static_map\\.cpp:22:[0-9]+: error: an object with static or thread storage duration reaches a loan key or a keyed owner"
+  "shared_map\\(\\)::map")
+foundation_neg_compile_test(neg_core_slot_map_value_walk_inserts
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::for_each_value\\(Body&&\\) &"
+  "a body of a walk of a SlotMap reaches a SlotMap of the same value type and generation word")
+foundation_neg_compile_test(neg_core_slot_map_value_walk_keeps_a_borrow
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::for_each_value\\(Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_slot_map_value_walk_value_reaches_its_map
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::for_each_value\\(Body&&\\) &"
+  "the value of a SlotMap reaches a SlotMap of the same value type and generation word")
 
 # A SmallList appends its first Inline elements with no allocation, spills to
 # the heap past them, doubles its storage up to its maximum, lends its
