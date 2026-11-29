@@ -203,14 +203,15 @@ using PlainResult = ::foundation::core::Result<int, SumRefusal>;
 using PlainOneOf = ::foundation::core::OneOf<int, double>;
 
 // True when the class that refuses Shareable of the type holds a mutable
-// member of the type unsigned char, as the slot of an owning sum holds its
-// lend count.  Complexity: linear in the members of that class.
+// member of the type SumLends, as the slot of an owning sum holds its lend
+// count.  Complexity: linear in the members of that class.
 consteval bool is_refused_by_a_mutable_count(std::meta::info type) {
     namespace refl = ::foundation::reflect;
     std::meta::info const refusal = first_refusal(type, Property::Share);
     if (refusal == std::meta::info{}) return false;
+    std::meta::info const count = std::meta::dealias(^^::foundation::core::detail::SumLends);
     for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{refusal, true})) {
-        if (part.is_mutable && part.type == ^^unsigned char) return true;
+        if (part.is_mutable && std::meta::dealias(part.type) == count) return true;
     }
     return false;
 }

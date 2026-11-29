@@ -1328,6 +1328,7 @@ struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_o
     }
 };
 static_assert(option_form_of<OwnedByte> == OptionForm::owning && option_form_of<TokenByte> == OptionForm::owning);
+static_assert(sizeof(SumLends) == 1 && alignof(SumLends) == 1 && std::is_trivially_copyable_v<SumLends>);
 static_assert(sizeof(Option<SlotNumber>) == 4 && sizeof(Option<std::uint8_t>) == 2);
 static_assert(sizeof(Option<Owner>) == 8 && sizeof(Option<OwnedByte>) == 3);
 static_assert(sizeof(Option<Token>) == 8 && sizeof(Option<TokenByte>) == 3);

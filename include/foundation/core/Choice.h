@@ -107,6 +107,7 @@
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Frame.h>
+#include <foundation/core/LendCount.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Side.h>
@@ -1654,21 +1655,22 @@ struct NoPayload final {};
 //     A borrow match gives an arm a reference into the payload.  The rule
 //     borrow-match refuses a write in the arm, and a call of the arm that ends
 //     an owner of the sum.  A write through a second reference escapes it.  The
-//     owning storage counts the borrow matches that lend its payload, in each
-//     build, also one without the plugin.  A write that ends the payload
-//     while the count is not zero ends the process, in each build.  The count
-//     is mutable, because a match takes a const reference, and its changes
-//     are relaxed atomic steps, so two threads can match one sum.  It holds
-//     255 lends, and one more ends the process.
+//     owning storage counts the borrow matches that lend its payload in a
+//     LendCount of one byte (SumLends), in each build, also one without the
+//     plugin.  A write that ends the payload while the count is not zero ends
+//     the process, in each build.  The count is mutable, because a match takes
+//     a const reference, and its steps are atomic (LendCountStep::atomic), so two
+//     threads can match one sum.  It holds 255 lends, and one more ends the
+//     process.  A plain or a niche sum has no destructor, so its match counts
+//     no lend (NoLendCount).
 
 [[noreturn]] CRUCIBLE_COLD inline void report_lent_write_() noexcept {
     fatal("a write ends the payload of a sum while a borrow match lends that payload to an arm, or while the code of "
           "the payload runs");
 }
 
-[[noreturn]] CRUCIBLE_COLD inline void report_lend_overflow_() noexcept {
-    fatal("more than 255 borrow matches lend the payload of one sum at one time");
-}
+// The lend count of an owning sum, in one byte of its slot.
+using SumLends = LendCount<unsigned char, LendCountStep::atomic>;
 
 [[noreturn]] CRUCIBLE_COLD inline void report_full_fill_() noexcept {
     fatal("Option::fill got a full Option, and a fill would drop the payload that it holds");
@@ -1737,51 +1739,6 @@ struct EndMark<true> {
     }
 };
 
-constexpr void add_lend_(unsigned char& lend_count) noexcept {
-    if consteval {
-        if (lend_count == 255) report_lend_overflow_();
-        ++lend_count;
-    } else {
-        if (__atomic_fetch_add(&lend_count, 1, __ATOMIC_RELAXED) == 255) [[unlikely]] {
-            report_lend_overflow_();
-        }
-    }
-}
-
-constexpr void drop_lend_(unsigned char& lend_count) noexcept {
-    if consteval {
-        --lend_count;
-    } else {
-        __atomic_fetch_sub(&lend_count, 1, __ATOMIC_RELAXED);
-    }
-}
-
-// Ends the process while a borrow match lends the payload.  The read is a
-// plain load: a write during a match of a different thread is a race on the
-// sum itself, so only the lends of this thread count.
-constexpr void refuse_lent_write_(unsigned char const& lend_count) noexcept {
-    if (lend_count != 0) [[unlikely]] {
-        report_lent_write_();
-    }
-}
-
-// The lend of one borrow match of an owning sum, until its destructor.
-class [[nodiscard]] Lend final {
-    unsigned char& lend_count_;
-
-public:
-    constexpr explicit Lend(unsigned char& lend_count) noexcept : lend_count_{lend_count} {
-        detail::add_lend_(lend_count_);
-    }
-    constexpr ~Lend() { detail::drop_lend_(lend_count_); }
-
-    Lend(Lend const&) = delete("a lend lives in one borrow match");
-    Lend& operator=(Lend const&) = delete("a lend lives in one borrow match");
-};
-
-// A plain or a niche sum has no destructor, so its match counts no lend.
-struct NoLend final {};
-
 // The dispatch tag of the constructor that builds a full Option.
 struct SomeTag final {
     explicit constexpr SomeTag() noexcept = default;
@@ -1847,7 +1804,7 @@ class OptionSlot<T, OptionForm::niche> : NicheLifetime<NicheRead<T>::empty_has_z
     friend class ::foundation::core::Option;
 
     [[nodiscard]] constexpr bool holds_() const noexcept { return !NicheRead<T>::is_empty_(value_); }
-    [[nodiscard]] constexpr NoLend lend_() const noexcept { return NoLend{}; }
+    [[nodiscard]] constexpr NoLendCount::Lend lend_() const noexcept { return NoLendCount::lend(); }
     constexpr void expect_value_(Fmt<> why) const noexcept {
         if (!holds_()) [[unlikely]] {
             fatal(why);
@@ -2902,7 +2859,7 @@ public:
         [[assume(tag < sizeof...(Ts))]];
         return tag;
     }
-    [[nodiscard]] constexpr NoLend lend_(SumKey /*key*/) const noexcept { return NoLend{}; }
+    [[nodiscard]] constexpr NoLendCount::Lend lend_(SumKey /*key*/) const noexcept { return NoLendCount::lend(); }
     // A plain sum holds no linear alternative (the end of a linear
     // alternative).
     constexpr void spend_(SumKey /*key*/) noexcept {}
@@ -2976,7 +2933,7 @@ class[[= ::foundation::core::closed_tag{}]] SumSlotOf<false, Ts...> {
 
     Alternatives<Ts...> storage_;
     unsigned char tag_;
-    mutable unsigned char lend_count_ = 0;
+    mutable SumLends lends_{};
     [[no_unique_address]] EndMark<tracks_end_> end_mark_{};
 
     // Ends the alternative, and moves the alternative of other into its place.
@@ -3000,7 +2957,7 @@ public:
         [[assume(tag < sizeof...(Ts))]];
         return tag;
     }
-    [[nodiscard]] constexpr Lend lend_(SumKey /*key*/) const noexcept { return Lend{lend_count_}; }
+    [[nodiscard]] constexpr SumLends::Lend lend_(SumKey /*key*/) const noexcept { return lends_.lend(); }
     // A consumer takes the sum (the end of a linear alternative).
     constexpr void spend_(SumKey /*key*/) noexcept { end_mark_.spend(); }
     template <std::size_t Index>
@@ -3040,7 +2997,7 @@ public:
         requires(DroppablePayload<Ts> && ...) && (!MoveRunsCode<Ts> && ...)
     {
         SumSlotOf taken(static_cast<SumSlotOf&&>(other));
-        detail::refuse_lent_write_(lend_count_);
+        lends_.refuse_while_lent<detail::report_lent_write_>();
         if constexpr ((EndRunsCode<Ts> || ...)) {
             SumSlotOf const held(static_cast<SumSlotOf&&>(*this));
             replace_(taken);
@@ -3066,7 +3023,7 @@ public:
     SumSlotOf& operator=(SumSlotOf const&) = delete("an owning sum is move-only");
 
     constexpr ~SumSlotOf() {
-        detail::refuse_lent_write_(lend_count_);
+        lends_.refuse_while_lent<detail::report_lent_write_>();
         if constexpr (tracks_end_) {
             end_mark_.require_spent(is_linear_at_(tag_));
         }
@@ -3111,7 +3068,7 @@ class OptionSlot<T, OptionForm::plain> {
     friend class ::foundation::core::Option;
 
     [[nodiscard]] constexpr bool holds_() const noexcept { return sum_.index_(SumDoor::key()) != 0; }
-    [[nodiscard]] constexpr NoLend lend_() const noexcept { return NoLend{}; }
+    [[nodiscard]] constexpr NoLendCount::Lend lend_() const noexcept { return NoLendCount::lend(); }
     constexpr void expect_value_(Fmt<> why) const noexcept {
         if (!holds_()) [[unlikely]] {
             fatal(why);
@@ -3208,7 +3165,8 @@ public:
 //   The move and the end of a payload can be code of a caller, and such code can
 //   reach its Option through a static, a Ref or a guard that takes itself out of a
 //   registry (the code of an element of foundation/core/Owner.h).  So the slot is
-//   empty, and it holds one lend, while such code works on the payload.  A match
+//   empty, and it holds the code lend of its count (foundation/core/LendCount.h),
+//   while such code works on the payload.  A match
 //   lends a full slot only, so no other door gives that state.  A read and a take
 //   then find no payload.  A fill, an assignment, a move and the end of the Option
 //   end the process, because the outer door works on the storage.  A payload whose
@@ -3229,7 +3187,7 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionFor
 
     Storage storage_{AlternativeAt<empty_index_>{}, EmptyAlternative{}};
     bool is_engaged_ = false;
-    mutable unsigned char lend_count_ = 0;
+    mutable SumLends lends_{};
 
     // True when the move or the end of a payload can be code of a caller (the code
     // of a payload).
@@ -3239,7 +3197,7 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionFor
     friend class ::foundation::core::Option;
 
     [[nodiscard]] constexpr bool holds_() const noexcept { return is_engaged_; }
-    [[nodiscard]] constexpr Lend lend_() const noexcept { return Lend{lend_count_}; }
+    [[nodiscard]] constexpr SumLends::Lend lend_() const noexcept { return lends_.lend(); }
     constexpr void expect_value_(Fmt<> why) const noexcept {
         if (!is_engaged_) [[unlikely]] {
             fatal(why);
@@ -3265,19 +3223,19 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionFor
     }
 
     // Starts a change of the payload of a slot that no match lends: the slot is
-    // empty from here, and it holds one lend until end_change_ (the code of a
-    // payload).
+    // empty from here, and it holds the code lend of its count until
+    // end_change_ (the code of a payload).
     constexpr void begin_change_() noexcept {
         if constexpr (runs_code_) {
             is_engaged_ = false;
-            lend_count_ = 1;
+            lends_.open_code_lend();
         }
     }
     // Ends the change, with the slot full or empty.
     constexpr void end_change_(bool is_full) noexcept {
         is_engaged_ = is_full;
         if constexpr (runs_code_) {
-            lend_count_ = 0;
+            lends_.close_code_lend();
         }
     }
 
@@ -3289,7 +3247,7 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionFor
     }
 
     constexpr void clear_() noexcept {
-        detail::refuse_lent_write_(lend_count_);
+        lends_.refuse_while_lent<detail::report_lent_write_>();
         if (is_engaged_) {
             begin_change_();
             end_payload_();
@@ -3300,7 +3258,7 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionFor
     // makes before it calls end_take_.
     // A storage door: the payload is in the storage of the slot, which its Option owns.
     [[= ::foundation::linear::moves_own_storage{}]] [[nodiscard]] constexpr T&& begin_take_() noexcept {
-        detail::refuse_lent_write_(lend_count_);
+        lends_.refuse_while_lent<detail::report_lent_write_>();
         begin_change_();
         return static_cast<T&&>(payload_());
     }
@@ -3313,7 +3271,7 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionFor
     template <class U>
     constexpr void fill_(U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>) {
         if constexpr (runs_code_) {
-            detail::refuse_lent_write_(lend_count_);
+            lends_.refuse_while_lent<detail::report_lent_write_>();
         }
         begin_change_();
         ::new(static_cast<void*>(&storage_)) Storage(AlternativeAt<1>{}, static_cast<U&&>(value));
@@ -3340,7 +3298,7 @@ public:
             other.end_take_();
             is_engaged_ = true;
         } else {
-            detail::refuse_lent_write_(other.lend_count_);
+            other.lends_.refuse_while_lent<detail::report_lent_write_>();
             build_empty_();
         }
     }
@@ -3383,7 +3341,7 @@ public:
     //   ends the process, in each build.  An empty one holds no payload to
     //   end.  A droppable payload keeps the end of its payload.
     constexpr ~OptionSlot() {
-        detail::refuse_lent_write_(lend_count_);
+        lends_.refuse_while_lent<detail::report_lent_write_>();
         if constexpr (DroppablePayload<T>) {
             if (is_engaged_) {
                 begin_change_();
