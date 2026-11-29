@@ -175,6 +175,11 @@ static_assert(update_frame_size<FixedList<std::uint64_t, 8>>() == 3 * sizeof(voi
 static_assert(update_frame_size<FixedList<int, 8>>() == (::foundation::has_test_oracles ? 3 : 2) * sizeof(void*));
 static_assert(update_frame_size<FixedList<Owner, 8>>() == 2 * sizeof(void*));
 
+// The free frame door of foundation/core/Array.h takes a FixedList by move:
+// the list states the friend lend_frame_run_ (MovedFrameOwner).  A const list
+// lends no run.
+static_assert(MovedFrameOwner<FixedList<int, 8>> && !MovedFrameOwner<FixedList<int, 8> const>);
+
 // The copy of a list of an element with a user-provided copy copies each
 // element, and the move gives each element to the target and leaves the
 // source empty.

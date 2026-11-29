@@ -328,31 +328,48 @@ template <class T, std::size_t Align>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class MaskedArray;
 
-// The arrays that the free frame door takes (foundation/core/Frame.h).  Each
-// owns its elements on the heap alone, and a move gives the storage to the
-// target with no copy of an element.  A FixedArray holds its elements inline,
-// so a move would copy them: its frame door is the member with_mut with the key
-// of the array, which lends the elements in place.
+// The arrays of this header that the free frame door takes (foundation/core/Frame.h).
+// Each owns its elements on the heap alone, and a move gives the storage to
+// the target with no copy of an element.  A FixedArray holds its elements
+// inline, so a move would copy them: its frame door is the member with_mut with
+// the key of the array, which lends the elements in place.
 template <class Owner>
 concept ArrayFrameOwner = ::foundation::reflect::IsInstanceOfAny<Owner, ^^HeapArray, ^^MaskedArray>;
 
 namespace detail {
 
-// The extent of the run of an array in a frame door: the extent of its
-// view(), the dynamic extent for each array of the free door.
-template <class Owner>
-inline constexpr std::size_t frame_extent_v = decltype(std::declval<Owner const&>().view())::extent;
+// The callable of the test of MovedFrameOwner: it takes the run of an owner
+// and does nothing with it.
+template <class T>
+struct FrameRunTaker final {
+    constexpr void operator()(View<T> /*run*/) const noexcept {}
+};
 
 }  // namespace detail
 
-// The free frame door of a heap array (the definition below).
+// An owner that the free frame door takes by move (foundation/core/Frame.h): a
+// class of the base whose hidden friend lend_frame_run_(key, owner, lend) gives
+// lend the run of its elements for the time of one call, with the key of a
+// frame, and takes the run back when the call returns.  HeapArray, MaskedArray,
+// FixedList and SmallList state the friend.  A FixedArray states none, because
+// a move would copy its elements (ArrayFrameOwner).  The door makes a ViewMut of
+// the run that the friend gives, so the test of a class of the base keeps each
+// class outside the base out of the door.
+template <class Owner>
+concept MovedFrameOwner =
+    ::foundation::reflect::is_class_of_the_base_(^^Owner)
+    && requires(detail::FrameKey const& key, Owner& owner, detail::FrameRunTaker<typename Owner::element_type> lend) {
+           lend_frame_run_(key, owner, lend);
+       };
+
+// The free frame door of an owner that moves (the definition below).
 // ArrayFrameKeyDoor names it as a friend, so this declaration stands before
 // the door, and the default argument of the brand belongs to it.
 template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ArrayFrameOwner<Owner>
-          && FrameBody<Body, typename Owner::element_type, Fresh, detail::frame_extent_v<Owner>>
+    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner>
+          && FrameBody<Body, typename Owner::element_type, Fresh>
 [[nodiscard]] constexpr detail::frame_return_t<
-    detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh, detail::frame_extent_v<Owner>>>, Owner>
+    detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>
 with_mut(Owner&& owner, Body&& body) noexcept;
 
 // The element of an array that build_fixed_array builds: an element of a
@@ -415,26 +432,26 @@ template <class T, std::size_t N, class... Refused, class Body,
                                                FixedArray<T, N, Unkeyed>>
 build_fixed_array(Body&& body) noexcept;
 
-// The door of the arrays of this header to the key of the frame doors (the
+// The door of the frame doors of this header to the key of the frame doors (the
 // doors of the owners above foundation/core/Frame.h).  Its one member is
 // private.  The invariant: a FixedArray lends its own elements in place, in
 // the frame of a door of the array, with the scope brand of the call of the
-// door.  The free frame door holds a HeapArray or a MaskedArray by move in its
-// frame, and lends its run with the scope brand of its call.  The build door
-// lends the run of an array that it holds as a local with no other name, with
-// the scope brand of its call.  FixedArray, the free frame door and the build
-// door are its friends.  A home owner row of utils/rule-table.txt keeps this
-// definition in this header.
+// door.  The free frame door holds a HeapArray, a MaskedArray, a FixedList or a
+// SmallList by move in its frame, the owner lends its run for the time of the
+// body (MovedFrameOwner), and the door lends that run with the scope brand of
+// its call.  The build door lends the run of an array that it holds as a local
+// with no other name, with the scope brand of its call.  FixedArray, the free
+// frame door and the build door are its friends.  A home owner row of
+// utils/rule-table.txt keeps this definition in this header.
 class ArrayFrameKeyDoor final : ::foundation::NoObject<ArrayFrameKeyDoor> {
     template <class T, std::size_t N, ::foundation::brand::IsBrand KeyBrand>
         requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N>
     friend class FixedArray;
     template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh>
-        requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ArrayFrameOwner<Owner>
-              && FrameBody<Body, typename Owner::element_type, Fresh, detail::frame_extent_v<Owner>>
-    friend constexpr auto ::foundation::core::with_mut(Owner&& owner, Body&& body) noexcept -> detail::frame_return_t<
-        detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh, detail::frame_extent_v<Owner>>>,
-        Owner>;
+        requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner>
+              && FrameBody<Body, typename Owner::element_type, Fresh>
+    friend constexpr auto ::foundation::core::with_mut(Owner&& owner, Body&& body) noexcept
+        -> detail::frame_return_t<detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>;
     template <class T, std::size_t N, class... Refused, class Body, ::foundation::brand::IsBrand Fresh>
         requires NamesNoArgument<Refused...> && BuildsFixedArray<Body, T, N, Fresh>
     friend constexpr auto ::foundation::core::build_fixed_array(Body&& body) noexcept
@@ -2100,6 +2117,15 @@ public:
         return View<T>{HeapArray::run_key_(), array.state_.first, array.state_.count};
     }
 
+    // The lend of the run to the free frame door with_mut (MovedFrameOwner):
+    // lend gets the run of frame_run_, and the array lives in the frame of the
+    // door while lend runs.
+    template <class Lend>
+    friend constexpr decltype(auto) lend_frame_run_(detail::FrameKey const& key, HeapArray& array,
+                                                    Lend&& lend) noexcept {
+        return static_cast<Lend&&>(lend)(frame_run_(key, array));
+    }
+
     // Ends the elements while the array still names its storage, for an owner that
     // promises N elements to its end and tests no pointer (FixedHeapArray).  The
     // array is then empty.  The key of a frame keeps each caller outside the base
@@ -2536,6 +2562,13 @@ public:
         return View<T>{MaskedArray::run_key_(), array.state_.first, array.state_.count};
     }
 
+    // The lend of the run to the free frame door with_mut, as for a HeapArray.
+    template <class Lend>
+    friend constexpr decltype(auto) lend_frame_run_(detail::FrameKey const& key, MaskedArray& array,
+                                                    Lend&& lend) noexcept {
+        return static_cast<Lend&&>(lend)(frame_run_(key, array));
+    }
+
     // The const element at key & (count - 1), with no check of the key.  The
     // count is a power of two, so each masked key is below it.  An empty
     // array holds no storage, and each build tests that case here: one test
@@ -2706,41 +2739,62 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 
 // ── The frame doors ────────────────────────────────────────────────────────
 
-// The frame door of a heap array.  The array moves into the frame, body gets
-// the ViewMut of its elements, and the door gives the array back: alone for a
-// body that gives void, and after the result in a Record for each other body.
-// The pack refuses each explicit argument, so no caller names the brand of
-// the frame.  A HeapArray and a MaskedArray move a pointer and a count in and
-// out.  Complexity: O(1), and the cost of the body.
+// The free frame door of an owner that moves (MovedFrameOwner): a HeapArray, a
+// MaskedArray, a FixedList or a SmallList.  The owner moves into the frame,
+// body gets the ViewMut of its elements, and the door gives the owner back:
+// alone for a body that gives void, and after the result in a Record for each
+// other body.  The owner lends its run through lend_frame_run_ for the time of
+// the body, and no code outside the frame can reach the owner in that time.
+// The body runs before the Record moves the owner, because a braced list runs
+// its parts in order.  The pack refuses each explicit argument, so no caller
+// names the brand of the frame.  The door gives back the held owner of a void
+// body by its name, so the compiler can build it in the place of the result.
+// A HeapArray and a MaskedArray move a pointer and a count, and a SmallList
+// moves its state and steps its lend count two times.  A FixedList holds its
+// elements inline, so the door moves size() elements in, and out again into
+// the Record of a result.  Complexity: O(1) for each owner but a FixedList,
+// O(size()) for a FixedList, and the cost of the body.
 template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ArrayFrameOwner<Owner>
-          && FrameBody<Body, typename Owner::element_type, Fresh, detail::frame_extent_v<Owner>>
+    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner>
+          && FrameBody<Body, typename Owner::element_type, Fresh>
 [[nodiscard]] constexpr detail::frame_return_t<
-    detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh, detail::frame_extent_v<Owner>>>, Owner>
+    detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>
 with_mut(Owner&& owner, Body&& body) noexcept {
+    using T = typename Owner::element_type;
+    using Given = detail::body_result_t<Body&&, ViewMut<T, Fresh>>;
     Owner held{static_cast<Owner&&>(owner)};
-    View<typename Owner::element_type, detail::frame_extent_v<Owner>> const run =
-        frame_run_(ArrayFrameKeyDoor::key_(), held);
-    return detail::give_run_back_<Fresh>(ArrayFrameKeyDoor::key_(), static_cast<Owner&&>(held), run,
-                                         static_cast<Body&&>(body));
+    if constexpr (std::is_void_v<Given>) {
+        lend_frame_run_(ArrayFrameKeyDoor::key_(), held, [&body](View<T> run) noexcept {
+            static_cast<Body&&>(body)(ViewMut<T, Fresh>{ArrayFrameKeyDoor::key_(), run});
+        });
+        return held;
+    } else {
+        return detail::frame_return_t<Given, Owner>{
+            lend_frame_run_(ArrayFrameKeyDoor::key_(), held,
+                            [&body](View<T> run) noexcept -> std::remove_cv_t<Given> {
+                                return static_cast<Body&&>(body)(ViewMut<T, Fresh>{ArrayFrameKeyDoor::key_(), run});
+                            }),
+            static_cast<Owner&&>(held)};
+    }
 }
 
 // A body that is no frame callable binds to this overload, the refused twin
 // (FrameBody of foundation/core/Region.h), so the refusal gives its reason.
 template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ArrayFrameOwner<Owner> && FrameGates<Body>
+    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner> && FrameGates<Body>
 void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_FRAME_BODY_REFUSAL);
 template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ArrayFrameOwner<Owner>
-              && LinearFrameBody<Body, typename Owner::element_type, Fresh, detail::frame_extent_v<Owner>>
+    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner>
+              && LinearFrameBody<Body, typename Owner::element_type, Fresh>
 void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-// A named array stays with the caller while the body runs, so the body could
-// read or write it beside the ViewMut through a capture.  This twin refuses
-// a named array and a const one, which cannot move into the frame.
+// A named owner stays with the caller while the body runs, so the body could
+// read or write it beside the ViewMut through a capture, or append to a
+// SmallList and move the elements of the ViewMut.  This twin refuses a named
+// owner and a const one, which cannot move into the frame.
 template <class Owner, class Body>
     requires(std::is_lvalue_reference_v<Owner> || std::is_const_v<std::remove_reference_t<Owner>>)
-             && ArrayFrameOwner<std::remove_cvref_t<Owner>>
+             && MovedFrameOwner<std::remove_cvref_t<Owner>>
 void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_NAMED_OWNER_REFUSAL);
 
 }  // namespace foundation::core

@@ -212,7 +212,7 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] SmallList
     : public OwnerCore<detail::owner::SmallListState<T, Inline>, SmallList<T, Inline>> {
     using State = detail::owner::SmallListState<T, Inline>;
     using Core = OwnerCore<State, SmallList>;
-    // The key of the run, for the frame door lend_elements_, a friend.
+    // The key of the run, for the frame door lend_frame_run_, a friend.
     using Core::run_key_;
 
     // The first element: the heap storage, or the inline slots.
@@ -346,14 +346,15 @@ public:
                   && (!::foundation::linear::HoldsNoLinearValue<Body>)
     void with_view(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-    // The lend of the elements to the frame door with_mut (the lend count):
-    // body gets the View of the elements, and the list lends them until body
-    // returns.  The key of a frame keeps each caller outside the base out, so
-    // only with_mut gives a View that writes the elements.  The list lives in
-    // the frame of with_mut, and no body can name it.
+    // The lend of the elements to the free frame door with_mut of
+    // foundation/core/Array.h (MovedFrameOwner, the lend count): body gets the
+    // View of the elements, and the list lends them until body returns.  The
+    // key of a frame keeps each caller outside the base out, so only with_mut
+    // gives a View that writes the elements.  The list lives in the frame of
+    // with_mut, and no body can name it.
     template <class Body>
-    friend constexpr decltype(auto) lend_elements_(detail::FrameKey const& /*key*/, SmallList& list,
-                                                   Body&& body) noexcept {
+    friend constexpr decltype(auto) lend_frame_run_(detail::FrameKey const& /*key*/, SmallList& list,
+                                                    Body&& body) noexcept {
         [[maybe_unused]] auto const lend = list.state_.lends.lend();
         return static_cast<Body&&>(body)(View<T>{SmallList::run_key_(), list.first_(), list.state_.count});
     }
@@ -383,85 +384,13 @@ template <class T, std::size_t Inline>
     return SmallList<T, Inline>{Quantity<unit::Element, std::size_t>{wanted < largest ? wanted : largest}};
 }
 
-// The frame door of a SmallList (the definition below).  SmallListFrameKeyDoor
-// names it as a friend, so this declaration stands before the door, and the
-// default argument of the brand belongs to it.
-template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ::foundation::reflect::IsInstanceOf<Owner, ^^SmallList>
-          && FrameBody<Body, typename Owner::element_type, Fresh>
-[[nodiscard]] constexpr detail::frame_return_t<
-    detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>
-with_mut(Owner&& owner, Body&& body) noexcept;
-
-// The door of the frame door of a SmallList to the key of the frame doors
-// (the doors of the owners above foundation/core/Frame.h).  Its one member is
-// private, and the frame door is its one friend.  The invariant: the frame
-// door holds the list by move in its frame, the list lends its elements for
-// the time of the body, and the door lends the run of its live elements with
-// the scope brand of its call.  A home owner row of utils/rule-table.txt keeps
-// this definition in this header.
+// The door of a SmallList to the key of the frame doors.  It has no friend:
+// the free frame door of foundation/core/Array.h takes a SmallList, and it
+// gets its key from ArrayFrameKeyDoor.  A home owner row of
+// utils/rule-table.txt keeps this definition in this header.
 class SmallListFrameKeyDoor final : ::foundation::NoObject<SmallListFrameKeyDoor> {
-    template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh>
-        requires NamesNoArgument<Refused...> && MovedOwner<Owner>
-              && ::foundation::reflect::IsInstanceOf<Owner, ^^SmallList>
-              && FrameBody<Body, typename Owner::element_type, Fresh>
-    friend constexpr auto ::foundation::core::with_mut(Owner&& owner, Body&& body) noexcept
-        -> detail::frame_return_t<detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>;
-
-    // The key of the frame doors, for the run of the list in the frame.
+    // The key of the frame doors.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
 };
-
-// The frame door of a SmallList (foundation/core/Frame.h).  The list moves
-// into the frame, body gets the ViewMut of its elements, and the door gives
-// the list back: alone for a body that gives void, and after the result in a
-// Record for each other body.  The list lends its elements through
-// lend_elements_ for the time of the body (the lend count), and no code
-// outside the frame can reach the list in that time.  The pack refuses each
-// explicit argument, so no caller names the brand of the frame.  Complexity: two moves of the state,
-// two plain steps of the lend count, and the cost of the body.
-template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ::foundation::reflect::IsInstanceOf<Owner, ^^SmallList>
-          && FrameBody<Body, typename Owner::element_type, Fresh>
-[[nodiscard]] constexpr detail::frame_return_t<
-    detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>
-with_mut(Owner&& owner, Body&& body) noexcept {
-    using T = typename Owner::element_type;
-    using Given = detail::body_result_t<Body&&, ViewMut<T, Fresh>>;
-    Owner held{static_cast<Owner&&>(owner)};
-    if constexpr (std::is_void_v<Given>) {
-        lend_elements_(SmallListFrameKeyDoor::key_(), held, [&body](View<T> run) noexcept {
-            static_cast<Body&&>(body)(ViewMut<T, Fresh>{SmallListFrameKeyDoor::key_(), run});
-        });
-        return held;
-    } else {
-        std::remove_cv_t<Given> result = lend_elements_(
-            SmallListFrameKeyDoor::key_(), held, [&body](View<T> run) noexcept -> std::remove_cv_t<Given> {
-                return static_cast<Body&&>(body)(ViewMut<T, Fresh>{SmallListFrameKeyDoor::key_(), run});
-            });
-        return detail::frame_return_t<Given, Owner>{static_cast<std::remove_cv_t<Given>&&>(result),
-                                                    static_cast<Owner&&>(held)};
-    }
-}
-
-// A body that is no frame callable binds to this overload, the refused twin
-// (FrameBody of foundation/core/Region.h), so the refusal gives its reason.
-template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ::foundation::reflect::IsInstanceOf<Owner, ^^SmallList>
-              && FrameGates<Body>
-void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_FRAME_BODY_REFUSAL);
-template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ::foundation::reflect::IsInstanceOf<Owner, ^^SmallList>
-              && LinearFrameBody<Body, typename Owner::element_type, Fresh>
-void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-
-// A named list stays with the caller while the body runs, so the body could
-// append to it through a capture and move the elements of the ViewMut.  This
-// twin refuses a named list and a const one, which cannot move into the
-// frame.
-template <class Owner, class Body>
-    requires(std::is_lvalue_reference_v<Owner> || std::is_const_v<std::remove_reference_t<Owner>>)
-             && ::foundation::reflect::IsInstanceOf<std::remove_cvref_t<Owner>, ^^SmallList>
-void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_NAMED_OWNER_REFUSAL);
 
 }  // namespace foundation::core

@@ -788,6 +788,15 @@ public:
         return FixedListSlotsDoor::live_slots_(list.first_(), list.size());
     }
 
+    // The lend of the run to the free frame door with_mut of
+    // foundation/core/Array.h (MovedFrameOwner): lend gets the run of
+    // frame_run_, and the list lives in the frame of the door while lend runs.
+    template <class Lend>
+    friend constexpr decltype(auto) lend_frame_run_(detail::FrameKey const& key, FixedList& list,
+                                                    Lend&& lend) noexcept {
+        return static_cast<Lend&&>(lend)(frame_run_(key, list));
+    }
+
     // The loop `for (T const& element : list)`.
     [[nodiscard]] constexpr ViewCursor<T const> begin() const& noexcept { return view().begin(); }
     [[nodiscard]] constexpr ViewCursor<T const> end() const& noexcept { return view().end(); }
@@ -856,73 +865,13 @@ public:
     }
 };
 
-// ── The frame door ─────────────────────────────────────────────────────────
-
-// The frame door of a FixedList (the definition below).  ListFrameKeyDoor
-// names it as a friend, so this declaration stands before the door, and the
-// default argument of the brand belongs to it.
-template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ::foundation::reflect::IsInstanceOf<Owner, ^^FixedList>
-          && FrameBody<Body, typename Owner::element_type, Fresh>
-[[nodiscard]] constexpr detail::frame_return_t<
-    detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>
-with_mut(Owner&& owner, Body&& body) noexcept;
-
-// The door of the frame door of a FixedList to the key of the frame doors
-// (the doors of the owners above foundation/core/Frame.h).  Its one member is
-// private, and the frame door is its one friend.  The invariant: the frame
-// door holds the list by move in its frame, and lends the run of its live
-// elements with the scope brand of its call.  A home owner row of
+// The door of a FixedList to the key of the frame doors.  It has no friend:
+// the free frame door of foundation/core/Array.h takes a FixedList, and it
+// gets its key from ArrayFrameKeyDoor.  A home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class ListFrameKeyDoor final : ::foundation::NoObject<ListFrameKeyDoor> {
-    template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh>
-        requires NamesNoArgument<Refused...> && MovedOwner<Owner>
-              && ::foundation::reflect::IsInstanceOf<Owner, ^^FixedList>
-              && FrameBody<Body, typename Owner::element_type, Fresh>
-    friend constexpr auto ::foundation::core::with_mut(Owner&& owner, Body&& body) noexcept
-        -> detail::frame_return_t<detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>;
-
-    // The key of the frame doors, for the run of the list in the frame.
+    // The key of the frame doors.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
 };
-
-// The frame door of a FixedList (foundation/core/Frame.h).  The list moves
-// into the frame, body gets the ViewMut of its elements, and the door gives
-// the list back: alone for a body that gives void, and after the result in a
-// Record for each other body.  The pack refuses each explicit argument, so no
-// caller names the brand of the frame.  The list holds its elements inline,
-// so the door moves size() elements in and out.  The door gives the held list
-// and the View of its run to one call, so it states two_names_door of
-// foundation/Linear.h.  Complexity: O(size()), and the cost of the body.
-template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ::foundation::reflect::IsInstanceOf<Owner, ^^FixedList>
-          && FrameBody<Body, typename Owner::element_type, Fresh>
-[[= ::foundation::linear::two_names_door{}]] [[nodiscard]] constexpr detail::frame_return_t<
-    detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>
-    with_mut(Owner&& owner, Body&& body) noexcept {
-    Owner held{static_cast<Owner&&>(owner)};
-    View<typename Owner::element_type> const run = frame_run_(ListFrameKeyDoor::key_(), held);
-    return detail::give_run_back_<Fresh>(ListFrameKeyDoor::key_(), static_cast<Owner&&>(held), run,
-                                         static_cast<Body&&>(body));
-}
-
-// A body that is no frame callable binds to this overload, the refused twin
-// (FrameBody of foundation/core/Region.h), so the refusal gives its reason.
-template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ::foundation::reflect::IsInstanceOf<Owner, ^^FixedList>
-              && FrameGates<Body>
-void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_FRAME_BODY_REFUSAL);
-template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && ::foundation::reflect::IsInstanceOf<Owner, ^^FixedList>
-              && LinearFrameBody<Body, typename Owner::element_type, Fresh>
-void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-
-// A named list stays with the caller while the body runs, so the body could
-// read or write it beside the ViewMut through a capture.  This twin refuses
-// a named list and a const one, which cannot move into the frame.
-template <class Owner, class Body>
-    requires(std::is_lvalue_reference_v<Owner> || std::is_const_v<std::remove_reference_t<Owner>>)
-             && ::foundation::reflect::IsInstanceOf<std::remove_cvref_t<Owner>, ^^FixedList>
-void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_NAMED_OWNER_REFUSAL);
 
 }  // namespace foundation::core

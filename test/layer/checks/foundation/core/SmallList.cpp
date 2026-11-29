@@ -99,6 +99,11 @@ inline constexpr TextView small_list_names{"element_type take_last is_empty clea
 CRUCIBLE_CLOSED_SURFACE(small_list_names, SmallList<int, 4>);
 CRUCIBLE_CLOSED_SURFACE(small_list_names, SmallList<Id<OpTag, std::uint32_t>, 1>);
 
+// The free frame door of foundation/core/Array.h takes a SmallList by move:
+// the list states the friend lend_frame_run_ through its lend count
+// (MovedFrameOwner).  A const list lends no run.
+static_assert(MovedFrameOwner<SmallList<int, 4>> && !MovedFrameOwner<SmallList<int, 4> const>);
+
 // The sum of the elements of a list, through its frame door.
 template <class T, std::size_t Inline>
 [[nodiscard]] constexpr std::uint64_t sum_of(SmallList<T, Inline> const& list) noexcept {

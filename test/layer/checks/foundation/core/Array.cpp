@@ -137,6 +137,22 @@ static_assert(LendsRunWithKey<RunDoorInts&> && !LendsRunWithKey<RunDoorInts cons
 static_assert(!LendsRun<RunDoorInts&> && !LendsRun<FixedArray<int, 4>&> && !LendsRunWithKey<FixedArray<int, 4>&>);
 static_assert(!LendsRun<FixedArray<int, 4> const&> && !LendsRun<FixedArray<int, 4>>);
 static_assert(!ArrayFrameOwner<FixedArray<int, 4>> && ArrayFrameOwner<HeapArray<int>>);
+// The free frame door takes a HeapArray and a MaskedArray by move: each states
+// the friend lend_frame_run_ (MovedFrameOwner).  A FixedArray states none, and
+// a const array lends no run.  A class of the base with the same friend takes
+// the door, and the same class outside the base does not (at the end of this
+// file).
+static_assert(MovedFrameOwner<HeapArray<int>> && MovedFrameOwner<MaskedArray<int>>);
+static_assert(!MovedFrameOwner<FixedArray<int, 4>> && !MovedFrameOwner<HeapArray<int> const>);
+struct InsideFrameOwner {
+    using element_type = int;
+    template <class Key, class Lend>
+    friend constexpr decltype(auto) lend_frame_run_(Key const& /*key*/, InsideFrameOwner& /*owner*/,
+                                                    Lend&& lend) noexcept {
+        return static_cast<Lend&&>(lend)(View<int>{});
+    }
+};
+static_assert(MovedFrameOwner<InsideFrameOwner>);
 // The element door with no key lends an element that a body reads, and an
 // element that two threads can write at the same time.  A temporary lends
 // nothing.
@@ -789,3 +805,20 @@ static_assert(ImplicitLifetimeThroughout<std::uint32_t[4]> && !can_start_as<unsi
 }  // namespace detail::array_start_checks
 
 }  // namespace foundation::lifetime
+
+// A class outside the base with the friend of a moved owner does not take the
+// free frame door, because the door makes a ViewMut of the run that the friend
+// gives.  The same class in the base takes it (InsideFrameOwner).
+namespace array_frame_owner_checks {
+
+struct OutsideFrameOwner {
+    using element_type = int;
+    template <class Key, class Lend>
+    friend constexpr decltype(auto) lend_frame_run_(Key const& /*key*/, OutsideFrameOwner& /*owner*/,
+                                                    Lend&& lend) noexcept {
+        return static_cast<Lend&&>(lend)(::foundation::core::View<int>{});
+    }
+};
+static_assert(!::foundation::core::MovedFrameOwner<OutsideFrameOwner>);
+
+}  // namespace array_frame_owner_checks
