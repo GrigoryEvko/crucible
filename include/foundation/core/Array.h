@@ -1612,6 +1612,21 @@ template <class T, std::size_t Align>
     fatal("an update at the position {} of a HeapArray of {} elements", position, count);
 }
 
+// The fatal exit of an exchange or a set of a HeapArray at a position at or
+// past its count.  The text is built here, out of the line of the door, so a
+// door that inlines into a loop builds no text and takes no stack guard.  The
+// exit reads the count of the array itself, so the door compares the
+// position with the count in memory and keeps no count in a register for it.
+// The array comes first, so a member door passes this and the position in
+// the registers that hold them.  noipa keeps GCC from a clone that takes the
+// count in place of the array (a scalar replacement), which would bring the
+// count back into a register of the door.
+template <class Array>
+[[noreturn, gnu::noipa]] CRUCIBLE_COLD inline void report_heap_exchange_past_count_(Array const& array,
+                                                                                    std::size_t position) noexcept {
+    fatal("an exchange at the position {} of a HeapArray of {} elements", position, array.size());
+}
+
 // The frame of one call of update of an owner of heap storage (a HeapArray or
 // a MaskedArray): the copy of the element and the place of the element.  The
 // body gets the copy, so no reference into the storage lives while it runs.
@@ -2173,7 +2188,7 @@ public:
         requires std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T>
     {
         if (position >= this->state_.count) [[unlikely]] {
-            fatal("an exchange at the position {} of a HeapArray of {} elements", position, this->state_.count);
+            detail::report_heap_exchange_past_count_(*this, position);
         }
         return detail::HeapSlotExchange<HeapArray>::run_(*this, position, static_cast<T&&>(value));
     }
