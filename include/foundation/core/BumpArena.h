@@ -1177,8 +1177,7 @@ concept BumpScopeBody =
     std::is_nothrow_invocable_v<Body&&, BumpArena<Brand>&> && ::foundation::linear::HoldsNoLinearValue<Body>
     && BumpScopeResult<detail::bump_scope_result_t<Body, Brand>, Brand> && StoresNoBorrowOutside<Body>;
 
-// A body whose result does not leave the scope: the refused twin of the door
-// binds to it.
+// A body whose result does not leave the scope of an arena of the brand.
 template <class Body, class Brand>
 concept RefusedBumpScopeBody =
     std::is_nothrow_invocable_v<Body&&, BumpArena<Brand>&> && ::foundation::linear::HoldsNoLinearValue<Body>
@@ -1190,34 +1189,46 @@ concept RefusedBumpScopeBody =
 // the arena.  The pack refuses each explicit argument, so no caller names
 // the brand.
 template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && AllocationCapability<Marker> && BumpScopeBody<Body, Fresh>
+    requires NamesNoArgument<Refused...> && AllocationCapability<Marker> && BumpScopeBody<Body, Fresh>
 detail::bump_scope_result_t<Body, Fresh> with_bump_arena(Marker /*allocation*/, ArenaBlockSize block_size,
                                                          Body&& body) noexcept {
     BumpArena<Fresh> arena = detail::BumpArenaDoor::open<Fresh>(block_size);
     return static_cast<Body&&>(body)(arena);
 }
 
-// A body whose result holds a borrow or names the brand of the scope binds to
-// this overload, so the refusal gives its reason.
+// A body that holds no linear value and that the door refuses binds to this
+// overload, so the refusal gives its reason: its result does not leave the
+// scope, or it does not take the arena with no throw.  The overload states the
+// gate alone and reads no call of the body.  For a correct body the door and
+// the overload bind, and the compiler takes the door, because its constraints
+// contain those of the overload.  So a call of the door instantiates its body
+// one time (FrameBody of foundation/core/Region.h).
 template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && AllocationCapability<Marker> && RefusedBumpScopeBody<Body, Fresh>
+    requires NamesNoArgument<Refused...> && AllocationCapability<Marker>
+              && ::foundation::linear::HoldsNoLinearValue<Body>
 void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) =
-    delete("the end of the scope of with_bump_arena ends the arena, so the result of the body holds no reference "
-           "and no address, and it names no brand of the arena: give a plain value");
+    delete("a body of with_bump_arena takes the arena with no throw, and the end of the scope of with_bump_arena "
+           "ends the arena, so the result of the body holds no reference and no address, and it names no brand of "
+           "the arena: give a plain value");
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason.
+// refusal gives its reason.  The test of the linear value comes first, so the
+// overload reads no call of a correct body.
 template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && AllocationCapability<Marker> && std::is_invocable_v<Body&&, BumpArena<Fresh>&>
-             && (!::foundation::linear::HoldsNoLinearValue<Body>)
+    requires NamesNoArgument<Refused...> && AllocationCapability<Marker>
+              && (!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, BumpArena<Fresh>&>
 void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
-// the refusal gives its reason.
+// the refusal gives its reason.  The test of the store comes first, so the
+// overload reads no call of a correct body.  Its constraints contain those of
+// the overload of the result, so a body that stores and gives a result that
+// leaves binds to this one.
 template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && AllocationCapability<Marker>
-             && std::is_nothrow_invocable_v<Body&&, BumpArena<Fresh>&> && ::foundation::linear::HoldsNoLinearValue<Body>
-             && BumpScopeResult<detail::bump_scope_result_t<Body, Fresh>, Fresh> && (!StoresNoBorrowOutside<Body>)
+    requires NamesNoArgument<Refused...> && AllocationCapability<Marker> && (!StoresNoBorrowOutside<Body>)
+              && ::foundation::linear::HoldsNoLinearValue<Body>
+              && std::is_nothrow_invocable_v<Body&&, BumpArena<Fresh>&>
+              && BumpScopeResult<detail::bump_scope_result_t<Body, Fresh>, Fresh>
 void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::core
