@@ -6022,6 +6022,9 @@ foundation_neg_compile_test(neg_core_with_mut_sum_arm_can_throw
 foundation_neg_compile_test(neg_core_with_mut_result_arm_can_throw
   "use of deleted function .void foundation::core::Result<T, E>::with_mut\\(OnOk&&, OnErr&&\\) &"
   "an arm of the frame door of a sum takes the RefMut of its part and throws nothing")
+foundation_neg_compile_test(neg_core_with_mut_one_of_arm_can_throw
+  "use of deleted function .void foundation::core::OneOf<Ts>::with_mut\\(Arms&& \\.\\.\\.\\) &"
+  "an arm of the frame door of a sum takes the RefMut of its part and throws nothing")
 foundation_neg_compile_test(neg_core_with_mut_static_borrow
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
   "KeepsFirst::operator\\(\\): kept")

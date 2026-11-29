@@ -2431,9 +2431,9 @@ static_assert(doors_are_pinned<51, door_count<Option<std::uint64_t>>()>,
               "a new door of Option: test it below, then pin the count");
 static_assert(doors_are_pinned<49, door_count<Result<std::uint64_t, Code>>()>,
               "a new door of Result: test it below, then pin the count");
-static_assert(doors_are_pinned<32, door_count<OneOf<std::uint32_t, Code>>()>,
+static_assert(doors_are_pinned<33, door_count<OneOf<std::uint32_t, Code>>()>,
               "a new door of OneOf: test it below, then pin the count");
-static_assert(doors_are_pinned<30, door_count<OneOf<NumberOwner, int>>()>,
+static_assert(doors_are_pinned<31, door_count<OneOf<NumberOwner, int>>()>,
               "a new door of an owning OneOf: test it below, then pin the count");
 
 // The constructor of the cells and of each slot takes the index of an

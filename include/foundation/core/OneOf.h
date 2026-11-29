@@ -56,6 +56,23 @@
 
 namespace foundation::core {
 
+namespace detail {
+
+// Arms of a door of a OneOf of Count alternatives, one for each alternative.
+// It is a concept, and not a bare comparison, so the frame door and the twin
+// of its gates state one atom, and the door wins over the twin by its
+// constraints (NamesNoArgument of foundation/core/DoorGates.h).
+template <std::size_t Count, class... Arms>
+concept ArmsOfCount = sizeof...(Arms) == Count;
+
+// Alternatives that the frame door of a OneOf can lend: each one is
+// droppable (DroppablePayload of foundation/core/Choice.h).  It is a concept
+// for the same cause.
+template <class... Ts>
+concept DroppableAlternatives = (DroppablePayload<Ts> && ...);
+
+}  // namespace detail
+
 template <class... Ts>
     requires OneOfAlternatives<Ts...>
 class OneOf;
@@ -374,16 +391,16 @@ public:
     // Choice.h).  A linear alternative has no frame door, because an arm
     // could move it out through the RefMut and leave the OneOf with it.  Each
     // explicit argument goes to the pack of the arms, so no caller names the
-    // brand.  Complexity: at most one compare of the tag for each
-    // alternative.
+    // brand.  The gates come first (DroppableAlternatives and ArmsFrameGates
+    // of Choice.h), as in the frame door of an Option.  Complexity: at most
+    // one compare of the tag for each alternative.
     template <class... Arms, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Arms) == sizeof...(Ts)) && (DroppablePayload<Ts> && ...)
-             && (std::is_nothrow_invocable_v<Arms &&, RefMut<Ts, Fresh>> && ...)
-             && ArmsHoldNoLinearValue<Arms...> && ArmsStoreNoBorrowOutside<Arms...>
-             && (std::same_as<std::invoke_result_t<Arms &&, RefMut<Ts, Fresh>>,
-                              std::invoke_result_t<Arms...[0] &&, RefMut<Ts...[0], Fresh>>>
-                 && ...)
-             && FrameResult<std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>, Fresh>
+        requires detail::ArmsOfCount<sizeof...(Ts), Arms...> && detail::DroppableAlternatives<Ts...>
+              && ArmsFrameGates<Arms...> && (std::is_nothrow_invocable_v<Arms &&, RefMut<Ts, Fresh>> && ...)
+              && (std::same_as<std::invoke_result_t<Arms &&, RefMut<Ts, Fresh>>,
+                               std::invoke_result_t<Arms...[0] &&, RefMut<Ts...[0], Fresh>>>
+                  && ...)
+              && FrameResult<std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>, Fresh>
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>
         with_mut(Arms&&... arms) & noexcept {
         using Result = std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>;
@@ -391,24 +408,28 @@ public:
         return this->template written_from_<0, Result, Fresh>(static_cast<Arms&&>(arms)...);
     }
 
-    // Arms whose result holds a borrow or names the brand of the frame bind
-    // to this overload, so the refusal gives its reason.
+    // Arms that pass the gates and are no arms of the door bind to this
+    // overload, so the refusal gives its reason, as for the twin of the gates
+    // of Option::with_mut.  The twin states the gates alone, so it reads no
+    // call of an arm.
     template <class... Arms, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Arms) == sizeof...(Ts)) && ArmsHoldNoLinearValue<Arms...> && (DroppablePayload<Ts> && ...)
-                 && (std::is_nothrow_invocable_v<Arms &&, RefMut<Ts, Fresh>> && ...)
-                 && (std::same_as<std::invoke_result_t<Arms &&, RefMut<Ts, Fresh>>,
-                                  std::invoke_result_t<Arms...[0] &&, RefMut<Ts...[0], Fresh>>>
-                     && ...)
-                 && (!FrameResult<std::invoke_result_t<Arms...[0] &&, RefMut<Ts...[0], Fresh>>, Fresh>)
-    void with_mut(Arms&&... arms) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
+        requires detail::ArmsOfCount<sizeof...(Ts), Arms...> && detail::DroppableAlternatives<Ts...>
+                  && ArmsFrameGates<Arms...>
+    void with_mut(Arms&&... arms) & = delete(CRUCIBLE_SUM_FRAME_ARM_REFUSAL);
 
-    // Arms that hold a linear value by value bind to this overload, so the
-    // refusal gives its reason (ArmsHoldNoLinearValue of
-    // foundation/core/Choice.h).
+    // Arms that hold a linear value by value, and arms that store a borrow
+    // outside the frame, bind to these overloads, so each refusal gives its
+    // reason (ArmsHoldNoLinearValue and ArmsStoreNoBorrowOutside of
+    // foundation/core/Choice.h).  Each states its negated gate first, so it
+    // reads no call of an arm.
     template <class... Arms, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Arms) == sizeof...(Ts)) && (!ArmsHoldNoLinearValue<Arms...>) && (DroppablePayload<Ts> && ...)
-                 && (std::is_nothrow_invocable_v<Arms &&, RefMut<Ts, Fresh>> && ...)
+        requires detail::ArmsOfCount<sizeof...(Ts), Arms...> && (!ArmsHoldNoLinearValue<Arms...>)
+                  && detail::DroppableAlternatives<Ts...>
     void with_mut(Arms&&... arms) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class... Arms, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+        requires detail::ArmsOfCount<sizeof...(Ts), Arms...> && (!ArmsStoreNoBorrowOutside<Arms...>)
+                  && ArmsHoldNoLinearValue<Arms...> && detail::DroppableAlternatives<Ts...>
+    void with_mut(Arms&&... arms) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <class... Arms>
     void with_mut(Arms&&... arms) && = delete("a frame door of a temporary OneOf writes an alternative that the full "
