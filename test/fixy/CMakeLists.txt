@@ -7512,7 +7512,7 @@ fixy_neg_compile_test(neg_os_stream_halves_spelled_brand
   "the expression .sizeof ... \\(Refused ...\\) == 0 \\[with Refused = \\{<unnamed>::SpelledBrand\\}\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_stream_halves_of_two_frames
   "static assertion failed: with_stream_halves: the body gives back a Record of the read part, the write part"
-  "required from .main\\(\\)::<lambda\\(auto:13, auto:14\\)> \\[with auto:13 = fixy::net::StreamReadHalf<")
+  "required from .main\\(\\)::<lambda\\(auto:[0-9]+, auto:[0-9]+\\)> \\[with auto:[0-9]+ = fixy::net::StreamReadHalf<")
 fixy_neg_compile_test(neg_os_stream_halves_recursive_frame
   "static assertion failed: with_stream_halves: the body gives back a Record of the read part, the write part"
   "required from .auto \\{anonymous\\}::split_again\\(const IoBlockCtx&, Outer& ...\\) \\[with Outer = \\{fixy::net::StreamReadHalf<")

@@ -40,6 +40,7 @@
 #include <foundation/core/Grow.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/KeyedMint.h>
 #include <foundation/core/LendCount.h>
 #include <foundation/core/Link.h>
@@ -267,6 +268,7 @@ using ::foundation::core::index;
 using ::foundation::core::IndexCount;
 using ::foundation::core::IndexRange;
 using ::foundation::core::is_window_of;
+using ::foundation::core::Keyed;
 using ::foundation::core::LengthMismatch;
 using ::foundation::core::LiveGeneration;
 using ::foundation::core::LiveList;
@@ -282,6 +284,7 @@ using ::foundation::core::mint_heap_array_written;
 using ::foundation::core::mint_heap_array_zeroed;
 using ::foundation::core::mint_bit_set_from_bits;
 using ::foundation::core::mint_heap_bit_set;
+using ::foundation::core::mint_keyed;
 using ::foundation::core::mint_keyed_owner;
 using ::foundation::core::mint_masked_array;
 using ::foundation::core::mint_slot_map;
