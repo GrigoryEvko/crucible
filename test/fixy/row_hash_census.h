@@ -1463,6 +1463,15 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::SlotCursor,
      "the position of a walk over the values of a slot map: it lives inside the loop, and it is never a value in a "
      "signature"},
+    {^^::foundation::core::SlotGeneration,
+     "the generation of one slot of a table with keys in each of its states: a count of the starts and the ends of "
+     "the values of the slot, which is state of a run and never a value in a kernel signature"},
+    {^^::foundation::core::FreeGeneration,
+     "the generation of a slot that can take a value: state of a run of a table with keys, and never a value in a "
+     "kernel signature"},
+    {^^::foundation::core::LiveGeneration,
+     "the generation of a slot that holds a value: a part of a key or a handle of that value, which is state of a "
+     "run of a table with keys and never a value in a kernel signature"},
     {^^::foundation::core::GrowText,
      "a text on the heap that grows: it holds characters and makes no claim about them"},
     {^^::foundation::core::HeapText,

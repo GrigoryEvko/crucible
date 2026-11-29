@@ -106,8 +106,8 @@ static_assert(::foundation::linear::is_linear_v<HandleMap<LinearToken>>);
 static_assert(!::foundation::linear::is_linear_v<HandleMap<int>>);
 static_assert(!std::is_move_assignable_v<HandleMap<LinearToken>>);
 static_assert(SlotMapElement<LinearToken> && !SlotMapElement<ThrowingMove> && !SlotMapElement<int const>);
-static_assert(SlotGeneration<std::uint8_t> && SlotGeneration<std::uint32_t> && !SlotGeneration<std::uint64_t>);
-static_assert(!SlotGeneration<int> && !SlotGeneration<bool>);
+static_assert(GenerationWord<std::uint8_t> && GenerationWord<std::uint32_t> && !GenerationWord<std::uint64_t>);
+static_assert(!GenerationWord<int> && !GenerationWord<bool>);
 
 // get and remove take the key of their own domain and brand, and no key of a
 // different domain, no key of a different map of the same domain, no number

@@ -5622,6 +5622,16 @@ foundation_neg_compile_test(neg_core_packed_word_low_bits_tag_of_no_field
   "no matching function for call to .*with_low_bits<Other>\\(uint8_t\\)."
   "NamesOneField<Tag, Fields \\.\\.\\.>.*\\[with Tag = Other")
 
+# The generation of a slot steps by one at each start and each end of a value,
+# retires at the largest even word of 8, 16 and 32 bits, has exactly one state
+# for each word, and its check door takes only a live word from outside.
+foundation_test(test_core_generation)
+# A generation holds a byte seal, so the bit cast of the Scalar family builds
+# no live generation from the bytes of a word.
+foundation_neg_compile_test(neg_core_generation_live_bit_cast
+  "no matching function for call to .bit_cast<foundation::core::LiveGeneration<unsigned int> >\\(uint32_t\\)."
+  "required for the satisfaction of .BitValid<To>. \\[with To = foundation::core::LiveGeneration<unsigned int>\\]")
+
 # A SlotMap gives each value a key of its map, its slot and its generation,
 # gives no value for a key of a second map of its type, for a key of slots
 # that ended and for a removed key, admits a word from outside only when the
@@ -5665,7 +5675,7 @@ foundation_neg_compile_test(neg_core_slot_map_mint_without_allocation_marker
   "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
 foundation_neg_compile_test(neg_core_slot_map_wide_generation
   "no matching function for call to .mint_slot_map<int, HandleTag, uint64_t>\\(foundation::core::Alloc,"
-  "required for the satisfaction of .SlotGeneration<Generation>. \\[with Generation = long unsigned int\\]")
+  "required for the satisfaction of .GenerationWord<Generation>. \\[with Generation = long unsigned int\\]")
 foundation_neg_compile_test(neg_core_slot_map_throwing_move
   "no matching function for call to .mint_slot_map<ThrowingMove, HandleTag>\\(foundation::core::Alloc,"
   "the expression .is_nothrow_move_constructible_v<T> \\[with T = ThrowingMove\\]. evaluated to .false.")

@@ -160,6 +160,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Generation.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/LendCount.h>
@@ -222,18 +223,13 @@ public:
     [[nodiscard]] constexpr bool operator==(SlotMapIdentity const& other) const noexcept = default;
 };
 
-// The word of the generation of a slot.
-template <class Generation>
-concept SlotGeneration = std::same_as<Generation, std::uint8_t> || std::same_as<Generation, std::uint16_t>
-                      || std::same_as<Generation, std::uint32_t>;
-
 // The value of a SlotMap: an owned element that moves with no throw, because
 // remove moves the value out.
 template <class T>
 concept SlotMapElement = OwnedElement<T> && std::is_nothrow_move_constructible_v<T>;
 
 template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation>
-    requires SlotMapElement<T> && std::is_class_v<Tag> && SlotGeneration<Generation>
+    requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
 class SlotMap;
 
 template <class Element, class Generation, class Yield>
@@ -274,7 +270,7 @@ class SlotKey final {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     template <class T, class OtherTag, ::foundation::brand::IsBrand OtherBrand, class Generation>
-        requires SlotMapElement<T> && std::is_class_v<OtherTag> && SlotGeneration<Generation>
+        requires SlotMapElement<T> && std::is_class_v<OtherTag> && GenerationWord<Generation>
     friend class SlotMap;
     template <class Element, class Generation, class Yield>
     friend class SlotCursor;
@@ -317,7 +313,7 @@ struct niche<SlotKey<Tag, Brand>> {
 // this header.
 class SlotMapRefDoor final : ::foundation::NoObject<SlotMapRefDoor> {
     template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation>
-        requires SlotMapElement<T> && std::is_class_v<Tag> && SlotGeneration<Generation>
+        requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
     friend class SlotMap;
 
     // The live value of a slot, as a Ref of the brand.
@@ -551,7 +547,7 @@ class SlotWalk final {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     template <class T, class Tag, ::foundation::brand::IsBrand Brand, class OtherGeneration>
-        requires SlotMapElement<T> && std::is_class_v<Tag> && SlotGeneration<OtherGeneration>
+        requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<OtherGeneration>
     friend class SlotMap;
 
     constexpr explicit SlotWalk(State const& state) noexcept : state_{__builtin_addressof(state)} {}
@@ -573,7 +569,7 @@ public:
 // domain of the keys, a word of a generation, and the allocation capability.
 template <class T, class Tag, class Generation, class Marker>
 concept CanMintSlotMap =
-    SlotMapElement<T> && std::is_class_v<Tag> && SlotGeneration<Generation> && AllocationCapability<Marker>;
+    SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation> && AllocationCapability<Marker>;
 
 template <class T, class Tag, class Generation = std::uint32_t, class... Refused,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND, class Marker>
@@ -592,7 +588,7 @@ template <class T, class Tag, class MemberTag, class Generation = std::uint32_t,
 mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept;
 
 template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation = std::uint32_t>
-    requires SlotMapElement<T> && std::is_class_v<Tag> && SlotGeneration<Generation>
+    requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::brand::branded_arena{}]]
     SlotMap final : public OwnerCore<detail::owner::SlotMapState<T, Generation>, SlotMap<T, Tag, Brand, Generation>> {

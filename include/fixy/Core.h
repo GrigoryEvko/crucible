@@ -36,6 +36,7 @@
 #include <foundation/core/Float.h>
 #include <foundation/core/Format.h>
 #include <foundation/core/Frame.h>
+#include <foundation/core/Generation.h>
 #include <foundation/core/Grow.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
@@ -257,6 +258,7 @@ using ::foundation::core::FixedHeapArray;
 using ::foundation::core::fixed_heap_array_owner;
 using ::foundation::core::FixedList;
 using ::foundation::core::ForeignElement;
+using ::foundation::core::FreeGeneration;
 using ::foundation::core::Full;
 using ::foundation::core::HeapArray;
 using ::foundation::core::HeapBitSet;
@@ -266,6 +268,7 @@ using ::foundation::core::IndexCount;
 using ::foundation::core::IndexRange;
 using ::foundation::core::is_window_of;
 using ::foundation::core::LengthMismatch;
+using ::foundation::core::LiveGeneration;
 using ::foundation::core::LiveList;
 using ::foundation::core::MaskedArray;
 using ::foundation::core::mint_branded_scope;
@@ -292,6 +295,7 @@ using ::foundation::core::Sealed;
 using ::foundation::core::SegmentList;
 using ::foundation::core::SegmentPrefix;
 using ::foundation::core::shares_bytes;
+using ::foundation::core::SlotGeneration;
 using ::foundation::core::SlotKey;
 using ::foundation::core::SlotMap;
 using ::foundation::core::SlotWord;
