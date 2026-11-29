@@ -258,6 +258,11 @@ concept HasRowIntersection = requires { typename row_intersection_t<R1, R2>; };
 using R_io_const = R_io const;
 using R_io_volatile = R_io volatile;
 
+// is_row_specialization reads through a cv-qualifier and not through a
+// reference, so row_descriptor reads a const row as its row.
+static_assert(detail::is_row_specialization(^^R_io_const) && !detail::is_row_specialization(^^R_io&));
+static_assert(row_descriptor(^^R_io_const) == row_descriptor(^^R_io) && row_descriptor(^^R_io&) == 0);
+
 static_assert(HasCanonicalRow<R_io> && !HasCanonicalRow<R_io_const> && !HasCanonicalRow<R_io_volatile>);
 static_assert(!HasCanonicalRow<R_io&> && !HasCanonicalRow<int>);
 static_assert(HasRowUnion<R_io, R_empty> && !HasRowUnion<R_io_const, R_empty> && !HasRowUnion<R_empty, R_io_const>);

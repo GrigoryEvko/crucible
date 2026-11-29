@@ -65,7 +65,8 @@ using EmptyRow = Row<>;
 namespace detail {
 
 // True when type reflects a specialization of Row, read through its
-// aliases, with no qualifier.
+// aliases.  has_template_arguments of GCC reads through a cv-qualifier, so a
+// const or volatile row is a specialization here.  A reference is not.
 [[nodiscard]] consteval bool is_row_specialization(std::meta::info type) {
     const std::meta::info dealiased = std::meta::dealias(type);
     return std::meta::has_template_arguments(dealiased) && std::meta::template_of(dealiased) == ^^Row;
