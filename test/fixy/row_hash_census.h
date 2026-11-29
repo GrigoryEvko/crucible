@@ -1528,6 +1528,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::LendCount,
      "the count of the open lends of an owner: a member of that owner, and it makes no claim about what the owner "
      "holds"},
+    {^^::foundation::core::NoLendCount,
+     "the count of an owner that lends nothing: it holds no byte and makes no claim about what the owner holds"},
     // The FP mode.
     {^^::foundation::core::FpMode,
      "the three settings of the FP control register: a template argument of a kernel context, which states it in "

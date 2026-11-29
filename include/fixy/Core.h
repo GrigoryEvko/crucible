@@ -159,7 +159,9 @@ using ::foundation::core::OwnerStateMark;
 // The count of the open lends of an owner that a frame door lends from
 // (foundation/core/LendCount.h).
 using ::foundation::core::LendCount;
+using ::foundation::core::LendCountStep;
 using ::foundation::core::LendWord;
+using ::foundation::core::NoLendCount;
 
 using ::foundation::core::Box;
 using ::foundation::core::box_word_key;

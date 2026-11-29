@@ -5394,10 +5394,10 @@ foundation_test(test_core_element_code_verdicts)
 # count, and it does not copy.
 foundation_test(test_core_lend_count)
 foundation_neg_compile_test(neg_core_lend_count_lend_of_temporary
-  "use of deleted function .foundation::core::LendCount<Word>::Lend foundation::core::LendCount<Word>::lend\\(\\) &&"
+  "use of deleted function .foundation::core::LendCount<Word, Step>::Lend foundation::core::LendCount<Word, Step>::lend\\(\\) &&"
   "a lend of a temporary LendCount counts in an object that the full expression ends")
 foundation_neg_compile_test(neg_core_lend_count_lend_copied
-  "use of deleted function .foundation::core::LendCount<Word>::Lend::Lend\\(const foundation::core::LendCount<Word>::Lend&\\)"
+  "use of deleted function .foundation::core::LendCount<Word, Step>::Lend::Lend\\(const foundation::core::LendCount<Word, Step>::Lend&\\)"
   "a lend lives in one frame door, so no copy of it counts a second one")
 
 # A GrowText grows through many doublings up to the maximum of its mint, and
