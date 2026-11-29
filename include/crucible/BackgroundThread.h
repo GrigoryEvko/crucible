@@ -939,10 +939,13 @@ public:
     // A job that a caller hands to the owner of the publish-stage state.
     // It lives on the caller's stack, and the caller waits on done, so the
     // record outlives every read the publish stage makes of it.  The call
-    // borrows the job of the caller, which lives in the same frame.
+    // borrows the job of the caller, which lives in the same frame.  The
+    // mailbox holds a const borrow of the job, and the thread that runs the
+    // job writes done through it, so done is mutable.  Each write of done is
+    // atomic.
     struct OwnerJob {
         OwnerJobCall call = OwnerJobCall::of<&run_sentinel_job_>();
-        ::fixy::Atomic<bool> done{};
+        mutable ::fixy::Atomic<bool> done{};
     };
 
     class PublishStageView;
@@ -1061,7 +1064,8 @@ private:
     void post_owner_job_(Call& call) noexcept {
         CRUCIBLE_FATAL_INVARIANT(!holds_stage_on_this_thread_());
         OwnerJob request{.call = OwnerJobCall{call}};
-        const JobLink posted = ::fixy::some(::fixy::erase_brand(::fixy::to(request)));
+        OwnerJob const& posted_request = request;
+        const JobLink posted = ::fixy::some(::fixy::erase_brand(::fixy::to(posted_request)));
         while (true) {
             const JobLink seen = owner_mailbox_.load_acquire();
             if (seen.is_none()) {
@@ -1478,19 +1482,22 @@ private:
     // A job of the mailbox, or no job.  A job lives in the frame of its
     // caller, and the sentinels live as long as the process, so the mailbox
     // holds each one on the erased brand.
-    using JobLink = ::fixy::Option<::fixy::Ref<OwnerJob>>;
+    using JobLink = ::fixy::Option<::fixy::Ref<OwnerJob const>>;
 
     // The references of the two sentinels.  Only the address of a sentinel
     // matters, so each is one object for the process: a job of one shared
     // library compares against the address that the stage of another one
     // stored.  Each sentinel is a static local of its function, so it is no
-    // member, and no splice of a member reaches it.
+    // member, and no splice of a member reaches it.  A sentinel holds a
+    // CallRef, which is a borrow, so it is a const object with a constant
+    // initializer of no address (the kind static-borrow of the rule
+    // view-escape).
     CRUCIBLE_PROCESS_WIDE [[nodiscard]] static JobLink closed_mark_() noexcept {
-        static constinit OwnerJob closed{};
+        static constinit OwnerJob const closed{};
         return ::fixy::some(::fixy::erase_brand(::fixy::to(closed)));
     }
     CRUCIBLE_PROCESS_WIDE [[nodiscard]] static JobLink inline_mark_() noexcept {
-        static constinit OwnerJob opened_inline{};
+        static constinit OwnerJob const opened_inline{};
         return ::fixy::some(::fixy::erase_brand(::fixy::to(opened_inline)));
     }
 
@@ -1506,7 +1513,7 @@ private:
         if (job.is_none()) return;
         CRUCIBLE_FATAL_INVARIANT(!::fixy::same_target(job, closed_mark_())
                                  && !::fixy::same_target(job, inline_mark_()));
-        const ::fixy::Ref<OwnerJob> served = JobLink{job}.expect("the test above found a job");
+        const ::fixy::Ref<OwnerJob const> served = JobLink{job}.expect("the test above found a job");
         served->call(PublishStage{});
         owner_mailbox_.store_release(JobLink{});
         // The caller returns once it reads done, and its record dies with
@@ -1516,7 +1523,7 @@ private:
 
     void close_owner_mailbox_(PublishStage const&) noexcept {
         const JobLink last = owner_mailbox_.exchange_acq_rel(closed_mark_());
-        for (const ::fixy::Ref<OwnerJob>& served : last) {
+        for (const ::fixy::Ref<OwnerJob const>& served : last) {
             served->call(PublishStage{});
             served->done.store_release(true);
         }
