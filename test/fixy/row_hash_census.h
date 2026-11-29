@@ -1131,6 +1131,9 @@ inline constexpr StatedZero kZeros[] = {
      "the blocks of an epoch arena: it holds storage and makes no claim about the objects in it"},
     {^^::foundation::core::Epoch,
      "the handle of one epoch of an arena: it lives in the frame of with_epoch and holds a borrow of the arena"},
+    {^^::foundation::core::ArenaBuilds,
+     "the base of the doors make, array and build_array of an arena and an epoch: it holds no member, and it is never "
+     "a value in a signature"},
     {^^::foundation::core::ArenaRun, "a run of elements of an arena: a borrow, as a View is"},
     {^^::foundation::core::ArenaPosition,
      "the position of one object in its arena: an identity, a block and an offset, and never a value in a kernel "

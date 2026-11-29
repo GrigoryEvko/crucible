@@ -836,6 +836,17 @@ CRUCIBLE_CLOSED_SURFACE(epoch_arena_names, EpochArena<Member>);
 // it is not.
 inline constexpr TextView epoch_names{"Epoch make array build_array brand_type"};
 CRUCIBLE_CLOSED_SURFACE(epoch_names, MemberEpoch);
+
+// The doors make, array and build_array have one definition in ArenaBuilds,
+// and only the two arena classes take them, each with its own brand.  So no
+// other class gets a Ref or a run of a brand from the core of an arena.
+template <class Arena, class Brand>
+concept TakesArenaBuilds = requires { typename ArenaBuilds<Arena, Brand>; };
+static_assert(TakesArenaBuilds<BumpArena<Family>, Family> && TakesArenaBuilds<MemberEpoch, EpochOf<Member>>);
+static_assert(!TakesArenaBuilds<BumpArena<Family>, OtherFamily> && !TakesArenaBuilds<MemberEpoch, Family>);
+static_assert(!TakesArenaBuilds<Plain, Family> && !TakesArenaBuilds<EpochArena<Member>, Member>);
+static_assert(std::is_base_of_v<ArenaBuilds<BumpArena<Family>, Family>, BumpArena<Family>>
+              && std::is_base_of_v<ArenaBuilds<MemberEpoch, EpochOf<Member>>, MemberEpoch>);
 static_assert(type_parts_v<MemberEpoch>.keeps_own_borrows && !type_parts_v<BumpArena<Family>>.keeps_own_borrows);
 template <class Brand, bool HasStore>
 struct EpochShape {

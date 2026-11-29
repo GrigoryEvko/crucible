@@ -305,6 +305,17 @@ concept EpochBrand = requires { typename detail::epoch_tag_of<Brand>::type; };
 template <EpochBrand Brand>
 class Epoch;
 
+// The class of an arena of the brand that builds objects: the BumpArena of an
+// arena brand, or the Epoch of an epoch brand.
+template <class Arena, class Brand>
+concept ArenaOfBrand = std::same_as<Arena, BumpArena<Brand>> || std::same_as<Arena, Epoch<Brand>>;
+
+// The doors make, array and build_array of the two arena classes (the
+// definition below).
+template <class Arena, class Brand>
+    requires ArenaOfBrand<Arena, Brand>
+class ArenaBuilds;
+
 namespace side {
 
 // The role of the offset of a window from the first element of its run.
@@ -573,8 +584,8 @@ class ArenaArrayDoor final : ::foundation::NoObject<ArenaArrayDoor> {
 namespace detail {
 
 // The state of an arena of each brand and its cold bodies.  Only BumpArena,
-// EpochArena and Epoch reach it.  The arena owns its blocks, and no door
-// stores a pointer or a borrow that a caller gives.
+// EpochArena, Epoch and the doors of ArenaBuilds reach it.  The arena owns its
+// blocks, and no door stores a pointer or a borrow that a caller gives.
 class BumpArenaCore final {
 public:
     // The bytes of blocks that an epoch arena keeps when an epoch ends, until
@@ -611,21 +622,25 @@ private:
     friend class ::foundation::core::EpochArena;
     template <EpochBrand Brand>
     friend class ::foundation::core::Epoch;
+    template <class Arena, class Brand>
+        requires ArenaOfBrand<Arena, Brand>
+    friend class ::foundation::core::ArenaBuilds;
 
-    // One T that the arguments build in new bytes, at the alignment of T.  A T
-    // that the arguments build alone gets the arguments alone.  Each other T of
-    // make takes the build key of the tag (ArenaMakes), so it gets the key before
-    // the arguments, and the key is the parameter itself (ArenaBuildKey of
+    // One T that the arguments build in new bytes, at the alignment of T, as a
+    // Ref of the brand.  The brand is the tag of the build key too.  A T that
+    // the arguments build alone gets the arguments alone.  Each other T of make
+    // takes the build key of the tag (ArenaMakes), so it gets the key before the
+    // arguments, and the key is the parameter itself (ArenaBuildKey of
     // foundation/core/Ref.h).  A T that takes the key has no constructor that the
     // arguments of make call alone, because no argument gives a key.  So the test
     // reads no constructor of a T that takes no key.
-    template <class Tag, class T, class... Args>
-    [[nodiscard, gnu::always_inline]] T& build_(Args&&... args) noexcept {
+    template <class Brand, class T, class... Args>
+    [[nodiscard, gnu::always_inline]] Ref<T, Brand> make_(Args&&... args) noexcept {
         if constexpr (std::is_nothrow_constructible_v<T, Args&&...>) {
-            return *::new(bump_(sizeof(T), alignof(T))) T(static_cast<Args&&>(args)...);
+            return ArenaRefDoor::lend_<Brand>(*::new(bump_(sizeof(T), alignof(T))) T(static_cast<Args&&>(args)...));
         } else {
-            return *::new(bump_(sizeof(T), alignof(T)))
-                T(ArenaRefDoor::build_key_<Tag, T>(), static_cast<Args&&>(args)...);
+            return ArenaRefDoor::lend_<Brand>(*::new(bump_(sizeof(T), alignof(T))) T(
+                ArenaRefDoor::build_key_<Brand, T>(), static_cast<Args&&>(args)...));
         }
     }
 
@@ -775,10 +790,108 @@ private:
     Quantity<unit::Byte, std::size_t> offset_;
 };
 
+// The reason of each deleted door of an arena for a temporary arena or epoch.
+#define CRUCIBLE_ARENA_TEMPORARY_REFUSAL                                                                       \
+    "a temporary arena gives back its blocks at the end of the statement, and an epoch lives in the frame of " \
+    "with_epoch: take the arena or the epoch by reference"
+
+// The doors make, array and build_array of a BumpArena and of an Epoch, with
+// their twins, in one definition.  Arena is the class of the doors, and it
+// derives from this class, befriends it and lends it its core through
+// lend_core_().  ArenaOfBrand admits only the two classes, so no other class
+// gets the doors.  Each door takes the arena by a parameter that
+// CRUCIBLE_LIFETIMEBOUND marks, so the rule view-escape refuses a return of a
+// Ref or a run of a local arena, and a temporary arena binds to the deleted
+// twin of the door.  The class has no member, so it takes no byte of the arena.
+template <class Arena, class Brand>
+    requires ArenaOfBrand<Arena, Brand>
+class ArenaBuilds {
+public:
+    // One T that the arguments build in new bytes of the arena, at the
+    // alignment of T, as a Ref of the brand of the arena.
+    template <class T, class Marker, class... Args>
+        requires ArenaMakes<T, Brand, Marker, Args...> && ArenaKeeps<T, Brand>
+    [[nodiscard]] Ref<T, Brand> make(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+                                     Args&&... args) noexcept {
+        return self.lend_core_().template make_<Brand, T>(static_cast<Args&&>(args)...);
+    }
+
+    // A T that holds a borrow of a different owner binds to this overload, so
+    // the refusal gives its reason (objects of an arena).
+    template <class T, class Marker, class... Args>
+        requires ArenaMakes<T, Brand, Marker, Args...> && (!ArenaKeeps<T, Brand>)
+    void make(this Arena& self, Marker, Args&&...) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
+
+    // A T that holds a linear value binds to this overload, so the refusal
+    // gives its reason (CanMakeInArena).
+    template <class T, class Marker, class... Args>
+        requires MakesLinearInArena<T, Marker, Args...>
+    void make(this Arena& self, Marker, Args&&...) = delete(
+        "an arena ends no object, so a linear value that make builds in it ends with no consume: keep the linear "
+        "value with its consumer, or in an owner whose end consumes it");
+
+    template <class T, class... Rest>
+    void make(this Arena&& self, Rest&&...) = delete(CRUCIBLE_ARENA_TEMPORARY_REFUSAL);
+
+    // count copies of fill in new bytes of the arena, at the alignment of T,
+    // as a run of the brand of the arena.  A count of zero gives the empty
+    // run and takes no bytes.  A count past the largest count of a View ends
+    // the process.  Complexity: O(count).
+    template <class T, class Marker>
+        requires CanFillArenaArray<T, Marker> && ArenaKeeps<T, Brand>
+    [[nodiscard]] ArenaRun<T, Brand> array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+                                           std::size_t count, T const& fill) noexcept {
+        return self.lend_core_().template fill_<T, Brand>(count, fill);
+    }
+
+    // A T that holds a borrow of a different owner binds to this overload, so
+    // the refusal gives its reason (objects of an arena).
+    template <class T, class Marker>
+        requires CanFillArenaArray<T, Marker> && (!ArenaKeeps<T, Brand>)
+    void array(this Arena& self, Marker, std::size_t, T const&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
+
+    template <class T, class Marker>
+    void array(this Arena&& self, Marker, std::size_t, T const&) = delete(CRUCIBLE_ARENA_TEMPORARY_REFUSAL);
+
+    // count elements in new bytes of the arena, at the alignment of T, as a
+    // run of the brand of the arena.  make gives the element of each
+    // position as a value of T, from the first position to the last, and
+    // the value builds the element in its place.  So a run can hold an
+    // element that does not copy from a const object, such as a class that
+    // holds a Link.  A count of zero gives the empty run and calls make no
+    // time.  A count past the largest count of a View ends the process.
+    // Complexity: O(count) calls of make.
+    template <class T, class Marker, class Make>
+        requires CanBuildArenaArray<T, Marker, Make> && ::foundation::linear::HoldsNoLinearValue<Make>
+              && ArenaKeeps<T, Brand>
+    [[nodiscard]] ArenaRun<T, Brand> build_array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+                                                 ElementCount count, Make&& make) noexcept {
+        return self.lend_core_().template build_run_<T, Brand>(count.raw(), make);
+    }
+
+    // A T that holds a borrow of a different owner binds to this overload, so
+    // the refusal gives its reason (objects of an arena).
+    template <class T, class Marker, class Make>
+        requires CanBuildArenaArray<T, Marker, Make> && ::foundation::linear::HoldsNoLinearValue<Make>
+                  && (!ArenaKeeps<T, Brand>)
+    void build_array(this Arena& self, Marker, ElementCount, Make&&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
+
+    // A make that holds a linear value by value binds to this overload, so
+    // the refusal gives its reason.
+    template <class T, class Marker, class Make>
+        requires CanBuildArenaArray<T, Marker, Make> && (!::foundation::linear::HoldsNoLinearValue<Make>)
+    void build_array(this Arena& self, Marker, ElementCount, Make&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+    template <class T, class Marker, class Make>
+    void build_array(this Arena&& self, Marker, ElementCount, Make&&) = delete(CRUCIBLE_ARENA_TEMPORARY_REFUSAL);
+};
+
 // An arena of the brand (brands of an arena above).  It cannot copy or move,
-// because each Ref of it names its blocks.  Only the door builds it.
+// because each Ref of it names its blocks.  Only the door builds it.  Its
+// doors make, array and build_array come from ArenaBuilds.
 template <ArenaBrand Brand>
-class[[= owns_its_storage{}]][[= ::foundation::brand::branded_arena{}]] BumpArena final {
+class[[= owns_its_storage{}]][[= ::foundation::brand::branded_arena{}]] BumpArena final
+    : public ArenaBuilds<BumpArena<Brand>, Brand> {
 public:
     using brand_type = Brand;
 
@@ -792,87 +905,6 @@ public:
     BumpArena(BumpArena&&) = delete("a Ref of a BumpArena names its blocks: build a new arena instead");
     BumpArena& operator=(BumpArena&&) = delete("a Ref of a BumpArena names its blocks: build a new arena instead");
     ~BumpArena() = default;
-
-    // One T that the arguments build in new bytes of the arena, at the
-    // alignment of T, as a Ref of the brand of the arena.
-    template <class T, class Marker, class... Args>
-        requires ArenaMakes<T, Brand, Marker, Args...> && ArenaKeeps<T, Brand>
-    [[nodiscard]] Ref<T, Brand> make(this BumpArena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
-                                     Args&&... args) noexcept {
-        return ArenaRefDoor::lend_<Brand>(self.core_.template build_<Brand, T>(static_cast<Args&&>(args)...));
-    }
-
-    // A T that holds a borrow of a different owner binds to this overload, so
-    // the refusal gives its reason (objects of an arena).
-    template <class T, class Marker, class... Args>
-        requires ArenaMakes<T, Brand, Marker, Args...> && (!ArenaKeeps<T, Brand>)
-    void make(this BumpArena& self, Marker, Args&&...) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
-
-    // A T that holds a linear value binds to this overload, so the refusal
-    // gives its reason (CanMakeInArena).
-    template <class T, class Marker, class... Args>
-        requires MakesLinearInArena<T, Marker, Args...>
-    void make(this BumpArena& self, Marker, Args&&...) = delete(
-        "an arena ends no object, so a linear value that make builds in it ends with no consume: keep the linear "
-        "value with its consumer, or in an owner whose end consumes it");
-
-    template <class T, class... Rest>
-    void make(this BumpArena&& self, Rest&&...) = delete("a temporary arena gives back its blocks at the end of the "
-                                                         "statement");
-
-    // count copies of fill in new bytes of the arena, at the alignment of T,
-    // as a run of the brand of the arena.  A count of zero gives the empty
-    // run and takes no bytes.  A count past the largest count of a View ends
-    // the process.  Complexity: O(count).
-    template <class T, class Marker>
-        requires CanFillArenaArray<T, Marker> && ArenaKeeps<T, Brand>
-    [[nodiscard]] ArenaRun<T, Brand> array(this BumpArena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
-                                           std::size_t count, T const& fill) noexcept {
-        return self.core_.template fill_<T, Brand>(count, fill);
-    }
-
-    // A T that holds a borrow of a different owner binds to this overload, so
-    // the refusal gives its reason (objects of an arena).
-    template <class T, class Marker>
-        requires CanFillArenaArray<T, Marker> && (!ArenaKeeps<T, Brand>)
-    void array(this BumpArena& self, Marker, std::size_t, T const&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
-
-    template <class T, class Marker>
-    void array(this BumpArena&& self, Marker, std::size_t,
-               T const&) = delete("a temporary arena gives back its blocks at the end of the statement");
-
-    // count elements in new bytes of the arena, at the alignment of T, as a
-    // run of the brand of the arena.  make gives the element of each
-    // position as a value of T, from the first position to the last, and
-    // the value builds the element in its place.  So a run can hold an
-    // element that does not copy from a const object, such as a class that
-    // holds a Link.  A count of zero gives the empty run and calls make no
-    // time.  A count past the largest count of a View ends the process.
-    // Complexity: O(count) calls of make.
-    template <class T, class Marker, class Make>
-        requires CanBuildArenaArray<T, Marker, Make> && ::foundation::linear::HoldsNoLinearValue<Make>
-              && ArenaKeeps<T, Brand>
-    [[nodiscard]] ArenaRun<T, Brand> build_array(this BumpArena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
-                                                 ElementCount count, Make&& make) noexcept {
-        return self.core_.template build_run_<T, Brand>(count.raw(), make);
-    }
-
-    // A T that holds a borrow of a different owner binds to this overload, so
-    // the refusal gives its reason (objects of an arena).
-    template <class T, class Marker, class Make>
-        requires CanBuildArenaArray<T, Marker, Make> && ::foundation::linear::HoldsNoLinearValue<Make>
-                  && (!ArenaKeeps<T, Brand>)
-    void build_array(this BumpArena& self, Marker, ElementCount, Make&&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
-
-    // A make that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason.
-    template <class T, class Marker, class Make>
-        requires CanBuildArenaArray<T, Marker, Make> && (!::foundation::linear::HoldsNoLinearValue<Make>)
-    void build_array(this BumpArena& self, Marker, ElementCount, Make&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-
-    template <class T, class Marker, class Make>
-    void build_array(this BumpArena&& self, Marker, ElementCount,
-                     Make&&) = delete("a temporary arena gives back its blocks at the end of the statement");
 
     // The bytes of each block that the arena holds.
     [[nodiscard]] std::size_t retained_bytes() const noexcept { return core_.retained_bytes_; }
@@ -916,8 +948,12 @@ public:
 
 private:
     friend struct detail::BumpArenaDoor;
+    friend class ArenaBuilds<BumpArena, Brand>;
 
     explicit BumpArena(ArenaBlockSize block_size) noexcept : core_{block_size}, identity_{mint_identity()} {}
+
+    // The core of the arena, for the doors of ArenaBuilds.
+    [[nodiscard]] CRUCIBLE_INLINE detail::BumpArenaCore& lend_core_() noexcept { return core_; }
 
     detail::BumpArenaCore core_;
     // The identity of this arena, which each position of it carries.
@@ -925,13 +961,14 @@ private:
 };
 
 // The epoch of an EpochArena (epochs above): the one door of make, array and
-// build_array of the arena while the body of with_epoch runs.  It cannot copy or move, and
-// only with_epoch builds it, in its own frame.  Each of the three doors runs
-// ArenaKeeps, and no door writes a member of the epoch, so the epoch states
-// keeps_own_borrows{} (foundation/core/TypeParts.h).  The check file pins the
-// list of its doors.
+// build_array of the arena while the body of with_epoch runs.  The three doors
+// come from ArenaBuilds.  It cannot copy or move, and only with_epoch builds it,
+// in its own frame.  Each of the three doors runs ArenaKeeps, and no door
+// writes a member of the epoch, so the epoch states keeps_own_borrows{}
+// (foundation/core/TypeParts.h).  The check file pins the list of its doors.
 template <EpochBrand Brand>
-class[[= ::foundation::brand::branded_arena{}]][[= keeps_own_borrows{}]] Epoch final {
+class[[= ::foundation::brand::branded_arena{}]][[= keeps_own_borrows{}]] Epoch final
+    : public ArenaBuilds<Epoch<Brand>, Brand> {
 public:
     using brand_type = Brand;
 
@@ -941,85 +978,15 @@ public:
     Epoch& operator=(Epoch&&) = delete("an epoch names one epoch of one arena");
     ~Epoch() = default;
 
-    // One T that the arguments build in new bytes of the epoch, at the
-    // alignment of T, as a Ref of the epoch brand.
-    template <class T, class Marker, class... Args>
-        requires ArenaMakes<T, Brand, Marker, Args...> && ArenaKeeps<T, Brand>
-    [[nodiscard]] Ref<T, Brand> make(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
-                                     Args&&... args) noexcept {
-        return ArenaRefDoor::lend_<Brand>((*self.core_).template build_<Brand, T>(static_cast<Args&&>(args)...));
-    }
-
-    // A T that holds a borrow of a different owner binds to this overload, so
-    // the refusal gives its reason (objects of an arena).
-    template <class T, class Marker, class... Args>
-        requires ArenaMakes<T, Brand, Marker, Args...> && (!ArenaKeeps<T, Brand>)
-    void make(this Epoch& self, Marker, Args&&...) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
-
-    // A T that holds a linear value binds to this overload, so the refusal
-    // gives its reason (CanMakeInArena).
-    template <class T, class Marker, class... Args>
-        requires MakesLinearInArena<T, Marker, Args...>
-    void make(this Epoch& self, Marker, Args&&...) = delete(
-        "an arena ends no object, so a linear value that make builds in it ends with no consume: keep the linear "
-        "value with its consumer, or in an owner whose end consumes it");
-
-    template <class T, class... Rest>
-    void make(this Epoch&& self, Rest&&...) = delete("an epoch lives in the frame of with_epoch: take it by reference");
-
-    // count copies of fill in new bytes of the epoch, as a run of the epoch
-    // brand.  A count of zero gives the empty run and takes no bytes.
-    // Complexity: O(count).
-    template <class T, class Marker>
-        requires CanFillArenaArray<T, Marker> && ArenaKeeps<T, Brand>
-    [[nodiscard]] ArenaRun<T, Brand> array(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
-                                           std::size_t count, T const& fill) noexcept {
-        return (*self.core_).template fill_<T, Brand>(count, fill);
-    }
-
-    // A T that holds a borrow of a different owner binds to this overload, so
-    // the refusal gives its reason (objects of an arena).
-    template <class T, class Marker>
-        requires CanFillArenaArray<T, Marker> && (!ArenaKeeps<T, Brand>)
-    void array(this Epoch& self, Marker, std::size_t, T const&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
-
-    template <class T, class Marker>
-    void array(this Epoch&& self, Marker, std::size_t,
-               T const&) = delete("an epoch lives in the frame of with_epoch: take it by reference");
-
-    // count elements in new bytes of the epoch, each the value that make
-    // gives for its position, as a run of the epoch brand (build_array of
-    // BumpArena).  Complexity: O(count) calls of make.
-    template <class T, class Marker, class Make>
-        requires CanBuildArenaArray<T, Marker, Make> && ::foundation::linear::HoldsNoLinearValue<Make>
-              && ArenaKeeps<T, Brand>
-    [[nodiscard]] ArenaRun<T, Brand> build_array(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
-                                                 ElementCount count, Make&& make) noexcept {
-        return (*self.core_).template build_run_<T, Brand>(count.raw(), make);
-    }
-
-    // A T that holds a borrow of a different owner binds to this overload, so
-    // the refusal gives its reason (objects of an arena).
-    template <class T, class Marker, class Make>
-        requires CanBuildArenaArray<T, Marker, Make> && ::foundation::linear::HoldsNoLinearValue<Make>
-                  && (!ArenaKeeps<T, Brand>)
-    void build_array(this Epoch& self, Marker, ElementCount, Make&&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
-
-    // A make that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason.
-    template <class T, class Marker, class Make>
-        requires CanBuildArenaArray<T, Marker, Make> && (!::foundation::linear::HoldsNoLinearValue<Make>)
-    void build_array(this Epoch& self, Marker, ElementCount, Make&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-
-    template <class T, class Marker, class Make>
-    void build_array(this Epoch&& self, Marker, ElementCount,
-                     Make&&) = delete("an epoch lives in the frame of with_epoch: take it by reference");
-
 private:
     template <ArenaMemberTag Tag>
     friend class EpochArena;
+    friend class ArenaBuilds<Epoch, Brand>;
 
     explicit Epoch(detail::BumpArenaCore& core) noexcept : core_{ArenaRefDoor::lend_<Brand>(core)} {}
+
+    // The core of the arena of the epoch, for the doors of ArenaBuilds.
+    [[nodiscard]] CRUCIBLE_INLINE detail::BumpArenaCore& lend_core_() noexcept { return *core_; }
 
     Ref<detail::BumpArenaCore, Brand> core_;
 };

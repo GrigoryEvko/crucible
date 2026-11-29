@@ -3879,7 +3879,7 @@ foundation_neg_compile_test(neg_core_arena_position_at_on_temporary
   "use of deleted function .void foundation::core::BumpArena<Brand>::at\\(this foundation::core::BumpArena<Brand>&&"
   "a temporary arena gives back its blocks at the end of the statement")
 foundation_neg_compile_test(neg_core_bump_arena_make_on_temporary
-  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&&, Rest&& ...\\) \\[with T = int; Rest = \\{foundation::core::Alloc, int\\}; Brand = Family\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&&, Rest&& ...\\) \\[with T = int; Rest = \\{foundation::core::Alloc, int\\}; Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "a temporary arena gives back its blocks at the end of the statement")
 foundation_neg_compile_test(neg_core_bump_arena_make_with_destructor
   "no matching function for call to .foundation::core::BumpArena<Family>::make<Ended>\\(foundation::core::Alloc\\)."
@@ -3887,13 +3887,13 @@ foundation_neg_compile_test(neg_core_bump_arena_make_with_destructor
 # The arena ends no object, so make of an arena and of an epoch refuses a type
 # that holds a linear value: a linear class, and a class linear by its member.
 foundation_neg_compile_test(neg_core_bump_arena_make_linear_token
-  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::End; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::End\\}; Brand = Family\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::End; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::End\\}; Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an arena ends no object, so a linear value that make builds in it ends with no consume")
 foundation_neg_compile_test(neg_core_bump_arena_make_linear_holder
-  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::Holder\\}; Brand = Family\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::Holder\\}; Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an arena ends no object, so a linear value that make builds in it ends with no consume")
 foundation_neg_compile_test(neg_core_epoch_make_linear_token
-  "use of deleted function .void foundation::core::Epoch<Brand>::make\\(this foundation::core::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::End; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::End\\}; Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::End; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::End\\}; Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
   "an arena ends no object, so a linear value that make builds in it ends with no consume")
 # An object of an arena lives until the arena or the epoch ends, so it holds no
 # borrow of a different owner: a View, a reference to a scalar, an erased Ref, a
@@ -3902,13 +3902,13 @@ foundation_neg_compile_test(neg_core_epoch_make_linear_token
 # scope in an epoch, and a class outside the base that states the mark of a
 # borrow and an arena tag.
 foundation_neg_compile_test(neg_core_bump_arena_make_holder_of_a_view
-  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = Family\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_bump_arena_make_holder_of_a_scalar_reference
-  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = Family\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_an_epoch
-  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = Family\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 # The walk of the objects of an arena cannot read a class that is not empty and
 # that shows no base and no member.  It gives no answer for such a class: the
@@ -3917,33 +3917,33 @@ foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_an_epoch
 foundation_neg_compile_test(neg_core_bump_arena_make_unread_class
   "static assertion failed: the walk of a gate reaches a class that it cannot read"
   "static assertion failed: unshown_object::Unshown"
-  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = unshown_object::Unshown. .*Brand = Family\\].")
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = unshown_object::Unshown. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\].")
 foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_another_family
-  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = First\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::BumpArena<First>; Brand = First\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_epoch_make_ref_of_a_family
-  "use of deleted function .void foundation::core::Epoch<Brand>::make\\(this foundation::core::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_epoch_make_run_of_a_member_tag
-  "use of deleted function .void foundation::core::Epoch<Brand>::make\\(this foundation::core::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_bump_arena_make_marked_borrow
-  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::OwnRef<int, Family>. .*Brand = Family\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::OwnRef<int, Family>. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_bump_arena_array_of_views
-  "use of deleted function .void foundation::core::BumpArena<Brand>::array\\(this foundation::core::BumpArena<Brand>&, Marker, std::size_t, const T&\\) \\[with T = foundation::core::View<const int>. .*Brand = Family.*\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::array\\(this Arena&, Marker, std::size_t, const T&\\) \\[with T = foundation::core::View<const int>. .*Arena = foundation::core::BumpArena<Family>; Brand = Family.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_bump_arena_build_array_of_erased_refs
-  "use of deleted function .void foundation::core::BumpArena<Brand>::build_array\\(this foundation::core::BumpArena<Brand>&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = foundation::core::Ref<int, foundation::brand::DefaultBrand>. .*Brand = Family.*\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::build_array\\(this Arena&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = foundation::core::Ref<int, foundation::brand::DefaultBrand>. .*Arena = foundation::core::BumpArena<Family>; Brand = Family.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_epoch_make_ref_of_a_scope
-  "use of deleted function .void foundation::core::Epoch<Brand>::make\\(this foundation::core::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, foundation::core::<lambda\\(\\)> >. .*Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, foundation::core::<lambda\\(\\)> >. .*Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_epoch_array_of_views
-  "use of deleted function .void foundation::core::Epoch<Brand>::array\\(this foundation::core::Epoch<Brand>&, Marker, std::size_t, const T&\\) \\[with T = foundation::core::View<const int>. .*Brand = foundation::core::EpochOf<Owner::Scratch>.*\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::array\\(this Arena&, Marker, std::size_t, const T&\\) \\[with T = foundation::core::View<const int>. .*Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_epoch_build_array_of_erased_refs
-  "use of deleted function .void foundation::core::Epoch<Brand>::build_array\\(this foundation::core::Epoch<Brand>&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = foundation::core::Ref<int, foundation::brand::DefaultBrand>. .*Brand = foundation::core::EpochOf<Owner::Scratch>.*\\]."
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::build_array\\(this Arena&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = foundation::core::Ref<int, foundation::brand::DefaultBrand>. .*Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 # A class that states an arena tag gives a Ref of the tag for each object, so only
 # an arena of the tag builds one.  The doors refuse each other class that states the
@@ -4209,7 +4209,7 @@ foundation_neg_compile_test(neg_core_foreign_address_key_from_pointer
   "could not convert .& byte. from .unsigned char\\*. to .foundation::core::RunAddress."
   "neg_core_foreign_address_key_from_pointer\\.cpp:[0-9]+:[0-9]+: error")
 foundation_neg_compile_test(neg_core_bump_arena_make_run_address
-  "use of deleted function .void foundation::core::BumpArena<Brand>::make\\(this foundation::core::BumpArena<Brand>&, Marker, Args&& ...\\) .with T = \\{anonymous\\}::HoldsAddress"
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::HoldsAddress.*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_data_address_null_through_key
   "static constexpr foundation::core::detail::RunAddressKey foundation::core::detail::RunAddressDoor::key\\(\\). is private within this context"
