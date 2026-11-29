@@ -142,15 +142,89 @@ concept GetsFromTemporary = requires(HandleKey key) { std::declval<Map>().get(ke
 template <class Map>
 concept InsertsIntoTemporary = requires { std::declval<Map>().insert(1); };
 template <class Map>
-concept WalksTemporary = requires { std::declval<Map>().begin(); };
+concept WalksTemporary = requires { std::declval<Map>().for_each_value([](int const&) noexcept {}); };
 template <class Map>
-concept WalksKeysOfTemporary = requires { std::declval<Map>().keys(); };
+concept WalksKeysOfTemporary = requires { std::declval<Map>().for_each_key([](HandleKey) noexcept {}); };
 template <class Map>
 concept AdmitsIntoTemporary = requires(HandleWord word) { std::declval<Map>().admit(word); };
 static_assert(!AdmitsIntoTemporary<HandleMap<int>> && !AdmitsIntoTemporary<HandleMap<int> const>);
 static_assert(!GetsFromTemporary<HandleMap<int>> && !GetsFromTemporary<HandleMap<int> const>);
 static_assert(!InsertsIntoTemporary<HandleMap<int>> && !WalksTemporary<HandleMap<int>>);
+static_assert(!WalksTemporary<HandleMap<int> const>);
 static_assert(!WalksKeysOfTemporary<HandleMap<int>> && !WalksKeysOfTemporary<HandleMap<int> const>);
+
+// A walk is a body door, and no door gives a cursor or a walk out of a call
+// (the walks).  So the map gives no begin(), no end() and no keys().
+template <class Map>
+concept GivesCursor = requires(Map& map) { map.begin(); } || requires(Map const& map) { map.begin(); }
+                   || requires(Map const& map) { map.keys(); };
+static_assert(!GivesCursor<HandleMap<int>> && !GivesCursor<HandleMap<LinearToken, std::uint8_t>>);
+
+// The gate of a walk reads the types that a body reaches.  A key, a count and
+// a map of a different value type or word reach no map of the walk.  A map, a
+// reference to it, and an object that holds one do.  So does a map of the
+// same value type and word of a different domain: the state names no tag and
+// no brand, and the gate refuses more than it must.
+using OtherDomainMap = SlotMap<int, OtherTag, OtherMapBrand>;
+struct HoldsMap final {
+    HandleMap<int> map{};
+};
+static_assert(ReachesNoSlotMapOf<HandleKey, int, std::uint32_t>
+              && ReachesNoSlotMapOf<std::size_t&, int, std::uint32_t>);
+static_assert(ReachesNoSlotMapOf<HandleMap<long>&, int, std::uint32_t>
+              && ReachesNoSlotMapOf<HandleMap<int, std::uint8_t>&, int, std::uint32_t>);
+static_assert(!ReachesNoSlotMapOf<HandleMap<int>, int, std::uint32_t>
+              && !ReachesNoSlotMapOf<HandleMap<int> const&, int, std::uint32_t>);
+static_assert(!ReachesNoSlotMapOf<HoldsMap&, int, std::uint32_t>
+              && !ReachesNoSlotMapOf<Option<HoldsMap>, int, std::uint32_t>);
+static_assert(!ReachesNoSlotMapOf<OtherDomainMap&, int, std::uint32_t>);
+
+// A body of a walk with each gate, and bodies that fail one gate each.  A
+// class with a call operator stands for a closure: the gate reads its
+// members as the captures of a closure.
+struct CountsKeys final {
+    std::size_t& count;
+    void operator()(HandleKey /*key*/) const noexcept { ++count; }
+};
+struct ReachesTheMap final {
+    HandleMap<int>& map;
+    void operator()(HandleKey /*key*/) const noexcept {}
+};
+struct ReachesAHolder final {
+    HoldsMap& holder;
+    void operator()(HandleKey /*key*/) const noexcept {}
+};
+struct HoldsALinearValue final {
+    LinearToken token;
+    void operator()(HandleKey /*key*/) const noexcept {}
+};
+struct ReadsValues final {
+    std::size_t& count;
+    void operator()(int const& /*value*/) const noexcept { ++count; }
+};
+struct ValueReachesTheMap final {
+    HandleMap<int>& map;
+    void operator()(int const& /*value*/) const noexcept {}
+};
+struct ThrowsOnKey final {
+    void operator()(HandleKey /*key*/) const {}
+};
+struct GivesAValue final {
+    int operator()(HandleKey /*key*/) const noexcept { return 0; }
+};
+template <class Map, class Body>
+concept WalksKeysWith = requires(Map const& map, Body body) { map.for_each_key(body); };
+template <class Map, class Body>
+concept WalksValuesWith = requires(Map& map, Body body) { map.for_each_value(body); };
+static_assert(SlotKeyBody<CountsKeys, HandleKey> && !SlotKeyBody<ThrowsOnKey, HandleKey>
+              && !SlotKeyBody<GivesAValue, HandleKey>);
+static_assert(WalksKeysWith<HandleMap<int>, CountsKeys> && !WalksKeysWith<HandleMap<int>, ReachesTheMap>);
+static_assert(!WalksKeysWith<HandleMap<int>, ReachesAHolder> && !WalksKeysWith<HandleMap<int>, HoldsALinearValue>);
+static_assert(!WalksKeysWith<HandleMap<int>, ThrowsOnKey> && !WalksKeysWith<HandleMap<int>, GivesAValue>);
+static_assert(WalksKeysWith<HandleMap<long>, ReachesTheMap> && WalksKeysWith<HandleMap<LinearToken>, CountsKeys>);
+static_assert(WalksValuesWith<HandleMap<int>, ReadsValues> && !WalksValuesWith<HandleMap<int>, ValueReachesTheMap>);
+static_assert(WalksValuesWith<HandleMap<int> const, ReadsValues>
+              && !WalksValuesWith<HandleMap<int> const, ValueReachesTheMap>);
 
 // The constraint of the mint: a value, a class that names a domain, a word of
 // a generation and the allocation capability.
@@ -196,14 +270,13 @@ static_assert(are_brands_of_two_mints_apart());
 
 // The surface of the map and its walk is closed over the shared verbs and
 // the names of the family.
-inline constexpr TextView slot_map_names{"element_type key_type insert remove is_empty expect_empty capacity keys "
-                                         "admit word_type word"};
+inline constexpr TextView slot_map_names{"element_type key_type insert remove is_empty expect_empty capacity "
+                                         "for_each_value for_each_key admit word_type word"};
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleMap<int>);
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleKey);
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleMap<LinearToken, std::uint8_t>);
-CRUCIBLE_CLOSED_SURFACE(slot_map_names, SlotWalk<int const, std::uint32_t, HandleKey>);
+CRUCIBLE_CLOSED_SURFACE(slot_map_names, SlotWalk<int const, std::uint32_t, int const&>);
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, SlotCursor<int, std::uint32_t, int&>, CursorProtocol);
-CRUCIBLE_CLOSED_SURFACE(slot_map_names, SlotCursor<int const, std::uint32_t, HandleKey>, CursorProtocol);
 
 // A value of a line of the cache, whose map takes its storage from the
 // allocator of an alignment past 16.

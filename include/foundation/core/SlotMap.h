@@ -91,15 +91,48 @@
 //                       the map still holds a value.  A map of a linear value
 //                       ends here
 //   capacity()          the count of the slots of the mint
-//   for (x : map)       each value, in the order of the indexes of the slots
-//   keys()              each key of a value, in the same order
+//   for_each_value(body)
+//                       gives each value to body in place, in the order of
+//                       the indexes of the slots: T& from a map that is not
+//                       const, and T const& from a const map
+//   for_each_key(body)  gives the key of each value to body, in the same
+//                       order
+//
+// Walks
+//   A walk is a call of a body door, and no caller holds a cursor of a map
+//   between two changes of it.  The gate of a walk refuses a body that
+//   reaches a map of the slots of its map (ReachesNoSlotMapOf): a capture of
+//   the map, of a reference, a pointer or a Ref of it, or of an object that
+//   holds one, at each depth.  The gate reads the captures with the walk of
+//   the keys of foundation/core/KeyWalk.h, and the state of each map states
+//   loan_key_mark, so the walk finds the state of each map that a body
+//   reaches.  So no code of a body inserts, removes, assigns or moves the map
+//   while its walk runs, and each key of for_each_key names a slot that holds
+//   its value.  The gate also refuses a body that reaches an erased object,
+//   whose type the walk cannot read (the erased object of
+//   foundation/core/Frame.h).
+//
+//   The state names the value type and the word of a generation, and no tag
+//   and no brand.  So the gate refuses more than it must: a body that reaches
+//   a second map of the same value type and word, also of a different domain.
+//   A body that needs such a map takes the values that it needs before the
+//   walk, or collects the keys and does its work with them after the walk.
+//
+//   A body with no capture reaches each object of static or thread storage
+//   duration.  The kind loan-key-static of the rule process-wide-state refuses
+//   such an object that reaches the state of a map, in each mode, outside a
+//   PROBE region.  A body of for_each_value stores no borrow of a value
+//   outside its call (StoresNoBorrowOutside of foundation/core/CaptureStore.h),
+//   and the value type reaches no map of its slots and no erased object.  So
+//   no borrow of a value outlives its call, and no value gives its map to the
+//   body.
 //
 // Keys
-//   A key comes from insert, from keys() or from admit of a map, and from no
-//   other door: its constructor is private, and its seal refuses a key from
-//   bytes.  A word that comes back from outside the program, such as from
-//   Python, is outside data.  The caller names the map, and admit checks the
-//   word one time: the index is below the count of the slots that a value
+//   A key comes from insert, from for_each_key or from admit of a map, and
+//   from no other door: its constructor is private, and its seal refuses a
+//   key from bytes.  A word that comes back from outside the program, such as
+//   from Python, is outside data.  The caller names the map, and admit checks
+//   the word one time: the index is below the count of the slots that a value
 //   took at least one time, the generation is a live generation, and it is
 //   the generation of the slot.  The key that admit gives holds the identity
 //   of that map.  A word names no map, so the boundary finds the map by its
@@ -135,9 +168,11 @@
 //
 // Code of a value
 //   A value can reach its map, through a static map, a Ref or a guard that takes
-//   itself out of a registry.  An insert runs the move of a value, and a remove
-//   runs its move and its end.  A slot holds a value, by its generation, only
-//   while no such code works on the slot: an insert takes the slot from the free
+//   itself out of a registry.  A static map is a finding of loan-key-static
+//   outside a PROBE region (the walks).  An insert runs the move of a value,
+//   and a remove runs its move and its end.  A slot holds a value, by its
+//   generation, only while no such code works on the slot: an insert takes the
+//   slot from the free
 //   slots before the move and gives it its live generation after the move, and a
 //   remove takes the live generation away before the move and frees the slot after
 //   the end.  So a get, a walk, an insert or a remove by that code finds live
@@ -156,6 +191,8 @@
 // assignment, because the assignment drops the values of the target.  A Ref
 // of get names its value until a remove of its key or the end of the map,
 // as a Ref of a FixedList does.  The slots never move, so no insert ends it.
+// It is the one borrow of a map that a caller holds, because a walk gives no
+// borrow out of its call (the walks).
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
@@ -167,12 +204,16 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Bits.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
+#include <foundation/core/Frame.h>
 #include <foundation/core/Generation.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/LendCount.h>
 #include <foundation/core/List.h>
+#include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
@@ -240,9 +281,6 @@ template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generati
     requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
 class SlotMap;
 
-template <class Element, class Generation, class Yield>
-class SlotCursor;
-
 namespace detail {
 
 // The word of the empty value of an Option of a key: each bit.  Its index is
@@ -258,8 +296,8 @@ inline constexpr unsigned slot_index_bits_ = 32;
 
 // The key of a value of a SlotMap of the domain Tag and the brand Brand: the
 // identity of the map and the word of the slot (the identity of a map, the
-// keys).  Only a map and the cursor of its keys build one.  The seal makes
-// the assignment user-provided, so std::bit_cast builds no key from bytes.
+// keys).  Only a map builds one.  The seal makes the assignment
+// user-provided, so std::bit_cast builds no key from bytes.
 // The invariant: the identity is the identity of the map that gave the key,
 // the index of the word is below the used slots of that map, and the
 // generation of the word is a live generation.
@@ -268,9 +306,10 @@ inline constexpr unsigned slot_index_bits_ = 32;
 //   The one constructor of a key of a slot takes a LiveGeneration of
 //   foundation/core/Generation.h, so the generation of each key is odd and
 //   below the largest word by its type.  insert gives the start of the free
-//   generation of its slot.  The cursor of keys() gives the generation of a
-//   slot that holds a value.  admit gives the generation that the check door
-//   took from the word.  So no key has the generation of a free slot or of a
+//   generation of its slot.  for_each_key gives the generation that the check
+//   door try_live() took from the word of a slot, while no change of the map
+//   can run (the walks).  admit gives the generation that the check door took
+//   from the word.  So no key has the generation of a free slot or of a
 //   retired slot.  The empty value of an Option is no key of a slot: only the
 //   niche of the key builds it, from the key of the niche protocol, and it
 //   holds the word of each bit.
@@ -283,8 +322,6 @@ class SlotKey final {
     template <class T, class OtherTag, ::foundation::brand::IsBrand OtherBrand, class Generation>
         requires SlotMapElement<T> && std::is_class_v<OtherTag> && GenerationWord<Generation>
     friend class SlotMap;
-    template <class Element, class Generation, class Yield>
-    friend class SlotCursor;
     friend struct niche<SlotKey>;
 
     // The key of the slot index of the map of the identity, whose value has
@@ -426,8 +463,16 @@ namespace owner {
 // identity of no slots when the capacity is zero.  It is a field of the state,
 // so each change of the slots of a map changes its identity in the same
 // write.  lends counts the doors that run the code of a value.
+//
+// The state states loan_key_mark (foundation/core/LoanKeyTrait.h), so the walk
+// of the keys finds it in each object that holds a map or that points to one:
+// the gate of a walk refuses a body that reaches it (the walks of
+// foundation/core/SlotMap.h).  The mark is on the state and not on SlotMap,
+// because the rule linear-capture reads a linear class with the mark as a loan
+// key, and a map of a linear value is linear.  A mark on the map would hide a
+// capture of such a map by reference from that rule.
 template <class T, class Generation>
-struct SlotMapState {
+struct[[= ::foundation::core::loan_key_mark{}]] SlotMapState {
     using owner_state_mark = OwnerStateMark;
     using released_element = T;
 
@@ -488,16 +533,16 @@ struct SlotMapState {
 
 // The position of a walk over the slots of a map that hold a value.  It
 // holds the index of the next such slot, or the count of the used slots at
-// the end.  Yield is a reference to the value, or the key of the value.  A
-// read or a step at the end ends the process in each build.
+// the end.  Yield is a reference to the value: the cursor gives no key.  Only
+// for_each_value of the map walks a cursor, so no caller holds one (the
+// walks).  A read or a step at the end ends the process in each build.
 template <class Element, class Generation, class Yield>
+    requires std::same_as<Yield, Element&>
 class SlotCursor final {
     Element* values_ = nullptr;
     Generation const* generations_ = nullptr;
     std::uint32_t at_ = 0;
     std::uint32_t used_ = 0;
-    // The identity of the slots, for the keys that the cursor gives.
-    SlotMapIdentity map_{};
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     template <class OtherElement, class OtherGeneration, class OtherYield>
@@ -506,7 +551,7 @@ class SlotCursor final {
     // The cursor at the first slot of the state that holds a value.
     template <class State>
     constexpr explicit SlotCursor(State const& state) noexcept
-        : values_{state.values}, generations_{state.generations}, used_{state.used}, map_{state.identity} {
+        : values_{state.values}, generations_{state.generations}, used_{state.used} {
         skip_free_slots_();
     }
 
@@ -523,16 +568,7 @@ public:
         if (at_ == used_) [[unlikely]] {
             detail::report_slot_cursor_at_end_();
         }
-        if constexpr (std::is_reference_v<Yield>) {
-            return values_[at_];
-        } else {
-            // The skip of the free slots stopped at this slot, so the slot
-            // holds a value and its generation is live (own data of the map).
-            // The key has the three facts of its invariant: the identity of
-            // these slots, an index below the used slots and a live
-            // generation.
-            return Yield{map_, at_, SlotGeneration<Generation>::of_own_word(generations_[at_]).live_of_own_slot()};
-        }
+        return values_[at_];
     }
 
     constexpr SlotCursor& operator++() noexcept {
@@ -550,7 +586,8 @@ public:
 };
 
 // A walk over the slots of a map that hold a value, in the order of their
-// indexes.  It borrows the slots of the map, and only the map builds it.
+// indexes.  It borrows the slots of the map, and only the map builds it, in
+// the body of for_each_value (the walks).
 template <class Element, class Generation, class Yield>
 class SlotWalk final {
     using Cursor = SlotCursor<Element, Generation, Yield>;
@@ -573,7 +610,6 @@ public:
         cursor.generations_ = state_->generations;
         cursor.at_ = state_->used;
         cursor.used_ = state_->used;
-        cursor.map_ = state_->identity;
         return cursor;
     }
 };
@@ -599,6 +635,52 @@ template <class T, class Tag, class MemberTag, class Generation = std::uint32_t,
     requires(sizeof...(Refused) == 0) && CanMintMemberSlotMap<T, Tag, MemberTag, Generation, Marker>
 [[nodiscard]] SlotMap<T, Tag, MemberTag, Generation>
 mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept;
+
+// True when no value of Root reaches the state of a SlotMap of the value T and
+// the word Generation (the walks): no part of it, by value, through a
+// reference, a pointer, a borrow or a type argument, at each depth, is such a
+// state.  The walk of the keys of foundation/core/KeyWalk.h reads Root, and it
+// finds the state by its loan_key_mark.  The concept takes the types alone, so
+// the compiler keeps one answer for each root.  Complexity: linear in the
+// distinct types that Root reaches, at compile time only.
+template <class Root, class T, class Generation>
+concept ReachesNoSlotMapOf = !detail::reaches_loan_key_(
+    ^^std::remove_cvref_t<Root>, std::meta::dealias(^^detail::owner::SlotMapState<T, Generation>));
+
+// The reach gates of a walk of a map of the value T and the word Generation:
+// Root reaches no state of such a map, and no erased object, whose type the
+// walk cannot read (the walks).  A walk asks it of its body, and
+// for_each_value asks it of the value type too.
+template <class Root, class T, class Generation>
+concept SlotWalkReach = ReachesNoSlotMapOf<Root, T, Generation> && ReachesNoErasedObject<Root>;
+
+// A body of for_each_key: it takes a key with no throw, and it gives nothing.
+template <class Body, class Key>
+concept SlotKeyBody = requires(Body& body, Key key) {
+    { body(key) } noexcept -> std::same_as<void>;
+};
+
+// A body of for_each_value: it takes the value with no throw, and it gives
+// nothing, so no reference to the value leaves the call through its result.
+template <class Body, class Value>
+concept SlotValueBody = requires(Body& body, Value& value) {
+    { body(value) } noexcept -> std::same_as<void>;
+};
+
+// The reason of the reach twin of a walk of a SlotMap: the body reaches a map
+// of the slots of its map, or an erased object (SlotWalkReach).
+#define CRUCIBLE_SLOT_WALK_BODY_REFUSAL                                                                           \
+    "a body of a walk of a SlotMap reaches a SlotMap of the same value type and generation word, or an erased "   \
+    "object, so code in the body could insert, remove, assign or move the map while the walk runs: capture only " \
+    "what the body reads, collect the keys, and change the map before or after the walk"
+
+// The reason of the value twin of for_each_value: the value type reaches a map
+// of its slots, or an erased object, so the body could reach the map through
+// the value that it gets.
+#define CRUCIBLE_SLOT_WALK_VALUE_REFUSAL                                                                            \
+    "the value of a SlotMap reaches a SlotMap of the same value type and generation word, or an erased object, so " \
+    "a body of for_each_value could change the map through the value that it gets: walk the keys with "             \
+    "for_each_key, and read each value with get"
 
 template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation = std::uint32_t>
     requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
@@ -868,30 +950,109 @@ public:
     void admit(SlotWord<Tag, Brand>) const&& =
         delete("a key of a temporary SlotMap names slots that the full expression ends");
 
-    // The walk `for (T& value : map)`: each value, in the order of the slots.
-    [[nodiscard]] constexpr SlotCursor<T, Generation, T&> begin() & noexcept {
-        return SlotWalk<T, Generation, T&>{this->state_}.begin();
+    // The walk of the values: body gets each value in place, in the order of
+    // the slots, as T& (the walks).  The gate keeps each change of the map out
+    // of body, body stores no borrow of a value outside its call, and the
+    // value reaches no map of its slots.  So each reference that body gets
+    // names a live value for the whole call.  body holds no linear value by
+    // value, because the walk calls it with no consume.  Complexity: linear in
+    // the used slots.
+    //
+    // The twins test the gates in one order: the linear value, the reach of
+    // the body, the reach of the value, and the store of a borrow.  A body that
+    // holds the map by a reference that is not const also fails the store
+    // gate, because the map holds pointers, so the reach comes first and gives
+    // its own reason.
+    template <class Body>
+        requires SlotValueBody<Body, T> && ::foundation::linear::HoldsNoLinearValue<Body>
+              && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation> && StoresNoBorrowOutside<Body>
+    constexpr void for_each_value(Body&& body) & noexcept {
+        for (T& value : SlotWalk<T, Generation, T&>{this->state_}) {
+            body(value);
+        }
     }
-    [[nodiscard]] constexpr SlotCursor<T, Generation, T&> end() & noexcept {
-        return SlotWalk<T, Generation, T&>{this->state_}.end();
-    }
-    [[nodiscard]] constexpr SlotCursor<T const, Generation, T const&> begin() const& noexcept {
-        return SlotWalk<T const, Generation, T const&>{this->state_}.begin();
-    }
-    [[nodiscard]] constexpr SlotCursor<T const, Generation, T const&> end() const& noexcept {
-        return SlotWalk<T const, Generation, T const&>{this->state_}.end();
-    }
-    void begin() && = delete("a cursor of a temporary SlotMap points into storage that the full expression frees");
-    void end() && = delete("a cursor of a temporary SlotMap points into storage that the full expression frees");
-    void begin() const&& = delete("a cursor of a temporary SlotMap points into storage that the full expression frees");
-    void end() const&& = delete("a cursor of a temporary SlotMap points into storage that the full expression frees");
+    template <class Body>
+        requires SlotValueBody<Body, T> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+    void for_each_value(Body&& /*body*/) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires SlotValueBody<Body, T> && ::foundation::linear::HoldsNoLinearValue<Body>
+                  && (!SlotWalkReach<Body, T, Generation>)
+    void for_each_value(Body&& /*body*/) & = delete(CRUCIBLE_SLOT_WALK_BODY_REFUSAL);
+    template <class Body>
+        requires SlotValueBody<Body, T> && ::foundation::linear::HoldsNoLinearValue<Body>
+                  && SlotWalkReach<Body, T, Generation> && (!SlotWalkReach<T, T, Generation>)
+    void for_each_value(Body&& /*body*/) & = delete(CRUCIBLE_SLOT_WALK_VALUE_REFUSAL);
+    template <class Body>
+        requires SlotValueBody<Body, T> && ::foundation::linear::HoldsNoLinearValue<Body>
+                  && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation>
+                  && (!StoresNoBorrowOutside<Body>)
+    void for_each_value(Body&& /*body*/) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
-    // The key of each value, in the order of the slots:
-    // `for (SlotKey<Tag, Brand> key : map.keys())`.
-    [[nodiscard]] constexpr SlotWalk<T const, Generation, SlotKey<Tag, Brand>> keys() const& noexcept {
-        return SlotWalk<T const, Generation, SlotKey<Tag, Brand>>{this->state_};
+    // The walk of the values of a const map: body gets each value in place as
+    // T const&, with the gates of the walk above, in the same order.
+    template <class Body>
+        requires SlotValueBody<Body, T const> && ::foundation::linear::HoldsNoLinearValue<Body>
+              && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation> && StoresNoBorrowOutside<Body>
+    constexpr void for_each_value(Body&& body) const& noexcept {
+        for (T const& value : SlotWalk<T const, Generation, T const&>{this->state_}) {
+            body(value);
+        }
     }
-    void keys() const&& = delete("a walk of a temporary SlotMap points into storage that the full expression frees");
+    template <class Body>
+        requires SlotValueBody<Body, T const> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+    void for_each_value(Body&& /*body*/) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires SlotValueBody<Body, T const> && ::foundation::linear::HoldsNoLinearValue<Body>
+                  && (!SlotWalkReach<Body, T, Generation>)
+    void for_each_value(Body&& /*body*/) const& = delete(CRUCIBLE_SLOT_WALK_BODY_REFUSAL);
+    template <class Body>
+        requires SlotValueBody<Body, T const> && ::foundation::linear::HoldsNoLinearValue<Body>
+                  && SlotWalkReach<Body, T, Generation> && (!SlotWalkReach<T, T, Generation>)
+    void for_each_value(Body&& /*body*/) const& = delete(CRUCIBLE_SLOT_WALK_VALUE_REFUSAL);
+    template <class Body>
+        requires SlotValueBody<Body, T const> && ::foundation::linear::HoldsNoLinearValue<Body>
+                  && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation>
+                  && (!StoresNoBorrowOutside<Body>)
+    void for_each_value(Body&& /*body*/) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <class Body>
+    void for_each_value(Body&& /*body*/) && = delete("a value of a temporary SlotMap ends at the end of the full "
+                                                     "expression");
+    template <class Body>
+    void for_each_value(Body&& /*body*/) const&& = delete("a value of a temporary SlotMap ends at the end of the "
+                                                          "full expression");
+
+    // The walk of the keys: body gets the key of each value, in the order of
+    // the slots (the walks).  The gate keeps each change of the map out of
+    // body, so the walk reads the slots of the state one time, and each key
+    // names a slot that holds its value for the whole walk.  The check door
+    // try_live() of the word of each slot gives the live generation of its
+    // key, and a free and a retired slot give no key.  body holds no linear
+    // value by value, because the walk calls it with no consume.  Complexity:
+    // linear in the used slots.
+    template <class Body>
+        requires SlotKeyBody<Body, SlotKey<Tag, Brand>> && ::foundation::linear::HoldsNoLinearValue<Body>
+              && SlotWalkReach<Body, T, Generation>
+    constexpr void for_each_key(Body&& body) const& noexcept {
+        Generation const* const generations = this->state_.generations;
+        SlotMapIdentity const identity = this->state_.identity;
+        std::uint32_t const used = this->state_.used;
+        for (std::uint32_t index = 0; index != used; ++index) {
+            auto const give_key = [&body, identity, index](LiveGeneration<Generation> generation) noexcept {
+                body(SlotKey<Tag, Brand>{identity, index, generation});
+            };
+            SlotGeneration<Generation>::of_own_word(generations[index]).try_live().match(give_key, [] noexcept {});
+        }
+    }
+    template <class Body>
+        requires SlotKeyBody<Body, SlotKey<Tag, Brand>> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+    void for_each_key(Body&& /*body*/) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires SlotKeyBody<Body, SlotKey<Tag, Brand>> && ::foundation::linear::HoldsNoLinearValue<Body>
+                  && (!SlotWalkReach<Body, T, Generation>)
+    void for_each_key(Body&& /*body*/) const& = delete(CRUCIBLE_SLOT_WALK_BODY_REFUSAL);
+    template <class Body>
+    void for_each_key(Body&& /*body*/) const&& = delete("a key of a temporary SlotMap names slots that the full "
+                                                        "expression ends");
 };
 
 // The empty map of capacity slots, in one allocation (build_slots_), with the

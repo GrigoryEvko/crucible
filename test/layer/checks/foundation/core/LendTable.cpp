@@ -23,7 +23,7 @@
 //   Keyed, fixed heap view, at                 none (writes are in place)      none         flow_kind       agrees
 //   FixedList         view, cursor, get        append, insert, set, exchange,  none         flow_kind       open
 //                                              remove, take_last, clear, drain
-//   SlotMap           get(key), cursor, keys   insert, remove                  none         flow_kind       open
+//   SlotMap           get(key)                 insert, remove                  none         flow_kind       open
 //   AlignedBytes      view                     reset                           none         flow_kind       open
 //   SmallList         nothing: with_view       append, take_last, clear        none         run_time_guard  agrees
 //   GrowText          nothing: with_view       append, clear, freeze           none         run_time_guard  agrees
@@ -86,7 +86,9 @@
 //   does the same: ctrl() and slots() give a View beside reset(), which gives
 //   the allocation back.  A FixedList gives a borrow out beside doors that end
 //   an element in storage that stays, and a SlotMap gives one beside remove,
-//   which ends an element.
+//   which ends an element.  The Ref of get is the one borrow that a SlotMap
+//   gives out: its walks are body doors whose gate refuses a body that
+//   reaches the map (foundation/core/SlotMap.h).
 //   The row of a FixedList has a limit: its storage stays, but an element can
 //   own heap storage.  The end of such an element frees that storage, so a
 //   borrow that reaches it through the element then names freed memory.
@@ -277,11 +279,13 @@ static_assert(requires(List& list) {
 });
 static_assert(holds_row<List>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
 
-// A SlotMap gives the element of a key, a cursor and its keys beside remove.
-static_assert(!GivesView<Map> && GivesCursor<Map> && !GivesElement<Map> && !GivesMaskedElement<Map>);
+// A SlotMap gives the element of a key beside remove, and it walks its values
+// and its keys only in a body.
+static_assert(!GivesView<Map> && !GivesCursor<Map> && !GivesElement<Map> && !GivesMaskedElement<Map>);
 static_assert(requires(Map const& map, SlotKey<MapTag, MapBrand> key) {
     map.get(key);
-    map.keys();
+    map.for_each_key([](SlotKey<MapTag, MapBrand>) noexcept {});
+    map.for_each_value([](int const&) noexcept {});
 });
 static_assert(requires(Map& map, SlotKey<MapTag, MapBrand> key) { map.remove(key); });
 static_assert(holds_row<Map>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));

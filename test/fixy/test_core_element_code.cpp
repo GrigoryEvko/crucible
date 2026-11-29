@@ -13,7 +13,9 @@
 #include <fixy/check/Check.h>
 #include <fixy/handle/Once.h>
 #include <foundation/Brand.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
@@ -268,8 +270,14 @@ struct KeyTag final {};
 }
 using Map = decltype(make_map());
 
+// The code of a value reaches its map through this static, so the test can
+// probe what the code finds in the map while a door of the map runs it.  A
+// body with no capture reaches a static too, so the rule process-wide-state
+// refuses a static that reaches a map outside such a region.
 [[nodiscard]] Map& reached_map() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the code of a value reaches its SlotMap through a static, as the test needs")
     static Map map = make_map();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return map;
 }
 
@@ -287,8 +295,9 @@ void take_step(Step& step) noexcept {
             return;
         case Step::Walk:
             ++reads_of_an_owner;
-            for (Mapped const& value : ::fixy::as_const(reached_map()))
+            ::fixy::as_const(reached_map()).for_each_value([](Mapped const& value) noexcept {
                 is_ended_element_seen = is_ended_element_seen || !value.is_live();
+            });
             return;
         // The code holds the word of the key, and the map gives the key of a
         // word only while the slot of the word holds its value.
@@ -339,10 +348,10 @@ void run_map_door(bool is_insert, Step at_end, Step at_move) {
     Map::key_type const second = insert_value();
     CRUCIBLE_TEST_ASSERT(kTest, first != second && reached_map().size() == size + 2);
     std::size_t walked = 0;
-    for (Mapped const& value : ::fixy::as_const(reached_map())) {
+    ::fixy::as_const(reached_map()).for_each_value([&walked](Mapped const& value) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, value.is_live());
         ++walked;
-    }
+    });
     CRUCIBLE_TEST_ASSERT(kTest, walked == size + 2);
     check_whole_reads(1);
 }
@@ -582,8 +591,17 @@ struct Holder<MapTag> final {
 
     void read() const noexcept {
         ++reads_of_an_owner;
-        for (Ending<MapTag> const& value : held)
-            is_ended_element_seen = is_ended_element_seen || !value.is_live();
+        // A value reaches the holder through its Ref, so for_each_value
+        // refuses this map.  The read takes the keys, and then each value.
+        using Key = core::SlotKey<KeyTag, SlotTag>;
+        core::FixedList<Key, 4> keys;
+        held.for_each_key([&keys](Key const key) noexcept {
+            static_cast<void>(keys.append(key).expect("the map holds at most four values"));
+        });
+        for (Key const key : ::fixy::as_const(keys)) {
+            is_ended_element_seen =
+                is_ended_element_seen || !held.get(key).expect("the walk gives the key of a live value")->is_live();
+        }
     }
 };
 

@@ -617,7 +617,9 @@ struct SlotMapProbe {
             CRUCIBLE_FATAL_INVARIANT(through(source.child).get(second).is_none());
             CRUCIBLE_FATAL_INVARIANT(through(source.child).remove(second).is_none());
             CRUCIBLE_FATAL_INVARIANT(through(source.child).admit(second.word()).is_none());
-            CRUCIBLE_FATAL_INVARIANT(through(source.child).begin() == through(source.child).end());
+            std::size_t walked = 0;
+            through(source.child).for_each_key([&walked](auto /*key*/) noexcept { ++walked; });
+            CRUCIBLE_FATAL_INVARIANT(walked == 0);
             CRUCIBLE_FATAL_INVARIANT(through(source.child).insert(Elem<Tag>{}).is_err());
         }
         CRUCIBLE_FATAL_INVARIANT(live_nodes == 0);

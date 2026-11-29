@@ -15,6 +15,7 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Process.h>
 
 #include "philox_stream.h"
 
@@ -204,10 +205,10 @@ void test_each_key_has_a_live_generation() {
     static_cast<void>(map.remove(freed).expect("the key is live"));
     // The walk passes the retired slot and the free slot.
     std::size_t walked = 0;
-    for (Key const key : map.keys()) {
+    map.for_each_key([&walked, live](Key const key) noexcept {
         CRUCIBLE_FATAL_INVARIANT(has_live_generation(key) && key == live);
         ++walked;
-    }
+    });
     CRUCIBLE_FATAL_INVARIANT(walked == 1);
     // admit takes each word of the four indexes and of each generation of 8
     // bits and of one more bit.  It gives a key only for the word of the live
@@ -225,8 +226,9 @@ void test_each_key_has_a_live_generation() {
     CRUCIBLE_FATAL_INVARIANT(admitted == 1 && map.size() == 1);
 }
 
-// The walk gives each value, and keys() each key, in the order of the slots,
-// and both pass the free slots.
+// for_each_value gives each value, and for_each_key each key, in the order of
+// the slots, and both pass the free slots.  A body of a walk does not reach
+// the map, so the test collects the keys and reads the map after the walk.
 void test_walk_in_slot_order() {
     auto map = mint_slot_map<int, HandleTag>(kAlloc, Capacity{8});
     using Key = decltype(map)::key_type;
@@ -240,30 +242,78 @@ void test_walk_in_slot_order() {
     static_cast<void>(map.remove(fourth).expect("the key is live"));
     int expected_sum = 0;
     int last = -1;
-    for (int const value : map) {
+    map.for_each_value([&last, &expected_sum](int const value) noexcept {
         CRUCIBLE_FATAL_INVARIANT(value > last);
         last = value;
         expected_sum += value;
-    }
+    });
     CRUCIBLE_FATAL_INVARIANT(expected_sum == 10 + 20 + 40 + 50);
+    FixedList<Key, 8> walked;
+    map.for_each_key([&walked](Key const key) noexcept {
+        static_cast<void>(walked.append(key).expect("the list holds each key of the map"));
+    });
     std::uint32_t last_index = 0;
-    std::size_t walked = 0;
-    for (Key const key : map.keys()) {
-        CRUCIBLE_FATAL_INVARIANT(walked == 0 || index_of(key) > last_index);
+    std::size_t read = 0;
+    for (Key const key : std::as_const(walked)) {
+        CRUCIBLE_FATAL_INVARIANT(read == 0 || index_of(key) > last_index);
         last_index = index_of(key);
         CRUCIBLE_FATAL_INVARIANT(map.get(key).is_some());
-        ++walked;
+        ++read;
     }
-    CRUCIBLE_FATAL_INVARIANT(walked == 4 && last_index == 5);
-    for (int& value : map) {
-        value += 1;
-    }
+    CRUCIBLE_FATAL_INVARIANT(read == 4 && last_index == 5);
+    map.for_each_value([](int& value) noexcept { value += 1; });
     CRUCIBLE_FATAL_INVARIANT(*map.get(sixth).expect("the key is live") == 51);
+    decltype(map) const& view = map;
+    int const_sum = 0;
+    view.for_each_value([&const_sum](int const& value) noexcept { const_sum += value; });
+    CRUCIBLE_FATAL_INVARIANT(const_sum == 11 + 21 + 41 + 51);
     decltype(map) const empty{};
-    for (int const value : empty) {
+    empty.for_each_value([](int const& value) noexcept {
         static_cast<void>(value);
         ::foundation::core::fatal("an empty map gives no value to a walk");
-    }
+    });
+    empty.for_each_key([](Key const key) noexcept {
+        static_cast<void>(key);
+        ::foundation::core::fatal("an empty map gives no key to a walk");
+    });
+}
+
+// A cursor of the keys that a caller kept past a remove of its slot gave a key
+// with the even generation of the free slot.  get with that key gave a Ref of
+// the dead value, and remove with it stored a live generation on the empty
+// slot, ended the dead value and put the index on the free stack a second
+// time, so two inserts took one slot.  The walk of the keys is a body door,
+// and its gate refuses a body that changes the map.  So the child takes the
+// key from the walk, and runs the steps of that shape after the walk: the
+// remove of the value of the key, and a get, a second remove and two inserts
+// with the same key.  The child ends with the exit code 0 only when the map
+// stays whole: the key has a live generation, the stale key finds no value,
+// the size stays right, and the two inserts take two slots.
+void test_key_of_a_walk_after_the_remove_of_its_value(::fixy::TestRunnerCtx const& test) {
+    ::fixy::process::Child child =
+        ::fixy::process::spawn_child(test, [] noexcept {
+            auto map = mint_slot_map<std::uint64_t, HandleTag>(kAlloc, Capacity{4});
+            using Key = decltype(map)::key_type;
+            Key const first = map.insert(0x5EED).expect("the map has a free slot");
+            ::foundation::core::Option<Key> walked{};
+            std::size_t count = 0;
+            map.for_each_key([&walked, &count](Key const key) noexcept {
+                walked = ::foundation::core::Option<Key>::some(key);
+                ++count;
+            });
+            Key const kept = std::move(walked).expect("the walk gives the key of the value");
+            CRUCIBLE_FATAL_INVARIANT(count == 1 && kept == first && (generation_of(kept) & 1u) == 1u);
+            CRUCIBLE_FATAL_INVARIANT(map.remove(first).expect("the key is live") == 0x5EED);
+            CRUCIBLE_FATAL_INVARIANT(map.get(kept).is_none() && map.remove(kept).is_none() && map.size() == 0);
+            Key const second = map.insert(1).expect("the map has a free slot");
+            Key const third = map.insert(2).expect("the map has a free slot");
+            CRUCIBLE_FATAL_INVARIANT(index_of(second) != index_of(third) && map.size() == 2);
+            CRUCIBLE_FATAL_INVARIANT((generation_of(second) & 1u) == 1u && (generation_of(third) & 1u) == 1u);
+            CRUCIBLE_FATAL_INVARIANT(*map.get(second).expect("the key is live") == 1
+                                     && *map.get(third).expect("the key is live") == 2);
+        }).expect("the test starts a child");
+    ::fixy::process::ChildReport const report = ::fixy::process::wait(std::move(child)).expect("the child ends");
+    CRUCIBLE_FATAL_INVARIANT(report.is_exit_with(0));
 }
 
 // The slots never move, so a Ref of get names its value across each later
@@ -538,15 +588,6 @@ void test_refusals(::fixy::TestRunnerCtx const& test) {
         [] noexcept {
             auto map = mint_slot_map<int, HandleTag>(kAlloc, Capacity{2});
             static_cast<void>(map.insert(1).expect("the map has a free slot"));
-            static_cast<void>(*map.end());
-        },
-        ::foundation::core::TextView{
-            "foundation: fatal: a read or a step through the end cursor of a walk of a SlotMap"});
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            auto map = mint_slot_map<int, HandleTag>(kAlloc, Capacity{2});
-            static_cast<void>(map.insert(1).expect("the map has a free slot"));
             std::move(map).expect_empty("the map still holds one value");
         },
         ::foundation::core::TextView{"foundation: fatal: the map still holds one value"});
@@ -673,9 +714,13 @@ template <class Generation, std::uint32_t Capacity>
             }
         }
         CRUCIBLE_FATAL_INVARIANT(map.size() == live && map.is_empty() == (live == 0));
+        FixedList<Key, Capacity> walked;
+        map.for_each_key([&walked](Key const key) noexcept {
+            static_cast<void>(walked.append(key).expect("the map holds at most Capacity values"));
+        });
+        CRUCIBLE_FATAL_INVARIANT(walked.size() == live);
         std::uint32_t at = 0;
-        std::size_t walked = 0;
-        for (Key const key : map.keys()) {
+        for (Key const key : std::as_const(walked)) {
             while (!model.at(Index<Capacity>::check(at).expect("below the capacity")).is_live) {
                 ++at;
             }
@@ -683,9 +728,7 @@ template <class Generation, std::uint32_t Capacity>
             CRUCIBLE_FATAL_INVARIANT(index_of(key) == at && model_holds(key.word().raw()));
             CRUCIBLE_FATAL_INVARIANT(*map.get(key).expect("the key is live") == expected);
             ++at;
-            ++walked;
         }
-        CRUCIBLE_FATAL_INVARIANT(walked == live);
     }
     return retired;
 }
@@ -708,6 +751,7 @@ int main() {
     test_last_generation_retires_the_slot();
     test_each_key_has_a_live_generation();
     test_walk_in_slot_order();
+    test_key_of_a_walk_after_the_remove_of_its_value(test);
     test_ref_survives_inserts();
     test_over_aligned_values();
     test_each_value_ends_once_in_slot_order();
