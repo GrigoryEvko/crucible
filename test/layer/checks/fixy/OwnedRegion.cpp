@@ -42,17 +42,17 @@ static_assert(Slice<detail::owned_region_test_tag, 5, 8>::count == 8);
 static_assert(::foundation::permissions::has_permission_row(^^Slice<detail::owned_region_test_tag, 3, 4>),
               "a shard has its parent's row");
 
-static_assert(::foundation::permissions::can_split_into_pack_v<
+static_assert(::foundation::permissions::SplitsInto<
                   detail::owned_region_test_tag, Slice<detail::owned_region_test_tag, 0, 4>,
                   Slice<detail::owned_region_test_tag, 1, 4>, Slice<detail::owned_region_test_tag, 2, 4>,
                   Slice<detail::owned_region_test_tag, 3, 4>>,
-              "Slice<Parent, 0..N-1, N> must auto-specialize can_split_into_pack");
-static_assert(::foundation::permissions::well_authored_split_pack_v<detail::owned_region_test_tag,
-                                                                    Slice<detail::owned_region_test_tag, 0, 1>>,
-              "Slice<Parent, 0..N-1, N> must ship the authoring witness beside the manifest");
-static_assert(!::foundation::permissions::well_authored_split_pack_v<detail::owned_region_test_tag,
-                                                                     Slice<detail::owned_region_test_tag, 0, 2>>,
-              "one shard of a split of two is no split of the parent");
+              "the shards 0 to N - 1 of a split of N are a split of the parent");
+static_assert(
+    ::foundation::permissions::SplitsInto<detail::owned_region_test_tag, Slice<detail::owned_region_test_tag, 0, 1>>,
+    "one shard of a split of one is a split of the parent");
+static_assert(
+    !::foundation::permissions::SplitsInto<detail::owned_region_test_tag, Slice<detail::owned_region_test_tag, 0, 2>>,
+    "one shard of a split of two is no split of the parent");
 
 namespace detail::owned_region_self_test {
 

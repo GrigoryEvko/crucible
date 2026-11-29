@@ -732,6 +732,46 @@ template <typename... Args>
 using perm_tags_t =
     decltype(perm_tags_<Args...>(std::make_index_sequence<sizeof...(Args) - leading_ctx_count({^^Args...})>{}));
 
+// The same tags as the arguments of a split_into, for the refusal of a
+// combine.  Only the decltype of perm_children_t names perm_children_.
+template <typename... Args, std::size_t... Is>
+consteval auto perm_children_(std::index_sequence<Is...>) noexcept
+    -> split_into<perm_tag_t<Args...[Is + leading_ctx_count({^^Args...})]>...> {
+    return {};
+}
+
+template <typename... Args>
+using perm_children_t =
+    decltype(perm_children_<Args...>(std::make_index_sequence<sizeof...(Args) - leading_ctx_count({^^Args...})>{}));
+
+// The refusal of a split or a combine whose tags are no split of the parent.
+// Each assertion names one cause, so the diagnostic says what the tags must
+// state.  Only a refused mint instantiates it.  When the relation SplitsInto
+// does not hold, one assertion or more fails: a pack with a shard fails the
+// first one, and a pack with no shard fails the second or the third.
+template <typename Parent, typename... Children>
+consteval void refuse_split_() noexcept {
+    if constexpr ((::foundation::reflect::IsInstanceOf<Children, ^^Slice> || ...)) {
+        static_assert(SlicesOf<Parent, Children...>,
+                      "a split of a permission: the shards are not the full set of one split of the parent.  A "
+                      "split and a combine take each shard from 0 to Count - 1, in order, of one parent, one count "
+                      "and one split name.");
+    } else {
+        static_assert(sizeof...(Children) > 0 && StatesChildren<Parent, Children...>,
+                      "a split of a permission: the parent tag does not state these children, in this order.  "
+                      "Write `using permission_split = split_into<Children...>;` in the parent tag.");
+        static_assert((StatesParent<Children, Parent> && ...),
+                      "a split of a permission: a child tag does not state this parent.  Write `using "
+                      "permission_parent = Parent;` in each child tag.");
+    }
+}
+
+// The same refusal for the children of a split_into.
+template <typename Parent, typename... Children>
+consteval void refuse_split_of_(split_into<Children...> /*children*/) noexcept {
+    refuse_split_<Parent, Children...>();
+}
+
 // The brand of the first permission past the leading contexts.
 template <typename... Args>
 using first_perm_brand_t = perm_brand_t<Args...[leading_ctx_count({^^Args...})]>;
@@ -1382,19 +1422,14 @@ mint_permission_split(Args&&...) noexcept {
                       "only valid when parent and child permission rows are Row<>.  Use "
                       "the ctx-bound split overload for row-bearing permission tags.");
     }
-    static_assert(can_split_into_v<In, L, R>, "mint_permission_split<L, R>(Permission<In>&&) requires "
-                                              "can_split_into<In, L, R>::value to be specialized true.  "
-                                              "Declare the split in the same TU that defines the tags.");
-    static_assert(has_split_authoring_witness_v<In, L, R>, "can_split_into<In, L, R> is true but the accompanying "
-                                                           "has_split_authoring_witness<In, L, R> specialization "
-                                                           "is missing.  Every legitimate split ships the witness in "
-                                                           "the same TU as the trait.  Add `template <> struct "
-                                                           "has_split_authoring_witness<In, L, R> : "
-                                                           "std::true_type {};` next to the can_split_into "
-                                                           "specialization.");
+    // The tags are a split of the parent (SplitsInto).  A split that the four
+    // traits state passes too.
+    if constexpr (!(SplitsInto<In, L, R> || well_authored_split_v<In, L, R>)) {
+        detail::refuse_split_<In, L, R>();
+    }
     static_assert(tags_are_distinct({^^L, ^^R}), "mint_permission_split<L, R> requires L and R to be "
-                                                 "DISTINCT region tags.  A manifest declaring "
-                                                 "can_split_into<In, A, A> would mint two Permission<A> from one "
+                                                 "DISTINCT region tags.  A split that names one tag two times "
+                                                 "would mint two Permission<A> from one "
                                                  "parent — two linear tokens for the SAME region, aliasing "
                                                  "the very disjointness the CSL frame rule proves.");
     return ::foundation::core::Record<Permission<L, Brand>, Permission<R, Brand>>{
@@ -1432,11 +1467,11 @@ template <typename In, typename... Args>
                       "mint_permission_combine<In>(Permission<L>&&, Permission<R>&&) "
                       "without ExecCtx is only valid for Row<> permission tags.");
     }
-    static_assert(can_split_into_v<In, L, R>, "mint_permission_combine<In>(Permission<L>&&, Permission<R>&&) "
-                                              "requires can_split_into<In, L, R>::value true.");
-    static_assert(has_split_authoring_witness_v<In, L, R>, "has_split_authoring_witness<In, L, R> missing for "
-                                                           "combine; declare it next to the can_split_into "
-                                                           "specialization.");
+    // The tags are a split of the parent (SplitsInto).  A split that the four
+    // traits state passes too.
+    if constexpr (!(SplitsInto<In, L, R> || well_authored_split_v<In, L, R>)) {
+        detail::refuse_split_<In, L, R>();
+    }
     static_assert(tags_are_distinct({^^L, ^^R}), "mint_permission_combine<In> requires L and R to be DISTINCT "
                                                  "region tags.  Two tokens of one tag folded into a parent "
                                                  "would need two owners of one region, and the split of the "
@@ -1471,15 +1506,14 @@ template <typename... Children, typename... Args>
                       "is only valid when every permission row is Row<>.  Use the ctx-bound "
                       "split_n overload for row-bearing permission tags.");
     }
-    static_assert(can_split_into_pack_v<In, Children...>, "mint_permission_split_n<Children...>(Permission<In>&&) "
-                                                          "requires can_split_into_pack<In, Children...>::value true.");
-    static_assert(has_split_pack_authoring_witness_v<In, Children...>,
-                  "has_split_pack_authoring_witness<In, Children...> "
-                  "missing; declare it next to the can_split_into_pack "
-                  "specialization in the same TU.");
+    // The tags are a split of the parent (SplitsInto).  A split that the four
+    // traits state passes too.
+    if constexpr (!(SplitsInto<In, Children...> || well_authored_split_pack_v<In, Children...>)) {
+        detail::refuse_split_<In, Children...>();
+    }
     static_assert(tags_are_distinct({^^Children...}), "mint_permission_split_n<Children...> requires the "
-                                                      "child tags to be PAIRWISE DISTINCT.  A manifest declaring "
-                                                      "can_split_into_pack<In, A, A, ...> would mint two Permission<A> "
+                                                      "child tags to be PAIRWISE DISTINCT.  A split that names "
+                                                      "one tag two times would mint two Permission<A> "
                                                       "from one parent — aliasing the same region across the "
                                                       "disjoint children the CSL frame rule promises.");
     return ::foundation::core::Record<Permission<Children, Brand>...>{Permission<Children, Brand>{perm_mint_key{}}...};
@@ -1495,8 +1529,7 @@ namespace detail {
 struct combine_n_manifest {
     bool rows_declared = false;
     bool rows_empty = false;
-    bool declared = false;
-    bool witnessed = false;
+    bool is_split = false;
     bool distinct = false;
 };
 
@@ -1519,12 +1552,15 @@ struct combine_n_manifest {
             if (!permission_row_empty(*tag)) break;
         }
     }
+    // The tags are a split of the parent (SplitsInto).  A split that the four
+    // traits state passes too.
+    const bool is_split =
+        std::meta::extract<bool>(std::meta::substitute(^^SplitsInto, manifest_arguments))
+        || std::meta::extract<bool>(std::meta::substitute(^^well_authored_split_pack_v, manifest_arguments));
     return combine_n_manifest{
         .rows_declared = rows.declared,
         .rows_empty = rows.empty,
-        .declared = std::meta::extract<bool>(std::meta::substitute(^^can_split_into_pack_v, manifest_arguments)),
-        .witnessed =
-            std::meta::extract<bool>(std::meta::substitute(^^has_split_pack_authoring_witness_v, manifest_arguments)),
+        .is_split = is_split,
         .distinct = tags_are_distinct_(children),
     };
 }
@@ -1554,14 +1590,9 @@ mint_permission_combine_n(Args&&...) noexcept {
     static_assert(!manifest.rows_declared || detail::leading_ctx_count({^^Args...}) != 0 || manifest.rows_empty,
                   "mint_permission_combine_n<Parent, Children...>(...) without ExecCtx "
                   "is only valid when every permission row is Row<>.");
-    static_assert(manifest.declared, "mint_permission_combine_n<Parent, Children...>("
-                                     "Permission<Children>&&...) requires "
-                                     "can_split_into_pack<Parent, Children...>::value true.  "
-                                     "The combine call must mirror the prior split_n; "
-                                     "declare the manifest in the same TU as the tags.");
-    static_assert(manifest.witnessed, "has_split_pack_authoring_witness<Parent, Children...> "
-                                      "missing for combine_n; declare next to the "
-                                      "can_split_into_pack specialization.");
+    if constexpr (!manifest.is_split) {
+        detail::refuse_split_of_<Parent>(detail::perm_children_t<Args...>{});
+    }
     static_assert(manifest.distinct, "mint_permission_combine_n<Parent, Children...> "
                                      "requires the child tags to be PAIRWISE DISTINCT — folding "
                                      "two Permission<A> back into one parent would require two "

@@ -1,6 +1,7 @@
 // The fork hands each body one child token, and the children must be
-// a declared partition of the parent.  No can_split_into_pack<Whole, Left,
-// Right> is declared here, so the fork's fit concept is not satisfied.
+// a stated split of the parent.  No tag here states a split: Whole names
+// no child, and Left and Right name no parent.  So the fork's fit concept
+// is not satisfied.
 
 #include <fixy/concurrent/PermissionFork.h>
 #include <foundation/effects/Ctx.h>

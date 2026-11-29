@@ -33,7 +33,7 @@ namespace test_owned_region {
 using ::fixy::OwnedRegion;
 using ::fixy::Slice;
 using ::fixy::TestRunnerCtx;
-using ::foundation::permissions::can_split_into_pack_v;
+using ::foundation::permissions::SplitsInto;
 using ::foundation::permissions::mint_permission_root;
 
 struct DataA {

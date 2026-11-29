@@ -8475,7 +8475,8 @@ fixy_neg_compile_test(neg_futex_deadline_of_another_clock
 fixy_neg_compile_test(neg_permission_fork_pack_does_not_partition
   "constraints not satisfied"
   "satisfaction of .CtxFitsPermissionFork<Ctx, Parent, Children \\.\\.\\.>."
-  "can_split_into_pack_v<Parent, Children \\.\\.\\.>.*evaluated to .false.")
+  "satisfaction of .CtxFitsPermissionForkInline<Ctx, Parent, Children \\.\\.\\.>."
+  "no operand of the disjunction is satisfied")
 fixy_neg_compile_test(neg_permission_fork_without_bg
   "constraints not satisfied"
   "satisfaction of .CtxFitsPermissionFork<Ctx, Parent, Children \\.\\.\\.>."
@@ -8928,13 +8929,11 @@ fixy_neg_compile_test(neg_disjoint_split_refuses_spelled_name
 # A shard names the count of its split.  One shard of a split of two does
 # not combine into the parent, and a split does not give one shard of two.
 fixy_neg_compile_test(neg_slice_combine_of_the_first_shard_alone
-  "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.>\\(Permission<Children>&&\\.\\.\\.\\) requires can_split_into_pack"
-  "static assertion failed: has_split_pack_authoring_witness<Parent, Children\\.\\.\\.> missing for combine_n"
+  "static assertion failed: a split of a permission: the shards are not the full set of one split of the parent"
   "Parent = .anonymous.::Whole. Args = .Permission<Slice<.anonymous.::Whole, 0, 2, .anonymous.::Name>, ")
 fixy_neg_compile_test(neg_slice_split_into_a_part_of_the_shards
-  "static assertion failed: mint_permission_split_n<Children\\.\\.\\.>\\(Permission<In>&&\\) requires can_split_into_pack"
-  "static assertion failed: has_split_pack_authoring_witness<In, Children\\.\\.\\.> missing"
-  "can_split_into_pack_v<.anonymous.::Whole, foundation::permissions::Slice<.anonymous.::Whole, 0, 2, .anonymous.::Name> >. evaluates to false")
+  "static assertion failed: a split of a permission: the shards are not the full set of one split of the parent"
+  "refuse_split_\\(\\) .with Parent = .anonymous.::Whole. Children = \\{foundation::permissions::Slice<.anonymous.::Whole, 0, 2, .anonymous.::Name>\\}")
 
 # ── The row hash reaches every wrapper ────────────────────────────────
 #

@@ -5,5 +5,4 @@
 # A crucible header joins when it opens a namespace of foundation or fixy, or when it names a macro
 # of foundation or fixy whose body opens a namespace.  Each foundation and fixy header joins too.
 set(CRUCIBLE_WALK_HEADERS
-    crucible/PermissionedMetaLog.h
 )

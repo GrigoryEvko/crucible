@@ -177,8 +177,10 @@ enum class ChannelForm : std::uint8_t {
     lanes = 2,
 };
 
-// The triple is specialized for splitting at the foot of this file, so a user
-// tag takes no per-tag boilerplate.
+// The triple states its split in its own members: the whole names the
+// producer and the consumer, and each of the two names the whole (the split
+// statement of foundation/permissions/Permission.h).  So a user tag takes no
+// per-tag boilerplate.
 //
 // A ring is memory the process already owns, so a touch of it through either
 // endpoint incurs no effect: the three tags declare the empty row.  They are
@@ -186,16 +188,24 @@ enum class ChannelForm : std::uint8_t {
 namespace channel_tag {
 
 template <ChannelForm Form, typename UserTag>
+struct Producer;
+template <ChannelForm Form, typename UserTag>
+struct Consumer;
+
+template <ChannelForm Form, typename UserTag>
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Producer<Form, UserTag>, Consumer<Form, UserTag>>;
 };
 template <ChannelForm Form, typename UserTag>
 struct Producer {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole<Form, UserTag>;
 };
 template <ChannelForm Form, typename UserTag>
 struct Consumer {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole<Form, UserTag>;
 };
 
 }  // namespace channel_tag
@@ -1905,32 +1915,3 @@ struct WitnessBrand {};
 }  // namespace drain_claim_witness
 
 }  // namespace fixy::concurrent
-
-// Both the binary and the variadic split forms are specialized, so a caller
-// can reach for either one.  The authoring witnesses are deliberately
-// redundant: a forged can_split_into alone is caught by the missing witness
-// beside it.
-
-namespace foundation::permissions {
-
-template <::fixy::concurrent::ChannelForm Form, typename UserTag>
-struct can_split_into<::fixy::concurrent::channel_tag::Whole<Form, UserTag>,
-                      ::fixy::concurrent::channel_tag::Producer<Form, UserTag>,
-                      ::fixy::concurrent::channel_tag::Consumer<Form, UserTag>> : std::true_type {};
-
-template <::fixy::concurrent::ChannelForm Form, typename UserTag>
-struct can_split_into_pack<::fixy::concurrent::channel_tag::Whole<Form, UserTag>,
-                           ::fixy::concurrent::channel_tag::Producer<Form, UserTag>,
-                           ::fixy::concurrent::channel_tag::Consumer<Form, UserTag>> : std::true_type {};
-
-template <::fixy::concurrent::ChannelForm Form, typename UserTag>
-struct has_split_authoring_witness<::fixy::concurrent::channel_tag::Whole<Form, UserTag>,
-                                   ::fixy::concurrent::channel_tag::Producer<Form, UserTag>,
-                                   ::fixy::concurrent::channel_tag::Consumer<Form, UserTag>> : std::true_type {};
-
-template <::fixy::concurrent::ChannelForm Form, typename UserTag>
-struct has_split_pack_authoring_witness<::fixy::concurrent::channel_tag::Whole<Form, UserTag>,
-                                        ::fixy::concurrent::channel_tag::Producer<Form, UserTag>,
-                                        ::fixy::concurrent::channel_tag::Consumer<Form, UserTag>> : std::true_type {};
-
-}  // namespace foundation::permissions

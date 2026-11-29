@@ -1,41 +1,37 @@
 // Negative-compile test. This file must fail to compile.
 //
-// A combine needs the manifest and its authoring witness, as a split
-// does.  The manifest for Other here is written alone, far from the
-// tags, with no witness beside it, and the witness check in the body of
-// the combine refuses it.
+// A child states one parent.  Other names Left and Right as its children,
+// as the author of a parent of a different file can write it.  Left and
+// Right name Whole.  So the halves of a split of Whole do not combine into
+// Other.
 //
-// Expected diagnostic: the static_assert in mint_permission_combine that
-// asks for has_split_authoring_witness.
+// Expected diagnostic: the assertion of the refusal of a split that asks for
+// the statement of each child.
 
 #include <foundation/permissions/Permission.h>
 
-#include <type_traits>
 #include <utility>
 
 namespace {
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Other {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into<Whole, Left, Right> : std::true_type {};
-template <>
-struct has_split_authoring_witness<Whole, Left, Right> : std::true_type {};
-template <>
-struct can_split_into<Other, Left, Right> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     namespace perm = ::foundation::permissions;

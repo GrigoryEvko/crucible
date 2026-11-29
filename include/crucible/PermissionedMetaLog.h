@@ -52,19 +52,31 @@ namespace crucible {
 
 // The log is memory that the process already owns, so an endpoint that
 // touches it incurs no effect: the three tags declare the empty row.
+//
+// The triple states its split in its own members: the whole names the
+// producer and the consumer, and each of the two names the whole (the split
+// statement of foundation/permissions/Permission.h).
 namespace metalog_tag {
+
+template <typename UserTag>
+struct Producer;
+template <typename UserTag>
+struct Consumer;
 
 template <typename UserTag>
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Producer<UserTag>, Consumer<UserTag>>;
 };
 template <typename UserTag>
 struct Producer {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole<UserTag>;
 };
 template <typename UserTag>
 struct Consumer {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole<UserTag>;
 };
 
 }  // namespace metalog_tag
@@ -490,29 +502,3 @@ using permissioned_metalog_t = PermissionedMetaLog<typename detail::metalog_root
                                                    typename detail::metalog_root_parts<Root>::brand>;
 
 }  // namespace crucible
-
-// Both the binary and the variadic split forms are specialized, so a caller
-// can reach for either one.  The authoring witnesses are deliberately
-// redundant: a forged can_split_into alone is caught by the missing witness
-// beside it.
-
-namespace foundation::permissions {
-
-template <typename UserTag>
-struct can_split_into<::crucible::metalog_tag::Whole<UserTag>, ::crucible::metalog_tag::Producer<UserTag>,
-                      ::crucible::metalog_tag::Consumer<UserTag>> : std::true_type {};
-
-template <typename UserTag>
-struct can_split_into_pack<::crucible::metalog_tag::Whole<UserTag>, ::crucible::metalog_tag::Producer<UserTag>,
-                           ::crucible::metalog_tag::Consumer<UserTag>> : std::true_type {};
-
-template <typename UserTag>
-struct has_split_authoring_witness<::crucible::metalog_tag::Whole<UserTag>, ::crucible::metalog_tag::Producer<UserTag>,
-                                   ::crucible::metalog_tag::Consumer<UserTag>> : std::true_type {};
-
-template <typename UserTag>
-struct has_split_pack_authoring_witness<::crucible::metalog_tag::Whole<UserTag>,
-                                        ::crucible::metalog_tag::Producer<UserTag>,
-                                        ::crucible::metalog_tag::Consumer<UserTag>> : std::true_type {};
-
-}  // namespace foundation::permissions

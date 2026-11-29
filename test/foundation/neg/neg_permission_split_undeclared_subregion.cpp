@@ -1,6 +1,11 @@
-// A split is only as sound as its manifest.  No can_split_into<Whole,
-// Left, Right> is declared here, so the token split refuses to mint
-// two subregion tokens out of the parent.
+// Negative-compile test. This file must fail to compile.
+//
+// A split is only as sound as its statement.  No tag here states a split:
+// Whole names no child, and Left and Right name no parent.  So the token
+// split refuses to mint two subregion tokens out of the parent.
+//
+// Expected diagnostic: the two assertions of the refusal of a split, one for
+// the parent and one for the children.
 
 #include <foundation/permissions/Permission.h>
 

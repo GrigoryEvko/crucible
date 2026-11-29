@@ -1185,12 +1185,31 @@ crucible_contract_ignore_target(test_read_view_ignore)
 # still succeeds is a row of the shrink-only ledger in the file.
 foundation_test(test_read_view_escape_attacks)
 
-# A token split into subregions that no can_split_into manifest declares.
-# The location regex proves the rejection came from the split's own
-# static_assert in Permission.h.
+# A token split into subregions that no tag states as a split.  The
+# location regex proves the rejection came from the refusal of a split in
+# Permission.h.
 foundation_neg_compile_test(neg_permission_split_undeclared_subregion
-  "static assertion failed"
-  "foundation/permissions/Permission\\.h:[0-9]+:[0-9]+: error: static assertion failed: mint_permission_split<L, R>\\(Permission<In>&&\\) requires can_split_into<In, L, R>::value")
+  "foundation/permissions/Permission\\.h:[0-9]+:[0-9]+: error: static assertion failed: a split of a permission: the parent tag does not state these children"
+  "static assertion failed: a split of a permission: a child tag does not state this parent"
+  "refuse_split_\\(\\) .with Parent = .anonymous.::Whole. Children = \\{.anonymous.::Left, .anonymous.::Right\\}")
+
+# The forge of a split and the shards (the split statement of
+# foundation/permissions/Permission.h).  A class that states a parent of a
+# different owner is no child of it, and a class that states the members of
+# a shard is no shard.  A set of shards with an index past the count, or of
+# two split names, is no split.
+foundation_neg_compile_test(neg_permission_combine_of_a_forged_child
+  "static assertion failed: a split of a permission: the parent tag does not state these children"
+  "refuse_split_\\(\\) .with Parent = owner::Victim. Children = \\{.anonymous.::Forged\\}")
+foundation_neg_compile_test(neg_slice_combine_of_a_class_that_is_no_shard
+  "static assertion failed: a split of a permission: the parent tag does not state these children"
+  "refuse_split_\\(\\) .with Parent = owner::Victim. Children = \\{.anonymous.::Lookalike\\}")
+foundation_neg_compile_test(neg_slice_split_with_an_index_past_the_count
+  "static assertion failed: a split of a permission: the shards are not the full set of one split of the parent"
+  "Slice<.anonymous.::Whole, 2, 2, .anonymous.::Name>")
+foundation_neg_compile_test(neg_slice_split_into_shards_of_two_names
+  "static assertion failed: a split of a permission: the shards are not the full set of one split of the parent"
+  "Slice<.anonymous.::Whole, 1, 2, .anonymous.::Second>")
 
 # A union of two permission sets that share a tag.  The location regex
 # proves the refusal came from the union alias in PermSet.h.
@@ -1208,9 +1227,10 @@ foundation_neg_compile_test(neg_permission_fork_parent_row_not_admitted
 foundation_neg_compile_test(neg_permission_fork_child_row_not_admitted
   "constraints not satisfied"
   "\\(CtxAdmitsPermission<Children, Ctx> && \\.\\.\\.\\)")
-foundation_neg_compile_test(neg_permission_fork_split_witness_missing
+foundation_neg_compile_test(neg_permission_fork_child_does_not_state_the_parent
   "constraints not satisfied"
-  "has_split_pack_authoring_witness_v<Parent, Children \\.\\.\\.>.*evaluated to .false.")
+  "satisfaction of .CtxFitsPermissionForkInline<Ctx, Parent, Children \\.\\.\\.>."
+  "no operand of the disjunction is satisfied")
 foundation_neg_compile_test(neg_permission_fork_body_may_throw
   "constraints not satisfied"
   "each_body_takes_its_child\\(.*\\^\\^ std::tuple<Callables \\.\\.\\.>\\) \\[with .*evaluated to .false.")
@@ -1809,9 +1829,9 @@ foundation_neg_compile_test(neg_permission_split_without_ctx_refuses_row
   "static assertion failed: mint_permission_split<L, R>\\(Permission<In>&&\\) without ExecCtx is only valid"
   "mint_permission_split\\(Args&& \\.\\.\\.\\) .with L = .anonymous.::Left. R = .anonymous.::Right. Args = \\{Permission<.anonymous.::Whole, "
   "foundation::permissions::permission_row_empty\\(\\^\\^.anonymous.::Left\\)\\) && foundation::permissions::permission_row_empty\\(\\^\\^.anonymous.::Right\\)\\)\\). evaluates to false")
-foundation_neg_compile_test(neg_permission_split_witness_missing
-  "static assertion failed: can_split_into<In, L, R> is true but the accompanying has_split_authoring_witness"
-  "has_split_authoring_witness_v<.anonymous.::Whole, .anonymous.::Left, .anonymous.::Right>. evaluates to false")
+foundation_neg_compile_test(neg_permission_split_child_does_not_state_the_parent
+  "static assertion failed: a split of a permission: a child tag does not state this parent"
+  "refuse_split_\\(\\) .with Parent = .anonymous.::Whole. Children = \\{.anonymous.::Left, .anonymous.::Right\\}")
 foundation_neg_compile_test(neg_permission_split_duplicate_child
   "static assertion failed: mint_permission_split<L, R> requires L and R to be DISTINCT region tags"
   "foundation::permissions::tags_are_distinct\\(std::initializer_list<std::meta::info>\\{.*\\{\\^\\^.anonymous.::Half, \\^\\^.anonymous.::Half\\}.*\\). evaluates to false")
@@ -1821,14 +1841,16 @@ foundation_neg_compile_test(neg_permission_combine_child_row_undeclared
 foundation_neg_compile_test(neg_permission_combine_without_ctx_refuses_row
   "static assertion failed: mint_permission_combine<In>\\(Permission<L>&&, Permission<R>&&\\) without ExecCtx is only valid"
   "mint_permission_combine\\(Args&& \\.\\.\\.\\) \\[with In = .anonymous.::Whole")
-# The manifest check and the witness check each refuse a forger who
-# wrote only the other trait.
+# The halves of a split of one parent do not combine into a second parent:
+# a parent that names no child, and a parent that names the children of the
+# first one.
 foundation_neg_compile_test(neg_permission_combine_undeclared_parent
-  "static assertion failed: mint_permission_combine<In>\\(Permission<L>&&, Permission<R>&&\\) requires can_split_into"
-  "can_split_into_v<.anonymous.::Other, .anonymous.::Left, .anonymous.::Right>. evaluates to false")
-foundation_neg_compile_test(neg_permission_combine_witness_missing
-  "static assertion failed: has_split_authoring_witness<In, L, R> missing for combine"
-  "has_split_authoring_witness_v<.anonymous.::Other, .anonymous.::Left, .anonymous.::Right>. evaluates to false")
+  "static assertion failed: a split of a permission: the parent tag does not state these children"
+  "static assertion failed: a split of a permission: a child tag does not state this parent"
+  "refuse_split_\\(\\) .with Parent = .anonymous.::Other. Children = \\{.anonymous.::Left, .anonymous.::Right\\}")
+foundation_neg_compile_test(neg_permission_combine_into_a_second_parent
+  "static assertion failed: a split of a permission: a child tag does not state this parent"
+  "refuse_split_\\(\\) .with Parent = .anonymous.::Other. Children = \\{.anonymous.::Left, .anonymous.::Right\\}")
 # A brand names a mint site, so two root mints through one site are two
 # tokens of one tag that the brand agreement admits.  The distinctness
 # check of the binary combine refuses them, in the form with no context
@@ -1850,11 +1872,11 @@ foundation_neg_compile_test(neg_permission_split_n_without_ctx_refuses_row
   "mint_permission_split_n\\(Args&& \\.\\.\\.\\) .with Children = \\{.anonymous.::Left, .anonymous.::Right\\}. Args = \\{Permission<.anonymous.::Whole, "
   "foundation::permissions::permission_row_empty\\(\\^\\^.anonymous.::Left\\) && foundation::permissions::permission_row_empty\\(\\^\\^.anonymous.::Right\\)\\)\\)\\). evaluates to false")
 foundation_neg_compile_test(neg_permission_split_n_undeclared_pack
-  "static assertion failed: mint_permission_split_n<Children\\.\\.\\.>\\(Permission<In>&&\\) requires can_split_into_pack"
-  "can_split_into_pack_v<.anonymous.::Whole, .anonymous.::Left, .anonymous.::Right>. evaluates to false")
-foundation_neg_compile_test(neg_permission_split_n_witness_missing
-  "static assertion failed: has_split_pack_authoring_witness<In, Children\\.\\.\\.> missing"
-  "has_split_pack_authoring_witness_v<.anonymous.::Whole, .anonymous.::Left, .anonymous.::Right>. evaluates to false")
+  "static assertion failed: a split of a permission: the parent tag does not state these children"
+  "refuse_split_\\(\\) .with Parent = .anonymous.::Whole. Children = \\{.anonymous.::Left, .anonymous.::Right\\}")
+foundation_neg_compile_test(neg_permission_split_n_order_of_children_differs
+  "static assertion failed: a split of a permission: the parent tag does not state these children"
+  "refuse_split_\\(\\) .with Parent = .anonymous.::Whole. Children = \\{.anonymous.::Right, .anonymous.::Left\\}")
 foundation_neg_compile_test(neg_permission_split_n_duplicate_child
   "static assertion failed: mint_permission_split_n<Children\\.\\.\\.> requires the child tags to be PAIRWISE DISTINCT"
   "foundation::permissions::tags_are_distinct\\(std::initializer_list<std::meta::info>\\{.*\\{\\^\\^.anonymous.::Half, \\^\\^.anonymous.::Half\\}.*\\). evaluates to false")
@@ -1867,13 +1889,14 @@ foundation_neg_compile_test(neg_permission_combine_n_without_ctx_refuses_row
   "mint_permission_combine_n\\(Args&& \\.\\.\\.\\) .with Parent = .anonymous.::Whole. Args = \\{Permission<.anonymous.::Left, "
   "\\(\\(\\(!\\(bool\\)manifest.foundation::permissions::detail::combine_n_manifest::rows_declared\\) \\|\\| ")
 foundation_neg_compile_test(neg_permission_combine_n_undeclared_parent
-  "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.>\\(Permission<Children>&&\\.\\.\\.\\) requires can_split_into_pack"
+  "static assertion failed: a split of a permission: the parent tag does not state these children"
+  "static assertion failed: a split of a permission: a child tag does not state this parent"
   "mint_permission_combine_n\\(Args&& \\.\\.\\.\\) .with Parent = .anonymous.::Other. Args = \\{Permission<.anonymous.::Left, "
-  "manifest.foundation::permissions::detail::combine_n_manifest::declared. evaluates to false")
-foundation_neg_compile_test(neg_permission_combine_n_witness_missing
-  "static assertion failed: has_split_pack_authoring_witness<Parent, Children\\.\\.\\.> missing for combine_n"
-  "mint_permission_combine_n\\(Args&& \\.\\.\\.\\) .with Parent = .anonymous.::Other. Args = \\{Permission<.anonymous.::Left, "
-  "manifest.foundation::permissions::detail::combine_n_manifest::witnessed. evaluates to false")
+  "refuse_split_\\(\\) .with Parent = .anonymous.::Other. Children = \\{.anonymous.::Left, .anonymous.::Right\\}")
+foundation_neg_compile_test(neg_permission_combine_n_count_of_children_differs
+  "static assertion failed: a split of a permission: the parent tag does not state these children"
+  "mint_permission_combine_n\\(Args&& \\.\\.\\.\\) .with Parent = .anonymous.::Whole. Args = \\{Permission<.anonymous.::Left, "
+  "refuse_split_\\(\\) .with Parent = .anonymous.::Whole. Children = \\{.anonymous.::Left, .anonymous.::Middle\\}")
 foundation_neg_compile_test(neg_permission_combine_n_children_of_two_regions
   "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.>\\(\\.\\.\\.\\): the children carry different brands"
   "detail::perm_brands_agree\\(std::initializer_list<std::meta::info>\\{.*\\^\\^foundation::permissions::Permission<.anonymous.::Left")

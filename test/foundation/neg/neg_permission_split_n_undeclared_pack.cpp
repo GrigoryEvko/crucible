@@ -1,18 +1,16 @@
 // Negative-compile test. This file must fail to compile.
 //
-// An n-ary split hands out one token per child, so a manifest must say
-// that the parent splits into exactly those children.  Only the
-// authoring witness is written for this pack, as a forger who knew one
-// of the two traits would write it.  The fit concept of the token form
-// reads no manifest, so the manifest check in the body of split_n is
-// what refuses the call.
+// An n-ary split hands out one token per child, so the parent must state
+// exactly those children.  Left and Right name Whole as their parent, as the
+// author of a child of a different file can write it.  Whole names no child.
+// The fit concept of the token form reads no statement, so the check in the
+// body of split_n is what refuses the call.
 //
-// Expected diagnostic: the static_assert in mint_permission_split_n that
-// asks for can_split_into_pack.
+// Expected diagnostic: the assertion of the refusal of a split that asks for
+// the statement of the parent.
 
 #include <foundation/permissions/Permission.h>
 
-#include <type_traits>
 #include <utility>
 
 namespace {
@@ -21,16 +19,13 @@ struct Whole {
 };
 struct Left {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct has_split_pack_authoring_witness<Whole, Left, Right> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     namespace perm = ::foundation::permissions;

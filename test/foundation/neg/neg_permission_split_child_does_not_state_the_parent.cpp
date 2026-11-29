@@ -1,34 +1,32 @@
 // Negative-compile test. This file must fail to compile.
 //
-// A split needs two traits declared together: the manifest that says the
-// parent splits into the two children, and the authoring witness beside
-// it.  A forged manifest written alone, far from the tags, lacks the
-// witness, and the witness check in the body of the split refuses it.
+// A split statement is two statements: the parent names its children, and
+// each child names its parent.  Whole names Left and Right here, as the
+// author of a parent of a different file can write it.  Right names no
+// parent, so Whole does not take it.
 //
-// Expected diagnostic: the static_assert in mint_permission_split that
-// asks for has_split_authoring_witness.
+// Expected diagnostic: the assertion of the refusal of a split that asks for
+// the statement of each child.
 
 #include <foundation/permissions/Permission.h>
 
-#include <type_traits>
 #include <utility>
 
 namespace {
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = ::foundation::effects::Row<>;
 };
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into<Whole, Left, Right> : std::true_type {};
-}  // namespace foundation::permissions
 
 int main() {
     namespace perm = ::foundation::permissions;

@@ -246,6 +246,10 @@ inline constexpr std::meta::info open_templates[] = {
     ^^fp::has_split_authoring_witness,
     ^^fp::can_split_into_pack,
     ^^fp::has_split_pack_authoring_witness,
+    // The children of a split and the tag of a shard.  Each is a name with
+    // no object, and a token of a tag comes only from a mint.
+    ^^fp::split_into,
+    ^^fp::Slice,
     ^^fp::tag::FederatedPeer,
     ^^fp::detail::fork_pack_,
     ^^fp::detail::fork_result_,

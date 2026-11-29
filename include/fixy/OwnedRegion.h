@@ -211,27 +211,6 @@ template <std::size_t N, typename... Never, typename T, typename Tag, typename B
     requires(N > 0 && std::is_object_v<T>)
 [[nodiscard]] split_parts_t<T, Tag, Brand, SplitName, N> mint_split(OwnedRegion<T, Tag, Brand>&& region) noexcept;
 
-}  // namespace fixy
-
-namespace foundation::permissions {
-
-// The shards of one split are the children of the parent: each shard names
-// the count of the split, the pack holds that count of shards, and each index
-// is below the count.  The mints refuse a pack that names one shard two
-// times, so the pack holds each index from 0 to Count - 1.
-template <typename Parent, typename SplitName, std::size_t Count, std::size_t... Is>
-    requires(Count == sizeof...(Is) && ((Is < Count) && ...))
-struct can_split_into_pack<Parent, ::fixy::Slice<Parent, Is, Count, SplitName>...> : std::true_type {};
-
-// Specialize this witness in lockstep with the specialization above.
-template <typename Parent, typename SplitName, std::size_t Count, std::size_t... Is>
-    requires(Count == sizeof...(Is) && ((Is < Count) && ...))
-struct has_split_pack_authoring_witness<Parent, ::fixy::Slice<Parent, Is, Count, SplitName>...> : std::true_type {};
-
-}  // namespace foundation::permissions
-
-namespace fixy {
-
 // What adopt reads of an allocator is one member template:
 // alloc_array<T>(token, count) returning the View<T> of count elements.  The
 // door does not call the allocator for a zero count.  It ends the process when
@@ -443,7 +422,7 @@ public:
     // The inverse of split_into.  The receipt and every shard are
     // surrendered here, and the shards' Slice permissions are combined
     // back into the parent's.  mint_permission_combine_n checks that the
-    // shard tags mirror a declared can_split_into_pack and that every shard
+    // shard tags are the full set of one split (SlicesOf) and that every shard
     // carries this region's brand; the receipt adds what the shards
     // cannot say, which is that one split produced them and that this
     // rebuild is the only one that split authorizes.
