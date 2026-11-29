@@ -106,6 +106,8 @@
 #include <foundation/algebra/lattices/QttSemiring.h>
 #include <foundation/contracts/Armed.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/reflect/Instance.h>
 
 #include <concepts>
@@ -138,98 +140,6 @@ concept IsConsumeBound = std::same_as<decltype(Grade), ::foundation::algebra::la
                       && (Grade == ::foundation::algebra::lattices::QttGrade::One
                           || Grade == ::foundation::algebra::lattices::QttGrade::AtMostOne);
 
-// The reporter, out of line and cold so the checked build carries one
-// predictable branch on the hot path and nothing else.  The site string
-// is __PRETTY_FUNCTION__ from the caller, which names the grade and the
-// wrapped type, so the message identifies the wrapper rather than this
-// header.
-[[noreturn]] CRUCIBLE_COLD inline void fail_consume(const char* what, const char* site, int line) noexcept {
-    ::foundation::detail::fail_invariant(what, site, "include/fixy/Qtt.h", line);
-}
-
-// The consume state, carried as a base rather than a member so that
-// Qtt's own special members stay defaulted in both builds and the off
-// build keeps its trivial move and its trivial destructor.
-//
-// The base is what makes the two builds one body of code: every check
-// below is a call on the base, and the off base answers every call with
-// nothing.  Neither Qtt nor any caller reads
-// CRUCIBLE_QTT_TRACK_CONSUME, and the on arm is a template rather than
-// a preprocessor arm, so it is parsed in every build and cannot rot
-// behind a key nobody sets.
-template <auto Grade, class T, bool Tracked>
-    requires IsConsumeBound<Grade>
-class ConsumeTrackerImpl {
-protected:
-    // A wrapper that cannot see its own state answers that it is live,
-    // because an unchecked build must never refuse a legitimate use.
-    [[nodiscard]] static constexpr bool consume_live() noexcept { return true; }
-    static constexpr void mark_consumed(const char*, int) noexcept {}
-    static constexpr void require_live(const char*, const char*, int) noexcept {}
-    static constexpr void swap_consume_state(ConsumeTrackerImpl&) noexcept {}
-};
-
-template <auto Grade, class T>
-    requires IsConsumeBound<Grade>
-class ConsumeTrackerImpl<Grade, T, true> {
-protected:
-    constexpr ConsumeTrackerImpl() noexcept = default;
-
-    // A move carries the obligation across and leaves none behind, so
-    // the source's destructor is silent and a later use of the source
-    // is caught.
-    constexpr ConsumeTrackerImpl(ConsumeTrackerImpl&& other) noexcept : live_{other.live_} { other.live_ = false; }
-
-    // Assignment over a live wrapper ends that wrapper's obligation
-    // through T's move assignment, which discharges nothing.  It is the
-    // destructor case reached one line earlier.
-    constexpr ConsumeTrackerImpl& operator=(ConsumeTrackerImpl&& other) noexcept {
-        report_open_obligation_(__PRETTY_FUNCTION__, __LINE__);
-        live_ = other.live_;
-        other.live_ = false;
-        return *this;
-    }
-
-    ConsumeTrackerImpl(const ConsumeTrackerImpl&) = delete("a linearity token is not copyable");
-    ConsumeTrackerImpl& operator=(const ConsumeTrackerImpl&) = delete("a linearity token is not copyable");
-
-    constexpr ~ConsumeTrackerImpl() { report_open_obligation_(__PRETTY_FUNCTION__, __LINE__); }
-
-    [[nodiscard]] constexpr bool consume_live() const noexcept { return live_; }
-
-    constexpr void mark_consumed(const char* site, int line) noexcept {
-        require_live("consumed twice", site, line);
-        live_ = false;
-    }
-
-    constexpr void require_live(const char* what, const char* site, int line) const noexcept {
-        if (!live_) [[unlikely]]
-            fail_consume(what, site, line);
-    }
-
-    constexpr void swap_consume_state(ConsumeTrackerImpl& other) noexcept {
-        const bool mine = live_;
-        live_ = other.live_;
-        other.live_ = mine;
-    }
-
-private:
-    // Only the exactly-once grade owes a discharge.  An Affine value
-    // that is never consumed is a first-class outcome, so the check is
-    // the grade's and not the tracker's.
-    constexpr void report_open_obligation_(const char* site, int line) const noexcept {
-        if constexpr (Grade == ::foundation::algebra::lattices::QttGrade::One) {
-            if (live_) [[unlikely]]
-                fail_consume("linear obligation never discharged", site, line);
-        } else {
-            (void)site;
-            (void)line;
-        }
-    }
-
-    bool live_ = true;
-};
-
 // A tracked wrapper of T keeps its consume state in the niche of T (the
 // consume state).  Such a wrapper holds no bool beside T, and the base tracker
 // is the empty one.  The fact is a concept, because niche is an open template
@@ -237,8 +147,123 @@ private:
 template <class T>
 concept TracksInNiche = ::foundation::has_test_oracles && !::foundation::core::detail::UndeclaredNicheOf<T>;
 
+// The consume state, carried as a base rather than a member so that
+// Qtt's own special members stay defaulted in both builds and the off
+// build keeps its trivial move and its trivial destructor.
+//
+// The state is one bool in an OracleCell of foundation/core/Oracle.h.  The
+// cell holds the bool only with the test oracles, and only for a T that does
+// not keep the state in its niche.  Each other cell is empty, and so is the
+// tracker: its special members are then defaulted and trivial.  Each check
+// below is a call on the cell, and an empty cell answers each call with
+// nothing.  Neither Qtt nor any caller reads CRUCIBLE_QTT_TRACK_CONSUME, and
+// the tracked form is a template rather than a preprocessor arm, so it is
+// parsed in every build and cannot rot behind a key nobody sets.
+//
+// A report goes through report_oracle of foundation/core/Oracle.h, with the
+// kind of the fact and the site of the door of the wrapper.  The function of
+// the site is __PRETTY_FUNCTION__ of the door, which names the grade and the
+// wrapped type, so the report identifies the wrapper.
 template <auto Grade, class T>
-using ConsumeTracker = ConsumeTrackerImpl<Grade, T, ::foundation::has_test_oracles && !TracksInNiche<T>>;
+    requires IsConsumeBound<Grade>
+class ConsumeTracker {
+    using site_ = ::foundation::core::Site;
+    using oracle_kind_ = ::foundation::core::OracleKind;
+    using cell_ = ::foundation::core::OracleCell<bool, !TracksInNiche<T>>;
+
+    static constexpr bool is_tracked_ = cell_::is_checked;
+
+    // True while the wrapper owes its consume.
+    [[no_unique_address]] cell_ live_{true};
+
+protected:
+    constexpr ConsumeTracker() noexcept = default;
+
+    ConsumeTracker(ConsumeTracker&&)
+        requires(!is_tracked_)
+    = default;
+
+    // A move carries the obligation across and leaves none behind, so
+    // the source's destructor is silent and a later use of the source
+    // is caught.
+    constexpr ConsumeTracker(ConsumeTracker&& other) noexcept
+        requires is_tracked_
+        : live_{other.live_} {
+        other.mark_spent_();
+    }
+
+    ConsumeTracker& operator=(ConsumeTracker&&)
+        requires(!is_tracked_)
+    = default;
+
+    // Assignment over a live wrapper ends that wrapper's obligation
+    // through T's move assignment, which discharges nothing.  It is the
+    // destructor case reached one line earlier.
+    constexpr ConsumeTracker& operator=(ConsumeTracker&& other) noexcept
+        requires is_tracked_
+    {
+        static constexpr site_ here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+        report_open_obligation_(here);
+        live_ = other.live_;
+        other.mark_spent_();
+        return *this;
+    }
+
+    ConsumeTracker(const ConsumeTracker&) = delete("a linearity token is not copyable");
+    ConsumeTracker& operator=(const ConsumeTracker&) = delete("a linearity token is not copyable");
+
+    ~ConsumeTracker()
+        requires(!is_tracked_)
+    = default;
+
+    constexpr ~ConsumeTracker()
+        requires is_tracked_
+    {
+        static constexpr site_ here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+        report_open_obligation_(here);
+    }
+
+    // A wrapper that cannot see its own state answers that it is live,
+    // because an unchecked build must never refuse a legitimate use.
+    [[nodiscard]] constexpr bool consume_live() const noexcept {
+        return live_.admits([](bool is_live) noexcept { return is_live; });
+    }
+
+    // The site of each check is a constant of static storage of the door of
+    // the wrapper, as each check of foundation/core/Oracle.h takes it.
+    constexpr void mark_consumed(site_ const& site) noexcept {
+        require_live(oracle_kind_::consumed_twice, site);
+        mark_spent_();
+    }
+    void mark_consumed(site_&&) = delete("the consume tracker takes no Site that its call builds: give a static "
+                                         "constexpr Site of the door");
+
+    constexpr void require_live(oracle_kind_ kind, site_ const& site) const noexcept {
+        live_.require([](bool is_live) noexcept { return is_live; }, kind, site);
+    }
+    void require_live(oracle_kind_, site_&&) const = delete("the consume tracker takes no Site that its call builds: "
+                                                            "give a static constexpr Site of the door");
+
+    constexpr void swap_consume_state(ConsumeTracker& other) noexcept {
+        cell_ const mine = live_;
+        live_ = other.live_;
+        other.live_ = mine;
+    }
+
+private:
+    constexpr void mark_spent_() noexcept {
+        live_.write([](bool& is_live) noexcept { is_live = false; });
+    }
+
+    // Only the exactly-once grade owes a discharge.  An Affine value
+    // that is never consumed is a first-class outcome, so the check is
+    // the grade's and not the tracker's.
+    constexpr void report_open_obligation_([[maybe_unused]] site_ const& site) const noexcept {
+        if constexpr (Grade == ::foundation::algebra::lattices::QttGrade::One) {
+            live_.require([](bool is_live) noexcept { return !is_live; }, oracle_kind_::open_obligation, site);
+        }
+    }
+};
 
 }  // namespace detail
 
@@ -353,6 +378,8 @@ private:
     using key_ = ::foundation::algebra::grade_key<Qtt>;
     using tracker_ = detail::ConsumeTracker<Grade, T>;
     using niche_state_ = ::foundation::core::detail::ConsumedNiche<T>;
+    using site_ = ::foundation::core::Site;
+    using oracle_kind_ = ::foundation::core::OracleKind;
 
     // Consume state in the niche of T: a consumed wrapper holds the empty
     // value of the niche, and each other wrapper is live.
@@ -366,16 +393,17 @@ private:
 
     constexpr void mark_niche_consumed_() noexcept { niche_state_::mark(impl_.peek_mut(key_{})); }
 
-    constexpr void require_niche_live_(const char* what, const char* site, int line) const noexcept {
-        if (!is_niche_live_()) [[unlikely]]
-            detail::fail_consume(what, site, line);
+    // The state in the niche is the payload itself, so each check of it is
+    // an oracle with no state of its own (require_oracle).
+    constexpr void require_niche_live_(oracle_kind_ kind, site_ const& site) const noexcept {
+        ::foundation::core::require_oracle([this] noexcept { return is_niche_live_(); }, kind, site);
     }
 
     // Only the exactly-once grade owes a discharge, as in the base tracker.
-    constexpr void report_niche_obligation_(const char* site, int line) const noexcept {
+    constexpr void report_niche_obligation_([[maybe_unused]] site_ const& site) const noexcept {
         if constexpr (Grade == ::foundation::algebra::lattices::QttGrade::One) {
-            if (is_niche_live_()) [[unlikely]]
-                detail::fail_consume("linear obligation never discharged", site, line);
+            ::foundation::core::require_oracle([this] noexcept { return !is_niche_live_(); },
+                                               oracle_kind_::open_obligation, site);
         }
     }
 
@@ -415,7 +443,8 @@ public:
     constexpr ~Qtt()
         requires is_niche_tracked_
     {
-        report_niche_obligation_(__PRETTY_FUNCTION__, __LINE__);
+        static constexpr site_ here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+        report_niche_obligation_(here);
     }
 
     // User-provided, so the wrapper is not trivially copyable, and an
@@ -430,11 +459,14 @@ public:
         if constexpr (is_niche_tracked_) {
             // The base tracker is the empty one, and the state travels in
             // the bytes of the payload.
-            report_niche_obligation_(__PRETTY_FUNCTION__, __LINE__);
+            static constexpr site_ here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            report_niche_obligation_(here);
             impl_ = static_cast<graded_type&&>(other.impl_);
             other.mark_niche_consumed_();
         } else {
-            this->tracker_::operator=(static_cast<tracker_&&>(other));
+            // The move of the wrapper binds to the tracker base with no cast,
+            // because the tracker has the shape of a proof type.
+            this->tracker_::operator=(std::move(other));
             impl_ = static_cast<graded_type&&>(other.impl_);
         }
         return *this;
@@ -445,9 +477,10 @@ public:
     // consume through std::move is reported rather than moving out of
     // an already moved-from value.
     [[nodiscard]] constexpr T consume() && noexcept(std::is_nothrow_move_constructible_v<T>) {
-        this->mark_consumed(__PRETTY_FUNCTION__, __LINE__);
+        static constexpr site_ here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+        this->mark_consumed(here);
         if constexpr (is_niche_tracked_) {
-            require_niche_live_("consumed twice", __PRETTY_FUNCTION__, __LINE__);
+            require_niche_live_(oracle_kind_::consumed_twice, here);
             T value = std::move(impl_).consume();
             mark_niche_consumed_();
             return value;
@@ -461,9 +494,10 @@ public:
     // peek() of a temporary wrapper is deleted, because the reference
     // dangles at the end of the full expression.
     [[nodiscard]] constexpr const T& peek() const& noexcept {
-        this->require_live("read after consume", __PRETTY_FUNCTION__, __LINE__);
+        static constexpr site_ here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+        this->require_live(oracle_kind_::read_after_consume, here);
         if constexpr (is_niche_tracked_) {
-            require_niche_live_("read after consume", __PRETTY_FUNCTION__, __LINE__);
+            require_niche_live_(oracle_kind_::read_after_consume, here);
         }
         return impl_.peek();
     }
@@ -485,9 +519,10 @@ public:
     [[nodiscard]] constexpr T& peek_mut() & noexcept
         requires(Grade != ::foundation::algebra::lattices::QttGrade::One)
     {
-        this->require_live("written after consume", __PRETTY_FUNCTION__, __LINE__);
+        static constexpr site_ here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+        this->require_live(oracle_kind_::written_after_consume, here);
         if constexpr (is_niche_tracked_) {
-            require_niche_live_("written after consume", __PRETTY_FUNCTION__, __LINE__);
+            require_niche_live_(oracle_kind_::written_after_consume, here);
         }
         return impl_.peek_mut(key_{});
     }
@@ -518,9 +553,10 @@ public:
         } else {
             // A deliberate discard is a discharge, so the state records
             // it and a use after this drop reads as use-after-consume.
-            x.mark_consumed(__PRETTY_FUNCTION__, __LINE__);
+            static constexpr site_ here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            x.mark_consumed(here);
             if constexpr (is_niche_tracked_) {
-                x.require_niche_live_("consumed twice", __PRETTY_FUNCTION__, __LINE__);
+                x.require_niche_live_(oracle_kind_::consumed_twice, here);
                 x.mark_niche_consumed_();
             }
         }

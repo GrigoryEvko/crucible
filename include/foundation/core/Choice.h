@@ -108,6 +108,7 @@
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/LendCount.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Side.h>
@@ -1680,23 +1681,18 @@ using SumLends = LendCount<unsigned char, LendCountStep::atomic>;
     fatal("an Option of a linear payload ended with its payload: consume it with take, or end it with a named door");
 }
 
-[[noreturn]] CRUCIBLE_COLD inline void report_owed_alternative_end_() noexcept {
-    fatal("a Result or a OneOf ended with a linear alternative that no consumer took: give it to expect, the rvalue "
-          "match or a combinator");
-}
-
 // End of a linear alternative
 //   A Result and a OneOf have no empty state, so a consumer leaves the
 //   moved-from alternative in place, and the end of the sum ends it.  A test
 //   build (has_test_oracles of foundation/Platform.h) keeps one mark beside
-//   an owning sum with a linear alternative.  A consumer sets the mark, and
-//   so does the move of the sum, for its source.  The end of a sum whose
-//   active alternative is linear and whose mark is clear ends the process.
+//   an owning sum with a linear alternative, in an OracleCell of
+//   foundation/core/Oracle.h.  A consumer sets the mark, and so does the move
+//   of the sum, for its source.  The end of a sum whose active alternative is
+//   linear and whose mark is clear ends the process through report_oracle.
 //   The rule must-consume refuses such an end at compile time where it sees
 //   it, so the mark is a test oracle of the rule.  A Release build and a sum
-//   with no linear alternative keep an empty mark, so their layout and their
+//   with no linear alternative keep an empty cell, so their layout and their
 //   code do not change.
-inline constexpr bool tracks_alternative_ends_ = ::foundation::has_test_oracles;
 
 // Oracle of the tag
 //   Each door of a slot writes the index of an alternative (the doors of the
@@ -1704,40 +1700,17 @@ inline constexpr bool tracks_alternative_ends_ = ::foundation::has_test_oracles;
 //   of the tag of a slot states that the tag is below the count, with no
 //   test, and the optimizer folds each check that the tag makes true.  A test
 //   build (has_test_oracles, as for the end of a linear alternative) keeps
-//   one compare of the tag with the count in the read, and a tag that names
-//   no alternative ends the process.  The compare is a
-//   test oracle of the doors and of the rule forged-tag: a test that forges a
-//   tag in a region of the class PROBE reaches it, and so does a route that
-//   no rule refuses in a test or a bench, such as a reinterpret_cast to a
-//   different class, in each build with a sanitizer (the test builds and the
-//   build of the benches and the fuzz harnesses).  A Release build reads the
-//   tag with no compare, so a tag that names no alternative is undefined
-//   there.
-inline constexpr bool checks_read_tags_ = ::foundation::has_test_oracles;
-
-// The exit of the oracle.  The read of the tag is in index_ of each slot, and
-// no template of a namespace holds it, so no unit can specialize the read.
-[[noreturn]] CRUCIBLE_COLD inline void report_forged_tag_() noexcept {
-    fatal("a sum of the Choice family: the tag names no alternative, so a copy of bytes made this sum");
-}
-
-template <bool IsTracked>
-struct EndMark {
-    constexpr void spend() noexcept {}
-    constexpr void require_spent(bool /*is_linear_alternative*/) const noexcept {}
-};
-
-template <>
-struct EndMark<true> {
-    bool is_spent_ = false;
-
-    constexpr void spend() noexcept { is_spent_ = true; }
-    constexpr void require_spent(bool is_linear_alternative) const noexcept {
-        if (is_linear_alternative && !is_spent_) [[unlikely]] {
-            report_owed_alternative_end_();
-        }
-    }
-};
+//   one compare of the tag with the count in the read (require_oracle of
+//   foundation/core/Oracle.h), and a tag that names no alternative ends the
+//   process.  The compare is a test oracle of the doors and of the rule
+//   forged-tag: a test that forges a tag in a region of the class PROBE
+//   reaches it, and so does a route that no rule refuses in a test or a
+//   bench, such as a reinterpret_cast to a different class, in each build
+//   with a sanitizer (the test builds and the build of the benches and the
+//   fuzz harnesses).  A Release build reads the tag with no compare, so a tag
+//   that names no alternative is undefined there.  The read of the tag is in
+//   index_ of each slot, and no template of a namespace holds it, so no unit
+//   can specialize the read.
 
 // The dispatch tag of the constructor that builds a full Option.
 struct SomeTag final {
@@ -2851,11 +2824,9 @@ public:
     // the stack.  The tag names an alternative (the oracle of the tag).
     [[nodiscard]] constexpr std::size_t index_(SumKey /*key*/) const noexcept {
         std::size_t const tag = cells_.tag_;
-        if constexpr (checks_read_tags_) {
-            if (tag >= sizeof...(Ts)) [[unlikely]] {
-                report_forged_tag_();
-            }
-        }
+        static constexpr Site here{};
+        ::foundation::core::require_oracle([tag] noexcept { return tag < sizeof...(Ts); }, OracleKind::forged_tag,
+                                           here);
         [[assume(tag < sizeof...(Ts))]];
         return tag;
     }
@@ -2920,7 +2891,7 @@ public:
 // name reads an alternative that ends.  An Option of the sum is empty there.
 template <class... Ts>
 class[[= ::foundation::core::closed_tag{}]] SumSlotOf<false, Ts...> {
-    static constexpr bool tracks_end_ = tracks_alternative_ends_ && (!DroppablePayload<Ts> || ...);
+    static constexpr bool has_linear_alternative_ = (!DroppablePayload<Ts> || ...);
 
     // True when the alternative at index is linear.  Complexity: linear in
     // the alternatives, at compile time for a constant index.
@@ -2934,7 +2905,7 @@ class[[= ::foundation::core::closed_tag{}]] SumSlotOf<false, Ts...> {
     Alternatives<Ts...> storage_;
     unsigned char tag_;
     mutable SumLends lends_{};
-    [[no_unique_address]] EndMark<tracks_end_> end_mark_{};
+    [[no_unique_address]] OracleCell<bool, has_linear_alternative_> is_spent_{false};
 
     // Ends the alternative, and moves the alternative of other into its place.
     constexpr void replace_(SumSlotOf& other) noexcept {
@@ -2949,17 +2920,17 @@ public:
     // the stack.  The tag names an alternative (the oracle of the tag).
     [[nodiscard]] constexpr std::size_t index_(SumKey /*key*/) const noexcept {
         std::size_t const tag = tag_;
-        if constexpr (checks_read_tags_) {
-            if (tag >= sizeof...(Ts)) [[unlikely]] {
-                report_forged_tag_();
-            }
-        }
+        static constexpr Site here{};
+        ::foundation::core::require_oracle([tag] noexcept { return tag < sizeof...(Ts); }, OracleKind::forged_tag,
+                                           here);
         [[assume(tag < sizeof...(Ts))]];
         return tag;
     }
     [[nodiscard]] constexpr SumLends::Lend lend_(SumKey /*key*/) const noexcept { return lends_.lend(); }
     // A consumer takes the sum (the end of a linear alternative).
-    constexpr void spend_(SumKey /*key*/) noexcept { end_mark_.spend(); }
+    constexpr void spend_(SumKey /*key*/) noexcept {
+        is_spent_.write([](bool& is_spent) noexcept { is_spent = true; });
+    }
     template <std::size_t Index>
     [[nodiscard]] constexpr auto& alternative_(SumKey /*key*/) noexcept {
         return detail::alternative_of_<Index>(storage_);
@@ -2978,7 +2949,7 @@ public:
     // The source keeps its moved-from alternative, which owes nothing.
     constexpr SumSlotOf(SumSlotOf&& other) noexcept
         : storage_(MoveActive{}, other.tag_, other.storage_), tag_{other.tag_} {
-        other.end_mark_.spend();
+        other.is_spent_.write([](bool& is_spent) noexcept { is_spent = true; });
     }
 
     // The source moves to a local first, because it can live inside the
@@ -3024,9 +2995,9 @@ public:
 
     constexpr ~SumSlotOf() {
         lends_.refuse_while_lent<detail::report_lent_write_>();
-        if constexpr (tracks_end_) {
-            end_mark_.require_spent(is_linear_at_(tag_));
-        }
+        static constexpr Site here{};
+        is_spent_.require([this](bool is_spent) noexcept { return is_spent || !is_linear_at_(tag_); },
+                          OracleKind::owed_alternative_end, here);
         storage_.destroy_(tag_);
     }
 };

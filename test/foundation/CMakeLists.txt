@@ -5418,6 +5418,20 @@ foundation_test(test_core_list)
 # element shape, and it holds at compile time.
 foundation_test(test_core_element_code_verdicts)
 
+# The kit of a test oracle: the report door ends the process with the text of
+# its kind and its site, and a check whose fact is false ends it in a build with
+# the test oracles.  The test runs each end in a child, so it links fixy.
+foundation_test(test_core_oracle)
+target_link_libraries(test_core_oracle PRIVATE fixy)
+# A check of an oracle takes no Site that its call builds: a constant
+# evaluation would build and walk that Site at each call.
+foundation_neg_compile_test(neg_core_oracle_check_with_temporary_site
+  "use of deleted function .void foundation::core::require_oracle\\(Holds&&, OracleKind, Site&&\\)"
+  "a check of an oracle takes no Site that its call builds")
+foundation_neg_compile_test(neg_core_oracle_cell_check_with_temporary_site
+  "use of deleted function .void foundation::core::detail::OracleCellOf<T, IsChecked>::require\\(Holds&&, foundation::core::OracleKind, foundation::core::Site&&\\) const"
+  "a check of an oracle takes no Site that its call builds")
+
 # The count of the lends of an owner: the lends nest, and a word of one byte
 # ends the process at the lend that it cannot count.  A lend comes from a named
 # count, and it does not copy.

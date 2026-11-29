@@ -3,6 +3,7 @@
 #include <foundation/core/List.h>
 
 #include <foundation/ByteSeal.h>
+#include <foundation/reflect/Members.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -155,6 +156,24 @@ static_assert(append_take_get() == 1 + 2 + 3 + 2 + (1 + 2));
     return is_refused && is_past ? digits * 100 + old * 10 + removed : -1;
 }
 static_assert(insert_set_exchange_update_remove() == 57426);
+
+// The size of the frame of the update door of a list (the private class
+// ElementUpdate), found through the reflection.  Complexity: linear in the
+// members of the list, at compile time only.
+template <class List>
+[[nodiscard]] consteval std::size_t update_frame_size() {
+    return std::meta::size_of(
+        ::foundation::reflect::member_named_in(^^List, std::meta::access_context::unchecked(), "ElementUpdate"));
+}
+
+// The frame holds a reference to the list, the index and a copy of the
+// element.  With the test oracles, the frame of a trivially copyable element
+// also holds the bytes of the element at the start of the call.  Each other
+// frame holds no byte of the oracle, in each build.
+inline constexpr std::size_t update_oracle_bytes = ::foundation::has_test_oracles ? sizeof(std::uint64_t) : 0;
+static_assert(update_frame_size<FixedList<std::uint64_t, 8>>() == 3 * sizeof(void*) + update_oracle_bytes);
+static_assert(update_frame_size<FixedList<int, 8>>() == (::foundation::has_test_oracles ? 3 : 2) * sizeof(void*));
+static_assert(update_frame_size<FixedList<Owner, 8>>() == 2 * sizeof(void*));
 
 // The copy of a list of an element with a user-provided copy copies each
 // element, and the move gives each element to the target and leaves the

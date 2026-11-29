@@ -119,7 +119,9 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
@@ -335,8 +337,8 @@ public:
         template <class Ctx>
             requires ::fixy::futex::CtxMayUseFutex<Ctx> && (!moves_its_items)
         [[nodiscard]] push_result try_push(Ctx const& ctx, value_type const& item) noexcept {
-            this->require_live("a push through a parked producer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             auto attempt = [this, &item]() noexcept { return inner_.try_push(item); };
             PushRefusal why = PushRefusal::Full;
             if (push_once_(*channel_, ctx, attempt, why)) [[likely]]
@@ -349,8 +351,8 @@ public:
         template <class Ctx>
             requires ::fixy::futex::CtxMayUseFutex<Ctx> && moves_its_items
         [[nodiscard]] push_result try_push(Ctx const& ctx, value_type&& item) noexcept {
-            this->require_live("a push through a parked producer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             ::foundation::core::Option<value_type> refused = inner_.try_push(std::move(item));
             if (refused.is_none()) [[likely]] {
                 channel_->items_.notify_one(ctx);
@@ -366,8 +368,8 @@ public:
         template <WaitPolicy Policy, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && (!moves_its_items)
         [[nodiscard]] push_result push_waiting(Ctx const& ctx, value_type const& item) noexcept {
-            this->require_live("a push through a parked producer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             auto attempt = [this, &item]() noexcept { return inner_.try_push(item); };
             PushRefusal why = PushRefusal::Full;
             if (push_waiting_<Policy>(*channel_, room_(), ctx, attempt, why)) [[likely]]
@@ -380,8 +382,8 @@ public:
         template <WaitPolicy Policy, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && moves_its_items
         [[nodiscard]] push_result push_waiting(Ctx const& ctx, value_type&& item) noexcept {
-            this->require_live("a push through a parked producer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             ::foundation::core::Option<value_type> refused = inner_.try_push(std::move(item));
             if (refused.is_none()) [[likely]] {
                 channel_->items_.notify_one(ctx);
@@ -397,8 +399,8 @@ public:
                   && ::fixy::futex::CtxMayUseFutex<Ctx> && (!moves_its_items)
         [[nodiscard]] push_result push_waiting_until(Ctx const& ctx, value_type const& item,
                                                      ::fixy::futex::Deadline const& deadline) noexcept {
-            this->require_live("a push through a parked producer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             auto attempt = [this, &item]() noexcept { return inner_.try_push(item); };
             PushRefusal why = PushRefusal::Full;
             if (push_waiting_<Policy>(*channel_, room_(), ctx, attempt, why, deadline)) [[likely]]
@@ -413,8 +415,8 @@ public:
                   && ::fixy::futex::CtxMayUseFutex<Ctx> && moves_its_items
         [[nodiscard]] push_result push_waiting_until(Ctx const& ctx, value_type&& item,
                                                      ::fixy::futex::Deadline const& deadline) noexcept {
-            this->require_live("a push through a parked producer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             ::foundation::core::Option<value_type> refused = inner_.try_push(std::move(item));
             if (refused.is_none()) [[likely]] {
                 channel_->items_.notify_one(ctx);
@@ -430,7 +432,8 @@ public:
         template <class Ctx>
             requires ::fixy::futex::CtxMayUseFutex<Ctx>
         void close(Ctx const& ctx) && noexcept {
-            this->mark_consumed(__PRETTY_FUNCTION__, __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->mark_consumed(here);
             std::move(inner_).close();
             channel_->items_.notify_one(ctx);
         }
@@ -442,7 +445,8 @@ public:
         [[nodiscard]] ::foundation::permissions::Permission<producer_tag, brand_type> release() && noexcept
             requires(!is_pooled)
         {
-            this->mark_consumed(__PRETTY_FUNCTION__, __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->mark_consumed(here);
             return std::move(inner_).release();
         }
 
@@ -589,8 +593,8 @@ public:
         template <class Ctx>
             requires ::fixy::futex::CtxMayUseFutex<Ctx> && pops_with<Ctx>
         [[nodiscard]] ::foundation::core::Option<value_type> try_pop(Ctx const& ctx) noexcept {
-            this->require_live("a pop through a parked consumer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             ::foundation::core::Option<value_type> popped = pop_(ctx);
             if (popped.is_some()) notify_room_of_item_(ctx);
             return popped;
@@ -602,8 +606,8 @@ public:
         template <class Ctx>
             requires ::fixy::futex::CtxMayUseFutex<Ctx> && pops_with<Ctx>
         [[nodiscard]] ::foundation::core::Result<value_type, NoItem> try_receive(Ctx const& ctx) noexcept {
-            this->require_live("a receive through a parked consumer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             ::foundation::core::Result<value_type, NoItem> received = receive_(ctx);
             if (received.is_ok()) notify_room_of_item_(ctx);
             return received;
@@ -615,8 +619,8 @@ public:
         template <WaitPolicy Policy, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && pops_with<Ctx>
         [[nodiscard]] ::foundation::core::Result<value_type, NoItem> receive_waiting(Ctx const& ctx) noexcept {
-            this->require_live("a receive through a parked consumer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             ::foundation::core::Result<value_type, NoItem> received = receive_(ctx);
             if (received.is_ok()) {
                 notify_room_of_item_(ctx);
@@ -632,8 +636,8 @@ public:
                   && ::fixy::futex::CtxMayUseFutex<Ctx> && pops_with<Ctx>
         [[nodiscard]] ::foundation::core::Result<value_type, NoItem>
         receive_waiting_until(Ctx const& ctx, ::fixy::futex::Deadline const& deadline) noexcept {
-            this->require_live("a receive through a parked consumer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             ::foundation::core::Option<::foundation::core::Result<value_type, NoItem>> got{::foundation::core::none};
             EventWaitEnd const end = wait_for<Policy>(
                 ctx, channel_->items_, [this, &ctx, &got]() noexcept { return has_received_(ctx, got); }, deadline);
@@ -659,8 +663,8 @@ public:
             requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park) && ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] CRUCIBLE_COLD EventWaitEnd wait_for_item_until(Ctx const& ctx,
                                                                      ::fixy::futex::Deadline const& deadline) noexcept {
-            this->require_live("a wait through a parked consumer end that a door consumed", __PRETTY_FUNCTION__,
-                               __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             if constexpr (is_lanes) {
                 return wait_for<Policy>(
                     ctx, channel_->items_,
@@ -682,7 +686,8 @@ public:
         template <class Ctx>
             requires ::fixy::futex::CtxMayUseFutex<Ctx>
         void close(Ctx const& ctx) && noexcept {
-            this->mark_consumed(__PRETTY_FUNCTION__, __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->mark_consumed(here);
             ParkedChannel& channel = *channel_;
             channel.consumer_gone_.store_release(true);
             ::foundation::linear::drop(std::move(inner_));
@@ -694,7 +699,8 @@ public:
         // the door notifies nothing: a producer that parks on a full ring waits
         // for the pop of the next consumer.
         [[nodiscard]] ::foundation::permissions::Permission<consumer_tag, brand_type> release() && noexcept {
-            this->mark_consumed(__PRETTY_FUNCTION__, __LINE__);
+            static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+            this->mark_consumed(here);
             return std::move(inner_).release();
         }
 

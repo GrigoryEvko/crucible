@@ -481,20 +481,23 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
         FixedList& list_;
         Index<N> index_;
         T held_;
-        [[no_unique_address]] detail::LostUpdateOracle<T> oracle_;
+        [[no_unique_address]] detail::LostUpdateCell<T> oracle_;
 
     public:
         constexpr ElementUpdate(FixedList& list, Index<N> index) noexcept
             : list_{list},
               index_{index},
               held_(*list.slots_.slot(index.raw())),
-              oracle_{*list.slots_.slot(index.raw())} {}
+              oracle_{*list.slots_.slot(index.raw())} {
+            detail::copy_entry_bytes_(oracle_, *list.slots_.slot(index.raw()));
+        }
         ElementUpdate(ElementUpdate const&) = delete("the frame of update puts its copy back one time");
         ElementUpdate& operator=(ElementUpdate const&) = delete("the frame of update puts its copy back one time");
         constexpr ~ElementUpdate() {
             list_.require_element_(index_);
             T& element = *list_.slots_.slot(index_.raw());
-            oracle_.require_unwritten(element);
+            static constexpr Site here{};
+            detail::require_unwritten_(oracle_, element, here);
             element = static_cast<T&&>(held_);
         }
         // The call of the body with the copy.  It gives the result of the body.

@@ -270,6 +270,17 @@ static_assert(PutBackElement<OwnsAndAssignsNothing> && !CopiedOutElement<OwnsAnd
     return given + copied.at(index<1>()) + elements.at(index<1>()).value;
 }
 static_assert(update_and_copy() == 21 + 20 + 7);
+// The frame of the update door holds a reference to the slot and a copy of
+// the element.  With the test oracles, the frame of a trivially copyable
+// element also holds the bytes of the element at the start of the call.  Each
+// other frame holds no byte of the oracle, in each build.
+inline constexpr std::size_t update_oracle_bytes = ::foundation::has_test_oracles ? sizeof(std::uint64_t) : 0;
+static_assert(sizeof(UpdateFrame<std::uint64_t>) == 2 * sizeof(void*) + update_oracle_bytes);
+static_assert(sizeof(UpdateFrame<int>) == 2 * sizeof(void*));
+static_assert(sizeof(UpdateFrame<AssignedWithCode>) == 2 * sizeof(void*));
+static_assert(sizeof(HeapUpdateFrame<std::uint64_t, HeapArray<std::uint64_t>, std::size_t>)
+              == 3 * sizeof(void*) + update_oracle_bytes);
+static_assert(sizeof(HeapUpdateFrame<int, HeapArray<int>, std::size_t>) == 3 * sizeof(void*));
 static_assert(!std::is_copy_assignable_v<KeyedInts> && !std::is_move_assignable_v<KeyedInts>);
 static_assert(std::is_copy_constructible_v<KeyedInts> && std::is_trivially_copyable_v<KeyedInts>);
 static_assert(!std::is_move_constructible_v<FixedArray<HeapArray<int>, 2, ValueDoorBrand>>);

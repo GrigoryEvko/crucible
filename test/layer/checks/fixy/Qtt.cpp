@@ -9,6 +9,7 @@
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/SharedPermission.h>
 
+#include <cstddef>
 #include <memory>
 
 namespace fixy {
@@ -19,13 +20,16 @@ namespace fixy {
 // CRUCIBLE_QTT_TRACK_CONSUME can read them: each unit of a test build.
 //
 // Off: the grade is empty, the tracker is empty, and the wrapper is the
-// value.  This is the shape every hot path was measured against.
-static_assert(qtt_consume_tracked || sizeof(Linear<int>) == sizeof(int));
-static_assert(qtt_consume_tracked || sizeof(Linear<void*>) == sizeof(void*));
-static_assert(qtt_consume_tracked || sizeof(Linear<long long>) == sizeof(long long));
-static_assert(qtt_consume_tracked || sizeof(Affine<int>) == sizeof(int));
-static_assert(qtt_consume_tracked || sizeof(Affine<void*>) == sizeof(void*));
-static_assert(qtt_consume_tracked || sizeof(Affine<long long>) == sizeof(long long));
+// value.  This is the shape every hot path was measured against.  On: the
+// tracker holds one bool before the value of a T with no niche, so the
+// wrapper takes two units of the alignment of T.
+inline constexpr std::size_t qtt_units = qtt_consume_tracked ? 2 : 1;
+static_assert(sizeof(Linear<int>) == qtt_units * sizeof(int));
+static_assert(sizeof(Linear<void*>) == qtt_units * sizeof(void*));
+static_assert(sizeof(Linear<long long>) == qtt_units * sizeof(long long));
+static_assert(sizeof(Affine<int>) == qtt_units * sizeof(int));
+static_assert(sizeof(Affine<void*>) == qtt_units * sizeof(void*));
+static_assert(sizeof(Affine<long long>) == qtt_units * sizeof(long long));
 static_assert(qtt_consume_tracked || std::is_trivially_destructible_v<Linear<int>>);
 static_assert(qtt_consume_tracked || std::is_trivially_move_constructible_v<Linear<int>>);
 static_assert(qtt_consume_tracked || std::is_trivially_destructible_v<Affine<int>>);

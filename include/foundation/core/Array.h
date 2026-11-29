@@ -239,6 +239,7 @@
 #include <foundation/core/Heap.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/KeyedMint.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
@@ -665,42 +666,40 @@ concept HeapUpdatableElement = UpdatableElement<T> && std::is_trivially_copyable
 
 namespace detail {
 
-[[noreturn]] CRUCIBLE_COLD inline void report_lost_update_() noexcept {
-    fatal("a body of update wrote the element that the door then puts back, so that write is lost: change the element "
-          "only through the argument of the body");
+// The test oracle of the update door: the bytes of the element at the start
+// of the call, in an OracleCell of foundation/core/Oracle.h.  The cell holds
+// the bytes only with the test oracles, and only for an element that is
+// trivially copyable.  Each other cell is empty.
+template <class T>
+using LostUpdateCell = OracleCell<T, std::is_trivially_copyable_v<T>>;
+
+// Copies the bytes of slot into the cell, also the padding, so the compare of
+// require_unwritten_ reads no byte that the copy did not write.
+template <class T>
+constexpr void copy_entry_bytes_(LostUpdateCell<T>& cell, T const& slot) noexcept {
+    cell.write([&slot](T& entry) noexcept {
+        if !consteval {
+            __builtin_memcpy(static_cast<void*>(__builtin_addressof(entry)), __builtin_addressof(slot), sizeof(T));
+        }
+    });
 }
 
-// The test oracle of the update door: the bytes of the element at the start
-// of the call.  A build without the test oracles (has_test_oracles of
-// foundation/Platform.h) has none of it, and neither has an element that is
-// not trivially copyable.
-template <class T, bool Checks = ::foundation::has_test_oracles && std::is_trivially_copyable_v<T>>
-class LostUpdateOracle final {
-public:
-    explicit constexpr LostUpdateOracle(T const& /*slot*/) noexcept {}
-    constexpr void require_unwritten(T const& /*slot*/) const noexcept {}
-};
-
+// Ends the process with the kind lost_update when the bytes of slot differ
+// from the bytes of the cell: the body wrote the element through a second
+// name, and the frame puts its copy back over that write.  The site is a
+// constant of static storage of the frame.
 template <class T>
-class LostUpdateOracle<T, true> final {
-    T entry_;
-
-public:
-    // The copy of the bytes holds the padding too, so the compare reads no
-    // byte that the copy did not write.
-    explicit constexpr LostUpdateOracle(T const& slot) noexcept : entry_(slot) {
-        if !consteval {
-            __builtin_memcpy(static_cast<void*>(__builtin_addressof(entry_)), __builtin_addressof(slot), sizeof(T));
-        }
-    }
-    constexpr void require_unwritten(T const& slot) const noexcept {
-        if !consteval {
-            if (__builtin_memcmp(__builtin_addressof(entry_), __builtin_addressof(slot), sizeof(T)) != 0) [[unlikely]] {
-                report_lost_update_();
+constexpr void require_unwritten_(LostUpdateCell<T> const& cell, T const& slot, Site const& site) noexcept {
+    cell.require(
+        [&slot](T const& entry) noexcept {
+            if consteval {
+                return true;
+            } else {
+                return __builtin_memcmp(__builtin_addressof(entry), __builtin_addressof(slot), sizeof(T)) == 0;
             }
-        }
-    }
-};
+        },
+        OracleKind::lost_update, site);
+}
 
 // The frame of one call of update: the copy of the element, which the
 // destructor puts back in the place of the element.  The result of the body
@@ -710,17 +709,20 @@ template <class T>
 class UpdateFrame final {
     T& slot_;
     T held_;
-    [[no_unique_address]] LostUpdateOracle<T> oracle_;
+    [[no_unique_address]] LostUpdateCell<T> oracle_;
 
 public:
-    explicit constexpr UpdateFrame(T& slot) noexcept : slot_{slot}, held_(slot), oracle_{slot} {}
+    explicit constexpr UpdateFrame(T& slot) noexcept : slot_{slot}, held_(slot), oracle_{slot} {
+        detail::copy_entry_bytes_(oracle_, slot);
+    }
     UpdateFrame(UpdateFrame const&) = delete("the frame of update puts its copy back one time");
     UpdateFrame& operator=(UpdateFrame const&) = delete("the frame of update puts its copy back one time");
     // An element with no assignment ends, and the copy starts in its place.
     // Its end and its move run no code of a caller (PutBackElement), so no
     // such code runs while the slot holds no element.
     constexpr ~UpdateFrame() {
-        oracle_.require_unwritten(slot_);
+        static constexpr Site here{};
+        detail::require_unwritten_(oracle_, slot_, here);
         if constexpr (std::is_nothrow_move_assignable_v<T>) {
             slot_ = static_cast<T&&>(held_);
         } else {
@@ -1642,11 +1644,13 @@ class HeapUpdateFrame final {
     Owner& owner_;
     Place place_;
     T held_;
-    [[no_unique_address]] LostUpdateOracle<T> oracle_;
+    [[no_unique_address]] LostUpdateCell<T> oracle_;
 
 public:
     constexpr HeapUpdateFrame(Owner& owner, Place place, T const& slot) noexcept
-        : owner_{owner}, place_{place}, held_(slot), oracle_{slot} {}
+        : owner_{owner}, place_{place}, held_(slot), oracle_{slot} {
+        detail::copy_entry_bytes_(oracle_, slot);
+    }
     HeapUpdateFrame(HeapUpdateFrame const&) = delete("the frame of update puts its copy back one time");
     HeapUpdateFrame& operator=(HeapUpdateFrame const&) = delete("the frame of update puts its copy back one time");
     // An element with no assignment ends, and the copy starts in its place.
@@ -1654,7 +1658,8 @@ public:
     // element runs while the slot holds no element.
     constexpr ~HeapUpdateFrame() {
         T& slot = owner_.slot_of_update_(place_);
-        oracle_.require_unwritten(slot);
+        static constexpr Site here{};
+        detail::require_unwritten_(oracle_, slot, here);
         if constexpr (std::is_nothrow_move_assignable_v<T>) {
             slot = static_cast<T&&>(held_);
         } else {

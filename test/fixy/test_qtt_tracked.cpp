@@ -30,37 +30,71 @@ namespace {
 
 using ::fixy::Affine;
 using ::fixy::Linear;
-using ::fixy::check::expect_dies;
 
-// The reports of the tracker, each with the grade that it names.
-constexpr ::fixy::TextView kLinearConsumedTwice{
-    "foundation: consumed twice failed: constexpr T fixy::Qtt<Grade, T>::consume() && [with auto Grade = "
-    "foundation::algebra::lattices::QttGrade::One"};
-constexpr ::fixy::TextView kAffineConsumedTwice{
-    "foundation: consumed twice failed: constexpr T fixy::Qtt<Grade, T>::consume() && [with auto Grade = "
-    "foundation::algebra::lattices::QttGrade::AtMostOne"};
-constexpr ::fixy::TextView kLinearReadAfterConsume{
-    "foundation: read after consume failed: constexpr const T& fixy::Qtt<Grade, T>::peek() const & [with auto Grade = "
-    "foundation::algebra::lattices::QttGrade::One"};
-constexpr ::fixy::TextView kAffineReadAfterConsume{
-    "foundation: read after consume failed: constexpr const T& fixy::Qtt<Grade, T>::peek() const & [with auto Grade = "
-    "foundation::algebra::lattices::QttGrade::AtMostOne"};
-constexpr ::fixy::TextView kAffineWrittenAfterConsume{
-    "foundation: written after consume failed: constexpr T& fixy::Qtt<Grade, T>::peek_mut() & requires  Grade != "
-    "foundation::algebra::lattices::QttGrade::One [with auto Grade = "
-    "foundation::algebra::lattices::QttGrade::AtMostOne"};
-constexpr ::fixy::TextView kNeverDischargedAtScopeEnd{
-    "foundation: linear obligation never discharged failed: constexpr fixy::detail::ConsumeTrackerImpl<Grade, T, "
-    "true>::~ConsumeTrackerImpl()"};
-constexpr ::fixy::TextView kNeverDischargedAtAssignment{
-    "foundation: linear obligation never discharged failed: constexpr fixy::detail::ConsumeTrackerImpl<Grade, T, "
-    "true>& fixy::detail::ConsumeTrackerImpl<Grade, T, true>::operator="};
+// A report of the tracker, through report_oracle of foundation/core/Oracle.h:
+// the line of its kind with the file of its site, and the function of its
+// site, which names the door and the grade of the wrapper.
+struct Report {
+    ::fixy::TextView kind;
+    ::fixy::TextView site;
+};
+
+// The line of each kind of report, with the file of the site.
+constexpr ::fixy::TextView kConsumedTwice{
+    "foundation: fatal: a Linear, an Affine or a parked end of a channel was consumed twice\n  at include/fixy/Qtt.h:"};
+constexpr ::fixy::TextView kReadAfterConsume{
+    "foundation: fatal: a Linear or an Affine was read after its consume\n  at include/fixy/Qtt.h:"};
+constexpr ::fixy::TextView kWrittenAfterConsume{
+    "foundation: fatal: an Affine was written after its consume\n  at include/fixy/Qtt.h:"};
+constexpr ::fixy::TextView kOpenObligation{
+    "foundation: fatal: a Linear or a parked end of a channel ended, or took an assignment, while its obligation was "
+    "open\n  at include/fixy/Qtt.h:"};
+
+// The reports of the tracker, each with the door and the grade that it names.
+constexpr Report kLinearConsumedTwice{
+    .kind = kConsumedTwice,
+    .site = ::fixy::TextView{" in constexpr T fixy::Qtt<Grade, T>::consume() && [with auto Grade = "
+                             "foundation::algebra::lattices::QttGrade::One"}};
+constexpr Report kAffineConsumedTwice{
+    .kind = kConsumedTwice,
+    .site = ::fixy::TextView{" in constexpr T fixy::Qtt<Grade, T>::consume() && [with auto Grade = "
+                             "foundation::algebra::lattices::QttGrade::AtMostOne"}};
+constexpr Report kLinearReadAfterConsume{
+    .kind = kReadAfterConsume,
+    .site = ::fixy::TextView{" in constexpr const T& fixy::Qtt<Grade, T>::peek() const & [with auto Grade = "
+                             "foundation::algebra::lattices::QttGrade::One"}};
+constexpr Report kAffineReadAfterConsume{
+    .kind = kReadAfterConsume,
+    .site = ::fixy::TextView{" in constexpr const T& fixy::Qtt<Grade, T>::peek() const & [with auto Grade = "
+                             "foundation::algebra::lattices::QttGrade::AtMostOne"}};
+constexpr Report kAffineWrittenAfterConsume{
+    .kind = kWrittenAfterConsume,
+    .site = ::fixy::TextView{" in constexpr T& fixy::Qtt<Grade, T>::peek_mut() & requires  Grade != "
+                             "foundation::algebra::lattices::QttGrade::One [with auto Grade = "
+                             "foundation::algebra::lattices::QttGrade::AtMostOne"}};
+constexpr Report kNeverDischargedAtScopeEnd{
+    .kind = kOpenObligation,
+    .site = ::fixy::TextView{" in constexpr fixy::detail::ConsumeTracker<Grade, T>::~ConsumeTracker()"}};
+constexpr Report kNeverDischargedAtAssignment{
+    .kind = kOpenObligation,
+    .site = ::fixy::TextView{" in constexpr fixy::detail::ConsumeTracker<Grade, T>& "
+                             "fixy::detail::ConsumeTracker<Grade, T>::operator="}};
 // The reports of a wrapper that keeps the state in the niche of its payload.
-constexpr ::fixy::TextView kNicheNeverDischargedAtScopeEnd{
-    "foundation: linear obligation never discharged failed: constexpr fixy::Qtt<Grade, T>::~Qtt()"};
-constexpr ::fixy::TextView kNicheNeverDischargedAtAssignment{
-    "foundation: linear obligation never discharged failed: constexpr fixy::Qtt<Grade, T>& fixy::Qtt<Grade, "
-    "T>::operator="};
+constexpr Report kNicheNeverDischargedAtScopeEnd{.kind = kOpenObligation,
+                                                 .site = ::fixy::TextView{" in constexpr fixy::Qtt<Grade, T>::~Qtt()"}};
+constexpr Report kNicheNeverDischargedAtAssignment{
+    .kind = kOpenObligation,
+    .site = ::fixy::TextView{" in constexpr fixy::Qtt<Grade, T>& fixy::Qtt<Grade, T>::operator="}};
+
+// Runs body in a child process two times (expect_dies of the Check family):
+// the first run reads the line of the kind, and the second reads the function
+// of the site.  A failure names the site of the call.
+template <class Body>
+void expect_report(::fixy::TestRunnerCtx const& test, Body body, Report report,
+                   ::fixy::Site site = ::fixy::Site{}) noexcept {
+    ::fixy::check::expect_dies(test, body, report.kind, site);
+    ::fixy::check::expect_dies(test, body, report.site, site);
+}
 
 // A payload with a niche: the empty value of an Index<8> is 8, which no
 // Index<8> holds.
@@ -97,9 +131,9 @@ static_assert(std::is_nothrow_move_assignable_v<Linear<int>>);
 
 }  // namespace
 
-// Each use that must abort runs in a child through expect_dies of the Check
-// family.  Each legitimate use runs in the test process, so a report that
-// it gave would end the test.
+// Each use that must abort runs in a child through expect_report, which
+// runs expect_dies of the Check family.  Each legitimate use runs in the
+// test process, so a report that it gave would end the test.
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
 
@@ -113,7 +147,7 @@ int main() {
         (void)std::move(once).consume();
     }();
 
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto twice = ::fixy::mint_linear<int>(7);
@@ -124,7 +158,7 @@ int main() {
 
     // The same fact at the other grade.  An Affine value may be
     // consumed once or never, and "once" still means once.
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto twice = ::fixy::mint_affine<int>(7);
@@ -148,7 +182,7 @@ int main() {
         (void)std::move(live).consume();
     }();
 
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto spent = ::fixy::mint_linear<int>(3);
@@ -157,7 +191,7 @@ int main() {
         },
         kLinearReadAfterConsume);
 
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto spent = ::fixy::mint_affine<int>(3);
@@ -177,7 +211,7 @@ int main() {
         (void)std::move(destination).consume();
     }();
 
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto source = ::fixy::mint_linear<int>(5);
@@ -192,7 +226,7 @@ int main() {
     // This is the half that makes the grade Linear rather than Affine.
     // A Linear that reaches the end of its scope with the obligation
     // open is reported; an Affine that does is a first-class outcome.
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto forgotten = ::fixy::mint_linear<int>(1);
@@ -214,7 +248,7 @@ int main() {
 
     // And a drop is a discharge at the other grade too, so a use after
     // one reads as a use after consume rather than as a fresh value.
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto discarded = ::fixy::mint_affine<int>(1);
@@ -228,7 +262,7 @@ int main() {
     // `held = std::move(other)` releases whatever `held` carried
     // through T's own move assignment, which is a discharge by neither
     // consume nor drop.  It is the scope-end case one line earlier.
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto held = ::fixy::mint_linear<int>(1);
@@ -253,7 +287,7 @@ int main() {
     // After the swap the spent side is the live one.  Discharging the
     // side that was live before the swap is therefore a second
     // consume, which is what shows the state travelled.
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto live = ::fixy::mint_linear<int>(1);
@@ -288,7 +322,7 @@ int main() {
         (void)abandoned.peek();
     }();
 
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto twice = ::fixy::mint_linear<Slot>(::fixy::StaticIndex<3>{});
@@ -297,7 +331,7 @@ int main() {
         },
         kLinearConsumedTwice);
 
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto source = ::fixy::mint_linear<Slot>(::fixy::StaticIndex<3>{});
@@ -308,7 +342,7 @@ int main() {
         kLinearReadAfterConsume);
 
     // The planted drop: a Linear of an Index that ends its scope live.
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto forgotten = ::fixy::mint_linear<Slot>(::fixy::StaticIndex<1>{});
@@ -316,7 +350,7 @@ int main() {
         },
         kNicheNeverDischargedAtScopeEnd);
 
-    expect_dies(
+    expect_report(
         test,
         [] noexcept {
             auto held = ::fixy::mint_linear<Slot>(::fixy::StaticIndex<1>{});
