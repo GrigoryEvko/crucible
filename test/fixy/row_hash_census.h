@@ -1574,10 +1574,6 @@ inline constexpr StatedZero kZeros[] = {
      "the tag that selects the keyed door of Graded that builds the value in place: it holds no value, and the door "
      "takes a grade_key beside it"},
 
-    {^^fp::can_split_into, kMetafunction},
-    {^^fp::can_split_into_pack, kMetafunction},
-    {^^fp::has_split_authoring_witness, kMetafunction},
-    {^^fp::has_split_pack_authoring_witness, kMetafunction},
     {^^fp::split_into,
      "the children of a split, as the arguments of one type: a tag names it in a member alias, and it is never a value"},
     {^^fp::Unsplit, kVocabulary},

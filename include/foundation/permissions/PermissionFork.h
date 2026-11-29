@@ -10,7 +10,7 @@
 // The children stay in the frame of the fork.  Each body borrows its own
 // child through a WriteView, and once every body has finished, the fork
 // combines the children that it kept into the parent.  Disjointness is
-// settled when the split manifest is checked, so no two bodies can reach
+// settled when the split statement is checked, so no two bodies can reach
 // the same region.
 //
 // A body never holds a child token.  A body that held one could move it
@@ -139,11 +139,8 @@ private:
 };
 
 template <typename Ctx, typename Parent, typename... Children>
-concept CtxFitsPermissionForkInline =
-    ::foundation::effects::IsExecCtx<Ctx> && CtxAdmitsPermission<Parent, Ctx>
-    && (CtxAdmitsPermission<Children, Ctx> && ...)
-    && (SplitsInto<Parent, Children...>
-        || (can_split_into_pack_v<Parent, Children...> && has_split_pack_authoring_witness_v<Parent, Children...>));
+concept CtxFitsPermissionForkInline = ::foundation::effects::IsExecCtx<Ctx> && CtxAdmitsPermission<Parent, Ctx>
+                                   && (CtxAdmitsPermission<Children, Ctx> && ...) && SplitsInto<Parent, Children...>;
 
 namespace detail {
 
@@ -390,7 +387,7 @@ mint_permission_fork_inline(Ctx const& ctx, Permission<Parent, Brand>&& parent, 
         // body that the caller cannot read.
         ((child = with_write_view(ctx, std::move(child), std::move(body))), ...);
         // The children never left this frame.  The combine consumes each of
-        // them, and it checks the manifest and the brand again.
+        // them, and it checks the split and the brand again.
         return mint_permission_combine_n<Parent>(ctx, std::move(child)...);
     } else {
         ::foundation::core::Record<

@@ -5042,8 +5042,8 @@ fixy_neg_compile_test(neg_ring_value_owns_a_resource
 
 # ── The permissioned channels ─────────────────────────────────────────
 #
-# The header of each channel holds the specialization of can_split_into for
-# its three tags, in the file of the tags, as the rule home asks.
+# The three tags of a channel state their split in their own members, in the
+# header of the channel.
 fixy_test(test_concurrent_channels)
 fixy_test(test_channel_moved_from)
 fixy_test(test_channel_identity)

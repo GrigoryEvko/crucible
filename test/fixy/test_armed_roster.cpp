@@ -81,14 +81,19 @@ using BgIoCtx = fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::IO>>;
 using NvEnd = sess::VendorPinned<::foundation::algebra::lattices::VendorBackend::NV, sess::End>;
 
 // A region split in two, and one nothrow body per half, for the spawn fit.
+struct SpawnLeft;
+struct SpawnRight;
 struct SpawnWhole {
     using permission_row = Row<>;
+    using permission_split = fp::split_into<SpawnLeft, SpawnRight>;
 };
 struct SpawnLeft {
     using permission_row = Row<>;
+    using permission_parent = SpawnWhole;
 };
 struct SpawnRight {
     using permission_row = Row<>;
+    using permission_parent = SpawnWhole;
 };
 struct SpawnBrand {};
 struct LeftBody {
@@ -155,22 +160,6 @@ using IdleMachine = ::fixy::Machine<Idle, ^^idle_edges>;
 
 }  // namespace armed_roster_witness
 
-// The split that the spawn fit reads, declared beside its tags.
-template <>
-struct foundation::permissions::can_split_into_pack<armed_roster_witness::SpawnWhole, armed_roster_witness::SpawnLeft,
-                                                    armed_roster_witness::SpawnRight> : std::true_type {};
-template <>
-struct foundation::permissions::has_split_pack_authoring_witness<
-    armed_roster_witness::SpawnWhole, armed_roster_witness::SpawnLeft, armed_roster_witness::SpawnRight>
-    : std::true_type {};
-template <>
-struct foundation::permissions::can_split_into<armed_roster_witness::SpawnWhole, armed_roster_witness::SpawnLeft,
-                                               armed_roster_witness::SpawnRight> : std::true_type {};
-template <>
-struct foundation::permissions::has_split_authoring_witness<
-    armed_roster_witness::SpawnWhole, armed_roster_witness::SpawnLeft, armed_roster_witness::SpawnRight>
-    : std::true_type {};
-
 // The inline claim is an opt-in that the stage's author writes.
 template <>
 struct fixy::concurrent::is_stage_inline_safe<armed_roster_witness::InlineClaimed> : std::true_type {};
@@ -235,36 +224,13 @@ static_assert(fp::detail::ctx_admits_each_tag_of(^^w::BgCtx, ^^std::tuple<w::Reg
 static_assert(!fp::detail::ctx_admits_each_tag_of(^^w::BgCtx, ^^std::tuple<fp::tag::HugePageTag>)
               && !fp::detail::ctx_admits_each_tag_of(^^w::BgCtx, ^^std::tuple<w::RegionTag, fp::tag::HugePageTag>));
 
-// A split manifest and its authoring witness hold only for the parent
-// and the children in the order that the author declared.  A reversed
-// or undeclared split holds neither.
-template <>
-struct foundation::contracts::armed_instances<^^fp::can_split_into> {
-    using accepts = witnesses<fp::can_split_into<w::SpawnWhole, w::SpawnLeft, w::SpawnRight>>;
-    using refuses = witnesses<fp::can_split_into<w::SpawnWhole, w::SpawnRight, w::SpawnLeft>,
-                              fp::can_split_into<w::SpawnLeft, w::SpawnWhole, w::SpawnRight>>;
-};
-
-template <>
-struct foundation::contracts::armed_instances<^^fp::has_split_authoring_witness> {
-    using accepts = witnesses<fp::has_split_authoring_witness<w::SpawnWhole, w::SpawnLeft, w::SpawnRight>>;
-    using refuses = witnesses<fp::has_split_authoring_witness<w::SpawnWhole, w::SpawnRight, w::SpawnLeft>,
-                              fp::has_split_authoring_witness<w::SpawnLeft, w::SpawnWhole, w::SpawnRight>>;
-};
-
-template <>
-struct foundation::contracts::armed_instances<^^fp::can_split_into_pack> {
-    using accepts = witnesses<fp::can_split_into_pack<w::SpawnWhole, w::SpawnLeft, w::SpawnRight>>;
-    using refuses = witnesses<fp::can_split_into_pack<w::SpawnWhole, w::SpawnRight, w::SpawnLeft>,
-                              fp::can_split_into_pack<w::SpawnWhole, w::SpawnLeft>>;
-};
-
-template <>
-struct foundation::contracts::armed_instances<^^fp::has_split_pack_authoring_witness> {
-    using accepts = witnesses<fp::has_split_pack_authoring_witness<w::SpawnWhole, w::SpawnLeft, w::SpawnRight>>;
-    using refuses = witnesses<fp::has_split_pack_authoring_witness<w::SpawnWhole, w::SpawnRight, w::SpawnLeft>,
-                              fp::has_split_pack_authoring_witness<w::SpawnWhole, w::SpawnLeft>>;
-};
+// The split relation holds only for the parent and the children in the
+// order that the tags state.  It does not hold for a reversed split, for a
+// shorter split or for a split from a child.
+static_assert(fp::SplitsInto<w::SpawnWhole, w::SpawnLeft, w::SpawnRight>);
+static_assert(!fp::SplitsInto<w::SpawnWhole, w::SpawnRight, w::SpawnLeft>
+              && !fp::SplitsInto<w::SpawnLeft, w::SpawnWhole, w::SpawnRight>
+              && !fp::SplitsInto<w::SpawnWhole, w::SpawnLeft>);
 
 // A tag pack is distinct when no tag occurs twice in it.
 static_assert(fp::tags_are_distinct({}) && fp::tags_are_distinct({^^w::SpawnLeft, ^^w::SpawnRight}));

@@ -86,9 +86,9 @@
 namespace foundation::permissions {
 
 // An unconstrained tag fails silently rather than loudly: a
-// `Permission<Tag*>` compiles, but the can_split_into specialization
-// written for `Tag` never matches it and the pool instantiates under a
-// different key, so every discipline check quietly stops applying.
+// `Permission<Tag*>` compiles, but the split statement of `Tag` does not
+// hold for it and the pool instantiates under a different key, so every
+// discipline check quietly stops applying.
 
 template <typename T>
 concept PermissionTag = std::is_class_v<T> && std::is_empty_v<T>;
@@ -110,57 +110,12 @@ struct NetworkBufferTag {};
 
 }  // namespace tag
 
-// The declarative manifest of valid splits.  C++ has no orphan rule, so
-// a foreign translation unit can specialize this trait for a tag it does
-// not own and forge cross-region authority.  A manifest must therefore
-// be declared in the same translation unit as the parent tag, and a
-// build-time source scan rejects one that is not.
-
-template <typename Parent, typename L, typename R>
-struct can_split_into : std::false_type {};
-
-template <typename Parent, typename L, typename R>
-inline constexpr bool can_split_into_v = can_split_into<Parent, L, R>::value;
-
-template <typename Parent, typename... Children>
-struct can_split_into_pack : std::false_type {};
-
-template <typename Parent, typename... Children>
-inline constexpr bool can_split_into_pack_v = can_split_into_pack<Parent, Children...>::value;
-
-// A second trait that every legitimate split must specialize alongside
-// the first, in the same translation unit.  The duplication is not
-// redundant.  A forged specialization of can_split_into alone is caught
-// here, at the mint gate.  A forged specialization of both is caught by
-// the build-time source scan, which looks for either trait name outside
-// the locations allowed to author manifests.  Defeating the discipline
-// takes both.
-
-template <typename Parent, typename L, typename R>
-struct has_split_authoring_witness : std::false_type {};
-
-template <typename Parent, typename L, typename R>
-inline constexpr bool has_split_authoring_witness_v = has_split_authoring_witness<Parent, L, R>::value;
-
-template <typename Parent, typename... Children>
-struct has_split_pack_authoring_witness : std::false_type {};
-
-template <typename Parent, typename... Children>
-inline constexpr bool has_split_pack_authoring_witness_v = has_split_pack_authoring_witness<Parent, Children...>::value;
-
-template <typename Parent, typename L, typename R>
-inline constexpr bool well_authored_split_v =
-    can_split_into_v<Parent, L, R> && has_split_authoring_witness_v<Parent, L, R>;
-
-template <typename Parent, typename... Children>
-inline constexpr bool well_authored_split_pack_v =
-    can_split_into_pack_v<Parent, Children...> && has_split_pack_authoring_witness_v<Parent, Children...>;
-
-// The split manifests say which parent a set of children decomposes,
-// but nothing about whether those children name disjoint regions.  A
-// manifest declaring the same tag twice would mint two linear tokens
-// for one region and hand each to a different thread, which is the race
-// the frame rule exists to rule out.
+// The split statement of a tag (below, at the relation SplitsInto) says
+// which parent a set of children decomposes, but nothing about whether
+// those children name disjoint regions.  A statement that names the same
+// tag two times would mint two linear tokens for one region and hand each
+// to a different thread, which is the race the frame rule exists to rule
+// out.
 //
 // The test is a function at namespace scope that is not a template, so
 // no translation unit can specialize it to call two equal tags distinct.
@@ -1077,9 +1032,9 @@ public:
     // Holding the key is the proof of authority, and only the seven
     // mints can make one, so this is the sole route to a Permission for
     // every tag but a federation peer.
-    // Permission itself befriends nobody.  The constraint keeps a forged
-    // split manifest from reaching a federation peer token through a
-    // split or a combine.
+    // Permission itself befriends nobody.  The constraint keeps a split
+    // statement from reaching a federation peer token through a split or
+    // a combine.
     explicit constexpr Permission(perm_mint_key) noexcept
         requires(!IsFederatedPeerTag<Tag>)
     {}
@@ -1422,9 +1377,8 @@ mint_permission_split(Args&&...) noexcept {
                       "only valid when parent and child permission rows are Row<>.  Use "
                       "the ctx-bound split overload for row-bearing permission tags.");
     }
-    // The tags are a split of the parent (SplitsInto).  A split that the four
-    // traits state passes too.
-    if constexpr (!(SplitsInto<In, L, R> || well_authored_split_v<In, L, R>)) {
+    // The tags are a split of the parent.
+    if constexpr (!SplitsInto<In, L, R>) {
         detail::refuse_split_<In, L, R>();
     }
     static_assert(tags_are_distinct({^^L, ^^R}), "mint_permission_split<L, R> requires L and R to be "
@@ -1467,15 +1421,14 @@ template <typename In, typename... Args>
                       "mint_permission_combine<In>(Permission<L>&&, Permission<R>&&) "
                       "without ExecCtx is only valid for Row<> permission tags.");
     }
-    // The tags are a split of the parent (SplitsInto).  A split that the four
-    // traits state passes too.
-    if constexpr (!(SplitsInto<In, L, R> || well_authored_split_v<In, L, R>)) {
+    // The tags are a split of the parent.
+    if constexpr (!SplitsInto<In, L, R>) {
         detail::refuse_split_<In, L, R>();
     }
     static_assert(tags_are_distinct({^^L, ^^R}), "mint_permission_combine<In> requires L and R to be DISTINCT "
                                                  "region tags.  Two tokens of one tag folded into a parent "
                                                  "would need two owners of one region, and the split of the "
-                                                 "parent refuses such a manifest.");
+                                                 "parent refuses such a split.");
     return Permission<In, Brand>{perm_mint_key{}};
 }
 
@@ -1506,9 +1459,8 @@ template <typename... Children, typename... Args>
                       "is only valid when every permission row is Row<>.  Use the ctx-bound "
                       "split_n overload for row-bearing permission tags.");
     }
-    // The tags are a split of the parent (SplitsInto).  A split that the four
-    // traits state passes too.
-    if constexpr (!(SplitsInto<In, Children...> || well_authored_split_pack_v<In, Children...>)) {
+    // The tags are a split of the parent.
+    if constexpr (!SplitsInto<In, Children...>) {
         detail::refuse_split_<In, Children...>();
     }
     static_assert(tags_are_distinct({^^Children...}), "mint_permission_split_n<Children...> requires the "
@@ -1552,15 +1504,10 @@ struct combine_n_manifest {
             if (!permission_row_empty(*tag)) break;
         }
     }
-    // The tags are a split of the parent (SplitsInto).  A split that the four
-    // traits state passes too.
-    const bool is_split =
-        std::meta::extract<bool>(std::meta::substitute(^^SplitsInto, manifest_arguments))
-        || std::meta::extract<bool>(std::meta::substitute(^^well_authored_split_pack_v, manifest_arguments));
     return combine_n_manifest{
         .rows_declared = rows.declared,
         .rows_empty = rows.empty,
-        .is_split = is_split,
+        .is_split = std::meta::extract<bool>(std::meta::substitute(^^SplitsInto, manifest_arguments)),
         .distinct = tags_are_distinct_(children),
     };
 }

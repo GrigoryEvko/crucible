@@ -1887,7 +1887,7 @@ Need a queue from one or many producers to one consumer?
 
 - **Storing `Permission<Tag>` in a long-lived struct field** that is shared between threads. Defeats linearity — the struct may be aliased and the type system can't see it. Permissions belong in handles (Pinned), thread-local stacks, or function parameters.
 - **Passing `SharedPermission` by value across functions** without lifetime context. Lifetime gets confusing fast. Prefer `ReadView<Tag>` for scoped borrows; use `SharedPermissionGuard` (RAII) when crossing thread boundaries.
-- **Manually spawning `std::jthread` with a Permission inside** instead of using `mint_permission_fork`. Bypasses the CSL parallel-rule encoding and skips static verification of `can_split_into_pack`. Use `mint_permission_fork` and let the type system check.
+- **Manually spawning `std::jthread` with a Permission inside** instead of using `mint_permission_fork`. Bypasses the CSL parallel-rule encoding and skips static verification of the split relation `SplitsInto`. Use `mint_permission_fork` and let the type system check.
 - **Parallelizing a workload smaller than L2** without explicit override. `ParallelismRule` keeps it sequential. A bypass almost always regresses (icache cold, MESI ping-pong, TLB shootdowns).
 - **`new`-allocating a Permission or ReadView**. Heap allocation defeats the lifetime contract. `ReadView`, `Permission` and `SharedPermissionGuard` delete their class `operator new` and `operator delete`, so `new`, `std::make_unique` and `std::unique_ptr` refuse them. A global `::new` and a standard allocator, as in `std::make_shared` or `std::vector`, do not use those functions, and review is the only gate for them. Stack only.
 
@@ -2643,7 +2643,7 @@ These library types make the axioms from §II true at compile time. They are in 
 | `foundation/permissions/Permission.h` | BorrowSafe, ThreadSafe, MemSafe | `Permission<Tag>` — phantom-typed move-only token (sizeof = 1, EBO-collapsible) encoding CSL frame rule. The tag tree, the rows of the tags and the split manifests. `ReadView<Tag>` in `ReadView.h` for lifetime-bound borrows. Factories: `mint_permission_root`, `mint_permission_split`, `mint_permission_combine`, `mint_permission_split_n` and `mint_permission_combine_n`. |
 | `foundation/permissions/SharedPermission.h` | BorrowSafe, ThreadSafe, MemSafe | `SharedPermission<Tag>` + `SharedPermissionPool` for fractional read sharing (atomic refcount + mode upgrade), the guard of one share, `with_shared_read` and `mint_permission_share`. |
 | `foundation/permissions/FederationDoor.h` | BorrowSafe | The tag of a federation peer and `federation_admission_key`, the key of the one constructor of its token, which only the admission of `fixy/Federation.h` makes. |
-| `foundation/permissions/PermissionFork.h` | ThreadSafe, BorrowSafe | The `WriteView` that a fork lends a body, and its one door `with_write_view`, which lends a token to a body and gives the token back. `mint_permission_fork_inline<Children...>(ctx, parent, callables...)` is the CSL parallel composition rule with the bodies inline in child order. Its constraint `CtxFitsPermissionForkInline<Ctx, Parent, Children...>` asks for `can_split_into_pack_v<Parent, Children...>`. Foundation starts no thread. |
+| `foundation/permissions/PermissionFork.h` | ThreadSafe, BorrowSafe | The `WriteView` that a fork lends a body, and its one door `with_write_view`, which lends a token to a body and gives the token back. `mint_permission_fork_inline<Children...>(ctx, parent, callables...)` is the CSL parallel composition rule with the bodies inline in child order. Its constraint `CtxFitsPermissionForkInline<Ctx, Parent, Children...>` asks for `SplitsInto<Parent, Children...>`. Foundation starts no thread. |
 | `fixy/concurrent/PermissionFork.h` | ThreadSafe, BorrowSafe | `mint_permission_fork<Children...>(ctx, parent, callables...)` is the same rule as a fork-join with one thread for each child, which the thread door of `fixy/os/ThreadTasks.h` starts and joins. Its constraint is `CtxFitsPermissionFork<Ctx, Parent, Children...>`, the inline fit and a context that has `Effect::Bg`. Each mint gives back the parent permission after all bodies complete. |
 
 Every header is self-contained. Two cold bodies are in the library `foundation`, so
@@ -2705,7 +2705,7 @@ size is a review question about concerns, not a gate.
 - `[[nodiscard]]` on every wrapper type's constructor forces the caller to capture the return value.
 - Contracts on `Refined<>` and `Monotonic<>` constructors fire at construction sites under `semantic=enforce` (Debug) and `semantic=observe` (Release, through a handler that aborts). Under `semantic=ignore` (CRUCIBLE_CONTRACT_IGNORE_OPTIONS) they compile to `[[assume]]` hints, optimizing downstream code as if the invariant always holds.
 - A deleted copy constructor on `Linear<>`, `Secret<>`, `SessionHandle<>` and `Permission<Tag>` makes the compiler refuse an accidental copy. The move constructor of `Linear<>` and of `Permission<Tag>` is trivial, and their move assignment is user-provided, so neither class is trivially copyable.
-- `mint_permission_split`, `mint_permission_combine`, `mint_permission_split_n` and `mint_permission_combine_n` have a `static_assert` on `can_split_into_v` or `can_split_into_pack_v` in their bodies. `mint_permission_fork` has `can_split_into_pack_v` in its constraint `CtxFitsPermissionFork`. A split into subregions that no manifest declares is a compile error.
+- `mint_permission_split`, `mint_permission_combine`, `mint_permission_split_n` and `mint_permission_combine_n` read the concept `SplitsInto<Parent, Children...>` in their bodies, and a refused split names its cause in a `static_assert`. `mint_permission_fork` has `SplitsInto` in its constraint `CtxFitsPermissionFork`. A split into subregions that no tag states is a compile error. The shards of a region, `Slice<Parent, I, Count, SplitName>`, are a split only as the full set 0 to Count - 1 of one split.
 - A contract violation ends the process: the handler in `src/foundation/ContractHandler.cpp` calls the abort door `foundation::os::abort_process()`, which calls `abort` of the C library. A violation never causes undefined behavior (P1494R5).
 
 ### Review enforcement
@@ -2721,7 +2721,7 @@ Rules for code review and grep-guards:
 - Any `[[unlikely]]` body of more than 8 non-trivial lines without being outlined into a `CRUCIBLE_COLD` helper → reject.
 - A new concurrent producer/consumer pair without a `Permission<Tag>` discipline → questioned; bare `std::thread` + raw atomic SPSC is an old-style pattern; new code uses `Permission<Tag>` for the static safety + `mint_permission_fork` for handoff.
 - A `mint_permission_root<X>()` call site outside `main()` / a Vessel/Keeper init function → reject; root-mint is once-per-program-per-tag and review-discoverable via `grep mint_permission_root<` exactly because of this rule.
-- A new `can_split_into<...>` or `can_split_into_pack<...>` specialization in a header far from its tag tree's declaration → questioned; the manifest belongs in the same TU as the tags so reviewers see the whole region tree at one glance.
+- A tag states its split in its own members: the parent names its children with `using permission_split = split_into<Children...>;`, and each child names its parent with `using permission_parent = Parent;`. No unit states a split for a tag of a different file. A tag that is a class template states it in the template, and a specialization of that template outside its file → refused by the rule specialization-home.
 - A `Permission<Tag>` stored in a struct field of a type that is itself shared between threads (i.e., not Pinned + not handle-pattern) → reject; defeats linearity.
 - Bypassing `ParallelismRule` (through `mint_parallel_for` or `mint_spawn`) to spawn N raw threads when working set is L2-resident → questioned; cache-tier rule (§IX) says sequential wins. Override requires bench evidence and a justification comment.
 
@@ -2951,7 +2951,7 @@ Update rules here when:
 2. A new GCC/libstdc++ feature lands that measurably helps an axiom → add to opt-in.
 3. A measurement invalidates a "perf wisdom" here → replace with the measured version.
 4. A rule is consistently violated without consequence → investigate whether the rule is still necessary.
-5. A new Permission tag tree, can_split_into specialization, or PermissionedFoo primitive lands → add a row to §IX or §XVI cataloging it.
+5. A new Permission tag tree, split statement of a tag, or PermissionedFoo primitive lands → add a row to §IX or §XVI cataloging it.
 6. The cache-tier rule (§IX) is invalidated by a new microarchitecture → re-measure with `bench/bench_no_regression.cpp`, update the table.
 
 Every change to this guide is a semi-major commit with rationale. This guide is the contract between engineer and codebase.
@@ -3007,13 +3007,13 @@ The convention has TWO modes, distinguished by whether the mint threads ctx-driv
 | Status | Layer | Mint | Concept gate | Returns |
 |---|---|---|---|---|
 | ✅ | Permission token | `mint_permission_root<Tag>([ctx])` | `PermissionRootArgs<Tag, Args...>` | `Permission<Tag, Brand>` with a fresh brand |
-| ✅ | Permission token | `mint_permission_split<L, R>([ctx,] parent)` | `PermissionSplitArgs<L, R, Args...>`; the body asserts `can_split_into_v<P, L, R>` | `pair<Permission<L, Brand>, Permission<R, Brand>>` |
-| ✅ | Permission token | `mint_permission_combine<P>([ctx,] l, r)` | `PermissionCombineArgs<P, Args...>`; the body asserts `can_split_into_v<P, L, R>` | `Permission<P, Brand>` |
-| ✅ | Permission token | `mint_permission_split_n<Children...>([ctx,] parent)` | `PermissionSplitNArgs<tuple<Children...>, Args...>`; the body asserts `can_split_into_pack_v<P, Children...>` | `tuple<Permission<Children, Brand>...>` |
-| ✅ | Permission token | `mint_permission_combine_n<P>([ctx,] children...)` | `PermissionCombineNArgs<P, Args...>`; the body asserts `can_split_into_pack_v<P, Children...>` | `Permission<P, Brand>` |
+| ✅ | Permission token | `mint_permission_split<L, R>([ctx,] parent)` | `PermissionSplitArgs<L, R, Args...>`; the body asserts `SplitsInto<P, L, R>` | `pair<Permission<L, Brand>, Permission<R, Brand>>` |
+| ✅ | Permission token | `mint_permission_combine<P>([ctx,] l, r)` | `PermissionCombineArgs<P, Args...>`; the body asserts `SplitsInto<P, L, R>` | `Permission<P, Brand>` |
+| ✅ | Permission token | `mint_permission_split_n<Children...>([ctx,] parent)` | `PermissionSplitNArgs<tuple<Children...>, Args...>`; the body asserts `SplitsInto<P, Children...>` | `tuple<Permission<Children, Brand>...>` |
+| ✅ | Permission token | `mint_permission_combine_n<P>([ctx,] children...)` | `PermissionCombineNArgs<P, Args...>`; the body asserts `SplitsInto<P, Children...>` | `Permission<P, Brand>` |
 | ✅ | Permission token | `mint_permission_share([ctx,] perm)` | `PermissionShareArgs<Args...>`; an untracked share, with no pool | `SharedPermission<Tag, Brand>` |
 | ✅ | Ctx-bound permission token | `mint_permission_fork<Children...>(ctx, parent, callables...)` | `CtxFitsPermissionFork<Ctx, P, Children...>` (the inline gate plus `CtxOwnsCapability<Ctx, Effect::Bg>`) | `Permission<P, Brand>` after the threads join |
-| ✅ | Ctx-bound permission token | `mint_permission_fork_inline<Children...>(ctx, parent, callables...)` | `CtxFitsPermissionForkInline<Ctx, P, Children...>` (`IsExecCtx`, the context admits each tag, `can_split_into_pack_v`) | `Permission<P, Brand>` after the bodies run in child order |
+| ✅ | Ctx-bound permission token | `mint_permission_fork_inline<Children...>(ctx, parent, callables...)` | `CtxFitsPermissionForkInline<Ctx, P, Children...>` (`IsExecCtx`, the context admits each tag, `SplitsInto`) | `Permission<P, Brand>` after the bodies run in child order |
 | ✅ | Capability token | `mint_cap<E>(source)` | `CanMintCap<E, S>` | `Capability<E, S>` |
 | ✅ | Ctx-bound | `mint_from_ctx<E>(ctx)` | `CtxOwnsCapability<Ctx, E>`: the row of the context contains `E` | `Capability<E, cap_type_of_t<Ctx>>` |
 | ✅ | Grade token | `fixy::mint_band<Band>(value)` | `ExactBand<Band>`; the key authority is a class local to the mint | `Band` |
