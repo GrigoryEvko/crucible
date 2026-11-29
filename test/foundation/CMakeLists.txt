@@ -322,6 +322,13 @@ foundation_neg_compile_test(neg_row_descriptor_specialized
 foundation_neg_compile_test(neg_row_descriptor_v_specialized
   "expected initializer before .<. token"
   "neg_row_descriptor_v_specialized\\.cpp:13:[0-9]+: error:")
+# The member type of a pointer to member comes from a member of a class that
+# is not a template, and the argument of its return type is the answer.  An
+# explicit specialization that states a different member type does not keep
+# that return type, so the language refuses it.
+foundation_neg_compile_test(neg_type_components_forged_member_type
+  "template-id .member_of<\\{anonymous\\}::Needle, \\{anonymous\\}::Holder>. for .constexpr std::type_identity<long int> foundation::reflect::detail::member_pointer_parts_::member_of\\("
+  "does not match any template declaration")
 # The observable atoms come from a function at namespace scope that is not
 # a template, so an explicit specialization of the function matches no
 # template.

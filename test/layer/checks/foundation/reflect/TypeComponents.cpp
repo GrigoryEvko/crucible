@@ -84,6 +84,9 @@ static_assert(member_pointer_class_of(^^Needle Holder::*) == ^^Holder);
 static_assert(member_pointer_class_of(^^Needle Holder::* const) == ^^Holder);
 static_assert(member_pointer_class_of(^^long (Holder::*)() volatile&&) == ^^Holder);
 static_assert(member_pointer_member_of(^^Needle Holder::* const) == ^^Needle);
+static_assert(member_pointer_member_of(^^long (Holder::*)() volatile&&) == ^^long() volatile&&);
+static_assert(member_pointer_member_of(^^Needle*) == std::meta::info{});
+static_assert(member_pointer_member_of(^^Needle) == std::meta::info{});
 static_assert(member_pointer_class_of(^^Needle*) == std::meta::info{});
 static_assert(member_pointer_class_of(^^Needle) == std::meta::info{});
 

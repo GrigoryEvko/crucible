@@ -190,18 +190,22 @@ namespace detail {
 struct member_pointer_parts_ {
     template <typename Member, typename Class>
     static Class* class_of(Member Class::*) noexcept;
+
+    // The member type, as the argument of the return type.  For a pointer
+    // to a member function, the member type is the function type with its
+    // cv and reference qualifiers.  Only a decltype names the member, so no
+    // call runs its body.
+    template <typename Member, typename Class>
+    [[nodiscard]] static constexpr std::type_identity<Member> member_of(Member Class::* /*pointer*/) noexcept {
+        return {};
+    }
 };
 
 template <typename Pointer>
 using member_pointer_class_pointer_ = decltype(member_pointer_parts_::class_of(Pointer{}));
 
-// The member type of a pointer to member.  A partial specialization takes
-// the type apart.  For a pointer to a member function, the member type is
-// the function type with its cv and reference qualifiers.
-template <typename T>
-inline constexpr std::meta::info member_pointer_member_ = std::meta::info{};
-template <typename Member, typename Class>
-inline constexpr std::meta::info member_pointer_member_<Member Class::*> = ^^Member;
+template <typename Pointer>
+using member_pointer_member_type_ = typename decltype(member_pointer_parts_::member_of(Pointer{}))::type;
 
 }  // namespace detail
 
@@ -217,8 +221,9 @@ inline constexpr std::meta::info member_pointer_member_<Member Class::*> = ^^Mem
 // The member type of a pointer to member, or a null reflection for a type
 // that is not a pointer to member.
 [[nodiscard]] consteval std::meta::info member_pointer_member_of(std::meta::info type) {
-    return std::meta::extract<std::meta::info>(
-        std::meta::substitute(^^detail::member_pointer_member_, {std::meta::dealias(std::meta::remove_cv(type))}));
+    const std::meta::info pointer = std::meta::dealias(std::meta::remove_cv(type));
+    if (!std::meta::is_member_pointer_type(pointer)) return std::meta::info{};
+    return std::meta::dealias(std::meta::substitute(^^detail::member_pointer_member_type_, {pointer}));
 }
 
 // How the walk reads a class template specialization that it reaches
