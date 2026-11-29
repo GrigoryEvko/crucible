@@ -100,38 +100,46 @@
 //   bytes.  A word that comes back from outside the program, such as from
 //   Python, is outside data.  The caller names the map, and admit checks the
 //   word one time: the index is below the count of the slots that a value
-//   took at least one time, the generation is odd, and it is the generation of
-//   the slot.  The key that admit gives holds the identity of that map.  A
-//   word names no map, so the boundary finds the map by its own means.  A slot
-//   holds a value when its generation is odd.  An insert adds one to the
-//   generation, and so does a remove, so a key of a removed value never
-//   matches its slot again.  Each key has an odd generation and an index below
-//   0xFFFFFFFF, so no key is the empty value of an Option of a key.
+//   took at least one time, the generation is a live generation, and it is
+//   the generation of the slot.  The key that admit gives holds the identity
+//   of that map.  A word names no map, so the boundary finds the map by its
+//   own means.
+//
+// Generation of a slot
+//   Each slot holds a SlotGeneration of foundation/core/Generation.h, and
+//   that header holds the rule.  A slot holds a value when its generation is
+//   live, an odd word.  An insert starts the generation of its slot, and a
+//   remove ends it.  Each step adds one, so a key of a removed value never
+//   matches its slot again.  Each key holds a LiveGeneration, which is odd
+//   and below the largest word, and an index below 0xFFFFFFFF.  So no key is
+//   the empty value of an Option of a key.
 //
 // Free slots
 //   The free slots are a stack of indexes, so an insert searches nothing: it
 //   takes the last index that a remove freed, or else the first slot that no
-//   value took yet.  The order of the indexes, the keys and the walk depend
-//   only on the order of the calls, never on an address or a hash.
+//   value took yet.  The stack holds only slots with a free generation: a
+//   remove puts an index on it only when the end of the value gives a free
+//   generation.  The order of the indexes, the keys and the walk depend only
+//   on the order of the calls, never on an address or a hash.
 //
-// Wrap of a generation
-//   A remove at the largest generation of the word would wrap the generation
-//   to zero, and the next insert would give the generation 1 again: a key of
-//   a value that the map removed long ago would then match a new value.  So
-//   the remove at the largest generation retires the slot for ever: the slot
-//   holds the generation zero, and its index never goes onto the stack of the
-//   free slots.  A slot of a 32-bit generation takes 2^31 values before it
-//   retires, and a retired slot costs its bytes and nothing more.  A wider
-//   generation would make the word of a key wider than 64 bits.  The test of the wrap
-//   uses std::uint8_t, so a slot retires after 128 values.
+// Retired slots
+//   A wrap of the generation of a slot would give the generation 1 again: a
+//   key of a value that the map removed long ago would then match a new
+//   value.  So the remove at the largest live generation retires the slot for
+//   ever: the slot holds the retired generation, the largest even word, and
+//   its index never goes onto the stack of the free slots.  A slot of a
+//   32-bit generation takes 2^31 - 1 values before it retires, and a retired
+//   slot costs its bytes and nothing more.  A wider generation would make the
+//   word of a key wider than 64 bits.  The test of the retirement uses
+//   std::uint8_t, so a slot retires after 127 values.
 //
 // Code of a value
 //   A value can reach its map, through a static map, a Ref or a guard that takes
 //   itself out of a registry.  An insert runs the move of a value, and a remove
 //   runs its move and its end.  A slot holds a value, by its generation, only
 //   while no such code works on the slot: an insert takes the slot from the free
-//   slots before the move and gives it its odd generation after the move, and a
-//   remove takes the odd generation away before the move and frees the slot after
+//   slots before the move and gives it its live generation after the move, and a
+//   remove takes the live generation away before the move and frees the slot after
 //   the end.  So a get, a walk, an insert or a remove by that code finds live
 //   values only, and it takes no slot that the outer door works on.  A move or
 //   the end of the map by that code ends the process, because the outer door
@@ -238,10 +246,13 @@ class SlotCursor;
 namespace detail {
 
 // The word of the empty value of an Option of a key: each bit.  Its index is
-// 0xFFFFFFFF, which is above the index of each key.  Its generation is odd,
-// as the generation of each key is, so no door reads it as a key of the
-// generation zero.
+// 0xFFFFFFFF, which is above the index of each key.  Its generation is the
+// largest word, which no generation has (foundation/core/Generation.h), so no
+// door reads it as a key of a slot in any state.
 inline constexpr std::uint64_t empty_slot_word_ = max_of<std::uint64_t>;
+
+// The bits of the index in a key.
+inline constexpr unsigned slot_index_bits_ = 32;
 
 }  // namespace detail
 
@@ -251,18 +262,18 @@ inline constexpr std::uint64_t empty_slot_word_ = max_of<std::uint64_t>;
 // the assignment user-provided, so std::bit_cast builds no key from bytes.
 // The invariant: the identity is the identity of the map that gave the key,
 // the index of the word is below the used slots of that map, and the
-// generation of the word is odd.
+// generation of the word is a live generation.
 //
 // Generation of a key
-//   Four places build a key, and each one gives it an odd generation.
-//   insert gives the generation of a free slot plus one, and a free slot has
-//   an even generation: zero at its first value, and an odd generation plus
-//   one after a remove.  A slot that retired holds zero and takes no insert.
-//   The cursor of keys() gives a key only at a slot with an odd generation.
-//   admit gives a key only for a word with an odd generation.  The empty
-//   value of an Option holds the word of each bit.  So no key has the
-//   generation zero, and no key has the generation of a free slot or of a
-//   retired slot.
+//   The one constructor of a key of a slot takes a LiveGeneration of
+//   foundation/core/Generation.h, so the generation of each key is odd and
+//   below the largest word by its type.  insert gives the start of the free
+//   generation of its slot.  The cursor of keys() gives the generation of a
+//   slot that holds a value.  admit gives the generation that the check door
+//   took from the word.  So no key has the generation of a free slot or of a
+//   retired slot.  The empty value of an Option is no key of a slot: only the
+//   niche of the key builds it, from the key of the niche protocol, and it
+//   holds the word of each bit.
 template <class Tag, ::foundation::brand::IsBrand Brand>
 class SlotKey final {
     SlotMapIdentity map_{};
@@ -276,7 +287,15 @@ class SlotKey final {
     friend class SlotCursor;
     friend struct niche<SlotKey>;
 
-    constexpr SlotKey(SlotMapIdentity map, SlotWord<Tag, Brand> word) noexcept : map_{map}, word_{word} {}
+    // The key of the slot index of the map of the identity, whose value has
+    // the generation.
+    template <GenerationWord Word>
+    constexpr SlotKey(SlotMapIdentity map, std::uint32_t index, LiveGeneration<Word> generation) noexcept
+        : map_{map}, word_{std::uint64_t{index} | (std::uint64_t{generation.raw()} << detail::slot_index_bits_)} {}
+
+    // The empty value of an Option of a key (the niche below).
+    constexpr explicit SlotKey(niche_key<SlotKey> const& /*key*/) noexcept
+        : map_{SlotMapIdentity::of_no_map()}, word_{detail::empty_slot_word_} {}
 
 public:
     using word_type = SlotWord<Tag, Brand>;
@@ -295,8 +314,8 @@ public:
 // empty value is the key of no map, also not of a map with no slots.
 template <class Tag, ::foundation::brand::IsBrand Brand>
 struct niche<SlotKey<Tag, Brand>> {
-    [[nodiscard]] static constexpr SlotKey<Tag, Brand> empty(niche_key<SlotKey<Tag, Brand>> const&) noexcept {
-        return SlotKey<Tag, Brand>{SlotMapIdentity::of_no_map(), SlotWord<Tag, Brand>{detail::empty_slot_word_}};
+    [[nodiscard]] static constexpr SlotKey<Tag, Brand> empty(niche_key<SlotKey<Tag, Brand>> const& key) noexcept {
+        return SlotKey<Tag, Brand>{key};
     }
     [[nodiscard]] static constexpr bool is_empty(niche_key<SlotKey<Tag, Brand>> const&,
                                                  SlotKey<Tag, Brand> const& key) noexcept {
@@ -325,9 +344,6 @@ class SlotMapRefDoor final : ::foundation::NoObject<SlotMapRefDoor> {
 
 namespace detail {
 
-// The bits of the index in a key.
-inline constexpr unsigned slot_index_bits_ = 32;
-
 // The parts of a key: the index of its slot and its generation.
 [[nodiscard]] constexpr std::uint32_t slot_index_of_(std::uint64_t key) noexcept {
     return static_cast<std::uint32_t>(key);
@@ -335,12 +351,6 @@ inline constexpr unsigned slot_index_bits_ = 32;
 
 [[nodiscard]] constexpr std::uint64_t slot_generation_of_(std::uint64_t key) noexcept {
     return key >> slot_index_bits_;
-}
-
-// True when a slot of this generation holds a value: the generation is odd.
-template <class Generation>
-[[nodiscard]] constexpr bool holds_value_(Generation generation) noexcept {
-    return (std::uint32_t{generation} & 1u) != 0;
 }
 
 // The places of the three runs of the one allocation of a map: the values
@@ -407,7 +417,10 @@ namespace owner {
 // The fields of a SlotMap.  The values, the stack of the free indexes and the
 // generations are three runs of one allocation, and they are null when the
 // capacity is zero.  The slots below used took a value at least one time, so
-// each one has a generation.  No code reads a slot at or past used.  The
+// each one has a generation.  A generation is in the map as its word: raw()
+// of a generation that a door of the map stored.  So a read of it is a read
+// of own data (of_own_word of foundation/core/Generation.h), and the stores
+// of the map have the type of a raw generational table.  No code reads a slot at or past used.  The
 // stack holds free_count indexes.  live is the count of the values.  identity
 // is the identity of the slots, which each key of them holds, and the
 // identity of no slots when the capacity is zero.  It is a field of the state,
@@ -454,7 +467,7 @@ struct SlotMapState {
         }
         if constexpr (!std::is_trivially_destructible_v<T>) {
             for (std::uint32_t index = 0; index != state.used; ++index) {
-                if (holds_value_(state.generations[index])) {
+                if (SlotGeneration<Generation>::of_own_word(state.generations[index]).is_live()) {
                     end_slot_(state.values[index]);
                 }
             }
@@ -500,7 +513,7 @@ class SlotCursor final {
     // Moves to the next slot that holds a value, or to the end.  Complexity:
     // linear in the free slots that it passes.
     constexpr void skip_free_slots_() noexcept {
-        while (at_ != used_ && !detail::holds_value_(generations_[at_])) {
+        while (at_ != used_ && !SlotGeneration<Generation>::of_own_word(generations_[at_]).is_live()) {
             ++at_;
         }
     }
@@ -513,12 +526,12 @@ public:
         if constexpr (std::is_reference_v<Yield>) {
             return values_[at_];
         } else {
-            // The slot holds a value, so the key has the three facts of its
-            // invariant: the identity of these slots, an index below the used
-            // slots and an odd generation.
-            return Yield{map_,
-                         typename Yield::word_type{std::uint64_t{at_}
-                                                   | (std::uint64_t{generations_[at_]} << detail::slot_index_bits_)}};
+            // The skip of the free slots stopped at this slot, so the slot
+            // holds a value and its generation is live (own data of the map).
+            // The key has the three facts of its invariant: the identity of
+            // these slots, an index below the used slots and a live
+            // generation.
+            return Yield{map_, at_, SlotGeneration<Generation>::of_own_word(generations_[at_]).live_of_own_slot()};
         }
     }
 
@@ -636,34 +649,40 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     friend SlotMap<OtherT, OtherTag, MemberTag, OtherGeneration>
     mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept;
 
-    // True when the slot of word holds the value of word: the index is below
-    // the used slots, the generation of the word is odd, and it is the
-    // generation of the slot.  Two compares and one test of a bit.  The test
-    // of the bit reads the word, and it comes before the load of the
-    // generation.  So each test is its own branch, and -fharden-compares adds
-    // no second compare.  A test of the bit of the loaded generation after
-    // the compare makes GCC join the two tests into one value, and the flag
-    // then computes the compare two times.
-    [[nodiscard]] constexpr bool names_value_(SlotWord<Tag, Brand> word) const noexcept {
+    // The live generation of the value that word names, or no value when the
+    // slot of word does not hold the value of word.  A word is outside data,
+    // so each fact has its test: the index is below the used slots, the
+    // generation of the word is a live generation (the check door of
+    // LiveGeneration: an odd word below the largest word of the generation),
+    // and it is the generation of the slot.  Three compares and one test of a
+    // bit.  The tests of the check door read the word, and they come before
+    // the load of the generation.  So each test is its own branch, and
+    // -fharden-compares adds no second compare.  A test of the bit of the
+    // loaded generation after the compare makes GCC join the two tests into
+    // one value, and the flag then computes the compare two times.
+    [[nodiscard]] constexpr Option<LiveGeneration<Generation>> names_value_(SlotWord<Tag, Brand> word) const noexcept {
+        using Named = Option<LiveGeneration<Generation>>;
         std::uint32_t const index = detail::slot_index_of_(word.raw());
-        std::uint64_t const claimed = detail::slot_generation_of_(word.raw());
         if (index >= this->state_.used) {
-            return false;
+            return Named{none};
         }
-        if ((claimed & 1u) == 0) {
-            return false;
+        for (LiveGeneration<Generation> const claimed :
+             LiveGeneration<Generation>::check(detail::slot_generation_of_(word.raw()))) {
+            if (claimed.raw() == this->state_.generations[index]) {
+                return Named::some(claimed);
+            }
         }
-        return claimed == this->state_.generations[index];
+        return Named{none};
     }
 
     // True when key is a key of the slots of this map, and its slot holds its
     // value.  The compare of the identity comes first: a key of a different
     // map, and a key of slots that ended, gives false with no read of a slot.
     // A map with no slots has the identity of no slots, which no key holds.
-    // The generation of a key is odd (the invariant of SlotKey), so a slot
-    // with the generation of the key holds a value, and this door does not
-    // test the low bit.  A free slot and a retired slot have an even
-    // generation, which no key has.  The index of a key of these slots is
+    // The generation of a key is a LiveGeneration (the constructor of
+    // SlotKey), so a slot with the generation of the key holds a value, and
+    // this door does not test the low bit.  A free slot and a retired slot
+    // have an even generation, which no key has.  The index of a key of these slots is
     // below the used slots (the invariant of SlotKey), and no door lowers the
     // used slots, so this door does not compare the index with them.  The
     // identity and the used slots are fields of one state, so no map holds
@@ -742,7 +761,7 @@ public:
             index = state.free_stack[state.free_count];
         } else if (state.used != state.capacity) {
             index = state.used;
-            state.generations[index] = 0;
+            state.generations[index] = FreeGeneration<Generation>{}.raw();
             ++state.used;
         } else [[unlikely]] {
             if constexpr (::foundation::linear::is_linear_type(^^T)) {
@@ -756,15 +775,19 @@ public:
             [[maybe_unused]] auto const lend = state.lends.lend();
             ::new(static_cast<void*>(state.values + index)) T(static_cast<T&&>(value));
         }
-        Generation const generation = wrapping_add(state.generations[index], Generation{1});
-        state.generations[index] = generation;
+        // The slot is free, and this read is a read of own data.  An index of
+        // the stack names a slot with a free generation (the free slots), and
+        // a slot that no value took got the free generation above.  The code
+        // of the value changed no slot that is off the stack and holds no
+        // value (the code of a value).  So the start tests nothing.
+        LiveGeneration<Generation> const generation =
+            SlotGeneration<Generation>::of_own_word(state.generations[index]).free_of_own_slot().started();
+        state.generations[index] = generation.raw();
         ++state.live;
         // The key has the three facts of its invariant: the identity of the
-        // slots of this map, an index below the used slots and an odd
+        // slots of this map, an index below the used slots and a live
         // generation.
-        return SlotKey<Tag, Brand>{
-            state.identity,
-            SlotWord<Tag, Brand>{std::uint64_t{index} | (std::uint64_t{generation} << detail::slot_index_bits_)}};
+        return SlotKey<Tag, Brand>{state.identity, index, generation};
     }
     void insert(T) && = delete("an insert into a temporary SlotMap gives a key of a map that the full expression ends");
 
@@ -797,25 +820,31 @@ public:
         delete("a value of a temporary SlotMap dangles at the end of the full expression");
 
     // Moves the value of key out, and frees its slot: the generation of the
-    // slot takes one more before the move, and its index goes onto the stack of
-    // the free slots after the end of the moved-from value (the code of a value).
-    // The slot is then poisoned (the spare storage of Heap.h).  At the largest
-    // generation the slot retires (the wrap of a generation).  No value for a key
-    // that the slot does not hold.
+    // slot ends before the move, and its index goes onto the stack of the free
+    // slots after the end of the moved-from value (the code of a value).  The
+    // slot is then poisoned (the spare storage of Heap.h).  At the largest
+    // live generation the slot retires (the retired slots).  No value for a
+    // key that the slot does not hold.
     [[nodiscard]] constexpr Option<T> remove(SlotKey<Tag, Brand> key) & noexcept {
         if (!holds_(key)) {
             return Option<T>{none};
         }
         State& state = this->state_;
         std::uint32_t const index = detail::slot_index_of_(key.word_.raw());
-        Generation const generation = state.generations[index];
-        state.generations[index] = wrapping_add(generation, Generation{1});
+        // The slot holds a value, and this read is a read of own data:
+        // holds_ found the generation of the slot equal to the generation of
+        // the key, which is a live generation (the constructor of SlotKey).
+        LiveGeneration<Generation> const generation =
+            SlotGeneration<Generation>::of_own_word(state.generations[index]).live_of_own_slot();
+        state.generations[index] = generation.ended().raw();
         --state.live;
         [[maybe_unused]] auto const lend = state.lends.lend();
         Option<T> result = Option<T>::some(static_cast<T&&>(*slot_of_(key.word_)));
         State::end_slot_(*slot_of_(key.word_));
         detail::poison_slots_(state.values + index, 1);
-        if (generation != max_of<Generation>) [[likely]] {
+        // Only a slot with a free generation goes onto the stack, so an
+        // insert starts no retired slot (the free slots).
+        if (generation.freed().is_some()) [[likely]] {
             state.free_stack[state.free_count] = index;
             ++state.free_count;
         }
@@ -825,15 +854,16 @@ public:
     // The key of the value that word names in this map, or no value when the
     // slot of word does not hold the value of word (the keys).  A word is
     // outside data, so this door checks it one time: the range of the index,
-    // the odd generation and the generation of the slot.  The key holds the
-    // identity of this map.  A word names no map, so a word of a key of a
-    // different map of the type gives a key of this map when a slot of this
-    // map has its index and its generation.
+    // the live generation and the generation of the slot (names_value_).  The
+    // key holds the identity of this map.  A word names no map, so a word of
+    // a key of a different map of the type gives a key of this map when a
+    // slot of this map has its index and its generation.
     [[nodiscard]] constexpr Option<SlotKey<Tag, Brand>> admit(SlotWord<Tag, Brand> word) const& noexcept {
-        if (!names_value_(word)) {
-            return Option<SlotKey<Tag, Brand>>{none};
+        for (LiveGeneration<Generation> const generation : names_value_(word)) {
+            return Option<SlotKey<Tag, Brand>>::some(
+                SlotKey<Tag, Brand>{this->state_.identity, detail::slot_index_of_(word.raw()), generation});
         }
-        return Option<SlotKey<Tag, Brand>>::some(SlotKey<Tag, Brand>{this->state_.identity, word});
+        return Option<SlotKey<Tag, Brand>>{none};
     }
     void admit(SlotWord<Tag, Brand>) const&& =
         delete("a key of a temporary SlotMap names slots that the full expression ends");

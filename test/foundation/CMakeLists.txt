@@ -5635,7 +5635,7 @@ foundation_neg_compile_test(neg_core_generation_live_bit_cast
 # A SlotMap gives each value a key of its map, its slot and its generation,
 # gives no value for a key of a second map of its type, for a key of slots
 # that ended and for a removed key, admits a word from outside only when the
-# word names a value, retires a slot at the wrap of its generation, walks its
+# word names a value, retires a slot at its last generation, walks its
 # values in the order of the slots, and agrees with a model of the slots under
 # random inserts, removes and reads.
 foundation_test(test_core_slot_map)
@@ -5652,12 +5652,13 @@ foundation_neg_compile_test(neg_core_slot_map_key_of_other_domain
 foundation_neg_compile_test(neg_core_slot_map_key_of_other_map
   "cannot convert .SlotKey<"
   "remove\\(foundation::core::SlotKey<Tag, Brand>\\)")
-# Only a map builds a key.  The one constructor of a key takes the identity of
-# a map, so a word alone builds none.  A key holds a byte seal, so it is not
-# bit valid, and the bit cast of the Scalar family builds none from bytes.
+# Only a map builds a key.  The constructor of a key of a slot takes the
+# identity of a map, an index and a live generation, so a word alone builds
+# none.  A key holds a byte seal, so it is not bit valid, and the bit cast of
+# the Scalar family builds none from bytes.
 foundation_neg_compile_test(neg_core_slot_map_key_forged_from_word
   "no matching function for call to .foundation::core::SlotKey<HandleTag, foundation::core::<lambda\\(\\)> >::SlotKey\\(<brace-enclosed initializer list>\\)."
-  "constexpr foundation::core::SlotKey<Tag, Brand>::SlotKey\\(foundation::core::SlotMapIdentity, foundation::core::SlotWord<Tag, Brand>\\)")
+  "constexpr foundation::core::SlotKey<Tag, Brand>::SlotKey\\(foundation::core::SlotMapIdentity, uint32_t, foundation::core::LiveGeneration<Word>\\)")
 foundation_neg_compile_test(neg_core_slot_map_key_bit_cast
   "no matching function for call to .bit_cast<Key>\\(TwoWords\\)."
   "required for the satisfaction of .BitValid<To>. \\[with To = foundation::core::SlotKey<HandleTag, ")

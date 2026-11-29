@@ -1,6 +1,6 @@
 // Tests of the SlotMap of foundation/core/SlotMap.h: insert, get, remove,
 // the refusal of a stale or a forged key, the stack of the free slots, the
-// retirement of a slot at the wrap of its generation, the walk in the order of
+// retirement of a slot at its last generation, the walk in the order of
 // the slots, the end of each value, and a property test against a model of
 // the slots.
 
@@ -138,17 +138,19 @@ void test_admitted_words() {
     CRUCIBLE_FATAL_INVARIANT(empty.admit(live.word()).is_none() && empty.admit(Word{0}).is_none());
 }
 
-// With a generation of 8 bits a slot takes 128 values, and the remove of the
+// With a generation of 8 bits a slot takes 127 values, and the remove of the
 // last one retires the slot: no later insert takes it, and no key of it finds
-// a value again.
-void test_generation_wrap_retires_the_slot() {
+// a value again.  The last value has the generation 253, and the retired slot
+// holds the generation 254.  admit refuses the word of that generation, the
+// word of the largest generation and the words of the first generations.
+void test_last_generation_retires_the_slot() {
     auto map = mint_slot_map<int, HandleTag, std::uint8_t>(kAlloc, Capacity{2});
     using Key = decltype(map)::key_type;
-    FixedList<Key, 128> keys;
-    for (int turn = 0; turn < 128; ++turn) {
+    FixedList<Key, 127> keys;
+    for (int turn = 0; turn < 127; ++turn) {
         Key const key = map.insert(turn).expect("the map has a free slot");
         CRUCIBLE_FATAL_INVARIANT(index_of(key) == 0 && generation_of(key) == static_cast<std::uint64_t>(2 * turn + 1));
-        static_cast<void>(keys.append(key).expect("the list holds 128 keys"));
+        static_cast<void>(keys.append(key).expect("the list holds 127 keys"));
         CRUCIBLE_FATAL_INVARIANT(map.remove(key).expect("the key is live") == turn);
     }
     Key const next = map.insert(500).expect("the second slot is free");
@@ -159,57 +161,63 @@ void test_generation_wrap_retires_the_slot() {
     }
     using Word = Key::word_type;
     CRUCIBLE_FATAL_INVARIANT(map.admit(Word{0}).is_none() && map.admit(Word{std::uint64_t{1} << 32}).is_none());
+    CRUCIBLE_FATAL_INVARIANT(map.admit(Word{std::uint64_t{254} << 32}).is_none()
+                             && map.admit(Word{std::uint64_t{255} << 32}).is_none()
+                             && map.admit(Word{std::uint64_t{253} << 32}).is_none());
     static_cast<void>(map.remove(next).expect("the key is live"));
     Key const again = map.insert(502).expect("the second slot is free again");
     CRUCIBLE_FATAL_INVARIANT(index_of(again) == 1 && generation_of(again) == 3);
 }
 
-// True when the generation of key is odd, so it is not zero.
+// True when the generation of key is a live generation of a word of 8 bits:
+// an odd word below the largest word.
 template <class Key>
-[[nodiscard]] bool has_odd_generation(Key key) noexcept {
-    return (generation_of(key) & 1u) == 1u;
+[[nodiscard]] bool has_live_generation(Key key) noexcept {
+    return (generation_of(key) & 1u) == 1u && generation_of(key) < 255;
 }
 
-// Each door that gives a key gives it an odd generation: insert, the walk of
-// keys() and admit.  The map has a generation of 8 bits, so the test gets to
-// each state of a slot.  The first slot retired at the wrap and holds the
-// generation zero.  The second slot holds a value with the generation 3.
-// The third slot is free with the generation 2.  No value took the fourth
-// slot.  The check file of the header pins the odd generation of the empty
-// value of an Option of a key.
-void test_each_key_has_an_odd_generation() {
+// Each door that gives a key gives it a live generation: insert, the walk of
+// keys() and admit.  The constructor of a key takes a LiveGeneration, so the
+// type holds this fact, and this test reads it at each door.  The map has a
+// generation of 8 bits, so the test gets to each state of a slot.  The first
+// slot retired and holds the retired generation 254.  The second slot holds a
+// value with the generation 3.  The third slot is free with the generation 2.
+// No value took the fourth slot.  The check file of the header pins the
+// generation of the empty value of an Option of a key, which is no live
+// generation.
+void test_each_key_has_a_live_generation() {
     auto map = mint_slot_map<int, HandleTag, std::uint8_t>(kAlloc, Capacity{4});
     using Key = decltype(map)::key_type;
     using Word = Key::word_type;
-    for (int turn = 0; turn < 128; ++turn) {
+    for (int turn = 0; turn < 127; ++turn) {
         Key const key = map.insert(turn).expect("the first slot is free");
-        CRUCIBLE_FATAL_INVARIANT(index_of(key) == 0 && has_odd_generation(key));
+        CRUCIBLE_FATAL_INVARIANT(index_of(key) == 0 && has_live_generation(key));
         static_cast<void>(map.remove(key).expect("the key is live"));
     }
     Key const early = map.insert(1).expect("the second slot is free");
-    CRUCIBLE_FATAL_INVARIANT(index_of(early) == 1 && has_odd_generation(early));
+    CRUCIBLE_FATAL_INVARIANT(index_of(early) == 1 && has_live_generation(early));
     static_cast<void>(map.remove(early).expect("the key is live"));
     Key const live = map.insert(2).expect("the second slot is free again");
     CRUCIBLE_FATAL_INVARIANT(index_of(live) == 1 && generation_of(live) == 3);
     Key const freed = map.insert(3).expect("the third slot is free");
-    CRUCIBLE_FATAL_INVARIANT(index_of(freed) == 2 && has_odd_generation(freed));
+    CRUCIBLE_FATAL_INVARIANT(index_of(freed) == 2 && has_live_generation(freed));
     static_cast<void>(map.remove(freed).expect("the key is live"));
     // The walk passes the retired slot and the free slot.
     std::size_t walked = 0;
     for (Key const key : map.keys()) {
-        CRUCIBLE_FATAL_INVARIANT(has_odd_generation(key) && key == live);
+        CRUCIBLE_FATAL_INVARIANT(has_live_generation(key) && key == live);
         ++walked;
     }
     CRUCIBLE_FATAL_INVARIANT(walked == 1);
     // admit takes each word of the four indexes and of each generation of 8
     // bits and of one more bit.  It gives a key only for the word of the live
-    // value: not for the zero of the retired slot, and not for the even
-    // generation of the free slot.
+    // value: not for the generation 254 of the retired slot, and not for the
+    // even generation of the free slot.
     std::size_t admitted = 0;
     for (std::uint64_t index = 0; index < 4; ++index) {
         for (std::uint64_t generation = 0; generation < 512; ++generation) {
             for (Key const key : map.admit(Word{(generation << 32) | index})) {
-                CRUCIBLE_FATAL_INVARIANT(has_odd_generation(key) && key == live);
+                CRUCIBLE_FATAL_INVARIANT(has_live_generation(key) && key == live);
                 ++admitted;
             }
         }
@@ -447,7 +455,7 @@ void test_stale_key_of_ended_slots() {
 
 // A class with a map of a member tag and the capacity of its constructor, so
 // two objects hold maps of one type with different counts of slots.  The
-// generation is one byte, so a slot retires after 128 values.
+// generation is one byte, so a slot retires after 127 values.
 struct SizedTable {
     struct[[= ::foundation::brand::arena_member_brand{}]] MapTag final {};
     using Key = ::foundation::core::SlotKey<HandleTag, MapTag>;
@@ -483,16 +491,16 @@ void test_keys_after_each_change_of_their_slots() {
     CRUCIBLE_FATAL_INVARIANT(first.map.get(removed).is_none() && first.map.remove(removed).is_none());
     CRUCIBLE_FATAL_INVARIANT(*first.map.get(reused).expect("the key is live") == 16 && first.map.size() == 6);
 
-    // The slot retires at the wrap of its generation, with the generation
-    // zero.  No key of the slot finds a value, and the first key of the slot
-    // has the generation 1 again in no later value.
+    // The slot retires at the end of its largest live generation, 253, with
+    // the retired generation 254.  No key of the slot finds a value, and the
+    // first key of the slot has the generation 1 again in no later value.
     Key last = reused;
-    for (int turn = 0; turn < 126; ++turn) {
+    for (int turn = 0; turn < 125; ++turn) {
         static_cast<void>(first.map.remove(last).expect("the key is live"));
         last = first.map.insert(100 + turn).expect("the map has a free slot");
         CRUCIBLE_FATAL_INVARIANT(index_of(last) == 0);
     }
-    CRUCIBLE_FATAL_INVARIANT(generation_of(last) == 255);
+    CRUCIBLE_FATAL_INVARIANT(generation_of(last) == 253);
     static_cast<void>(first.map.remove(last).expect("the key is live"));
     CRUCIBLE_FATAL_INVARIANT(first.map.get(last).is_none() && first.map.get(removed).is_none());
     CRUCIBLE_FATAL_INVARIANT(first.map.get(reused).is_none() && first.map.remove(last).is_none());
@@ -548,7 +556,8 @@ void test_refusals(::fixy::TestRunnerCtx const& test) {
 
 // The model of one slot.  A key of the slot is live when the slot holds a
 // value and the key has the last generation that the slot gave.  A slot
-// retires when a remove takes the value of the largest generation.
+// retires when a remove takes the value of the largest live generation: the
+// largest word of the generation minus 2.
 struct SlotModel {
     std::uint64_t generation = 0;
     std::uint64_t value = 0;
@@ -588,7 +597,7 @@ template <class Generation, std::uint32_t Capacity>
     }
     std::size_t live = 0;
     std::size_t retired = 0;
-    std::uint64_t const largest = ::foundation::core::max_of<Generation>;
+    std::uint64_t const largest = std::uint64_t{::foundation::core::max_of<Generation>} - 2;
     auto const model_holds = [&model](std::uint64_t word) noexcept {
         auto slot = Index<Capacity>::check(static_cast<std::uint32_t>(word));
         if (slot.is_none()) return false;
@@ -696,8 +705,8 @@ int main() {
     test_full_map();
     test_linear_values();
     test_admitted_words();
-    test_generation_wrap_retires_the_slot();
-    test_each_key_has_an_odd_generation();
+    test_last_generation_retires_the_slot();
+    test_each_key_has_a_live_generation();
     test_walk_in_slot_order();
     test_ref_survives_inserts();
     test_over_aligned_values();
