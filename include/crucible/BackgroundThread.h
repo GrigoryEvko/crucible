@@ -1601,16 +1601,20 @@ public:
     struct BatchCallsitesBrand final {};
     struct BatchDepthsBrand final {};
 
-    // Each array has the brand of a key that only the door of the drain stage
-    // gives to its body.  So only the drain stage opens a frame of an array,
-    // and the stages after it read the arrays.
+    // Each array stands in a keyed holder (foundation/core/Keyed.h) with a
+    // brand of its own.  A frame of an array opens only through its holder,
+    // and no door takes a key.  A body of a frame of one array can open the
+    // next array, and no body reaches the batch.  A holder does not move, so
+    // a batch is built in place in its Box.  The drain stage fills the batch
+    // in the frame of the Box.  Each later stage holds the Box as a const
+    // object, which lends no writer, and reads the arrays.
     struct BgTraceBatch {
         uint32_t count = 0;
-        ::fixy::FixedArray<TraceRing::Entry, BATCH_SIZE, BatchEntriesBrand> entries{};
-        ::fixy::FixedArray<MetaIndex, BATCH_SIZE, BatchMetasBrand> meta_starts{};
-        ::fixy::FixedArray<ScopeHash, BATCH_SIZE, BatchScopesBrand> scope_hashes{};
-        ::fixy::FixedArray<CallsiteHash, BATCH_SIZE, BatchCallsitesBrand> callsite_hashes{};
-        ::fixy::FixedArray<OpDepth, BATCH_SIZE, BatchDepthsBrand> depths{};
+        ::fixy::Keyed<::fixy::FixedArray<TraceRing::Entry, BATCH_SIZE>, BatchEntriesBrand> entries{};
+        ::fixy::Keyed<::fixy::FixedArray<MetaIndex, BATCH_SIZE>, BatchMetasBrand> meta_starts{};
+        ::fixy::Keyed<::fixy::FixedArray<ScopeHash, BATCH_SIZE>, BatchScopesBrand> scope_hashes{};
+        ::fixy::Keyed<::fixy::FixedArray<CallsiteHash, BATCH_SIZE>, BatchCallsitesBrand> callsite_hashes{};
+        ::fixy::Keyed<::fixy::FixedArray<OpDepth, BATCH_SIZE>, BatchDepthsBrand> depths{};
     };
 
     struct BgPipelineDone {};
