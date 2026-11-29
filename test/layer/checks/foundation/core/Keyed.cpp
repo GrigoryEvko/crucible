@@ -6,7 +6,10 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/CallRef.h>
+#include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/Frame.h>
+#include <foundation/core/KeyedMint.h>
+#include <foundation/effects/Effect.h>
 #include <foundation/reflect/Annotation.h>
 
 #include <cstddef>
@@ -238,6 +241,98 @@ static_assert(::foundation::transfer::Sendable<Words> && ::foundation::transfer:
     return third == 13 && line.at(index<0>()) == 1 && line.at(index<2>()) == 13 && line.size() == 4;
 }
 static_assert(writes_through_its_doors());
+
+// A holder of a FixedHeapArray.  The array does not move and has no default
+// value, so the holder has neither of the two first constructors.  It builds
+// its array in place from the maker of the array.
+using HeapLine = Keyed<FixedHeapArray<int, 4>, CheckBrand>;
+using Alloc = ::foundation::effects::Alloc;
+static_assert(sizeof(HeapLine) == sizeof(FixedHeapArray<int, 4>)
+              && alignof(HeapLine) == alignof(FixedHeapArray<int, 4>));
+static_assert(!std::is_copy_constructible_v<HeapLine> && !std::is_move_constructible_v<HeapLine>);
+static_assert(!std::is_copy_assignable_v<HeapLine> && !std::is_move_assignable_v<HeapLine>);
+static_assert(!std::is_default_constructible_v<HeapLine>);
+static_assert(!std::is_constructible_v<HeapLine, FixedHeapArray<int, 4>&&>);
+static_assert(std::is_nothrow_constructible_v<HeapLine, FixedHeapArrayOwner<int, 4> const&, Alloc, int const&>);
+static_assert(!std::is_convertible_v<FixedHeapArrayOwner<int, 4> const&, HeapLine>);
+static_assert(!std::is_constructible_v<HeapLine, FixedHeapArrayOwner<int, 4> const&>);
+static_assert(
+    !std::is_constructible_v<HeapLine, FixedHeapArrayOwner<int, 4> const&, ::foundation::effects::IO, int const&>);
+static_assert(::foundation::reflect::carries_annotation(std::meta::dealias(^^HeapLine), ^^loan_key_mark));
+static_assert(std::is_same_v<HeapLine::owner_type, FixedHeapArray<int, 4>>
+              && std::is_same_v<HeapLine::element_type, int>);
+
+// A maker builds the owner of a holder of each kind in place, and only the
+// owner of the holder: a maker of a second owner type builds nothing.
+static_assert(std::is_nothrow_constructible_v<Line, FixedArrayOwner<int, 4> const&>);
+static_assert(std::is_nothrow_constructible_v<Line, FixedArrayOwner<int, 4> const&, FixedArray<int, 4> const&>);
+static_assert(!std::is_constructible_v<Line, FixedArrayOwner<int, 8> const&>);
+static_assert(!std::is_constructible_v<Words, FixedArrayOwner<int, 4> const&>);
+static_assert(!std::is_constructible_v<HeapLine, FixedHeapArrayOwner<int, 4, 64> const&, Alloc, int const&>);
+
+// The maker of the owner of a holder takes the proof of Unkeyed and gives the
+// array with no key.  The same maker gives the keyed array for the proof of a
+// key brand.  A callable with state, and a callable that takes no proof of
+// Unkeyed, are no such makers.
+static_assert(HeldOwnerMake<FixedArrayOwner<int, 4>>
+              && HeldOwnerMake<FixedArrayOwner<int, 4>, FixedArray<int, 4> const&>);
+static_assert(HeldOwnerMake<FixedHeapArrayOwner<int, 4>, Alloc, int const&>);
+static_assert(!HeldOwnerMake<FixedHeapArrayOwner<int, 4>> && !HeldOwnerMake<FixedHeapArrayOwner<int, 4>, Alloc>);
+static_assert(std::is_same_v<held_owner_t<FixedArrayOwner<int, 4>>, FixedArray<int, 4>>);
+static_assert(
+    std::is_same_v<held_owner_t<FixedHeapArrayOwner<int, 4, 64>, Alloc, int const&>, FixedHeapArray<int, 4, 64>>);
+static_assert(std::is_same_v<std::invoke_result_t<FixedArrayOwner<int, 4> const&, MintedBrand<CheckBrand>>,
+                             FixedArray<int, 4, CheckBrand>>);
+static_assert(
+    std::is_same_v<std::invoke_result_t<FixedHeapArrayOwner<int, 4> const&, MintedBrand<CheckBrand>, Alloc, int const&>,
+                   FixedHeapArray<int, 4, alignof(int), CheckBrand>>);
+struct PlainOwnerMaker final {
+    [[nodiscard]] constexpr FixedArray<int, 4> operator()() const noexcept { return FixedArray<int, 4>{}; }
+};
+struct KeyedOnlyMaker final {
+    template <IsKeyBrand Brand>
+    [[nodiscard]] constexpr FixedArray<int, 4, Brand> operator()(MintedBrand<Brand> /*proof*/) const noexcept {
+        return FixedArray<int, 4, Brand>{};
+    }
+};
+struct MakerWithState final {
+    int first = 0;
+    [[nodiscard]] constexpr FixedArray<int, 4> operator()(MintedBrand<Unkeyed> /*proof*/) const noexcept {
+        return FixedArray<int, 4>{};
+    }
+};
+struct NoOwnerMaker final {
+    [[nodiscard]] constexpr int operator()(MintedBrand<Unkeyed> /*proof*/) const noexcept { return 0; }
+};
+static_assert(!HeldOwnerMake<PlainOwnerMaker> && !HeldOwnerMake<KeyedOnlyMaker> && !HeldOwnerMake<MakerWithState>);
+static_assert(!HeldOwnerMake<NoOwnerMaker> && !std::is_constructible_v<Line, PlainOwnerMaker const&>);
+
+// The kinds.  A FixedHeapArray with a key brand is no owner of a holder.  The
+// two arrays with a count in their type are one kind for the doors.
+static_assert(KeyedOwner<FixedHeapArray<int, 4>> && KeyedOwner<FixedHeapArray<int, 4, 64>>);
+static_assert(!KeyedOwner<FixedHeapArray<int, 4, alignof(int), CheckBrand>>);
+static_assert(HoldsFixedHeapArray<FixedHeapArray<int, 4>> && !HoldsFixedHeapArray<FixedArray<int, 4>>);
+static_assert(!HoldsFixedArray<FixedHeapArray<int, 4>> && !HoldsHeapArray<FixedHeapArray<int, 4>>);
+static_assert(HoldsFixedRun<FixedArray<int, 4>> && HoldsFixedRun<FixedHeapArray<int, 4>>);
+static_assert(!HoldsFixedRun<HeapArray<int>> && !HoldsFixedRun<MaskedArray<int>> && !HoldsFixedRun<int>);
+
+// The reads and the doors of a holder of a FixedHeapArray are the reads and
+// the doors of a holder of a FixedArray, with the same gates.
+static_assert(std::is_same_v<decltype(std::declval<HeapLine&>().view()), View<int const, 4>>);
+static_assert(std::is_same_v<decltype(std::declval<HeapLine&>().at(index<2>())), int const&>);
+static_assert(ReadsIndex<HeapLine> && !ReadsMasked<HeapLine> && !ReadsPosition<HeapLine> && !WalksElements<HeapLine>);
+static_assert(LendsIndex<HeapLine, WriteWord> && LendsRun<HeapLine, WritesRun>);
+static_assert(!LendsPosition<HeapLine, WriteWord> && !LendsMasked<HeapLine, WriteWord>);
+static_assert(!LendsIndex<HeapLine const, WriteWord> && !LendsRun<HeapLine const, WritesRun>);
+static_assert(!LendsIndex<HeapLine, ReachingBody<HeapLine const&>> && !LendsIndex<HeapLine, ReachingBody<HeapLine*>>);
+static_assert(LendsIndex<HeapLine, ReachingBody<Line&>> && LendsIndex<Line, ReachingBody<HeapLine&>>);
+static_assert(!LendsIndex<HeapLine, AddressReachingBody> && !LendsIndex<HeapLine, CallReachingBody>);
+static_assert(!LendsRun<HeapLine, CallReachingRunBody>);
+static_assert(!Fills<HeapLine> && !Takes<HeapLine> && !Replaces<HeapLine, FixedHeapArray<int, 4>>);
+template <class Holder>
+concept SetsIndex = requires(Holder& holder) { holder.set(index<0>(), 2); };
+static_assert(SetsIndex<FixedHeapArray<int, 4>> && !SetsIndex<HeapLine> && !SetsIndex<Line>);
+static_assert(::foundation::transfer::Sendable<HeapLine>);
 
 }  // namespace detail::keyed_checks
 

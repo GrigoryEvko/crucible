@@ -20,6 +20,7 @@
 //   Keyed, heap       view, cursor, get        replace, take                   none         flow_kind       open
 //   Keyed, masked     view, at_masked          replace, take                   none         flow_kind       open
 //   Keyed, fixed      view, at                 none (writes are in place)      none         flow_kind       agrees
+//   Keyed, fixed heap view, at                 none (writes are in place)      none         flow_kind       agrees
 //   FixedList         view, cursor, get        append, insert, set, exchange,  none         flow_kind       open
 //                                              remove, take_last, clear, drain
 //   SlotMap           get(key), cursor, keys   insert, remove                  none         flow_kind       open
@@ -71,8 +72,8 @@
 //   own header, because this file names only the layer foundation.  Each such
 //   pin runs holds_row of LendTable.h on its row.
 //
-// The three rows Keyed are the holder template of foundation/core/Keyed.h with
-// a HeapArray, a MaskedArray and a FixedArray as its owner.
+// The four rows Keyed are the holder template of foundation/core/Keyed.h with
+// a HeapArray, a MaskedArray, a FixedArray and a FixedHeapArray as its owner.
 //
 // Rows that open work changes
 //   The read doors of Option, Result and OneOf, and the read doors of the
@@ -175,6 +176,7 @@ using Frozen = HeapText;
 using KeyedWords = Keyed<HeapArray<int>, RowBrand>;
 using KeyedTable = Keyed<MaskedArray<int>, RowBrand>;
 using KeyedLine = Keyed<FixedArray<int, 4>, RowBrand>;
+using KeyedHeapLine = Keyed<FixedHeapArray<int, 4>, RowBrand>;
 using List = FixedList<int, 4>;
 using Map = SlotMap<int, MapTag, MapBrand, std::uint32_t>;
 using Bytes = ::foundation::AlignedBytes;
@@ -243,6 +245,16 @@ static_assert(GivesView<KeyedLine> && !GivesCursor<KeyedLine> && !GivesElement<K
               && !GivesMaskedElement<KeyedLine>);
 static_assert(requires(KeyedLine const& line) { line.at(index<0>()); });
 static_assert(holds_row<KeyedLine>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
+
+// A holder Keyed of a FixedHeapArray gives the same two reads.  Its array does
+// not move and has no door that gives new storage, so its storage lives from
+// the build of the holder to its end.
+static_assert(GivesView<KeyedHeapLine> && !GivesCursor<KeyedHeapLine> && !GivesElement<KeyedHeapLine>
+              && !GivesMaskedElement<KeyedHeapLine>);
+static_assert(requires(KeyedHeapLine const& line) { line.at(index<0>()); });
+static_assert(is_keyed_owner<KeyedHeapLine> && !std::is_move_constructible_v<KeyedHeapLine>
+              && !std::is_move_assignable_v<KeyedHeapLine>);
+static_assert(holds_row<KeyedHeapLine>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // The open rows.  A holder Keyed carries the mark of a keyed owner.  The read
 // verbs of a holder of a heap array give a borrow out, and replace and take
@@ -482,10 +494,10 @@ static_assert(!owns_no_storage<Heap> && !owns_no_storage<Segments>);
 // The roster: one instance of each owner kind with a pin.
 template <class... Owners>
 struct LendRoster final {};
-using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, KeyedWords, KeyedTable, KeyedLine, List, Map, Bytes,
-                          Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed, Holed, Table,
-                          PlainOption, NicheOption, OwningOption, PlainResult, OwningResult, Sum, Frame, Parcel,
-                          KeyedFixed, KeyedFixedHeap, Unwritten, KeyedBlock, Chunks>;
+using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, KeyedWords, KeyedTable, KeyedLine, KeyedHeapLine,
+                          List, Map, Bytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed,
+                          Holed, Table, PlainOption, NicheOption, OwningOption, PlainResult, OwningResult, Sum, Frame,
+                          Parcel, KeyedFixed, KeyedFixedHeap, Unwritten, KeyedBlock, Chunks>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as

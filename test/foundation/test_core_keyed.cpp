@@ -13,6 +13,9 @@
 //                       take
 //   a masked array      the element door at a masked key, fill and the loop
 //                       over its view
+//   a fixed heap array  a holder that builds its array in place from a maker:
+//                       the element door, the frame door, at, view and size,
+//                       as a local and as a member
 //   a typed callable    a body calls a closure that it captures by reference
 //   a data address      the element and the arm hold a RunAddress
 
@@ -23,6 +26,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/DataAddress.h>
+#include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/Index.h>
 #include <foundation/effects/Effect.h>
 
@@ -264,6 +268,89 @@ void test_masked_array() {
     CRUCIBLE_FATAL_INVARIANT(total == 48);
 }
 
+struct RingBrand final {};
+struct CursorsBrand final {};
+
+// A class that holds a keyed FixedHeapArray as a member.  The array does not
+// move, so the holder builds it in place from the maker of the array.  The
+// second holder has a brand of its own, so a body of the ring opens it.
+class RingHolder {
+public:
+    explicit RingHolder(::foundation::effects::Alloc alloc) noexcept
+        : ring_{core::fixed_heap_array_owner<std::uint64_t, 8>, alloc, std::uint64_t{1}} {}
+
+    // Writes value to each word of the ring and counts the frame in the first
+    // cursor, in a nest of two frames.  Gives the sum of the words.
+    [[nodiscard]] std::uint64_t write_each(std::uint64_t value) noexcept {
+        return ring_.with_mut([value, &cursors = cursors_](auto words) noexcept {
+            cursors.with_element(core::index<0>(), [](std::uint32_t& cursor) noexcept { cursor += 1; });
+            std::uint64_t sum = 0;
+            for (std::uint64_t& word : words) {
+                word = value;
+                sum += word;
+            }
+            return sum;
+        });
+    }
+
+    [[nodiscard]] std::uint64_t word(core::Index<8> position) const noexcept { return ring_.at(position); }
+    [[nodiscard]] std::uint32_t frames() const noexcept { return cursors_.at(core::index<0>()); }
+
+private:
+    core::Keyed<core::FixedHeapArray<std::uint64_t, 8>, RingBrand> ring_;
+    core::Keyed<core::FixedArray<std::uint32_t, 2>, CursorsBrand> cursors_{};
+};
+
+// The doors of a holder of a FixedHeapArray: the element door and the frame
+// door write the elements in place, on the heap, and at, view and size read
+// them.  The end of the holder ends each element one time.
+void test_fixed_heap_array() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    core::Keyed<core::FixedHeapArray<std::uint64_t, 8>, RingBrand> ring{core::fixed_heap_array_owner<std::uint64_t, 8>,
+                                                                        alloc, std::uint64_t{1}};
+    CRUCIBLE_FATAL_INVARIANT(ring.size() == 8 && ring.at(core::index<7>()) == 1);
+    std::uint64_t const written = ring.with_element(core::index<2>(), [](std::uint64_t& word) noexcept {
+        word |= 16;
+        return word;
+    });
+    CRUCIBLE_FATAL_INVARIANT(written == 17 && ring.at(core::index<2>()) == 17 && ring.at(core::index<3>()) == 1);
+    std::uint64_t const sum = ring.with_mut([](auto words) noexcept {
+        std::uint64_t total = 0;
+        for (std::uint64_t& word : words) {
+            word += 1;
+            total += word;
+        }
+        return total;
+    });
+    std::uint64_t read = 0;
+    for (std::uint64_t const word : ring.view()) {
+        read += word;
+    }
+    CRUCIBLE_FATAL_INVARIANT(sum == 32 && read == 32 && ring.view().size() == 8);
+
+    // A holder of an array with an alignment of its own.
+    struct LinesBrand final {};
+    core::Keyed<core::FixedHeapArray<std::uint64_t, 4, 64>, LinesBrand> lines{
+        core::fixed_heap_array_owner<std::uint64_t, 4, 64>, alloc, std::uint64_t{6}};
+    lines.with_element(core::index<3>(), [](std::uint64_t& word) noexcept { word += 1; });
+    CRUCIBLE_FATAL_INVARIANT(lines.size() == 4 && lines.at(core::index<3>()) == 7 && lines.at(core::index<0>()) == 6);
+
+    struct ItemsBrand final {};
+    {
+        core::Keyed<core::FixedHeapArray<Counted, 3>, ItemsBrand> items{core::fixed_heap_array_owner<Counted, 3>, alloc,
+                                                                        Counted{4}};
+        CRUCIBLE_FATAL_INVARIANT(live_counted == 3 && items.at(core::index<2>()).label() == 4);
+        items.with_element(core::index<1>(), [](Counted& item) noexcept { item = Counted{5}; });
+        CRUCIBLE_FATAL_INVARIANT(live_counted == 3 && items.at(core::index<1>()).label() == 5);
+    }
+    CRUCIBLE_FATAL_INVARIANT(live_counted == 0);
+
+    RingHolder holder{alloc};
+    CRUCIBLE_FATAL_INVARIANT(holder.word(core::index<5>()) == 1 && holder.frames() == 0);
+    CRUCIBLE_FATAL_INVARIANT(holder.write_each(3) == 24 && holder.write_each(4) == 32);
+    CRUCIBLE_FATAL_INVARIANT(holder.word(core::index<5>()) == 4 && holder.frames() == 2);
+}
+
 // replace gives the holder the elements of a fresh array and ends the old
 // elements.  take gives the array back, and the holder is then empty and takes
 // new storage.  The end of a holder ends each element that it holds.
@@ -339,6 +426,7 @@ int main() {
     test_nest_of_five();
     test_heap_array();
     test_masked_array();
+    test_fixed_heap_array();
     test_replace_and_take();
     test_typed_callable_in_a_body();
     test_data_address_column();

@@ -6651,6 +6651,34 @@ foundation_neg_compile_test(neg_core_keyed_frame_of_const_holder
 foundation_neg_compile_test(neg_core_keyed_has_no_value_door
   "WordsBrand>. has no member named .set."
   "neg_core_keyed_has_no_value_door\\.cpp:[0-9]+:[0-9]+: error")
+# A holder of a FixedHeapArray has the doors of a holder of a FixedArray, with
+# the same gates: the gate of the key at the element door and at the frame
+# door, the gate of an erased object, and the linear twin.  The array has no
+# default value, so the holder has no default constructor.
+foundation_neg_compile_test(neg_core_keyed_fixed_heap_element_body_captures_its_holder
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(index_type_, Body&&\\) & .with Body = main\\(\\)::<lambda\\(int&\\)>. Owner = foundation::core::FixedHeapArray<int, 4>"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_fixed_heap_frame_body_captures_its_holder
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused = ... Body = main\\(\\)::<lambda\\(auto:[0-9]+\\)>. Fresh = main\\(\\)::<lambda\\(\\)>. Owner = foundation::core::FixedHeapArray<int, 4>"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_fixed_heap_body_reaches_erased_address
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(index_type_, Body&&\\) & .with Body = main\\(\\)::<lambda\\(int&\\)>. Owner = foundation::core::FixedHeapArray<int, 4>"
+  "a body of a door of a keyed holder reaches an erased object")
+foundation_neg_compile_test(neg_core_keyed_fixed_heap_body_holds_linear_value
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(index_type_, Body&&\\) & .with Body = main\\(\\)::<lambda\\(int&\\)>. Owner = foundation::core::FixedHeapArray<int, 4>"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_keyed_fixed_heap_with_no_maker
+  "no matching function for call to .foundation::core::Keyed<foundation::core::FixedHeapArray<int, 4>, \\{anonymous\\}::WordsBrand>::Keyed\\(\\)."
+  "neg_core_keyed_fixed_heap_with_no_maker\\.cpp:18:[0-9]+: error")
+# The doors of a holder of a FixedHeapArray read the run of the array that the
+# holder holds.  So a View of the holder in a body of the element door or of
+# the frame door is a stale borrow of the holder, as it is for a FixedArray.
+foundation_neg_compile_test(neg_core_keyed_fixed_heap_element_reads_a_view
+  "neg_core_keyed_fixed_heap_element_reads_a_view\\.cpp:24:[0-9]+: error: this use reads a borrow of words in a closure argument after a call of foundation::core::Keyed::with_element with words, which lends the object to a closure under a unique borrow"
+  "take the borrow again after the change")
+foundation_neg_compile_test(neg_core_keyed_fixed_heap_frame_reads_a_view
+  "neg_core_keyed_fixed_heap_frame_reads_a_view\\.cpp:22:[0-9]+: error: this use reads a borrow of words in a closure argument after a call of foundation::core::Keyed::with_mut with words, which lends the object to a closure under a unique borrow"
+  "take the borrow again after the change")
 # The body of an element door or a frame door holds no linear value by value:
 # a by-move capture of a linear end, and a by-value capture of a struct that
 # holds one, each bind to the linear twin of the door.

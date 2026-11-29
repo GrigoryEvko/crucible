@@ -6,6 +6,8 @@
 //   Keyed<HeapArray<T, Align>, Brand>     holds a HeapArray
 //   Keyed<MaskedArray<T, Align>, Brand>   holds a MaskedArray
 //   Keyed<FixedArray<T, N>, Brand>        holds a FixedArray with no key
+//   Keyed<FixedHeapArray<T, N, Align>, Brand>
+//                                         holds a FixedHeapArray with no key
 //
 // A body of a frame of an owner can reach the owner through a second name, and
 // code in the body could then open a second frame of it, or give it new
@@ -23,6 +25,9 @@
 //                       or a FixedArray of value-initialized elements
 //     Keyed<HeapArray<T>, Brand> holder{std::move(array)}
 //                       the holder takes the storage of the array
+//     Keyed<FixedHeapArray<T, N>, Brand> holder{fixed_heap_array_owner<T, N>, alloc, fill}
+//                       the holder builds the owner of a maker in place, so an
+//                       owner that does not move has a holder
 //   The holder adds no logic of an array: each door calls the door of the
 //   owner that it holds.  A heap array lends a plain element in place only to
 //   its holder: the holder is a friend of the array, and its element door
@@ -88,7 +93,8 @@
 //   get(position)       of a HeapArray: an Option of a Ref of the const
 //                       element, with the code of get of the HeapArray, and
 //                       the loop `for (x : holder)`
-//   at(index)           of a FixedArray: the const element at a proven index
+//   at(index)           of a FixedArray or of a FixedHeapArray: the const
+//                       element at a proven index
 //
 // Doors
 //   holder.with_masked(key, body)
@@ -99,11 +105,12 @@
 //                       below size() in place, as T&, and on_none runs at or
 //                       past it
 //   holder.with_element(index, body)
-//                       of a FixedArray: body gets the element at a proven
-//                       index in place, as T&
+//                       of a FixedArray or of a FixedHeapArray: body gets the
+//                       element at a proven index in place, as T&
 //   holder.with_mut(body)
-//                       of a FixedArray: body gets the ViewMut of the elements
-//                       in place, with the scope brand of the call
+//                       of a FixedArray or of a FixedHeapArray: body gets the
+//                       ViewMut of the elements in place, with the scope brand
+//                       of the call
 //   holder.fill(value)  of the two heap arrays: each element becomes value
 //   holder.replace(std::move(fresh))
 //                       of the two heap arrays: the holder takes the storage
@@ -124,6 +131,7 @@
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/KeyedMint.h>
 #include <foundation/core/LoanKeyTrait.h>
@@ -143,6 +151,7 @@ enum class KeyedOwnerKind : unsigned char {
     heap_array,
     masked_array,
     fixed_array,
+    fixed_heap_array,
 };
 
 template <class Owner>
@@ -153,18 +162,23 @@ template <class T, std::size_t Align>
 inline constexpr KeyedOwnerKind keyed_owner_kind_v<MaskedArray<T, Align>> = KeyedOwnerKind::masked_array;
 template <class T, std::size_t N>
 inline constexpr KeyedOwnerKind keyed_owner_kind_v<FixedArray<T, N, Unkeyed>> = KeyedOwnerKind::fixed_array;
+template <class T, std::size_t N, std::size_t Align>
+inline constexpr KeyedOwnerKind keyed_owner_kind_v<FixedHeapArray<T, N, Align, Unkeyed>> =
+    KeyedOwnerKind::fixed_heap_array;
 
-// The count of the elements of a FixedArray owner, and dynamic_extent for
-// each other owner.
+// The count of the elements of a FixedArray owner or of a FixedHeapArray
+// owner, and dynamic_extent for each other owner.
 template <class Owner>
 inline constexpr std::size_t keyed_owner_extent_v = dynamic_extent;
 template <class T, std::size_t N>
 inline constexpr std::size_t keyed_owner_extent_v<FixedArray<T, N, Unkeyed>> = N;
+template <class T, std::size_t N, std::size_t Align>
+inline constexpr std::size_t keyed_owner_extent_v<FixedHeapArray<T, N, Align, Unkeyed>> = N;
 
-// The index of the element door of a holder of a FixedArray: the Index<N> of
-// the array, and a class that no caller builds for each other owner.  Its one
-// constructor is private.  The seal makes its assignment user-provided, so no
-// copy of bytes builds it.
+// The index of the element door of a holder of a FixedArray or of a
+// FixedHeapArray: the Index<N> of the array, and a class that no caller builds
+// for each other owner.  Its one constructor is private.  The seal makes its
+// assignment user-provided, so no copy of bytes builds it.
 class NoKeyedIndex final {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
@@ -178,15 +192,19 @@ template <class T, std::size_t N>
 struct keyed_owner_index_<FixedArray<T, N, Unkeyed>> {
     using type = Index<N>;
 };
+template <class T, std::size_t N, std::size_t Align>
+struct keyed_owner_index_<FixedHeapArray<T, N, Align, Unkeyed>> {
+    using type = Index<N>;
+};
 
 }  // namespace detail
 
 // An owner that a holder has doors for: a HeapArray, a MaskedArray, or a
-// FixedArray with no key.
+// FixedArray or a FixedHeapArray with no key.
 template <class Owner>
 concept KeyedOwner = detail::keyed_owner_kind_v<Owner> != detail::KeyedOwnerKind::none;
 
-// The three kinds of an owner of a holder.  Each one is a concept, so a door
+// The four kinds of an owner of a holder.  Each one is a concept, so a door
 // of a holder is more constrained than its refused twin, and a body that
 // passes binds to the door.
 template <class Owner>
@@ -195,6 +213,31 @@ template <class Owner>
 concept HoldsMaskedArray = detail::keyed_owner_kind_v<Owner> == detail::KeyedOwnerKind::masked_array;
 template <class Owner>
 concept HoldsFixedArray = detail::keyed_owner_kind_v<Owner> == detail::KeyedOwnerKind::fixed_array;
+template <class Owner>
+concept HoldsFixedHeapArray = detail::keyed_owner_kind_v<Owner> == detail::KeyedOwnerKind::fixed_heap_array;
+
+// An owner with the count of its elements in its type: a FixedArray or a
+// FixedHeapArray with no key.  A holder has one set of doors for the two: the
+// element door at a proven index, the frame door of the run and the read at a
+// proven index.  The concept is one atom, so each door and its refused twins
+// order as they do for one kind.
+template <class Owner>
+concept HoldsFixedRun = detail::keyed_owner_extent_v<Owner> != dynamic_extent;
+
+// The owner that a maker gives to a holder for the arguments of its build:
+// the owner with no key that the maker builds for the proof of Unkeyed.
+template <class Make, class... Arguments>
+using held_owner_t = std::invoke_result_t<Make const&, MintedBrand<Unkeyed>, Arguments&&...>;
+
+// A maker of the owner of a holder for the arguments: a stateless callable
+// that holds no linear value, takes the proof of Unkeyed and the arguments
+// with no throw, and gives an owner that a holder has doors for, as a prvalue.
+// The makers of the keyed owners are such makers, such as fixed_array_owner of
+// foundation/core/Array.h.
+template <class Make, class... Arguments>
+concept HeldOwnerMake = std::is_empty_v<Make> && ::foundation::linear::HoldsNoLinearValue<Make>
+                     && std::is_nothrow_invocable_v<Make const&, MintedBrand<Unkeyed>, Arguments&&...>
+                     && KeyedOwner<held_owner_t<Make, Arguments...>>;
 
 // The arms of the element door of a holder of a HeapArray: on_some takes the
 // element and on_none takes nothing, with no throw, and the two give one type
@@ -213,7 +256,8 @@ concept KeyedElementArms =
 // because the heap arrays name the holder as a friend.
 template <class Owner, class Brand>
 class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= loan_key_mark{}]] Keyed final {
-    static_assert(KeyedOwner<Owner>, "a keyed holder holds a HeapArray, a MaskedArray or a FixedArray with no key");
+    static_assert(KeyedOwner<Owner>, "a keyed holder holds a HeapArray, a MaskedArray, or a FixedArray or a "
+                                     "FixedHeapArray with no key");
     static_assert(IsKeyBrand<Brand> && !IsDispatchBrand<Brand>,
                   "the brand of a keyed holder is a named class that is no dispatch brand: only the dispatch door "
                   "mints a key of a dispatch brand");
@@ -245,12 +289,27 @@ public:
     using brand_type = Brand;
 
     // The holder of the default owner: an empty heap array, or a FixedArray
-    // of value-initialized elements.
-    constexpr Keyed() noexcept = default;
+    // of value-initialized elements.  A FixedHeapArray has no default owner.
+    constexpr Keyed() noexcept
+        requires std::is_nothrow_default_constructible_v<Owner>
+    = default;
 
     // The holder of the storage of owner.  A heap array is empty after the
-    // call.  Complexity: the move of the owner.
-    constexpr explicit Keyed(Owner&& owner) noexcept : owner_{static_cast<Owner&&>(owner)} {}
+    // call.  A FixedHeapArray does not move, so its holder builds it in place
+    // from its maker.  Complexity: the move of the owner.
+    constexpr explicit Keyed(Owner&& owner) noexcept
+        requires std::is_nothrow_move_constructible_v<Owner>
+        : owner_{static_cast<Owner&&>(owner)} {}
+
+    // The holder of the owner that make builds for the arguments.  The maker
+    // gives the owner as a prvalue, and the holder builds it in place, so an
+    // owner that does not move has a holder.  The holder gives the maker the
+    // proof of Unkeyed (foundation/core/KeyedMint.h), which only the door of
+    // the mint builds.  Complexity: the cost of the maker.
+    template <class Make, class... Arguments>
+        requires HeldOwnerMake<Make, Arguments...> && std::same_as<held_owner_t<Make, Arguments...>, Owner>
+    constexpr explicit Keyed(Make const& make, Arguments&&... arguments) noexcept
+        : owner_(make(KeyedMintFrameKeyDoor::proof_<Unkeyed>(), static_cast<Arguments&&>(arguments)...)) {}
 
     Keyed(Keyed const&) = delete("a keyed holder owns its owner and its one key alone: a copy would be a second key");
     Keyed& operator=(Keyed const&) =
@@ -316,9 +375,10 @@ public:
     void
     end() const&& = delete("a cursor of a temporary keyed holder points into storage that the full expression ends");
 
-    // The const element at a proven index of a FixedArray.
+    // The const element at a proven index of a FixedArray or of a
+    // FixedHeapArray.
     [[nodiscard]] constexpr T const& at(index_type_ index) const& noexcept
-        requires HoldsFixedArray<Owner>
+        requires HoldsFixedRun<Owner>
     {
         return owner_.at(index);
     }
@@ -381,33 +441,34 @@ public:
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-    // The element door of a FixedArray: body gets the element at a proven
-    // index in place, as T&, and the door gives the result of body.  The door
-    // reads the run of the array with the key of a frame.  Complexity: O(1),
-    // and the cost of body.
+    // The element door of a FixedArray or of a FixedHeapArray: body gets the
+    // element at a proven index in place, as T&, and the door gives the result
+    // of body.  The door reads the run of the array that it holds with the key
+    // of a frame, so the kind stale-borrow reads the lend as a borrow of this
+    // holder.  Complexity: O(1), and the cost of body.
     template <class Body>
-        requires HoldsFixedArray<Owner> && KeyedElementBody<Body, T, key_brand> && ReachesNoErasedObject<Body>
+        requires HoldsFixedRun<Owner> && KeyedElementBody<Body, T, key_brand> && ReachesNoErasedObject<Body>
     CRUCIBLE_INLINE constexpr auto with_element(index_type_ index, Body&& body) & noexcept {
         return static_cast<Body&&>(body)(frame_run_(KeyedMintFrameKeyDoor::key_(), owner_).at(index));
     }
     template <class Body>
-        requires HoldsFixedArray<Owner> && KeyedElementBody<Body, T, key_brand> && (!ReachesNoErasedObject<Body>)
+        requires HoldsFixedRun<Owner> && KeyedElementBody<Body, T, key_brand> && (!ReachesNoErasedObject<Body>)
     void with_element(index_type_ index, Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class Body>
-        requires HoldsFixedArray<Owner> && std::is_nothrow_invocable_v<Body&&, T&>
-                  && (!ReachesNoLoanKey<Body, key_brand>)
+        requires HoldsFixedRun<Owner> && std::is_nothrow_invocable_v<Body&&, T&> && (!ReachesNoLoanKey<Body, key_brand>)
     void with_element(index_type_ index, Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class Body>
-        requires HoldsFixedArray<Owner> && KeyedLinearElementBody<Body, T, key_brand>
+        requires HoldsFixedRun<Owner> && KeyedLinearElementBody<Body, T, key_brand>
     void with_element(index_type_ index, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-    // The frame door of a FixedArray: body gets the ViewMut<T, Fresh, N> of
-    // the elements in place, with the scope brand of the frame, and the door
-    // gives the result of body.  The array stays in place, and the door writes
-    // no byte of it.  The pack refuses each explicit argument, so no caller
-    // names the brand.  Complexity: O(1), and the cost of body.
+    // The frame door of a FixedArray or of a FixedHeapArray: body gets the
+    // ViewMut<T, Fresh, N> of the elements in place, with the scope brand of
+    // the frame, and the door gives the result of body.  The array stays in
+    // place, and the door writes no byte of it.  The pack refuses each
+    // explicit argument, so no caller names the brand.  Complexity: O(1), and
+    // the cost of body.
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires HoldsFixedArray<Owner> && NamesNoArgument<Refused...>
+        requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...>
               && KeyedFrameBody<Body, T, key_brand, Fresh, extent_> && ReachesNoErasedObject<Body>
     constexpr auto with_mut(Body&& body) & noexcept {
         return static_cast<Body&&>(body)(ViewMut<T, Fresh, extent_>{KeyedMintFrameKeyDoor::key_(),
@@ -417,34 +478,34 @@ public:
     // frame body below, so it is the more constrained one, and a body that
     // only the erasure atom refuses binds to it.
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires HoldsFixedArray<Owner> && NamesNoArgument<Refused...>
+        requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...>
                   && KeyedFrameBody<Body, T, key_brand, Fresh, extent_> && (!ReachesNoErasedObject<Body>)
     void with_mut(Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires HoldsFixedArray<Owner> && NamesNoArgument<Refused...>
+        requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...>
                   && KeyReachingFrameBody<Body, T, key_brand, Fresh, extent_>
     void with_mut(Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires HoldsFixedArray<Owner> && NamesNoArgument<Refused...>
+        requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...>
                   && KeyedLinearFrameBody<Body, T, key_brand, Fresh, extent_>
     void with_mut(Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires HoldsFixedArray<Owner> && NamesNoArgument<Refused...> && KeyedFrameGates<Body, T, key_brand>
+        requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...> && KeyedFrameGates<Body, T, key_brand>
     void with_mut(Body&& body) & = delete(CRUCIBLE_FRAME_BODY_REFUSAL);
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires HoldsFixedArray<Owner> && NamesNoArgument<Refused...>
+        requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...>
                   && KeyedStoringFrameBody<Body, T, key_brand, Fresh, extent_>
     void with_mut(Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
-        requires HoldsFixedArray<Owner>
+        requires HoldsFixedRun<Owner>
     void with_mut(Body&& body) const& = delete("a const keyed holder lends no writer of its elements: read them "
                                                "through view()");
     template <class Body>
-        requires HoldsFixedArray<Owner>
+        requires HoldsFixedRun<Owner>
     void with_mut(Body&& body) && = delete("a frame door of a temporary keyed holder lends elements that the full "
                                            "expression ends");
     template <class Body>
-        requires HoldsFixedArray<Owner>
+        requires HoldsFixedRun<Owner>
     void with_mut(Body&& body) const&& = delete("a frame door of a temporary keyed holder lends elements that the "
                                                 "full expression ends");
 

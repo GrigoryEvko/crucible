@@ -1398,13 +1398,13 @@ void build_fixed_array(Body&& body) = delete(
 
 namespace detail {
 
-// The maker of a keyed FixedArray from a plain array of the same elements,
-// which FixedArrayOwner holds as its base.
+// The maker of a FixedArray of the brand of a proof from a plain array of the
+// same elements, which FixedArrayOwner holds as its base.
 template <class T, std::size_t N, class Positions = std::make_index_sequence<(N <= max_listed_array_count) ? N : 0>>
 struct CopiedArrayMaker_;
 template <class T, std::size_t N, std::size_t... Positions>
 struct CopiedArrayMaker_<T, N, std::index_sequence<Positions...>> {
-    template <IsKeyBrand Brand>
+    template <::foundation::brand::IsFreshBrand Brand>
         requires(sizeof...(Positions) == N) && std::is_nothrow_copy_constructible_v<T>
     [[nodiscard]] constexpr FixedArray<T, N, Brand> operator()(MintedBrand<Brand> /*proof*/,
                                                                FixedArray<T, N, Unkeyed> const& values) const noexcept {
@@ -1422,13 +1422,18 @@ struct CopiedArrayMaker_<T, N, std::index_sequence<Positions...>> {
 //   auto [array, key] = mint_keyed_owner(fixed_array_owner<int, 3>, FixedArray<int, 3>{1, 2, 3});
 // The maker takes the proof of the brand of the mint, so it builds an array
 // only inside a mint.  The array comes back as a prvalue, so no element
-// moves.  Complexity: O(N) for the initialization.
+// moves.  The maker is also the maker of the array of a holder Keyed
+// (foundation/core/Keyed.h):
+//   Keyed<FixedArray<T, N>, Brand> holder{fixed_array_owner<T, N>, values};
+// A holder gives the maker the proof of Unkeyed, and the maker gives the array
+// with no key, which the holder holds beside its one key.  Complexity: O(N)
+// for the initialization.
 template <class T, std::size_t N>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N>
 struct FixedArrayOwner final : detail::CopiedArrayMaker_<T, N> {
     using detail::CopiedArrayMaker_<T, N>::operator();
 
-    template <IsKeyBrand Brand>
+    template <::foundation::brand::IsFreshBrand Brand>
         requires std::is_nothrow_default_constructible_v<T>
     [[nodiscard]] constexpr FixedArray<T, N, Brand> operator()(MintedBrand<Brand> /*proof*/) const noexcept {
         return FixedArray<T, N, Brand>{};

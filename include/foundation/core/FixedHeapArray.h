@@ -496,13 +496,17 @@ template <class T, std::size_t N, std::size_t Align = alignof(T), ::foundation::
 // auto [array, key] = mint_keyed_owner(fixed_heap_array_owner<T, N>, alloc, fill).
 // The maker takes the proof of the brand of the mint, so it builds an array
 // only inside a mint.  The allocation capability comes first of the arguments,
-// so the allocation shows at the call.  Complexity: one allocation and N
-// copies.
+// so the allocation shows at the call.  The maker is also the maker of the
+// array of a holder Keyed (foundation/core/Keyed.h), which builds the array in
+// place, because the array does not move:
+//   Keyed<FixedHeapArray<T, N>, Brand> holder{fixed_heap_array_owner<T, N>, alloc, fill};
+// A holder gives the maker the proof of Unkeyed, and the maker gives the array
+// with no key.  Complexity: one allocation and N copies.
 template <class T, std::size_t N, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
           && DroppablePayload<T>
 struct FixedHeapArrayOwner final {
-    template <IsKeyBrand Brand, class Marker>
+    template <::foundation::brand::IsFreshBrand Brand, class Marker>
         requires CanMintFixedHeapArray<T, N, Align, Marker>
     [[nodiscard]] FixedHeapArray<T, N, Align, Brand> operator()(MintedBrand<Brand> /*proof*/, Marker /*allocation*/,
                                                                 T const& fill) const noexcept {

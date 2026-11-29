@@ -65,7 +65,9 @@ class KeyedMintFrameKeyDoor;
 // The proof that the mint of a keyed owner of the brand runs.  The class is
 // empty and copies.  Its one constructor is private, and the door of the mint
 // is its one friend.  The seal makes its assignment user-provided, so no copy
-// of bytes builds a proof.
+// of bytes builds a proof.  The proof of the brand Unkeyed is the proof of a
+// holder Keyed (foundation/core/Keyed.h) that builds its owner in place: a
+// maker that takes it gives the owner with no key.
 template <class Brand>
 class [[nodiscard]] MintedBrand final {
     friend class KeyedMintFrameKeyDoor;
@@ -138,7 +140,8 @@ template <class Brand>
 // a key of a held brand only for its proof, which only a holder of the brand
 // builds.  A holder Keyed mints the one key of its private brand as its own
 // member, and it opens the frames of the owner that it holds only in its own
-// doors.  A home owner row of utils/rule-table.txt keeps this definition in
+// doors.  It takes the proof of Unkeyed only in its own constructor, for the
+// maker that builds its owner in place.  A home owner row of utils/rule-table.txt keeps this definition in
 // this header, and a second row keeps the one definition of Keyed in its
 // header.
 class KeyedMintFrameKeyDoor final : ::foundation::NoObject<KeyedMintFrameKeyDoor> {
