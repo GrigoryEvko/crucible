@@ -1,0 +1,5 @@
+# The rule table of the control of the casts of a pointer to a member function
+# of a base class to a pointer to a member function of a derived class.  Each
+# file of src/ is quarantined.
+
+quarantine src/

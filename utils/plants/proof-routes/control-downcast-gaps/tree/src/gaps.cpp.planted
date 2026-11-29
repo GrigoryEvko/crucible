@@ -1,8 +1,8 @@
 // Each function of this unit reaches the object of a derived class through a
 // reference to its base class, with no cast of a base class to a derived
-// class: a cast of a pointer to void that a variable keeps, a cast of a
-// pointer to a data member, and a cast of a pointer to a member function.
-// The kind downcast reads none of them.
+// class and no cast of a pointer to a member function: a cast of a pointer to
+// void that a variable keeps, and a cast of a pointer to a data member.  The
+// kind downcast reads neither of them.
 namespace planted {
 
 struct Counted {
@@ -11,7 +11,6 @@ struct Counted {
 
 struct Holder : Counted {
     int value = 0;
-    int read() { return value; }
 };
 
 int through_void(Counted& base) {
@@ -21,7 +20,5 @@ int through_void(Counted& base) {
 }
 
 int through_member_pointer(Counted& base) { return base.*static_cast<int Counted::*>(&Holder::value); }
-
-int through_member_function(Counted& base) { return (base.*static_cast<int (Counted::*)()>(&Holder::read))(); }
 
 }  // namespace planted

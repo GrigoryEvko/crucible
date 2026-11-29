@@ -51,17 +51,23 @@ Rule
       downcast                        a cast outside the base that makes a
                                       pointer or a reference to a class from a
                                       pointer or a reference to one of its
-                                      base classes.  A capture gate of the
-                                      base reads the type of a capture, so it
-                                      cannot read the object that such a cast
-                                      reaches.  The kind reads each body that
-                                      a build compiles, so a template with no
-                                      instance in a build gives no record.
-                                      Two casts of one statement with the same
-                                      two classes give one record.  The kind
-                                      does not read a cast of a pointer to
-                                      void that a variable keeps and a cast of
-                                      a pointer to member
+                                      base classes, or a pointer to a member
+                                      function of a base class from a pointer
+                                      to a member function of a derived class.
+                                      A capture gate of the base reads the type
+                                      of a capture, so it cannot read the
+                                      object that such a cast reaches.  The
+                                      kind reads each body that a build
+                                      compiles, so a template with no instance
+                                      in a build gives no record.  Two casts of
+                                      one statement with the same two classes
+                                      give one record.  The kind does not read
+                                      a cast of a pointer to void that a
+                                      variable keeps, which the kind
+                                      cast-from-void of the rule banned
+                                      refuses, and a cast of a pointer to a
+                                      data member, which the front end folds
+                                      into an offset
     A witness row of utils/rule-table.txt names a proof type.  A class of
     foundation or fixy with the shape of a proof is a proof type too.  The
     entity of a finding is `KIND: KEY`.  The plugin reads the last two shapes
@@ -115,11 +121,12 @@ def message_of(kind: str, entity: str) -> str:
     """Give the message of one finding of the kind KIND with the entity ENTITY."""
     if kind == DOWNCAST:
         return (
-            f"a cast of a base class to a derived class outside the base ({entity}): a capture gate of the base "
-            "reads the type of each capture, so a body that captures a reference to the base class and casts it "
-            "reaches an object that the gate refuses by its type, such as a keyed owner or a key.  Name the derived "
-            "class where the code gets the object, so that no cast is necessary, or give the site a reviewed row "
-            "with its reason in the ledger"
+            f"a cast of a base class to a derived class outside the base ({entity}), or of a pointer to a member "
+            "function of the derived class to a pointer to a member function of the base class: a capture gate of "
+            "the base reads the type of each capture, so a body that captures a reference to the base class and casts "
+            "it reaches an object that the gate refuses by its type, such as a keyed owner or a key.  Name the "
+            "derived class where the code gets the object, so that no cast is necessary, or give the site a reviewed "
+            "row with its reason in the ledger"
         )
     if kind == NICHE_ACCESS:
         return (

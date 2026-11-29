@@ -1,0 +1,28 @@
+// No cast of this unit gives a line of the kind downcast: a cast of a pointer
+// to a member function of a base class to a pointer to a member function of a
+// derived class, which is the direction of the implicit conversion, also at
+// an offset, and a pointer to a member function with no cast.
+namespace planted {
+
+struct Named {
+    int name = 0;
+};
+
+struct Counted {
+    int calls = 0;
+    int count() { return calls; }
+};
+
+struct Holder : Named, Counted {
+    int value = 0;
+};
+
+int upcast_member_function(Holder& holder) { return (holder.*static_cast<int (Holder::*)()>(&Counted::count))(); }
+
+int implicit_member_function(Holder& holder) {
+    return (holder.*static_cast<int (Holder::*)()>(&Holder::count))() + (holder.*(&Counted::count))();
+}
+
+int no_cast(Counted& base) { return (base.*(&Counted::count))(); }
+
+}  // namespace planted

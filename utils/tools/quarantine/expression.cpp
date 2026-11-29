@@ -147,10 +147,19 @@
 //                       of one statement with the same two classes give one
 //                       line.  The front end folds two casts of an address
 //                       through void in one expression into one conversion,
-//                       and the kind reads that conversion.  The kind does
+//                       and the kind reads that conversion.  The kind also
+//                       reads a cast of a pointer to a member function of a
+//                       derived class to a pointer to a member function of a
+//                       base class: a call through it runs the member
+//                       function of the derived class on the object behind a
+//                       reference to the base class.  Such a cast counts at
+//                       the address of the member function.  The kind does
 //                       not read a cast of a pointer to void that a variable
-//                       keeps and a cast of a pointer to member, which reach
-//                       the derived object too
+//                       keeps, which the kind cast-from-void of the rule
+//                       banned refuses.  It does not read a cast of a pointer
+//                       to a data member either: the front end folds it into
+//                       an offset from the address of the object, so no
+//                       conversion of a pointer to a member stays in the body
 //     GCC keeps no tree of the explicit instantiations and of the sizeof of a
 //     raw allocation that a plugin can read.  At the
 //     end of the parse, an explicit instantiation of a class has the place of
@@ -850,6 +859,39 @@ bool is_downcast(tree node, tree& base, tree& derived) {
         && DERIVED_FROM_P(base, derived);
 }
 
+// The class of the member function that the pointer type TYPE names, with no
+// cv-qualifier, or null for each other type.
+tree method_class(tree type) {
+    if (type == NULL_TREE || !TYPE_PTR_P(type) || TREE_CODE(TREE_TYPE(type)) != METHOD_TYPE) {
+        return NULL_TREE;
+    }
+    tree object = TYPE_METHOD_BASETYPE(TREE_TYPE(type));
+    return object != NULL_TREE && CLASS_TYPE_P(object) ? TYPE_MAIN_VARIANT(object) : NULL_TREE;
+}
+
+// The two classes of a conversion of a compiled body that makes a pointer to
+// a member function of BASE from a pointer to a member function of DERIVED,
+// a class derived from BASE.  Returns false for each other node.  A cast of a
+// pointer to a member function of the derived class to a pointer to a member
+// of its base gives that conversion: the front end calls a constant through
+// it, and it keeps it in the record of a pointer to a member function that
+// the code passes on.  A call through the result runs the member function of
+// the derived class on an object that the code names by its base class, as a
+// cast to the derived class does.  The implicit conversion goes the other way.
+bool is_method_downcast(tree node, tree& base, tree& derived) {
+    if (TREE_CODE(node) != NOP_EXPR && TREE_CODE(node) != CONVERT_EXPR) {
+        return false;
+    }
+    base = method_class(TREE_TYPE(node));
+    tree operand = TREE_OPERAND(node, 0);
+    if (base == NULL_TREE || operand == NULL_TREE || !COMPLETE_TYPE_P(base)) {
+        return false;
+    }
+    derived = method_class(TREE_TYPE(tree_strip_any_location_wrapper(operand)));
+    return derived != NULL_TREE && derived != base && COMPLETE_TYPE_P(derived) && TYPE_BINFO(derived) != NULL_TREE
+        && BINFO_N_BASE_BINFOS(TYPE_BINFO(derived)) != 0 && DERIVED_FROM_P(base, derived);
+}
+
 // The finding downcast at LOCATION, in a quarantined file only.  The entity
 // names the two classes and no instance of a template, so each instance of
 // one cast with the same two classes gives the same line.
@@ -866,7 +908,9 @@ void record_downcast(tree base, tree derived, location_t location) {
 // the initializer of a variable or of a data member counts at the place of
 // that object.  Each other conversion counts at its own location, at the
 // place of its null test, or at LAST, the place of the nearest expression
-// with a location, when the front end gave it none.
+// with a location, when the front end gave it none.  A cast of a pointer to a
+// member function counts at the address of the member function, because the
+// front end makes two conversions with no location for one cast of a constant.
 void check_downcast(tree node, location_t last, DowncastPlaces& places) {
     if (TREE_CODE(node) == COND_EXPR) {
         if (EXPR_HAS_LOCATION(node)) {
@@ -877,7 +921,8 @@ void check_downcast(tree node, location_t last, DowncastPlaces& places) {
     }
     tree base = NULL_TREE;
     tree derived = NULL_TREE;
-    if (!is_downcast(node, base, derived)) {
+    bool const is_method = !is_downcast(node, base, derived);
+    if (is_method && !is_method_downcast(node, base, derived)) {
         return;
     }
     location_t place = last;
@@ -885,6 +930,8 @@ void check_downcast(tree node, location_t last, DowncastPlaces& places) {
         place = places.initialized;
     } else if (EXPR_HAS_LOCATION(node)) {
         place = EXPR_LOCATION(node);
+    } else if (is_method && EXPR_HAS_LOCATION(TREE_OPERAND(node, 0))) {
+        place = EXPR_LOCATION(TREE_OPERAND(node, 0));
     } else if (node == places.tested) {
         place = places.tested_place;
     }

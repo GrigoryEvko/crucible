@@ -1,0 +1,27 @@
+# Each function of src/member.cpp casts a pointer to a member function of a
+# derived class to a pointer to a member function of its base class, and
+# each cast gives one line of the kind downcast, at the address of the member
+# function:
+#   31        a call through the cast
+#   34        a const member function
+#   37        a base class at an offset
+#   39        a functional cast, which -Wold-style-cast does not refuse
+#   41        a pointer that the code passes on to a function
+#   44        a generic helper.  Its two instances give two lines at one
+#             place, one for each pair of classes
+# The front end makes two conversions with no location for one cast of a
+# constant, and the two give one line.  No ledger row admits a line, so the
+# rule gives an error for each one.  The rule quarantine gives its line for
+# the parameter of the pointer to a member function.
+
+compile member src/member.cpp stage=c
+exit member pass
+judge member
+finding member quarantine raw-function-pointer src/member.cpp:29:39 | method
+finding member proof-routes downcast src/member.cpp:31:92 | downcast: planted::Counted -> planted::Holder
+finding member proof-routes downcast src/member.cpp:34:57 | downcast: planted::Counted -> planted::Holder
+finding member proof-routes downcast src/member.cpp:37:76 | downcast: planted::Counted -> planted::Shifted
+finding member proof-routes downcast src/member.cpp:39:66 | downcast: planted::Counted -> planted::Holder
+finding member proof-routes downcast src/member.cpp:41:77 | downcast: planted::Counted -> planted::Holder
+finding member proof-routes downcast src/member.cpp:44:46 | downcast: planted::Counted -> planted::Holder
+finding member proof-routes downcast src/member.cpp:44:46 | downcast: planted::Counted -> planted::Shifted

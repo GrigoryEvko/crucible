@@ -1,0 +1,10 @@
+# No cast of src/upcast.cpp gives a line of the kind downcast.  A pointer to a
+# member function of a base class converts to a pointer to a member function
+# of a derived class with no cast, so a call through the result runs a member
+# function of the class of the object or of its base.  The casts: a cast of a
+# member of the base class at an offset (20), a cast of a member of the base
+# class that the derived class names (23), and a call with no cast (23, 26).
+
+compile upcast src/upcast.cpp stage=c
+exit upcast pass
+judge upcast

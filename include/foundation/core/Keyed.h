@@ -73,10 +73,16 @@
 //     holds the holder, and cast it down to that object.  A cast from a base
 //     class to a derived class stops no compile.  The kind downcast of the
 //     plugin rule proof-routes gives a record for it outside the base, and
-//     guard check refuses the record at the gate.
-//   - A cast of a pointer to void that a variable keeps, and a cast of a
-//     pointer to member, are open: no type and no rule refuses a body that
-//     reaches its holder through one of them.
+//     guard check refuses the record at the gate.  The same kind reads a cast
+//     of a pointer to a member function of the derived class to a pointer to
+//     a member function of the base class.
+//   - The kind cast-from-void of the rule banned refuses a cast from a
+//     pointer to void to a pointer to the object, in each file of the tree
+//     outside the tools of utils/.
+//   - A cast of a pointer to a data member of the derived class to a pointer
+//     to a data member of the base class is open: the front end folds it into
+//     an offset, and no type and no rule refuses a body that reaches its
+//     holder through it.
 //   Three forms of a key stand beside the holder, and a holder closes none of
 //   them:
 //   - A keyed FixedArray and a keyed FixedHeapArray take the brand of their

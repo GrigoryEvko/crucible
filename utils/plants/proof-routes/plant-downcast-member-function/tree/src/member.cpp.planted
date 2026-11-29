@@ -1,0 +1,49 @@
+// Each function of this unit casts a pointer to a member function of a derived
+// class to a pointer to a member function of its base class, and calls it on
+// a reference to the base class.  The call runs the member function of the
+// derived class on the object behind the reference, as a cast of the
+// reference to the derived class does.
+namespace planted {
+
+struct Named {
+    int name = 0;
+};
+
+struct Counted {
+    int calls = 0;
+};
+
+struct Holder : Counted {
+    int value = 0;
+    int read() { return value; }
+    int peek() const { return value; }
+};
+
+struct Shifted : Named, Counted {
+    int value = 0;
+    int read() { return value; }
+};
+
+using ReadOfCounted = int (Counted::*)();
+
+int call(Counted& base, ReadOfCounted method);
+
+int through_member_function(Counted& base) { return (base.*static_cast<int (Counted::*)()>(&Holder::read))(); }
+
+int through_const_member_function(Counted const& base) {
+    return (base.*static_cast<int (Counted::*)() const>(&Holder::peek))();
+}
+
+int at_an_offset(Counted& base) { return (base.*static_cast<ReadOfCounted>(&Shifted::read))(); }
+
+int functional_cast(Counted& base) { return (base.*ReadOfCounted(&Holder::read))(); }
+
+int passed_on(Counted& base) { return call(base, static_cast<ReadOfCounted>(&Holder::read)); }
+
+template <class Derived> int read_through(Counted& base) {
+    return (base.*static_cast<ReadOfCounted>(&Derived::read))();
+}
+
+int read_both(Counted& first, Counted& second) { return read_through<Holder>(first) + read_through<Shifted>(second); }
+
+}  // namespace planted
