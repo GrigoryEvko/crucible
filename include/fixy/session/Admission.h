@@ -878,9 +878,8 @@ namespace detail {
         if (!::foundation::permissions::has_permission_row(region)) {
             throw std::meta::exception(refusal_text(delivered_region_without_row_text(region)), region);
         }
-        row = std::meta::dealias(std::meta::substitute(
-            ^^::foundation::effects::row_union_t,
-            {row, std::meta::substitute(^^::foundation::permissions::permission_row_t, {region})}));
+        row = ::foundation::effects::row_union_of(
+            row, std::meta::substitute(^^::foundation::permissions::permission_row_t, {region}));
     }
     return row;
 }

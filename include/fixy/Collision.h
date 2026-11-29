@@ -310,8 +310,7 @@ using atom_axis_box_t = axis_box<Atom::axis>;
             record.row[place] =
                 record.atoms_on[place] == 1
                     ? row_of_row_atom_(axis, entry)
-                    : std::meta::dealias(std::meta::substitute(^^::foundation::effects::row_union_t,
-                                                               {record.row[place], row_of_row_atom_(axis, entry)}));
+                    : ::foundation::effects::row_union_of(record.row[place], row_of_row_atom_(axis, entry));
             record.grade[place] =
                 record.atoms_on[place] == 1 ? std::meta::dealias(entry) : row_axis_atom_over_(axis, record.row[place]);
         } else {
@@ -433,8 +432,7 @@ struct grades {
 // other file can give a surface another spelling.
 [[nodiscard]] consteval std::meta::info canonical_surface_of(std::meta::info surface) {
     const std::meta::info row = detail::row_of_row_atom_(Axis::Observability, surface);
-    return detail::row_axis_atom_over_(Axis::Observability, std::meta::dealias(std::meta::substitute(
-                                                                ^^::foundation::effects::canonical_row_t, {row})));
+    return detail::row_axis_atom_over_(Axis::Observability, ::foundation::effects::canonical_row_of(row));
 }
 
 // ---------------------------------------------------------------------

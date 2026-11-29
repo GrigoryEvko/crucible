@@ -449,8 +449,7 @@ struct PayloadRowWalk {
         const auto effect = std::meta::extract<::foundation::effects::Effect>(enumerator);
         if ((mask & effect_bit(effect)) != 0) effects.push_back(std::meta::reflect_constant(effect));
     }
-    return std::meta::dealias(std::meta::substitute(^^::foundation::effects::canonical_row_t,
-                                                    {std::meta::substitute(^^::foundation::effects::Row, effects)}));
+    return ::foundation::effects::canonical_row_of(std::meta::substitute(^^::foundation::effects::Row, effects));
 }
 
 template <std::uint64_t EffectMask>
