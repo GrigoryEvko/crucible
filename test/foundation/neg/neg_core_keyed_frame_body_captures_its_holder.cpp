@@ -26,5 +26,5 @@ int main() {
             word = same.size();
         }
     });
-    return static_cast<int>(line.at(core::index<0>()));
+    return static_cast<int>(line.read(core::index<0>()));
 }

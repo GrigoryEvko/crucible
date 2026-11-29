@@ -27,5 +27,5 @@ void write_each(Line const& line) noexcept {
 int main() {
     Line line{};
     write_each(line);
-    return static_cast<int>(line.at(core::index<0>()));
+    return static_cast<int>(line.read(core::index<0>()));
 }

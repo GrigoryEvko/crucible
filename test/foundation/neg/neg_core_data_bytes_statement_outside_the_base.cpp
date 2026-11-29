@@ -36,5 +36,5 @@ int main() {
     core::Keyed<core::MaskedArray<std::uint32_t>, TableBrand> table{core::mint_masked_array<std::uint32_t>(alloc, 8)};
     Cookie<void> const cookie{};
     table.with_masked(3, [&cookie](std::uint32_t& slot) noexcept { slot = cookie.is_empty() ? 1 : 2; });
-    return static_cast<int>(table.at_masked(3));
+    return static_cast<int>(table.read_masked(3));
 }

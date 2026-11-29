@@ -27,5 +27,5 @@ int main() {
         hidden.restore<decltype(reopen)>()();
         element = 1;
     });
-    return words.at(core::index<0>());
+    return words.read(core::index<0>());
 }

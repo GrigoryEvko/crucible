@@ -155,13 +155,13 @@ static_assert(std::is_same_v<cc::payload_row_t<BatchBox>, eff::Row<>>);
 // the label.
 [[nodiscard]] bool is_written_slot(HolderBatch const& ops, std::uint64_t label, BatchSlot slot) noexcept {
     std::uint64_t const position = slot.raw();
-    TraceRing::Entry const& entry = ops.entries.at(slot);
+    TraceRing::Entry const entry = ops.entries.read(slot);
     return entry.schema_hash == SchemaHash{word_of(label, position, 0)}
         && entry.num_inputs == static_cast<std::uint16_t>(position)
-        && ops.meta_starts.at(slot) == MetaIndex{word_of(label, position, 1)}
-        && ops.scope_hashes.at(slot) == ScopeHash{word_of(label, position, 2)}
-        && ops.callsite_hashes.at(slot) == CallsiteHash{word_of(label, position, 3)}
-        && ops.depths.at(slot) == depth_of(label, position);
+        && ops.meta_starts.read(slot) == MetaIndex{word_of(label, position, 1)}
+        && ops.scope_hashes.read(slot) == ScopeHash{word_of(label, position, 2)}
+        && ops.callsite_hashes.read(slot) == CallsiteHash{word_of(label, position, 3)}
+        && ops.depths.read(slot) == depth_of(label, position);
 }
 
 // What the last stage found: the count of the batches, the count of the ops

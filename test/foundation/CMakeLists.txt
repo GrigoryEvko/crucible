@@ -6760,15 +6760,16 @@ foundation_neg_compile_test(neg_core_keyed_fixed_heap_body_holds_linear_value
 foundation_neg_compile_test(neg_core_keyed_fixed_heap_with_no_maker
   "no matching function for call to .foundation::core::Keyed<foundation::core::FixedHeapArray<int, 4>, \\{anonymous\\}::WordsBrand>::Keyed\\(\\)."
   "neg_core_keyed_fixed_heap_with_no_maker\\.cpp:18:[0-9]+: error")
-# The doors of a holder of a FixedHeapArray read the run of the array that the
-# holder holds.  So a View of the holder in a body of the element door or of
-# the frame door is a stale borrow of the holder, as it is for a FixedArray.
+# A View of a holder lives only in a body of its read door, and that body
+# reaches no door of the holder.  So a View of the holder in a body of the
+# element door or of the frame door does not compile, with no rule of the
+# plugin.
 foundation_neg_compile_test(neg_core_keyed_fixed_heap_element_reads_a_view
-  "neg_core_keyed_fixed_heap_element_reads_a_view\\.cpp:24:[0-9]+: error: this use reads a borrow of words in a closure argument after a call of foundation::core::Keyed::with_element with words, which lends the object to a closure under a unique borrow"
-  "take the borrow again after the change")
+  "neg_core_keyed_fixed_heap_element_reads_a_view\\.cpp:23:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) const &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
 foundation_neg_compile_test(neg_core_keyed_fixed_heap_frame_reads_a_view
-  "neg_core_keyed_fixed_heap_frame_reads_a_view\\.cpp:22:[0-9]+: error: this use reads a borrow of words in a closure argument after a call of foundation::core::Keyed::with_mut with words, which lends the object to a closure under a unique borrow"
-  "take the borrow again after the change")
+  "neg_core_keyed_fixed_heap_frame_reads_a_view\\.cpp:23:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) const &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
 # The fixtures of mint_keyed (foundation/core/Keyed.h): a brand that the
 # caller names, a maker that gives only a keyed owner, a maker that holds a
 # linear value, and a move of the minted holder.

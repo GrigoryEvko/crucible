@@ -26,5 +26,5 @@ int main() {
             element = 1;
         }
     });
-    return planted::g_holder.at(::foundation::core::index<0>());
+    return planted::g_holder.read(::foundation::core::index<0>());
 }

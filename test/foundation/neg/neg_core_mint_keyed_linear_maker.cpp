@@ -30,5 +30,5 @@ struct TokenArrayOwner final {
 
 int main() {
     auto holder = core::mint_keyed(TokenArrayOwner{});
-    return holder.at(core::index<0>());
+    return holder.read(core::index<0>());
 }

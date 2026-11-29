@@ -21,5 +21,5 @@ int main() {
     Words words{core::fixed_heap_array_owner<int, 4>, ::foundation::effects::testing::test().alloc, 0};
     Words const& same = words;
     words.with_element(core::index<0>(), [&same](int& element) noexcept { element = static_cast<int>(same.size()); });
-    return words.at(core::index<0>());
+    return words.read(core::index<0>());
 }

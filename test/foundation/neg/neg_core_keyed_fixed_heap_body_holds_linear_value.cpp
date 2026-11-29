@@ -35,5 +35,5 @@ int main() {
                                                                 ::foundation::effects::testing::test().alloc, 0};
     End end{7};
     words.with_element(core::index<0>(), [held = std::move(end)](int& element) noexcept { element = held.handle; });
-    return words.at(core::index<0>());
+    return words.read(core::index<0>());
 }

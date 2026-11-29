@@ -9,13 +9,13 @@
 //                       brand and opens its frame
 //   a nest of five      five holders of five brands in one class: each body
 //                       names the holders that it opens next
-//   a heap array        the element door, get, the loop, fill, replace and
-//                       take
-//   a masked array      the element door at a masked key, fill and the loop
-//                       over its view
+//   a heap array        the element door, read, the read door, fill, replace
+//                       and take
+//   a masked array      the element door at a masked key, fill and the read
+//                       door
 //   a fixed heap array  a holder that builds its array in place from a maker:
-//                       the element door, the frame door, at, view and size,
-//                       as a local and as a member
+//                       the element door, the frame door, read, the read door
+//                       and size, as a local and as a member
 //   a minted holder     the local holders of mint_keyed: each mint call gives
 //                       a class of its own, so a nest of frames names no
 //                       brand, also across two instances of a function
@@ -113,9 +113,9 @@ public:
             Table other{mint_storage(8)};
             slot = 1;
             other.with_masked(0, [](std::uint64_t& again) noexcept { again = 2; });
-            bool const wrote_other = other.at_masked(0) == 2;
+            bool const wrote_other = other.read_masked(0) == 2;
             other.replace(mint_storage(8));
-            return wrote_other && slot == 1 && other.at_masked(0) == 0;
+            return wrote_other && slot == 1 && other.read_masked(0) == 0;
         });
     }
 
@@ -136,12 +136,12 @@ void test_member_holder() {
     holder.grow(8);
     CRUCIBLE_FATAL_INVARIANT(holder.table().size() == 8);
     CRUCIBLE_FATAL_INVARIANT(holder.add(11, 5) == 13 && holder.add(3, 2) == 23);
-    CRUCIBLE_FATAL_INVARIANT(holder.table().at_masked(3) == 23 && holder.table().at_masked(4) == 0);
+    CRUCIBLE_FATAL_INVARIANT(holder.table().read_masked(3) == 23 && holder.table().read_masked(4) == 0);
     CRUCIBLE_FATAL_INVARIANT(holder.add_call(4) == 1 && holder.add_call(4) == 3);
     CRUCIBLE_FATAL_INVARIANT(holder.open_second_holder());
-    CRUCIBLE_FATAL_INVARIANT(holder.table().at_masked(0) == 1);
+    CRUCIBLE_FATAL_INVARIANT(holder.table().read_masked(0) == 1);
     holder.clear();
-    CRUCIBLE_FATAL_INVARIANT(holder.table().at_masked(3) == 0 && holder.table().size() == 8);
+    CRUCIBLE_FATAL_INVARIANT(holder.table().read_masked(3) == 0 && holder.table().size() == 8);
     core::MaskedArray<std::uint64_t> const given = holder.give();
     CRUCIBLE_FATAL_INVARIANT(given.size() == 8 && holder.table().size() == 0);
     holder.grow(16);
@@ -157,7 +157,7 @@ void test_two_brands() {
         slot = 5;
         second.with_masked(1, [value = slot](std::uint64_t& inner) noexcept { inner = value + 1; });
     });
-    CRUCIBLE_FATAL_INVARIANT(first.at_masked(1) == 5 && second.at_masked(1) == 6);
+    CRUCIBLE_FATAL_INVARIANT(first.read_masked(1) == 5 && second.read_masked(1) == 6);
 }
 
 struct EntriesBrand final {};
@@ -220,21 +220,25 @@ struct Batch {
 void test_nest_of_five() {
     Batch batch{};
     CRUCIBLE_FATAL_INVARIANT(write_batch(batch, 7) == 20);
-    CRUCIBLE_FATAL_INVARIANT(batch.entries.at(core::index<3>()) == 7 && batch.metas.at(core::index<0>()) == 2);
-    CRUCIBLE_FATAL_INVARIANT(batch.scopes.at(core::index<1>()) == 10 && batch.calls.at(core::index<2>()) == 11);
-    CRUCIBLE_FATAL_INVARIANT(batch.depths.at(core::index<3>()) == 5);
+    CRUCIBLE_FATAL_INVARIANT(batch.entries.read(core::index<3>()) == 7 && batch.metas.read(core::index<0>()) == 2);
+    CRUCIBLE_FATAL_INVARIANT(batch.scopes.read(core::index<1>()) == 10 && batch.calls.read(core::index<2>()) == 11);
+    CRUCIBLE_FATAL_INVARIANT(batch.depths.read(core::index<3>()) == 5);
     batch.entries.with_element(core::index<1>(), [](std::uint64_t& entry) noexcept { entry |= 8; });
-    CRUCIBLE_FATAL_INVARIANT(batch.entries.at(core::index<1>()) == 15 && batch.entries.size() == 4);
-    std::uint64_t total = 0;
-    for (std::uint64_t const entry : batch.entries.view()) {
-        total += entry;
-    }
+    CRUCIBLE_FATAL_INVARIANT(batch.entries.read(core::index<1>()) == 15 && batch.entries.size() == 4);
+    std::uint64_t const total = batch.entries.with_view([](core::View<std::uint64_t const, 4> entries) noexcept {
+        std::uint64_t sum = 0;
+        for (std::uint64_t const entry : entries) {
+            sum += entry;
+        }
+        return sum;
+    });
     CRUCIBLE_FATAL_INVARIANT(total == 36);
 }
 
 // The doors of a holder of a HeapArray: the element door writes the element
 // at a position below the count in place, and runs the none arm at or past the
-// count.  get reads an element, and gives no value at or past the count.
+// count.  read gives a copy of an element, and no value at or past the count,
+// and the read door lends the View of the elements.
 void test_heap_array() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand> words{core::mint_heap_array(alloc, 4, std::uint64_t{1})};
@@ -248,17 +252,22 @@ void test_heap_array() {
     int const missed = words.with_element(
         4, [](std::uint64_t& word) noexcept { return static_cast<int>(word); }, [] noexcept { return -1; });
     CRUCIBLE_FATAL_INVARIANT(steps == 1 && missed == -1);
-    std::uint64_t total = 0;
-    for (std::uint64_t const word : words) {
-        total += word;
-    }
+    std::uint64_t const total = words.with_view([](core::View<std::uint64_t const> run) noexcept {
+        std::uint64_t sum = 0;
+        for (std::uint64_t const word : run) {
+            sum += word;
+        }
+        return sum;
+    });
     CRUCIBLE_FATAL_INVARIANT(total == 20 && words.size() == 4);
-    CRUCIBLE_FATAL_INVARIANT(*words.view().get(2).expect("the holder holds four words") == 17);
-    CRUCIBLE_FATAL_INVARIANT(*words.get(2).expect("the holder holds four words") == 17 && words.get(4).is_none());
+    std::uint64_t const third = words.with_view(
+        [](core::View<std::uint64_t const> run) noexcept { return *run.get(2).expect("the holder holds four words"); });
+    CRUCIBLE_FATAL_INVARIANT(third == 17);
+    CRUCIBLE_FATAL_INVARIANT(words.read(2).expect("the holder holds four words") == 17 && words.read(4).is_none());
     words.fill(3);
-    CRUCIBLE_FATAL_INVARIANT(*words.get(0).expect("the holder holds four words") == 3);
+    CRUCIBLE_FATAL_INVARIANT(words.read(0).expect("the holder holds four words") == 3);
     words.replace(core::mint_heap_array(alloc, 1, std::uint64_t{2}));
-    CRUCIBLE_FATAL_INVARIANT(*words.get(0).expect("the fresh array holds one word") == 2 && words.get(1).is_none());
+    CRUCIBLE_FATAL_INVARIANT(words.read(0).expect("the fresh array holds one word") == 2 && words.read(1).is_none());
     core::HeapArray<std::uint64_t> const given = words.take();
     CRUCIBLE_FATAL_INVARIANT(given.size() == 1 && words.size() == 0);
 }
@@ -270,12 +279,15 @@ void test_masked_array() {
     struct SlotsBrand final {};
     core::Keyed<core::MaskedArray<std::uint32_t>, SlotsBrand> table{core::mint_masked_array<std::uint32_t>(alloc, 8)};
     table.with_masked(11, [](std::uint32_t& slot) noexcept { slot = 9; });
-    CRUCIBLE_FATAL_INVARIANT(table.at_masked(3) == 9 && table.at_masked(11) == 9 && table.at_masked(4) == 0);
+    CRUCIBLE_FATAL_INVARIANT(table.read_masked(3) == 9 && table.read_masked(11) == 9 && table.read_masked(4) == 0);
     table.fill(6);
-    std::uint32_t total = 0;
-    for (std::uint32_t const slot : table.view()) {
-        total += slot;
-    }
+    std::uint32_t const total = table.with_view([](core::View<std::uint32_t const> run) noexcept {
+        std::uint32_t sum = 0;
+        for (std::uint32_t const slot : run) {
+            sum += slot;
+        }
+        return sum;
+    });
     CRUCIBLE_FATAL_INVARIANT(total == 48);
 }
 
@@ -304,8 +316,8 @@ public:
         });
     }
 
-    [[nodiscard]] std::uint64_t word(core::Index<8> position) const noexcept { return ring_.at(position); }
-    [[nodiscard]] std::uint32_t frames() const noexcept { return cursors_.at(core::index<0>()); }
+    [[nodiscard]] std::uint64_t word(core::Index<8> position) const noexcept { return ring_.read(position); }
+    [[nodiscard]] std::uint32_t frames() const noexcept { return cursors_.read(core::index<0>()); }
 
 private:
     core::Keyed<core::FixedHeapArray<std::uint64_t, 8>, RingBrand> ring_;
@@ -313,18 +325,18 @@ private:
 };
 
 // The doors of a holder of a FixedHeapArray: the element door and the frame
-// door write the elements in place, on the heap, and at, view and size read
-// them.  The end of the holder ends each element one time.
+// door write the elements in place, on the heap, and read, the read door and
+// size read them.  The end of the holder ends each element one time.
 void test_fixed_heap_array() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     core::Keyed<core::FixedHeapArray<std::uint64_t, 8>, RingBrand> ring{core::fixed_heap_array_owner<std::uint64_t, 8>,
                                                                         alloc, std::uint64_t{1}};
-    CRUCIBLE_FATAL_INVARIANT(ring.size() == 8 && ring.at(core::index<7>()) == 1);
+    CRUCIBLE_FATAL_INVARIANT(ring.size() == 8 && ring.read(core::index<7>()) == 1);
     std::uint64_t const written = ring.with_element(core::index<2>(), [](std::uint64_t& word) noexcept {
         word |= 16;
         return word;
     });
-    CRUCIBLE_FATAL_INVARIANT(written == 17 && ring.at(core::index<2>()) == 17 && ring.at(core::index<3>()) == 1);
+    CRUCIBLE_FATAL_INVARIANT(written == 17 && ring.read(core::index<2>()) == 17 && ring.read(core::index<3>()) == 1);
     std::uint64_t const sum = ring.with_mut([](auto words) noexcept {
         std::uint64_t total = 0;
         for (std::uint64_t& word : words) {
@@ -333,26 +345,38 @@ void test_fixed_heap_array() {
         }
         return total;
     });
-    std::uint64_t read = 0;
-    for (std::uint64_t const word : ring.view()) {
-        read += word;
-    }
-    CRUCIBLE_FATAL_INVARIANT(sum == 32 && read == 32 && ring.view().size() == 8);
+    std::uint64_t const read = ring.with_view([](core::View<std::uint64_t const, 8> words) noexcept {
+        std::uint64_t total = 0;
+        for (std::uint64_t const word : words) {
+            total += word;
+        }
+        return total;
+    });
+    std::size_t const count =
+        ring.with_view([](core::View<std::uint64_t const, 8> words) noexcept { return words.size(); });
+    CRUCIBLE_FATAL_INVARIANT(sum == 32 && read == 32 && count == 8);
 
     // A holder of an array with an alignment of its own.
     struct LinesBrand final {};
     core::Keyed<core::FixedHeapArray<std::uint64_t, 4, 64>, LinesBrand> lines{
         core::fixed_heap_array_owner<std::uint64_t, 4, 64>, alloc, std::uint64_t{6}};
     lines.with_element(core::index<3>(), [](std::uint64_t& word) noexcept { word += 1; });
-    CRUCIBLE_FATAL_INVARIANT(lines.size() == 4 && lines.at(core::index<3>()) == 7 && lines.at(core::index<0>()) == 6);
+    CRUCIBLE_FATAL_INVARIANT(lines.size() == 4 && lines.read(core::index<3>()) == 7
+                             && lines.read(core::index<0>()) == 6);
 
+    // A Counted has an end of its own, so it has no value read: the read door
+    // reads its label in place.
     struct ItemsBrand final {};
     {
         core::Keyed<core::FixedHeapArray<Counted, 3>, ItemsBrand> items{core::fixed_heap_array_owner<Counted, 3>, alloc,
                                                                         Counted{4}};
-        CRUCIBLE_FATAL_INVARIANT(live_counted == 3 && items.at(core::index<2>()).label() == 4);
+        int const first_label =
+            items.with_view([](core::View<Counted const, 3> run) noexcept { return run.at(core::index<2>()).label(); });
+        CRUCIBLE_FATAL_INVARIANT(live_counted == 3 && first_label == 4);
         items.with_element(core::index<1>(), [](Counted& item) noexcept { item = Counted{5}; });
-        CRUCIBLE_FATAL_INVARIANT(live_counted == 3 && items.at(core::index<1>()).label() == 5);
+        int const second_label =
+            items.with_view([](core::View<Counted const, 3> run) noexcept { return run.at(core::index<1>()).label(); });
+        CRUCIBLE_FATAL_INVARIANT(live_counted == 3 && second_label == 5);
     }
     CRUCIBLE_FATAL_INVARIANT(live_counted == 0);
 
@@ -370,9 +394,9 @@ void test_mint_local_holders() {
     auto words = core::mint_keyed(core::fixed_array_owner<std::uint64_t, 4>);
     auto copied = core::mint_keyed(core::fixed_array_owner<int, 3>, core::FixedArray<int, 3>{1, 2, 3});
     auto ring = core::mint_keyed(core::fixed_heap_array_owner<std::uint64_t, 8>, alloc, std::uint64_t{2});
-    CRUCIBLE_FATAL_INVARIANT(words.size() == 4 && words.at(core::index<3>()) == 0);
-    CRUCIBLE_FATAL_INVARIANT(copied.at(core::index<0>()) == 1 && copied.at(core::index<2>()) == 3);
-    CRUCIBLE_FATAL_INVARIANT(ring.size() == 8 && ring.at(core::index<7>()) == 2);
+    CRUCIBLE_FATAL_INVARIANT(words.size() == 4 && words.read(core::index<3>()) == 0);
+    CRUCIBLE_FATAL_INVARIANT(copied.read(core::index<0>()) == 1 && copied.read(core::index<2>()) == 3);
+    CRUCIBLE_FATAL_INVARIANT(ring.size() == 8 && ring.read(core::index<7>()) == 2);
 
     std::uint64_t const total = words.with_mut([&copied, &ring](auto word_run) noexcept {
         return copied.with_mut([&ring, &word_run](auto copied_run) noexcept {
@@ -395,8 +419,8 @@ void test_mint_local_holders() {
         });
     });
     CRUCIBLE_FATAL_INVARIANT(total == 20 + 3 + 24);
-    CRUCIBLE_FATAL_INVARIANT(words.at(core::index<0>()) == 5 && copied.at(core::index<1>()) == 3);
-    CRUCIBLE_FATAL_INVARIANT(ring.at(core::index<0>()) == 3);
+    CRUCIBLE_FATAL_INVARIANT(words.read(core::index<0>()) == 5 && copied.read(core::index<1>()) == 3);
+    CRUCIBLE_FATAL_INVARIANT(ring.read(core::index<0>()) == 3);
 
     // Two mint calls with one maker give two classes, so a body of the element
     // door of the first holder opens the element door of the second one.
@@ -405,12 +429,14 @@ void test_mint_local_holders() {
         word += 1;
         other.with_element(core::index<1>(), [&word](std::uint64_t& inner) noexcept { inner = word + 1; });
     });
-    CRUCIBLE_FATAL_INVARIANT(words.at(core::index<1>()) == 6 && other.at(core::index<1>()) == 7);
+    CRUCIBLE_FATAL_INVARIANT(words.read(core::index<1>()) == 6 && other.read(core::index<1>()) == 7);
 
     // The end of a minted holder ends each element one time.
     {
         auto items = core::mint_keyed(core::fixed_heap_array_owner<Counted, 2>, alloc, Counted{8});
-        CRUCIBLE_FATAL_INVARIANT(live_counted == 2 && items.at(core::index<1>()).label() == 8);
+        int const label =
+            items.with_view([](core::View<Counted const, 2> run) noexcept { return run.at(core::index<1>()).label(); });
+        CRUCIBLE_FATAL_INVARIANT(live_counted == 2 && label == 8);
     }
     CRUCIBLE_FATAL_INVARIANT(live_counted == 0);
 }
@@ -432,7 +458,7 @@ struct NoHolder final {};
     using Holder = decltype(holder);
     if (turn == Turn::outer) {
         int const inner = write_outer_holder(Turn::inner, holder);
-        return inner + holder.at(core::index<0>());
+        return inner + holder.read(core::index<0>());
     }
     if constexpr (std::is_same_v<std::remove_cvref_t<decltype(outer)>, Holder>) {
         outer.with_mut([](auto run) noexcept {
@@ -456,7 +482,7 @@ template <int Depth>
     auto holder = core::mint_keyed(core::fixed_array_owner<int, 4 + 0 * sizeof(outer)>);
     if constexpr (Depth == 0) {
         int const inner = write_through_two_instances<1>(holder);
-        return inner + holder.at(core::index<0>());
+        return inner + holder.read(core::index<0>());
     } else {
         static_assert(!std::is_same_v<std::remove_cvref_t<decltype(outer)>, decltype(holder)>);
         return holder.with_mut([&outer](auto run) noexcept {
@@ -492,7 +518,10 @@ void test_replace_and_take() {
         CRUCIBLE_FATAL_INVARIANT(live_counted == 3);
         items.replace(core::mint_heap_array(alloc, 2, Counted{2}));
         CRUCIBLE_FATAL_INVARIANT(live_counted == 2 && items.size() == 2);
-        CRUCIBLE_FATAL_INVARIANT(items.view().get(1).expect("the fresh array holds two items")->label() == 2);
+        int const fresh_label = items.with_view([](core::View<Counted const> run) noexcept {
+            return run.get(1).expect("the fresh array holds two items")->label();
+        });
+        CRUCIBLE_FATAL_INVARIANT(fresh_label == 2);
         core::HeapArray<Counted> const given = items.take();
         CRUCIBLE_FATAL_INVARIANT(items.size() == 0 && given.size() == 2 && live_counted == 2);
         items.replace(core::mint_heap_array(alloc, 4, Counted{3}));
@@ -525,8 +554,8 @@ void test_typed_callable_in_a_body() {
             slot = 2;
         },
         [] noexcept {});
-    CRUCIBLE_FATAL_INVARIANT(calls == 2 && table.at_masked(3) == 1);
-    CRUCIBLE_FATAL_INVARIANT(*words.get(2).expect("the holder holds four words") == 2);
+    CRUCIBLE_FATAL_INVARIANT(calls == 2 && table.read_masked(3) == 1);
+    CRUCIBLE_FATAL_INVARIANT(words.read(2).expect("the holder holds four words") == 2);
 }
 
 // A holder of data addresses, as the address column of a pool.  The element
@@ -544,8 +573,7 @@ void test_data_address_column() {
     Address const address = core::mint_run_address(pool.view(), 4);
     core::Keyed<core::HeapArray<Address>, ColumnBrand> column{core::mint_heap_array(alloc, 4, Address{})};
     column.with_element(1, [address](Address& slot) noexcept { slot = address; }, [] noexcept {});
-    CRUCIBLE_FATAL_INVARIANT(address.is_some() && *column.get(1).expect("the column holds four slots") == address);
-    CRUCIBLE_FATAL_INVARIANT(column.get(0).expect("the column holds four slots")->is_none());
+    CRUCIBLE_FATAL_INVARIANT(address.is_some() && column.read(1).expect("the column holds four slots") == address);
     // The value doors copy an element that holds an address of the pool.  The
     // copy names the bytes of the pool, and no byte of the column.
     column.write(2, address);

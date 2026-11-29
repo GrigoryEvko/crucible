@@ -30,5 +30,5 @@ int main() {
         second.replace(mint_storage());
         slot = 3;
     });
-    return static_cast<int>(first.at_masked(0));
+    return static_cast<int>(first.read_masked(0));
 }

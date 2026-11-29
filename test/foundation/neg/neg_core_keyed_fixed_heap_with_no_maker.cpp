@@ -16,5 +16,5 @@ struct WordsBrand final {};
 
 int main() {
     core::Keyed<core::FixedHeapArray<int, 4>, WordsBrand> words{};
-    return words.at(core::index<0>());
+    return words.read(core::index<0>());
 }

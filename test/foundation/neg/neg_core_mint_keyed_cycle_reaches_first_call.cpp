@@ -39,7 +39,7 @@ int cycle_first(auto& from_first, auto& from_second) {
                 element = 1;
             }
         });
-        return holder.at(core::index<0>());
+        return holder.read(core::index<0>());
     }
 }
 
