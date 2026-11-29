@@ -16,10 +16,14 @@
 //   drain_walk_              the loop: each node of the list goes to the
 //                            visit of the predicate
 //   run_walk_                one walk from a root, with no kept answer
+//   run_walk_from_           one walk from a root node that the caller makes
 //   kept_walk_v              the answer of one root in one region, one time
 //                            in each unit (the kept answer)
 //   is_clear_root_           the answer for the root of a gate, from the kept
 //                            answers (the closure rule)
+//   NamesBrand               the predicate "the type names the brand"
+//   NamesScopeBrand          the predicate "the type is a scope brand or names
+//                            one"
 //   ReachesWriter            the predicate of the writer gates of a body, with
 //                            the gates HoldsNoWriterOf, ReachesNoWriterOf and
 //                            ReachesNoWriterOfEach
@@ -84,8 +88,10 @@
 // Complexity: a walk is linear in the distinct pairs that the root reaches,
 // times the scan of the list, at compile time only.
 
+#include <foundation/Brand.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/TypeParts.h>
+#include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeComponents.h>
 
@@ -386,6 +392,17 @@ template <class Predicate>
     return ::foundation::core::detail::drain_walk_(walk, predicate);
 }
 
+// One walk of the predicate from a root node that the caller makes, with no
+// kept answer.  run_walk_ reads the bare type of its root and asks whether the
+// root is complete, which instantiates a specialization.  A predicate that only
+// names its root, or that reads the root as it is spelled, starts here.
+template <class Predicate>
+[[nodiscard]] consteval bool run_walk_from_(Predicate predicate, WalkNode const& root) {
+    TypeWalk walk{root.type};
+    walk.push(root);
+    return ::foundation::core::detail::drain_walk_(walk, predicate);
+}
+
 // The answer of one walk that a unit keeps: true for a hit, or the result of a
 // predicate that states one.
 template <class Predicate>
@@ -536,6 +553,71 @@ struct NoPartTest final {
     consteval NoPartTest(Class*) noexcept {}
 };
 
+// The predicate "the type names the brand": the type is the brand, or a
+// specialization that names it at a depth of its type arguments.  A hit is the
+// brand.  A specialization lists each type argument, bare, in the region of
+// its node, and a pointer, an array and a function type name nothing.  The
+// walk names each type and asks nothing of it, so it opens no class and
+// completes no class.  The region named of ReachesWriter is this predicate,
+// and names_brand of foundation/core/Choice.h asks it of a type.  The brand is
+// a class (IsBrand of foundation/Brand.h), so the list, which holds no leaf
+// type, holds each type that can be the brand.
+struct NamesBrand {
+    std::meta::info brand{};
+
+    // Lists each type argument of a specialization in the region.
+    static consteval void list_named_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
+        namespace refl = ::foundation::reflect;
+        if (!std::meta::has_template_arguments(type)) return;
+        for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{type, false})) {
+            if (!argument.is_value_argument) walk.push_named(argument.type, region);
+        }
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        if (node.type == brand) return true;
+        list_named_(walk, node.type, node.region);
+        return false;
+    }
+};
+
+// The predicate "the type is a scope brand or names one" (names_scope_brand of
+// foundation/core/Frame.h).  A hit is a complete class with a public call
+// operator that holds the mark foundation::brand::scope_brand, such as the
+// closure type of CRUCIBLE_SCOPE_BRAND.  A complete specialization lists each
+// type argument as it is spelled, with its alias read and its const and its
+// reference kept, so an argument that is a reference or a pointer names no
+// scope brand.  An incomplete class is no brand.  The completeness query
+// instantiates a specialization.  The walk opens no class through the door of
+// the engine: it reads the members of a class for the call operator alone.
+// Complexity: linear in the members of each class that it reads.
+struct NamesScopeBrand {
+    // True when the class has a public call operator with the mark.
+    [[nodiscard]] static consteval bool has_marked_call_(std::meta::info type) {
+        auto const is_marked_call = [](std::meta::info member) consteval {
+            return std::meta::is_function(member) && std::meta::is_operator_function(member)
+                && std::meta::operator_of(member) == std::meta::operators::op_parentheses
+                && ::foundation::reflect::carries_annotation(member, ^^::foundation::brand::scope_brand);
+        };
+        return ::foundation::reflect::find_member(type, std::meta::access_context::current(), is_marked_call)
+            != std::meta::info{};
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        std::meta::info const type = node.type;
+        if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) return false;
+        if (has_marked_call_(type)) return true;
+        if (!std::meta::has_template_arguments(type)) return false;
+        std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
+        for (std::size_t index = 0; index < arguments.size(); ++index) {
+            if (std::meta::is_type(arguments[index])) {
+                walk.push(WalkNode{std::meta::dealias(arguments[index]), std::meta::info{}, node.region, false});
+            }
+        }
+        return false;
+    }
+};
+
 // The predicate "a value of the root reaches a writer of a target": a place
 // that is not const and whose type is a target.  A gate of a body door asks it
 // of the captures of the body, so the body can write no object of the target
@@ -564,7 +646,8 @@ struct NoPartTest final {
 //   read_only  a const place
 //   named      a type that the type of a writable place names in its template
 //              arguments.  It is a hit when it is the brand, and it lists its
-//              own type arguments.  The walk opens no class of this region
+//              own type arguments (NamesBrand).  The walk opens no class of
+//              this region
 //   owned      the bytes of the root itself: the root and each part that it
 //              holds by value, at each depth.  No place of this region is a
 //              hit.  A gate starts here when a value in the root is a
@@ -650,16 +733,6 @@ struct ReachesWriter {
         return has_no_part_(node);
     }
 
-    // Lists each type argument of a specialization in the region named.  A
-    // pointer, an array and a function type name nothing there.
-    static consteval void list_named_(TypeWalk& walk, std::meta::info type) {
-        namespace refl = ::foundation::reflect;
-        if (!std::meta::has_template_arguments(type)) return;
-        for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{type, false})) {
-            if (!argument.is_value_argument) walk.push_named(argument.type, named);
-        }
-    }
-
     // Lists each component of a pointer, a function type, a pointer to member
     // or a class that holds its arguments.  A component that is a reference, or
     // one of a type that keeps its own const, takes the region of its own
@@ -677,11 +750,7 @@ struct ReachesWriter {
     [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
         namespace tr = ::foundation::transfer;
         std::meta::info const type = node.type;
-        if (node.region == named) {
-            if (type == brand) return true;
-            list_named_(walk, type);
-            return false;
-        }
+        if (node.region == named) return NamesBrand{brand}.visit(walk, node);
         if (node.region == writable && is_target_(node)) return true;
         if (std::meta::is_pointer_type(type)) {
             // The one component of a pointer is its target, with its own const.
@@ -700,7 +769,7 @@ struct ReachesWriter {
             return false;
         }
         if (!is_class_or_union_(type)) return false;
-        if (brand != std::meta::info{} && node.region == writable) list_named_(walk, type);
+        if (brand != std::meta::info{} && node.region == writable) NamesBrand::list_named_(walk, type, named);
         if (has_no_part_(node)) return false;
         HeldRun const held = walk.held_parts(node);
         if (walk.is_stopped()) return true;

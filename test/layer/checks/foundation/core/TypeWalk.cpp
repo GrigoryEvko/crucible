@@ -2,18 +2,25 @@
 
 #include <foundation/core/TypeWalk.h>
 
+#include <foundation/Brand.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Branded.h>
+#include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Link.h>
 #include <foundation/core/List.h>
+#include <foundation/core/OneOf.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstddef>
 #include <meta>
+#include <utility>
 
 namespace foundation::core {
 
@@ -283,25 +290,13 @@ template <class Root>
 static_assert(points_at_nothing<HoldsNeedle>() && !points_at_nothing<TwoPointers>());
 static_assert(!points_at_nothing<Holds<Needle const*>>());
 
-// A predicate that only names types: the brand at a depth of the template
-// arguments.  push_named asks nothing of a type, so a tag that the unit only
-// declares is a node like each other.  The verdict is the verdict of
+// The predicate NamesBrand only names types: the brand at a depth of the
+// template arguments.  push_named asks nothing of a type, so a tag that the
+// unit only declares is a node like each other.  The verdict is the verdict of
 // names_brand of foundation/core/Choice.h.
 template <class... Args>
 struct NamesArguments;
 struct DeclaredTag;
-struct NamesBrand {
-    std::meta::info brand{};
-
-    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
-        namespace refl = ::foundation::reflect;
-        if (node.type == brand) return true;
-        for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{node.type, false})) {
-            if (!argument.is_value_argument) walk.push_named(argument.type, node.region);
-        }
-        return false;
-    }
-};
 template <class Type>
 [[nodiscard]] consteval bool names_brand_as_main(bool is_named) {
     return run_walk_(NamesBrand{^^CheckBrand}, ^^Type, WalkRegion::first) == is_named
@@ -624,6 +619,224 @@ static_assert(!reaches<FixedList<Slot, 8>&>);
 static_assert(reaches_int<int> && reaches_int<int&> && reaches_int<int const&> && reaches_int<View<int>>);
 static_assert(reaches_int<Unrelated&> && reaches_int<Slot&> && reaches_int<Unrelated*>);
 static_assert(!reaches_int<long> && !reaches_int<HoldsLong&> && !reaches_int<HoldsUnrelated&>);
+
+// The brand walks of the frame doors on the engine: names_brand of
+// foundation/core/Choice.h, and names_scope_brand and stated_owner_brand_ of
+// foundation/core/Frame.h.  Each old loop stands here as an oracle, and each
+// engine form and each function of a header gives the verdict of its oracle,
+// for each type of a corpus and each brand of a list.  The corpus holds the
+// types of the check files of the frame doors, the sums, Branded and the
+// arena frame, and the shapes that the old loops read in a different way than
+// a plain walk: a reference, a const or a pointer in a type argument, a value
+// argument, an incomplete class, a closure and an integer sequence.
+
+// names_brand before it moved onto the engine.
+[[nodiscard]] consteval bool old_names_brand(std::meta::info type, std::meta::info brand) {
+    std::meta::info const bare = std::meta::dealias(std::meta::remove_cvref(type));
+    if (bare == brand) return true;
+    if (!std::meta::has_template_arguments(bare)) return false;
+    std::size_t const count = template_argument_count(bare);
+    for (std::size_t index = 0; index < count; ++index) {
+        std::meta::info const argument = template_argument_at(bare, index);
+        if (std::meta::is_type(argument) && old_names_brand(argument, brand)) return true;
+    }
+    return false;
+}
+
+// The members of a class with a call operator that holds the mark of a scope
+// brand, as the old loop reads them.
+[[nodiscard]] consteval bool is_marked_call(std::meta::info member) {
+    return std::meta::is_function(member) && std::meta::is_operator_function(member)
+        && std::meta::operator_of(member) == std::meta::operators::op_parentheses
+        && ::foundation::reflect::carries_annotation(member, ^^::foundation::brand::scope_brand);
+}
+
+// names_scope_brand before it moved onto the engine.  The lists are read with
+// the doors of the base, in the order of the old loop.
+[[nodiscard]] consteval bool old_names_scope_brand(std::meta::info type) {
+    if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) return false;
+    if (::foundation::reflect::find_member(type, std::meta::access_context::current(), is_marked_call)
+        != std::meta::info{}) {
+        return true;
+    }
+    if (!std::meta::has_template_arguments(type)) return false;
+    std::size_t const count = template_argument_count(type);
+    for (std::size_t index = 0; index < count; ++index) {
+        std::meta::info const argument = template_argument_at(type, index);
+        if (std::meta::is_type(argument) && old_names_scope_brand(std::meta::dealias(argument))) return true;
+    }
+    return false;
+}
+
+// stated_owner_brand_ before it moved onto the engine.
+[[nodiscard]] consteval std::meta::info old_stated_owner_brand(std::meta::info brand) {
+    namespace refl = ::foundation::reflect;
+    std::meta::info const bare = refl::bare_type(brand);
+    if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) return bare;
+    for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{bare, true})) {
+        bool const is_statement = part.member == std::meta::info{} && std::meta::has_template_arguments(part.type)
+                               && std::meta::template_of(part.type) == ^^states_owner_brand;
+        if (is_statement) {
+            refl::TypeNodeList const arguments = refl::argument_components_of(part);
+            if (arguments.size() == 1) return arguments.begin()[0].type;
+        }
+    }
+    return bare;
+}
+
+// The engine forms.
+[[nodiscard]] consteval bool engine_names_brand(std::meta::info type, std::meta::info brand) {
+    WalkNode const root{::foundation::reflect::bare_type(type), std::meta::info{}, WalkRegion::first, false};
+    return run_walk_from_(NamesBrand{brand}, root);
+}
+[[nodiscard]] consteval bool engine_names_scope_brand(std::meta::info type) {
+    return run_walk_from_(NamesScopeBrand{}, WalkNode{type, std::meta::info{}, WalkRegion::first, false});
+}
+[[nodiscard]] consteval std::meta::info engine_stated_owner_brand(std::meta::info brand) {
+    std::meta::info const bare = ::foundation::reflect::bare_type(brand);
+    return keep_walk_(StatesOwnerBrand{bare}, bare, WalkRegion::first);
+}
+
+// A list of types, read by its template arguments, and the answer of a
+// compare with no disagreement.
+template <class... Types>
+struct BrandCorpus final {};
+struct EachVerdictAgrees final {};
+
+// The first type of the corpus on which the engine form or the function of a
+// header disagrees with its oracle, or EachVerdictAgrees.  names_brand is
+// compared for each brand of the list.  Complexity: the corpus times the
+// brands, times one walk.
+[[nodiscard]] consteval std::meta::info first_disagreement(std::meta::info types, std::meta::info brands) {
+    std::meta::info const listed = std::meta::dealias(types);
+    std::meta::info const named = std::meta::dealias(brands);
+    std::size_t const type_count = template_argument_count(listed);
+    std::size_t const brand_count = template_argument_count(named);
+    for (std::size_t index = 0; index < type_count; ++index) {
+        std::meta::info const type = template_argument_at(listed, index);
+        bool const old_scope = old_names_scope_brand(type);
+        if (names_scope_brand(type) != old_scope || engine_names_scope_brand(type) != old_scope) return type;
+        std::meta::info const old_owner = old_stated_owner_brand(type);
+        if (stated_owner_brand_(type) != old_owner || engine_stated_owner_brand(type) != old_owner) return type;
+        for (std::size_t place = 0; place < brand_count; ++place) {
+            std::meta::info const brand = template_argument_at(named, place);
+            bool const old_named = old_names_brand(type, brand);
+            if (names_brand(type, brand) != old_named || engine_names_brand(type, brand) != old_named) return type;
+        }
+    }
+    return ^^EachVerdictAgrees;
+}
+
+template <class Brand>
+struct BrandProof final {};
+template <class Inner, std::size_t Position>
+struct WrapsBrand final {};
+template <auto Value, class Type>
+struct ValueAndType final {};
+enum class CheckError : unsigned char {
+    refused
+};
+// A named class and a specialization whose own call operator holds the mark
+// of a scope brand.  The old loop reads the call operator of each class.
+struct NamedMarkedCall final {
+    [[= ::foundation::brand::scope_brand{}]] void operator()() const noexcept {}
+};
+template <class Brand>
+struct MarkedCall final {
+    [[= ::foundation::brand::scope_brand{}]] void operator()() const noexcept {}
+};
+struct[[= ::foundation::brand::arena_member_brand{}]] MemberTag final {};
+struct[[= ::foundation::brand::arena_family_brand{}]] FamilyTag final {};
+// Key brands that state the brand of their owners, and shapes that state
+// none: a statement through a second base, two statements, a statement that
+// is a member, and a statement of a base of a base.
+struct EmptyBase {};
+struct StatedSideBrand final : states_owner_brand<CheckBrand> {};
+struct SecondBaseStates final : EmptyBase, states_owner_brand<CheckBrand> {};
+struct StatesTwo final : states_owner_brand<SecondBrand>, states_owner_brand<CheckBrand> {};
+struct MemberStates final {
+    [[no_unique_address]] states_owner_brand<CheckBrand> statement{};
+};
+struct InheritsStatement : states_owner_brand<CheckBrand> {};
+struct StatesThroughBase final : InheritsStatement {};
+using CheckRef = Ref<int, CheckBrand>;
+
+// The shapes of the check files of Frame.h, Choice.h, OneOf.h, Branded.h,
+// ArenaFrame.h and this header, with the base types that a frame result holds.
+using FrameCorpus = BrandCorpus<
+    int, int&, int const, void, CheckBrand, CheckBrand const&, CheckBrand*, CheckBrand[2], CheckBrand const,
+    void(CheckBrand), CheckBrand Needle::*, SecondBrand, Needle, DeclaredTag, NamesArguments<int>, Record<int, bool>,
+    Record<int, Option<BrandedIndex<CheckBrand>>>, Option<CheckRef>, Option<int>, CheckRef, RefMut<int, CheckBrand>,
+    ViewMut<int, CheckBrand>, View<int>, View<CheckRef>, BrandProof<CheckBrand>, BrandProof<SecondBrand>,
+    Holds<CheckBrand>, Holds<CheckBrand*>, Holds<CheckBrand const&, int>, Phantom<Holds<Needle>>,
+    NamesArguments<DeclaredTag, Needle>, NamesArguments<int, NamesArguments<DeclaredTag, CheckBrand>>,
+    NamesArguments<CheckBrand const&, int>, ValueAndType<4, CheckBrand>, ValueAndType<'a', Needle>,
+    Result<CheckRef, CheckError>, Result<int, CheckError>, OneOf<int, CheckRef>, OneOf<int, Needle>, Box<Needle>,
+    Box<BrandProof<CheckBrand>>, Ints, FixedArray<int, 4, CheckBrand>, LoanKey<CheckBrand>, LoanKey<StatedSideBrand>,
+    BrandedIndex<CheckBrand>, BrandedView<int, CheckBrand>, Link<int, CheckBrand>, ArenaRun<int, CheckBrand>,
+    FrameLink<int, CheckBrand>, EpochOf<MemberTag>, Ref<int, EpochOf<MemberTag>>, MemberTag, FamilyTag, Unkeyed,
+    ::foundation::brand::DefaultBrand, std::integer_sequence<int, 1, 2>, NamedMarkedCall, MarkedCall<int>,
+    Holds<NamedMarkedCall>, Holds<MarkedCall<int>>, NamedMarkedCall const, WrapsBrand<CheckBrand, 0>,
+    WrapsBrand<WrapsBrand<CheckBrand, 1>, 0>, StatedSideBrand, SecondBaseStates, StatesTwo, MemberStates,
+    InheritsStatement, StatesThroughBase, states_owner_brand<CheckBrand>, Holds<StatedSideBrand>>;
+using NamedBrands = BrandCorpus<CheckBrand, SecondBrand, Needle, MemberTag, EpochOf<MemberTag>, StatedSideBrand>;
+static_assert(first_disagreement(^^FrameCorpus, ^^NamedBrands) == ^^EachVerdictAgrees,
+              std::meta::display_string_of(first_disagreement(^^FrameCorpus, ^^NamedBrands)));
+
+// The old verdicts that the corpus shows, so a compare of two forms that both
+// lost a verdict fails too.
+static_assert(old_names_brand(^^BrandProof<CheckBrand>, ^^CheckBrand)
+              && old_names_brand(^^CheckBrand const&, ^^CheckBrand));
+static_assert(old_names_brand(^^NamesArguments<int, NamesArguments<DeclaredTag, CheckBrand>>, ^^CheckBrand));
+static_assert(!old_names_brand(^^Holds<CheckBrand*>, ^^CheckBrand) && !old_names_brand(^^CheckBrand[2], ^^CheckBrand));
+static_assert(!old_names_brand(^^ValueAndType<4, Needle>, ^^CheckBrand) && !old_names_brand(^^int, ^^CheckBrand));
+static_assert(old_names_scope_brand(^^NamedMarkedCall) && old_names_scope_brand(^^MarkedCall<int>));
+static_assert(old_names_scope_brand(^^Holds<MarkedCall<int>>) && !old_names_scope_brand(^^CheckBrand));
+static_assert(!old_names_scope_brand(^^NamesArguments<int>) && !old_names_scope_brand(^^int&));
+static_assert(old_stated_owner_brand(^^StatedSideBrand) == ^^CheckBrand);
+static_assert(old_stated_owner_brand(^^SecondBaseStates) == ^^CheckBrand);
+static_assert(old_stated_owner_brand(^^StatesTwo) == ^^SecondBrand);
+static_assert(old_stated_owner_brand(^^MemberStates) == ^^MemberStates);
+static_assert(old_stated_owner_brand(^^StatesThroughBase) == ^^StatesThroughBase);
+static_assert(old_stated_owner_brand(^^DeclaredTag) == (^^DeclaredTag) && old_stated_owner_brand(^^int&) == (^^int));
+
+// The shapes of a scope brand and of a fresh brand: the closure type of each
+// mint, a specialization that names one at a depth, and a type argument that
+// is a reference, a pointer or a const of one.  The closures are local to the
+// function, as a scope brand is local to its scope.  The result is the first
+// type of a disagreement.
+[[nodiscard]] consteval std::meta::info first_scope_disagreement() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    using Fresh = CRUCIBLE_FRESH_BRAND;
+    auto generic = [](auto value) noexcept { return value; };
+    using Generic = decltype(generic);
+    using ScopeCorpus = BrandCorpus<Scope, Fresh, Generic, WrapsBrand<Scope, 0>, WrapsBrand<WrapsBrand<Scope, 1>, 0>,
+                                    WrapsBrand<Scope const&, 0>, WrapsBrand<Scope*, 0>, WrapsBrand<Scope const, 0>,
+                                    WrapsBrand<Fresh, 0>, Holds<Scope>, Holds<Scope&, int>, Ref<int, Scope>,
+                                    ViewMut<int, Scope>, RefMut<Needle, Scope>, Option<Ref<int, Scope>>,
+                                    BrandedIndex<Scope>, BrandedView<int, Scope>, Ref<int, Fresh>, LoanKey<Fresh>,
+                                    BrandProof<Scope>, Record<int, BrandedIndex<Scope>>, Scope const, Scope&, Scope*>;
+    return first_disagreement(^^ScopeCorpus, ^^BrandCorpus<Scope, Fresh, CheckBrand>);
+}
+static_assert(first_scope_disagreement() == ^^EachVerdictAgrees,
+              std::meta::display_string_of(first_scope_disagreement()));
+
+// The old verdicts of the scope corpus.  The result is the number of the
+// first verdict that does not hold, or zero.
+[[nodiscard]] consteval int first_lost_scope_verdict() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    using Fresh = CRUCIBLE_FRESH_BRAND;
+    auto generic = [](auto value) noexcept { return value; };
+    if (!old_names_scope_brand(^^Scope)) return 1;
+    if (!old_names_scope_brand(^^WrapsBrand<WrapsBrand<Scope, 1>, 0>)) return 2;
+    if (old_names_scope_brand(^^Fresh)) return 3;
+    if (old_names_scope_brand(^^decltype(generic))) return 4;
+    if (old_names_scope_brand(^^WrapsBrand<Scope const&, 0>)) return 5;
+    if (old_names_scope_brand(^^WrapsBrand<Scope*, 0>)) return 6;
+    if (!old_names_brand(^^Option<Ref<int, Scope>>, std::meta::dealias(^^Scope))) return 7;
+    return 0;
+}
+static_assert(first_lost_scope_verdict() == 0);
 
 }  // namespace detail::type_walk_checks
 

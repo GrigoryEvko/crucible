@@ -556,6 +556,37 @@ namespace detail {
     return reach.is_refused || reach.holds(key);
 }
 
+// The predicate "the key brand states the brand of its owners" (the borrow of a
+// root door), on the walk engine of foundation/core/TypeWalk.h.  The walk reads
+// the one node of the brand.  A base states_owner_brand<OwnerBrand> of a
+// complete class is a hit, and the result is its argument, bare.  The first
+// such base wins.  A member states nothing, and neither does a class that is
+// not complete.  The result of a brand that states nothing is the brand, which
+// the caller gives as owner.  A key brand is an empty class (IsBrand of
+// foundation/Brand.h): it has no reference member and shows its state, so the
+// door of the engine reads its parts with no instantiation and no refusal.
+struct StatesOwnerBrand {
+    std::meta::info owner{};
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) {
+        namespace refl = ::foundation::reflect;
+        if (!std::meta::is_class_type(node.type) || !node.may_read) return false;
+        for (refl::TypeNode const& part : walk.direct_parts(node)) {
+            bool const is_statement = part.member == std::meta::info{} && std::meta::has_template_arguments(part.type)
+                                   && std::meta::template_of(part.type) == ^^states_owner_brand;
+            if (!is_statement) continue;
+            refl::TypeNodeList const arguments = refl::argument_components_of(part);
+            if (arguments.size() == 1) {
+                owner = arguments.begin()[0].type;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    [[nodiscard]] consteval std::meta::info result(bool /*is_found*/) const { return owner; }
+};
+
 // The brand of the owners that a key brand opens (the borrow of a root door):
 // the argument of the base states_owner_brand of the key brand, or the key
 // brand itself when it states none.  A brand that is not complete states
