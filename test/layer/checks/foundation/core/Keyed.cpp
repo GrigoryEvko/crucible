@@ -126,6 +126,25 @@ static_assert(CopiesPosition<Views>);
 static_assert(std::is_same_v<decltype(std::declval<Views const&>().read(std::size_t{0})), Option<View<int const>>>);
 static_assert(!CopiesPosition<Ending> && !CopiesPosition<EndingLine> && !CopiesIndex<EndingLine>);
 
+// An element that does not move, such as a class that holds an Atomic, has a
+// holder of each kind.  No declaration of a holder names a type that needs a
+// moved element, such as an Option of the element, so each holder of such an
+// element is a class.  It has no value read, and its doors lend the element in
+// place.
+struct HoldsCell {
+    Atomic<int> cell{};
+};
+using Cells = Keyed<HeapArray<HoldsCell>, CheckBrand>;
+using CellLine = Keyed<FixedArray<HoldsCell, 4>, CheckBrand>;
+using CellRing = Keyed<FixedHeapArray<HoldsCell, 4>, CheckBrand>;
+using CellTable = Keyed<MaskedArray<HoldsCell>, CheckBrand>;
+static_assert(!std::is_nothrow_move_constructible_v<HoldsCell> && !PlainPayload<HoldsCell>);
+static_assert(sizeof(Cells) == sizeof(HeapArray<HoldsCell>) && sizeof(CellLine) == sizeof(FixedArray<HoldsCell, 4>));
+static_assert(sizeof(CellRing) == sizeof(FixedHeapArray<HoldsCell, 4>));
+static_assert(sizeof(CellTable) == sizeof(MaskedArray<HoldsCell>) && !CopiesMasked<CellTable>);
+static_assert(!CopiesPosition<Cells> && !CopiesPosition<CellLine> && !CopiesPosition<CellRing>);
+static_assert(!CopiesIndex<CellLine> && !CopiesIndex<CellRing>);
+
 // The value writes put a value at a place of a holder that is not const.
 template <class Holder>
 concept WritesPosition = requires(Holder& holder) { holder.write(std::size_t{0}, 2); };
@@ -180,6 +199,12 @@ inline constexpr auto write_cell = [](Atomic<int>& cell) noexcept { cell.store_r
 using WriteCell = decltype(write_cell);
 static_assert(LendsPosition<HeapArray<Atomic<int>>, WriteCell> && LendsMasked<MaskedArray<Atomic<int>>, WriteCell>);
 static_assert(!LendsPosition<HeapArray<int>, WriteWord> && !LendsMasked<MaskedArray<int>, WriteWord>);
+// The doors of a holder of an element that does not move lend the element and
+// the run in place.
+inline constexpr auto write_slot = [](HoldsCell& slot) noexcept { slot.cell.store_release(2); };
+using WriteSlot = decltype(write_slot);
+static_assert(LendsPosition<Cells, WriteSlot> && LendsIndex<CellLine, WriteSlot> && LendsIndex<CellRing, WriteSlot>);
+static_assert(LendsRun<CellLine, WritesRun> && LendsRun<CellRing, WritesRun>);
 // No door takes a key.
 template <class Holder, class Key, class Body>
 concept LendsMaskedWithKey =

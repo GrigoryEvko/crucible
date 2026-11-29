@@ -380,9 +380,12 @@ public:
     // past size().  The read takes the window of one element of the run: the
     // window states that its first element is not null, so the match of the
     // window needs no test of the null address, and the read costs one
-    // compare.  A Ref of the element would keep that test.  Complexity: one
-    // compare.
-    [[nodiscard]] CRUCIBLE_INLINE constexpr Option<T> read(std::size_t position) const noexcept
+    // compare.  A Ref of the element would keep that test.  The result is an
+    // Option<T>.  The declaration does not name it: the class instantiates
+    // each member declaration, and Option refuses an element that does not
+    // move.  Only a call builds the Option, and a call needs PlainPayload<T>.
+    // Complexity: one compare.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr auto read(std::size_t position) const noexcept
         requires HoldsHeapArray<Owner> && PlainPayload<T>
     {
         Option<View<T const, 1>> const found = owner_.view().template window<1>(position);
@@ -392,9 +395,9 @@ public:
     }
 
     // The copy of the element at position of a FixedArray or of a
-    // FixedHeapArray, or no value at or past the count.  Complexity: one
-    // compare.
-    [[nodiscard]] CRUCIBLE_INLINE constexpr Option<T> read(std::size_t position) const noexcept
+    // FixedHeapArray, or no value at or past the count.  The result is an
+    // Option<T>, which only a call builds, as above.  Complexity: one compare.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr auto read(std::size_t position) const noexcept
         requires HoldsFixedRun<Owner> && PlainPayload<T>
     {
         Option<index_type_> const found = index_type_::check(position);
