@@ -640,6 +640,14 @@ PROBES: tuple[Probe, ...] = (
         longer=2,
     ),
     Probe(
+        "keyed_holder_frame_pop",
+        "a copy into two FixedArrays through the frame doors of their holders Keyed is the two copies of the raw "
+        "form, with no copy of an element into a frame: no door takes a key, the key of a holder is an empty member, "
+        "and the doors lend the runs in place.  At -O2 and -O3 the family side stores the pointers of its two source "
+        "views on the stack in two more movs, which the pair keyed_array_frame_pop of the class form does not have",
+        longer=2,
+    ),
+    Probe(
         "keyed_frame_copy",
         "a copy between the frames of two keyed arrays is the memcpy of the raw form: the two frames have two brands, "
         "so the alias proof keeps the memcpy.  The test of a run that its view gave up folds away, because each frame "

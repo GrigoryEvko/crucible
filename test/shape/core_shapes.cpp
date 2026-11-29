@@ -485,6 +485,29 @@ struct KeyedShapeBatch final {
     });
 }
 
+// The batch of the probe below: each array stands in a holder Keyed with a
+// brand of its own, as the batch of the drain stage holds its arrays.
+struct HeldShapeBatch final {
+    ::foundation::core::Keyed<::foundation::core::FixedArray<std::uint64_t, 64>, ShapeWordsBrand> words{};
+    ::foundation::core::Keyed<::foundation::core::FixedArray<std::uint32_t, 64>, ShapeHalvesBrand> halves{};
+};
+
+// The pop of a batch of two holders, as the drain stage pops the ring: a copy
+// of a run into each array of the batch, each through the frame door of its
+// holder in place.  No door takes a key.  The outer body names the holder that
+// it opens next, and no body reaches the batch.  The code is the two copies.
+// At -O2 and -O3 the function also stores the pointers of its two source views
+// on the stack, which the probe of the class form above does not do.
+[[gnu::used]] void keyed_holder_frame_pop(HeldShapeBatch& batch, fixy::View<std::uint64_t const, 64> words,
+                                          fixy::View<std::uint32_t const, 64> halves) noexcept {
+    batch.words.with_mut([&half_holder = batch.halves, words, halves](auto word_run) noexcept {
+        half_holder.with_mut([&word_run, words, halves](auto half_run) noexcept {
+            fixy::copy(std::move(word_run), words);
+            fixy::copy(std::move(half_run), halves);
+        });
+    });
+}
+
 // A copy from the frame of one keyed array into the frame of another: the
 // two frames have two brands, so the copy is one memcpy (the alias proof of
 // foundation/core/Frame.h).
@@ -2169,6 +2192,13 @@ struct RawShapeBatch final {
 // The pop of a batch of two arrays: the same two copies.
 [[gnu::used]] void keyed_array_frame_pop_raw(RawShapeBatch& batch, std::uint64_t const* words,
                                              std::uint32_t const* halves) noexcept {
+    std::memmove(batch.words, words, sizeof batch.words);
+    std::memmove(batch.halves, halves, sizeof batch.halves);
+}
+
+// The pop of a batch of two holders: the same two copies.
+[[gnu::used]] void keyed_holder_frame_pop_raw(RawShapeBatch& batch, std::uint64_t const* words,
+                                              std::uint32_t const* halves) noexcept {
     std::memmove(batch.words, words, sizeof batch.words);
     std::memmove(batch.halves, halves, sizeof batch.halves);
 }
