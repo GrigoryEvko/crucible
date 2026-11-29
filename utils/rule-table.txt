@@ -558,17 +558,6 @@ home owner foundation::core::LaneRingFrameKeyDoor include/fixy/concurrent/LaneRi
 
 home combine foundation::reflect::combine_ids include/foundation/reflect/Mix.h | row_hash folds through one body of combine_ids, and a copy of the salt, of the shift mix or of fmix64 can drift from it with no failed check
 
-home-args split foundation::permissions::can_split_into | a split manifest stands beside the tags that it names
-home-args split foundation::permissions::can_split_into_pack include/fixy/OwnedRegion.h | a split manifest stands beside the tags that it names, and the region splits each parent into its slices
-home-args split foundation::permissions::has_split_authoring_witness | the witness of a split manifest stands beside the tags that it names
-home-args split foundation::permissions::has_split_pack_authoring_witness include/fixy/OwnedRegion.h | the witness of a split manifest stands beside the tags that it names, and the region splits each parent into its slices
-home-args split foundation::permissions::can_split_into_v | the mints read this variable, so a specialization of it forges a split as the trait does
-home-args split foundation::permissions::can_split_into_pack_v | the mints read this variable, so a specialization of it forges a split as the trait does
-home-args split foundation::permissions::has_split_authoring_witness_v | the mints read this variable, so a specialization of it forges a witness as the trait does
-home-args split foundation::permissions::has_split_pack_authoring_witness_v | the mints read this variable, so a specialization of it forges a witness as the trait does
-home-args split foundation::permissions::well_authored_split_v | the mints read this variable, so a specialization of it forges a split
-home-args split foundation::permissions::well_authored_split_pack_v | the mints read this variable, so a specialization of it forges a split
-
 home trait foundation::algebra::is_graded_specialization | a substrate trait: a specialization gives a Graded wrapper a property that the wrapper did not prove
 home trait foundation::algebra::graded_modality | a substrate trait: a specialization gives a Graded wrapper a property that the wrapper did not prove
 home trait fixy::retag_policy | a fail-closed relation: a specialization adds a provenance or trust transition, and an untrusted value then gets a trusted tag
