@@ -21,14 +21,19 @@ namespace foundation::permissions {
 // member, so permission_rows holds only the edges of the canonical tags.
 // They are in this file and not in a header, so no includer reads them.
 namespace detail {
+struct seplog_test_left;
+struct seplog_test_right;
 struct seplog_test_tag {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = split_into<seplog_test_left, seplog_test_right>;
 };
 struct seplog_test_left {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = seplog_test_tag;
 };
 struct seplog_test_right {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = seplog_test_tag;
 };
 struct seplog_io_tag {
     using permission_row = ::foundation::effects::Row<::foundation::effects::Effect::IO>;
@@ -51,34 +56,26 @@ struct seplog_member_row_tag {
 struct seplog_derived_tag {
     using parent_type = seplog_io_tag;
 };
+struct seplog_combine_n_a;
+struct seplog_combine_n_b;
+struct seplog_combine_n_c;
 struct seplog_combine_n_parent {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = split_into<seplog_combine_n_a, seplog_combine_n_b, seplog_combine_n_c>;
 };
 struct seplog_combine_n_a {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = seplog_combine_n_parent;
 };
 struct seplog_combine_n_b {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = seplog_combine_n_parent;
 };
 struct seplog_combine_n_c {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = seplog_combine_n_parent;
 };
 }  // namespace detail
-
-template <>
-struct can_split_into_pack<detail::seplog_combine_n_parent, detail::seplog_combine_n_a, detail::seplog_combine_n_b,
-                           detail::seplog_combine_n_c> : std::true_type {};
-
-template <>
-struct has_split_pack_authoring_witness<detail::seplog_combine_n_parent, detail::seplog_combine_n_a,
-                                        detail::seplog_combine_n_b, detail::seplog_combine_n_c> : std::true_type {};
-
-template <>
-struct can_split_into<detail::seplog_test_tag, detail::seplog_test_left, detail::seplog_test_right> : std::true_type {};
-
-template <>
-struct has_split_authoring_witness<detail::seplog_test_tag, detail::seplog_test_left, detail::seplog_test_right>
-    : std::true_type {};
 
 // The split relation, each answer.  The tags state their split in their
 // own members.

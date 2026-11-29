@@ -133,26 +133,23 @@ void test_door_lends_the_view_of_the_source_brand(::fixy::TestRunnerCtx const& t
 }
 
 namespace fork_tags {
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = split_into<Left, Right>;
 };
 struct Left {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 }  // namespace fork_tags
 
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<fork_tags::Whole, fork_tags::Left, fork_tags::Right> : std::true_type {};
-
-template <>
-struct has_split_pack_authoring_witness<fork_tags::Whole, fork_tags::Left, fork_tags::Right> : std::true_type {};
-}  // namespace foundation::permissions
 
 namespace {
 

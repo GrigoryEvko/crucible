@@ -43,23 +43,21 @@ namespace perm = ::foundation::permissions;
 namespace eff = ::foundation::effects;
 
 namespace async_tags {
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = eff::Row<>;
+    using permission_split = perm::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 }  // namespace async_tags
-
-template <>
-struct foundation::permissions::can_split_into_pack<async_tags::Whole, async_tags::Left, async_tags::Right>
-    : std::true_type {};
-template <>
-struct foundation::permissions::has_split_pack_authoring_witness<async_tags::Whole, async_tags::Left, async_tags::Right>
-    : std::true_type {};
 
 namespace {
 

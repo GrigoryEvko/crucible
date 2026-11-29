@@ -33,23 +33,21 @@
 #include <utility>
 
 namespace mode_race_tags {
+struct Writer;
+struct Reader;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Writer, Reader>;
 };
 struct Writer {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Reader {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 }  // namespace mode_race_tags
-
-template <>
-struct foundation::permissions::can_split_into_pack<mode_race_tags::Whole, mode_race_tags::Writer,
-                                                    mode_race_tags::Reader> : std::true_type {};
-template <>
-struct foundation::permissions::has_split_pack_authoring_witness<mode_race_tags::Whole, mode_race_tags::Writer,
-                                                                 mode_race_tags::Reader> : std::true_type {};
 
 namespace {
 

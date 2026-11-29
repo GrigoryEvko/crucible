@@ -19,14 +19,19 @@
 namespace {
 
 namespace fork_tags {
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Config {
     using permission_row = ::foundation::effects::Row<>;
@@ -34,13 +39,6 @@ struct Config {
 }  // namespace fork_tags
 
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<fork_tags::Whole, fork_tags::Left, fork_tags::Right> : std::true_type {};
-template <>
-struct has_split_pack_authoring_witness<fork_tags::Whole, fork_tags::Left, fork_tags::Right> : std::true_type {};
-}  // namespace foundation::permissions
 
 namespace {
 

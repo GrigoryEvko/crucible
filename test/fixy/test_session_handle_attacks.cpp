@@ -104,26 +104,36 @@ namespace eff = ::foundation::effects;
 namespace fp = ::fixy::process;
 namespace os = ::foundation::os;
 
-// The permission trees of the forked attacks.  The split manifests must
-// be written in foundation::permissions, so the tags come first.
+// The permission trees of the forked attacks.  Each parent states its
+// children, and each child states its parent.
 namespace attack_tags {
+struct Left;
+struct Right;
+struct Left2;
+struct Right2;
 struct Whole {
     using permission_row = eff::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 struct Whole2 {
     using permission_row = eff::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Left2, Right2>;
 };
 struct Left2 {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole2;
 };
 struct Right2 {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole2;
 };
 // Two arguments of atoms.  An atom whose argument has internal linkage
 // has no stable identity, and the gate refuses it.
@@ -136,19 +146,6 @@ struct Ping {
 struct Speaker {};
 struct Hello {};
 }  // namespace attack_tags
-
-template <>
-struct foundation::permissions::can_split_into_pack<attack_tags::Whole, attack_tags::Left, attack_tags::Right>
-    : std::true_type {};
-template <>
-struct foundation::permissions::has_split_pack_authoring_witness<attack_tags::Whole, attack_tags::Left,
-                                                                 attack_tags::Right> : std::true_type {};
-template <>
-struct foundation::permissions::can_split_into_pack<attack_tags::Whole2, attack_tags::Left2, attack_tags::Right2>
-    : std::true_type {};
-template <>
-struct foundation::permissions::has_split_pack_authoring_witness<attack_tags::Whole2, attack_tags::Left2,
-                                                                 attack_tags::Right2> : std::true_type {};
 
 namespace {
 

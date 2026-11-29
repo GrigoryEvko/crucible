@@ -60,27 +60,24 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace s = fixy::session;
 
-// The permission tree of the forked-channel walk.  The split manifest
-// must be written in foundation::permissions, so the tags are declared
-// before the anonymous namespace below opens.
+// The permission tree of the forked-channel walk.  The parent states its
+// children, and each child states its parent.
 namespace channel_tags {
+struct Self;
+struct Peer;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<Self, Peer>;
 };
 struct Self {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Peer {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 }  // namespace channel_tags
-
-template <>
-struct foundation::permissions::can_split_into_pack<channel_tags::Whole, channel_tags::Self, channel_tags::Peer>
-    : std::true_type {};
-template <>
-struct foundation::permissions::has_split_pack_authoring_witness<channel_tags::Whole, channel_tags::Self,
-                                                                 channel_tags::Peer> : std::true_type {};
 
 namespace {
 

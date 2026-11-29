@@ -28,33 +28,33 @@
 namespace {
 
 namespace worker_tags {
+struct First;
+struct Second;
+struct Third;
+struct Fourth;
 struct Whole {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<First, Second, Third, Fourth>;
 };
 struct First {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Second {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Third {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 struct Fourth {
     using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = Whole;
 };
 }  // namespace worker_tags
 
 }  // namespace
-
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<worker_tags::Whole, worker_tags::First, worker_tags::Second, worker_tags::Third,
-                           worker_tags::Fourth> : std::true_type {};
-template <>
-struct has_split_pack_authoring_witness<worker_tags::Whole, worker_tags::First, worker_tags::Second, worker_tags::Third,
-                                        worker_tags::Fourth> : std::true_type {};
-}  // namespace foundation::permissions
 
 namespace {
 

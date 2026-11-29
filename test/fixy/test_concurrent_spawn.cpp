@@ -35,14 +35,21 @@ namespace {
 // background work, so the context has to own Bg.
 using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
+// The parent states its children, and each child states its parent: a
+// split of a parent into children declares nothing by itself.
+struct Left;
+struct Right;
 struct Whole {
     using permission_row = eff::Row<>;
+    using permission_split = perm::split_into<Left, Right>;
 };
 struct Left {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 struct Right {
     using permission_row = eff::Row<>;
+    using permission_parent = Whole;
 };
 
 // The tag of the regions of the region scope door.  A region scope door mints
@@ -81,15 +88,6 @@ public:
 };
 
 }  // namespace
-
-// The partition has to be declared where the fork can see it: splitting a
-// parent into children declares nothing by itself.
-namespace foundation::permissions {
-template <>
-struct can_split_into_pack<Whole, Left, Right> : std::true_type {};
-template <>
-struct has_split_pack_authoring_witness<Whole, Left, Right> : std::true_type {};
-}  // namespace foundation::permissions
 
 namespace {
 

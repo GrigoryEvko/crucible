@@ -28,41 +28,26 @@ struct UndeclaredTag {};
 }  // namespace
 
 // Each tag states its row with a permission_row member of its own
-// definition.
+// definition, and its split with a second member.
 namespace permission_row_compile_tags {
 
+struct IoChild;
+struct BlockChild;
 struct Whole {
     using permission_row =
         ::foundation::effects::Row<::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>;
+    using permission_split = ::foundation::permissions::split_into<IoChild, BlockChild>;
 };
 struct IoChild {
     using permission_row = ::foundation::effects::Row<::foundation::effects::Effect::IO>;
+    using permission_parent = Whole;
 };
 struct BlockChild {
     using permission_row = ::foundation::effects::Row<::foundation::effects::Effect::Block>;
+    using permission_parent = Whole;
 };
 
 }  // namespace permission_row_compile_tags
-
-namespace foundation::permissions {
-
-template <>
-struct can_split_into<permission_row_compile_tags::Whole, permission_row_compile_tags::IoChild,
-                      permission_row_compile_tags::BlockChild> : std::true_type {};
-
-template <>
-struct can_split_into_pack<permission_row_compile_tags::Whole, permission_row_compile_tags::IoChild,
-                           permission_row_compile_tags::BlockChild> : std::true_type {};
-
-template <>
-struct has_split_authoring_witness<permission_row_compile_tags::Whole, permission_row_compile_tags::IoChild,
-                                   permission_row_compile_tags::BlockChild> : std::true_type {};
-
-template <>
-struct has_split_pack_authoring_witness<permission_row_compile_tags::Whole, permission_row_compile_tags::IoChild,
-                                        permission_row_compile_tags::BlockChild> : std::true_type {};
-
-}  // namespace foundation::permissions
 
 namespace {
 
