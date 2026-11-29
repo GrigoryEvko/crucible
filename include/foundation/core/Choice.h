@@ -1522,7 +1522,7 @@ struct HoldsBorrow {
     return std::meta::is_reference_type(type) || !is_clear_named_root_<HoldsBorrow>(type, HoldsBorrow::in_bytes);
 }
 
-// The template arguments of a type, by index.  The walk indexes the list, so
+// The template arguments of a type, by index.  A reader indexes the list, so
 // it makes no static list.
 [[nodiscard]] consteval std::size_t template_argument_count(std::meta::info type) {
     return std::meta::template_arguments_of(type).size();
@@ -1533,27 +1533,14 @@ struct HoldsBorrow {
 }
 
 // True when the type is the brand, or names the brand at a depth of its
-// template arguments.  The walk reads each template argument that is a
-// type.  The function is not a template, so no unit can specialize it and
-// change what a gate admits.  Complexity: O(A^2) for A template arguments
-// at one depth, because each index reads the list again, at compile time
-// only.
+// template arguments: the walk of the predicate NamesBrand of
+// foundation/core/TypeWalk.h from the bare type.  The walk names each type
+// argument and completes no class.  The function is not a template, so no
+// unit can specialize it and change what a gate admits.  Complexity: linear
+// in the distinct type arguments at each depth, at compile time only.
 [[nodiscard]] consteval bool names_brand(std::meta::info type, std::meta::info brand) {
-    std::meta::info const bare = std::meta::dealias(std::meta::remove_cvref(type));
-    if (bare == brand) {
-        return true;
-    }
-    if (!std::meta::has_template_arguments(bare)) {
-        return false;
-    }
-    std::size_t const count = template_argument_count(bare);
-    for (std::size_t index = 0; index < count; ++index) {
-        std::meta::info const argument = template_argument_at(bare, index);
-        if (std::meta::is_type(argument) && names_brand(argument, brand)) {
-            return true;
-        }
-    }
-    return false;
+    WalkNode const root{::foundation::reflect::bare_type(type), std::meta::info{}, WalkRegion::first, false};
+    return ::foundation::core::detail::run_walk_from_(NamesBrand{brand}, root);
 }
 
 }  // namespace detail

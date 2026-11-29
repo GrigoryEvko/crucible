@@ -387,30 +387,16 @@ using body_result_t = decltype(::std::declval<Body>()(::std::declval<Argument>()
 // foundation::brand::scope_brand, or a class template specialization with
 // such a type argument at each depth, such as the brand of a view of a walk
 // of rows.  A value of a scope brand does not outlive the call of its mint
-// (foundation/Brand.h).  The call operator of a closure is public, so the
-// current access context reads it.  Each loop reads its list one time, so a
-// class with many template arguments, such as an index sequence of 256
-// positions, costs one read of the list.  Complexity: linear in the members
-// of the type, and linear in the type arguments at each depth.  An
-// incomplete class, such as a tag that a unit only declares, is no brand.
+// (foundation/Brand.h).  The walk of the predicate NamesScopeBrand of
+// foundation/core/TypeWalk.h gives the answer, from the type as it is spelled.
+// It reads each pair of a type and a region one time, so a class with many
+// template arguments, such as an index sequence of 256 positions, costs one
+// read of the list.  Complexity: linear in the members of each class that the
+// walk reads, and in the distinct type arguments at each depth.  An incomplete
+// class, such as a tag that a unit only declares, is no brand.
 [[nodiscard]] consteval bool names_scope_brand(std::meta::info type) {
-    if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) return false;
-    std::vector<std::meta::info> const members = std::meta::members_of(type, std::meta::access_context::current());
-    for (std::size_t index = 0; index < members.size(); ++index) {
-        std::meta::info const member = members[index];
-        if (std::meta::is_function(member) && std::meta::is_operator_function(member)
-            && std::meta::operator_of(member) == std::meta::operators::op_parentheses
-            && !std::meta::annotations_of_with_type(member, ^^::foundation::brand::scope_brand).empty()) {
-            return true;
-        }
-    }
-    if (!std::meta::has_template_arguments(type)) return false;
-    std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
-    for (std::size_t index = 0; index < arguments.size(); ++index) {
-        if (std::meta::is_type(arguments[index]) && names_scope_brand(std::meta::dealias(arguments[index])))
-            return true;
-    }
-    return false;
+    return ::foundation::core::detail::run_walk_from_(NamesScopeBrand{},
+                                                      WalkNode{type, std::meta::info{}, WalkRegion::first, false});
 }
 
 }  // namespace detail
@@ -589,27 +575,13 @@ struct StatesOwnerBrand {
 
 // The brand of the owners that a key brand opens (the borrow of a root door):
 // the argument of the base states_owner_brand of the key brand, or the key
-// brand itself when it states none.  A brand that is not complete states
-// nothing.  It is a function that is no template, so no unit can specialize
-// what it gives.  Complexity: linear in the bases of the brand, at compile
-// time only.
+// brand itself when it states none (StatesOwnerBrand).  A brand that is not
+// complete states nothing.  It is a function that is no template, so no unit
+// can specialize what it gives.  Complexity: linear in the bases and the
+// members of the brand, at compile time only.
 [[nodiscard]] consteval std::meta::info stated_owner_brand_(std::meta::info brand) {
-    namespace refl = ::foundation::reflect;
-    std::meta::info const bare = refl::bare_type(brand);
-    if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) {
-        return bare;
-    }
-    for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{bare, true})) {
-        bool const is_statement = part.member == std::meta::info{} && std::meta::has_template_arguments(part.type)
-                               && std::meta::template_of(part.type) == ^^states_owner_brand;
-        if (is_statement) {
-            refl::TypeNodeList const arguments = refl::argument_components_of(part);
-            if (arguments.size() == 1) {
-                return arguments.begin()[0].type;
-            }
-        }
-    }
-    return bare;
+    std::meta::info const bare = ::foundation::reflect::bare_type(brand);
+    return ::foundation::core::detail::keep_walk_(StatesOwnerBrand{bare}, bare, WalkRegion::first);
 }
 
 // True for a keyed owner of the brand or a key of the brand: a complete class
