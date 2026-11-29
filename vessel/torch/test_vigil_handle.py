@@ -16,6 +16,14 @@ process:
     forged      a word with another generation, a bit between the index and
                 the generation, another slot, or 0 raises
                 CrucibleStaleHandleError, and the true handle still works
+    word        the bits of a handle: the index of the slot in bits 0 to 5,
+                an odd generation in bits 32 to 63, and each other bit zero.
+                The first Vigil of a slot has the generation 1, and the next
+                Vigil of the slot has the generation plus 2.  After a destroy,
+                the old handle, the word of the old generation plus 1 (the
+                generation that the free slot holds) and the word of the old
+                generation plus 2 (the handle that the next Vigil gets) raise
+                CrucibleStaleHandleError
     thread      a query and a destroy on a thread that does not hold the Vigil
                 raise CrucibleWrongThreadError, and the holder still destroys
     tls         a destroy while the TLS state of the thread still holds the
@@ -102,12 +110,36 @@ from crucible_native import _DispatchLib, _VesselLib
 dispatch = _DispatchLib()
 vessel = _VesselLib()
 handle = vessel.create(dispatch.eager_numerics())
-words = {"next generation": handle + (1 << 32), "middle bit": handle | (1 << 8), "other slot": handle ^ 1,
-         "zero": 0, "each bit": (1 << 64) - 1}
+words = {"next generation": handle + (1 << 32), "next live generation": handle + (2 << 32),
+         "middle bit": handle | (1 << 8), "other slot": handle ^ 1, "zero": 0, "each bit": (1 << 64) - 1}
 for name, word in words.items():
     report(f"forged {name}", lambda: vessel.is_compiled(word))
 print(f"the true handle works: {vessel.is_compiled(handle) is False}", flush=True)
 vessel.destroy(handle)
+print("the child ended", flush=True)
+"""
+
+# The first create of a process takes the slot 0, which no Vigil took.
+WORD = PRELUDE + """
+from crucible_native import _DispatchLib, _VesselLib
+dispatch = _DispatchLib()
+vessel = _VesselLib()
+first = vessel.create(dispatch.eager_numerics())
+index = first & 0x3F
+generation = first >> 32
+print(f"the word holds only the index and the generation: {first == (generation << 32) | index}", flush=True)
+print(f"the generation is odd: {generation & 1 == 1}", flush=True)
+print(f"the first handle of the process is the slot 0 with the generation 1: {first == 1 << 32}", flush=True)
+vessel.destroy(first)
+report("old handle", lambda: vessel.is_compiled(first))
+report("forged old generation plus 1", lambda: vessel.is_compiled(first + (1 << 32)))
+report("forged old generation plus 2", lambda: vessel.is_compiled(first + (2 << 32)))
+second = vessel.create(dispatch.eager_numerics())
+print(f"the next Vigil of the slot has the generation plus 2: {second == first + (2 << 32)}", flush=True)
+report("old handle beside the next Vigil", lambda: vessel.is_compiled(first))
+report("forged old generation plus 1 beside the next Vigil", lambda: vessel.is_compiled(first + (1 << 32)))
+print(f"the new handle works: {vessel.is_compiled(second) is False}", flush=True)
+vessel.destroy(second)
 print("the child ended", flush=True)
 """
 
@@ -170,8 +202,18 @@ def main() -> int:
     check_child(problems, "detached", DETACHED, *query_markers, "the child ended")
     check_child(problems, "destroyed", DESTROYED, f"second destroy: {STALE_ERROR}", "the child ended")
     forged_markers = [f"forged {name}: {STALE_ERROR}"
-                      for name in ("next generation", "middle bit", "other slot", "zero", "each bit")]
+                      for name in ("next generation", "next live generation", "middle bit", "other slot", "zero",
+                                   "each bit")]
     check_child(problems, "forged", FORGED, *forged_markers, "the true handle works: True", "the child ended")
+    word_markers = [f"{name}: {STALE_ERROR}"
+                    for name in ("old handle", "forged old generation plus 1", "forged old generation plus 2",
+                                 "old handle beside the next Vigil",
+                                 "forged old generation plus 1 beside the next Vigil")]
+    check_child(problems, "word", WORD, "the word holds only the index and the generation: True",
+                "the generation is odd: True",
+                "the first handle of the process is the slot 0 with the generation 1: True",
+                "the next Vigil of the slot has the generation plus 2: True", "the new handle works: True",
+                *word_markers, "the child ended")
     check_child(problems, "thread", THREAD, f"query on another thread: {WRONG_THREAD_ERROR}",
                 f"destroy on another thread: {WRONG_THREAD_ERROR}", "destroy on the holder thread: no error",
                 "the child ended")
