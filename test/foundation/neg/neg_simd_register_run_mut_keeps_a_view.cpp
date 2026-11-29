@@ -8,6 +8,7 @@
 #include <foundation/Simd.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Region.h>
 
 #include <cstddef>
@@ -16,8 +17,8 @@
 int main() {
     using Bytes = ::foundation::simd::vec<unsigned char, 16>;
     ::foundation::core::FixedArray<std::byte, 32> const source{};
-    auto [array, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<std::byte, 32>);
-    array.with_mut(key, [&source](auto out) noexcept {
+    auto array = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::byte, 32>);
+    array.with_mut([&source](auto out) noexcept {
         ::foundation::core::Option<::foundation::core::View<std::byte const>> kept{::foundation::core::none};
         auto rests = ::foundation::simd::for_each_register_run<Bytes>(
             std::move(out), ::foundation::core::View<std::byte const>{source.view()},

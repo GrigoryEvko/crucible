@@ -3,18 +3,19 @@
 // A body that returns the index of its row is refused at compile time.
 
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/StridedRows.h>
 
 #include <cstddef>
 #include <utility>
 
 int main() {
-    auto [values, values_key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<float, 4>);
+    auto values = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<float, 4>);
     ::foundation::core::FixedArray<std::size_t, 1> const sizes{4};
     ::foundation::core::FixedArray<std::size_t, 1> const strides{1};
     // The outer lambda states its result, so with_mut reads no body of it,
     // and the walk of rows gives the only error.
-    bool const is_written = values.with_mut(values_key, [&](auto run) noexcept -> bool {
+    bool const is_written = values.with_mut([&](auto run) noexcept -> bool {
         auto out = ::foundation::core::mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0)
                        .expect("a dense row");
         return ::foundation::core::mint_strided_rows(out,

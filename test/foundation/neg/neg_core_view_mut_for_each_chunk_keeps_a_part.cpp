@@ -4,15 +4,15 @@
 // name writes after the walk.  The door refuses a body that can store a borrow
 // outside the walk (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
 
-#include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Region.h>
 
 #include <utility>
 
 int main() {
-    auto [array, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 8>);
-    array.with_mut(key, [](auto out) noexcept {
+    auto array = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 8>);
+    array.with_mut([](auto out) noexcept {
         ::foundation::core::Option<::foundation::core::View<int const>> kept{::foundation::core::none};
         auto rest = ::foundation::core::for_each_chunk<4>(std::move(out), [&kept](auto part) noexcept {
             static_cast<void>(part);

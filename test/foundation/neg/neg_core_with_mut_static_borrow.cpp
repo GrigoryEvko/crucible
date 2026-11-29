@@ -5,6 +5,7 @@
 // holds a scope brand.
 
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 
 #include <utility>
 
@@ -23,7 +24,7 @@ struct KeepsFirst final {
 }  // namespace
 
 int main() {
-    auto [array, key] = core::mint_keyed_owner(core::fixed_array_owner<int, 2>, core::FixedArray<int, 2>{1, 2});
-    array.with_mut(key, KeepsFirst{});
+    auto array = core::mint_keyed(core::fixed_array_owner<int, 2>, core::FixedArray<int, 2>{1, 2});
+    array.with_mut(KeepsFirst{});
     return 0;
 }
