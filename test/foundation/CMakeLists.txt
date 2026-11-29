@@ -900,6 +900,18 @@ foundation_neg_compile_test(neg_contract_specifier_template_member
 foundation_neg_compile_test(neg_specialization_home_explicit
   "neg_specialization_home_explicit\\.cpp:10:[0-9]+: error: this file specializes the template .* outside its home .include/foundation/effects/Resources\\.h."
   "the template .foundation::effects::resource::SmBudget. outside its home")
+# The three templates of foundation/core/Keyed.h that the concept KeyedOwner
+# and the doors of a holder read.  The language has no fence for them, so the
+# rule is the one fence, and each fixture reads its text.
+foundation_neg_compile_test(neg_keyed_forged_owner_kind
+  "neg_keyed_forged_owner_kind\\.cpp:[0-9]+:[0-9]+: error: this file specializes the template .foundation::core::detail::keyed_owner_kind_v. outside its home .include/foundation/core/Keyed\\.h."
+  "the template .foundation::core::detail::keyed_owner_kind_v. outside its home")
+foundation_neg_compile_test(neg_keyed_forged_owner_extent
+  "neg_keyed_forged_owner_extent\\.cpp:[0-9]+:[0-9]+: error: this file specializes the template .foundation::core::detail::keyed_owner_extent_v. outside its home .include/foundation/core/Keyed\\.h."
+  "the template .foundation::core::detail::keyed_owner_extent_v. outside its home")
+foundation_neg_compile_test(neg_keyed_forged_owner_index
+  "neg_keyed_forged_owner_index\\.cpp:[0-9]+:[0-9]+: error: this file specializes the template .foundation::core::detail::keyed_owner_index_. outside its home .include/foundation/core/Keyed\\.h."
+  "the template .foundation::core::detail::keyed_owner_index_. outside its home")
 foundation_neg_compile_test(neg_specialization_home_forward_declaration
   "neg_specialization_home_forward_declaration\\.cpp:12:[0-9]+: error: this file declares the variable template .foundation::algebra::is_graded_v. with .extern. before its definition"
   "neg_specialization_home_forward_declaration\\.cpp:12:[0-9]+: error: this file declares .foundation::algebra::is_graded_v. in a namespace of the base, outside the base")

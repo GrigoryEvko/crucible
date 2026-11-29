@@ -3176,6 +3176,15 @@ fixy_neg_compile_test(neg_sess_subtype_client_not_dual
 fixy_neg_compile_test(neg_sess_subtype_external_tag_drop
   "\\[Subtype_Payload\\]: assert_subtype_sync"
   "The failed pair is fixy::Tagged<int, fixy::tags::source::External> against int")
+# The two class traits that the armed cells of the subtype relations read.
+# No gate reads them, and the language has no fence for them, so the rule
+# specialization-home is the one fence, and each fixture reads its text.
+fixy_neg_compile_test(neg_sess_subtype_forged_sync_trait
+  "neg_sess_subtype_forged_sync_trait\\.cpp:[0-9]+:[0-9]+: error: this file specializes the template .fixy::session::is_sync_subtype. outside its home .include/fixy/session/Subtype\\.h."
+  "the template .fixy::session::is_sync_subtype. outside its home")
+fixy_neg_compile_test(neg_sess_subtype_forged_async_trait
+  "neg_sess_subtype_forged_async_trait\\.cpp:[0-9]+:[0-9]+: error: this file specializes the template .fixy::session::is_async_subtype. outside its home .include/fixy/session/Subtype\\.h."
+  "the template .fixy::session::is_async_subtype. outside its home")
 fixy_neg_compile_test(neg_sess_subtype_sealed_refined_drop
   "\\[Subtype_Payload\\]: assert_subtype_sync"
   "fixy::Refinement<.*, int, true> against int")
