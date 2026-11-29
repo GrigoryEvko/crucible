@@ -3,6 +3,7 @@
 #include <foundation/core/Ref.h>
 
 #include <foundation/core/Array.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Text.h>
 #include <foundation/core/Verbs.h>
 
@@ -554,6 +555,43 @@ static_assert(!CanMintBoxInHole<std::uint64_t, sizeof(std::uint64_t), alignof(st
 // mint takes an rvalue Box only.
 static_assert(std::is_same_v<decltype(mint_hole(std::declval<Box<std::uint64_t>>())),
                              Hole<sizeof(std::uint64_t), alignof(std::uint64_t)>>);
+
+// The gate of the captures of the read frame of a Box.  A body that holds a
+// Box of the type of the frame through a reference that is not const reaches
+// a writer of it, also through a closure that the body holds by value.  A body
+// that holds the Box through a const reference reaches no writer, and a Box of
+// another type is no target.  A body that holds a CallRef reaches an erased
+// object, which the walk of the writers alone admits.  An argument of the
+// read frame with arguments reaches the body by reference.  A Box of the type
+// of the frame that is not const is a writer, also when it moves into the
+// body, and a const one is not.  A const closure that captures the Box through
+// a reference still reaches a writer of it.  The function runs nowhere: its
+// body holds the closures of the checks, and no code is emitted for it.
+inline void check_read_frame_bodies(Box<int>& writer, Box<int> const& reader,
+                                    CallRef<void() noexcept> const& call) noexcept {
+    [[maybe_unused]] auto const with_writer = [&writer](int const& value) noexcept { return value; };
+    [[maybe_unused]] auto const replace = [&writer]() noexcept { static_cast<void>(writer); };
+    [[maybe_unused]] auto const with_closure = [replace](int const& value) noexcept { return value; };
+    [[maybe_unused]] auto const with_reader = [&reader](int const& value) noexcept { return value; };
+    [[maybe_unused]] auto const with_call = [&call](int const& value) noexcept { return value; };
+    using BodyWithWriter = std::remove_const_t<decltype(with_writer)>;
+    using BodyWithCall = std::remove_const_t<decltype(with_call)>;
+
+    static_assert(!ReachesNoBoxWriter<BodyWithWriter, int>);
+    static_assert(!ReachesNoBoxWriter<std::remove_const_t<decltype(with_closure)>, int>);
+    static_assert(ReachesNoBoxWriter<std::remove_const_t<decltype(with_reader)>, int>);
+    static_assert(ReachesNoBoxWriter<BodyWithWriter, long>);
+    static_assert(ReachesNoWriterOf<BodyWithCall, Box<int>>);
+    static_assert(!ReachesNoBoxWriter<BodyWithCall, int>);
+
+    static_assert(!GivesNoBoxWriter<Box<int>&, int>);
+    static_assert(!GivesNoBoxWriter<Box<int>, int>);
+    static_assert(GivesNoBoxWriter<Box<int> const&, int>);
+    static_assert(GivesNoBoxWriter<Box<long>&, int>);
+    static_assert(GivesNoBoxWriter<int&, int>);
+    static_assert(!GivesNoBoxWriter<BodyWithWriter const&, int>);
+    static_assert(!GivesNoBoxWriter<CallRef<void() noexcept> const&, int>);
+}
 
 // ── The closed surface ─────────────────────────────────────────────────
 

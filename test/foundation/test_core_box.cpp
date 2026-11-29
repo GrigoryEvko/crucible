@@ -328,6 +328,38 @@ void test_read_frame_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_FATAL_INVARIANT(value == 4);
 }
 
+// A body of the read frame reaches no writer of a Box of the type of its
+// frame.  So a body that reads a second Box of that type names it through a
+// const reference: as a capture of a nested read frame, or as an argument of
+// the read frame with arguments.  A writer of a Box of another type passes.
+void test_read_frame_of_a_second_box() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    {
+        Box<CountedObject> const first = mint_box<CountedObject>(alloc, 2);
+        Box<CountedObject> const second = mint_box<CountedObject>(alloc, 5);
+        Box<int> count = mint_box<int>(alloc, 0);
+        int const nested = ::foundation::core::with_view(first, [&second](CountedObject const& outer) noexcept {
+            return ::foundation::core::with_view(
+                second, [&outer](CountedObject const& inner) noexcept { return outer.label() * 10 + inner.label(); });
+        });
+        int const given = ::foundation::core::with_view(
+            first,
+            [](CountedObject const& outer, Box<CountedObject> const& other) noexcept {
+                return ::foundation::core::with_view(
+                    other, [&outer](CountedObject const& inner) noexcept { return outer.label() + inner.label(); });
+            },
+            second);
+        int const written = ::foundation::core::with_view(first, [&count](CountedObject const& outer) noexcept {
+            count = ::foundation::core::with_mut(std::move(count),
+                                                 [&outer](int& value) noexcept { value = outer.label(); });
+            return outer.label();
+        });
+        int const counted = ::foundation::core::with_view(count, [](int const& value) noexcept { return value; });
+        CRUCIBLE_FATAL_INVARIANT(nested == 25 && given == 7 && written == 2 && counted == 2 && live_objects == 2);
+    }
+    CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
+}
+
 // The frame doors with arguments give each argument to the body as an
 // lvalue reference after the object.  The body writes one argument and moves
 // out of another, and the caller sees each change, because no argument moves
@@ -712,6 +744,7 @@ int main() {
     test_frame_of_moved_from_aborts(test);
     test_read_frame();
     test_read_frame_of_moved_from_aborts(test);
+    test_read_frame_of_a_second_box();
     test_owner_door(test);
     test_frame_with_arguments();
     test_frame_consumes_a_forwarded_token();

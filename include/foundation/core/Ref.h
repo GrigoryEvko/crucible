@@ -65,8 +65,9 @@
 // with_mut(std::move(box), body) lends the object to a body while the Box is
 // in the frame of the door, so no move or end of the Box can come while the
 // body holds the reference (the frame of a Box below).  The read door
-// with_view(box, body) lends the object as a const reference in place, and
-// the result of the body holds no borrow (the read frame of a Box below).
+// with_view(box, body) lends the object as a const reference in place.  The
+// result of the body holds no borrow, and the body reaches no writer of a Box
+// of its type (the read frame of a Box below).
 //
 // C++ keeps a moved-from object alive, and no type can refuse its use.  So
 // each access tests for the object in each build, and a Box with no object
@@ -1793,16 +1794,30 @@ void with_mut(Owner&& box, Body&& body, Args&&... args) = delete(
 //   with_view(box, body) lends the object of a Box to body as T const& in
 //   place, for the time of the call, and gives the result of body.  The Box
 //   stays with the caller, and the door writes no byte of it and adds none to
-//   it.  The door carries the annotation borrow_match, so the rule
-//   borrow-match refuses a body that assigns, moves or consumes the name of
-//   the Box, such as a consume or a mint_hole of it.  The result of the body
-//   holds no borrow, so no reference to the object outlives the call, and a
-//   later move or end of the Box ends no object that a borrow names.  A Box
-//   with no object ends the process at the door, as operator* does.  A
-//   function that the body calls can still reach the Box, as it can reach an
-//   inline owner in the frame of its door (the two forms of an owner of
-//   foundation/core/Frame.h).  A body cannot move a linear payload out of a
-//   const reference, so the door takes a Box of each payload.
+//   it.  The result of the body holds no borrow, so no reference to the object
+//   outlives the call, and a later move or end of the Box ends no object that
+//   a borrow names.  A Box with no object ends the process at the door, as
+//   operator* does.  A body cannot move a linear payload out of a const
+//   reference, so the door takes a Box of each payload.
+//
+//   The Box stays with the caller while the body holds the reference, so a
+//   writer of the Box in the body could end the object.  Two checks keep such
+//   a writer out of the body:
+//   - The gate of the captures (ReachesNoBoxWriter): no capture of the body
+//     reaches a writer of a Box of T at a depth, also through a closure that
+//     the body holds.  No capture reaches an erased object, such as a CallRef,
+//     because the walk reads nothing behind it.  Each argument of the form
+//     with arguments passes the same gate (GivesNoBoxWriter).  The gate judges
+//     by type, so it also refuses a writer of a different Box of T: give the
+//     body such a Box through a const reference.
+//   - The annotation borrow_match: the rule borrow-match refuses a body that
+//     assigns, moves or consumes the name of the Box, such as a consume or a
+//     mint_hole of a static Box that the body names with no capture.
+//   A function that the body calls can still reach a Box of static or thread
+//   storage, as it can reach an inline owner in the frame of its door (the two
+//   forms of an owner of foundation/core/Frame.h).  The frame of a Box has no
+//   such gate: its Box moves into the frame, so the name of the caller holds
+//   no object while the body runs.
 
 // A callable that takes the object of a Box of T as T const& with no throw,
 // and that gives void or a value that holds no borrow.
@@ -1817,14 +1832,38 @@ template <class Body, class T>
 concept BoxReadBody =
     BoxReadCallable<Body, T> && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
 
+// A body of the read frame of a Box of T that reaches, through its captures,
+// no writer of a Box of T (ReachesNoWriterOf of foundation/core/TypeWalk.h)
+// and no erased object (ReachesNoErasedObject of foundation/core/Frame.h).
+template <class Body, class T>
+concept ReachesNoBoxWriter = ReachesNoWriterOf<std::remove_cvref_t<Body>, Box<T>> && ReachesNoErasedObject<Body>;
+
+// An argument of the read frame of a Box of T with arguments that gives the
+// body no writer of a Box of T and no erased object.  The body gets the
+// argument by reference.  So an argument that is not const is itself a place
+// that the body can write (HoldsNoWriterOf), and a const argument gives what
+// it reaches alone (ReachesNoWriterOf).
+template <class Arg, class T>
+concept GivesNoBoxWriter =
+    ReachesNoErasedObject<Arg>
+    && ((std::is_const_v<std::remove_reference_t<Arg>> && ReachesNoWriterOf<std::remove_cvref_t<Arg>, Box<T>>)
+        || (!std::is_const_v<std::remove_reference_t<Arg>> && HoldsNoWriterOf<std::remove_cvref_t<Arg>, Box<T>>));
+
 // The read frame of a Box (the read frame of a Box).  The result holds no
 // borrow, so the deduced type of a value is the result of the body.
 // Complexity: O(1), and the cost of the body.
 template <BoxPayload T, class Body>
-    requires CompleteBoxPayload<T> && BoxReadBody<Body, T>
+    requires CompleteBoxPayload<T> && BoxReadBody<Body, T> && ReachesNoBoxWriter<Body, T>
 [[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T> const& box, Body&& body) noexcept {
     return static_cast<Body&&>(body)(*box);
 }
+
+// A body that reaches a writer of a Box of T, or an erased object, binds to
+// this overload, so the refusal gives its reason.  The test of the reach
+// comes first, so the twin reads no call of a body that passes it.
+template <BoxPayload T, class Body>
+    requires CompleteBoxPayload<T> && (!ReachesNoBoxWriter<Body, T>) && BoxReadBody<Body, T>
+void with_view(Box<T> const& box, Body&& body) = delete(CRUCIBLE_BOX_WRITER_BODY_REFUSAL);
 
 // A body whose result holds a borrow binds to this overload, so the refusal
 // gives its reason.
@@ -1858,11 +1897,20 @@ concept BoxReadBodyWith = BoxReadCallableWith<Body, T, Args...> && ::foundation:
 // value category.  The door calls the body exactly once, and a Box with no
 // object ends the process before the call.  Complexity: O(1), and the cost
 // of the body.
+template <class Body, class T, class... Args>
+concept ReachesNoBoxWriterWith = ReachesNoBoxWriter<Body, T> && (GivesNoBoxWriter<Args, T> && ...);
+
 template <BoxPayload T, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && BoxReadBodyWith<Body, T, Args...>
+          && ReachesNoBoxWriterWith<Body, T, Args...>
 [[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T> const& box, Body&& body, Args&&... args) noexcept {
     return static_cast<Body&&>(body)(*box, static_cast<Args&&>(args)...);
 }
+
+template <BoxPayload T, class Body, class... Args>
+    requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && (!ReachesNoBoxWriterWith<Body, T, Args...>)
+              && BoxReadBodyWith<Body, T, Args...>
+void with_view(Box<T> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_BOX_WRITER_BODY_REFUSAL);
 
 template <BoxPayload T, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...>

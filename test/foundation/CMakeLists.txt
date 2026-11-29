@@ -4342,12 +4342,14 @@ foundation_neg_compile_test(neg_core_box_frame_hole_of_lent
 foundation_neg_compile_test(neg_core_box_read_borrow_result
   "neg_core_box_read_borrow_result\\.cpp:13:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
   "the result of the read frame of a Box holds no reference and no address")
+# A body that captures the Box by a reference that is not const reaches a
+# writer of it, so the gate of the captures refuses the call first.
 foundation_neg_compile_test(neg_core_box_read_consume_in_body
-  "neg_core_box_read_consume_in_body\\.cpp:17:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "neg_core_box_read_consume_in_body\\.cpp:15:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
 foundation_neg_compile_test(neg_core_box_read_hole_of_lent
-  "neg_core_box_read_hole_of_lent\\.cpp:19:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "neg_core_box_read_hole_of_lent\\.cpp:17:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
 # A body that reaches a static Box with no capture passes the gate of the
 # captures of the read frame, and the rule borrow-match refuses its move of
 # the Box.
@@ -4357,6 +4359,21 @@ foundation_neg_compile_test(neg_core_box_read_consume_static_box
 foundation_neg_compile_test(neg_core_box_read_hole_of_static_box
   "neg_core_box_read_hole_of_static_box\\.cpp:20:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
   "the payload that the arm borrows can end while the arm holds its reference")
+# A body that reaches a writer of the Box of its frame through a closure that it
+# captures, an erased object, or an argument of the door does not compile:
+# each one compiles with no gate and reads freed storage.
+foundation_neg_compile_test(neg_core_box_read_nested_closure
+  "neg_core_box_read_nested_closure\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
+foundation_neg_compile_test(neg_core_box_read_erased_closure
+  "neg_core_box_read_erased_closure\\.cpp:18:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "a body of the read frame of a Box reaches a writer of a Box of the type of the frame, or an erased object")
+foundation_neg_compile_test(neg_core_box_read_argument_box
+  "neg_core_box_read_argument_box\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&, Args&& \\.\\.\\.\\)"
+  "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
+foundation_neg_compile_test(neg_core_box_read_argument_closure
+  "neg_core_box_read_argument_closure\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&, Args&& \\.\\.\\.\\)"
+  "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
 # A Box of a linear payload has no frame door, as an Option of a linear
 # payload has none: the body could move the object out and leave the Box full.
 foundation_neg_compile_test(neg_core_box_frame_linear_payload

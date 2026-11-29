@@ -41,6 +41,8 @@
 // a body or an element that reaches an erased object
 // (CRUCIBLE_ERASED_BODY_REFUSAL, CRUCIBLE_ERASED_ELEMENT_REFUSAL) and an owner
 // that the caller did not move (CRUCIBLE_NAMED_OWNER_REFUSAL).
+// It also holds the reason of a body of the read frame of a Box that reaches
+// a writer of a Box of its type (CRUCIBLE_BOX_WRITER_BODY_REFUSAL).
 
 #include <foundation/Linear.h>
 #include <foundation/core/CaptureStore.h>
@@ -159,5 +161,13 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
 #define CRUCIBLE_NAMED_OWNER_REFUSAL                                                                                 \
     "with_mut takes the owner into its frame and gives it back: pass std::move(owner), and keep the owner that the " \
     "call returns"
+
+// The reason of the writer twin of the read frame of a Box: the body or an
+// argument reaches a writer of a Box of the type of the frame, or an erased
+// object (ReachesNoBoxWriter of foundation/core/Ref.h).
+#define CRUCIBLE_BOX_WRITER_BODY_REFUSAL                                                                             \
+    "a body of the read frame of a Box reaches a writer of a Box of the type of the frame, or an erased object, "    \
+    "through a capture or an argument, so code in the body could end the object that the body reads: give the body " \
+    "the other Box as const, and write the Box before or after the frame"
 
 }  // namespace foundation::core

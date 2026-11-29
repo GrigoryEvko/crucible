@@ -1,8 +1,8 @@
 // The body of the read frame of a Box holds a const reference to the object.
 // A Hole of the Box would end that object and keep its storage, and a Box of a
 // second type in the Hole would then put a float where the reference reads
-// an int.  The door carries the annotation borrow_match, so the rule
-// borrow-match refuses the move of the Box in the body.
+// an int.  The body captures the Box by a reference that is not const, so the
+// gate of the captures of the door refuses the call.
 
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>

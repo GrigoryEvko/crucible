@@ -1,7 +1,7 @@
 // The body of the read frame of a Box holds a const reference to the object.
 // A consume of the Box in the body would free the object while the reference
-// reads it.  The door carries the annotation borrow_match, so the rule
-// borrow-match refuses the move of the Box in the body.
+// reads it.  The body captures the Box by a reference that is not const, so
+// the gate of the captures of the door refuses the call.
 
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
