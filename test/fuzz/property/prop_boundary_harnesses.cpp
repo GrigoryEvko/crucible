@@ -71,7 +71,7 @@ constexpr ::fixy::FixedArray<std::byte, 8> kEdges{
 };
 
 // The bytes that the edits of one input can insert: eight inserts of one byte.
-constexpr boundary::ByteCount kEditRoom{8};
+constexpr ::fixy::ByteCount kEditRoom{8};
 
 struct Input {
     HarnessIndex harness;
@@ -98,7 +98,7 @@ Input edited_seed(crucible::fuzz::prop::Rng& rng) noexcept {
     const std::uint32_t edits = rng.next_below(9);
     for (std::uint32_t e = 0; e < edits; ++e) {
         boundary::EditBuffer& bytes = input.bytes;
-        const boundary::ByteCount at{
+        const ::fixy::ByteCount at{
             bytes.is_empty() ? 0 : std::size_t{rng.next_below(static_cast<std::uint32_t>(bytes.size()))}};
         switch (rng.next_below(5)) {
             case 0:

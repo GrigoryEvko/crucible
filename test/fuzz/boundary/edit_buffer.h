@@ -18,13 +18,11 @@
 
 namespace crucible::fuzz::boundary {
 
-// A count of bytes, or the position of a byte in an input.
-using ByteCount = ::fixy::Quantity<::fixy::unit::Byte, std::size_t>;
-
+// A position of a byte in an input is the ByteCount of the bytes before it.
 class EditBuffer {
 public:
     // A buffer that holds the bytes of seed, with room for room more bytes.
-    EditBuffer(::fixy::View<std::byte const> seed, ByteCount room) noexcept
+    EditBuffer(::fixy::View<std::byte const> seed, ::fixy::ByteCount room) noexcept
         : front_{::fixy::mint_heap_array_zeroed<std::byte>(test_alloc(), ::fixy::strict_add(seed.size(), room.raw()))},
           back_{::fixy::mint_heap_array_zeroed<std::byte>(test_alloc(), ::fixy::strict_add(seed.size(), room.raw()))},
           count_{seed.size()} {
@@ -44,14 +42,14 @@ public:
     [[nodiscard]] bool is_empty() const noexcept { return count_ == 0; }
 
     // The byte at a position below size(), xor mask.
-    void xor_at(ByteCount at, std::byte mask) noexcept {
+    void xor_at(::fixy::ByteCount at, std::byte mask) noexcept {
         edit_byte_at_(at, [mask](std::byte& byte) noexcept {
             byte = static_cast<std::byte>(static_cast<unsigned>(byte) ^ static_cast<unsigned>(mask));
         });
     }
 
     // The byte at a position below size() becomes value.
-    void set_at(ByteCount at, std::byte value) noexcept {
+    void set_at(::fixy::ByteCount at, std::byte value) noexcept {
         edit_byte_at_(at, [value](std::byte& byte) noexcept { byte = value; });
     }
 
@@ -59,7 +57,7 @@ public:
     // The frame of the second buffer reads the input through a View of the
     // first buffer, which the call makes before the frame.  Complexity: one copy
     // of each byte.
-    void insert_at(ByteCount at, ::fixy::View<std::byte const> part) noexcept {
+    void insert_at(::fixy::ByteCount at, ::fixy::View<std::byte const> part) noexcept {
         std::size_t const position = at.raw();
         std::size_t const tail = count_ - position;
         ::fixy::View<std::byte const> const source = front_.view();
@@ -87,7 +85,7 @@ public:
     // Removes the byte at a position below size().  The frame of the second
     // buffer reads the input as insert_at does.  Complexity: one copy of each
     // byte.
-    void erase_at(ByteCount at) noexcept {
+    void erase_at(::fixy::ByteCount at) noexcept {
         std::size_t const position = at.raw();
         std::size_t const tail = count_ - position - 1;
         ::fixy::View<std::byte const> const source = front_.view();
@@ -106,7 +104,7 @@ public:
     }
 
     // Keeps the bytes before a position of at most size().
-    void truncate_to(ByteCount length) noexcept {
+    void truncate_to(::fixy::ByteCount length) noexcept {
         if (length.raw() > count_) ::fixy::fatal("a truncate keeps at most the bytes of the input");
         count_ = length.raw();
     }
@@ -115,7 +113,7 @@ private:
     // Gives a copy of the byte at a position below size() to edit, and puts
     // the edited byte back.
     template <class Edit>
-    void edit_byte_at_(ByteCount at, Edit edit) noexcept {
+    void edit_byte_at_(::fixy::ByteCount at, Edit edit) noexcept {
         if (at.raw() >= count_) ::fixy::fatal("an edit of a byte is at a position of the input");
         front_.update(at.raw(), edit);
     }

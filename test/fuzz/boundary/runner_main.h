@@ -110,7 +110,7 @@ inline void mutate(EditBuffer& bytes, ::fixy::View<std::byte const> donor, Mutat
     std::uint64_t const edits = 1 + stream.next() % 8;
     for (std::uint64_t edit = 0; edit < edits; ++edit) {
         std::uint64_t const random = stream.next();
-        ByteCount const at{bytes.is_empty() ? 0 : (random >> 8) % bytes.size()};
+        ::fixy::ByteCount const at{bytes.is_empty() ? 0 : (random >> 8) % bytes.size()};
         switch (random % 5) {
             case 0:
                 if (!bytes.is_empty()) bytes.xor_at(at, static_cast<std::byte>(1U << ((random >> 4) % 8)));
@@ -293,7 +293,7 @@ inline void feed(::fixy::View<std::byte const> input) noexcept {
     for (std::uint64_t index = 0; index < mutations.raw(); ++index) {
         ::fixy::View<std::byte const> const base = sorted_seed(stream.next());
         ::fixy::View<std::byte const> const donor = sorted_seed(stream.next());
-        EditBuffer bytes{base, ByteCount{kMutationRoom}};
+        EditBuffer bytes{base, ::fixy::ByteCount{kMutationRoom}};
         mutate(bytes, donor, stream);
         feed(bytes.view());
     }
