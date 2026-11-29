@@ -6973,6 +6973,11 @@ fixy_neg_compile_test(neg_os_mmap_forged_file_region_gate
 fixy_neg_compile_test(neg_os_mmap_forged_pack_prot
   "error: template-id .prot<fixy::mmap::prot::Exec>. for .constexpr std::type_identity<fixy::mmap::prot::ReadOnly> fixy::mmap::detail::atom_parts_::prot\\("
   "does not match any template declaration")
+# The primary share of a pack comes from a member of the same class, and the
+# language refuses a different share in the same way.
+fixy_neg_compile_test(neg_os_mmap_forged_pack_share
+  "error: template-id .share<fixy::mmap::share::Private>. for .constexpr std::type_identity<fixy::mmap::share::Shared> fixy::mmap::detail::atom_parts_::share\\("
+  "does not match any template declaration")
 
 # A shared map of a regular file can fault past an end that another process
 # moved, so the pack names the atom faults_on_truncate (the end of a shared

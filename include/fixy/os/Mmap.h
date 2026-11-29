@@ -180,6 +180,17 @@ struct atom_parts_ {
     [[nodiscard]] static constexpr std::type_identity<void> prot(std::type_identity<Other> /*atom*/) noexcept {
         return {};
     }
+
+    // The share of a share atom, and void for each other type.
+    template <typename Share>
+    [[nodiscard]] static constexpr std::type_identity<Share>
+    share(std::type_identity<atom_mmap::with_share<Share>> /*atom*/) noexcept {
+        return {};
+    }
+    template <typename Other>
+    [[nodiscard]] static constexpr std::type_identity<void> share(std::type_identity<Other> /*atom*/) noexcept {
+        return {};
+    }
 };
 
 // The atoms of a pack, as the arguments of one type.  A function reads the
@@ -215,17 +226,39 @@ using first_prot_atom_t = [:first_prot_atom_of_(^^pack_atoms_<Atoms...>):];
 template <typename... Atoms>
 using prot_of_t = typename decltype(atom_parts_::prot(std::type_identity<first_prot_atom_t<Atoms...>>{}))::type;
 
+// The share of a share atom with no cv qualifier and no reference, and void
+// for each other type.
+template <typename A>
+using atom_share_t = typename decltype(atom_parts_::share(std::type_identity<A>{}))::type;
+
+// A share atom of a primary share, with or without a cv qualifier or a
+// reference.
+template <typename A>
+concept PrimaryShareAtom = ::fixy::atom_pack::IsAtomOf<A, ^^::fixy::atom::mmap::with_share>
+                        && PrimaryShare<atom_share_t<std::remove_cvref_t<A>>>;
+
+// The first atom of a primary share of the pack that pack_atoms_ names, as
+// the pack names it, or void for a pack with none.  The function is not a
+// template, so no file can specialize it.  Complexity: one read of the
+// concept for each atom.
+[[nodiscard]] consteval std::meta::info first_primary_share_atom_of_(std::meta::info pack) {
+    const std::size_t atoms = ::fixy::refined::argument_count_of(pack);
+    for (std::size_t index = 0; index < atoms; ++index) {
+        const std::meta::info atom = ::fixy::refined::argument_of(pack, index);
+        if (std::meta::extract<bool>(std::meta::substitute(^^PrimaryShareAtom, {atom}))) return atom;
+    }
+    return ^^void;
+}
+
 template <typename... Atoms>
-struct primary_share_of {
-    using type = void;
-};
-template <typename First, typename... Rest>
-struct primary_share_of<First, Rest...> {
-    using type = std::conditional_t<is_primary_with_share_v<First>, extract_share_t<First>,
-                                    typename primary_share_of<Rest...>::type>;
-};
+using first_primary_share_atom_t = [:first_primary_share_atom_of_(^^pack_atoms_<Atoms...>):];
+
+// The primary share of a pack, or void for a pack with none.  A share atom
+// with a cv qualifier or a reference gives void.  The read is alias templates
+// over a concept, a function that is not a template and a member of
+// atom_parts_, so no file can change the primary share of a pack.
 template <typename... Atoms>
-using primary_share_of_t = typename primary_share_of<Atoms...>::type;
+using primary_share_of_t = atom_share_t<first_primary_share_atom_t<Atoms...>>;
 
 // The modifiers a pack names for OwnedMmap::mint_region: the share
 // flags that stack on the primary, and the licences.  The prot
@@ -265,8 +298,7 @@ using region_modifiers_t = typename fold_modifiers<region_modifiers<>, Atoms...>
 // an overload to it.  An explicit specialization of a member keeps the
 // return type of the template, so no file can change the answer of a member.
 // Only a decltype names a member, so no call runs its body.  The class
-// templates that give the share and the list of a pack are not part of this
-// seal.
+// templates that give the list of a pack are not part of this seal.
 struct region_gates_ {
     template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
     [[nodiscard]] static constexpr std::bool_constant<CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...>>

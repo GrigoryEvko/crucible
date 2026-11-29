@@ -59,6 +59,15 @@ static_assert(std::is_same_v<first_prot_atom_t<A_Shared, A_Exec, A_RO>, A_Exec>)
 static_assert(std::is_same_v<first_prot_atom_t<A_Shared, A_RO const&>, A_RO const&>);
 static_assert(std::is_same_v<primary_share_of_t<A_RO, A_Shared>, share::Shared>);
 static_assert(std::is_same_v<primary_share_of_t<A_RO, A_Anon, A_Locked>, share::Anonymous>);
+// A pack with no primary share gives void, a modifier before the primary
+// share is no primary share, the first of two primary shares gives its share,
+// and a share atom with a cv qualifier or a reference gives void.
+static_assert(std::is_void_v<primary_share_of_t<>> && std::is_void_v<primary_share_of_t<A_RO, A_Locked>>);
+static_assert(std::is_same_v<primary_share_of_t<A_Locked, A_Private, A_Shared>, share::Private>);
+static_assert(std::is_void_v<primary_share_of_t<A_RO, A_Shared const>> && std::is_void_v<primary_share_of_t<A_Anon&>>);
+static_assert(PrimaryShareAtom<A_Shared> && PrimaryShareAtom<A_Anon const&> && !PrimaryShareAtom<A_Locked>);
+static_assert(!PrimaryShareAtom<A_RO> && !PrimaryShareAtom<void>);
+static_assert(std::is_same_v<first_primary_share_atom_t<A_Locked, A_Shared const, A_Anon>, A_Shared const>);
 
 // The prot atom and the primary share atom become the region type.  The
 // modifiers are what is left of the pack for the region door.
