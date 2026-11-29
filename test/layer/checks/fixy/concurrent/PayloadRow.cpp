@@ -1,6 +1,7 @@
 // The compile-time checks of fixy/concurrent/PayloadRow.h.
 
 #include <fixy/concurrent/PayloadRow.h>
+#include <foundation/core/Keyed.h>
 
 namespace fixy::concurrent {
 
@@ -87,6 +88,39 @@ struct PayloadKeyBrand final {};
 static_assert(std::is_same_v<payload_row_t<::foundation::core::FixedArray<BgComp, 2>>, eff::Row<eff::Effect::Bg>>);
 static_assert(std::is_same_v<payload_row_t<::foundation::core::FixedArray<BgComp, 2, PayloadKeyBrand>>,
                              eff::Row<eff::Effect::Bg>>);
+
+// A holder Keyed reports what its owner reports: the row of the elements of a
+// FixedArray or of a HeapArray, alone and as a member of a class.  The walk
+// reads the owner by its own family, so it refuses a holder of an owner that
+// it refuses alone, as it refuses the keyed FixedArray of the class form: an
+// array of borrows, an array of a wrapper on no roster, and an owner whose
+// family is on no roster.
+using ::foundation::core::FixedArray;
+using ::foundation::core::Keyed;
+static_assert(std::is_same_v<payload_row_t<Keyed<FixedArray<BgComp, 2>, PayloadKeyBrand>>, eff::Row<eff::Effect::Bg>>);
+static_assert(std::is_same_v<payload_row_t<Keyed<FixedArray<int, 2>, PayloadKeyBrand>>, eff::Row<>>);
+static_assert(std::is_same_v<payload_row_t<Keyed<::foundation::core::HeapArray<BgComp>, PayloadKeyBrand>>,
+                             eff::Row<eff::Effect::Bg>>);
+struct HoldsHolder {
+    int tag = 0;
+    Keyed<FixedArray<BgComp, 2>, PayloadKeyBrand> held;
+};
+static_assert(std::is_same_v<payload_row_t<HoldsHolder>, eff::Row<eff::Effect::Bg>>);
+using HeldBorrow = ::foundation::core::Ref<int, PayloadKeyBrand>;
+static_assert(!payload_row_is_classified<FixedArray<HeldBorrow, 2, PayloadKeyBrand>>()
+                  && !payload_row_is_classified<Keyed<FixedArray<HeldBorrow, 2>, PayloadKeyBrand>>(),
+              "an array of Refs holds borrows of objects that no part of the payload owns, in the class form and "
+              "in a holder");
+template <class T>
+struct OnNoRoster {
+    using value_type = T;
+};
+static_assert(!payload_row_is_classified<FixedArray<OnNoRoster<BgComp>, 2, PayloadKeyBrand>>()
+                  && !payload_row_is_classified<Keyed<FixedArray<OnNoRoster<BgComp>, 2>, PayloadKeyBrand>>(),
+              "an array of a wrapper on no roster is refused, in the class form and in a holder: a holder adds no "
+              "answer of its own");
+static_assert(!payload_row_is_classified<Keyed<OnNoRoster<BgComp>, PayloadKeyBrand>>(),
+              "a holder hides its owner and no more, so an owner on no roster is refused");
 
 static_assert(std::is_same_v<payload_row_t<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, int>>, eff::Row<>>);
 static_assert(

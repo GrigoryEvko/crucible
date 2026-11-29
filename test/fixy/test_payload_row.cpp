@@ -15,6 +15,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/PayloadRow.h>
+#include <foundation/core/Keyed.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -40,17 +41,17 @@ int g_failures = 0;
 
 // The rosters, pinned.  A new family is one roster line plus one pin
 // here, which is what puts it in front of a reviewer.  The three rosters
-// hold twenty-four entries, because one Graded entry stands for every band
+// hold twenty-six entries, because one Graded entry stands for every band
 // spelling.
 static_assert(std::size(c::detail::row_carrying_payload_families) == 2,
               "Two families carry a row of their own: a Computation carries the row it was produced under, "
               "and a Capability conveys the effect it authorizes.  A third means a new kind of payload "
               "whose rule has to be written beside its roster entry.");
-static_assert(sizeof(c::detail::transparent_payload_families) == 19 * sizeof(std::meta::info),
-              "Nineteen families hide a payload and add nothing.  The Graded entry covers every band spelling. "
+static_assert(sizeof(c::detail::transparent_payload_families) == 20 * sizeof(std::meta::info),
+              "Twenty families hide a payload and add nothing.  The Graded entry covers every band spelling. "
               "The nine containers (WriteOnce, FixedArray, HeapArray, RunSet, ArenaRunSet, FrameRunSetSlot, "
-              "ArenaRun, ArenaParcel, std::vector) hide their elements, a Box hides its object, and an Option hides "
-              "its payload.  A new wrapper that unwraps is one line here.");
+              "ArenaRun, ArenaParcel, std::vector) hide their elements, a Box hides its object, an Option hides "
+              "its payload, and a holder Keyed hides its owner.  A new wrapper that unwraps is one line here.");
 static_assert(std::size(c::detail::leaf_payload_families) == 4,
               "Four families are admitted as leaves: a Saturated value, a PackedWord, a BumpArena and a "
               "ForeignAddressKey.  Every entry is a claim that the template hides no effect row, which is why a "
@@ -70,6 +71,24 @@ struct PaddedSlot {
 
 struct HeldComputations {
     ::fixy::FixedArray<BgComp, 2> computations;
+};
+
+// The brands of the two holders of the batch below.
+struct BatchWordsBrand final {};
+struct BatchComputationsBrand final {};
+
+// A batch of two keyed holders, as a message of a pipeline holds its arrays.
+// The walk reads the owner of each holder.  A computation has no default
+// value, so the test builds no object of the batch.
+struct HeldHolders {
+    std::uint32_t count = 0;
+    ::foundation::core::Keyed<::fixy::FixedArray<std::uint64_t, 4>, BatchWordsBrand> words{};
+    ::foundation::core::Keyed<::fixy::FixedArray<BgComp, 2>, BatchComputationsBrand> computations;
+};
+
+// A batch whose one holder holds plain words.
+struct HeldWords {
+    ::foundation::core::Keyed<::fixy::FixedArray<std::uint64_t, 4>, BatchWordsBrand> words{};
 };
 
 // The family tag of the arena of the message below.
@@ -152,6 +171,22 @@ void a_container_reports_its_element() {
     // bytes carries nothing, and an array of computations carries their row.
     EXPECT((std::is_same_v<c::payload_row_t<PaddedSlot>, eff::Row<>>));
     EXPECT((std::is_same_v<c::payload_row_t<HeldComputations>, eff::Row<eff::Effect::Bg>>));
+    // A holder Keyed hides its owner, so a holder of an array carries what
+    // the elements of the array carry, alone, in a class and in a Box of the
+    // class.
+    using ::foundation::core::Keyed;
+    EXPECT((std::is_same_v<c::payload_row_t<Keyed<::fixy::FixedArray<BgComp, 2>, BatchComputationsBrand>>,
+                           eff::Row<eff::Effect::Bg>>));
+    EXPECT(
+        (std::is_same_v<c::payload_row_t<Keyed<::fixy::FixedArray<std::uint64_t, 4>, BatchWordsBrand>>, eff::Row<>>));
+    EXPECT((std::is_same_v<c::payload_row_t<Keyed<::fixy::HeapArray<BgComp>, BatchComputationsBrand>>,
+                           eff::Row<eff::Effect::Bg>>));
+    EXPECT((std::is_same_v<c::payload_row_t<HeldHolders>, eff::Row<eff::Effect::Bg>>));
+    EXPECT((std::is_same_v<c::payload_row_t<::fixy::Box<HeldHolders>>, eff::Row<eff::Effect::Bg>>));
+    EXPECT((std::is_same_v<c::payload_row_t<HeldWords>, eff::Row<>>));
+    // The batch is an object of the test, and its holders hold their arrays.
+    HeldWords const held{};
+    EXPECT(held.words.size() == 4);
     EXPECT((std::is_same_v<c::payload_row_t<::fixy::HeapArray<unsigned long, 64>>, eff::Row<>>));
     EXPECT((std::is_same_v<c::payload_row_t<std::vector<std::uint32_t>>, eff::Row<>>));
 }

@@ -5841,6 +5841,12 @@ fixy_neg_compile_test(neg_payload_row_member_hides_unclassified
 fixy_neg_compile_test(neg_payload_row_option_of_a_ref
   "static assertion failed: payload_row<T>: T is, or holds, a type this extractor cannot classify"
   "The refused type: foundation::core::Ref<int")
+# A keyed holder hides its owner and adds no answer of its own.  A message
+# whose holder holds an array of an unrostered wrapper is refused where the
+# walk reaches the wrapper, as an array with no holder is.
+fixy_neg_compile_test(neg_payload_row_holder_hides_unclassified
+  "static assertion failed: payload_row<T>: T is, or holds, a type this extractor cannot classify"
+  "The refused type: \\{anonymous\\}::UnclassifiedWrapper<foundation::effects::Computation<foundation::effects::Row<foundation::effects::Effect::Bg>, int> >")
 
 # ── The machine topology ──────────────────────────────────────────────
 #
