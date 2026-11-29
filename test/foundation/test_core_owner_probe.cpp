@@ -600,13 +600,23 @@ struct SlotMapProbe {
         {
             Holder source{};
             fill_probe_map(source.child, 2);
-            Owner::key_type const first = source.child.admit(Owner::key_type::word_type{std::uint64_t{1} << 32})
-                                              .expect("the first slot of the map holds a value");
+            using Word = Owner::key_type::word_type;
+            Owner::key_type const first =
+                source.child.admit(Word{std::uint64_t{1} << 32}).expect("the first slot of the map holds a value");
+            Owner::key_type const second = source.child.admit(Word{(std::uint64_t{1} << 32) | 1u})
+                                               .expect("the second slot of the map holds a value");
             Holder target{};
             target.child = static_cast<Owner&&>(through(source.child));
             CRUCIBLE_FATAL_INVARIANT(target.child.size() == 2 && target.child.get(first).is_some());
+            CRUCIBLE_FATAL_INVARIANT(target.child.get(second).is_some());
             CRUCIBLE_FATAL_INVARIANT(through(source.child).size() == 0 && through(source.child).capacity().raw() == 0);
+            // The source has no slots and the identity of no slots.  A key
+            // holds the identity of the slots of the target, so the source
+            // reads no generation for it, also not for the index 1.
             CRUCIBLE_FATAL_INVARIANT(through(source.child).get(first).is_none());
+            CRUCIBLE_FATAL_INVARIANT(through(source.child).get(second).is_none());
+            CRUCIBLE_FATAL_INVARIANT(through(source.child).remove(second).is_none());
+            CRUCIBLE_FATAL_INVARIANT(through(source.child).admit(second.word()).is_none());
             CRUCIBLE_FATAL_INVARIANT(through(source.child).begin() == through(source.child).end());
             CRUCIBLE_FATAL_INVARIANT(through(source.child).insert(Elem<Tag>{}).is_err());
         }

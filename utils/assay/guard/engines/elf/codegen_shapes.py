@@ -794,10 +794,12 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "slot_map_get",
-        "get of a SlotMap is the compare of the identity of the key with the identity of the map, the compare of the "
-        "index with the used slots, the load of the generation of the slot, its compare with the key, and the load of "
-        "the value, as the lookup of a raw generational table with an identity.  The generation of a key is odd, so "
-        "neither form tests its low bit",
+        "get of a SlotMap is the compare of the identity of the key with the identity of the map, the load of the "
+        "generation of the slot, its compare with the key, and the load of the value, as the lookup of a raw "
+        "generational table with an identity.  The generation of a key is odd and its index is below the used slots "
+        "of its map, so neither form tests the low bit or compares the index.  In the compile of this rule the family "
+        "side has 15 instructions on its returning paths and the raw form has 14, and the instructions that only the "
+        "family side has hold two branches",
         branches=True,
     ),
     Probe(

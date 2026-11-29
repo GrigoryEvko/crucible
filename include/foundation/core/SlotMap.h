@@ -667,20 +667,22 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // The generation of a key is odd (the invariant of SlotKey), so a slot
     // with the generation of the key holds a value, and this door does not
     // test the low bit.  A free slot and a retired slot have an even
-    // generation, which no key has.
+    // generation, which no key has.  The index of a key of these slots is
+    // below the used slots (the invariant of SlotKey), and no door lowers the
+    // used slots, so this door does not compare the index with them.  The
+    // identity and the used slots are fields of one state, so no map holds
+    // the identity of slots with the count of different slots.  Two compares:
+    // the identity, and the generation of the slot.
     [[nodiscard]] constexpr bool holds_(SlotKey<Tag, Brand> const& key) const noexcept {
         if (!(key.map_ == this->state_.identity)) {
             return false;
         }
         std::uint32_t const index = detail::slot_index_of_(key.word_.raw());
-        if (index >= this->state_.used) {
-            return false;
-        }
         return detail::slot_generation_of_(key.word_.raw()) == this->state_.generations[index];
     }
 
-    // The value of a slot that holds_ or names_value_ admitted.  The used
-    // slots are above zero, so the mint gave the values a pointer that is not
+    // The value of a slot that holds_ or names_value_ admitted.  The map has
+    // at least one slot, so the mint gave the values a pointer that is not
     // null.  The assume reads a local pointer, so the Option of a Ref needs
     // no test of its niche, as window() of a View does.  A storage door: the
     // values are in the storage that the map owns.
