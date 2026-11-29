@@ -5381,6 +5381,9 @@ foundation_test(test_core_fixed_heap_array)
 # key of its frames.  Its doors take no key, and a body of a door reaches no
 # part of the holder.
 foundation_test(test_core_keyed)
+# A value write past the count of a heap array ends the process in a child,
+# through expect_dies of the Check family, whose cold parts are in fixy.
+target_link_libraries(test_core_keyed PRIVATE fixy)
 
 # A MaskedArray holds a power-of-two count of elements from their default
 # constructor, so a pinned element passes.  A key at or past the count reads
@@ -6815,6 +6818,19 @@ foundation_neg_compile_test(neg_core_mint_keyed_cycle_reaches_first_call
 foundation_neg_compile_test(neg_core_keyed_static_holder
   "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error: an object with static or thread storage duration reaches a loan key or a keyed owner through a path that is not const, so a body with no capture reaches it: planted::g_holder"
   "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error")
+# A value read of a holder copies an element by its bytes, so an element with
+# an end of its own has none.  The read door gives no View out: a body that
+# gives its View back, and a body that writes it into a holder of Views, are
+# refused by the type, with no rule of the plugin.
+foundation_neg_compile_test(neg_core_keyed_read_of_an_element_that_ends_itself
+  "neg_core_keyed_read_of_an_element_that_ends_itself\\.cpp:30:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::read\\(std::size_t\\) const"
+  "a value read and a value write of a keyed holder copy an element by its bytes, and this element does not copy by its bytes")
+foundation_neg_compile_test(neg_core_keyed_view_kept_past_take
+  "neg_core_keyed_view_kept_past_take\\.cpp:22:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) const &"
+  "the body of the read door of a keyed holder takes the View of the const elements and throws nothing, and its result leaves the door")
+foundation_neg_compile_test(neg_core_keyed_view_body_writes_its_view
+  "neg_core_keyed_view_body_writes_its_view\\.cpp:26:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) const &"
+  "a body of a frame door stores no borrow outside the frame")
 # The body of an element door or a frame door holds no linear value by value:
 # a by-move capture of a linear end, and a by-value capture of a struct that
 # holds one, each bind to the linear twin of the door.

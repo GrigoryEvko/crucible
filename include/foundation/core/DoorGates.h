@@ -131,6 +131,12 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
     "open a second frame of the owner or give it new storage: capture only what the body reads, and call the other " \
     "doors of the holder before or after this door"
 
+// The reason of the copy twins of a keyed holder: a value read and a value
+// write copy an element by its bytes (PlainPayload of foundation/core/Choice.h).
+#define CRUCIBLE_HOLDER_COPY_REFUSAL                                                                            \
+    "a value read and a value write of a keyed holder copy an element by its bytes, and this element does not " \
+    "copy by its bytes: read it through with_view, and write it through the element door of the holder"
+
 // The reason of the element check of a keyed holder: the element reaches an
 // erased object.
 #define CRUCIBLE_ERASED_ELEMENT_REFUSAL                                                                            \

@@ -101,7 +101,27 @@
 //   at(index)           of a FixedArray or of a FixedHeapArray: the const
 //                       element at a proven index
 //
+// Value reads and value writes, of an element that copies by its bytes
+//   read(position)      of a HeapArray, a FixedArray or a FixedHeapArray: an
+//                       Option of the copy of the element at position, and
+//                       no value at or past the count
+//   read(index)         of a FixedArray or of a FixedHeapArray: the copy of
+//                       the element at a proven index
+//   read_masked(key)    of a MaskedArray: the copy of the element at
+//                       key & (count - 1)
+//   write(position, value), write(index, value), write_masked(key, value)
+//                       the element at the place becomes value, through the
+//                       value door of the owner.  A position at or past the
+//                       count of a HeapArray ends the process
+//   A copy gives no borrow of the storage of the holder (the value reads in
+//   the class).  An element that does not copy by its bytes has none of them.
+//
 // Doors
+//   holder.with_view(body)
+//                       of each kind: body gets the View of the const
+//                       elements for the time of the call
+//   holder.indices()    of a FixedArray or of a FixedHeapArray: each Index<N>
+//                       in order, with no borrow
 //   holder.with_masked(key, body)
 //                       of a MaskedArray: body gets the element at
 //                       key & (count - 1) in place, as T&
@@ -125,7 +145,7 @@
 //                       back and is empty.  It keeps its key, so replace gives
 //                       it storage again
 // The result of a body holds no borrow, so no reference to an element leaves
-// its door.  A holder has no value door (set, exchange or update).
+// its door.  A holder has no exchange and no update.
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
@@ -256,6 +276,23 @@ concept KeyedElementArms =
     && ReachesNoLoanKey<OnNone, Brand> && ReachesNoLoanKey<T, Brand> && ::foundation::linear::HoldsNoLinearValue<OnSome>
     && ::foundation::linear::HoldsNoLinearValue<OnNone> && ArmsStoreNoBorrowOutside<OnSome, OnNone>;
 
+// The call of a body of the read door of a holder: it takes the View of the
+// const elements with no throw, and its result is void, or a value that holds
+// no borrow and fits a Record.  So no View and no reference of the run leaves
+// the door.
+template <class Body, class Run>
+concept KeyedViewCallable = std::is_nothrow_invocable_v<Body&&, Run>
+                         && (std::is_void_v<detail::body_result_t<Body&&, Run>>
+                             || (HoldsNoBorrow<detail::body_result_t<Body&&, Run>>
+                                 && RecordElement<std::remove_cv_t<detail::body_result_t<Body&&, Run>>>));
+
+// The body of the read door of a holder: a call of KeyedViewCallable that
+// passes the gates of a keyed frame body (KeyedFrameGates of
+// foundation/core/Array.h).  It reaches no key of the brand, holds no linear
+// value by value and stores no borrow outside the door.
+template <class Body, class T, class Brand, class Run>
+concept KeyedViewBody = KeyedFrameGates<Body, T, Brand> && KeyedViewCallable<Body, Run>;
+
 // The holder of an owner and of the one key of its frames (the head of this
 // header).  The declaration of the template stands in foundation/core/Array.h,
 // because the heap arrays name the holder as a friend.
@@ -274,6 +311,9 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= loan_key_m
     using index_type_ = typename detail::keyed_owner_index_<Owner>::type;
 
     static constexpr std::size_t extent_ = detail::keyed_owner_extent_v<Owner>;
+
+    // The View that the read door lends: the const elements of the owner.
+    using run_type_ = View<T const, extent_>;
 
     static_assert(DroppablePayload<T>, "a keyed holder ends the elements of its owner, so an element is droppable");
     static_assert(ReachesNoErasedObject<T>, CRUCIBLE_ERASED_ELEMENT_REFUSAL);
@@ -325,6 +365,155 @@ public:
                                        "its storage: give a heap array new storage with replace(std::move(fresh))");
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return owner_.size(); }
+
+    // Value reads
+    //   A value read gives a copy of one element, and no borrow of the storage
+    //   of the holder.  The element copies by its bytes (PlainPayload of
+    //   foundation/core/Choice.h).  The copy holds only the borrow that the
+    //   element holds, such as an address of other storage.  No route puts a
+    //   borrow of the storage of the holder into an element: no door gives such
+    //   a borrow out of a call, and no body of a door reaches the holder.  An
+    //   element that does not copy by its bytes has no value read: read it
+    //   through with_view or through an element door.
+
+    // The copy of the element at position of a HeapArray, or no value at or
+    // past size().  Complexity: one compare.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Option<T> read(std::size_t position) const noexcept
+        requires HoldsHeapArray<Owner> && PlainPayload<T>
+    {
+        Option<Ref<T const, key_brand>> const found = owner_.template element_of_<key_brand>(position);
+        return found.match([](Ref<T const, key_brand> const& element) noexcept { return Option<T>::some(*element); },
+                           [] noexcept { return Option<T>{none}; });
+    }
+
+    // The copy of the element at position of a FixedArray or of a
+    // FixedHeapArray, or no value at or past the count.  Complexity: one
+    // compare.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Option<T> read(std::size_t position) const noexcept
+        requires HoldsFixedRun<Owner> && PlainPayload<T>
+    {
+        Option<index_type_> const found = index_type_::check(position);
+        return found.match(
+            [&owner = owner_](index_type_ const& index) noexcept { return Option<T>::some(owner.at(index)); },
+            [] noexcept { return Option<T>{none}; });
+    }
+
+    // The copy of the element at a proven index of a FixedArray or of a
+    // FixedHeapArray.  Complexity: O(1).
+    [[nodiscard]] CRUCIBLE_INLINE constexpr T read(index_type_ index) const noexcept
+        requires HoldsFixedRun<Owner> && PlainPayload<T>
+    {
+        return owner_.at(index);
+    }
+
+    // The copy of the element at key & (count - 1) of a MaskedArray.  An empty
+    // holder ends the process, as with_masked does.  Complexity: O(1).
+    [[nodiscard]] CRUCIBLE_INLINE constexpr T read_masked(std::uint64_t key) const noexcept
+        requires HoldsMaskedArray<Owner> && PlainPayload<T>
+    {
+        return owner_.at_masked(key);
+    }
+
+    // An element that does not copy by its bytes binds to these overloads, so
+    // the refusal gives its reason.
+    void read(std::size_t position) const noexcept
+        requires(HoldsHeapArray<Owner> || HoldsFixedRun<Owner>) && (!PlainPayload<T>)
+    = delete(CRUCIBLE_HOLDER_COPY_REFUSAL);
+    void read(index_type_ index) const noexcept
+        requires HoldsFixedRun<Owner> && (!PlainPayload<T>)
+    = delete(CRUCIBLE_HOLDER_COPY_REFUSAL);
+    void read_masked(std::uint64_t key) const noexcept
+        requires HoldsMaskedArray<Owner> && (!PlainPayload<T>)
+    = delete(CRUCIBLE_HOLDER_COPY_REFUSAL);
+
+    // Value writes
+    //   A value write puts value at a place through the value door of the
+    //   owner (foundation/core/Array.h, foundation/core/FixedHeapArray.h): one
+    //   assignment with no body, so no code of the caller runs while it
+    //   writes.  The element copies by its bytes, and the rule of the value
+    //   reads holds for the borrow that value holds.
+
+    // The element at position of a HeapArray becomes value.  A position at or
+    // past size() ends the process.  Complexity: one compare and one
+    // assignment.
+    CRUCIBLE_INLINE constexpr void write(std::size_t position, T value) & noexcept
+        requires HoldsHeapArray<Owner> && PlainPayload<T>
+    {
+        owner_.set(position, static_cast<T&&>(value));
+    }
+
+    // The element at a proven index of a FixedArray or of a FixedHeapArray
+    // becomes value.  Complexity: one assignment.
+    CRUCIBLE_INLINE constexpr void write(index_type_ index, T value) & noexcept
+        requires HoldsFixedRun<Owner> && PlainPayload<T>
+    {
+        owner_.set(index, static_cast<T&&>(value));
+    }
+
+    // The element at key & (count - 1) of a MaskedArray becomes value.  An
+    // empty holder ends the process.  Complexity: one assignment.
+    CRUCIBLE_INLINE constexpr void write_masked(std::uint64_t key, T value) & noexcept
+        requires HoldsMaskedArray<Owner> && PlainPayload<T>
+    {
+        owner_.set_masked(key, static_cast<T&&>(value));
+    }
+
+    // An element that does not copy by its bytes binds to these overloads, so
+    // the refusal gives its reason.
+    void write(std::size_t position, T value) & noexcept
+        requires HoldsHeapArray<Owner> && (!PlainPayload<T>)
+    = delete(CRUCIBLE_HOLDER_COPY_REFUSAL);
+    void write(index_type_ index, T value) & noexcept
+        requires HoldsFixedRun<Owner> && (!PlainPayload<T>)
+    = delete(CRUCIBLE_HOLDER_COPY_REFUSAL);
+    void write_masked(std::uint64_t key, T value) & noexcept
+        requires HoldsMaskedArray<Owner> && (!PlainPayload<T>)
+    = delete(CRUCIBLE_HOLDER_COPY_REFUSAL);
+
+    // The read door of each kind: body gets the View of the const elements for
+    // the time of the call, and the door gives the result of body, which holds
+    // no borrow.  The gate of each door of the holder refuses a body that
+    // reaches the holder, so the body reads nothing else of it.  The body
+    // keeps no View past the call: it stores no borrow outside the door, and
+    // its result holds none.  Complexity: O(1), and the cost of body.
+    template <class Body>
+        requires KeyedViewBody<Body, T, key_brand, run_type_> && ReachesNoErasedObject<Body>
+    CRUCIBLE_INLINE constexpr auto with_view(Body&& body) const& noexcept {
+        return static_cast<Body&&>(body)(owner_.view());
+    }
+    // The erasure twin.  Its constraint names the body concept of the door, so
+    // it is more constrained than the twin of the result below.
+    template <class Body>
+        requires KeyedViewBody<Body, T, key_brand, run_type_> && (!ReachesNoErasedObject<Body>)
+    void with_view(Body&& body) const& = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
+    template <class Body>
+        requires std::is_nothrow_invocable_v<Body&&, run_type_> && (!ReachesNoLoanKey<Body, key_brand>)
+    void with_view(Body&& body) const& = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
+    template <class Body>
+        requires LinearBody<Body> && std::is_invocable_v<Body&&, run_type_> && ReachesNoLoanKey<Body, key_brand>
+    void with_view(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires StoringBody<Body> && std::is_invocable_v<Body&&, run_type_> && ReachesNoLoanKey<Body, key_brand>
+    void with_view(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <class Body>
+        requires KeyedFrameGates<Body, T, key_brand>
+    void with_view(Body&& body) const& = delete(
+        "the body of the read door of a keyed holder takes the View of the const elements and throws nothing, and "
+        "its result leaves the door, so it holds no reference and no address: give a plain value");
+    template <class Body>
+    void with_view(Body&& body) && = delete("a read door of a temporary keyed holder lends elements that the full "
+                                            "expression ends");
+    template <class Body>
+    void with_view(Body&& body) const&& = delete("a read door of a temporary keyed holder lends elements that the "
+                                                 "full expression ends");
+
+    // Each proven index of a FixedArray or of a FixedHeapArray, in order:
+    // `for (Index<N> index : holder.indices())`.  The range holds no borrow.
+    [[nodiscard]] static constexpr auto indices() noexcept
+        requires HoldsFixedRun<Owner>
+    {
+        return IndexRange<extent_>{};
+    }
 
     // The View of the const elements, as the owner gives it.  It borrows this
     // holder.

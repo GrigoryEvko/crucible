@@ -21,10 +21,16 @@
 //                       brand, also across two instances of a function
 //                       template
 //   a typed callable    a body calls a closure that it captures by reference
-//   a data address      the element and the arm hold a RunAddress
+//   a data address      the element and the arm hold a RunAddress, and the
+//                       value doors copy it
+//   the value doors     read, write, read_masked, write_masked, with_view and
+//                       indices of each kind, and a write past the count of
+//                       a heap array, which ends the process
 
 #include <foundation/core/Keyed.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
 #include <foundation/AlignedBytes.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/Layout.h>
@@ -540,6 +546,81 @@ void test_data_address_column() {
     column.with_element(1, [address](Address& slot) noexcept { slot = address; }, [] noexcept {});
     CRUCIBLE_FATAL_INVARIANT(address.is_some() && *column.get(1).expect("the column holds four slots") == address);
     CRUCIBLE_FATAL_INVARIANT(column.get(0).expect("the column holds four slots")->is_none());
+    // The value doors copy an element that holds an address of the pool.  The
+    // copy names the bytes of the pool, and no byte of the column.
+    column.write(2, address);
+    CRUCIBLE_FATAL_INVARIANT(column.read(2).expect("the column holds four slots") == address);
+    CRUCIBLE_FATAL_INVARIANT(column.read(0).expect("the column holds four slots").is_none());
+    CRUCIBLE_FATAL_INVARIANT(column.read(4).is_none());
+}
+
+// The value doors and the read door of each kind.  A value read gives a copy,
+// and a position read gives no value at or past the count.  A value write
+// puts a value at a place, and the read door lends the View of the const
+// elements for the time of its body.
+void test_value_doors() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand> words{core::mint_heap_array(alloc, 4, std::uint64_t{1})};
+    words.write(2, 9);
+    std::uint64_t const copied = words.read(2).expect("the holder holds four words");
+    words.write(2, 11);
+    CRUCIBLE_FATAL_INVARIANT(copied == 9 && words.read(2).expect("the holder holds four words") == 11);
+    CRUCIBLE_FATAL_INVARIANT(words.read(4).is_none());
+    std::uint64_t const total = words.with_view([](core::View<std::uint64_t const> run) noexcept {
+        std::uint64_t sum = 0;
+        for (std::uint64_t const word : run) {
+            sum += word;
+        }
+        return sum;
+    });
+    CRUCIBLE_FATAL_INVARIANT(total == 14);
+
+    struct SlotsBrand final {};
+    core::Keyed<core::MaskedArray<std::uint32_t>, SlotsBrand> table{core::mint_masked_array<std::uint32_t>(alloc, 8)};
+    table.write_masked(11, 4);
+    CRUCIBLE_FATAL_INVARIANT(table.read_masked(3) == 4 && table.read_masked(11) == 4 && table.read_masked(4) == 0);
+    std::size_t const slots = table.with_view([](core::View<std::uint32_t const> run) noexcept { return run.size(); });
+    CRUCIBLE_FATAL_INVARIANT(slots == 8);
+
+    auto line = core::mint_keyed(core::fixed_array_owner<std::uint32_t, 4>);
+    for (core::Index<4> const index : line.indices()) {
+        line.write(index, static_cast<std::uint32_t>(index.raw()) + 1);
+    }
+    CRUCIBLE_FATAL_INVARIANT(line.read(core::index<3>()) == 4 && line.read(std::size_t{4}).is_none());
+    CRUCIBLE_FATAL_INVARIANT(line.read(std::size_t{0}).expect("the line holds four elements") == 1);
+    std::uint32_t const line_sum = line.with_view([](core::View<std::uint32_t const, 4> run) noexcept {
+        std::uint32_t sum = 0;
+        for (std::uint32_t const element : run) {
+            sum += element;
+        }
+        return sum;
+    });
+    CRUCIBLE_FATAL_INVARIANT(line_sum == 10);
+
+    auto ring = core::mint_keyed(core::fixed_heap_array_owner<std::uint64_t, 8>, alloc, std::uint64_t{2});
+    ring.write(core::index<5>(), 3);
+    std::uint64_t const ring_sum = ring.with_view([](core::View<std::uint64_t const, 8> run) noexcept {
+        std::uint64_t sum = 0;
+        for (std::uint64_t const word : run) {
+            sum += word;
+        }
+        return sum;
+    });
+    CRUCIBLE_FATAL_INVARIANT(ring_sum == 17 && ring.read(core::index<5>()) == 3 && ring.read(std::size_t{7}).is_some());
+}
+
+// A value write at or past the count of a heap array ends the process, as the
+// value door of the array does.  The write runs in a child through
+// expect_dies of the Check family.
+void test_write_past_the_count(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand> words{
+                core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, std::uint64_t{1})};
+            words.write(4, 2);
+        },
+        core::TextView{"an exchange at the position 4 of a HeapArray of 4 elements"});
 }
 
 }  // namespace
@@ -556,5 +637,8 @@ int main() {
     test_replace_and_take();
     test_typed_callable_in_a_body();
     test_data_address_column();
+    test_value_doors();
+    const ::fixy::TestRunnerCtx test{::foundation::effects::testing::test()};
+    test_write_past_the_count(test);
     return 0;
 }

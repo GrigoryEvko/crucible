@@ -1,5 +1,6 @@
-// A keyed holder has no value door: no set, no exchange and no update.  A
-// caller writes an element in place through the element door of the holder.
+// A keyed holder has no set, no exchange and no update.  A caller writes an
+// element through the value write of the holder, write, or in place through
+// its element door.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Keyed.h>

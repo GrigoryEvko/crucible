@@ -100,6 +100,60 @@ static_assert(ReadsPosition<Words> && !ReadsPosition<Table> && !ReadsPosition<Li
 static_assert(ReadsIndex<Line> && !ReadsIndex<Words> && !ReadsIndex<Table>);
 static_assert(WalksElements<Words> && !WalksElements<Table> && !WalksElements<Line>);
 
+// The value reads give a copy, and no borrow.  A position read gives an
+// Option of the copy, a read at a proven index or at a masked key gives the
+// copy.
+static_assert(std::is_same_v<decltype(std::declval<Words const&>().read(std::size_t{0})), Option<int>>);
+static_assert(std::is_same_v<decltype(std::declval<Line const&>().read(std::size_t{0})), Option<int>>);
+static_assert(std::is_same_v<decltype(std::declval<Line const&>().read(index<2>())), int>);
+static_assert(std::is_same_v<decltype(std::declval<Table const&>().read_masked(3)), int>);
+template <class Holder>
+concept CopiesPosition = requires(Holder const& holder) { holder.read(std::size_t{0}); };
+template <class Holder>
+concept CopiesIndex = requires(Holder const& holder) { holder.read(index<0>()); };
+template <class Holder>
+concept CopiesMasked = requires(Holder const& holder) { holder.read_masked(std::uint64_t{0}); };
+static_assert(CopiesPosition<Words> && CopiesPosition<Line> && !CopiesPosition<Table>);
+static_assert(CopiesIndex<Line> && !CopiesIndex<Words> && !CopiesIndex<Table>);
+static_assert(CopiesMasked<Table> && !CopiesMasked<Words> && !CopiesMasked<Line>);
+
+// An element that copies by its bytes and holds a borrow of other storage has
+// the value reads: the copy holds that borrow and no borrow of the holder.  An
+// element with an end of its own does not copy by its bytes, so it has no
+// value read and no value write.
+struct EndsItself {
+    int value = 0;
+    constexpr ~EndsItself() {}
+};
+using Views = Keyed<HeapArray<View<int const>>, CheckBrand>;
+using Ending = Keyed<HeapArray<EndsItself>, CheckBrand>;
+using EndingLine = Keyed<FixedArray<EndsItself, 4>, CheckBrand>;
+static_assert(!HoldsNoBorrow<View<int const>> && PlainPayload<View<int const>> && !PlainPayload<EndsItself>);
+static_assert(CopiesPosition<Views>);
+static_assert(std::is_same_v<decltype(std::declval<Views const&>().read(std::size_t{0})), Option<View<int const>>>);
+static_assert(!CopiesPosition<Ending> && !CopiesPosition<EndingLine> && !CopiesIndex<EndingLine>);
+
+// The value writes put a value at a place of a holder that is not const.
+template <class Holder>
+concept WritesPosition = requires(Holder& holder) { holder.write(std::size_t{0}, 2); };
+template <class Holder>
+concept WritesIndex = requires(Holder& holder) { holder.write(index<0>(), 2); };
+template <class Holder>
+concept WritesMasked = requires(Holder& holder) { holder.write_masked(std::uint64_t{0}, 2); };
+static_assert(WritesPosition<Words> && !WritesPosition<Table> && !WritesPosition<Line>);
+static_assert(WritesIndex<Line> && !WritesIndex<Words> && !WritesIndex<Table>);
+static_assert(WritesMasked<Table> && !WritesMasked<Words> && !WritesMasked<Line>);
+static_assert(!WritesPosition<Words const> && !WritesIndex<Line const> && !WritesMasked<Table const>);
+template <class Holder, class Element>
+concept WritesElement = requires(Holder& holder, Element element) { holder.write(std::size_t{0}, element); };
+static_assert(WritesElement<Views, View<int const>> && !WritesElement<Ending, EndsItself>);
+
+// The proven indices of a holder of a FixedArray, as the array gives them.
+static_assert(std::is_same_v<decltype(Line::indices()), IndexRange<4>>);
+template <class Holder>
+concept GivesIndices = requires { Holder::indices(); };
+static_assert(GivesIndices<Line> && !GivesIndices<Words> && !GivesIndices<Table>);
+
 inline constexpr auto write_word = [](int& word) noexcept { word = 2; };
 using WriteWord = decltype(write_word);
 inline constexpr auto give_none = [] noexcept {};
@@ -198,6 +252,63 @@ static_assert(!LendsPosition<Words, AddressReachingBody> && !LendsPosition<Words
 static_assert(!LendsIndex<Line, AddressReachingBody> && !LendsIndex<Line, CallReachingBody>);
 static_assert(!LendsRun<Line, CallReachingRunBody>);
 
+// The read door of each kind lends the View of the const elements to a body,
+// also of a const holder.  A body that gives the View back, stores it outside
+// the door, reaches the holder or reaches an erased object does not compile,
+// so no View of the storage leaves the door.
+template <class Holder, class Body>
+concept LendsView = requires(Holder const& holder, Body const& body) { holder.with_view(body); };
+struct CountsRun final {
+    template <class Run>
+    [[nodiscard]] std::size_t operator()(Run run) const noexcept {
+        return run.size();
+    }
+};
+struct GivesRun final {
+    template <class Run>
+    [[nodiscard]] Run operator()(Run run) const noexcept {
+        return run;
+    }
+};
+struct StoresRun {
+    View<int const>& kept;
+    template <class Run>
+    void operator()(Run run) const noexcept {
+        kept = run;
+    }
+};
+template <class Reached>
+struct ReachingRunBody {
+    Reached reached;
+    template <class Run>
+    void operator()(Run /*run*/) const noexcept {}
+};
+static_assert(LendsView<Words, CountsRun> && LendsView<Table, CountsRun> && LendsView<Line, CountsRun>);
+static_assert(!LendsView<Words, GivesRun> && !LendsView<Line, GivesRun> && !LendsView<Table, GivesRun>);
+static_assert(!LendsView<Words, StoresRun> && !LendsView<Table, StoresRun>);
+static_assert(!LendsView<Words, ReachingRunBody<Words const&>> && !LendsView<Line, ReachingRunBody<Line const*>>);
+static_assert(LendsView<Words, ReachingRunBody<Table const&>> && LendsView<Line, ReachingRunBody<Words&>>);
+static_assert(!LendsView<Words, CallReachingRunBody> && !LendsView<Line, CallReachingRunBody>);
+// A body that writes its View into a holder of Views of a second class stores
+// a borrow outside the door, so the store gate refuses it.  A body that only
+// reads the second holder passes.
+struct WritesRunInto {
+    Views& views;
+    template <class Run>
+    void operator()(Run run) const noexcept {
+        views.write(0, run);
+    }
+};
+struct ReadsViewsCount {
+    Views const& views;
+    template <class Run>
+    [[nodiscard]] std::size_t operator()(Run run) const noexcept {
+        return run.size() + views.size();
+    }
+};
+static_assert(!LendsView<Words, WritesRunInto> && LendsView<Words, ReadsViewsCount>);
+static_assert(std::is_same_v<std::invoke_result_t<CountsRun const&, View<int const, 4>>, std::size_t>);
+
 // fill, replace and take belong to the two heap arrays.  take gives the array
 // back.
 template <class Holder>
@@ -214,7 +325,7 @@ static_assert(!Fills<Words const> && !Replaces<Words const, HeapArray<int>> && !
 static_assert(std::is_same_v<decltype(std::declval<Words&>().take()), HeapArray<int>>);
 static_assert(std::is_same_v<decltype(std::declval<Table&>().take()), MaskedArray<int>>);
 
-// A holder has no value door.
+// A holder has no set, no exchange and no update: its value write is write.
 template <class Holder>
 concept SetsElement = requires(Holder& holder) { holder.set(std::size_t{0}, 2); };
 template <class Holder>
@@ -241,6 +352,24 @@ static_assert(::foundation::transfer::Sendable<Words> && ::foundation::transfer:
     return third == 13 && line.at(index<0>()) == 1 && line.at(index<2>()) == 13 && line.size() == 4;
 }
 static_assert(writes_through_its_doors());
+
+// The value doors and the read door of a holder of a FixedArray work in a
+// constant evaluation.
+[[nodiscard]] consteval bool copies_through_its_value_doors() {
+    Line line{};
+    line.write(index<1>(), 5);
+    line.write(index<3>(), 7);
+    int const sum = line.with_view([](auto run) noexcept {
+        int total = 0;
+        for (int const element : run) {
+            total += element;
+        }
+        return total;
+    });
+    bool const has_last = line.read(std::size_t{3}).is_some_and([](int element) noexcept { return element == 7; });
+    return line.read(index<1>()) == 5 && has_last && line.read(std::size_t{4}).is_none() && sum == 12;
+}
+static_assert(copies_through_its_value_doors());
 
 // A holder of a FixedHeapArray.  The array does not move and has no default
 // value, so the holder has neither of the two first constructors.  It builds
