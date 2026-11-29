@@ -290,4 +290,10 @@ static_assert(!adds_checked<FloatBytes, Bytes> && !adds_checked<Bytes, FloatByte
 static_assert(divides<FloatBytes, FloatByteRate> && !divides<FloatBytes, ByteRate>);
 static_assert(!multiplies<FloatByteRate, FloatSeconds> && !multiplies<ByteRate, FloatSeconds>);
 
+// The word of a count of bytes and of a count of elements is std::uint64_t
+// on each platform of the tree.  A record that holds 64 bits of a count
+// takes the count type of this header with no second type.
+static_assert(std::is_same_v<decltype(ByteCount{0}.raw()), std::uint64_t>);
+static_assert(std::is_same_v<decltype(ElementCount{0}.raw()), std::uint64_t>);
+
 }  // namespace foundation::core::detail::quantity_checks
