@@ -207,6 +207,13 @@ struct alignas(64) Line final {
 // bytes round up to the alignment of the allocation.
 static_assert(slot_index_of_(0x0000000500000003ull) == 3 && slot_generation_of_(0x0000000500000003ull) == 5);
 static_assert(holds_value_(std::uint8_t{255}) && !holds_value_(std::uint8_t{0}) && !holds_value_(std::uint32_t{2}));
+
+// The word of the empty value of an Option of a key has an odd generation, as
+// each key has, and the largest index, which no key has.  So a door that
+// takes the generation zero for a key of a different map gives no value for
+// the empty value too.
+static_assert((slot_generation_of_(empty_slot_word_) & 1u) == 1u && slot_generation_of_(empty_slot_word_) != 0);
+static_assert(slot_index_of_(empty_slot_word_) == max_of<std::uint32_t>);
 static_assert(slot_map_layout_<std::uint8_t, std::uint8_t>(3).stack_offset == 4);
 static_assert(slot_map_layout_<std::uint8_t, std::uint8_t>(3).generation_offset == 4 + 12);
 static_assert(slot_map_layout_<std::uint8_t, std::uint8_t>(3).bytes == 20);

@@ -239,6 +239,16 @@ class SlotMap;
 template <class Element, class Generation, class Yield>
 class SlotCursor;
 
+namespace detail {
+
+// The word of the empty value of an Option of a key: each bit.  Its index is
+// 0xFFFFFFFF, which is above the index of each key.  Its generation is odd,
+// as the generation of each key is, so no door reads it as a key of the
+// generation zero.
+inline constexpr std::uint64_t empty_slot_word_ = max_of<std::uint64_t>;
+
+}  // namespace detail
+
 // The key of a value of a SlotMap of the domain Tag and the brand Brand: the
 // identity of the map and the word of the slot (the identity of a map, the
 // keys).  Only a map and the cursor of its keys build one.  The seal makes
@@ -246,6 +256,17 @@ class SlotCursor;
 // The invariant: the identity is the identity of the map that gave the key,
 // the index of the word is below the used slots of that map, and the
 // generation of the word is odd.
+//
+// Generation of a key
+//   Four places build a key, and each one gives it an odd generation.
+//   insert gives the generation of a free slot plus one, and a free slot has
+//   an even generation: zero at its first value, and an odd generation plus
+//   one after a remove.  A slot that retired holds zero and takes no insert.
+//   The cursor of keys() gives a key only at a slot with an odd generation.
+//   admit gives a key only for a word with an odd generation.  The empty
+//   value of an Option holds the word of each bit.  So no key has the
+//   generation zero, and no key has the generation of a free slot or of a
+//   retired slot.
 template <class Tag, ::foundation::brand::IsBrand Brand>
 class SlotKey final {
     SlotMapIdentity map_{};
@@ -273,17 +294,17 @@ public:
 };
 
 // The empty value of an Option of a SlotKey: the identity that no map holds
-// and the word of each bit.  No key has that word, because the index of a key
-// is below 0xFFFFFFFF.  No map has that identity, so the empty value is the
-// key of no map, also not of a map with no slots.
+// and the word of each bit (empty_slot_word_).  No key has that word, because
+// the index of a key is below 0xFFFFFFFF.  No map has that identity, so the
+// empty value is the key of no map, also not of a map with no slots.
 template <class Tag, ::foundation::brand::IsBrand Brand>
 struct niche<SlotKey<Tag, Brand>> {
     [[nodiscard]] static constexpr SlotKey<Tag, Brand> empty(niche_key<SlotKey<Tag, Brand>> const&) noexcept {
-        return SlotKey<Tag, Brand>{SlotMapIdentity::of_no_map(), SlotWord<Tag, Brand>{max_of<std::uint64_t>}};
+        return SlotKey<Tag, Brand>{SlotMapIdentity::of_no_map(), SlotWord<Tag, Brand>{detail::empty_slot_word_}};
     }
     [[nodiscard]] static constexpr bool is_empty(niche_key<SlotKey<Tag, Brand>> const&,
                                                  SlotKey<Tag, Brand> const& key) noexcept {
-        return key.word_.raw() == max_of<std::uint64_t>;
+        return key.word_.raw() == detail::empty_slot_word_;
     }
 };
 

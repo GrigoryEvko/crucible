@@ -164,6 +164,59 @@ void test_generation_wrap_retires_the_slot() {
     CRUCIBLE_FATAL_INVARIANT(index_of(again) == 1 && generation_of(again) == 3);
 }
 
+// True when the generation of key is odd, so it is not zero.
+template <class Key>
+[[nodiscard]] bool has_odd_generation(Key key) noexcept {
+    return (generation_of(key) & 1u) == 1u;
+}
+
+// Each door that gives a key gives it an odd generation: insert, the walk of
+// keys() and admit.  The map has a generation of 8 bits, so the test gets to
+// each state of a slot.  The first slot retired at the wrap and holds the
+// generation zero.  The second slot holds a value with the generation 3.
+// The third slot is free with the generation 2.  No value took the fourth
+// slot.  The check file of the header pins the odd generation of the empty
+// value of an Option of a key.
+void test_each_key_has_an_odd_generation() {
+    auto map = mint_slot_map<int, HandleTag, std::uint8_t>(kAlloc, Capacity{4});
+    using Key = decltype(map)::key_type;
+    using Word = Key::word_type;
+    for (int turn = 0; turn < 128; ++turn) {
+        Key const key = map.insert(turn).expect("the first slot is free");
+        CRUCIBLE_FATAL_INVARIANT(index_of(key) == 0 && has_odd_generation(key));
+        static_cast<void>(map.remove(key).expect("the key is live"));
+    }
+    Key const early = map.insert(1).expect("the second slot is free");
+    CRUCIBLE_FATAL_INVARIANT(index_of(early) == 1 && has_odd_generation(early));
+    static_cast<void>(map.remove(early).expect("the key is live"));
+    Key const live = map.insert(2).expect("the second slot is free again");
+    CRUCIBLE_FATAL_INVARIANT(index_of(live) == 1 && generation_of(live) == 3);
+    Key const freed = map.insert(3).expect("the third slot is free");
+    CRUCIBLE_FATAL_INVARIANT(index_of(freed) == 2 && has_odd_generation(freed));
+    static_cast<void>(map.remove(freed).expect("the key is live"));
+    // The walk passes the retired slot and the free slot.
+    std::size_t walked = 0;
+    for (Key const key : map.keys()) {
+        CRUCIBLE_FATAL_INVARIANT(has_odd_generation(key) && key == live);
+        ++walked;
+    }
+    CRUCIBLE_FATAL_INVARIANT(walked == 1);
+    // admit takes each word of the four indexes and of each generation of 8
+    // bits and of one more bit.  It gives a key only for the word of the live
+    // value: not for the zero of the retired slot, and not for the even
+    // generation of the free slot.
+    std::size_t admitted = 0;
+    for (std::uint64_t index = 0; index < 4; ++index) {
+        for (std::uint64_t generation = 0; generation < 512; ++generation) {
+            for (Key const key : map.admit(Word{(generation << 32) | index})) {
+                CRUCIBLE_FATAL_INVARIANT(has_odd_generation(key) && key == live);
+                ++admitted;
+            }
+        }
+    }
+    CRUCIBLE_FATAL_INVARIANT(admitted == 1 && map.size() == 1);
+}
+
 // The walk gives each value, and keys() each key, in the order of the slots,
 // and both pass the free slots.
 void test_walk_in_slot_order() {
@@ -565,6 +618,7 @@ int main() {
     test_linear_values();
     test_admitted_words();
     test_generation_wrap_retires_the_slot();
+    test_each_key_has_an_odd_generation();
     test_walk_in_slot_order();
     test_ref_survives_inserts();
     test_over_aligned_values();
