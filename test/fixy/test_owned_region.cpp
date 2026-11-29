@@ -98,10 +98,19 @@ void test_compile_time_properties() {
 
     // The split relation is generated rather than written out, so these
     // three widths stand in for any N.
-    static_assert(can_split_into_pack_v<DataA, Slice<DataA, 0>, Slice<DataA, 1>>);
-    static_assert(can_split_into_pack_v<DataA, Slice<DataA, 0>, Slice<DataA, 1>, Slice<DataA, 2>, Slice<DataA, 3>>);
-    static_assert(can_split_into_pack_v<DataA, Slice<DataA, 0>, Slice<DataA, 1>, Slice<DataA, 2>, Slice<DataA, 3>,
-                                        Slice<DataA, 4>, Slice<DataA, 5>, Slice<DataA, 6>, Slice<DataA, 7>>);
+    static_assert(can_split_into_pack_v<DataA, Slice<DataA, 0, 2>, Slice<DataA, 1, 2>>);
+    static_assert(
+        can_split_into_pack_v<DataA, Slice<DataA, 0, 4>, Slice<DataA, 1, 4>, Slice<DataA, 2, 4>, Slice<DataA, 3, 4>>);
+    static_assert(
+        can_split_into_pack_v<DataA, Slice<DataA, 0, 8>, Slice<DataA, 1, 8>, Slice<DataA, 2, 8>, Slice<DataA, 3, 8>,
+                              Slice<DataA, 4, 8>, Slice<DataA, 5, 8>, Slice<DataA, 6, 8>, Slice<DataA, 7, 8>>);
+
+    // A part of the shards of a split is no split of the parent: the first
+    // shard alone, a prefix, and a shard with an index past the count.
+    static_assert(!can_split_into_pack_v<DataA, Slice<DataA, 0, 2>>);
+    static_assert(!can_split_into_pack_v<DataA, Slice<DataA, 0, 4>, Slice<DataA, 1, 4>>);
+    static_assert(!can_split_into_pack_v<DataA, Slice<DataA, 0, 2>, Slice<DataA, 2, 2>>);
+    static_assert(!can_split_into_pack_v<DataA, Slice<DataA, 0, 2>, Slice<DataA, 1, 3>>);
 
     // The detection surface, with the cv-ref strip, and the two
     // extractors.

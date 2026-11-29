@@ -30,23 +30,29 @@ static_assert(!::foundation::core::HoldsNoBorrow<PinnedRegion>);
 static_assert(std::is_move_constructible_v<OwnedRegion<int, detail::owned_region_test_tag>>);
 static_assert(std::is_nothrow_move_constructible_v<OwnedRegion<int, detail::owned_region_test_tag>>);
 
-static_assert(sizeof(Slice<detail::owned_region_test_tag, 0>) == 1);
-static_assert(std::is_trivially_destructible_v<Slice<detail::owned_region_test_tag, 0>>);
-static_assert(std::is_empty_v<Slice<detail::owned_region_test_tag, 0>>);
-static_assert(!std::is_same_v<Slice<detail::owned_region_test_tag, 0>, Slice<detail::owned_region_test_tag, 1>>);
-static_assert(std::is_same_v<Slice<detail::owned_region_test_tag, 5>::parent_type, detail::owned_region_test_tag>);
-static_assert(Slice<detail::owned_region_test_tag, 5>::index == 5);
-static_assert(::foundation::permissions::has_permission_row(^^Slice<detail::owned_region_test_tag, 3>),
+static_assert(sizeof(Slice<detail::owned_region_test_tag, 0, 1>) == 1);
+static_assert(std::is_trivially_destructible_v<Slice<detail::owned_region_test_tag, 0, 1>>);
+static_assert(std::is_empty_v<Slice<detail::owned_region_test_tag, 0, 1>>);
+static_assert(!std::is_same_v<Slice<detail::owned_region_test_tag, 0, 2>, Slice<detail::owned_region_test_tag, 1, 2>>);
+static_assert(!std::is_same_v<Slice<detail::owned_region_test_tag, 0, 2>, Slice<detail::owned_region_test_tag, 0, 3>>,
+              "the count of the split is a part of the type of a shard");
+static_assert(std::is_same_v<Slice<detail::owned_region_test_tag, 5, 8>::parent_type, detail::owned_region_test_tag>);
+static_assert(Slice<detail::owned_region_test_tag, 5, 8>::index == 5);
+static_assert(Slice<detail::owned_region_test_tag, 5, 8>::count == 8);
+static_assert(::foundation::permissions::has_permission_row(^^Slice<detail::owned_region_test_tag, 3, 4>),
               "a shard has its parent's row");
 
-static_assert(
-    ::foundation::permissions::can_split_into_pack_v<
-        detail::owned_region_test_tag, Slice<detail::owned_region_test_tag, 0>, Slice<detail::owned_region_test_tag, 1>,
-        Slice<detail::owned_region_test_tag, 2>, Slice<detail::owned_region_test_tag, 3>>,
-    "Slice<Parent, 0..N-1> must auto-specialize can_split_into_pack");
+static_assert(::foundation::permissions::can_split_into_pack_v<
+                  detail::owned_region_test_tag, Slice<detail::owned_region_test_tag, 0, 4>,
+                  Slice<detail::owned_region_test_tag, 1, 4>, Slice<detail::owned_region_test_tag, 2, 4>,
+                  Slice<detail::owned_region_test_tag, 3, 4>>,
+              "Slice<Parent, 0..N-1, N> must auto-specialize can_split_into_pack");
 static_assert(::foundation::permissions::well_authored_split_pack_v<detail::owned_region_test_tag,
-                                                                    Slice<detail::owned_region_test_tag, 0>>,
-              "Slice<Parent, 0..N-1> must ship the authoring witness beside the manifest");
+                                                                    Slice<detail::owned_region_test_tag, 0, 1>>,
+              "Slice<Parent, 0..N-1, N> must ship the authoring witness beside the manifest");
+static_assert(!::foundation::permissions::well_authored_split_pack_v<detail::owned_region_test_tag,
+                                                                     Slice<detail::owned_region_test_tag, 0, 2>>,
+              "one shard of a split of two is no split of the parent");
 
 namespace detail::owned_region_self_test {
 

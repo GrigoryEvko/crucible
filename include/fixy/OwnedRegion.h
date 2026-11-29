@@ -72,16 +72,22 @@ namespace fixy {
 // split's shards.
 struct Unsplit {};
 
-// SplitName is the third parameter because a shard has to say which
+// Count is the number of shards of the split that cut the shard.  A set of
+// shards is a split of the parent only when it holds each index from 0 to
+// Count - 1.  So one shard of a split of two does not combine into the
+// parent while the other shard lives.
+//
+// SplitName is a parameter because a shard has to say which
 // split cut it.  Two splits are two names, so their shards are two
 // types, and a tuple that takes one shard from each does not satisfy
 // recombine.  The receipt alone cannot say this: nothing in a tuple of
 // shards would contradict it.
-template <typename Parent, std::size_t I, typename SplitName = Unsplit>
+template <typename Parent, std::size_t I, std::size_t Count, typename SplitName = Unsplit>
 struct Slice {
     using parent_type = Parent;
     using split_name_type = SplitName;
     static constexpr std::size_t index = I;
+    static constexpr std::size_t count = Count;
 };
 
 namespace detail {
@@ -205,7 +211,7 @@ struct split_parts_for_;
 template <typename T, typename Tag, typename Brand, typename SplitName, std::size_t... Is>
 struct split_parts_for_<T, Tag, Brand, SplitName, std::index_sequence<Is...>> {
     using type = SplitParts<Disjoint<Tag, Brand, SplitName, sizeof...(Is)>,
-                            std::tuple<OwnedRegion<T, Slice<Tag, Is, SplitName>, Brand>...>>;
+                            std::tuple<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>>;
 };
 
 template <typename T, typename Tag, typename Brand, typename SplitName, std::size_t N>
@@ -231,12 +237,18 @@ template <std::size_t N, typename... Never, typename T, typename Tag, typename B
 
 namespace foundation::permissions {
 
-template <typename Parent, typename SplitName, std::size_t... Is>
-struct can_split_into_pack<Parent, ::fixy::Slice<Parent, Is, SplitName>...> : std::true_type {};
+// The shards of one split are the children of the parent: each shard names
+// the count of the split, the pack holds that count of shards, and each index
+// is below the count.  The mints refuse a pack that names one shard two
+// times, so the pack holds each index from 0 to Count - 1.
+template <typename Parent, typename SplitName, std::size_t Count, std::size_t... Is>
+    requires(Count == sizeof...(Is) && ((Is < Count) && ...))
+struct can_split_into_pack<Parent, ::fixy::Slice<Parent, Is, Count, SplitName>...> : std::true_type {};
 
 // Specialize this witness in lockstep with the specialization above.
-template <typename Parent, typename SplitName, std::size_t... Is>
-struct has_split_pack_authoring_witness<Parent, ::fixy::Slice<Parent, Is, SplitName>...> : std::true_type {};
+template <typename Parent, typename SplitName, std::size_t Count, std::size_t... Is>
+    requires(Count == sizeof...(Is) && ((Is < Count) && ...))
+struct has_split_pack_authoring_witness<Parent, ::fixy::Slice<Parent, Is, Count, SplitName>...> : std::true_type {};
 
 }  // namespace foundation::permissions
 
@@ -465,7 +477,7 @@ public:
     template <typename SplitName, std::size_t... Is>
     [[nodiscard]] static OwnedRegion
     recombine(Disjoint<Tag, Brand, SplitName, sizeof...(Is)>&& witness,
-              std::tuple<OwnedRegion<T, Slice<Tag, Is, SplitName>, Brand>...>&& shards) noexcept {
+              std::tuple<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>&& shards) noexcept {
         static_assert(sizeof...(Is) > 0, "recombine() needs at least one shard.");
         // The receipt is spent by being taken by rvalue and named here.
         // It carries no bytes, so there is nothing else to consume.
@@ -853,13 +865,13 @@ auto OwnedRegion<T, Tag, Brand>::split_into_impl_(std::index_sequence<Is...>) &&
 
     // The binding pack holds one token for each shard, in the order of Is.
     auto [... sub_perms] =
-        ::foundation::permissions::mint_permission_split_n<Slice<Tag, Is, SplitName>...>(std::move(perm_));
+        ::foundation::permissions::mint_permission_split_n<Slice<Tag, Is, N, SplitName>...>(std::move(perm_));
 
-    using Shards = std::tuple<OwnedRegion<T, Slice<Tag, Is, SplitName>, Brand>...>;
+    using Shards = std::tuple<OwnedRegion<T, Slice<Tag, Is, N, SplitName>, Brand>...>;
     using Witness = Disjoint<Tag, Brand, SplitName, N>;
     return SplitParts<Witness, Shards>{
         Witness{detail::split_mint_t{}},
-        Shards{OwnedRegion<T, Slice<Tag, Is, SplitName>, Brand>{
+        Shards{OwnedRegion<T, Slice<Tag, Is, N, SplitName>, Brand>{
             base + detail::shard_start(total, N, Is),
             detail::shard_start(total, N, Is + 1) - detail::shard_start(total, N, Is), std::move(sub_perms)}...}};
 }

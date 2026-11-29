@@ -8662,13 +8662,13 @@ fixy_neg_compile_test(neg_spawn_mint_parallel_for_no_coupling
 # names a region.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_consumes_shard
   "static assertion failed: a body that consumes its shard must be refused"
-  "is_nothrow_invocable_v<Body&, typename fixy::spawn::detail::shard_run<T, fixy::Slice<Whole, 0, fixy::Unsplit>, is_const_v<T> >::type, fixy::spawn::ShardPlace<N>, const decltype\\(fixy::spawn::detail::run_of_input_\\(.*\\)&\\.\\.\\.> \\[with Body = <unnamed>::ConsumingBody")
+  "is_nothrow_invocable_v<Body&, typename fixy::spawn::detail::shard_run<T, fixy::Slice<Whole, 0, N, fixy::Unsplit>, is_const_v<T> >::type, fixy::spawn::ShardPlace<N>, const decltype\\(fixy::spawn::detail::run_of_input_\\(.*\\)&\\.\\.\\.> \\[with Body = <unnamed>::ConsumingBody")
 # The body of the old form takes the region of its shard by reference, and
 # the gate refuses it: a body that held the region could open a second door
 # of its run.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_takes_region
   "no matching function for call to .mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 2>\\(.*RegionBody\\)"
-  "is_nothrow_invocable_v<Body&, typename fixy::spawn::detail::shard_run<T, fixy::Slice<Whole, 0, fixy::Unsplit>, is_const_v<T> >::type, fixy::spawn::ShardPlace<N>, const decltype\\(fixy::spawn::detail::run_of_input_\\(.*\\)&\\.\\.\\.> \\[with Body = <unnamed>::RegionBody")
+  "is_nothrow_invocable_v<Body&, typename fixy::spawn::detail::shard_run<T, fixy::Slice<Whole, 0, N, fixy::Unsplit>, is_const_v<T> >::type, fixy::spawn::ShardPlace<N>, const decltype\\(fixy::spawn::detail::run_of_input_\\(.*\\)&\\.\\.\\.> \\[with Body = <unnamed>::RegionBody")
 
 # The fan-out of mint_parallel_for is a private member of
 # ParallelForRunner, and the mint is its only friend: no other scope calls
@@ -8911,7 +8911,7 @@ fixy_neg_compile_test(neg_disjoint_recombine_without_receipt
 fixy_neg_compile_test(neg_disjoint_receipt_from_another_split
   "no matching function for call to .fixy::OwnedRegion<int, \\{anonymous\\}::Buffer, foundation::permissions::<lambda\\(\\)> >::recombine\\("
   "fixy::Disjoint<\\{anonymous\\}::Buffer, foundation::permissions::<lambda\\(\\)>, fixy::<lambda\\(\\)>, 2>"
-  "std::tuple<fixy::OwnedRegion<T, fixy::Slice<Tag, Is, SplitName>, Brand>\\.\\.\\.>&&")
+  "std::tuple<fixy::OwnedRegion<T, fixy::Slice<Tag, Is, sizeof\\.\\.\\. \\(Is\\), SplitName>, Brand>\\.\\.\\.>&&")
 
 # One split authorizes one rebuild.
 fixy_neg_compile_test(neg_disjoint_receipt_copied
@@ -8924,6 +8924,17 @@ fixy_neg_compile_test(neg_disjoint_receipt_copied
 fixy_neg_compile_test(neg_disjoint_split_refuses_spelled_name
   "static assertion failed: mint_split<N>\\(region\\) takes one template argument"
   "Never = \\{\\{anonymous\\}::HeldName\\}")
+
+# A shard names the count of its split.  One shard of a split of two does
+# not combine into the parent, and a split does not give one shard of two.
+fixy_neg_compile_test(neg_slice_combine_of_the_first_shard_alone
+  "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.>\\(Permission<Children>&&\\.\\.\\.\\) requires can_split_into_pack"
+  "static assertion failed: has_split_pack_authoring_witness<Parent, Children\\.\\.\\.> missing for combine_n"
+  "Parent = .anonymous.::Whole. Args = .Permission<fixy::Slice<.anonymous.::Whole, 0, 2, .anonymous.::Name>, ")
+fixy_neg_compile_test(neg_slice_split_into_a_part_of_the_shards
+  "static assertion failed: mint_permission_split_n<Children\\.\\.\\.>\\(Permission<In>&&\\) requires can_split_into_pack"
+  "static assertion failed: has_split_pack_authoring_witness<In, Children\\.\\.\\.> missing"
+  "can_split_into_pack_v<.anonymous.::Whole, fixy::Slice<.anonymous.::Whole, 0, 2, .anonymous.::Name> >. evaluates to false")
 
 # ── The row hash reaches every wrapper ────────────────────────────────
 #

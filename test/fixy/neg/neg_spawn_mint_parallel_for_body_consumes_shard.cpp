@@ -24,7 +24,7 @@ using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc
 // shard's brand is the region's, so the body is written generic over it.
 struct ConsumingBody {
     template <class Brand, class Place>
-    void operator()(fixy::OwnedRegion<int, fixy::Slice<RegionWhole, 0>, Brand>&&, Place) const noexcept {}
+    void operator()(fixy::OwnedRegion<int, fixy::Slice<RegionWhole, 0, 2>, Brand>&&, Place) const noexcept {}
 };
 using RegionBrand = ::foundation::brand::DefaultBrand;
 }  // namespace

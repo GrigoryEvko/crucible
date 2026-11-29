@@ -668,8 +668,8 @@ public:
 template <std::size_t N, typename Ctx, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
 concept CtxFitsParallelFor = (N > 0) && eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
                           && perm::CtxAdmitsPermission<Whole, Ctx> && (ReadInputBeside<Inputs, Whole> && ...)
-                          && std::is_nothrow_invocable_v<Body&, shard_run_t<T, ::fixy::Slice<Whole, 0>>, ShardPlace<N>,
-                                                         read_run_t<Inputs> const&...>
+                          && std::is_nothrow_invocable_v<Body&, shard_run_t<T, ::fixy::Slice<Whole, 0, N>>,
+                                                         ShardPlace<N>, read_run_t<Inputs> const&...>
                           && (N == 1 || std::is_copy_constructible_v<Body>);
 
 // The gate of the door of a test (design note 5).  The context passes the
