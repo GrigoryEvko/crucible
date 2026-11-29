@@ -15,7 +15,9 @@
 //                       reference of HeapBitSet
 //   raw slot table      the generational table of the slotmap crate of Rust:
 //                       an odd generation marks a value, and a key holds the
-//                       index and the generation.  The reference of SlotMap
+//                       index and the generation.  The reference of SlotMap.
+//                       A second row of get reads keys of 16 bytes, the size
+//                       of a key of a SlotMap, and compares no identity
 //   raw small vector    the push_back of llvm::SmallVector: a pointer to the
 //                       first element, one compare with the capacity, and a
 //                       growth that doubles the storage.  The reference of
@@ -986,6 +988,34 @@ struct FloorReports final {
     };
 }
 
+// A key of the raw slot table in 16 bytes: the word of the key and one more
+// word, so the key has the size of a key of a SlotMap.
+struct RawWideKey final {
+    std::uint64_t unused = 0;
+    std::uint64_t word = 0;
+};
+
+// get of the raw slot table with keys of 16 bytes.  The key array has the
+// size of the key array of the SlotMap rows, and the table compares no
+// identity.  So the row tells the cost of the size of the key apart from the
+// cost of the compare of the identity.
+[[gnu::noinline]] bench::Report measure_raw_slots_wide_keys(Positions const& positions) noexcept {
+    RawSlotTable table{static_cast<std::uint32_t>(kOperations)};
+    RawWideKey keys[kOperations] = {};
+    for (std::size_t index = 0; index < kOperations; ++index) {
+        keys[index].word = table.insert(static_cast<std::uint32_t>(index));
+    }
+    return bench::run("raw slot table get, keys of 16 bytes", [&] {
+        std::uint32_t sum = 0;
+        for (fixy::Index<kOperations> const position : positions) {
+            if (std::uint32_t const* const found = table.get(keys[position.raw()].word)) {
+                sum += *found;
+            }
+        }
+        bench::do_not_optimize(sum);
+    });
+}
+
 [[gnu::noinline]] ListReports measure_raw_lists() noexcept {
     return ListReports{
         .inline_appends = bench::run("raw small vector inline appends",
@@ -1040,9 +1070,12 @@ int main() {
                     .reference = Row{"raw heap bitmap test", raw_bits.heap_test}});
 
     SlotReports const raw_slots = measure_raw_slots(positions);
+    bench::Report const raw_wide_get = measure_raw_slots_wide_keys(positions);
     SlotReports const slots = measure_slot_map(positions);
     print_pair(Pair{.container = Row{"SlotMap get, 4096 keys", slots.get},
                     .reference = Row{"raw slot table get", raw_slots.get}});
+    print_pair(Pair{.container = Row{"SlotMap get, 4096 keys", slots.get},
+                    .reference = Row{"raw slot table get, keys of 16 bytes", raw_wide_get}});
     print_pair(Pair{.container = Row{"SlotMap remove and insert, 4096 pairs", slots.remove_insert},
                     .reference = Row{"raw slot table remove and insert", raw_slots.remove_insert}});
 

@@ -57,7 +57,16 @@ static_assert(sizeof(Option<HandleKey>) == sizeof(HandleKey));
 static_assert(sizeof(HandleWord) == sizeof(std::uint64_t) && sizeof(Option<HandleWord>) == sizeof(std::uint64_t));
 static_assert(std::is_same_v<HandleKey::word_type, HandleWord>);
 static_assert(sizeof(SlotMapIdentity) == sizeof(std::uint64_t) && std::is_trivially_copyable_v<SlotMapIdentity>);
-static_assert(SlotMapIdentity{} == SlotMapIdentity{} && !(SlotMapIdentity::of_no_map() == SlotMapIdentity{}));
+static_assert(SlotMapIdentity{} == SlotMapIdentity{});
+
+// No map holds the identity of_no_map(), the largest word, which the empty
+// value of an Option of a key holds.  A map with no slots holds zero.  Each
+// other map holds one word of the identity counter of the process, which
+// starts at first_identity_word and takes one more for each mint
+// (foundation/core/Atomic.h).  The counter gets to the largest word only
+// after 2^64 mints, and no mint tests that limit.
+static_assert(!(SlotMapIdentity::of_no_map() == SlotMapIdentity{}));
+static_assert(first_identity_word == 1 && first_identity_word < max_of<std::uint64_t>);
 static_assert(sizeof(HandleMap<int>) == 3 * sizeof(void*) + 4 * sizeof(std::uint32_t) + sizeof(SlotMapIdentity));
 
 // Only a map builds a key: no word, no number, no pair of words and no
