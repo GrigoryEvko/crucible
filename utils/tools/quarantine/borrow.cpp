@@ -109,9 +109,12 @@
 //     parameter to the sum, an arm that a function of a different unit or a
 //     parameter of the caller gives, a receiver behind a call, such as the
 //     operator-> of a Box, and a Ref that the body of the arm makes give no
-//     finding.  The control control-known-gaps of utils/plants/borrow-match/ pins
-//     each of them.  The owning storage of a sum
-//     (foundation/core/Choice.h) counts the borrow matches that lend its
+//     finding of this rule.  The control control-known-gaps of
+//     utils/plants/borrow-match/ pins each of them.  An arm that ends the Box of
+//     a receiver behind its operator-> is a finding of the kind stale-borrow of
+//     the rule view-escape: the match reads a borrow of the Box after its end
+//     (the unit receiver of the plant plant-stale-borrows).  The owning storage
+//     of a sum (foundation/core/Choice.h) counts the borrow matches that lend its
 //     payload, and a write of the sum while a match lends the payload ends the
 //     process, in each build.  A cursor counts no lend, so an owning Option has
 //     no loop, and the limits of the body of a loop over a niche or a plain
