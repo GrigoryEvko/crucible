@@ -230,6 +230,13 @@ struct region_gates_ {
     region(region_modifiers<Modifiers...> /*list*/) noexcept {
         return {};
     }
+
+    template <typename Ctx, typename Prot, typename Share, typename Kind, ::fixy::os::RightSet Held,
+              typename... Modifiers>
+    [[nodiscard]] static constexpr std::bool_constant<CtxFitsFileRegionMint<Ctx, Prot, Share, Kind, Held, Modifiers...>>
+    file_region(region_modifiers<Modifiers...> /*list*/) noexcept {
+        return {};
+    }
 };
 
 // The gate of the region door, read over the modifier list of a pack.  A
@@ -259,10 +266,7 @@ map_foreign_region_with_(region_modifiers<Modifiers...>, Ctx const& ctx, Owner c
 // The gate of the map of a file, read over the modifier list of a pack, as
 // RegionMintAdmits reads the gate of a region.
 template <typename Ctx, typename Prot, typename Share, typename Kind, ::fixy::os::RightSet Held, typename List>
-inline constexpr bool file_region_mint_admits_v = false;
-template <typename Ctx, typename Prot, typename Share, typename Kind, ::fixy::os::RightSet Held, typename... Modifiers>
-inline constexpr bool file_region_mint_admits_v<Ctx, Prot, Share, Kind, Held, region_modifiers<Modifiers...>> =
-    CtxFitsFileRegionMint<Ctx, Prot, Share, Kind, Held, Modifiers...>;
+concept FileRegionMintAdmits = decltype(region_gates_::file_region<Ctx, Prot, Share, Kind, Held>(List{}))::value;
 
 // The Linear of the region of a map, or the error of the map.  The region
 // holds an address, so the step takes it through CRUCIBLE_TRY and not a
@@ -316,8 +320,8 @@ concept CtxFitsFileMmapMint =
     && SealedMapIsShared<Kind, detail::primary_share_of_t<Atoms...>>
     && SharedFileMapIsLicensed<Kind, detail::primary_share_of_t<Atoms...>, std::remove_cvref_t<Atoms>...>
     && PrivateFileMapIsLicensed<Kind, detail::primary_share_of_t<Atoms...>, std::remove_cvref_t<Atoms>...>
-    && detail::file_region_mint_admits_v<Ctx, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>, Kind,
-                                         Held, detail::region_modifiers_t<Atoms...>>;
+    && detail::FileRegionMintAdmits<Ctx, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>, Kind, Held,
+                                    detail::region_modifiers_t<Atoms...>>;
 
 // The advice tags lift nothing, so these two gates name the row the
 // madvise call itself needs rather than deriving it.  Both calls reach

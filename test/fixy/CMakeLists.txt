@@ -6932,7 +6932,7 @@ fixy_neg_compile_test(neg_os_mmap_ctx_lacks_io
 fixy_neg_compile_test(neg_os_mmap_file_lacks_map_right
   "no matching function for call to .mint_mmap<\\{anonymous\\}::ReadOnly, \\{anonymous\\}::Shared, \\{anonymous\\}::Faults>\\(\\{anonymous\\}::IoBlockCtx&, "
   "required for the satisfaction of .CtxFitsFileMmapMint<Ctx, Kind, Rights, Atoms ...>."
-  "the expression .file_region_mint_admits_v<Ctx, ")
+  "required for the satisfaction of .FileRegionMintAdmits<Ctx, ")
 
 # The gate of mint_mmap reads the gate of the region door through a member
 # of a class that is not a template, and the return type of the member is
@@ -6941,6 +6941,9 @@ fixy_neg_compile_test(neg_os_mmap_file_lacks_map_right
 # language refuses it.
 fixy_neg_compile_test(neg_os_mmap_forged_region_gate
   "error: template-id .region<\\{anonymous\\}::IoBlockCtx, fixy::mmap::prot::Exec, fixy::mmap::share::Anonymous>. for .constexpr std::true_type fixy::mmap::detail::region_gates_::region\\("
+  "does not match any template declaration")
+fixy_neg_compile_test(neg_os_mmap_forged_file_region_gate
+  "error: template-id .file_region<\\{anonymous\\}::IoBlockCtx, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Shared, fixy::os::kind::File, fixy::os::RightSet::write>. for .constexpr std::true_type fixy::mmap::detail::region_gates_::file_region\\("
   "does not match any template declaration")
 
 # A shared map of a regular file can fault past an end that another process
