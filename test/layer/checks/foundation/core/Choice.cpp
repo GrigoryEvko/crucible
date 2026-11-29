@@ -2429,7 +2429,7 @@ static_assert(doors_are_pinned<12, door_count<ResultSlot<std::uint64_t, Code>>()
               "a new door of the Result slot: test it below, then pin the count");
 static_assert(doors_are_pinned<51, door_count<Option<std::uint64_t>>()>,
               "a new door of Option: test it below, then pin the count");
-static_assert(doors_are_pinned<48, door_count<Result<std::uint64_t, Code>>()>,
+static_assert(doors_are_pinned<49, door_count<Result<std::uint64_t, Code>>()>,
               "a new door of Result: test it below, then pin the count");
 static_assert(doors_are_pinned<32, door_count<OneOf<std::uint32_t, Code>>()>,
               "a new door of OneOf: test it below, then pin the count");

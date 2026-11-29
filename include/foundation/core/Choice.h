@@ -1967,16 +1967,18 @@ concept ResultFrameCallables =
     && std::is_nothrow_invocable_v<OnErr&&, RefMut<E, Brand>>
     && std::same_as<std::invoke_result_t<OnOk&&, RefMut<T, Brand>>, std::invoke_result_t<OnErr&&, RefMut<E, Brand>>>;
 
-// The arms of the frame door of a Result: callables of ResultFrameCallables
-// that hold no linear value by value (ArmsHoldNoLinearValue).
-template <class T, class E, class OnOk, class OnErr, class Brand>
-concept ResultFrameArms = ResultFrameCallables<T, E, OnOk, OnErr, Brand> && ArmsHoldNoLinearValue<OnOk, OnErr>
-                       && ArmsStoreNoBorrowOutside<OnOk, OnErr>;
+// The gates of the frame door of a Result: a value and an error that are
+// droppable, and arms that pass the gates (ArmsFrameGates).  They read no
+// call of an arm.
+template <class T, class E, class OnOk, class OnErr>
+concept ResultFrameGates = DroppablePayload<T> && DroppablePayload<E> && ArmsFrameGates<OnOk, OnErr>;
 
-// Callables of ResultFrameCallables of which one holds a linear value by
-// value: the linear twin of the frame door binds to them.
+// The arms of the frame door of a Result: arms that pass the gates, are
+// callables of ResultFrameCallables, and give a result that leaves the frame
+// (FrameResult).  The gates come first, as in OptionFrameArms.
 template <class T, class E, class OnOk, class OnErr, class Brand>
-concept LinearResultFrameArms = (!ArmsHoldNoLinearValue<OnOk, OnErr>) && ResultFrameCallables<T, E, OnOk, OnErr, Brand>;
+concept ResultFrameArms = ResultFrameGates<T, E, OnOk, OnErr> && ResultFrameCallables<T, E, OnOk, OnErr, Brand>
+                       && FrameResult<std::invoke_result_t<OnErr&&, RefMut<E, Brand>>, Brand>;
 
 template <ChoicePayload T>
 class [[nodiscard]][[= equal_parts{}]][[= ::foundation::linear::linear_when<HoldsLinearAlternative<T>>]]
@@ -3766,8 +3768,7 @@ public:
     // Result, and an owning Result counts the lend (the lend count).  One
     // branch.
     template <class OnOk, class OnErr, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && ResultFrameArms<T, E, OnOk, OnErr, Fresh>
-             && FrameResult<std::invoke_result_t<OnErr&&, RefMut<E, Fresh>>, Fresh>
+        requires NamesNoArgument<Refused...> && ResultFrameArms<T, E, OnOk, OnErr, Fresh>
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<OnErr&&, RefMut<E, Fresh>>
         with_mut(OnOk&& on_ok, OnErr&& on_err) & noexcept {
         [[maybe_unused]] auto const lend = slot_.lend_();
@@ -3776,18 +3777,26 @@ public:
         return static_cast<OnOk&&>(on_ok)(RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.value_()});
     }
 
-    // Arms whose result holds a borrow or names the brand of the frame bind
-    // to this overload, so the refusal gives its reason.
+    // Arms that pass the gates and are no arms of the door bind to this
+    // overload, so the refusal gives its reason, as for the twin of the gates
+    // of Option::with_mut.  The twin states the gates alone
+    // (ResultFrameGates), so it reads no call of an arm.
     template <class OnOk, class OnErr, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && ResultFrameArms<T, E, OnOk, OnErr, Fresh>
-                 && (!FrameResult<std::invoke_result_t<OnErr &&, RefMut<E, Fresh>>, Fresh>)
-    void with_mut(OnOk&& on_ok, OnErr&& on_err) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
+        requires NamesNoArgument<Refused...> && ResultFrameGates<T, E, OnOk, OnErr>
+    void with_mut(OnOk&& on_ok, OnErr&& on_err) & = delete(CRUCIBLE_SUM_FRAME_ARM_REFUSAL);
 
-    // Arms that hold a linear value by value bind to this overload, so the
-    // refusal gives its reason (ArmsHoldNoLinearValue).
+    // Arms that hold a linear value by value, and arms that store a borrow
+    // outside the frame, bind to these overloads, so each refusal gives its
+    // reason (ArmsHoldNoLinearValue, ArmsStoreNoBorrowOutside).  Each states
+    // its negated gate first, so it reads no call of an arm.
     template <class OnOk, class OnErr, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && LinearResultFrameArms<T, E, OnOk, OnErr, Fresh>
+        requires NamesNoArgument<Refused...> && (!ArmsHoldNoLinearValue<OnOk, OnErr>)
+                  && DroppablePayload<T> && DroppablePayload<E>
     void with_mut(OnOk&& on_ok, OnErr&& on_err) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class OnOk, class OnErr, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+        requires NamesNoArgument<Refused...> && (!ArmsStoreNoBorrowOutside<OnOk, OnErr>)
+                  && ArmsHoldNoLinearValue<OnOk, OnErr> && DroppablePayload<T> && DroppablePayload<E>
+    void with_mut(OnOk&& on_ok, OnErr&& on_err) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <class OnOk, class OnErr>
     void with_mut(OnOk&& on_ok, OnErr&& on_err) && =

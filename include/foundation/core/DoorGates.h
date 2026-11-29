@@ -100,8 +100,8 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
     "so it holds no reference and no address, and it names no brand of the frame: give a plain value"
 
 // The reason of the result twin of a frame door: the result does not leave
-// the frame (FrameResult of foundation/core/Choice.h).  The frame doors of a
-// Result and a OneOf give it, and so do the window doors of
+// the frame (FrameResult of foundation/core/Choice.h).  The frame door of a
+// OneOf gives it, and so do the window doors of
 // foundation/core/WindowStack.h and of foundation/AlignedBytes.h.
 #define CRUCIBLE_FRAME_RESULT_REFUSAL                                                                              \
     "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand " \
@@ -110,7 +110,7 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
 // The reason of the gates-alone twin of the frame door of a sum: the arms pass
 // the gates, and an arm does not take the RefMut of its part, an arm can
 // throw, the arms give two types, or the result does not leave the frame.
-// The frame door of an Option gives it.
+// The frame doors of an Option and a Result give it.
 #define CRUCIBLE_SUM_FRAME_ARM_REFUSAL                                                                                \
     "an arm of the frame door of a sum takes the RefMut of its part and throws nothing, the arms give one type, and " \
     "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand "    \
