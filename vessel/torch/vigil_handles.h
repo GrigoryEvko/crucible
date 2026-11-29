@@ -377,6 +377,9 @@ private:
     // The Vigil of the owner of the slot.  The caller read the word of the
     // handle in live and holds the slot, or published the owner itself, so the
     // owner holds the Vigil, and no other thread ends it (the threads above).
+    // The Ref leaves the call to each op of a recording, so the slot takes it
+    // through the unchecked borrow of the word, and the protocol of the slot
+    // keeps the word live while a Ref of it lives.
     [[nodiscard]] CRUCIBLE_INLINE ::fixy::Ref<Vigil> vigil_() const noexcept {
         // The caller holds a live slot, so the bits are the bits of the
         // BoxWord that publish wrote, and only withdraw on this thread takes
@@ -384,7 +387,7 @@ private:
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the holder of a live slot borrows the Vigil of its owner bits")
         const auto word = std::bit_cast<::fixy::BoxWord<Vigil, VigilSlot>>(owner_.load_acquire());
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        return ::fixy::erase_brand(word.borrow(::fixy::box_word_key<VigilSlot>{}));
+        return ::fixy::erase_brand(word.borrow_unchecked(::fixy::box_word_key<VigilSlot>{}));
     }
 
     // The word of the live Vigil, or 0.

@@ -4310,14 +4310,31 @@ foundation_neg_compile_test(neg_core_box_word_key_outside_authority
 foundation_neg_compile_test(neg_core_box_word_claim_by_another_authority
   "no matching function for call to .claim_box\\(foundation::core::BoxWord<int, Channel>&, foundation::core::box_word_key<Thief>\\)."
   "deduced conflicting types for parameter .Authority. \\(.Channel. and .Thief.\\)")
-# The borrow of a word takes the key of its own authority, so a call with no
-# key and a call with the key of another authority find no door.
+# The borrow of a word takes the key of its own authority and a body, so a
+# call with no key and a call with the key of another authority find no door.
 foundation_neg_compile_test(neg_core_box_word_borrow_with_no_key
-  "no matching function for call to .foundation::core::BoxWord<int, Channel>::borrow\\(\\) const."
-  "candidate expects 1 argument, 0 provided")
+  "no matching function for call to .foundation::core::BoxWord<int, Channel>::borrow\\(main\\(\\)::<lambda\\(int&\\)>\\) const."
+  "candidate expects 2 arguments, 1 provided")
 foundation_neg_compile_test(neg_core_box_word_borrow_by_another_authority
-  "no matching function for call to .foundation::core::BoxWord<int, Channel>::borrow\\(foundation::core::box_word_key<Thief>\\)."
+  "no matching function for call to .foundation::core::BoxWord<int, Channel>::borrow\\(foundation::core::box_word_key<Thief>, Thief::peek\\(foundation::core::BoxWord<int, Channel>\\)::<lambda\\(int&\\)>\\)."
   "cannot convert .foundation::core::box_word_key<Thief>\\(\\). \\(type .foundation::core::box_word_key<Thief>.\\) to type .const foundation::core::box_word_key<Channel>&.")
+# A borrow lends the object of a word to a body for the time of one call.  A
+# borrow with no body, a body that gives a reference, a body that stores a Ref
+# outside the call and a body that claims the word that it borrows are each
+# refused, so no Ref of the object outlives the call.  The first fixture holds
+# the read through a Ref after the claim of its word.
+foundation_neg_compile_test(neg_core_box_word_ref_after_claim
+  "use of deleted function .void foundation::core::BoxWord<T, Authority>::borrow\\(const foundation::core::box_word_key<Authority>&\\) const \\[with T = int. Authority = Table\\]."
+  "a borrow of a box word gives no Ref out of the call")
+foundation_neg_compile_test(neg_core_box_word_borrow_result_keeps_reference
+  "use of deleted function .void foundation::core::BoxWord<T, Authority>::borrow\\(const foundation::core::box_word_key<Authority>&, Body&&\\) const \\[with Body = Table::keep\\(foundation::core::BoxWord<int, Table>\\)::<lambda\\(int&\\)>. T = int. Authority = Table\\]."
+  "the result of a frame door leaves the frame, so it holds no reference and no address")
+foundation_neg_compile_test(neg_core_box_word_borrow_body_stores_ref
+  "use of deleted function .void foundation::core::BoxWord<T, Authority>::borrow\\(const foundation::core::box_word_key<Authority>&, Body&&\\) const \\[with Body = Table::keep\\(foundation::core::BoxWord<int, Table>\\)::<lambda\\(int&\\)>. T = int. Authority = Table\\]."
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_box_word_borrow_body_claims_word
+  "neg_core_box_word_borrow_body_claims_word\\.cpp:15:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move word\\)"
+  "the payload that the arm borrows can end while the arm holds its reference")
 # A word is not linear, so a Box of a linear payload gives no word.
 foundation_neg_compile_test(neg_core_box_word_of_linear_payload
   "no matching function for call to .foundation::core::Box<foundation::core::Hole<8, 8> >::release_to_word\\(foundation::core::box_word_key<Channel>\\)."

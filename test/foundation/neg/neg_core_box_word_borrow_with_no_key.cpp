@@ -7,5 +7,5 @@ struct Channel {};
 
 int main() {
     ::foundation::core::BoxWord<int, Channel> const word{};
-    return *word.borrow();
+    return word.borrow([](int& object) noexcept { return object; });
 }

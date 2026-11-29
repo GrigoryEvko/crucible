@@ -644,21 +644,26 @@ public:
     // The label of the object of a word that the courier holds, read through
     // a borrow, and the address of the object.
     [[nodiscard]] static int label_of(::foundation::core::BoxWord<CountedObject, WordCourier> word) noexcept {
-        return word.borrow(::foundation::core::box_word_key<WordCourier>{})->label();
+        return word.borrow(::foundation::core::box_word_key<WordCourier>{},
+                           [](CountedObject& object) noexcept { return object.label(); });
     }
     [[nodiscard]] static ::foundation::core::Address
     address_of(::foundation::core::BoxWord<CountedObject, WordCourier> word) noexcept {
-        return ::foundation::core::address_of(word.borrow(::foundation::core::box_word_key<WordCourier>{}));
+        return word.borrow(::foundation::core::box_word_key<WordCourier>{}, [](CountedObject& object) noexcept {
+            return ::foundation::core::address_of(::foundation::core::to(object));
+        });
     }
 
     // Writes the label of the object of a word through a borrow.
     static void relabel(::foundation::core::BoxWord<CountedObject, WordCourier> word, int label) noexcept {
-        word.borrow(::foundation::core::box_word_key<WordCourier>{})->relabel(label);
+        word.borrow(::foundation::core::box_word_key<WordCourier>{},
+                    [label](CountedObject& object) noexcept { object.relabel(label); });
     }
 
     // The borrow of a word, for the test of the empty word.
     static void borrow_of(::foundation::core::BoxWord<int, WordCourier> word) noexcept {
-        static_cast<void>(word.borrow(::foundation::core::box_word_key<WordCourier>{}));
+        word.borrow(::foundation::core::box_word_key<WordCourier>{},
+                    [](int& object) noexcept { static_cast<void>(object); });
     }
 };
 

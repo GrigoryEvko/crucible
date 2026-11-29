@@ -79,17 +79,39 @@ static_assert(!std::is_trivially_copyable_v<box_word_key<WordAuthority>>);
 static_assert(!std::is_constructible_v<Box<int>, BoxWord<int, WordAuthority>>);
 static_assert(!std::is_constructible_v<Box<int>, BoxWord<int, WordAuthority>, box_word_key<OtherAuthority> const&>);
 
-// The borrow of a word takes the key of its own authority, and no other.  The
-// fixtures neg_core_box_word_borrow_with_no_key and
-// neg_core_box_word_borrow_by_another_authority show the two refusals with
-// their diagnostics.
+// The borrow of a word takes the key of its own authority and a body, and it
+// lends the object only to a body whose result holds no borrow.  A borrow
+// with no body is deleted, because it would give a Ref out of the call.  The
+// fixtures neg_core_box_word_borrow_with_no_key,
+// neg_core_box_word_borrow_by_another_authority and
+// neg_core_box_word_ref_after_claim show the refusals with their diagnostics.
+struct ReadsWordObject {
+    int operator()(int& object) const noexcept { return object; }
+};
+struct KeepsWordObject {
+    int& operator()(int& object) const noexcept { return object; }
+};
+template <class Word, class Key, class Body>
+concept BorrowsWith = requires(Word const& word, Key const& key, Body body) { word.borrow(key, body); };
 template <class Word, class Key>
-concept BorrowsWith = requires(Word const& word, Key const& key) { word.borrow(key); };
+concept BorrowsWithNoBody = requires(Word const& word, Key const& key) { word.borrow(key); };
+template <class Word, class Body>
+concept BorrowsWithNoKey = requires(Word const& word, Body body) { word.borrow(body); };
+static_assert(BorrowsWith<BoxWord<int, WordAuthority>, box_word_key<WordAuthority>, ReadsWordObject>);
+static_assert(!BorrowsWith<BoxWord<int, WordAuthority>, box_word_key<OtherAuthority>, ReadsWordObject>);
+static_assert(!BorrowsWith<BoxWord<int, WordAuthority>, box_word_key<WordAuthority>, KeepsWordObject>);
+static_assert(!BorrowsWithNoBody<BoxWord<int, WordAuthority>, box_word_key<WordAuthority>>);
+static_assert(!BorrowsWithNoKey<BoxWord<int, WordAuthority>, ReadsWordObject>);
+
+// The hatch of the borrow gives a Ref out of the call with the key of its own
+// authority, and no other key.  A call with no key is deleted.
+template <class Word, class Key>
+concept BorrowsUncheckedWith = requires(Word const& word, Key const& key) { word.borrow_unchecked(key); };
 template <class Word>
-concept BorrowsWithNoKey = requires(Word const& word) { word.borrow(); };
-static_assert(BorrowsWith<BoxWord<int, WordAuthority>, box_word_key<WordAuthority>>);
-static_assert(!BorrowsWith<BoxWord<int, WordAuthority>, box_word_key<OtherAuthority>>);
-static_assert(!BorrowsWithNoKey<BoxWord<int, WordAuthority>>);
+concept BorrowsUncheckedWithNoKey = requires(Word const& word) { word.borrow_unchecked(); };
+static_assert(BorrowsUncheckedWith<BoxWord<int, WordAuthority>, box_word_key<WordAuthority>>);
+static_assert(!BorrowsUncheckedWith<BoxWord<int, WordAuthority>, box_word_key<OtherAuthority>>);
+static_assert(!BorrowsUncheckedWithNoKey<BoxWord<int, WordAuthority>>);
 
 // The payload gate.
 static_assert(BoxPayload<int>);
@@ -602,7 +624,7 @@ inline constexpr TextView ref_names{
     "Ref to as_ref same_object downcast KindFamily KindTagged Box mint_box BumpArena make "
     "array copy_text Slot emplace clear FnRef CallRef Address address_of is_aligned "
     "AddressKey mint_address_key of_null hash lower_by Hole mint_hole BoxWord box_word_key "
-    "release_to_word claim_box is_empty borrow"};
+    "release_to_word claim_box is_empty borrow borrow_unchecked"};
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<int, CheckBrand>, DereferenceProtocol);
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<int const, CheckBrand>, DereferenceProtocol);
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<Abstract, CheckBrand>, DereferenceProtocol);

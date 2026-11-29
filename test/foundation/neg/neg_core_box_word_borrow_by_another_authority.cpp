@@ -8,7 +8,7 @@ struct Channel {};
 class Thief {
 public:
     static int peek(::foundation::core::BoxWord<int, Channel> word) {
-        return *word.borrow(::foundation::core::box_word_key<Thief>{});
+        return word.borrow(::foundation::core::box_word_key<Thief>{}, [](int& object) noexcept { return object; });
     }
 };
 
