@@ -1,0 +1,19 @@
+# A local of a template whose folded initializer reads its token by a
+# reference consumes nothing (the folds of a template in linear.cpp).  So the
+# token of the instance stays live, and it gives the finding unconsumed (35),
+# as the same function with no template does (28).  A local of a template whose
+# initializer is no constant keeps its original, and the instance moves its own
+# token there, so it gives no line.  Main and the fix give the same lines, also
+# when the compile collects at each point.
+
+compile instances src/instances.cpp must-consume=on
+flag instances -freflection
+exit instances pass
+finding instances must-consume unconsumed src/instances.cpp:28:11 | planted::peeked_plain: token (planted::Token)
+finding instances must-consume unconsumed src/instances.cpp:35:11 | planted::peeked_in_instance: token (planted::Token)
+
+compile collected src/instances.cpp must-consume=on
+flag collected -freflection --param=ggc-min-expand=0 --param=ggc-min-heapsize=0
+exit collected pass
+finding collected must-consume unconsumed src/instances.cpp:28:11 | planted::peeked_plain: token (planted::Token)
+finding collected must-consume unconsumed src/instances.cpp:35:11 | planted::peeked_in_instance: token (planted::Token)

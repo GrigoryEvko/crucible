@@ -1,0 +1,52 @@
+// A local of a template whose folded initializer reads its token by a
+// reference consumes nothing (the folds of linear.cpp).  So the token of the
+// instance stays live, and it gives the finding unconsumed at the end of its
+// scope, as the same function with no template does.  A local of a template
+// whose initializer is no constant keeps its original, and the instance moves
+// its own token there, so it gives no line.
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+};
+
+// A function that reads a token and gives a constant.
+constexpr int peek(Token const& token) noexcept {
+    static_cast<void>(token);
+    return 2;
+}
+
+// A door that ends its token at run time, so no fold removes its call.
+[[= ::foundation::linear::drop_door{}]] int count_at_run_time(Token token) noexcept;
+
+void peeked_plain() {
+    Token token{};
+    int const peeked = peek(token);
+    static_cast<void>(peeked);
+}
+
+template <class Unused>
+void peeked_in_instance() {
+    Token token{};
+    int const peeked = peek(token);
+    static_cast<void>(peeked);
+}
+
+template <class Unused>
+void counted_at_run_time() {
+    Token token{};
+    int const counted = count_at_run_time(static_cast<Token&&>(token));
+    static_cast<void>(counted);
+}
+
+void run_instances() {
+    peeked_in_instance<int>();
+    counted_at_run_time<int>();
+}
+
+}  // namespace planted

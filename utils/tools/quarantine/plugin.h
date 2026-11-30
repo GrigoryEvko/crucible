@@ -733,7 +733,8 @@
 //         pt.cc, a function body keeps the classes and the lambdas that it
 //         declares, and the cgraph keeps each function that the unit defines.
 //         The comment of each such record names its root
-//       * a tree that a root of the plugin holds (plugin.cpp, the kept bodies)
+//       * a tree that a root of the plugin holds (plugin.cpp, the kept bodies,
+//         and linear.cpp, the folds of a template)
 //     The walks of the end of the parse are the last readers of such records
 //     (plugin.cpp, parse_and_walk).  The middle end frees the bodies that it
 //     emits, and each collection after the parse frees each identifier that no

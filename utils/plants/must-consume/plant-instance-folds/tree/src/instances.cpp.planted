@@ -1,0 +1,85 @@
+// The front end folds the initializer of a local of a template whose value is
+// a constant at the definition of the template.  Each instance then gets the
+// folded constant, and its own initialization gives no fold.  The rule reads
+// the original of the fold of the template for the local of the instance with
+// the name and the place of the local of the template (the folds of
+// linear.cpp).  So the token of each instance has one consume: a local of a
+// function template, of a member of a class template and of a member template,
+// a parameter of the template, and two instances of one template.  A token that
+// an instance moves two times is the known second consume, and a token that no
+// fold consumes is the known unconsumed token.
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+};
+
+// A door that ends its token and gives a constant.
+[[= ::foundation::linear::drop_door{}]] constexpr int count_of(Token token) noexcept {
+    static_cast<void>(token);
+    return 2;
+}
+
+void sink(Token token) noexcept;
+
+template <class Unused>
+void counted_in_instance() {
+    Token token{};
+    int const counted = count_of(static_cast<Token&&>(token));
+    static_cast<void>(counted);
+}
+
+template <class Unused>
+void counted_parameter(Token token) {
+    int const counted = count_of(static_cast<Token&&>(token));
+    static_cast<void>(counted);
+}
+
+template <class Unused>
+struct Counter {
+    void count() noexcept {
+        Token token{};
+        int const counted = count_of(static_cast<Token&&>(token));
+        static_cast<void>(counted);
+    }
+
+    template <class Other>
+    void count_other() noexcept {
+        Token token{};
+        int const counted = count_of(static_cast<Token&&>(token));
+        static_cast<void>(counted);
+    }
+};
+
+template <class Unused>
+void counted_one_of_two() {
+    Token counted_token{};
+    Token kept_token{};
+    int const counted = count_of(static_cast<Token&&>(counted_token));
+    static_cast<void>(counted);
+}
+
+template <class Unused>
+void moved_twice_in_instance() {
+    Token token{};
+    sink(static_cast<Token&&>(token));
+    sink(static_cast<Token&&>(token));
+}
+
+void run_instances() {
+    counted_in_instance<int>();
+    counted_in_instance<long>();
+    counted_parameter<int>(Token{});
+    Counter<int> counter{};
+    counter.count();
+    counter.count_other<long>();
+    counted_one_of_two<int>();
+    moved_twice_in_instance<int>();
+}
+
+}  // namespace planted

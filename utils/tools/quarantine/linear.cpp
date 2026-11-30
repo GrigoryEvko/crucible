@@ -105,7 +105,12 @@
 //     rule reads that tree in place of the folded tree.  The front end shares
 //     the node of a scalar constant between each use of its value, so a
 //     folded constant gives the original only for its own object, a local of
-//     the function (is_fold_of_function).  The front end also
+//     the function (is_fold_of_function).  The front end folds the
+//     initializer of a local of a template at the definition of the template,
+//     and each instance takes the folded tree with no fold of its own.  So the
+//     rule keeps each such fold to the end of the unit, and it gives the local
+//     of an instance a copy of the original that names the locals and the
+//     parameters of the instance (the folds of a template).  The front end also
 //     replaces a trivial assignment of an empty class with its source, and the
 //     event PLUGIN_EMPTY_CLASS_ASSIGNMENT gives the target of the assignment.
 //     A source with a side effect stays in the tree, and the rule finds the
@@ -730,6 +735,8 @@
 
 #include "plugin.h"
 
+#include "tree-inline.h"
+
 namespace crucible_plugin {
 
 namespace {
@@ -841,6 +848,22 @@ bool is_fold_of_function(const FoldEntry& entry, tree node, tree function) {
     return !CONSTANT_CLASS_P(node)
         || (entry.object != NULL_TREE && VAR_P(entry.object) && DECL_CONTEXT(entry.object) == function);
 }
+
+// The folds of a template: each fold of the initializer of a local of a
+// template, which the front end gives at the definition of the template.  An
+// instance takes the folded tree, and its own initialization gives no fold, so
+// the local of the instance has no entry of its own.  The list holds each such
+// fold as a vector of the local of the template, the original and the folded
+// tree.  It is a root of the collections, so each original lives to the end of
+// the unit.  The map gives the folds of each template by the place of its
+// function, which each instance of the template has too.
+tree template_folds = NULL_TREE;
+std::unordered_map<location_t, std::vector<tree>> template_folds_at;
+
+const ggc_root_tab template_fold_roots[] = {
+    {&template_folds, 1, sizeof(template_folds), &gt_ggc_mx_tree_node, &gt_pch_nx_tree_node},
+    LAST_GGC_ROOT_TAB,
+};
 
 struct EmptyAssignment {
     tree target = NULL_TREE;
@@ -7331,6 +7354,148 @@ void take_kept_folds(tree function) {
     element_folds = std::move(folds.elements);
 }
 
+// The locals and the parameters of one function by their place (the folds of a
+// template).
+using LocalsByPlace = std::unordered_map<location_t, std::vector<tree>>;
+
+tree collect_local(tree* node_pointer, int* walk_subtrees, void* data) {
+    tree node = *node_pointer;
+    if (TYPE_P(node)) {
+        *walk_subtrees = 0;
+        return NULL_TREE;
+    }
+    auto& locals = *static_cast<LocalsByPlace*>(data);
+    if (TREE_CODE(node) == BIND_EXPR) {
+        for (tree local = BIND_EXPR_VARS(node); local != NULL_TREE; local = DECL_CHAIN(local)) {
+            if (VAR_P(local)) {
+                locals[DECL_SOURCE_LOCATION(local)].push_back(local);
+            }
+        }
+    } else if (TREE_CODE(node) == DECL_EXPR && VAR_P(DECL_EXPR_DECL(node))) {
+        locals[DECL_SOURCE_LOCATION(DECL_EXPR_DECL(node))].push_back(DECL_EXPR_DECL(node));
+    }
+    return NULL_TREE;
+}
+
+// The local or the parameter of LOCALS with the code, the name and the place of
+// DECL, or null.  The front end copies a local and a parameter of a template
+// with its name and its place into each instance.
+tree twin_of(tree decl, const LocalsByPlace& locals) {
+    auto const found = locals.find(DECL_SOURCE_LOCATION(decl));
+    if (found == locals.end()) {
+        return NULL_TREE;
+    }
+    for (tree local : found->second) {
+        if (TREE_CODE(local) == TREE_CODE(decl) && DECL_NAME(local) == DECL_NAME(decl)) {
+            return local;
+        }
+    }
+    return NULL_TREE;
+}
+
+// The copy of an original of a template for one instance (copy_for_instance).
+struct InstanceCopy {
+    tree pattern = NULL_TREE;  // the function of the template
+    const LocalsByPlace* locals = nullptr;  // of the instance
+    bool is_complete = true;
+};
+
+// The callback of cp_walk_tree that copies an original of the template, with
+// each local and each parameter of the template replaced by its twin in the
+// instance.  The walk copies each node that it enters, so no replacement
+// writes into a tree of the template.  A part that copy_tree_r does not copy,
+// a declaration statement and a block can hold a local of the template, so
+// the copy stops there, and so it stops at a local with no twin.  A
+// temporary of the template has no twin, and the walk of a body tracks none.
+tree copy_for_instance(tree* node_pointer, int* walk_subtrees, void* data) {
+    auto& copy = *static_cast<InstanceCopy*>(data);
+    tree node = *node_pointer;
+    tree_code code = TREE_CODE(node);
+    if (TYPE_P(node) || CONSTANT_CLASS_P(node) || code == IDENTIFIER_NODE || code == OVERLOAD || code == BASELINK) {
+        *walk_subtrees = 0;
+        return NULL_TREE;
+    }
+    if (DECL_P(node)) {
+        *walk_subtrees = 0;
+        bool const is_pattern_local =
+            (code == PARM_DECL || (code == VAR_DECL && !DECL_ARTIFICIAL(node))) && DECL_CONTEXT(node) == copy.pattern;
+        if (!is_pattern_local) {
+            return NULL_TREE;
+        }
+        tree twin = twin_of(node, *copy.locals);
+        if (twin == NULL_TREE) {
+            copy.is_complete = false;
+            return node;
+        }
+        *node_pointer = twin;
+        return NULL_TREE;
+    }
+    if (code == DECL_EXPR || code == BIND_EXPR) {
+        copy.is_complete = false;
+        return node;
+    }
+    copy_tree_r(node_pointer, walk_subtrees, nullptr);
+    if (*node_pointer == node) {
+        copy.is_complete = false;
+        return node;
+    }
+    return NULL_TREE;
+}
+
+// Gives each local of the instance FUNCTION an entry of each fold of its
+// template that the template keeps folded (the folds of a template): a copy of
+// the original that names the locals and the parameters of the instance.  A
+// local whose initializer has an entry of its own keeps it.  Complexity: one
+// hash lookup for each function, and for an instance of a template with such
+// a fold, one walk of the body and one copy of each original.
+void add_instance_folds(tree function) {
+    if (template_folds_at.empty()) {
+        return;
+    }
+    auto const found = template_folds_at.find(DECL_SOURCE_LOCATION(function));
+    if (found == template_folds_at.end()) {
+        return;
+    }
+    LocalsByPlace locals;
+    bool has_locals = false;
+    for (tree fold : found->second) {
+        tree object = TREE_VEC_ELT(fold, 0);
+        tree pattern = DECL_CONTEXT(object);
+        bool const is_instance_fold = pattern != function && DECL_NAME(pattern) == DECL_NAME(function)
+                                   && DECL_INITIAL(object) == TREE_VEC_ELT(fold, 2);
+        if (!is_instance_fold) {
+            continue;
+        }
+        if (!has_locals) {
+            has_locals = true;
+            tree body = DECL_SAVED_TREE(function);
+            cp_walk_tree_without_duplicates(&body, collect_local, &locals);
+            for (tree parameter = DECL_ARGUMENTS(function); parameter != NULL_TREE; parameter = DECL_CHAIN(parameter)) {
+                locals[DECL_SOURCE_LOCATION(parameter)].push_back(parameter);
+            }
+        }
+        tree local = twin_of(object, locals);
+        tree folded = local != NULL_TREE ? DECL_INITIAL(local) : NULL_TREE;
+        if (folded == NULL_TREE || folded == error_mark_node) {
+            continue;
+        }
+        auto const entries = folded_initializers.find(folded);
+        auto const is_of_local = [local](const FoldEntry& entry) { return entry.object == local; };
+        if (entries != folded_initializers.end()
+            && std::any_of(entries->second.begin(), entries->second.end(), is_of_local)) {
+            continue;
+        }
+        InstanceCopy copy;
+        copy.pattern = pattern;
+        copy.locals = &locals;
+        tree original = TREE_VEC_ELT(fold, 1);
+        cp_walk_tree(&original, copy_for_instance, &copy, nullptr);
+        if (copy.is_complete) {
+            folded_initializers[folded].push_back(FoldEntry{local, original});
+        }
+    }
+}
+
 // The facts that the body of FUNCTION gives to its callers, and its findings.
 // The rule reads the findings of the bodies that is_body_read_here of plugin.h
 // gives (the bodies), and the place of the function is the place of its
@@ -7367,6 +7532,9 @@ void on_pre_genericize_linear(void* gcc_data, void*) {
     }
     if (DECL_LANG_SPECIFIC(function) != nullptr && DECL_DEFAULTED_FN(function)) {
         return;
+    }
+    if (linear_mode.checks_must_consume) {
+        add_instance_folds(function);
     }
     // The fact of an accessor serves each caller in this unit, also when the
     // rule does not read the body of the accessor here (the accessors).
@@ -7478,6 +7646,24 @@ tree find_located(tree* node_pointer, int* walk_subtrees, void*) {
     return EXPR_P(node) && EXPR_HAS_LOCATION(node) ? node : NULL_TREE;
 }
 
+// Keeps the fold of the initializer of OBJECT when OBJECT is a local of a
+// template that the front end parses (the folds of a template).  A static local
+// keeps its initializer in each instance, and the walk of a body reads none.
+void keep_template_fold(const plugin_folded_initializer_data& data) {
+    tree object = data.object;
+    tree function = object != NULL_TREE && VAR_P(object) ? DECL_CONTEXT(object) : NULL_TREE;
+    if (processing_template_decl == 0 || function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL
+        || TREE_STATIC(object)) {
+        return;
+    }
+    tree fold = make_tree_vec(3);
+    TREE_VEC_ELT(fold, 0) = object;
+    TREE_VEC_ELT(fold, 1) = data.original;
+    TREE_VEC_ELT(fold, 2) = data.folded;
+    template_folds = tree_cons(NULL_TREE, fold, template_folds);
+    template_folds_at[DECL_SOURCE_LOCATION(function)].push_back(fold);
+}
+
 // PLUGIN_FOLDED_INITIALIZER (the folds).  The fold of an element that moves a
 // linear local or parameter is kept for the dropped elements, at the location
 // of the first node of the original with one.
@@ -7488,6 +7674,9 @@ void on_folded_initializer(void* gcc_data, void*) {
         return;
     }
     folded_initializers[data->folded].push_back(FoldEntry{data->object, data->original});
+    if (data->kind == PLUGIN_FOLDED_VARIABLE) {
+        keep_template_fold(*data);
+    }
     if (data->kind != PLUGIN_FOLDED_ELEMENT && data->kind != PLUGIN_FOLDED_ARRAY_ELEMENT) {
         return;
     }
@@ -7711,11 +7900,14 @@ void judge_waiting_owned_closures() {
 }
 
 // The rule brand-reentry at the end of the unit (plugin.cpp, walk_unit): each
-// body of the unit gave its edges of the call graph by then.
+// body of the unit gave its edges of the call graph by then.  The folds of a
+// template serve no body after the parse, so the root lets them go.
 void finish_linear_rules() {
     if (linear_mode.checks_must_consume) {
         judge_deferred_findings();
         judge_waiting_owned_closures();
+        template_folds = NULL_TREE;
+        template_folds_at.clear();
     }
     if (linear_mode.checks_shapes && !call_graph.was_reported && !seen_error()) {
         call_graph.was_reported = true;
@@ -7759,6 +7951,8 @@ void register_linear(const char* plugin_name, bool checks_must_consume, bool che
     if (checks_must_consume) {
         register_callback(plugin_name, PLUGIN_FOLDED_INITIALIZER, on_folded_initializer, nullptr);
         register_callback(plugin_name, PLUGIN_EMPTY_CLASS_ASSIGNMENT, on_empty_class_assignment, nullptr);
+        register_callback(plugin_name, PLUGIN_REGISTER_GGC_ROOTS, nullptr,
+                          const_cast<ggc_root_tab*>(template_fold_roots));
     }
     register_callback(plugin_name, PLUGIN_PRE_GENERICIZE, on_pre_genericize_linear, nullptr);
     if (checks_shapes) {
