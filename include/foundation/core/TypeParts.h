@@ -361,13 +361,16 @@ struct ScopeBrandTest final {
 // of it.  So a named class and a specialization whose own call operator holds
 // the mark are no scope brand: CRUCIBLE_SCOPE_BRAND writes a closure, and the
 // rule brand-escape of the quarantine plugin reads only a closure with the
-// mark.  An incomplete class is no brand.  The read is the read of
-// is_plain_class_ with the constraint of ScopeBrandTest.  Complexity: linear
-// in the type arguments at each depth.
+// mark.  The test reads the class with its const and its volatile removed: a
+// cv-qualified class has no identifier and no template arguments of its own,
+// and a cv-qualifier changes no brand.  An incomplete class is no brand.  The
+// read is the read of is_plain_class_ with the constraint of ScopeBrandTest.
+// Complexity: linear in the type arguments at each depth.
 [[nodiscard]] consteval bool is_scope_brand_(std::meta::info type) {
-    if (!std::meta::is_class_type(type) || std::meta::has_identifier(type)) return false;
-    if (!std::meta::is_complete_type(type)) return false;
-    return std::meta::is_convertible_type(std::meta::add_pointer(type), ^^ScopeBrandTest);
+    std::meta::info const bare = std::meta::remove_cv(type);
+    if (!std::meta::is_class_type(bare) || std::meta::has_identifier(bare)) return false;
+    if (!std::meta::is_complete_type(bare)) return false;
+    return std::meta::is_convertible_type(std::meta::add_pointer(bare), ^^ScopeBrandTest);
 }
 
 // The refusal of a class with more than wide_part_room parts.  Only the list of

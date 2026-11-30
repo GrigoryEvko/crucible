@@ -256,13 +256,18 @@ struct ReachesItself {
 static_assert(type_parts_v<ReachesItself>.size == 2 && !is_plain<ReachesItself>());
 
 // A scope brand is the closure type of CRUCIBLE_SCOPE_BRAND or a
-// specialization with such an argument at each depth.  A fresh brand, a named
-// class, a closure with a generic call operator and a specialization whose own
-// call operator holds the mark are none.
+// specialization with such an argument at each depth, also with a const.  A
+// fresh brand, a named class, a closure with a generic call operator and a
+// specialization whose own call operator holds the mark are none.  A named
+// class with a marked call operator is none either, also with a const and
+// inside a specialization.
 template <class Brand>
 struct RowBrand {};
 template <class Brand>
 struct MarkedCall {
+    [[= ::foundation::brand::scope_brand{}]] void operator()() const noexcept {}
+};
+struct NamedMarkedCall {
     [[= ::foundation::brand::scope_brand{}]] void operator()() const noexcept {}
 };
 template <class Brand>
@@ -279,6 +284,14 @@ template <class Brand>
         && !type_parts_v<ViewMut<int, Fresh>>.is_frame_borrow;
 }
 static_assert(reads_scope_brands());
+[[nodiscard]] consteval bool reads_no_named_brand_through_a_const() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    return is_brand<Scope const>() && is_brand<RowBrand<Scope const>>() && is_brand<RowBrand<Scope> const>()
+        && is_brand<RowBrand<RowBrand<Scope> const>>() && !is_brand<NamedMarkedCall>()
+        && !is_brand<NamedMarkedCall const>() && !is_brand<NamedMarkedCall volatile>()
+        && !is_brand<RowBrand<NamedMarkedCall const>>();
+}
+static_assert(reads_no_named_brand_through_a_const());
 
 }  // namespace foundation::core::detail::type_parts_checks
 

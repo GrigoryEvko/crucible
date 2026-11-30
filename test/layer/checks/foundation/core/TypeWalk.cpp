@@ -656,8 +656,9 @@ static_assert(!reaches_int<long> && !reaches_int<HoldsLong&> && !reaches_int<Hol
 // no name and no template arguments whose call operator holds the mark, or a
 // complete specialization with a type argument that is a scope brand.  A
 // named class and a specialization whose own call operator holds the mark are
-// no scope brand.
-[[nodiscard]] consteval bool scope_brand_by_rule(std::meta::info type) {
+// no scope brand.  A const or a volatile changes no answer.
+[[nodiscard]] consteval bool scope_brand_by_rule(std::meta::info spelled) {
+    std::meta::info const type = std::meta::remove_cv(spelled);
     if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) return false;
     if (!std::meta::has_template_arguments(type)) {
         return !std::meta::has_identifier(type)
@@ -797,6 +798,7 @@ static_assert(!old_names_brand(^^ValueAndType<4, Needle>, ^^CheckBrand) && !old_
 // specialization.
 static_assert(!is_scope_brand_(^^NamedMarkedCall) && !is_scope_brand_(^^MarkedCall<int>));
 static_assert(!is_scope_brand_(^^Holds<MarkedCall<int>>) && !is_scope_brand_(^^Holds<NamedMarkedCall>));
+static_assert(!is_scope_brand_(^^NamedMarkedCall const) && !is_scope_brand_(^^Holds<NamedMarkedCall const>));
 static_assert(!scope_brand_by_rule(^^MarkedCall<int>) && !scope_brand_by_rule(^^CheckBrand));
 static_assert(!scope_brand_by_rule(^^NamesArguments<int>) && !scope_brand_by_rule(^^int&));
 static_assert(old_stated_owner_brand(^^StatedSideBrand) == ^^CheckBrand);
