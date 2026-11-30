@@ -18,4 +18,4 @@ test/fixy/ | escaped-alias | 28 | - | the tests name a branded type in an alias 
 test/fixy/ | escaped-container | 2 | - | -
 test/fixy/ | escaped-return | 47 | - | a trying write of a linear payload gives the value back in an Option, and the type of a branded token names the brand of its root, as a polling read does.  The test of the code of an element reaches a static map through a helper, because a value that reaches its owner through a static name is the subject of the test
 test/fixy/ | escaped-static | 1 | - | the test of the code of an element reaches a static map through a helper, because a value that reaches its owner through a static name is the subject of the test
-test/foundation/ | escaped-return | 5 | - | -
+test/foundation/ | escaped-return | 7 | - | two lines are test_share_pool_spent_lease_aborts, which returns a fresh brand from its mint helper and from its turn function on purpose, to build two pools of one type at one place.  The other lines state no cause

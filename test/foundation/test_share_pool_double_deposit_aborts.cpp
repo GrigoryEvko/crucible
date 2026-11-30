@@ -60,7 +60,8 @@ void deposit_lease_of_another_pool() {
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    constexpr ::foundation::core::TextView kRefusal{"a SharedPermissionPool took the lease of another pool"};
+    constexpr ::foundation::core::TextView kRefusal{
+        "a SharedPermissionPool took a lease that does not hold its identity"};
     ::fixy::check::expect_dies(test, deposit_lease_of_another_pool, kRefusal);
     CRUCIBLE_TEST_ASSERT(test, deposit_own_lease());
     ::fixy::check::pass(test, "test_share_pool_double_deposit_aborts: refused\n");

@@ -2119,6 +2119,15 @@ foundation_neg_compile_test(neg_synchronized_static_door_without_proof
 foundation_neg_compile_test(neg_share_pool_deposit_of_a_second_root
   "cannot convert .foundation::permissions::Permission<.anonymous.::Region, .*>. to"
   "foundation::permissions::ExclusiveLease<.anonymous.::Region, .*>&&")
+# A second name of a lease reaches the deposit after the deposit of the first
+# name: a Ref of the lease, and a reference that a call gives.  The loan check
+# of the plugin refuses each use after the move of the owner.
+foundation_neg_compile_test(neg_share_pool_deposit_through_a_ref_after_a_move
+  "neg_share_pool_deposit_through_a_ref_after_a_move\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of lease in alias"
+  "after a move of lease")
+foundation_neg_compile_test(neg_share_pool_deposit_through_a_returned_reference_after_a_move
+  "neg_share_pool_deposit_through_a_returned_reference_after_a_move\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of lease in alias"
+  "after a move of lease")
 # with_shared_read lends from an lvalue pool only, in its value form and
 # in its void form.
 foundation_neg_compile_test(neg_shared_read_of_a_temporary_pool
@@ -2141,6 +2150,13 @@ target_link_libraries(test_share_pool_double_deposit_aborts PRIVATE fixy)
 foundation_test(test_share_pool_deposit_under_ignore test_share_pool_double_deposit_aborts.cpp)
 target_link_libraries(test_share_pool_deposit_under_ignore PRIVATE fixy)
 crucible_contract_ignore_target(test_share_pool_deposit_under_ignore)
+
+# A pool refuses a lease that a door already took, through a callee and
+# through a try_ function, which the rule use-after-move does not see, and
+# the lease of an ended pool.  Each attack runs in a child process through
+# expect_dies of the Check family, so the test links fixy.
+foundation_test(test_share_pool_spent_lease_aborts)
+target_link_libraries(test_share_pool_spent_lease_aborts PRIVATE fixy)
 
 # The claim of the exclusive of a pool at rest ends the process while a share
 # or the lease is out, and gives the exclusive of an idle pool.  Each attack

@@ -29,6 +29,7 @@
 #include <foundation/algebra/lattices/FractionalLattice.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Identity.h>
 #include <foundation/core/Text.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Ctx.h>
@@ -243,12 +244,19 @@ public:
 // Lease.  The exclusive of a pool while it is out of the pool.
 // try_upgrade gives it, and deposit_exclusive takes only it, so a token that
 // did not come out of the pool, such as the root of a second run of the call
-// site of the first root, has no door into the pool.  The lease keeps the
-// identity of its pool as a word, and the deposit compares the word with its
-// own address, so a lease of one pool does not go into another pool of the
-// same type.  Two pools of one call site have one type, and only a run-time
-// identity tells them apart (fact 2 of foundation/Brand.h).  The word names
-// the pool only to compare it, and no code reads the pool through it.
+// site of the first root, has no door into the pool.  Two pools of one call
+// site have one type, and only a run-time identity tells them apart (fact 2
+// of foundation/Brand.h).  So each pool mints an Identity
+// (foundation/core/Identity.h) when it is built, and its lease holds that
+// Identity as a right of one holder (UniqueIdentity), as a read loan of
+// foundation/permissions/ReadView.h does.  The deposit compares the two.
+//
+// The Identity closes three routes that an address word leaves open.  A move
+// leaves no Identity under the old name.  leave_pool, which the deposit
+// calls too, moves the Identity out of the lease, so the name of the caller
+// holds none after the door, also when a callee takes the lease by
+// reference.  A pool built later at the address of an ended pool has a fresh
+// Identity, so the lease of the ended pool does not fit it.
 //
 // A lease is linear, as the token in it is: each path gives it back to its
 // pool, or takes the token out for good (leave_pool).  A pool whose lease
@@ -258,17 +266,11 @@ template <typename Tag, typename Brand>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
                    [[= ::foundation::transfer::not_shareable{}]] ExclusiveLease {
     [[no_unique_address]] Permission<Tag, Brand> exclusive_;
-    __UINTPTR_TYPE__ pool_word_ = 0;
-
-    // The word of the address of a pool.  The compare reads two addresses as
-    // words, as holds_part of fixy/os/OwnedThread.h does, so a pool of
-    // another object gives false with no compare of pointers of two objects.
-    [[nodiscard]] static __UINTPTR_TYPE__ word_of_(SharedPermissionPool<Tag, Brand> const& pool) noexcept {
-        return __builtin_bit_cast(__UINTPTR_TYPE__, static_cast<void const*>(__builtin_addressof(pool)));
-    }
+    // The Identity of the pool, which no code builds from bytes (its seal).
+    ::foundation::core::UniqueIdentity identity_;
 
     ExclusiveLease(Permission<Tag, Brand>&& exclusive, SharedPermissionPool<Tag, Brand> const& pool) noexcept
-        : exclusive_{std::move(exclusive)}, pool_word_{word_of_(pool)} {}
+        : exclusive_{std::move(exclusive)}, identity_{pool.identity_} {}
     friend class SharedPermissionPool<Tag, Brand>;
 
 public:
@@ -282,10 +284,11 @@ public:
     ExclusiveLease& operator=(ExclusiveLease&&) = delete("an assignment over a live lease would end it with no door");
     ~ExclusiveLease() = default;
 
-    // True when the lease came out of that one pool.
+    // True when the lease came out of that one pool and holds its Identity.
+    // False for a lease that a move or a door emptied.
     // The check stands for fact 2 of foundation/Brand.h, because no type tells two runs of one site apart.
     [[nodiscard]] bool is_lease_of(SharedPermissionPool<Tag, Brand> const& pool) const noexcept {
-        return pool_word_ == word_of_(pool);
+        return identity_.names(pool.identity_);
     }
 
     // The exclusive token, lent for the call of a door that reads the proof,
@@ -298,12 +301,19 @@ public:
 
     // The token leaves its pool for good, such as when the region of the
     // pool becomes an owned region.  The pool then holds its exclusive-out
-    // state to its end, so it lends no share again.
-    [[nodiscard]] Permission<Tag, Brand> leave_pool() && noexcept { return std::move(exclusive_); }
+    // state to its end, so it lends no share again.  The Identity moves out
+    // of the lease too, so the name of the caller holds none after the call,
+    // also when a callee took the lease by reference.  No later deposit of
+    // that name fits the pool.
+    [[nodiscard]] Permission<Tag, Brand> leave_pool() && noexcept {
+        ::foundation::core::UniqueIdentity const spent{std::move(identity_)};
+        static_cast<void>(spent);
+        return std::move(exclusive_);
+    }
 };
 
-// A deposit took a lease of another pool.  The body is in
-// src/foundation/SharedPermission.cpp.
+// A deposit took a lease that does not hold the Identity of the pool.  The
+// body is in src/foundation/SharedPermission.cpp.
 [[noreturn]] CRUCIBLE_COLD void shared_permission_pool_foreign_lease_abort_() noexcept;
 
 // A lend found the share count at its maximum.  The body is in
@@ -350,8 +360,9 @@ public:
     static constexpr std::uint64_t EXCLUSIVE_OUT_BIT = std::uint64_t{1} << 63;
     static constexpr std::uint64_t COUNT_MASK = EXCLUSIVE_OUT_BIT - std::uint64_t{1};
 
-    constexpr explicit SharedPermissionPool(Permission<Tag, Brand>&& exc) noexcept
-        : parked_{std::move(exc)}, state_{std::uint64_t{0}} {}
+    // Complexity: O(1), one atomic add for the Identity of the pool.
+    explicit SharedPermissionPool(Permission<Tag, Brand>&& exc) noexcept
+        : identity_{::foundation::core::mint_identity()}, parked_{std::move(exc)}, state_{std::uint64_t{0}} {}
 
     ~SharedPermissionPool() {
         if ((state_.load_acquire() & COUNT_MASK) != 0) [[unlikely]] {
@@ -426,16 +437,21 @@ public:
     //
     // The deposit takes only a lease, so a token of a second root of one call
     // site has no door here.  Two roots of one site share a brand, so only the
-    // identity word of the pool tells a lease of this pool from a lease of
-    // another pool of the same type.  A lease of another pool cannot occur in
-    // correct code, so its deposit ends the process.  A deposit into a pool
-    // that lends would store zero over live shares.  The checks below end the
-    // process in each build, also in a unit with the ignore semantic, where a
-    // precondition is only an assumption.  They come before the write of the
-    // parked permission, so a refused deposit writes nothing.  The bit is set
-    // only with a count of zero, so the bit alone tells that the exclusive is
-    // out.  The compare-exchange clears the bit only from the state of the bit
-    // alone.
+    // Identity of the pool tells a lease of this pool from a lease of another
+    // pool of the same type.  leave_pool moves the Identity out of the lease,
+    // so the name of the caller holds none after the door.  A lease of another
+    // pool, a lease that a move or an earlier door emptied, and a lease of an
+    // ended pool cannot occur in correct code, so their deposit ends the
+    // process.  The check ends the process in each build, also in a unit with
+    // the ignore semantic, where a precondition is only an assumption.  It
+    // comes before the write of the parked permission, so a refused deposit
+    // writes nothing.
+    //
+    // A lease that names this pool is the one live lease of the pool: the
+    // upgrade that gave it set the exclusive-out bit from a state of zero, and
+    // the one Identity leaves the lease only at a deposit or at leave_pool.
+    // So the state is the bit alone here, and a release store of zero clears
+    // it.  The test builds hold that fact as an oracle.
     //
     // No postcondition: an upgrade on another thread can take the parked
     // permission before a witness reads it.
@@ -443,12 +459,14 @@ public:
         if (!lease.is_lease_of(*this)) [[unlikely]] {
             shared_permission_pool_foreign_lease_abort_();
         }
-        CRUCIBLE_FATAL_INVARIANT(is_exclusive_out());
-        // The token leaves the lease here, and the pool parks it again.
+        if constexpr (::foundation::has_test_oracles) {
+            CRUCIBLE_FATAL_INVARIANT(state_.load_acquire() == EXCLUSIVE_OUT_BIT);
+        }
+        // The token and the Identity leave the lease here, and the pool parks
+        // the token again.
         parked_ = std::move(lease).leave_pool();
         // Release, so a later lend sees the freshly parked permission.
-        const bool is_bit_cleared = state_.cas_acq_rel(EXCLUSIVE_OUT_BIT, std::uint64_t{0}).is_ok();
-        CRUCIBLE_FATAL_INVARIANT(is_bit_cleared);
+        state_.store_release(std::uint64_t{0});
     }
 
     [[nodiscard]] std::uint64_t outstanding() const noexcept { return state_.load_acquire() & COUNT_MASK; }
@@ -497,6 +515,12 @@ private:
     }
 
     friend class SharedPermissionGuard<Tag, Brand>;
+    friend class ExclusiveLease<Tag, Brand>;
+
+    // The Identity of this pool, which its lease holds while it is out.  It
+    // shares the first cache line with the parked permission, and the state
+    // keeps a line of its own, so the pool keeps its size.
+    ::foundation::core::Identity identity_;
 
     // Holds a value exactly when the exclusive-out bit is clear.
     std::optional<Permission<Tag, Brand>> parked_;
