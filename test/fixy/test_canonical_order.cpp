@@ -148,7 +148,11 @@ bool test_each_pair_of_the_three_layers_mints_checked() {
     static_assert(co::CanonicallyOrdered<decltype(secret_linear)>);
 
     static_assert(!co::CanonicallyOrdered<fx::Linear<fx::Refined<fx::positive, int>>>);
-    static_assert(!co::CanonicallyOrdered<fx::Secret<fx::Refined<fx::positive, int>>>);
+    // A Refined value states no clear door, because zero bytes can break its
+    // predicate, so a Secret of it does not exist at all.  A Secret outside a
+    // band is a stack that exists, and its order is wrong.
+    static_assert(!fx::SecretPayload<fx::Refined<fx::positive, int>>);
+    static_assert(!co::CanonicallyOrdered<fx::Secret<fx::DetSafe<fx::DetSafeTier_v::Pure, int>>>);
     static_assert(!co::CanonicallyOrdered<fx::Linear<fx::Secret<int>>>);
 
     const bool is_linear_held = refined_linear.value().peek() == 7;

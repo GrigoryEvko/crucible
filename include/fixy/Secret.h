@@ -144,12 +144,22 @@ template <typename F, typename T>
 concept SecretTransformer = std::invocable<F, T&&> && TransformReturnsByValue<F, T> && TransformReturnsNonVoid<F, T>
                          && TransformTakesPayloadByReference<F, T>;
 
+// A payload that a Secret can hold: a value that the Secret clears after a
+// move from it and at its end (ClearsOnEnd of foundation/core/Zeroize.h).  A
+// trivially copyable payload clears byte by byte.  A payload of another kind
+// states a clear door, as the mTLS private key and a Linear of a trivially
+// copyable value do.  A payload that the Secret could not clear would leave
+// the bytes of a secret in a dead object, so it does not compile.
 template <typename T>
+concept SecretPayload = ::foundation::core::ClearsOnEnd<T>;
+
+template <typename T>
+    requires SecretPayload<T>
 class Secret;
 
 // The constructors are private, so this is the door.
 template <typename T, typename... Args>
-    requires std::is_constructible_v<T, Args...>
+    requires SecretPayload<T> && std::is_constructible_v<T, Args...>
 [[nodiscard]] constexpr Secret<T> mint_secret(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>);
 
 // A call that builds the payload of a Secret: an object that moves with no
@@ -161,12 +171,14 @@ template <typename Make>
 concept SecretPayloadCall =
     std::is_object_v<Make> && !std::is_const_v<Make> && std::is_nothrow_move_constructible_v<Make>
     && std::is_nothrow_invocable_v<Make&&> && std::is_object_v<std::invoke_result_t<Make&&>>
-    && std::same_as<std::invoke_result_t<Make&&>, std::remove_cv_t<std::invoke_result_t<Make&&>>>;
+    && std::same_as<std::invoke_result_t<Make&&>, std::remove_cv_t<std::invoke_result_t<Make&&>>>
+    && SecretPayload<std::invoke_result_t<Make&&>>;
 
 template <SecretPayloadCall Make>
 [[nodiscard]] constexpr Secret<std::invoke_result_t<Make&&>> mint_secret_from_call(Make make) noexcept;
 
 template <typename T>
+    requires SecretPayload<T>
 class [[nodiscard]] Secret
     : public graded_facade<
           ::foundation::algebra::ModalityKind::Comonad,
@@ -196,25 +208,14 @@ private:
     // memcpy.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    // A payload whose bytes the Secret zeroizes: a payload that is trivially
-    // copyable.  A payload of another kind has its own moves and its own
-    // end, and such a payload zeroizes its own bytes, as the mTLS private
-    // key does.
-    static constexpr bool zeroizes_payload_ = std::is_trivially_copyable_v<T>;
-
     using key_ = ::foundation::algebra::grade_key<Secret>;
 
     // Clears the payload of its Secret at the end of its scope, after the
-    // return of transform has built the derived Secret.  A payload that the
-    // Secret does not zeroize stays as it is.
+    // return of transform has built the derived Secret.
     struct ZeroizeAtEnd_ {
         Secret& source;
 
-        constexpr ~ZeroizeAtEnd_() {
-            if constexpr (zeroizes_payload_) {
-                source.zeroize();
-            }
-        }
+        constexpr ~ZeroizeAtEnd_() { source.zeroize(); }
     };
 
     // Each constructor builds the payload in its place in the Graded, from
@@ -238,7 +239,7 @@ private:
                 typename lattice_type::element_type{}} {}
 
     template <typename U, typename... Args>
-        requires std::is_constructible_v<U, Args...>
+        requires SecretPayload<U> && std::is_constructible_v<U, Args...>
     friend constexpr Secret<U> mint_secret(Args&&... args) noexcept(std::is_nothrow_constructible_v<U, Args...>);
 
     template <SecretPayloadCall Make>
@@ -247,6 +248,7 @@ private:
     // transform() derives a Secret<R> from a Secret<T>, so each
     // specialization constructs its siblings.
     template <typename U>
+        requires SecretPayload<U>
     friend class Secret;
 
 public:
@@ -256,13 +258,9 @@ public:
     // A move gives the payload to the target and zeroizes the source, and
     // the end of a Secret zeroizes its payload.  So no dead Secret keeps a
     // byte of a classified value.  A self-move keeps the payload.
-    constexpr Secret(Secret&& other) noexcept
-        requires zeroizes_payload_
-        : impl_{std::move(other.impl_)} {
-        other.zeroize();
-    }
+    constexpr Secret(Secret&& other) noexcept : impl_{std::move(other.impl_)} { other.zeroize(); }
     constexpr Secret& operator=(Secret&& other) noexcept
-        requires(zeroizes_payload_ && std::is_move_assignable_v<T>)
+        requires std::is_move_assignable_v<T>
     {
         if (this != &other) {
             impl_ = std::move(other.impl_);
@@ -270,21 +268,7 @@ public:
         }
         return *this;
     }
-    constexpr ~Secret()
-        requires zeroizes_payload_
-    {
-        zeroize();
-    }
-
-    Secret(Secret&&)
-        requires(!zeroizes_payload_)
-    = default;
-    Secret& operator=(Secret&&)
-        requires(!zeroizes_payload_)
-    = default;
-    ~Secret()
-        requires(!zeroizes_payload_)
-    = default;
+    constexpr ~Secret() { zeroize(); }
 
     // A classified value cannot steer a branch, an address or an order.
     // Each of these turns the value into timing or into a memory access
@@ -421,20 +405,18 @@ public:
         return impl_.peek().size();
     }
 
-    // Overwrites the payload with zero bytes.  A move and the end of a
+    // Overwrites the payload with zero bytes, through clear_value of
+    // foundation/core/Zeroize.h: the volatile clear of a trivially copyable
+    // payload, or the clear door of its class.  A move and the end of a
     // Secret call it too.  Reaching the mutable storage is admitted here
     // because the substrate's mutation gate also accepts an empty grade,
     // which this confidentiality lattice has, and this class holds the key.
     // The zeroed bytes are still secret, so the grade stays true.
-    constexpr void zeroize() noexcept
-        requires std::is_trivially_copyable_v<T>
-    {
-        ::foundation::core::zeroize_bytes(impl_.peek_mut(key_{}));
-    }
+    constexpr void zeroize() noexcept { ::foundation::core::clear_value(impl_.peek_mut(key_{})); }
 };
 
 template <typename T, typename... Args>
-    requires std::is_constructible_v<T, Args...>
+    requires SecretPayload<T> && std::is_constructible_v<T, Args...>
 [[nodiscard]] constexpr Secret<T> mint_secret(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>) {
     return Secret<T>{std::in_place, std::forward<Args>(args)...};
 }

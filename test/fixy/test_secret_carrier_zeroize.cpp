@@ -21,11 +21,20 @@
 // probe of the end builds a carrier in a buffer of bytes that outlives it,
 // ends the carrier, and reads the buffer.  The probe first reads the secret
 // in the buffer, so a buffer that a carrier never filled does not pass.
+//
+// A Secret also holds a Linear or an Affine of a key, and it clears the key
+// through the clear door of the wrapper, which the two grades share.  The
+// probes hold an Affine, which owes no consume, so no probe moves a linear
+// value out of a buffer.  They look for a byte of the key pattern in the
+// buffer, because the consume state of a tracked wrapper is one more byte of
+// 0 or 1 beside the key.
 
 #include <fixy/Core.h>
+#include <fixy/Qtt.h>
 #include <fixy/Secret.h>
 #include <fixy/session/Classified.h>
 #include <foundation/Quarantine.h>
+#include <foundation/core/Zeroize.h>
 
 #include <bit>
 #include <cstddef>
@@ -170,6 +179,55 @@ template <class Kind>
     }
     return 1;
 }
+
+// Each byte of the key pattern is at or above 0xA0, and each other byte of a
+// Secret of a wrapper of a key is 0 or 1 once the key is clear.
+constexpr unsigned char kFirstPatternByte = 0xA0u;
+
+// The hazard that the probe of a Secret of an Affine of a key runs.
+enum class AffineHazard : unsigned char {
+    move,
+    transform,
+    end,
+};
+
+// The buffer of a Secret of an Affine of a key after the hazard: 1 when no
+// byte of the key stays, 0 when one stays or the key did not reach the
+// target, and 2 when the buffer did not hold the key before the hazard.  The
+// probe reads the buffer after a move or a transform before the end of the
+// Secret, so the clear of the end cannot hide a missing clear of the move.
+// An Affine runs the clear door of a Linear and owes no consume, so the
+// probe moves no linear value out of the buffer.
+[[nodiscard]] int affine_after(AffineHazard hazard) noexcept {
+    using Carrier = ::fixy::Secret<::fixy::Affine<KeyBytes>>;
+    alignas(Carrier) unsigned char storage[sizeof(Carrier)] = {};
+    Carrier* const carrier = ::new(static_cast<void*>(storage)) Carrier(
+        ::fixy::mint_secret_from_call([]() noexcept { return ::fixy::mint_affine<KeyBytes>(pattern<KeyBytes>()); }));
+    volatile unsigned char const* const bytes = storage;
+    bool is_filled = false;
+    for (std::size_t index = 0; index < sizeof(Carrier); ++index) {
+        is_filled = is_filled || bytes[index] >= kFirstPatternByte;
+    }
+    bool is_held = true;
+    if (hazard == AffineHazard::move) {
+        Carrier target{std::move(*carrier)};
+        ::fixy::Affine<KeyBytes> const held = std::move(target).declassify<secret_policy::AuthorizedReplay>();
+        is_held = is_pattern(held.peek());
+    } else if (hazard == AffineHazard::transform) {
+        ::fixy::Secret<int> derived = std::move(*carrier).transform(
+            [](::fixy::Affine<KeyBytes>&& payload) noexcept { return is_pattern(payload.peek()) ? 7 : 0; });
+        is_held = std::move(derived).declassify<secret_policy::HashForCompare>() == 7;
+    } else {
+        carrier->~Carrier();
+    }
+    bool is_cleared = true;
+    for (std::size_t index = 0; index < sizeof(Carrier); ++index) {
+        is_cleared = is_cleared && bytes[index] < kFirstPatternByte;
+    }
+    if (hazard != AffineHazard::end) carrier->~Carrier();
+    if (!is_filled) return 2;
+    return is_cleared && is_held ? 1 : 0;
+}
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The facts of one transform of a Secret in a buffer of bytes.
@@ -222,6 +280,12 @@ struct CountedPayload {
     CountedPayload& operator=(CountedPayload const&) = delete("the probe counts constructions only");
     CountedPayload& operator=(CountedPayload&&) = delete("the probe counts constructions only");
     ~CountedPayload() = default;
+
+    // The clear door of the payload, because a Secret holds only a payload
+    // that it can clear (foundation/core/Zeroize.h).
+    [[= ::foundation::core::clear_door{}]] constexpr void zeroize() & noexcept {
+        ::foundation::core::zeroize_bytes(value);
+    }
 };
 
 // The mint builds the payload in its place in the Secret, and the transform
@@ -270,6 +334,16 @@ int main() {
     check_transform<KeyBytes const&>();
     ::fixy::report(::fixy::Sink::Err, "[Secret payload route]\n");
     check_payload_route();
+    ::fixy::report(::fixy::Sink::Err, "[Secret of an Affine]\n");
+    int const affine_move = affine_after(AffineHazard::move);
+    expect(affine_move != 2, "the buffer of a Secret of an Affine holds the key before the move");
+    expect(affine_move == 1, "the source of a move of a Secret of an Affine holds no byte of the key");
+    int const affine_transform = affine_after(AffineHazard::transform);
+    expect(affine_transform != 2, "the buffer of a Secret of an Affine holds the key before the transform");
+    expect(affine_transform == 1, "a Secret of an Affine holds no byte of the key after its transform");
+    int const affine_end = affine_after(AffineHazard::end);
+    expect(affine_end != 2, "the buffer of a Secret of an Affine holds the key before its end");
+    expect(affine_end == 1, "a Secret of an Affine holds no byte of the key after its end");
     if (failures != 0) {
         ::fixy::report(::fixy::Sink::Err, "test_secret_carrier_zeroize: {} failed\n", failures);
         return 1;

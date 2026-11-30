@@ -121,17 +121,19 @@ void every_row_is_a_runtime_object() {
 // A wrapper stack reports the row at the bottom however deep.  Driving three
 // depths at run time pins that the recursion terminates rather than
 // answering by accident at one depth.
+// The stack is of bands and Stale, because a Secret holds only a payload that
+// it can clear, and a computation states no clear door.
 void a_wrapper_stack_reports_the_bottom() {
-    using D1 = ::fixy::Secret<BgComp>;
+    using D1 = ::fixy::det_safe::NDS<BgComp>;
     using D2 = ::fixy::Stale<D1>;
-    using D3 = ::fixy::Secret<D2>;
+    using D3 = ::fixy::det_safe::NDS<D2>;
 
     EXPECT((std::is_same_v<c::payload_row_t<D1>, eff::Row<eff::Effect::Bg>>));
     EXPECT((std::is_same_v<c::payload_row_t<D2>, eff::Row<eff::Effect::Bg>>));
     EXPECT((std::is_same_v<c::payload_row_t<D3>, eff::Row<eff::Effect::Bg>>));
 
     // And a stack over a plain value still reports nothing.
-    EXPECT((std::is_same_v<c::payload_row_t<::fixy::Secret<::fixy::Stale<int>>>, eff::Row<>>));
+    EXPECT((std::is_same_v<c::payload_row_t<::fixy::det_safe::NDS<::fixy::Stale<int>>>, eff::Row<>>));
 }
 
 // Each container family hides its elements and adds nothing.  Over an

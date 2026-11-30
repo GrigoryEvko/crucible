@@ -168,4 +168,26 @@ static_assert(!::foundation::linear::UnrunBody<detail::qtt_end_witness::LinearBo
 static_assert(
     !std::is_invocable_v<decltype(detail::qtt_end_witness::unrun_probe), detail::qtt_end_witness::LinearBody&&>);
 
+// A Linear or an Affine of a trivially copyable value states the clear door
+// of foundation/core/Zeroize.h, so a holder of a secret can clear it.  A
+// wrapper of a value of another kind states no door, because its door has a
+// constraint that does not hold.
+namespace detail::qtt_clear_witness {
+
+struct CopiedByHand {
+    int value = 0;
+    CopiedByHand() = default;
+    CopiedByHand(CopiedByHand const& other) noexcept : value{other.value} {}
+    CopiedByHand& operator=(CopiedByHand const& other) noexcept {
+        value = other.value;
+        return *this;
+    }
+};
+
+}  // namespace detail::qtt_clear_witness
+
+static_assert(::foundation::core::StatesClearDoor<Linear<int>> && ::foundation::core::ClearsOnEnd<Linear<int>>);
+static_assert(::foundation::core::StatesClearDoor<Affine<int>>);
+static_assert(!::foundation::core::ClearsOnEnd<Linear<detail::qtt_clear_witness::CopiedByHand>>);
+
 }  // namespace fixy

@@ -226,7 +226,8 @@ struct PointsAtCapability {
 };
 struct HoldsTwoRows {
     HoldsEngaged first;
-    ::fixy::Secret<eff::Capability<eff::Effect::Alloc, eff::Bg>> second[2];
+    ::fixy::DetSafe<::fixy::DetSafeTier_v::NonDeterministicSyscall, eff::Capability<eff::Effect::Alloc, eff::Bg>>
+        second[2];
 };
 struct SelfReferential {
     SelfReferential* next = nullptr;

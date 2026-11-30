@@ -2015,6 +2015,17 @@ fixy_neg_compile_test(neg_secret_mint_from_call_throwing_call
   "no matching function for call to .mint_secret_from_call"
   "the expression .is_nothrow_invocable_v<Make&&> .with Make = .* evaluated to .false.")
 
+# A Secret holds only a payload that it can clear after a move and at its
+# end (ClearsOnEnd of foundation/core/Zeroize.h).  A payload with an owner
+# member and no clear door, and a payload whose clear door can throw, do not
+# compile.
+fixy_neg_compile_test(neg_secret_payload_owner_without_clear_door
+  "neg_secret_payload_owner_without_clear_door\\.cpp:18:[0-9]+: error: template constraint failure for .template<class T> +requires +SecretPayload<T> class fixy::Secret."
+  "required for the satisfaction of .ClearsOnEnd<T>. \\[with T = <unnamed>::KeyRing\\]")
+fixy_neg_compile_test(neg_secret_payload_clear_door_throws
+  "neg_secret_payload_clear_door_throws\\.cpp:24:[0-9]+: error: template constraint failure for .template<class T> +requires +SecretPayload<T> class fixy::Secret."
+  "required for the satisfaction of .ClearsOnEnd<T>. \\[with T = <unnamed>::ThrowingKey\\]")
+
 # ── Stale, OwnedRegion, ScopedView, Machine ───────────────────────────
 fixy_test(test_stale)
 fixy_test(test_versioned_budgeted)

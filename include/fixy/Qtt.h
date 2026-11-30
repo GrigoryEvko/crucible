@@ -108,6 +108,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Oracle.h>
+#include <foundation/core/Zeroize.h>
 #include <foundation/reflect/Instance.h>
 
 #include <concepts>
@@ -250,18 +251,19 @@ protected:
         other.live_ = mine;
     }
 
-private:
-    constexpr void mark_spent_() noexcept {
-        live_.write([](bool& is_live) noexcept { is_live = false; });
-    }
-
     // Only the exactly-once grade owes a discharge.  An Affine value
     // that is never consumed is a first-class outcome, so the check is
-    // the grade's and not the tracker's.
+    // the grade's and not the tracker's.  The clear door of the wrapper
+    // asks it too, because a clear drops the value that a consume owes.
     constexpr void report_open_obligation_([[maybe_unused]] site_ const& site) const noexcept {
         if constexpr (Grade == ::foundation::algebra::lattices::QttGrade::One) {
             live_.require([](bool is_live) noexcept { return !is_live; }, oracle_kind_::open_obligation, site);
         }
+    }
+
+private:
+    constexpr void mark_spent_() noexcept {
+        live_.write([](bool& is_live) noexcept { is_live = false; });
     }
 };
 
@@ -530,6 +532,28 @@ public:
         requires(Grade == ::foundation::algebra::lattices::QttGrade::One)
     = delete("a Linear gives no mutable reference to its value, because a caller could move the value out and leave "
              "the Linear full of a moved-from value: take the value out with consume, and mint a new Linear");
+
+    // The clear door of a wrapper of a trivially copyable value
+    // (ClearsOnEnd of foundation/core/Zeroize.h).  A holder of a secret,
+    // such as fixy::Secret, calls it after a move from the wrapper and at
+    // the end of the wrapper, so a Linear of a key leaves no byte of the
+    // key in a dead wrapper.  The door writes zero to each byte of the
+    // value with the volatile clear, and the consume state stays as it is.
+    // A live Linear owes its consume, and a clear drops its value, so the
+    // tracked build reports a clear of a live Linear as an open obligation.
+    // The report comes before the clear, because zero bytes can be the
+    // empty value of the niche of T, which reads as consumed.
+    [[= ::foundation::core::clear_door{}]] constexpr void zeroize() & noexcept
+        requires std::is_trivially_copyable_v<T>
+    {
+        static constexpr site_ here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
+        if constexpr (is_niche_tracked_) {
+            report_niche_obligation_(here);
+        } else {
+            this->report_open_obligation_(here);
+        }
+        ::foundation::core::zeroize_bytes(impl_.peek_mut(key_{}));
+    }
 
     // The obligations travel with the values, so the state swaps too.
     // Neither side has to be live: a swap of a consumed wrapper against

@@ -129,8 +129,9 @@ struct MtlsPrivateKeyBytes {
     // Clears each field with the volatile clear of the base, so the optimizer
     // keeps the clear also in the destructor, where the life of the key ends.
     // A plain store there is dead, and GCC removes it at -O3.  The zero byte of
-    // the algorithm is MtlsKeyAlgorithm::Ed25519.
-    constexpr void zeroize() noexcept {
+    // the algorithm is MtlsKeyAlgorithm::Ed25519.  It is the clear door of the
+    // key (foundation/core/Zeroize.h), so a Secret of the key clears it too.
+    [[= ::foundation::core::clear_door{}]] constexpr void zeroize() noexcept {
         ::foundation::core::zeroize_bytes(bytes);
         ::foundation::core::zeroize_bytes(nbytes);
         ::foundation::core::zeroize_bytes(algorithm);

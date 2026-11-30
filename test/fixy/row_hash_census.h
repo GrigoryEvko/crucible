@@ -1208,6 +1208,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::owns_its_storage,
      "the annotation of an owner that holds its storage through pointers that no caller sets: it is empty and is "
      "never a value in a signature"},
+    {^^::foundation::core::clear_door,
+     "the annotation of the clear door of a class that a holder of a secret clears: it is empty and is never a "
+     "value in a signature"},
     {^^::foundation::core::keeps_its_blocks,
      "the annotation of an owner whose members keep each block: it is empty and is never a value in a signature"},
     {^^::foundation::core::dispatch_brand,

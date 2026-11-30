@@ -355,9 +355,14 @@ static_assert(!std::is_copy_constructible_v<TaggedLinear>,
 // a predicate invocable on Linear<T>; RefinedLinear in Refined.h is
 // that spelling and its own test covers it.
 
-using SecretRefined = Secret<Refined<positive_local, int>>;
-static_assert(sizeof(SecretRefined) == sizeof(int));
-static_assert(fa::GradedWrapper<SecretRefined>);
+// A Secret holds only a payload that it can clear, and a Refined value
+// states no clear door, because zero bytes can break its predicate.  So no
+// Secret of a Refined value exists.  A Secret over a band collapses to the
+// storage of the band.
+static_assert(!::fixy::SecretPayload<Refined<positive_local, int>>);
+using SecretBitexact = Secret<numerical_tier::Bitexact<int>>;
+static_assert(sizeof(SecretBitexact) == sizeof(int));
+static_assert(fa::GradedWrapper<SecretBitexact>);
 
 using LinearSealed = Linear<SealedRefined<positive_local, int>>;
 static_assert(::fixy::qtt_consume_tracked || sizeof(LinearSealed) == sizeof(int));

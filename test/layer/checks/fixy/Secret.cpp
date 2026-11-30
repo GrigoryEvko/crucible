@@ -184,4 +184,54 @@ static_assert(!detail::secret_api_lock::ExposesGetMut<Secret<int>>,
               "extractor is ergonomic, and on a classified value it bypasses "
               "declassify<Policy>().");
 
+// A Secret holds only a payload that it can clear: a trivially copyable
+// value, or a class with one clear door that runs on an lvalue and does not
+// throw.  The clear door is public, because a holder calls it through a
+// reflection of the member.
+namespace detail::secret_payload_witness {
+
+struct OwnerWithoutDoor {
+    int value = 0;
+    OwnerWithoutDoor() = default;
+    OwnerWithoutDoor(OwnerWithoutDoor const& other) noexcept : value{other.value} {}
+};
+
+struct OwnerWithDoor {
+    int value = 0;
+    OwnerWithDoor() = default;
+    OwnerWithDoor(OwnerWithDoor const& other) noexcept : value{other.value} {}
+    [[= ::foundation::core::clear_door{}]] constexpr void zeroize() & noexcept { value = 0; }
+};
+
+struct OwnerWithTwoDoors {
+    int value = 0;
+    OwnerWithTwoDoors() = default;
+    OwnerWithTwoDoors(OwnerWithTwoDoors const& other) noexcept : value{other.value} {}
+    [[= ::foundation::core::clear_door{}]] constexpr void zeroize() & noexcept { value = 0; }
+    [[= ::foundation::core::clear_door{}]] constexpr void clear() & noexcept { value = 0; }
+};
+
+struct OwnerWithPrivateDoor {
+    int value = 0;
+    OwnerWithPrivateDoor() = default;
+    OwnerWithPrivateDoor(OwnerWithPrivateDoor const& other) noexcept : value{other.value} {}
+
+private:
+    [[= ::foundation::core::clear_door{}]] constexpr void zeroize() & noexcept { value = 0; }
+};
+
+struct PlainKey {
+    unsigned long long low = 0;
+    unsigned long long high = 0;
+};
+
+}  // namespace detail::secret_payload_witness
+
+static_assert(SecretPayload<int> && SecretPayload<detail::secret_payload_witness::PlainKey>);
+static_assert(!SecretPayload<detail::secret_payload_witness::OwnerWithoutDoor>);
+static_assert(SecretPayload<detail::secret_payload_witness::OwnerWithDoor>);
+static_assert(!SecretPayload<detail::secret_payload_witness::OwnerWithTwoDoors>,
+              "two clear doors state no door: a holder cannot tell which one clears the value");
+static_assert(!SecretPayload<detail::secret_payload_witness::OwnerWithPrivateDoor>);
+
 }  // namespace fixy
