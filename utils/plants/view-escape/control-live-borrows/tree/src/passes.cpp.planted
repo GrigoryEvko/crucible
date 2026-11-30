@@ -1,0 +1,38 @@
+// A loop takes a new borrow in each pass, and each use reads the borrow of its
+// own pass before the assignment ends it: a View of the pass, and a local that
+// takes the new View before the use.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long view_of_the_pass(int count) noexcept {
+    Items items{};
+    unsigned long total = 0;
+    for (int pass = 0; pass < count; ++pass) {
+        auto const view = items.view();
+        total += view.size();
+        items = Items{};
+    }
+    return total;
+}
+
+unsigned long local_takes_the_new_view(int count) noexcept {
+    Items items{};
+    View before{};
+    unsigned long total = 0;
+    for (int pass = 0; pass < count; ++pass) {
+        auto const view = items.view();
+        before = view;
+        total += before.size();
+        items = Items{};
+    }
+    return total;
+}
+
+}  // namespace planted

@@ -1,0 +1,41 @@
+// A loop takes a new borrow in each pass, and a local keeps the borrow of the
+// pass before.  The assignment at the end of a pass ends that borrow, so the
+// local reads dead storage in the next pass, also when the use comes before the
+// site of the new borrow (20) and after it (34).
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long site_after_the_use(int count) noexcept {
+    Items items{};
+    View before{};
+    unsigned long total = 0;
+    for (int pass = 0; pass < count; ++pass) {
+        total += before.size();
+        auto const view = items.view();
+        before = view;
+        items = Items{};
+    }
+    return total;
+}
+
+unsigned long site_before_the_use(int count) noexcept {
+    Items items{};
+    View before{};
+    unsigned long total = 0;
+    for (int pass = 0; pass < count; ++pass) {
+        auto const view = items.view();
+        total += before.size();
+        before = view;
+        items = Items{};
+    }
+    return total;
+}
+
+}  // namespace planted

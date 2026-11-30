@@ -114,6 +114,11 @@
 # std::pair can name one object.  A move of the member takes the borrow of the part
 # along to the new owner (23), and a move of the part takes the borrow of the member
 # along (33).  An assignment of the pair ends a borrow of its part (47).
+#
+# In the unit passes a loop takes a new borrow in each pass, and a local keeps the
+# borrow of the pass before, which the assignment at the end of the pass ends.  The
+# local reads dead storage in the next pass, when the use comes before the site of
+# the new borrow (20) and after it (34).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -496,3 +501,11 @@ finding part_moves view-escape stale-borrow src/part_moves.cpp:47:12 | borrow of
 error part_moves src/part_moves.cpp:23 | this use reads a borrow of pair in view after the end of the scope of moved
 error part_moves src/part_moves.cpp:33 | this use reads a borrow of pair.first in view after the end of the scope of moved
 error part_moves src/part_moves.cpp:47 | this use reads a borrow of pair in view after an assignment of pair
+
+compile passes src/passes.cpp
+flag passes -freflection
+exit passes fail
+finding passes view-escape stale-borrow src/passes.cpp:20:18 | borrow of items in before after an assignment of items
+finding passes view-escape stale-borrow src/passes.cpp:34:18 | borrow of items in before after an assignment of items
+error passes src/passes.cpp:20 | this use reads a borrow of items in before after an assignment of items
+error passes src/passes.cpp:34 | this use reads a borrow of items in before after an assignment of items

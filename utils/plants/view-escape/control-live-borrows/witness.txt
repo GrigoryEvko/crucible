@@ -45,7 +45,8 @@
 # holder Keyed lends its View only in a body, so the unit holds no holder.  In the
 # unit part_moves a move of a member of a std::pair takes its borrow along to the new
 # owner, which lives on, and a move of a member of a different pair leaves a borrow
-# of a part alone.
+# of a part alone.  In the unit passes a loop takes a new borrow in each pass, and
+# each use reads the borrow of its own pass before the assignment ends it.
 
 compile live src/live.cpp
 flag live -freflection
@@ -114,3 +115,7 @@ exit takes pass
 compile part_moves src/part_moves.cpp
 flag part_moves -freflection
 exit part_moves pass
+
+compile passes src/passes.cpp
+flag passes -freflection
+exit passes pass

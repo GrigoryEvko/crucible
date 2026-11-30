@@ -141,7 +141,9 @@
 // Order
 //     The walk reads the statements in their order.  A condition joins the state
 //     of its branches, and a loop gets two passes, with the states of each break
-//     and each continue.  A loan ends when it ends on one path.  A local reads as
+//     and each continue.  A new pass over the site of a loan gives the new value a
+//     loan of its own, so a local that keeps the borrow of the pass before keeps
+//     its ends.  A loan ends when it ends on one path.  A local reads as
 //     moved, an owner as given back, and an owner as taken out of its object, when
 //     that is so on each path.
 //
@@ -1049,14 +1051,17 @@ private:
 
     // ── The loans of the values ──
 
+    // The index of LOAN, one for each site (the order).  A new pass over a site whose
+    // loan has an end gives the new value a loan of its own.  A local that keeps the
+    // value of the pass before keeps the old loan and its ends.
     int add_loan(Loan loan) {
         auto [found, is_new] = loan_index_.emplace(loan.key(location_), static_cast<int>(loans_.size()));
-        if (is_new) {
-            loans_.push_back(std::move(loan));
-        } else {
-            // A new pass over the site makes the loan live again.
-            state_.ended.erase(found->second);
+        auto const ended = is_new ? state_.ended.end() : state_.ended.find(found->second);
+        if (!is_new && (ended == state_.ended.end() || ended->second.empty())) {
+            return found->second;
         }
+        found->second = static_cast<int>(loans_.size());
+        loans_.push_back(std::move(loan));
         return found->second;
     }
 
