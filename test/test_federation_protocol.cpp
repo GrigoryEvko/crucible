@@ -837,8 +837,8 @@ static void test_buffer_exactly_fits() {
 static void test_extra_bytes_at_end() {
     const auto payload = bytes_of(0xAA, 0xBB, 0xCC, 0xDD);
 
-    auto [buf, buf_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<std::byte, kHeader + 16>);
-    auto written = buf.with_mut(buf_key, [&payload](auto run) noexcept {
+    auto buf = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::byte, kHeader + 16>);
+    auto written = buf.with_mut([&payload](auto run) noexcept {
         return fed::serialize_federation_entry(std::move(run), HeaderSpec{}.key, payload.view());
     });
     ASSERT_TRUE(written.is_ok());
@@ -846,18 +846,21 @@ static void test_extra_bytes_at_end() {
 
     // A value that appears nowhere in the payload, so its absence from
     // the decoded payload is meaningful.
-    buf.with_mut(buf_key, [](auto run) noexcept {
+    buf.with_mut([](auto run) noexcept {
         std::size_t const rest = run.size() - kHeader - 4;
         ::fixy::fill(
             ::fixy::take_window(std::move(run), kHeader + 4, rest).expect("the buffer holds bytes after the entry"),
             std::byte{0xEE});
     });
 
-    // Decode over the whole buffer, not over the bytes just written.
-    auto view = fed::deserialize_untrusted_federation_entry(buf.view(), fed::FEDERATION_UNIVERSE_CARDINALITY);
-    ASSERT_TRUE(view.is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.payload_size == 4u);
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(value_of(view).payload, payload.view()));
+    // Decode over the whole buffer, not over the bytes just written.  The
+    // read door of the buffer lends the bytes to the decode.
+    buf.with_view([&payload](auto encoded) noexcept {
+        auto view = fed::deserialize_untrusted_federation_entry(encoded, fed::FEDERATION_UNIVERSE_CARDINALITY);
+        ASSERT_TRUE(view.is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.payload_size == 4u);
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(value_of(view).payload, payload.view()));
+    });
 
     ::fixy::check::pass(kTest, "  test_extra_bytes_at_end:                        PASSED\n");
 }

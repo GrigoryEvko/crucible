@@ -132,14 +132,15 @@ void verify_mul_xor_against_scalar_product() {
                     expected.set(position, expected.at(position) ^ product);
                 }
                 auto const source = source_seed.view().window(offset, len).expect("the run lies inside the source");
-                auto [product, product_key] =
-                    ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<std::byte, buffer_bytes>, target);
-                product.with_mut(product_key, [offset, len, source, factor](auto run) noexcept {
+                auto product = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::byte, buffer_bytes>, target);
+                product.with_mut([offset, len, source, factor](auto run) noexcept {
                     auto part =
                         ::fixy::take_window(std::move(run), offset, len).expect("the run lies inside the target");
                     detail::mul_xor(part, source, factor);
                 });
-                CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(expected.view(), product.view()));
+                bool const is_equal =
+                    product.with_view([&expected](auto run) noexcept { return ::fixy::equal(expected.view(), run); });
+                CRUCIBLE_TEST_ASSERT(kTest, is_equal);
             }
         }
     }

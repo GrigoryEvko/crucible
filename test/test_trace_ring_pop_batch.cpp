@@ -164,17 +164,17 @@ static void test_single_thread_fifo(crucible::test::OpenRing& ring) {
     }
     CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == N);
 
-    auto [out_entries, out_entries_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<TraceRing::Entry, N>);
-    auto [out_metas, out_metas_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<MetaIndex, N>);
-    auto [out_scopes, out_scopes_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<ScopeHash, N>);
-    auto [out_calls, out_calls_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<CallsiteHash, N>);
-    auto [out_depths, out_depths_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<OpDepth, N>);
+    auto out_entries = ::fixy::mint_keyed(::fixy::fixed_array_owner<TraceRing::Entry, N>);
+    auto out_metas = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, N>);
+    auto out_scopes = ::fixy::mint_keyed(::fixy::fixed_array_owner<ScopeHash, N>);
+    auto out_calls = ::fixy::mint_keyed(::fixy::fixed_array_owner<CallsiteHash, N>);
+    auto out_depths = ::fixy::mint_keyed(::fixy::fixed_array_owner<OpDepth, N>);
 
-    uint32_t n = out_entries.with_mut(out_entries_key, [&](auto entry_run) noexcept {
-        return out_metas.with_mut(out_metas_key, [&](auto meta_run) noexcept {
-            return out_scopes.with_mut(out_scopes_key, [&](auto scope_run) noexcept {
-                return out_calls.with_mut(out_calls_key, [&](auto call_run) noexcept {
-                    return out_depths.with_mut(out_depths_key, [&](auto depth_run) noexcept {
+    uint32_t n = out_entries.with_mut([&](auto entry_run) noexcept {
+        return out_metas.with_mut([&](auto meta_run) noexcept {
+            return out_scopes.with_mut([&](auto scope_run) noexcept {
+                return out_calls.with_mut([&](auto call_run) noexcept {
+                    return out_depths.with_mut([&](auto depth_run) noexcept {
                         return pop_batch(ring, std::move(entry_run), std::move(meta_run), std::move(scope_run),
                                          std::move(call_run), std::move(depth_run));
                     });
@@ -186,26 +186,22 @@ static void test_single_thread_fifo(crucible::test::OpenRing& ring) {
     CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 0);
 
     for (uint32_t i = 0; i < N; ++i) {
-        CRUCIBLE_TEST_ASSERT(
-            kTest, out_entries.get(i).expect("a test reads an element at or past the count of its array")->schema_hash
-                       == SchemaHash{i});
-        CRUCIBLE_TEST_ASSERT(
-            kTest, out_entries.get(i).expect("a test reads an element at or past the count of its array")->shape_hash
-                       == ShapeHash{uint64_t(i) ^ 0xDEADBEEFCAFEBABEULL});
-        CRUCIBLE_TEST_ASSERT(
-            kTest, out_entries.get(i).expect("a test reads an element at or past the count of its array")->num_inputs
-                       == (i & 0xFF));
+        TraceRing::Entry const entry =
+            out_entries.read(i).expect("a test reads an element at or past the count of its array");
+        CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash == SchemaHash{i});
+        CRUCIBLE_TEST_ASSERT(kTest, entry.shape_hash == ShapeHash{uint64_t(i) ^ 0xDEADBEEFCAFEBABEULL});
+        CRUCIBLE_TEST_ASSERT(kTest, entry.num_inputs == (i & 0xFF));
         CRUCIBLE_TEST_ASSERT(kTest,
-                             *out_metas.get(i).expect("a test reads an element at or past the count of its array")
+                             out_metas.read(i).expect("a test reads an element at or past the count of its array")
                                  == make_meta(i));
         CRUCIBLE_TEST_ASSERT(kTest,
-                             *out_scopes.get(i).expect("a test reads an element at or past the count of its array")
+                             out_scopes.read(i).expect("a test reads an element at or past the count of its array")
                                  == make_scope(i));
         CRUCIBLE_TEST_ASSERT(kTest,
-                             *out_calls.get(i).expect("a test reads an element at or past the count of its array")
+                             out_calls.read(i).expect("a test reads an element at or past the count of its array")
                                  == make_callsite(i));
         CRUCIBLE_TEST_ASSERT(kTest,
-                             *out_depths.get(i).expect("a test reads an element at or past the count of its array")
+                             out_depths.read(i).expect("a test reads an element at or past the count of its array")
                                  == make_depth(i));
     }
 

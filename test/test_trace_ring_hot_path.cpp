@@ -97,11 +97,11 @@ void test_ring_append_under_the_foreground() {
         auto const foreground = eff::testing::foreground();
         CRUCIBLE_TEST_ASSERT(
             kTest, ring.try_append_pure(foreground, make_entry(1), MetaIndex::none(), ScopeHash{0}, CallsiteHash{0}));
-        auto [drained, drained_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<TraceRing::Entry, 4>);
-        CRUCIBLE_TEST_ASSERT(kTest, drained.with_mut(drained_key, [&ring, &foreground](auto run) noexcept {
+        auto drained = ::fixy::mint_keyed(::fixy::fixed_array_owner<TraceRing::Entry, 4>);
+        CRUCIBLE_TEST_ASSERT(kTest, drained.with_mut([&ring, &foreground](auto run) noexcept {
             return ring.drain_pure(foreground, std::move(run));
         }) == 1u);
-        CRUCIBLE_TEST_ASSERT(kTest, drained.with_mut(drained_key, [&ring, &foreground](auto run) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, drained.with_mut([&ring, &foreground](auto run) noexcept {
             return ring.drain_pure(foreground, std::move(run));
         }) == 0u);
     });

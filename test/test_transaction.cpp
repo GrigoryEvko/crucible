@@ -697,22 +697,19 @@ using RunStamps = ::fixy::FixedArray<uint64_t, kRunSteps>;
 [[nodiscard]] RunStamps publish_and_stamp(::foundation::effects::Alloc alloc, ::fixy::BumpArena<DagArena>& arena,
                                           const SoloOwner& owner) {
     Log log{};
-    auto minted = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<::fixy::Option<Log::Committed>, kRunSteps>);
-    auto& txs = minted.at(::fixy::index<0>());
-    auto& key = minted.at(::fixy::index<1>());
+    auto txs = ::fixy::mint_keyed(::fixy::fixed_array_owner<::fixy::Option<Log::Committed>, kRunSteps>);
     for (const ::fixy::Index<kRunSteps> slot : ::fixy::IndexRange<kRunSteps>{}) {
         const uint32_t step = static_cast<uint32_t>(slot.raw()) + 1;
         crucible::RegionNode& region = *region_of_step(alloc, arena, step);
         const Log::Committed committed = commit_step(log, owner, step, &region);
         static_cast<void>(log.activate(owner, committed).expect("a fresh commit activates"));
         if (step % 3 == 0) CRUCIBLE_TEST_ASSERT(kTest, log.rollback(owner));
-        txs.with_element(key, slot, [committed](::fixy::Option<Log::Committed>& element) noexcept {
-            element = ::fixy::some(committed);
-        });
+        txs.with_element(
+            slot, [committed](::fixy::Option<Log::Committed>& element) noexcept { element = ::fixy::some(committed); });
     }
     RunStamps stamps{};
     for (const ::fixy::Index<kRunSteps> slot : stamps.indices()) {
-        ::fixy::Option<Log::Committed> held = txs.at(slot);
+        ::fixy::Option<Log::Committed> held = txs.read(slot);
         const uint64_t stamp = facts_of(log, owner, std::move(held).expect("each step holds a transaction")).stamp;
         stamps.set(slot, stamp);
     }

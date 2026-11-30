@@ -109,14 +109,14 @@ void single_thread_cases_on(crucible::test::OpenRing& ring) {
     CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(e, MetaIndex{42}, ScopeHash{0x1234}, CallsiteHash{0x5678}));
     CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 1);
 
-    auto [out, out_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
-    auto [meta, meta_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<MetaIndex, 1>);
-    auto [scope, scope_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<ScopeHash, 1>);
-    auto [callsite, callsite_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<CallsiteHash, 1>);
-    uint32_t n = out.with_mut(out_key, [&](auto out_run) noexcept {
-        return meta.with_mut(meta_key, [&](auto meta_run) noexcept {
-            return scope.with_mut(scope_key, [&](auto scope_run) noexcept {
-                return callsite.with_mut(callsite_key, [&](auto callsite_run) noexcept {
+    auto out = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
+    auto meta = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, 1>);
+    auto scope = ::fixy::mint_keyed(::fixy::fixed_array_owner<ScopeHash, 1>);
+    auto callsite = ::fixy::mint_keyed(::fixy::fixed_array_owner<CallsiteHash, 1>);
+    uint32_t n = out.with_mut([&](auto out_run) noexcept {
+        return meta.with_mut([&](auto meta_run) noexcept {
+            return scope.with_mut([&](auto scope_run) noexcept {
+                return callsite.with_mut([&](auto callsite_run) noexcept {
                     return ring.drain(std::move(out_run), std::move(meta_run), std::move(scope_run),
                                       std::move(callsite_run));
                 });
@@ -124,12 +124,12 @@ void single_thread_cases_on(crucible::test::OpenRing& ring) {
         });
     });
     CRUCIBLE_TEST_ASSERT(kTest, n == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, out.at(index<0>()).schema_hash == SchemaHash{0xDEADBEEF});
-    CRUCIBLE_TEST_ASSERT(kTest, out.at(index<0>()).num_inputs == 2);
-    CRUCIBLE_TEST_ASSERT(kTest, out.at(index<0>()).num_outputs == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, meta.at(index<0>()) == MetaIndex{42});
-    CRUCIBLE_TEST_ASSERT(kTest, scope.at(index<0>()) == ScopeHash{0x1234});
-    CRUCIBLE_TEST_ASSERT(kTest, callsite.at(index<0>()) == CallsiteHash{0x5678});
+    CRUCIBLE_TEST_ASSERT(kTest, out.read(index<0>()).schema_hash == SchemaHash{0xDEADBEEF});
+    CRUCIBLE_TEST_ASSERT(kTest, out.read(index<0>()).num_inputs == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, out.read(index<0>()).num_outputs == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, meta.read(index<0>()) == MetaIndex{42});
+    CRUCIBLE_TEST_ASSERT(kTest, scope.read(index<0>()) == ScopeHash{0x1234});
+    CRUCIBLE_TEST_ASSERT(kTest, callsite.read(index<0>()) == CallsiteHash{0x5678});
     CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 0);
 
     for (uint32_t i = 0; i < 1000; i++) {
@@ -139,12 +139,12 @@ void single_thread_cases_on(crucible::test::OpenRing& ring) {
     }
     CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 1000);
 
-    auto [batch, batch_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 2048>);
-    n = batch.with_mut(batch_key, [&ring](auto run) noexcept { return ring.drain(std::move(run)); });
+    auto batch = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 2048>);
+    n = batch.with_mut([&ring](auto run) noexcept { return ring.drain(std::move(run)); });
     CRUCIBLE_TEST_ASSERT(kTest, n == 1000);
     for (uint32_t i = 0; i < 1000; i++)
         CRUCIBLE_TEST_ASSERT(
-            kTest, batch.get(i).expect("a test reads an element at or past the count of its array")->schema_hash
+            kTest, batch.read(i).expect("a test reads an element at or past the count of its array").schema_hash
                        == SchemaHash{i});
 
     ring.reset();
@@ -154,7 +154,7 @@ void single_thread_cases_on(crucible::test::OpenRing& ring) {
     static_assert(sizeof(crucible::TraceRing::Entry) == 64);
 
     // An empty output drains nothing.
-    uint32_t zero = batch.with_mut(batch_key, [&ring](auto run) noexcept {
+    uint32_t zero = batch.with_mut([&ring](auto run) noexcept {
         return ring.drain(::fixy::take_window(std::move(run), 0, 0).expect("an empty window fits"));
     });
     CRUCIBLE_TEST_ASSERT(kTest, zero == 0);
@@ -169,12 +169,10 @@ void single_thread_cases_on(crucible::test::OpenRing& ring) {
             CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(wr));
         }
         // A buffer of the whole ring is too large for the stack.
-        auto [big, big_key] =
-            ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<crucible::TraceRing::Entry, CAP>,
-                                     ::foundation::effects::testing::test().alloc, crucible::TraceRing::Entry{});
-        CRUCIBLE_TEST_ASSERT(kTest, big.with_mut(big_key, [&ring](auto run) noexcept {
-            return ring.drain(std::move(run));
-        }) == CAP - 100);
+        auto big = ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<crucible::TraceRing::Entry, CAP>,
+                                      ::foundation::effects::testing::test().alloc, crucible::TraceRing::Entry{});
+        CRUCIBLE_TEST_ASSERT(kTest, big.with_mut([&ring](auto run) noexcept { return ring.drain(std::move(run)); })
+                                        == CAP - 100);
 
         // head = tail = CAP - 100, so the next 200 appends straddle the wrap.
         for (uint32_t i = 0; i < 200; i++) {
@@ -182,13 +180,12 @@ void single_thread_cases_on(crucible::test::OpenRing& ring) {
             wr.schema_hash = SchemaHash{100000 + i};
             CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(wr));
         }
-        uint32_t n_wrap = big.with_mut(big_key, [&ring](auto run) noexcept { return ring.drain(std::move(run)); });
+        uint32_t n_wrap = big.with_mut([&ring](auto run) noexcept { return ring.drain(std::move(run)); });
         CRUCIBLE_TEST_ASSERT(kTest, n_wrap == 200);
         for (uint32_t i = 0; i < 200; i++)
             CRUCIBLE_TEST_ASSERT(
-                kTest,
-                big.view().get(i).expect("a test reads an element at or past the count of its array")->schema_hash
-                    == SchemaHash{100000 + i});
+                kTest, big.read(i).expect("a test reads an element at or past the count of its array").schema_hash
+                           == SchemaHash{100000 + i});
     }
 
     uint64_t hi0 = ring.total_produced();
@@ -234,21 +231,17 @@ void concurrent_raw_case() {
         auto consumer = [&] noexcept {
             // Smaller than CAPACITY so the consumer must drain more than once.
             constexpr uint32_t DRAIN_CAP = 4096;
-            auto [batch_out, batch_out_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<crucible::TraceRing::Entry, DRAIN_CAP>);
-            auto [batch_meta, batch_meta_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<MetaIndex, DRAIN_CAP>);
-            auto [batch_scope, batch_scope_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<ScopeHash, DRAIN_CAP>);
-            auto [batch_csite, batch_csite_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<CallsiteHash, DRAIN_CAP>);
+            auto batch_out = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, DRAIN_CAP>);
+            auto batch_meta = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, DRAIN_CAP>);
+            auto batch_scope = ::fixy::mint_keyed(::fixy::fixed_array_owner<ScopeHash, DRAIN_CAP>);
+            auto batch_csite = ::fixy::mint_keyed(::fixy::fixed_array_owner<CallsiteHash, DRAIN_CAP>);
 
             uint32_t next = 0;
             while (next < N) {
-                uint32_t got = batch_out.with_mut(batch_out_key, [&](auto out_run) noexcept {
-                    return batch_meta.with_mut(batch_meta_key, [&](auto meta_run) noexcept {
-                        return batch_scope.with_mut(batch_scope_key, [&](auto scope_run) noexcept {
-                            return batch_csite.with_mut(batch_csite_key, [&](auto csite_run) noexcept {
+                uint32_t got = batch_out.with_mut([&](auto out_run) noexcept {
+                    return batch_meta.with_mut([&](auto meta_run) noexcept {
+                        return batch_scope.with_mut([&](auto scope_run) noexcept {
+                            return batch_csite.with_mut([&](auto csite_run) noexcept {
                                 return ring.drain(std::move(out_run), std::move(meta_run), std::move(scope_run),
                                                   std::move(csite_run));
                             });
@@ -264,23 +257,18 @@ void concurrent_raw_case() {
                 }
                 for (uint32_t k = 0; k < got; ++k) {
                     const uint32_t seq = next + k;
-                    CRUCIBLE_TEST_ASSERT(kTest,
-                                         batch_out.get(k)
-                                                 .expect("a test reads an element at or past the count of its array")
-                                                 ->schema_hash
-                                             == SchemaHash{seq + 1});
+                    crucible::TraceRing::Entry const entry =
+                        batch_out.read(k).expect("a test reads an element at or past the count of its array");
+                    CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash == SchemaHash{seq + 1});
+                    CRUCIBLE_TEST_ASSERT(kTest, entry.shape_hash == ShapeHash{~uint64_t{seq} + 1});
                     CRUCIBLE_TEST_ASSERT(
-                        kTest,
-                        batch_out.get(k).expect("a test reads an element at or past the count of its array")->shape_hash
-                            == ShapeHash{~uint64_t{seq} + 1});
-                    CRUCIBLE_TEST_ASSERT(
-                        kTest, *batch_meta.get(k).expect("a test reads an element at or past the count of its array")
+                        kTest, batch_meta.read(k).expect("a test reads an element at or past the count of its array")
                                    == MetaIndex{seq});
                     CRUCIBLE_TEST_ASSERT(
-                        kTest, *batch_scope.get(k).expect("a test reads an element at or past the count of its array")
+                        kTest, batch_scope.read(k).expect("a test reads an element at or past the count of its array")
                                    == ScopeHash{0xA0000000ull | seq});
                     CRUCIBLE_TEST_ASSERT(
-                        kTest, *batch_csite.get(k).expect("a test reads an element at or past the count of its array")
+                        kTest, batch_csite.read(k).expect("a test reads an element at or past the count of its array")
                                    == CallsiteHash{0xB0000000ull | seq});
                 }
                 next += got;
@@ -322,15 +310,14 @@ void pure_facade_cases() {
         CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 4);
 
         {
-            auto [batch_out, batch_out_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 4>);
-            auto [batch_meta, batch_meta_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<MetaIndex, 4>);
-            auto [batch_scope, batch_scope_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<ScopeHash, 4>);
-            auto [batch_csite, batch_csite_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<CallsiteHash, 4>);
-            uint32_t got = batch_out.with_mut(batch_out_key, [&](auto out_run) noexcept {
-                return batch_meta.with_mut(batch_meta_key, [&](auto meta_run) noexcept {
-                    return batch_scope.with_mut(batch_scope_key, [&](auto scope_run) noexcept {
-                        return batch_csite.with_mut(batch_csite_key, [&](auto csite_run) noexcept {
+            auto batch_out = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 4>);
+            auto batch_meta = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, 4>);
+            auto batch_scope = ::fixy::mint_keyed(::fixy::fixed_array_owner<ScopeHash, 4>);
+            auto batch_csite = ::fixy::mint_keyed(::fixy::fixed_array_owner<CallsiteHash, 4>);
+            uint32_t got = batch_out.with_mut([&](auto out_run) noexcept {
+                return batch_meta.with_mut([&](auto meta_run) noexcept {
+                    return batch_scope.with_mut([&](auto scope_run) noexcept {
+                        return batch_csite.with_mut([&](auto csite_run) noexcept {
                             return ring.drain_pure(kPure, std::move(out_run), std::move(meta_run), std::move(scope_run),
                                                    std::move(csite_run));
                         });
@@ -338,16 +325,16 @@ void pure_facade_cases() {
                 });
             });
             CRUCIBLE_TEST_ASSERT(kTest, got == 4);
-            CRUCIBLE_TEST_ASSERT(kTest, batch_out.at(index<0>()).schema_hash == SchemaHash{0xCAFE0001});
-            CRUCIBLE_TEST_ASSERT(kTest, batch_out.at(index<1>()).schema_hash == SchemaHash{0xCAFE0002});
-            CRUCIBLE_TEST_ASSERT(kTest, batch_out.at(index<2>()).schema_hash == SchemaHash{0xCAFE0003});
-            CRUCIBLE_TEST_ASSERT(kTest, batch_out.at(index<3>()).schema_hash == SchemaHash{0xCAFE0004});
-            CRUCIBLE_TEST_ASSERT(kTest, batch_meta.at(index<0>()) == MetaIndex{1}
-                                            && batch_meta.at(index<3>()) == MetaIndex{4});
-            CRUCIBLE_TEST_ASSERT(kTest, batch_scope.at(index<0>()) == ScopeHash{0xC1}
-                                            && batch_scope.at(index<3>()) == ScopeHash{0xC4});
-            CRUCIBLE_TEST_ASSERT(kTest, batch_csite.at(index<0>()) == CallsiteHash{0xD1}
-                                            && batch_csite.at(index<3>()) == CallsiteHash{0xD4});
+            CRUCIBLE_TEST_ASSERT(kTest, batch_out.read(index<0>()).schema_hash == SchemaHash{0xCAFE0001});
+            CRUCIBLE_TEST_ASSERT(kTest, batch_out.read(index<1>()).schema_hash == SchemaHash{0xCAFE0002});
+            CRUCIBLE_TEST_ASSERT(kTest, batch_out.read(index<2>()).schema_hash == SchemaHash{0xCAFE0003});
+            CRUCIBLE_TEST_ASSERT(kTest, batch_out.read(index<3>()).schema_hash == SchemaHash{0xCAFE0004});
+            CRUCIBLE_TEST_ASSERT(kTest, batch_meta.read(index<0>()) == MetaIndex{1}
+                                            && batch_meta.read(index<3>()) == MetaIndex{4});
+            CRUCIBLE_TEST_ASSERT(kTest, batch_scope.read(index<0>()) == ScopeHash{0xC1}
+                                            && batch_scope.read(index<3>()) == ScopeHash{0xC4});
+            CRUCIBLE_TEST_ASSERT(kTest, batch_csite.read(index<0>()) == CallsiteHash{0xD1}
+                                            && batch_csite.read(index<3>()) == CallsiteHash{0xD4});
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 0);
         }
 
@@ -369,15 +356,14 @@ void pure_facade_cases() {
             e6.schema_hash = SchemaHash{0xCAFE0006};
             CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(e6));
 
-            auto [one, one_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
-            uint32_t g1 =
-                one.with_mut(one_key, [&ring](auto run) noexcept { return ring.drain_pure(kPure, std::move(run)); });
+            auto one = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
+            uint32_t g1 = one.with_mut([&ring](auto run) noexcept { return ring.drain_pure(kPure, std::move(run)); });
             CRUCIBLE_TEST_ASSERT(kTest, g1 == 1);
-            CRUCIBLE_TEST_ASSERT(kTest, one.at(index<0>()).schema_hash == SchemaHash{0xCAFE0005});
+            CRUCIBLE_TEST_ASSERT(kTest, one.read(index<0>()).schema_hash == SchemaHash{0xCAFE0005});
 
-            uint32_t g2 = one.with_mut(one_key, [&ring](auto run) noexcept { return ring.drain(std::move(run)); });
+            uint32_t g2 = one.with_mut([&ring](auto run) noexcept { return ring.drain(std::move(run)); });
             CRUCIBLE_TEST_ASSERT(kTest, g2 == 1);
-            CRUCIBLE_TEST_ASSERT(kTest, one.at(index<0>()).schema_hash == SchemaHash{0xCAFE0006});
+            CRUCIBLE_TEST_ASSERT(kTest, one.read(index<0>()).schema_hash == SchemaHash{0xCAFE0006});
         }
 
         static_assert(eff::IsPure<eff::Row<>>);
@@ -422,20 +408,17 @@ void concurrent_pure_case() {
 
         auto consumer = [&] noexcept {
             constexpr uint32_t DRAIN_CAP = 2048;
-            auto [pure_out, pure_out_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<crucible::TraceRing::Entry, DRAIN_CAP>);
-            auto [pure_meta, pure_meta_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<MetaIndex, DRAIN_CAP>);
-            auto [pure_scope, pure_scope_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<ScopeHash, DRAIN_CAP>);
-            auto [pure_csite, pure_csite_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<CallsiteHash, DRAIN_CAP>);
+            auto pure_out = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, DRAIN_CAP>);
+            auto pure_meta = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, DRAIN_CAP>);
+            auto pure_scope = ::fixy::mint_keyed(::fixy::fixed_array_owner<ScopeHash, DRAIN_CAP>);
+            auto pure_csite = ::fixy::mint_keyed(::fixy::fixed_array_owner<CallsiteHash, DRAIN_CAP>);
 
             uint32_t next = 0;
             while (next < N) {
-                uint32_t got = pure_out.with_mut(pure_out_key, [&](auto out_run) noexcept {
-                    return pure_meta.with_mut(pure_meta_key, [&](auto meta_run) noexcept {
-                        return pure_scope.with_mut(pure_scope_key, [&](auto scope_run) noexcept {
-                            return pure_csite.with_mut(pure_csite_key, [&](auto csite_run) noexcept {
+                uint32_t got = pure_out.with_mut([&](auto out_run) noexcept {
+                    return pure_meta.with_mut([&](auto meta_run) noexcept {
+                        return pure_scope.with_mut([&](auto scope_run) noexcept {
+                            return pure_csite.with_mut([&](auto csite_run) noexcept {
                                 return ring.drain_pure(kPure, std::move(out_run), std::move(meta_run),
                                                        std::move(scope_run), std::move(csite_run));
                             });
@@ -451,22 +434,18 @@ void concurrent_pure_case() {
                 }
                 for (uint32_t k = 0; k < got; ++k) {
                     const uint32_t seq = next + k;
+                    crucible::TraceRing::Entry const entry =
+                        pure_out.read(k).expect("a test reads an element at or past the count of its array");
+                    CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash == SchemaHash{seq + 7});
+                    CRUCIBLE_TEST_ASSERT(kTest, entry.shape_hash == ShapeHash{~uint64_t{seq} + 7});
                     CRUCIBLE_TEST_ASSERT(
-                        kTest,
-                        pure_out.get(k).expect("a test reads an element at or past the count of its array")->schema_hash
-                            == SchemaHash{seq + 7});
-                    CRUCIBLE_TEST_ASSERT(
-                        kTest,
-                        pure_out.get(k).expect("a test reads an element at or past the count of its array")->shape_hash
-                            == ShapeHash{~uint64_t{seq} + 7});
-                    CRUCIBLE_TEST_ASSERT(
-                        kTest, *pure_meta.get(k).expect("a test reads an element at or past the count of its array")
+                        kTest, pure_meta.read(k).expect("a test reads an element at or past the count of its array")
                                    == MetaIndex{seq + 1});
                     CRUCIBLE_TEST_ASSERT(
-                        kTest, *pure_scope.get(k).expect("a test reads an element at or past the count of its array")
+                        kTest, pure_scope.read(k).expect("a test reads an element at or past the count of its array")
                                    == ScopeHash{0xE0000000ull | seq});
                     CRUCIBLE_TEST_ASSERT(
-                        kTest, *pure_csite.get(k).expect("a test reads an element at or past the count of its array")
+                        kTest, pure_csite.read(k).expect("a test reads an element at or past the count of its array")
                                    == CallsiteHash{0xF0000000ull | seq});
                 }
                 next += got;
@@ -523,18 +502,17 @@ void pure_edge_cases() {
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == CAP);
 
             // A buffer of the whole ring is too large for the stack.
-            auto [full_drain, full_drain_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<crucible::TraceRing::Entry, CAP>,
-                                         ::foundation::effects::testing::test().alloc, crucible::TraceRing::Entry{});
-            uint32_t got_b = full_drain.with_mut(
-                full_drain_key, [&ring](auto run) noexcept { return ring.drain_pure(kPure, std::move(run)); });
+            auto full_drain =
+                ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<crucible::TraceRing::Entry, CAP>,
+                                   ::foundation::effects::testing::test().alloc, crucible::TraceRing::Entry{});
+            uint32_t got_b =
+                full_drain.with_mut([&ring](auto run) noexcept { return ring.drain_pure(kPure, std::move(run)); });
             CRUCIBLE_TEST_ASSERT(kTest, got_b == CAP);
             for (uint32_t i = 0; i < CAP; ++i) {
-                CRUCIBLE_TEST_ASSERT(kTest, full_drain.view()
-                                                    .get(i)
-                                                    .expect("a test reads an element at or past the count of its array")
-                                                    ->schema_hash
-                                                == SchemaHash{0xB0000000u | i});
+                CRUCIBLE_TEST_ASSERT(
+                    kTest,
+                    full_drain.read(i).expect("a test reads an element at or past the count of its array").schema_hash
+                        == SchemaHash{0xB0000000u | i});
             }
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 0);
         }
@@ -547,11 +525,11 @@ void pure_edge_cases() {
                 pad_e.schema_hash = SchemaHash{0xC0000000u | i};
                 CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(kPure, pad_e));
             }
-            auto [pad_drain, pad_drain_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<crucible::TraceRing::Entry, CAP>,
-                                         ::foundation::effects::testing::test().alloc, crucible::TraceRing::Entry{});
-            uint32_t got_pad = pad_drain.with_mut(
-                pad_drain_key, [&ring](auto run) noexcept { return ring.drain_pure(kPure, std::move(run)); });
+            auto pad_drain =
+                ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<crucible::TraceRing::Entry, CAP>,
+                                   ::foundation::effects::testing::test().alloc, crucible::TraceRing::Entry{});
+            uint32_t got_pad =
+                pad_drain.with_mut([&ring](auto run) noexcept { return ring.drain_pure(kPure, std::move(run)); });
             CRUCIBLE_TEST_ASSERT(kTest, got_pad == CAP - 100);
 
             for (uint32_t i = 0; i < 200; ++i) {
@@ -560,22 +538,19 @@ void pure_edge_cases() {
                 CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(kPure, wrap_e));
             }
 
-            auto [wrap_drain, wrap_drain_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<crucible::TraceRing::Entry, CAP>,
-                                         ::foundation::effects::testing::test().alloc, crucible::TraceRing::Entry{});
-            auto [wrap_meta, wrap_meta_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<MetaIndex, CAP>,
-                                         ::foundation::effects::testing::test().alloc, MetaIndex{});
-            auto [wrap_scope, wrap_scope_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<ScopeHash, CAP>,
-                                         ::foundation::effects::testing::test().alloc, ScopeHash{});
-            auto [wrap_csite, wrap_csite_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<CallsiteHash, CAP>,
-                                         ::foundation::effects::testing::test().alloc, CallsiteHash{});
-            uint32_t got_wrap = wrap_drain.with_mut(wrap_drain_key, [&](auto out_run) noexcept {
-                return wrap_meta.with_mut(wrap_meta_key, [&](auto meta_run) noexcept {
-                    return wrap_scope.with_mut(wrap_scope_key, [&](auto scope_run) noexcept {
-                        return wrap_csite.with_mut(wrap_csite_key, [&](auto csite_run) noexcept {
+            auto wrap_drain =
+                ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<crucible::TraceRing::Entry, CAP>,
+                                   ::foundation::effects::testing::test().alloc, crucible::TraceRing::Entry{});
+            auto wrap_meta = ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<MetaIndex, CAP>,
+                                                ::foundation::effects::testing::test().alloc, MetaIndex{});
+            auto wrap_scope = ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<ScopeHash, CAP>,
+                                                 ::foundation::effects::testing::test().alloc, ScopeHash{});
+            auto wrap_csite = ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<CallsiteHash, CAP>,
+                                                 ::foundation::effects::testing::test().alloc, CallsiteHash{});
+            uint32_t got_wrap = wrap_drain.with_mut([&](auto out_run) noexcept {
+                return wrap_meta.with_mut([&](auto meta_run) noexcept {
+                    return wrap_scope.with_mut([&](auto scope_run) noexcept {
+                        return wrap_csite.with_mut([&](auto csite_run) noexcept {
                             return ring.drain_pure(kPure, std::move(out_run), std::move(meta_run), std::move(scope_run),
                                                    std::move(csite_run));
                         });
@@ -584,19 +559,18 @@ void pure_edge_cases() {
             });
             CRUCIBLE_TEST_ASSERT(kTest, got_wrap == 200);
             for (uint32_t i = 0; i < 200; ++i) {
-                CRUCIBLE_TEST_ASSERT(kTest, wrap_drain.view()
-                                                    .get(i)
-                                                    .expect("a test reads an element at or past the count of its array")
-                                                    ->schema_hash
-                                                == SchemaHash{0xCAFE0000u | i});
                 CRUCIBLE_TEST_ASSERT(
-                    kTest, *wrap_meta.view().get(i).expect("a test reads an element at or past the count of its array")
+                    kTest,
+                    wrap_drain.read(i).expect("a test reads an element at or past the count of its array").schema_hash
+                        == SchemaHash{0xCAFE0000u | i});
+                CRUCIBLE_TEST_ASSERT(
+                    kTest, wrap_meta.read(i).expect("a test reads an element at or past the count of its array")
                                == MetaIndex::none());
                 CRUCIBLE_TEST_ASSERT(
-                    kTest, *wrap_scope.view().get(i).expect("a test reads an element at or past the count of its array")
+                    kTest, wrap_scope.read(i).expect("a test reads an element at or past the count of its array")
                                == ScopeHash{});
                 CRUCIBLE_TEST_ASSERT(
-                    kTest, *wrap_csite.view().get(i).expect("a test reads an element at or past the count of its array")
+                    kTest, wrap_csite.read(i).expect("a test reads an element at or past the count of its array")
                                == CallsiteHash{});
             }
         }
@@ -610,38 +584,36 @@ void pure_edge_cases() {
             CRUCIBLE_TEST_ASSERT(
                 kTest, ring.try_append_pure(kPure, mix_e, MetaIndex{42}, ScopeHash{0xDEAD}, CallsiteHash{0xBEEF}));
 
-            auto [mix_out, mix_out_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
-            auto [mix_meta, mix_meta_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<MetaIndex, 1>);
-            uint32_t got_mix = mix_out.with_mut(mix_out_key, [&](auto out_run) noexcept {
-                return mix_meta.with_mut(mix_meta_key, [&](auto meta_run) noexcept {
+            auto mix_out = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
+            auto mix_meta = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, 1>);
+            uint32_t got_mix = mix_out.with_mut([&](auto out_run) noexcept {
+                return mix_meta.with_mut([&](auto meta_run) noexcept {
                     return ring.drain_pure(kPure, std::move(out_run), std::move(meta_run));
                 });
             });
             CRUCIBLE_TEST_ASSERT(kTest, got_mix == 1);
-            CRUCIBLE_TEST_ASSERT(kTest, mix_out.at(index<0>()).schema_hash == SchemaHash{0xD0D0});
-            CRUCIBLE_TEST_ASSERT(kTest, mix_meta.at(index<0>()) == MetaIndex{42});
+            CRUCIBLE_TEST_ASSERT(kTest, mix_out.read(index<0>()).schema_hash == SchemaHash{0xD0D0});
+            CRUCIBLE_TEST_ASSERT(kTest, mix_meta.read(index<0>()) == MetaIndex{42});
 
             crucible::TraceRing::Entry mix_e2{};
             mix_e2.schema_hash = SchemaHash{0xD2D2};
             CRUCIBLE_TEST_ASSERT(
                 kTest, ring.try_append_pure(kPure, mix_e2, MetaIndex{99}, ScopeHash{0xCAFE}, CallsiteHash{0xF00D}));
 
-            auto [mix_out2, mix_out2_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
-            auto [mix_meta2, mix_meta2_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<MetaIndex, 1>);
-            auto [mix_scope2, mix_scope2_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<ScopeHash, 1>);
-            uint32_t got_mix2 = mix_out2.with_mut(mix_out2_key, [&](auto out_run) noexcept {
-                return mix_meta2.with_mut(mix_meta2_key, [&](auto meta_run) noexcept {
-                    return mix_scope2.with_mut(mix_scope2_key, [&](auto scope_run) noexcept {
+            auto mix_out2 = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
+            auto mix_meta2 = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, 1>);
+            auto mix_scope2 = ::fixy::mint_keyed(::fixy::fixed_array_owner<ScopeHash, 1>);
+            uint32_t got_mix2 = mix_out2.with_mut([&](auto out_run) noexcept {
+                return mix_meta2.with_mut([&](auto meta_run) noexcept {
+                    return mix_scope2.with_mut([&](auto scope_run) noexcept {
                         return ring.drain_pure(kPure, std::move(out_run), std::move(meta_run), std::move(scope_run));
                     });
                 });
             });
             CRUCIBLE_TEST_ASSERT(kTest, got_mix2 == 1);
-            CRUCIBLE_TEST_ASSERT(kTest, mix_out2.at(index<0>()).schema_hash == SchemaHash{0xD2D2});
-            CRUCIBLE_TEST_ASSERT(kTest, mix_meta2.at(index<0>()) == MetaIndex{99});
-            CRUCIBLE_TEST_ASSERT(kTest, mix_scope2.at(index<0>()) == ScopeHash{0xCAFE});
+            CRUCIBLE_TEST_ASSERT(kTest, mix_out2.read(index<0>()).schema_hash == SchemaHash{0xD2D2});
+            CRUCIBLE_TEST_ASSERT(kTest, mix_meta2.read(index<0>()) == MetaIndex{99});
+            CRUCIBLE_TEST_ASSERT(kTest, mix_scope2.read(index<0>()) == ScopeHash{0xCAFE});
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 0);
         }
 

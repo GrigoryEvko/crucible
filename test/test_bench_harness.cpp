@@ -477,12 +477,12 @@ void test_clobber_array_does_not_mutate() {
 void test_clobber_array_various_types() {
     // These three doubles are exact in binary, so a change of any kind
     // would show even through the tolerance comparator.
-    auto [dbls, dbls_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<double, 3>,
-                                                     ::fixy::FixedArray<double, 3>{1.5, -2.25, 3.125});
-    dbls.with_mut(dbls_key, [](auto cells) noexcept { bench::clobber_array(cells); });
-    CHECK(approx(dbls.at(::fixy::index<0>()), 1.5));
-    CHECK(approx(dbls.at(::fixy::index<1>()), -2.25));
-    CHECK(approx(dbls.at(::fixy::index<2>()), 3.125));
+    auto dbls =
+        ::fixy::mint_keyed(::fixy::fixed_array_owner<double, 3>, ::fixy::FixedArray<double, 3>{1.5, -2.25, 3.125});
+    dbls.with_mut([](auto cells) noexcept { bench::clobber_array(cells); });
+    CHECK(approx(dbls.read(::fixy::index<0>()), 1.5));
+    CHECK(approx(dbls.read(::fixy::index<1>()), -2.25));
+    CHECK(approx(dbls.read(::fixy::index<2>()), 3.125));
 
     struct Pair {
         int a = 0;
