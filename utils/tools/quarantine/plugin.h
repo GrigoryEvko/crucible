@@ -3042,8 +3042,12 @@ inline bool counts_in_unit(const Place& place) {
 // and its member function in one expression, are two findings, and so are two
 // headers that one place includes (is_name_kind).  PENDING is the admit row of
 // a finding of the kind replace-pending, or null.  The finding of a check in
-// progress waits for the end of that check (the waiting checks).
+// progress waits for the end of that check (the waiting checks).  A place that
+// no file of the scope owns has no line in a report, so it gives no finding.
 inline void add_finding(Kind kind, const AdmitRow* pending, const Place& place, const std::string& entity) {
+    if (place.file == nullptr) {
+        return;
+    }
     if (state.held_findings != nullptr) {
         state.held_findings->push_back(HeldFinding{kind, pending, place, entity});
         return;

@@ -580,8 +580,11 @@ bool tests_invocation(tree node, int level, int index, int depth) {
         if (tests_callable(concept_template, arguments, level, index)) {
             return true;
         }
+        if (arguments == NULL_TREE || TREE_CODE(arguments) != TREE_VEC) {
+            return false;
+        }
         tree definition = DECL_INITIAL(DECL_TEMPLATE_RESULT(concept_template));
-        for (int position = 0; arguments != NULL_TREE && position < TREE_VEC_LENGTH(arguments); ++position) {
+        for (int position = 0; position < TREE_VEC_LENGTH(arguments); ++position) {
             if (names_parameter(TREE_VEC_ELT(arguments, position), level, index, 0)
                 && tests_invocation(definition, 1, concept_place(concept_template, position), depth + 1)) {
                 return true;

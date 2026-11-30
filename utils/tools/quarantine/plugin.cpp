@@ -550,12 +550,14 @@ void run_waiting_checks() {
 }
 
 // PLUGIN_GGC_MARKING: a subject with no mark is free after the collection.  No
-// code of the unit names it, so the findings of its first run count.
-// Complexity: linear in the open checks.
+// code of the unit names it, so the findings of its first run count.  A check
+// with no subject or no function reads no such tree, and ggc_marked_p takes
+// only a tree of the collector.  Complexity: linear in the open checks.
 void on_marking(void*, void*) {
     auto const is_freed = [](const WaitingCheck& waiting) {
+        tree const subject = waiting.subject.subject;
         tree const function = waiting.subject.function;
-        return !ggc_marked_p(waiting.subject.subject) || (function != NULL_TREE && !ggc_marked_p(function));
+        return (subject != NULL_TREE && !ggc_marked_p(subject)) || (function != NULL_TREE && !ggc_marked_p(function));
     };
     for (const WaitingCheck& waiting : waiting_checks) {
         if (is_freed(waiting)) {
