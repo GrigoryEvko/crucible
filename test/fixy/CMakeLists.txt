@@ -5568,7 +5568,8 @@ fixy_neg_compile_test(neg_sess_session_over_a_template_pole_in_an_argument
   "no matching function for call to .mint_session<fixy::session::Send<int, fixy::session::End> >"
   "ReachesAChannelPole<Resource>. .with Resource = template_pole_fixture::NamesAPole<")
 fixy_neg_compile_test(neg_sess_session_over_an_unreadable_class
-  "call to non-.constexpr. function .void fixy::session::detail::a_resource_reaches_a_class_that_the_pole_walk_cannot_read"
+  "the walk of a gate reaches a class that it cannot read"
+  "static assertion failed: unreadable_fixture::Opaque"
   "no matching function for call to .mint_session<fixy::session::Send<int, fixy::session::End> >")
 # Each other door that takes a protocol from its caller refuses a pole too:
 # the permissioned mint, the callback, the test channel, the asynchronous

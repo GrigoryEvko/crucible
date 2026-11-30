@@ -6,8 +6,9 @@
 // not, so the two units would hold different answers for one Resource.  The
 // walk stops the build at the class that it cannot read.
 //
-// Expected diagnostic: a_resource_reaches_a_class_that_the_pole_walk_cannot_read,
-// which has no constant definition, and no mint_session admits the class.
+// Expected diagnostic: the refusal of the walk engine of
+// foundation/core/TypeWalk.h ("the walk of a gate reaches a class that it
+// cannot read"), and no mint_session admits the class.
 
 #include <fixy/session/Entry.h>
 

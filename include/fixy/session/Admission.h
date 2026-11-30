@@ -18,6 +18,7 @@
 
 #include <foundation/Pinned.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/TypeWalk.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
 #include <foundation/permissions/PermSet.h>
@@ -620,51 +621,55 @@ namespace detail {
     return pole_channel_of(type) != std::meta::info{};
 }
 
-// Called in a constant evaluation only when the walk of a Resource reaches a
-// class that it cannot read, so the call is the diagnostic.
-void a_resource_reaches_a_class_that_the_pole_walk_cannot_read() noexcept;
-
-// True for a class or union whose members the walk cannot read: the
-// instantiating read left it incomplete.
-[[nodiscard]] consteval bool is_unreadable_class(const ::foundation::reflect::TypeNode& node) {
-    const std::meta::info type = ::foundation::reflect::bare_type(node.type);
-    return (std::meta::is_class_type(type) || std::meta::is_union_type(type)) && !node.may_read_members;
-}
-
-// True when the walk of foundation/reflect/TypeComponents.h, with the
-// instantiating read, reaches a pole of a channel from the type.  The walk
-// stops the build at a class that it cannot read.  It visits each node once,
-// as first_component_satisfying of that header does.  The function is no
-// template, so GCC builds its body once in each includer.  Complexity:
-// linear in the distinct nodes, times the scan of the visited nodes.
-[[nodiscard]] consteval bool reaches_a_channel_pole(std::meta::info root) {
-    namespace rf = ::foundation::reflect;
-    namespace tr = ::fixy::session::transition;
-    constexpr rf::SpecializationRead read = rf::SpecializationRead::Instantiating;
-    tr::stack<rf::TypeNode> pending{};
-    tr::stack<rf::TypeNode> visited{};
-    tr::push(pending, rf::TypeNode{rf::bare_type(root), true});
-    while (pending.top != 0) {
-        --pending.top;
-        const rf::TypeNode node = pending.items[pending.top];
-        bool was_visited = false;
-        for (const rf::TypeNode& seen : visited) {
-            if (seen.type == node.type && (seen.may_read_members || !node.may_read_members)) {
-                was_visited = true;
-                break;
-            }
-        }
-        if (was_visited) continue;
-        tr::push(visited, node);
-        if (is_channel_binding(node.type)) return true;
-        if (is_unreadable_class(node)) a_resource_reaches_a_class_that_the_pole_walk_cannot_read();
-        if (node.may_read_members && is_channel_pole(node.type)) return true;
-        for (const rf::TypeNode& part : rf::member_components_of(node, read))
-            tr::push(pending, part);
-        for (const rf::TypeNode& part : rf::argument_components_of(node, read))
-            tr::push(pending, part);
+// The predicate "a value of the Resource reaches a pole of a channel", on the
+// walk engine of foundation/core/TypeWalk.h.  A hit is a ChannelBinding, told
+// by its template before any read, or a pole (is_channel_pole).  A class or a
+// union lists each base and each member, from the one step of
+// foundation/reflect/TypeComponents.h through the door of the engine, and each
+// node lists the components of its type arguments, of a pointer, an array, a
+// function type and a pointer to member.  The read of a specialization that the
+// walk reaches other than by value instantiates it.  The pole test reads the
+// members of the class itself, because the kept parts of
+// foundation/core/TypeParts.h hold no member type such as channel_type.
+struct ReachesChannelPole {
+    // Lists the node of a component of the walk of TypeComponents.h.
+    static consteval void push_(::foundation::core::detail::TypeWalk& walk,
+                                ::foundation::reflect::TypeNode const& part) {
+        namespace core = ::foundation::core::detail;
+        walk.push(core::WalkNode{part.type, std::meta::info{}, core::WalkRegion::first, part.may_read_members});
     }
-    return false;
+
+    [[nodiscard]] consteval bool visit(::foundation::core::detail::TypeWalk& walk,
+                                       ::foundation::core::detail::WalkNode const& node) const {
+        namespace rf = ::foundation::reflect;
+        constexpr rf::SpecializationRead read = rf::SpecializationRead::Instantiating;
+        const std::meta::info type = node.type;
+        if (is_channel_binding(type)) return true;
+        if (std::meta::is_class_type(type) || std::meta::is_union_type(type)) {
+            const rf::TypeNodeList parts = walk.direct_parts(node);
+            if (walk.is_stopped() || is_channel_pole(type)) return true;
+            for (const rf::TypeNode& part : parts)
+                push_(walk, part);
+        }
+        for (const rf::TypeNode& part : rf::argument_components_of(rf::TypeNode{type, node.may_read}, read))
+            push_(walk, part);
+        return false;
+    }
+};
+
+// True when the walk of ReachesChannelPole reaches a pole of a channel from
+// the type.  The caller holds a value of the root, so the walk reads its
+// members.  A class that the walk cannot read stops the build at the door of
+// the engine: a class with no definition in the unit, a specialization of a
+// template with no definition in the unit, and a class whose state reflection
+// does not show.  The function is no template, so no unit can specialize what
+// it admits.  Complexity: linear in the distinct nodes, times the scan of the
+// list of the walk.
+[[nodiscard]] consteval bool reaches_a_channel_pole(std::meta::info root) {
+    namespace core = ::foundation::core::detail;
+    const core::WalkNode start{::foundation::reflect::bare_type(root), std::meta::info{}, core::WalkRegion::first,
+                               true};
+    return core::run_walk_from_(ReachesChannelPole{}, start);
 }
 
 }  // namespace detail
