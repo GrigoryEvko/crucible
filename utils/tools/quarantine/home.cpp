@@ -238,9 +238,7 @@ struct Index {
 };
 
 // The bit of an identifier in Index::name_bits.
-std::size_t name_bit(tree name) {
-    return (reinterpret_cast<std::uintptr_t>(name) >> 4) % (kNameBitWords * 64);
-}
+std::size_t name_bit(tree name) { return (reinterpret_cast<std::uintptr_t>(name) >> 4) % (kNameBitWords * 64); }
 
 Index index_of_rows;
 
@@ -367,9 +365,7 @@ const HomeRow* governing_row(tree node, tree& named) {
 
 // The text of the entity that a row names, at the scope NAMED: the qualified
 // name of a class, a template or a function, and of a namespace.
-std::string entity_text(tree named) {
-    return qualified_name(TYPE_P(named) ? TYPE_MAIN_DECL(named) : named);
-}
+std::string entity_text(tree named) { return qualified_name(TYPE_P(named) ? TYPE_MAIN_DECL(named) : named); }
 
 // ── The record of a site ────────────────────────────────────────────────
 
@@ -570,9 +566,9 @@ void read_specializations(tree template_decl) {
         if (value == NULL_TREE) {
             continue;
         }
-        bool is_explicit = is_class ? CLASS_TYPE_P(value) && CLASSTYPE_TEMPLATE_SPECIALIZATION(value)
-                                    : VAR_P(value) && DECL_LANG_SPECIFIC(value) != nullptr
-                                          && DECL_TEMPLATE_SPECIALIZATION(value);
+        bool is_explicit =
+            is_class ? CLASS_TYPE_P(value) && CLASSTYPE_TEMPLATE_SPECIALIZATION(value)
+                     : VAR_P(value) && DECL_LANG_SPECIFIC(value) != nullptr && DECL_TEMPLATE_SPECIALIZATION(value);
         if (!is_explicit || uses_template_parms(value)) {
             continue;
         }
@@ -591,11 +587,11 @@ void read_member_specialization(tree decl) {
         return;
     }
     // An implicit member, such as a copy constructor, is no site of the source.
-    bool is_template_member = VAR_OR_FUNCTION_DECL_P(decl) && !DECL_ARTIFICIAL(decl) && DECL_LANG_SPECIFIC(decl) != nullptr
-                           && DECL_TEMPLATE_INFO(decl) != NULL_TREE
-                           && (DECL_TEMPLATE_SPECIALIZATION(decl)
-                               || (TREE_CODE(DECL_TI_TEMPLATE(decl)) == TEMPLATE_DECL
-                                   && PRIMARY_TEMPLATE_P(DECL_TI_TEMPLATE(decl))));
+    bool is_template_member =
+        VAR_OR_FUNCTION_DECL_P(decl) && !DECL_ARTIFICIAL(decl) && DECL_LANG_SPECIFIC(decl) != nullptr
+        && DECL_TEMPLATE_INFO(decl) != NULL_TREE
+        && (DECL_TEMPLATE_SPECIALIZATION(decl)
+            || (TREE_CODE(DECL_TI_TEMPLATE(decl)) == TEMPLATE_DECL && PRIMARY_TEMPLATE_P(DECL_TI_TEMPLATE(decl))));
     bool is_specialization = TREE_CODE(decl) == TYPE_DECL
                                ? CLASS_TYPE_P(TREE_TYPE(decl)) && CLASSTYPE_TEMPLATE_SPECIALIZATION(TREE_TYPE(decl))
                                : is_template_member;
@@ -785,8 +781,8 @@ tree visit_shape(tree* node_pointer, int* walk_subtrees, void* data) {
             break;
         case LSHIFT_EXPR:
         case LROTATE_EXPR:
-            facts->has_left_shift = facts->has_left_shift
-                                 || (TREE_CODE(node) == LSHIFT_EXPR && shift_count(TREE_OPERAND(node, 1)) == 6);
+            facts->has_left_shift =
+                facts->has_left_shift || (TREE_CODE(node) == LSHIFT_EXPR && shift_count(TREE_OPERAND(node, 1)) == 6);
             break;
         case RSHIFT_EXPR:
             facts->has_right_shift = facts->has_right_shift || shift_count(TREE_OPERAND(node, 1)) == 2;
@@ -905,8 +901,8 @@ bool is_sealed_template(tree general) {
     tree result = DECL_TEMPLATE_RESULT(general);
     bool is_defined = false;
     if (is_class_template(general)) {
-        is_defined = COMPLETE_TYPE_P(TREE_TYPE(result)) || has_specialization_at_home(general)
-                  || is_base_root_template(general);
+        is_defined =
+            COMPLETE_TYPE_P(TREE_TYPE(result)) || has_specialization_at_home(general) || is_base_root_template(general);
     } else if (is_variable_template(general)) {
         is_defined = DECL_INITIAL(result) != NULL_TREE && DECL_INITIAL(result) != error_mark_node;
     } else if (is_function_template(general)) {
@@ -1324,7 +1320,8 @@ void walk_function(GateReads& reads, tree function) {
     }
     scan_type(reads, TREE_TYPE(function), 0);
     tree raises = TYPE_RAISES_EXCEPTIONS(TREE_TYPE(function));
-    if (raises != NULL_TREE && TREE_PURPOSE(raises) != NULL_TREE && TREE_CODE(TREE_PURPOSE(raises)) != DEFERRED_NOEXCEPT) {
+    if (raises != NULL_TREE && TREE_PURPOSE(raises) != NULL_TREE
+        && TREE_CODE(TREE_PURPOSE(raises)) != DEFERRED_NOEXCEPT) {
         tree specification = TREE_PURPOSE(raises);
         cp_walk_tree_without_duplicates(&specification, visit_gate, &reads);
     }
@@ -1500,8 +1497,8 @@ void read_gate(tree expression, location_t location, tree decl) {
     if (expression == NULL_TREE || expression == error_mark_node) {
         return;
     }
-    location_t gate_location = EXPR_P(expression) && EXPR_HAS_LOCATION(expression) ? EXPR_LOCATION(expression)
-                                                                                    : location;
+    location_t gate_location =
+        EXPR_P(expression) && EXPR_HAS_LOCATION(expression) ? EXPR_LOCATION(expression) : location;
     Place place = site_place(gate_location);
     if (place.file == nullptr) {
         return;
@@ -1815,9 +1812,7 @@ void walk_namespace(tree ns, const HomeRow* scope_row, tree scope_named) {
 
 // True for an instantiation of a template: the family reads its pattern, and
 // GCC calls the hooks for each instantiation too.
-bool is_instantiation(tree decl) {
-    return DECL_LANG_SPECIFIC(decl) != nullptr && DECL_TEMPLATE_INSTANTIATION(decl);
-}
+bool is_instantiation(tree decl) { return DECL_LANG_SPECIFIC(decl) != nullptr && DECL_TEMPLATE_INSTANTIATION(decl); }
 
 // PLUGIN_FINISH_DECL: an explicit specialization of a member, and a
 // declaration with a derived name of combine_ids.
