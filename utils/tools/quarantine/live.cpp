@@ -3735,16 +3735,17 @@ bool has_effect(tree function) {
     return false;
 }
 
-// The local or the parameter that the argument NODE names, through its addresses,
-// members, elements, casts, std::move, the move into a parameter by value and the
-// doors of a part, or null.  The front end gives a value of an empty class as the
-// source and then an
-// empty value, in a COMPOUND_EXPR.
-tree root_of_argument(tree node) {
+// Adds to ROOTS each local or parameter that the argument NODE names, through its
+// addresses, members, elements, casts, std::move, the move into a parameter by
+// value and the doors of a part.  A different call can give a loan of each of its
+// arguments, so its arguments give their roots too.  The front end gives a value
+// of an empty class as the source and then an empty value, in a COMPOUND_EXPR.
+// Complexity: linear in the nodes of NODE.
+void add_roots_of_argument(tree node, std::vector<tree>& roots) {
     for (int depth = 0; node != NULL_TREE && depth < kTypeDepth; ++depth) {
         node = strip_value(node);
         if (node == NULL_TREE) {
-            break;
+            return;
         }
         switch (TREE_CODE(node)) {
             case COMPONENT_REF:
@@ -3773,37 +3774,44 @@ tree root_of_argument(tree node) {
                     node = CALL_EXPR_ARG(node, 0);
                     continue;
                 }
-                return NULL_TREE;
+                for (int index = 0; index < argument_count(node); ++index) {
+                    add_roots_of_argument(argument_at(node, index), roots);
+                }
+                return;
             }
             case VAR_DECL:
             case PARM_DECL:
-                return node;
+                if (std::find(roots.begin(), roots.end(), node) == roots.end()) {
+                    roots.push_back(node);
+                }
+                return;
             default:
-                return NULL_TREE;
+                return;
         }
     }
-    return NULL_TREE;
 }
 
 // True for a call whose two arguments can name one object: one local names both,
-// or a reference local names one of them (the two names).
+// or a reference local names one of them (the two names).  An argument names the
+// object of a loan that a call in it gives, so the filter reads the arguments of
+// that call too.  Complexity: the square of the roots of the arguments.
 bool can_name_twice(tree call) {
     int const count = TREE_CODE(call) == AGGR_INIT_EXPR ? aggr_init_expr_nargs(call) : call_expr_nargs(call);
     if (count < 2) {
         return false;
     }
-    std::vector<tree> roots;
+    std::vector<tree> seen;
     for (int index = 0; index < count; ++index) {
-        tree const root = root_of_argument(TREE_CODE(call) == AGGR_INIT_EXPR ? AGGR_INIT_EXPR_ARG(call, index)
-                                                                             : CALL_EXPR_ARG(call, index));
-        if (root == NULL_TREE) {
-            continue;
+        std::vector<tree> roots;
+        add_roots_of_argument(
+            TREE_CODE(call) == AGGR_INIT_EXPR ? AGGR_INIT_EXPR_ARG(call, index) : CALL_EXPR_ARG(call, index), roots);
+        for (tree root : roots) {
+            bool const is_reference_local = VAR_P(root) && is_indirect_type(TREE_TYPE(root));
+            if (is_reference_local || std::find(seen.begin(), seen.end(), root) != seen.end()) {
+                return true;
+            }
         }
-        bool const is_reference_local = VAR_P(root) && is_indirect_type(TREE_TYPE(root));
-        if (is_reference_local || std::find(roots.begin(), roots.end(), root) != roots.end()) {
-            return true;
-        }
-        roots.push_back(root);
+        seen.insert(seen.end(), roots.begin(), roots.end());
     }
     return false;
 }

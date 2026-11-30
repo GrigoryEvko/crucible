@@ -51,4 +51,21 @@ void capture_of_a_view_beside_it(fc::HeapArray<int>& items) noexcept {
     write_beside(token, read);
 }
 
+// A holder gives a reference to its token through a door.  The body has no
+// other borrow, so only the call of the door makes the walk read it.
+struct TokenHolder {
+    Token token{};
+    [[nodiscard]] constexpr Token& token_ref() noexcept { return token; }
+};
+
+void write_two(Token& first, Token& second) noexcept;
+void write_two(Token& first, Token& second) noexcept {
+    first.count = second.count + 1;
+}
+
+void member_beside_its_door(TokenHolder& holder) noexcept;
+void member_beside_its_door(TokenHolder& holder) noexcept {
+    write_two(holder.token, holder.token_ref());
+}
+
 }  // namespace planted
