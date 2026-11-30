@@ -1227,6 +1227,7 @@ struct NameRules {
     std::vector<std::string> access_scopes;  // each namespace that holds that class
     std::vector<tree> access_scope_names;  // the last name of each such namespace
     tree define_static_array = NULL_TREE;
+    tree extract_name = NULL_TREE;  // the identifier extract (is_access_extract)
     bool has_detail_rows = false;
     // The facts of each namespace that an event or a walk asked, and the last
     // namespace with its facts.  A pointer into an unordered_map stays valid
@@ -1248,6 +1249,13 @@ struct NameRules {
     std::unordered_set<unsigned> unchecked_users_without_slot;
     bool has_unchecked_users = false;
     std::vector<tree> patterns;
+    // Each function that the walk of its body marks after the walked return
+    // of the function ran: a call of a pointer that extract gives
+    // (is_access_extract).  The compiler calls the callbacks of one event in
+    // the opposite order of their registration, so the walk of a body runs
+    // after on_pre_genericize_names.  The bindings of its scope, or the body
+    // that holds a lambda, keep the function to the end of the parse.
+    std::vector<tree> late_users;
     // The TYPE_UID of a class and the DECL_UID of a head of a door kind, for
     // each name of the head that an event gave while the parser read the
     // class.  A qualified friend is such a name (check_door_friends).
@@ -1355,6 +1363,7 @@ void make_name_rules() {
         }
     }
     name_rules.define_static_array = get_identifier("define_static_array");
+    name_rules.extract_name = get_identifier("extract");
     name_rules.head_name_bits = 0;
     for (tree name : name_rules.head_names) {
         name_rules.head_name_bits |= head_name_bit(name);
@@ -3872,10 +3881,36 @@ void check_open_static_member(tree decl) {
     }
 }
 
-// The shapes of a pattern that no event gives: a member of a dependent object
-// named unchecked, a member unchecked of a dependent scope, a dependent splice
-// of a member or of its address, and a local alias or typedef of the access
-// class.
+// True when CALL calls the function extract of the namespace of the access
+// class with a pointer to a function type whose result is the access class.
+// A walk of the public members of the access class finds the unchecked
+// function, and a call of the pointer then calls it with no name and no
+// splice of it.  The test reads the type and not the reflection, which only a
+// constant evaluation gives, so each function of that type counts.  A
+// dependent type argument in a pattern gives no callee, and the walk of an
+// instantiation does not read it.  A call of a function of a different name
+// costs one compare.
+bool is_access_extract(tree call) {
+    tree callee = cp_get_callee_fndecl_nofold(call);
+    if (callee == NULL_TREE || DECL_NAME(callee) != name_rules.extract_name || DECL_LANG_SPECIFIC(callee) == nullptr
+        || DECL_TEMPLATE_INFO(callee) == NULL_TREE || name_rules.access_scopes.empty()
+        || qualified_name(CP_DECL_CONTEXT(callee)) != name_rules.access_scopes.front()) {
+        return false;
+    }
+    tree arguments = INNERMOST_TEMPLATE_ARGS(DECL_TI_ARGS(callee));
+    tree target = arguments != NULL_TREE && TREE_VEC_LENGTH(arguments) > 0 ? TREE_VEC_ELT(arguments, 0) : NULL_TREE;
+    if (target == NULL_TREE || !TYPE_P(target) || !TYPE_PTR_P(target)) {
+        return false;
+    }
+    tree function_type = TREE_TYPE(target);
+    return TREE_CODE(function_type) == FUNCTION_TYPE && !access_name_of(TREE_TYPE(function_type)).empty();
+}
+
+// The shapes that no event gives: a member of a dependent object named
+// unchecked, a member unchecked of a dependent scope, a call of a pointer to
+// the unchecked function that extract gives (is_access_extract), a dependent
+// splice of a member or of its address, and a local alias or typedef of the
+// access class.
 void check_named_node(tree node, location_t location, tree function) {
     if (name_rules.unchecked_row == nullptr) {
         return;
@@ -3893,6 +3928,16 @@ void check_named_node(tree node, location_t location, tree function) {
                 record_named(Kind::unchecked_use, name_rules.unchecked_row, name_rules.unchecked_row->entity, location,
                              function, false);
                 mark_unchecked(function);
+            }
+            break;
+        case CALL_EXPR:
+            if (is_access_extract(node)) {
+                record_named(Kind::unchecked_use, name_rules.unchecked_row, name_rules.unchecked_row->entity, location,
+                             function, false);
+                mark_unchecked(function);
+                if (function != NULL_TREE) {
+                    name_rules.late_users.push_back(function);
+                }
             }
             break;
         case SPLICE_EXPR:
@@ -4023,7 +4068,8 @@ void check_named_alias(tree decl) {
 }
 
 // The walked return of each pattern of a counted file, after the walks of the
-// patterns marked their uses.  A unit with no pattern pays two tests.
+// patterns marked their uses, and of each function that the walk of its body
+// marked late (NameRules::late_users).  A unit with no pattern pays two tests.
 void walk_owner() {
     if (!has_owner_rows()) {
         return;
@@ -4035,6 +4081,9 @@ void walk_owner() {
             if (is_unchecked_user(pattern) || (LAMBDA_FUNCTION_P(pattern) && is_marked_unchecked(pattern))) {
                 check_walked_return(pattern, true);
             }
+        }
+        for (tree function : name_rules.late_users) {
+            check_walked_return(function, false);
         }
     }
 }

@@ -1,0 +1,9 @@
+# A function calls a function of the tree through the pointer that extract
+# gives, and a second function takes a constant through extract.  No call of
+# extract gives a pointer to a function that gives the access class, so no
+# call is a use of the unchecked function.
+
+compile extract src/extract.cpp stage=c
+flag extract -freflection
+exit extract pass
+judge extract

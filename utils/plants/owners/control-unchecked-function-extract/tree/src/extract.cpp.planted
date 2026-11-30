@@ -1,0 +1,19 @@
+// A quarantined unit that calls a function of the tree through the pointer
+// that extract gives, and takes a constant through extract.  No pointer gives
+// the access class.
+#include <meta>
+
+namespace planted {
+
+consteval int seven() { return 7; }
+
+constexpr int eight = 8;
+
+consteval int through_pointer() { return std::meta::extract<int (*)()>(^^seven)(); }
+
+consteval int through_value() { return std::meta::extract<int>(^^eight); }
+
+static_assert(through_pointer() == 7);
+static_assert(through_value() == 8);
+
+}  // namespace planted
