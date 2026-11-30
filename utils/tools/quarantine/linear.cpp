@@ -175,8 +175,9 @@
 //     discarded-temporary  a linear temporary that the code discards, or binds
 //                          to an lvalue reference and then destroys
 //     unanalyzed           a function with a goto or a label, which the rule
-//                          does not read
-//     door                 no finding: a linear-door row that the unit read
+//                          does not read, or with a loop whose fixed point
+//                          needs more passes than kLoopPasses
+//     door                no finding: a linear-door row that the unit read
 //     option-unconsumed    a linear sum that can end with its alternative, on
 //                          each path or on some paths (the sums)
 //     option-discarded     a temporary of a linear sum that the code discards
@@ -2044,10 +2045,14 @@ enum class WalkPurpose : std::uint8_t {
     summary,
 };
 
-// The bound of the passes of the fixed point of one loop.  The lattice of one
-// object has the height 3, and the content of a sum adds 1, so the head of a
-// loop stops changing after a few passes.  A loop that reaches the bound keeps
-// the state of its last pass.
+// The bound of the passes of the fixed point of one loop.  The head of a loop
+// is the join of the entry and of the state after the body.  The status of one
+// slot rises at most two steps (dead, then live or consumed, then maybe), and
+// the content of a sum at most one.  A slot reads a different slot only where
+// the consume of the last field consumes the whole object, in the same pass.
+// So the head of each loop that the rule met stops changing in fewer passes.
+// A loop that reaches the bound with no fixed point makes the function
+// unanalyzed, so the bound hides no finding.
 constexpr int kLoopPasses = 6;
 
 // The state of the walk of a body for the dropped elements: each node of the
@@ -3583,7 +3588,8 @@ private:
         FlowState entry = state;
         FlowState head = entry;
         FlowState exit = unreachable_state();
-        for (int pass = 0; pass < kLoopPasses; ++pass) {
+        bool is_stable = false;
+        for (int pass = 0; pass < kLoopPasses && !is_stable; ++pass) {
             Target target;
             target.scope_depth = scopes_.size();
             target.is_loop = true;
@@ -3624,11 +3630,11 @@ private:
             targets_.pop_back();
             exit = leaving;
             FlowState next_head = join(entry, current);
-            if (is_same_state(next_head, head)) {
-                break;
-            }
+            is_stable = is_same_state(next_head, head);
             head = next_head;
         }
+        // The bound fails closed (kLoopPasses).
+        is_unanalyzed_ = is_unanalyzed_ || !is_stable;
         state = exit;
     }
 

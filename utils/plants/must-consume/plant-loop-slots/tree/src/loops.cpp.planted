@@ -1,0 +1,58 @@
+// The fixed point of a loop over three linear slots and over the two fields of
+// a holder (the loops of linear.cpp).  The tokens move one slot down at each
+// pass, and the holder ends one field and gives it a new value.  The head of
+// each loop stops changing in fewer passes than the bound, so each loop gives
+// its line, or none.  A function with a goto is the kind unanalyzed.
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+};
+
+struct Pair {
+    Token first;
+    Token second;
+};
+
+void take(Token&& token) noexcept;
+bool has_more() noexcept;
+
+void rotate_three() {
+    Token first{};
+    Token second{};
+    Token third{};
+    while (has_more()) {
+        take(static_cast<Token&&>(first));
+        first = static_cast<Token&&>(second);
+        second = static_cast<Token&&>(third);
+        third = Token{};
+    }
+    take(static_cast<Token&&>(first));
+    take(static_cast<Token&&>(second));
+}
+
+void refill_fields(Pair& pair) {
+    while (has_more()) {
+        take(static_cast<Token&&>(pair.first));
+        pair.second = Token{};
+        take(static_cast<Token&&>(pair.second));
+        pair.first = Token{};
+    }
+}
+
+void jump_over() {
+    Token token{};
+    if (has_more()) {
+        goto done;
+    }
+    take(static_cast<Token&&>(token));
+done:
+    return;
+}
+
+}  // namespace planted

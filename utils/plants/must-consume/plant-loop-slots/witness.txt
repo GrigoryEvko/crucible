@@ -1,0 +1,14 @@
+# The fixed point of a loop over three linear slots, and over the two fields
+# of a lent holder, holds before the bound of the passes (the loops of
+# linear.cpp).  The third token leaves its scope with no consume (28).  The
+# lent holder leaves the loop with its field second consumed after its refill
+# (41).  A function with a goto is the kind unanalyzed (48), the first plant
+# of that kind.
+
+compile loops src/loops.cpp must-consume=on
+flag loops -freflection
+exit loops pass
+judge loops
+finding loops must-consume unconsumed src/loops.cpp:28:11 | planted::rotate_three: third (planted::Token)
+finding loops must-consume borrow-move-out src/loops.cpp:41:13 | planted::refill_fields: pair (planted::Pair)
+finding loops must-consume unanalyzed src/loops.cpp:48:6 | planted::jump_over
