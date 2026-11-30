@@ -1,0 +1,23 @@
+// A quarantined unit with a pattern that names unchecked through a dependent
+// qualified name, walks the private members of a class, and gives its caller
+// one of them.  A function instantiates the pattern with the access class, and
+// a constant shows that the pattern gives the private member.
+#include <meta>
+
+namespace planted {
+
+class Proof {
+    int count = 0;
+};
+
+template <class Context>
+consteval std::meta::info private_member() {
+    return std::meta::nonstatic_data_members_of(^^Proof, Context::unchecked())[0];
+}
+
+consteval std::meta::info found_member() { return private_member<std::meta::access_context>(); }
+
+constexpr std::meta::info scope_found = found_member();
+static_assert(std::meta::identifier_of(scope_found) == "count");
+
+}  // namespace planted

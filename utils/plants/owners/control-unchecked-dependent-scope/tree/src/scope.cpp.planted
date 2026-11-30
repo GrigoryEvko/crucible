@@ -1,0 +1,25 @@
+// A quarantined unit with a pattern that names the checked access context
+// through a dependent qualified name, walks the members of a class, and gives
+// its caller one of them.  A function instantiates the pattern with the access
+// class.  This comment names Context::unchecked(), and a literal names it too.
+#include <meta>
+
+namespace planted {
+
+struct Point {
+    int x = 0;
+};
+
+constexpr char note[] = "Context::unchecked()";
+
+template <class Context>
+consteval std::meta::info public_member() {
+    return std::meta::nonstatic_data_members_of(^^Point, Context::current())[0];
+}
+
+consteval std::meta::info found_member() { return public_member<std::meta::access_context>(); }
+
+constexpr std::meta::info scope_found = found_member();
+static_assert(std::meta::identifier_of(scope_found) == "x");
+
+}  // namespace planted

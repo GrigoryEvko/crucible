@@ -1,0 +1,10 @@
+# A pattern names the checked access context through the qualified name
+# Context::current of a template parameter Context.  The name is no use of the
+# unchecked function, and the pattern is no walked return.  A comment and a
+# literal are no use.
+
+compile scope src/scope.cpp stage=c
+flag scope -freflection
+exit scope pass
+judge scope
+finding scope quarantine c-array-object src/scope.cpp:13:16 | note

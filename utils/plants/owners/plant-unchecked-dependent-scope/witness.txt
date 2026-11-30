@@ -1,0 +1,12 @@
+# A pattern names unchecked through the qualified name Context::unchecked of
+# a template parameter Context, which no event of the parser gives, and the
+# instantiation with the access class gives no event either.  The walk of the
+# pattern reads the dependent qualified name, and the end of the unit reads the
+# walked return of the pattern.
+
+compile scope src/scope.cpp stage=c
+flag scope -freflection
+exit scope pass
+judge scope
+finding scope owners walked-return src/scope.cpp:14:27 | planted::private_member(): walked return
+finding scope owners unchecked-use src/scope.cpp:15:67 | planted::private_member(): std::meta::access_context::unchecked

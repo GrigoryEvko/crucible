@@ -3621,8 +3621,24 @@ bool is_local_variable(tree decl, tree function) {
     return decl != NULL_TREE && VAR_P(decl) && !TREE_STATIC(decl) && DECL_CONTEXT(decl) == function;
 }
 
-// Collects the returns, the bindings of the local variables, and a dependent
-// member named unchecked, of one function.  A lambda is a function of its own.
+// True when the qualified name SCOPE_REF names a member unchecked of a scope
+// that depends on a template parameter, such as Context::unchecked of a
+// parameter Context.  The parser looks up no such name, so no event gives it,
+// and the instantiation gives no event either.  Each class that the scope can
+// get counts.
+bool is_dependent_unchecked(tree scope_ref) {
+    tree scope = TREE_OPERAND(scope_ref, 0);
+    tree name = TREE_OPERAND(scope_ref, 1);
+    if (name != NULL_TREE && TREE_CODE(name) == TEMPLATE_ID_EXPR) {
+        name = TREE_OPERAND(name, 0);
+    }
+    return name != NULL_TREE && name == name_rules.unchecked_name && scope != NULL_TREE && TYPE_P(scope)
+        && uses_template_parms(scope);
+}
+
+// Collects the returns, the bindings of the local variables, and a member
+// unchecked of a dependent object or of a dependent scope, of one function.  A
+// lambda is a function of its own.
 tree scan_body(tree* node_pointer, int* walk_subtrees, void* data) {
     tree node = *node_pointer;
     BodyScan& scan = *static_cast<BodyScan*>(data);
@@ -3669,6 +3685,9 @@ tree scan_body(tree* node_pointer, int* walk_subtrees, void* data) {
             if (TREE_OPERAND(node, 1) == name_rules.unchecked_name) {
                 scan.uses_unchecked = true;
             }
+            return NULL_TREE;
+        case SCOPE_REF:
+            scan.uses_unchecked = scan.uses_unchecked || is_dependent_unchecked(node);
             return NULL_TREE;
         default:
             return NULL_TREE;
@@ -3842,8 +3861,9 @@ void check_open_static_member(tree decl) {
 }
 
 // The shapes of a pattern that no event gives: a member of a dependent object
-// named unchecked, a dependent splice of a member or of its address, and a
-// local alias or typedef of the access class.
+// named unchecked, a member unchecked of a dependent scope, a dependent splice
+// of a member or of its address, and a local alias or typedef of the access
+// class.
 void check_named_node(tree node, location_t location, tree function) {
     if (name_rules.unchecked_row == nullptr) {
         return;
@@ -3851,6 +3871,13 @@ void check_named_node(tree node, location_t location, tree function) {
     switch (TREE_CODE(node)) {
         case COMPONENT_REF:
             if (TREE_OPERAND(node, 1) == name_rules.unchecked_name) {
+                record_named(Kind::unchecked_use, name_rules.unchecked_row, name_rules.unchecked_row->entity, location,
+                             function, false);
+                mark_unchecked(function);
+            }
+            break;
+        case SCOPE_REF:
+            if (is_dependent_unchecked(node)) {
                 record_named(Kind::unchecked_use, name_rules.unchecked_row, name_rules.unchecked_row->entity, location,
                              function, false);
                 mark_unchecked(function);
