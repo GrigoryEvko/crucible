@@ -456,9 +456,10 @@ concept SpscBorrowGivingBody =
 
 // True when the body reaches a side of the proof through a borrow, also through
 // the held split that holds the side, or a class whose members the walk cannot
-// read: the walk of the borrow of a root door (foundation/core/Frame.h), which
-// counts each class with the mark of a keyed owner whose arguments name the
-// proof.
+// read: the walk of a borrow (the borrow of a marked class of
+// foundation/core/Frame.h), which counts each class with the mark of a keyed
+// owner whose arguments name the proof.  The held sides are the one user of
+// that walk.
 template <class Body, class Proof>
 concept SpscReachesHeldSide =
     ::foundation::core::detail::reaches_borrowed_key_owner_(^^std::remove_cvref_t<Body>, std::meta::dealias(^^Proof));

@@ -50,8 +50,8 @@
 //   The key has the brand of the private member class of HolderKey<Keyed>.
 //   The one friend of HolderKey<Keyed> is the holder, which names that class
 //   through its private alias key_brand.  No code outside the holder names
-//   that class.  So no root door, no mint and no
-//   parameter outside the holder has the type of the key.  The gate cannot
+//   that class.  So no door, no mint and no parameter outside the holder has
+//   the type of the key.  The gate cannot
 //   tell one holder of a class from a second holder of the same class, so it
 //   refuses a body that reaches either.  Two holders with two brands, or with
 //   two owner types, are two classes: a body of a door of one can capture the
@@ -83,13 +83,10 @@
 //   - The kind cast-from-void of the rule banned refuses a cast from a
 //     pointer to void to a pointer to the object, in each file of the tree
 //     outside the tools of utils/.
-//   Two forms of a key stand beside the holder, and a holder closes neither of
-//   them:
-//   - A keyed FixedArray and a keyed FixedHeapArray take the brand of their
-//     key as a class argument, and their doors take the key from the caller
-//     (foundation/core/Array.h, foundation/core/FixedHeapArray.h).
-//   - A root door mints a key of a named brand.  Such a key opens no holder,
-//     because the brand of the key of a holder is private.
+//   One form of a key stands beside the holder, and a holder does not close
+//   it: a keyed FixedArray and a keyed FixedHeapArray take the brand of their
+//   key as a class argument, and their doors take the key from the caller
+//   (foundation/core/Array.h, foundation/core/FixedHeapArray.h).
 //
 // Borrows
 //   No door of a holder gives a borrow of its storage out of a call.  A value

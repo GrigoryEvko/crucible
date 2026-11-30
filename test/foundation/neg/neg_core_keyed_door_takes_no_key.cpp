@@ -1,7 +1,7 @@
-// A function holds a key of the brand of a holder, as a root door gives one
-// for a named brand, and calls a door of the holder with it.  No door of a
-// holder takes a key: the holder opens its owner with its own key alone.  So a
-// key from another source opens nothing.
+// A function holds a key of the named brand of a holder as a parameter, and
+// calls a door of the holder with it.  No door of a holder takes a key: the
+// holder opens its owner with its own key alone.  So a key from another source
+// opens nothing.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Frame.h>

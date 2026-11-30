@@ -2394,7 +2394,7 @@ fixy_neg_compile_test(neg_cyclic_buffer_capacity_not_a_power_of_two
 # gives the key of the frame doors only to the owners of that header, so a unit
 # that is no owner builds no ViewMut of a brand that it names.
 foreach(_frame_key_door owned_region:OwnedRegion cyclic_buffer:CyclicBuffer thread_tasks:ThreadTasks
-        stage:Stage dispatch:Dispatch parallel_for:ParallelFor lane_ring:LaneRing)
+        parallel_for:ParallelFor lane_ring:LaneRing)
   string(REPLACE ":" ";" _frame_key_parts "${_frame_key_door}")
   list(GET _frame_key_parts 0 _frame_key_file)
   list(GET _frame_key_parts 1 _frame_key_class)
@@ -8140,11 +8140,12 @@ fixy_test(test_unique_view_moves)
 # that starts one thread per child.  test_core_atomic runs the Atomic family
 # of foundation alone and on four threads, which the fork starts.
 fixy_test(test_os_thread_tasks)
-# test_root_door runs the bodies with keys of run_joined and run_beside, and
-# holds the walk of the borrow check of a root door on its shapes.
-fixy_test(test_root_door)
-# test_dispatch_door runs the window of the dispatch door and its keys of
-# dispatch brands, with the shape of the record kernel of the vessel.
+# test_thread_door_holders runs bodies of run_joined and run_beside that build
+# their holders in place or own a Box of one, and bodies that borrow a holder
+# of the caller while the caller waits.
+fixy_test(test_thread_door_holders)
+# test_dispatch_door runs the window of the dispatch door and a body that opens
+# the holders of its owner, with the shape of the record kernel of the vessel.
 fixy_test(test_dispatch_door)
 fixy_test(test_os_owned_thread)
 fixy_test(test_concurrent_permission_fork)
@@ -8225,20 +8226,27 @@ fixy_neg_compile_test(neg_thread_run_joined_writes_a_field_of_a_shareable_class
 fixy_neg_compile_test(neg_thread_run_joined_body_gives_an_owner_thread_value
   "no matching function for call to .run_joined"
   "the expression .\\(JoinedBody<Bodies, Ctx> && \\.\\.\\.\\) \\[with Bodies = \\{main::")
-# A Box owns the object of its argument, so a Box of a class that the unit
-# only declares holds no property, and no door moves it to another thread.
-# The root doors run_joined and run_beside mint the keys that a body names,
-# and they refuse a body that reaches a key of such a brand, or an owner of
-# such a brand through a borrow (the borrow of a root door of
-# foundation/core/Frame.h).
-foreach(root_door_plant joined_borrow parent_key nested value_and_borrow export beside_export stage_handle_borrow)
-  fixy_neg_compile_test(neg_root_door_${root_door_plant}
-    "static assertion failed: a body of a root door reaches a key of a brand of its keys, or an owner of such a brand through a borrow"
-    "neg_root_door_${root_door_plant}\\.cpp")
+# No door mints a key.  A frame body of a holder that starts a joined thread,
+# a dispatch or a pipeline whose body reaches the holder, by a reference, a Ref
+# or a member of a captured object, meets the gate of the frame.  A holder of static storage duration, which a body reaches with no
+# capture, meets the plugin.  So no door opens a second frame of a holder whose
+# frame is open (the holders of a body of fixy/os/ThreadTasks.h).
+foreach(holder_frame_route joined_borrow dispatch_borrow dispatch_ref dispatch_member stage_member)
+  fixy_neg_compile_test(neg_holder_frame_${holder_frame_route}
+    "neg_holder_frame_${holder_frame_route}\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
+    "a body of a door of a keyed holder reaches the holder or an object that holds it")
 endforeach()
-fixy_neg_compile_test(neg_root_door_two_of_one
-  "static assertion failed: a body of a root door names two keys of one brand"
-  "neg_root_door_two_of_one\\.cpp")
+foreach(holder_frame_route joined_static dispatch_static)
+  fixy_neg_compile_test(neg_holder_frame_${holder_frame_route}
+    "neg_holder_frame_${holder_frame_route}\\.cpp:[0-9]+:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const"
+    "so a body with no capture reaches it: .anonymous namespace.::kept_holder\\(\\)::kept")
+endforeach()
+# The handle of a stage that holds a reference to a holder of the caller that
+# is not const does not move to another thread, so no stage writes a holder
+# that a second stage can write at the same time.
+fixy_neg_compile_test(neg_stage_handle_writes_a_holder
+  "no matching function for call to .mint_stage<.anonymous.::writing_stage>"
+  "are_stage_parameters_sendable<FnPtr>")
 # A frame slot of the thread doors holds its body one time: a copy of a slot
 # meets its deleted copy, and a take of a named slot meets the deleted take
 # of an lvalue, which would leave the moved body for a second read.
@@ -8248,46 +8256,26 @@ fixy_neg_compile_test(neg_frame_slot_copy
 fixy_neg_compile_test(neg_frame_slot_named_take
   "neg_frame_slot_named_take\\.cpp:[0-9]+:[0-9]+: error: use of deleted function"
   "take\\(\\) moves the body out: give the slot up with std::move\\(slot\\)\\.take\\(\\)")
-# A root door takes each body by move into its own frame, so one body object
-# given two times as an lvalue does not compile, with a key or without one.
-fixy_neg_compile_test(neg_root_door_same_body_twice
-  "neg_root_door_same_body_twice\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .void fixy::thread::run_joined"
-  "run_joined takes each body by move, so that two bodies are two objects")
-# The dispatch door mints only keys of dispatch brands, and the doors that
-# start a thread mint none, so a frame of a holder and a dispatch inside it
-# never hold two keys of one brand (the dispatch brand of
-# foundation/core/Frame.h).  A key of a dispatch brand does not move.  Only a
-# context of a claim opens a dispatch, and the door takes its body by move.
-fixy_neg_compile_test(neg_dispatch_nest_thread_side
-  "static assertion failed: a body of a door that starts a thread names a key of a dispatch brand"
-  "neg_dispatch_nest_thread_side\\.cpp")
-fixy_neg_compile_test(neg_dispatch_nest_dispatch_side
-  "static assertion failed: a body of the dispatch door names a key of a brand that states no dispatch_brand"
-  "neg_dispatch_nest_dispatch_side\\.cpp")
-fixy_neg_compile_test(neg_dispatch_key_moves
-  "use of deleted function .foundation::core::LoanKey<Brand>::LoanKey\\(foundation::core::LoanKey<Brand>&&\\)"
-  "a key of a dispatch brand stays in the window of its dispatch")
+# Only a context of a claim opens a dispatch, and the door takes its body by
+# move.
 fixy_neg_compile_test(neg_dispatch_from_a_bg_context
   "no matching function for call to .run_dispatch"
   "CtxOpensDispatch<Ctx>")
 fixy_neg_compile_test(neg_dispatch_body_as_an_lvalue
   "use of deleted function .void fixy::dispatch::run_dispatch"
   "run_dispatch takes its body by move")
-# The entry of the dispatch door takes the key of the frame doors first, and
-# only the dispatch door gets it, after it opens its window.  So a body that
-# names the entry with no key mints no second key of a dispatch brand.
-fixy_neg_compile_test(neg_dispatch_entry_with_no_key
-  "no matching function for call to .run_dispatch_body_<0>\\(.*lambda"
-  "foundation::core::detail::run_dispatch_body_\\(const FrameKey&, Body, Args&& \\.\\.\\.\\)"
-  "candidate expects at least 2 arguments, 1 provided")
 # A private member function of the dispatch window holds the flag of a
 # thread, so no body writes it and closes the window of its door.
 fixy_neg_compile_test(neg_dispatch_window_flag_private
   "static bool& fixy::dispatch::detail::DispatchWindow_::flag_of_thread_\\(\\). is private within this context"
   "neg_dispatch_window_flag_private\\.cpp:[0-9]+:[0-9]+: error")
+# A thread door takes each body by move into its own frame, so one body object
+# given two times as an lvalue does not compile.
 fixy_neg_compile_test(neg_thread_run_joined_one_body_two_times
   "neg_thread_run_joined_one_body_two_times\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .void fixy::thread::run_joined"
   "run_joined takes each body by move, so that two bodies are two objects")
+# A Box owns the object of its argument, so a Box of a class that the unit
+# only declares holds no property, and no door moves it to another thread.
 fixy_neg_compile_test(neg_thread_run_beside_moves_a_box_of_a_declared_class
   "static assertion failed: run_beside: the body captures .engine. \\(field [_a-z]+, type Engine\\)"
   "its type is not SendableBeside.*The first part that refuses it: EngineImpl")

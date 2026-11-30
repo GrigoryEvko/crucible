@@ -165,21 +165,25 @@ static_assert(ReachesNoLoanKey<LoanKey<OtherBrand>, CheckBrand> && ReachesNoLoan
 static_assert(ReachesNoLoanKey<FixedArray<int, 4, CheckBrand>, CheckBrand>);
 static_assert(!ReachesNoLoanKey<int, ::foundation::brand::DefaultBrand> && !ReachesNoLoanKey<int, Unkeyed>);
 
-// The borrow of a root door: a body that borrows a keyed owner of the brand
-// gets no key of the brand, and a body that holds the owner by value gets
-// one.  A key brand that states the brand of its owners (states_owner_brand)
-// counts a borrow of an owner of that brand too.  A key brand of another
-// brand that states nothing counts only its own owners.
-struct StatedSideBrand final : states_owner_brand<CheckBrand> {};
+// The borrow of a marked class: the walk finds a marked class of the brand
+// that a value borrows, and not one that it holds by value.  A marked class
+// of another brand is no hit.
 struct BorrowsKeyedOwner {
     FixedArray<int, 4, CheckBrand>& owner;
 };
 struct HoldsKeyedOwner {
     FixedArray<int, 4, CheckBrand> owner;
 };
-static_assert(!BorrowsNoKeyOwner<BorrowsKeyedOwner, CheckBrand> && BorrowsNoKeyOwner<HoldsKeyedOwner, CheckBrand>);
-static_assert(!BorrowsNoKeyOwner<BorrowsKeyedOwner, StatedSideBrand>);
-static_assert(BorrowsNoKeyOwner<HoldsKeyedOwner, StatedSideBrand> && BorrowsNoKeyOwner<BorrowsKeyedOwner, OtherBrand>);
+static_assert(reaches_borrowed_key_owner_(^^BorrowsKeyedOwner, ^^CheckBrand));
+static_assert(!reaches_borrowed_key_owner_(^^HoldsKeyedOwner, ^^CheckBrand));
+static_assert(!reaches_borrowed_key_owner_(^^BorrowsKeyedOwner, ^^OtherBrand));
+
+// A key of a dispatch brand is a loan key as each other key: linear, and it
+// moves.  No holder takes a dispatch brand (the dispatch brand).
+struct[[= dispatch_brand{}]] CheckDispatchBrand final {};
+static_assert(IsDispatchBrand<CheckDispatchBrand> && !IsDispatchBrand<CheckBrand>);
+static_assert(::foundation::linear::is_linear_v<LoanKey<CheckDispatchBrand>>);
+static_assert(std::is_nothrow_move_constructible_v<LoanKey<CheckDispatchBrand>>);
 
 // A spelling with no key brand is the array of Unkeyed, with no key.  A
 // brand of a mint and a named brand are key brands.

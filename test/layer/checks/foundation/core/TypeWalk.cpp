@@ -623,11 +623,11 @@ static_assert(reaches_int<Unrelated&> && reaches_int<Slot&> && reaches_int<Unrel
 static_assert(!reaches_int<long> && !reaches_int<HoldsLong&> && !reaches_int<HoldsUnrelated&>);
 
 // The brand walks of the frame doors: names_brand of foundation/core/Choice.h
-// and stated_owner_brand_ of foundation/core/Frame.h on the engine, and the
-// one rule of a scope brand, is_scope_brand_ of foundation/core/TypeParts.h.
-// Each old loop and the rule stand here as an oracle, and each engine form and
-// each function of a header gives the verdict of its oracle, for each type of
-// a corpus and each brand of a list.  The corpus holds the
+// on the engine, and the one rule of a scope brand, is_scope_brand_ of
+// foundation/core/TypeParts.h.  Each old loop and the rule stand here as an
+// oracle, and each engine form and each function of a header gives the
+// verdict of its oracle, for each type of a corpus and each brand of a list.
+// The corpus holds the
 // types of the check files of the frame doors, the sums, Branded and the
 // arena frame, and the shapes that the old loops read in a different way than
 // a plain walk: a reference, a const or a pointer in a type argument, a value
@@ -674,30 +674,10 @@ static_assert(!reaches_int<long> && !reaches_int<HoldsLong&> && !reaches_int<Hol
     return false;
 }
 
-// stated_owner_brand_ before it moved onto the engine.
-[[nodiscard]] consteval std::meta::info old_stated_owner_brand(std::meta::info brand) {
-    namespace refl = ::foundation::reflect;
-    std::meta::info const bare = refl::bare_type(brand);
-    if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) return bare;
-    for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{bare, true})) {
-        bool const is_statement = part.member == std::meta::info{} && std::meta::has_template_arguments(part.type)
-                               && std::meta::template_of(part.type) == ^^states_owner_brand;
-        if (is_statement) {
-            refl::TypeNodeList const arguments = refl::argument_components_of(part);
-            if (arguments.size() == 1) return arguments.begin()[0].type;
-        }
-    }
-    return bare;
-}
-
-// The engine forms.
+// The engine form.
 [[nodiscard]] consteval bool engine_names_brand(std::meta::info type, std::meta::info brand) {
     WalkNode const root{::foundation::reflect::bare_type(type), std::meta::info{}, WalkRegion::first, false};
     return run_walk_from_(NamesBrand{brand}, root);
-}
-[[nodiscard]] consteval std::meta::info engine_stated_owner_brand(std::meta::info brand) {
-    std::meta::info const bare = ::foundation::reflect::bare_type(brand);
-    return keep_walk_(StatesOwnerBrand{bare}, bare, WalkRegion::first);
 }
 
 // A list of types, read by its template arguments, and the answer of a
@@ -720,8 +700,6 @@ struct EachVerdictAgrees final {};
         std::meta::info const type = template_argument_at(listed, index);
         std::meta::info const unaliased = std::meta::dealias(type);
         if (is_scope_brand_(unaliased) != scope_brand_by_rule(unaliased)) return type;
-        std::meta::info const old_owner = old_stated_owner_brand(type);
-        if (stated_owner_brand_(type) != old_owner || engine_stated_owner_brand(type) != old_owner) return type;
         for (std::size_t place = 0; place < brand_count; ++place) {
             std::meta::info const brand = template_argument_at(named, place);
             bool const old_named = old_names_brand(type, brand);
@@ -751,18 +729,6 @@ struct MarkedCall final {
 };
 struct[[= ::foundation::brand::arena_member_brand{}]] MemberTag final {};
 struct[[= ::foundation::brand::arena_family_brand{}]] FamilyTag final {};
-// Key brands that state the brand of their owners, and shapes that state
-// none: a statement through a second base, two statements, a statement that
-// is a member, and a statement of a base of a base.
-struct EmptyBase {};
-struct StatedSideBrand final : states_owner_brand<CheckBrand> {};
-struct SecondBaseStates final : EmptyBase, states_owner_brand<CheckBrand> {};
-struct StatesTwo final : states_owner_brand<SecondBrand>, states_owner_brand<CheckBrand> {};
-struct MemberStates final {
-    [[no_unique_address]] states_owner_brand<CheckBrand> statement{};
-};
-struct InheritsStatement : states_owner_brand<CheckBrand> {};
-struct StatesThroughBase final : InheritsStatement {};
 using CheckRef = Ref<int, CheckBrand>;
 
 // The shapes of the check files of Frame.h, Choice.h, OneOf.h, Branded.h,
@@ -776,14 +742,12 @@ using FrameCorpus = BrandCorpus<
     NamesArguments<DeclaredTag, Needle>, NamesArguments<int, NamesArguments<DeclaredTag, CheckBrand>>,
     NamesArguments<CheckBrand const&, int>, ValueAndType<4, CheckBrand>, ValueAndType<'a', Needle>,
     Result<CheckRef, CheckError>, Result<int, CheckError>, OneOf<int, CheckRef>, OneOf<int, Needle>, Box<Needle>,
-    Box<BrandProof<CheckBrand>>, Ints, FixedArray<int, 4, CheckBrand>, LoanKey<CheckBrand>, LoanKey<StatedSideBrand>,
-    BrandedIndex<CheckBrand>, BrandedView<int, CheckBrand>, Link<int, CheckBrand>, ArenaRun<int, CheckBrand>,
-    FrameLink<int, CheckBrand>, EpochOf<MemberTag>, Ref<int, EpochOf<MemberTag>>, MemberTag, FamilyTag, Unkeyed,
-    ::foundation::brand::DefaultBrand, std::integer_sequence<int, 1, 2>, NamedMarkedCall, MarkedCall<int>,
-    Holds<NamedMarkedCall>, Holds<MarkedCall<int>>, NamedMarkedCall const, WrapsBrand<CheckBrand, 0>,
-    WrapsBrand<WrapsBrand<CheckBrand, 1>, 0>, StatedSideBrand, SecondBaseStates, StatesTwo, MemberStates,
-    InheritsStatement, StatesThroughBase, states_owner_brand<CheckBrand>, Holds<StatedSideBrand>>;
-using NamedBrands = BrandCorpus<CheckBrand, SecondBrand, Needle, MemberTag, EpochOf<MemberTag>, StatedSideBrand>;
+    Box<BrandProof<CheckBrand>>, Ints, FixedArray<int, 4, CheckBrand>, LoanKey<CheckBrand>, BrandedIndex<CheckBrand>,
+    BrandedView<int, CheckBrand>, Link<int, CheckBrand>, ArenaRun<int, CheckBrand>, FrameLink<int, CheckBrand>,
+    EpochOf<MemberTag>, Ref<int, EpochOf<MemberTag>>, MemberTag, FamilyTag, Unkeyed, ::foundation::brand::DefaultBrand,
+    std::integer_sequence<int, 1, 2>, NamedMarkedCall, MarkedCall<int>, Holds<NamedMarkedCall>, Holds<MarkedCall<int>>,
+    NamedMarkedCall const, WrapsBrand<CheckBrand, 0>, WrapsBrand<WrapsBrand<CheckBrand, 1>, 0>>;
+using NamedBrands = BrandCorpus<CheckBrand, SecondBrand, Needle, MemberTag, EpochOf<MemberTag>>;
 static_assert(first_disagreement(^^FrameCorpus, ^^NamedBrands) == ^^EachVerdictAgrees,
               std::meta::display_string_of(first_disagreement(^^FrameCorpus, ^^NamedBrands)));
 
@@ -802,12 +766,6 @@ static_assert(!is_scope_brand_(^^Holds<MarkedCall<int>>) && !is_scope_brand_(^^H
 static_assert(!is_scope_brand_(^^NamedMarkedCall const) && !is_scope_brand_(^^Holds<NamedMarkedCall const>));
 static_assert(!scope_brand_by_rule(^^MarkedCall<int>) && !scope_brand_by_rule(^^CheckBrand));
 static_assert(!scope_brand_by_rule(^^NamesArguments<int>) && !scope_brand_by_rule(^^int&));
-static_assert(old_stated_owner_brand(^^StatedSideBrand) == ^^CheckBrand);
-static_assert(old_stated_owner_brand(^^SecondBaseStates) == ^^CheckBrand);
-static_assert(old_stated_owner_brand(^^StatesTwo) == ^^SecondBrand);
-static_assert(old_stated_owner_brand(^^MemberStates) == ^^MemberStates);
-static_assert(old_stated_owner_brand(^^StatesThroughBase) == ^^StatesThroughBase);
-static_assert(old_stated_owner_brand(^^DeclaredTag) == (^^DeclaredTag) && old_stated_owner_brand(^^int&) == (^^int));
 
 // The shapes of a scope brand and of a fresh brand: the closure type of each
 // mint, a specialization that names one at a depth, and a type argument that

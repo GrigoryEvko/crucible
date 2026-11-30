@@ -86,42 +86,35 @@ static void small_c(Consumer<1536>&&, Producer<1536>&&) noexcept { record_call()
 
 static void large(Consumer<10 * MiB>&&, Producer<10 * MiB>&&) noexcept { record_call(); }
 
-// A stage that names a key of a named brand after its handles.  The stage
-// door mints the key on the thread of the stage, and the stage opens a frame
-// of the holder that it owns with it (the keys of a stage).
-struct StageHolderBrand final {};
-struct StageHolder {
-    ::foundation::core::FixedArray<int, 4, StageHolderBrand> array{};
-};
-static void keyed_stage(Consumer<1 * KiB>&&, Producer<1 * KiB>&&,
-                        ::foundation::core::LoanKey<StageHolderBrand>& key) noexcept {
-    StageHolder holder{};
-    holder.array.with_mut(key, [](auto run) noexcept {
-        auto element = run.get_mut(0).expect("the array holds the element");
+// A stage that builds a holder in place on the thread of the stage and opens a
+// frame of it.  The stage door mints no key.
+static void holder_stage(Consumer<1 * KiB>&&, Producer<1 * KiB>&&) noexcept {
+    auto holder = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 4>);
+    holder.with_mut([](auto run) noexcept {
+        auto element = run.get_mut(0).expect("the holder holds the element");
         *element = 6;
     });
-    CRUCIBLE_FATAL_INVARIANT(holder.array.at(::foundation::core::index<0>()) == 6);
+    CRUCIBLE_FATAL_INVARIANT(holder.read(::foundation::core::index<0>()) == 6);
     record_call();
 }
-static_assert(cc::StageArity<&keyed_stage>::key_count == 1 && cc::StageArity<&keyed_stage>::handle_count == 2);
-static_assert(cc::PipelineStage<&keyed_stage>);
+static_assert(cc::StageArity<&holder_stage>::handle_count == 2 && cc::StageArity<&holder_stage>::ctx_count == 0);
+static_assert(cc::PipelineStage<&holder_stage>);
 
-// A stage that names its context and then a key.  The stage gives the body its
-// own context, and the key comes after it.
-static fixy::Atomic<int> keyed_ctx_calls{0};
-static void keyed_ctx_stage(Consumer<1536>&&, Producer<1536>&&, fixy::HotFgCtx const& /*ctx*/,
-                            ::foundation::core::LoanKey<StageHolderBrand>& key) noexcept {
-    StageHolder holder{};
-    holder.array.with_mut(key, [](auto run) noexcept {
-        auto element = run.get_mut(1).expect("the array holds the element");
+// A stage that names its context and builds a holder.  The stage gives the
+// body its own context.
+static fixy::Atomic<int> holder_ctx_calls{0};
+static void holder_ctx_stage(Consumer<1536>&&, Producer<1536>&&, fixy::HotFgCtx const& /*ctx*/) noexcept {
+    auto holder = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 4>);
+    holder.with_mut([](auto run) noexcept {
+        auto element = run.get_mut(1).expect("the holder holds the element");
         *element = 7;
     });
-    CRUCIBLE_FATAL_INVARIANT(holder.array.at(::foundation::core::index<1>()) == 7);
-    static_cast<void>(keyed_ctx_calls.fetch_add_acq_rel(1));
+    CRUCIBLE_FATAL_INVARIANT(holder.read(::foundation::core::index<1>()) == 7);
+    static_cast<void>(holder_ctx_calls.fetch_add_acq_rel(1));
 }
-static_assert(cc::StageArity<&keyed_ctx_stage>::key_count == 1 && cc::StageArity<&keyed_ctx_stage>::ctx_count == 1);
-static_assert(cc::CtxFitsStage<&keyed_ctx_stage, fixy::HotFgCtx>
-              && !cc::CtxFitsStage<&keyed_ctx_stage, fixy::BgDrainCtx>);
+static_assert(cc::StageArity<&holder_ctx_stage>::ctx_count == 1);
+static_assert(cc::CtxFitsStage<&holder_ctx_stage, fixy::HotFgCtx>
+              && !cc::CtxFitsStage<&holder_ctx_stage, fixy::BgDrainCtx>);
 
 using SmallA = cc::Stage<&small_a, fixy::HotFgCtx>;
 using SmallB = cc::Stage<&small_b, fixy::HotFgCtx>;
@@ -190,15 +183,15 @@ static void test_small_pipeline_runs_inline() {
             "small inline pipeline unexpectedly spawned a worker thread");
 }
 
-// Each keyed stage checks the write of its holder itself.
-static void test_keyed_stage_gets_its_key() {
+// Each holder stage checks the write of its holder itself.
+static void test_holder_stages_build_their_holders() {
     fixy::HotFgCtx ctx = ::foundation::effects::testing::foreground();
     const fixy::BgDrainCtx coordinator{::foundation::effects::testing::bg()};
-    auto s0 = cc::mint_stage<&keyed_stage>(ctx, Consumer<1 * KiB>{}, Producer<1 * KiB>{});
-    auto s1 = cc::mint_stage<&keyed_ctx_stage>(ctx, Consumer<1536>{}, Producer<1536>{});
+    auto s0 = cc::mint_stage<&holder_stage>(ctx, Consumer<1 * KiB>{}, Producer<1 * KiB>{});
+    auto s1 = cc::mint_stage<&holder_ctx_stage>(ctx, Consumer<1536>{}, Producer<1536>{});
     auto p = cc::mint_pipeline(coordinator, std::move(s0), std::move(s1));
     std::move(p).run(coordinator);
-    CRUCIBLE_FATAL_INVARIANT(keyed_ctx_calls.load_acquire() == 1);
+    CRUCIBLE_FATAL_INVARIANT(holder_ctx_calls.load_acquire() == 1);
 }
 
 static void test_large_pipeline_spawns_threads() {
@@ -295,7 +288,7 @@ static void test_threaded_stages_stay_in_the_caller_mask() {
 
 int main() {
     pipeline_dispatch_test::test_small_pipeline_runs_inline();
-    pipeline_dispatch_test::test_keyed_stage_gets_its_key();
+    pipeline_dispatch_test::test_holder_stages_build_their_holders();
     pipeline_dispatch_test::test_large_pipeline_spawns_threads();
     pipeline_dispatch_test::test_threaded_stages_stay_in_the_caller_mask();
     ::fixy::check::pass(kTest, "test_pipeline_dispatch: ALL PASSED\n");

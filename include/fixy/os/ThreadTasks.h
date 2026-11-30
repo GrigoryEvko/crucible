@@ -106,16 +106,16 @@
 //     and the door refuses a body that takes it.  The caller waits until each
 //     thread has joined, so the context outlives each body.
 //
-// Keys of a body
-//     A body of run_joined or of run_beside can name keys of named brands as
-//     its trailing parameters, LoanKey<B>&, after no argument or after the
-//     context: body(keys...) or body(ctx, keys...).  The door is a root door
-//     (the borrow of a root door of foundation/core/Frame.h): on the thread of
-//     the body, it mints one key of each brand for the call, and it refuses a
-//     body that reaches a key of such a brand, or an owner of such a brand
-//     through a borrow (foundation/core/RootKeys.h).  The bodies of
-//     run_beside_each take the index of the thread only, so a body that names a
-//     key does not compile there.
+// Holders of a body
+//     A door mints no key for a body.  A body that opens frames of an owner
+//     holds a holder of its own key (Keyed of foundation/core/Keyed.h): it
+//     builds the holder in place, or it owns a Box of a class that holds one.
+//     A body can borrow a holder of the caller, and the closure check refuses
+//     a second thread that can write the holder at the same time (the closure
+//     of a body).  A frame body of a holder that starts a thread for a body
+//     that reaches the holder meets the gate of that frame, which refuses each
+//     body that reaches the holder.  So no thread of a door opens a second
+//     frame of a holder whose frame is open.
 //
 // Bodies by move
 //     run_joined, run_joined_raw_probe and run_beside take each body as an
@@ -123,18 +123,17 @@
 //     the door before the first start.  So two bodies are two objects, also
 //     when the caller moves one object two times, and no two threads call one
 //     object.  A body that the caller names as an lvalue meets a deleted
-//     overload with the reason.  Without it, one keyed body given two times
-//     would mint a key on each thread and open two frames of one owner that it
-//     holds by value, and one mutable body given two times would write its own
-//     captures from two threads.  Each body then moves into a FrameSlot of the
-//     frame.  The thread of a body takes it out of its slot and gives it to
-//     the once door call_once of foundation/Linear.h, which owns it, calls it
-//     one time and ends it.  A continuation goes through the once door too.
-//     After the join, expect_taken checks each slot, and the end of a full
-//     slot ends the process: the door drops no body.  The body owns each value that it captures by value,
-//     and it consumes each linear one on each path (the kind
-//     capture-unconsumed of the rule must-consume).  A body that the caller
-//     reads after the call gives that value back as its result (the results).
+//     overload with the reason.  Without it, one mutable body given two times
+//     would write its own captures from two threads.  Each body then moves
+//     into a FrameSlot of the frame.  The thread of a body takes it out of its
+//     slot and gives it to the once door call_once of foundation/Linear.h,
+//     which owns it, calls it one time and ends it.  A continuation goes
+//     through the once door too.  After the join, expect_taken checks each
+//     slot, and the end of a full slot ends the process: the door drops no
+//     body.  The body owns each value that it captures by value, and it
+//     consumes each linear one on each path (the kind capture-unconsumed of
+//     the rule must-consume).  A body that the caller reads after the call
+//     gives that value back as its result (the results).
 //
 // Results
 //     A body of run_joined gives a value, or gives nothing.  Each thread
@@ -226,6 +225,7 @@
 
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/Closure.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
@@ -233,11 +233,11 @@
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Frame.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
-#include <foundation/core/RootKeys.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
@@ -402,32 +402,18 @@ template <typename Ctx, typename Body>
 inline constexpr bool takes_context_ =
     std::is_nothrow_invocable_v<Body, Ctx const&> && ::foundation::transfer::Shareable<Ctx>;
 
-// The forms of a body of run_joined and run_beside: no argument, the context,
-// the keys of a root door, or the context and the keys (the keys of a body).
+// The forms of a body of run_joined and run_beside: no argument, or the
+// context (the context of a body).
 enum class JoinedForm : std::uint8_t {
     none,
     bare,
     context,
-    keys,
-    context_and_keys,
 };
 
-// The form of a body with the context Ctx, or none when no form fits.  A body
-// with keys takes them as its trailing parameters.
+// The form of a body with the context Ctx, or none when no form fits.
 template <typename Ctx, typename Body>
 consteval JoinedForm joined_form_() noexcept {
-    if constexpr (::foundation::core::NamesRootKeys<Body, 0>) {
-        return JoinedForm::keys;
-    } else if constexpr (::foundation::core::NamesRootKeys<Body, 1> && ::foundation::transfer::Shareable<Ctx>) {
-        if constexpr (requires {
-                          typename ::foundation::core::detail::root_body_result_<
-                              Body, ::foundation::core::root_key_brands_t<Body, 1>, Ctx const&>::type;
-                      }) {
-            return JoinedForm::context_and_keys;
-        } else {
-            return JoinedForm::none;
-        }
-    } else if constexpr (takes_context_<Ctx, Body>) {
+    if constexpr (takes_context_<Ctx, Body>) {
         return JoinedForm::context;
     } else if constexpr (std::is_nothrow_invocable_v<Body>) {
         return JoinedForm::bare;
@@ -444,13 +430,6 @@ template <typename Ctx, typename Body>
 struct joined_call_result_<Ctx, Body, JoinedForm::bare> : std::invoke_result<Body> {};
 template <typename Ctx, typename Body>
 struct joined_call_result_<Ctx, Body, JoinedForm::context> : std::invoke_result<Body, Ctx const&> {};
-template <typename Ctx, typename Body>
-struct joined_call_result_<Ctx, Body, JoinedForm::keys>
-    : ::foundation::core::detail::root_body_result_<Body, ::foundation::core::root_key_brands_t<Body, 0>> {};
-template <typename Ctx, typename Body>
-struct joined_call_result_<Ctx, Body, JoinedForm::context_and_keys>
-    : ::foundation::core::detail::root_body_result_<Body, ::foundation::core::root_key_brands_t<Body, 1>, Ctx const&> {
-};
 
 template <typename Ctx, typename Body>
 using raw_joined_result_t_ = typename joined_call_result_<Ctx, Body>::type;
@@ -564,11 +543,24 @@ namespace detail {
 // Calls the body one time with the context that it takes, and gives its value.
 // The body moves from the frame of the door into the once door call_once of
 // foundation/Linear.h on the thread of the body, which calls it one time and
-// ends it, or into the entry of the root doors for a body with keys.  The
-// definition stands after ThreadTasksFrameKeyDoor, which gives it the key of
-// the frame doors for that entry.
+// ends it.
 template <typename Ctx, typename Body>
-[[nodiscard]] joined_result_t_<Ctx, Body> call_joined_body_(Body&& body, Ctx const& ctx) noexcept;
+[[nodiscard]] joined_result_t_<Ctx, Body> call_joined_body_(Body&& body, Ctx const& ctx) noexcept {
+    constexpr JoinedForm form = joined_form_<Ctx, Body>();
+    if constexpr (form == JoinedForm::context) {
+        if constexpr (std::is_void_v<raw_joined_result_t_<Ctx, Body>>) {
+            ::foundation::linear::call_once(static_cast<Body&&>(body), ctx);
+            return ::foundation::core::Unit{};
+        } else {
+            return ::foundation::linear::call_once(static_cast<Body&&>(body), ctx);
+        }
+    } else if constexpr (std::is_void_v<raw_joined_result_t_<Ctx, Body>>) {
+        ::foundation::linear::call_once(static_cast<Body&&>(body));
+        return ::foundation::core::Unit{};
+    } else {
+        return ::foundation::linear::call_once(static_cast<Body&&>(body));
+    }
+}
 
 // Takes the body out of its slot in the frame of the door, calls it one time,
 // and writes its value.  The slot is empty after the take, so the door reads
@@ -613,7 +605,7 @@ concept JoinedBody = !std::is_reference_v<Body> && !std::is_const_v<Body>
                   && (detail::joined_form_<Ctx, Body>() != detail::JoinedForm::none)
                   && detail::JoinedValue<detail::joined_result_t_<Ctx, Body>>;
 
-// True when a call names a body as an lvalue, which a root door refuses (the
+// True when a call names a body as an lvalue, which a thread door refuses (the
 // bodies by move).
 template <typename... Bodies>
 concept NamesABodyAsAnLvalue = (std::is_lvalue_reference_v<Bodies> || ...);
@@ -887,13 +879,11 @@ namespace foundation::core {
 
 // The door of the thread doors of fixy/os/ThreadTasks.h to the key of the
 // frame doors (the doors of the owners above foundation/core/Frame.h).  Its
-// one member is private, and it has two friends.  run_beside_each reads the
-// runs of the two FixedArrays of the frames and the tasks that it builds in its
-// own frame, and it joins each thread that reads them before it returns.
-// call_joined_body_ gives the key to the entry of the root doors
-// (foundation/core/RootKeys.h) on the thread of a body of run_joined or of
-// run_beside, so the door of that thread mints the keys of the body.  A home
-// owner row of utils/rule-table.txt keeps this definition in this header.
+// one member is private, and run_beside_each is its one friend.  The
+// invariant: run_beside_each reads the runs of the two FixedArrays of the
+// frames and the tasks that it builds in its own frame, and it joins each
+// thread that reads them before it returns.  A home owner row of
+// utils/rule-table.txt keeps this definition in this header.
 class ThreadTasksFrameKeyDoor final : ::foundation::NoObject<ThreadTasksFrameKeyDoor> {
     template <typename Ctx, std::size_t Bound, typename Body, typename Continuation>
         requires ::fixy::thread::CtxStartsThreads<Ctx> && ::fixy::thread::BesideEachBody<Body>
@@ -903,59 +893,14 @@ class ThreadTasksFrameKeyDoor final : ::foundation::NoObject<ThreadTasksFrameKey
                                                 Continuation continuation) noexcept
         -> ::foundation::core::Result<::fixy::thread::detail::beside_result_t_<Continuation>,
                                       ::fixy::thread::start_error_t<Continuation>>;
-    template <typename Ctx, typename Body>
-    friend auto ::fixy::thread::detail::call_joined_body_(Body&& body, Ctx const& ctx) noexcept
-        -> ::fixy::thread::detail::joined_result_t_<Ctx, Body>;
 
-    // The key of the frame doors, for the runs of the arrays of the door and
-    // for the keys of a body.
+    // The key of the frame doors, for the runs of the arrays of the door.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
 };
 
 }  // namespace foundation::core
 
 namespace fixy::thread {
-
-namespace detail {
-
-template <typename Ctx, typename Body>
-[[nodiscard]] joined_result_t_<Ctx, Body> call_joined_body_(Body&& body, Ctx const& ctx) noexcept {
-    constexpr JoinedForm form = joined_form_<Ctx, Body>();
-    if constexpr (form == JoinedForm::keys) {
-        // The keys are minted here, on the thread of the body (the keys of a body).
-        if constexpr (std::is_void_v<raw_joined_result_t_<Ctx, Body>>) {
-            ::foundation::core::detail::run_root_body_<0>(::foundation::core::ThreadTasksFrameKeyDoor::key_(),
-                                                          static_cast<Body&&>(body));
-            return ::foundation::core::Unit{};
-        } else {
-            return ::foundation::core::detail::run_root_body_<0>(::foundation::core::ThreadTasksFrameKeyDoor::key_(),
-                                                                 static_cast<Body&&>(body));
-        }
-    } else if constexpr (form == JoinedForm::context_and_keys) {
-        if constexpr (std::is_void_v<raw_joined_result_t_<Ctx, Body>>) {
-            ::foundation::core::detail::run_root_body_<1>(::foundation::core::ThreadTasksFrameKeyDoor::key_(),
-                                                          static_cast<Body&&>(body), ctx);
-            return ::foundation::core::Unit{};
-        } else {
-            return ::foundation::core::detail::run_root_body_<1>(::foundation::core::ThreadTasksFrameKeyDoor::key_(),
-                                                                 static_cast<Body&&>(body), ctx);
-        }
-    } else if constexpr (form == JoinedForm::context) {
-        if constexpr (std::is_void_v<raw_joined_result_t_<Ctx, Body>>) {
-            ::foundation::linear::call_once(static_cast<Body&&>(body), ctx);
-            return ::foundation::core::Unit{};
-        } else {
-            return ::foundation::linear::call_once(static_cast<Body&&>(body), ctx);
-        }
-    } else if constexpr (std::is_void_v<raw_joined_result_t_<Ctx, Body>>) {
-        ::foundation::linear::call_once(static_cast<Body&&>(body));
-        return ::foundation::core::Unit{};
-    } else {
-        return ::foundation::linear::call_once(static_cast<Body&&>(body));
-    }
-}
-
-}  // namespace detail
 
 // Starts count threads with the options, and each calls the body with its
 // index.  The continuation runs on the calling thread at the same time, and

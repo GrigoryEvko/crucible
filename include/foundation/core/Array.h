@@ -1212,7 +1212,7 @@ public:
 
     // The same door with a borrow of the key for the call: body gets the
     // ViewMut, the key stays with the caller, and the door gives the result
-    // of body.  A root door lends the key of a named brand in this form.
+    // of body.
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires NamesNoArgument<Refused...> && KeyedFrameBody<Body, T, KeyBrand, Fresh, N>
     constexpr auto with_mut(LoanKey<KeyBrand>& /*key*/, Body&& body) & noexcept {

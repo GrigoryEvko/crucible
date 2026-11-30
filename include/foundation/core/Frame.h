@@ -174,10 +174,10 @@
 //     array.with_mut(key, body);                     the door borrows the key
 //                       for the call
 //   A key is a linear class with no state.  Only the mint of a keyed owner
-//   (mint_keyed_owner of foundation/core/KeyedMint.h) or a root door makes
-//   one, with the key of the frame doors that the door class of its header
-//   gives (the doors of the owners above this header), so no body makes a
-//   key.  A spelling with no key brand, such as FixedArray<T, N>, has the
+//   (mint_keyed_owner of foundation/core/KeyedMint.h) or a holder of its own
+//   key (HolderKey of the same header) makes one, with the key of the frame
+//   doors that the door class of its header gives (the doors of the owners
+//   above this header), so no body makes a key.  A spelling with no key brand, such as FixedArray<T, N>, has the
 //   brand Unkeyed and the doors with no key.  A FixedArray and a
 //   FixedHeapArray of Unkeyed have the value doors and no frame door.
 //
@@ -239,39 +239,34 @@
 //   automatic storage of the scope of its mint.  A move or a copy of an owner
 //   keeps its brand, because the brand is in its type.
 //
-// Borrow of a root door
-//   A key of a named brand has two sources.  A root door, which starts a
-//   thread or is the door of one dispatch, mints a key for each brand that its
-//   body names in a trailing parameter LoanKey<B>&.  A holder of its own key
-//   (the holder key HolderKey of foundation/core/KeyedMint.h), such as a holder
-//   Keyed of foundation/core/Keyed.h, mints the one key of a private brand of
-//   its own, which no code outside the holder names, so no root door gives a
-//   key of it.
-//   Another thread, or the caller of a root door in a frame of its own, can
-//   hold a key of the brand that the door mints.  So the
-//   door refuses a body that reaches an owner of the brand through a borrow:
-//   the two keys would open two frames of one owner.  It also refuses a body
-//   that reaches a key of the brand in either region, because a body could
-//   move its key into a field that the caller reads after the call.  An owner
-//   that moves into the body by value stays admitted (BorrowsNoKeyOwner).
-//   A key brand that opens one side of an owner of another brand states that
-//   brand: it derives from states_owner_brand<OwnerBrand>.  The walk then
-//   counts an owner of the stated brand as an owner of the key brand, so a
-//   body that borrows the owner and names a key of one of its sides gets no
-//   second key of that side.  A statement only makes the walk refuse more
-//   bodies, so a brand that states a brand it does not open weakens no proof.
+// Doors that start a thread
+//   A door that starts a thread, the stage of a pipeline and the dispatch door
+//   mint no key.  A key of a named brand comes only from a holder of its own
+//   key (the holder key HolderKey of foundation/core/KeyedMint.h), such as a
+//   holder Keyed of foundation/core/Keyed.h, which mints the one key of a
+//   private brand of its own.  A body of such a door that borrows a holder
+//   runs while no frame of the holder is open: the gate of a frame of the
+//   holder refuses each body that reaches the holder, so a frame body starts
+//   no such door for the holder, and the closure check of a door that starts a
+//   thread refuses a second thread that can write the holder at the same time.
+//
+// Borrow of a marked class
+//   The walk of a borrow (reaches_borrowed_key_owner_) finds each class with
+//   loan_key_mark whose template arguments name a brand, and that a value
+//   reaches through a borrow (walk_owners_ of foundation/core/KeyWalk.h).  Its
+//   one user is the door of a side of a held split of
+//   fixy/concurrent/SpscEnds.h: the side names its proof in its arguments, so
+//   the door refuses a body that reaches a side of the same proof through a
+//   borrow, and no code in the body opens a second end of that side.  A side
+//   that the body holds by value stays admitted.
 //
 // Dispatch brand
-//   The body of a dispatch reaches its owners through outside data, such as the
-//   Vigil of the PyTorch boundary, so the borrow walk does not apply to it.  A
-//   brand of such an owner states dispatch_brand{}.  Only the dispatch door of
-//   fixy/concurrent/Dispatch.h mints a key of it, one window at a time on each
-//   thread, and each door that starts a thread refuses it
-//   (foundation/core/RootKeys.h).  A key of a dispatch brand does not move, so
-//   no body moves it into a field that outlives the window.  Ref, Box, View,
-//   ViewMut and RefMut refuse a key of each brand as their element, so no body
-//   keeps a borrow of it either.  The quarantine refuses a raw pointer outside
-//   the base.
+//   A brand that states dispatch_brand{} names the owners of a dispatch, which
+//   a body reaches through outside data, such as the Vigil of the PyTorch
+//   boundary.  No holder takes such a brand (Keyed of foundation/core/Keyed.h),
+//   and no mint and no door gives a key of it.  Ref, Box, View, ViewMut and
+//   RefMut refuse a key of each brand as their element, so no body keeps a
+//   borrow of a key.  The quarantine refuses a raw pointer outside the base.
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
@@ -320,8 +315,6 @@ class OwnedRegionFrameKeyDoor;
 class CyclicBufferFrameKeyDoor;
 class KeyedMintFrameKeyDoor;
 class ThreadTasksFrameKeyDoor;
-class StageFrameKeyDoor;
-class DispatchFrameKeyDoor;
 class ParallelForFrameKeyDoor;
 class LaneRingFrameKeyDoor;
 class ArenaFrameDoor;
@@ -367,8 +360,6 @@ class FrameDoor final : ::foundation::NoObject<FrameDoor> {
     friend class ::foundation::core::CyclicBufferFrameKeyDoor;
     friend class ::foundation::core::KeyedMintFrameKeyDoor;
     friend class ::foundation::core::ThreadTasksFrameKeyDoor;
-    friend class ::foundation::core::StageFrameKeyDoor;
-    friend class ::foundation::core::DispatchFrameKeyDoor;
     friend class ::foundation::core::ParallelForFrameKeyDoor;
     friend class ::foundation::core::LaneRingFrameKeyDoor;
     friend class ::foundation::core::ArenaFrameDoor;
@@ -427,20 +418,20 @@ public:
 };
 
 // The brand of an owner with no key.  FixedArray<T, N> takes it by default,
-// and its frame doors take no key.  No mint and no root door gives a
+// and its frame doors take no key.  No mint and no holder gives a
 // LoanKey<Unkeyed>.  The class is a named empty class, so the rule
 // brand-escape reads no fresh brand in it, and a spelling of FixedArray<T, N>
 // is no site of the rule erased-brand.
 struct Unkeyed final {};
 
 // A brand whose owners open their frames only with a LoanKey of it: the
-// fresh brand of a mint, or a named brand that a root door gives.  The erased
-// identity DefaultBrand and Unkeyed name no owner.
+// fresh brand of a mint, or a named brand of a holder.  The erased identity
+// DefaultBrand and Unkeyed name no owner.
 template <class Brand>
 concept IsKeyBrand = ::foundation::brand::IsFreshBrand<Brand> && !std::is_same_v<Brand, Unkeyed>;
 
-// The annotation of a dispatch brand (the dispatch brand): a named brand whose
-// keys only the dispatch door of fixy/concurrent/Dispatch.h mints.
+// The annotation of a dispatch brand (the dispatch brand): a named brand of the
+// owners of a dispatch, which no holder takes.
 struct dispatch_brand final {};
 
 // True when the brand states dispatch_brand.  A brand that is not complete
@@ -454,14 +445,6 @@ struct dispatch_brand final {};
 template <class Brand>
 concept IsDispatchBrand = IsKeyBrand<Brand> && is_dispatch_brand_(^^Brand);
 
-// The statement of a key brand that opens one side of the owners of
-// OwnerBrand (the borrow of a root door): the key brand derives from it.  The
-// statement is a base and not a member alias, because GCC 16 lists no member
-// alias of a specialization whose argument is a fresh brand, and it lists each
-// base.  The class is empty, so a brand that derives from it stays empty.
-template <class OwnerBrand>
-struct states_owner_brand {};
-
 // The key of the frames of the keyed owners of one brand (the loan key).  The
 // class is empty, so it costs no byte and no instruction.  It is linear: each
 // path gives it back to its holder or ends it through a door.  It does not
@@ -470,42 +453,29 @@ struct states_owner_brand {};
 // builds no key.  It moves to another thread, and two threads never read one
 // key (not_shareable of foundation/Transfer.h).  A key holds no resource, so
 // the end of its scope is its door (scope_end_door of foundation/Linear.h).
-// DefaultBrand and Unkeyed name no owner, so no mint and no root door gives a
+// DefaultBrand and Unkeyed name no owner, so no mint and no holder gives a
 // key of them.  The signature of a keyed door of an owner of Unkeyed names
 // the type, and the keyed doors of such an owner take no key, so the class
 // takes each brand.
-//
-// A key of a dispatch brand does not move (the dispatch brand): the key cell
-// of the dispatch door builds it in place, and a body borrows it.  So no body
-// moves it into a field that outlives the window of its dispatch.  It is no
-// linear class then, because the linear shape asks a move.  Its move
-// assignment stays, and the seal makes it user-provided, so std::bit_cast
-// builds no such key.  Only a second key of the brand could be its source, and
-// a window holds one.
 template <class Brand>
-class [[nodiscard]][[= ::foundation::linear::linear_when<!is_dispatch_brand_(^^Brand)>]]
-                   [[= ::foundation::linear::scope_end_door{}]][[= ::foundation::transfer::not_shareable{}]]
-                   [[= loan_key_mark{}]][[= detail::loan_key_class_{}]] LoanKey final {
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::scope_end_door{}]]
+                   [[= ::foundation::transfer::not_shareable{}]][[= loan_key_mark{}]][[= detail::loan_key_class_{}]]
+    LoanKey final {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
 public:
     using brand_type = Brand;
 
-    // The key of a mint or of a root door, with the key of the frame doors
-    // that only FrameDoor builds.  Only the mints of a keyed owner and the
-    // root doors build a loan key.
+    // The key of a mint or of a holder of its own key, with the key of the
+    // frame doors that only FrameDoor builds.  Only the mints of a keyed owner
+    // and HolderKey of foundation/core/KeyedMint.h build a loan key.
     constexpr explicit LoanKey(detail::FrameKey const& /*key*/) noexcept {}
 
     LoanKey(LoanKey const&) =
         delete("a loan key opens one frame at a time: a copy would open a second frame of an owner");
     LoanKey& operator=(LoanKey const&) =
         delete("a loan key opens one frame at a time: a copy would open a second frame of an owner");
-    constexpr LoanKey(LoanKey&&) noexcept
-        requires(!is_dispatch_brand_(^^Brand))
-    = default;
-    LoanKey(LoanKey&&)
-        requires(is_dispatch_brand_(^^Brand))
-    = delete("a key of a dispatch brand stays in the window of its dispatch: a move would carry it past the window");
+    constexpr LoanKey(LoanKey&&) noexcept = default;
     constexpr LoanKey& operator=(LoanKey&&) noexcept = default;
     ~LoanKey() = default;
 };
@@ -527,53 +497,11 @@ namespace detail {
     return reach.is_refused || reach.holds(key);
 }
 
-// The predicate "the key brand states the brand of its owners" (the borrow of a
-// root door), on the walk engine of foundation/core/TypeWalk.h.  The walk reads
-// the one node of the brand.  A base states_owner_brand<OwnerBrand> of a
-// complete class is a hit, and the result is its argument, bare.  The first
-// such base wins.  A member states nothing, and neither does a class that is
-// not complete.  The result of a brand that states nothing is the brand, which
-// the caller gives as owner.  A key brand is an empty class (IsBrand of
-// foundation/Brand.h): it has no reference member and shows its state, so the
-// door of the engine reads its parts with no instantiation and no refusal.
-struct StatesOwnerBrand {
-    std::meta::info owner{};
-
-    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) {
-        namespace refl = ::foundation::reflect;
-        if (!std::meta::is_class_type(node.type) || !node.may_read) return false;
-        for (refl::TypeNode const& part : walk.direct_parts(node)) {
-            bool const is_statement = part.member == std::meta::info{} && std::meta::has_template_arguments(part.type)
-                                   && std::meta::template_of(part.type) == ^^states_owner_brand;
-            if (!is_statement) continue;
-            refl::TypeNodeList const arguments = refl::argument_components_of(part);
-            if (arguments.size() == 1) {
-                owner = arguments.begin()[0].type;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    [[nodiscard]] consteval std::meta::info result(bool /*is_found*/) const { return owner; }
-};
-
-// The brand of the owners that a key brand opens (the borrow of a root door):
-// the argument of the base states_owner_brand of the key brand, or the key
-// brand itself when it states none (StatesOwnerBrand).  A brand that is not
-// complete states nothing.  It is a function that is no template, so no unit
-// can specialize what it gives.  Complexity: linear in the bases and the
-// members of the brand, at compile time only.
-[[nodiscard]] consteval std::meta::info stated_owner_brand_(std::meta::info brand) {
-    std::meta::info const bare = ::foundation::reflect::bare_type(brand);
-    return ::foundation::core::detail::keep_walk_(StatesOwnerBrand{bare}, bare, WalkRegion::first);
-}
-
-// True for a keyed owner of the brand or a key of the brand: a complete class
-// with loan_key_mark whose template arguments name the brand, or the brand
-// of its owners that the brand states (stated_owner_brand_).
-[[nodiscard]] consteval bool is_owner_or_key_of_(std::meta::info type, std::meta::info brand,
-                                                 std::meta::info owner_brand) {
+// True for a marked class of the brand: a complete class with loan_key_mark
+// whose template arguments name the brand, such as a keyed owner of the
+// brand, a key of the brand, or a held side of fixy/concurrent/SpscEnds.h
+// whose proof is the brand.
+[[nodiscard]] consteval bool is_owner_or_key_of_(std::meta::info type, std::meta::info brand) {
     if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) {
         return false;
     }
@@ -582,28 +510,27 @@ struct StatesOwnerBrand {
     }
     ::foundation::reflect::TypeNode const node{type, false};
     for (::foundation::reflect::TypeNode const& argument : ::foundation::reflect::argument_components_of(node)) {
-        if (!argument.is_value_argument && (argument.type == brand || argument.type == owner_brand)) {
+        if (!argument.is_value_argument && argument.type == brand) {
             return true;
         }
     }
     return false;
 }
 
-// True when the walk of the borrow of a root door reaches an owner of the
-// brand or a key of the brand through a borrow (is_owner_or_key_of_, with
-// the brand of the owners that the brand states), or a class whose members it
-// cannot read.  walk_owners_ of foundation/core/KeyWalk.h gives the regions of
-// the walk, and the root is held.  Complexity: a read of the kept answer of the
-// root, and linear in the marked classes that the root reaches through a
-// borrow, times their template arguments.
+// True when the walk of a borrow (the borrow of a marked class) reaches a
+// marked class of the brand through a borrow (is_owner_or_key_of_), or a class
+// whose members it cannot read.  walk_owners_ of foundation/core/KeyWalk.h
+// gives the regions of the walk, and the root is held.  Complexity: a read of
+// the kept answer of the root, and linear in the marked classes that the root
+// reaches through a borrow, times their template arguments.
 [[nodiscard]] consteval bool reaches_borrowed_key_owner_(std::meta::info root, std::meta::info brand) {
     std::meta::info const bare = ::foundation::reflect::bare_type(root);
     if (is_owner_free_(bare, BorrowRegion::held)) return false;
     KeyReach const& reach = std::meta::extract<KeyReach const&>(kept_owner_reach_of(bare, BorrowRegion::held));
     if (reach.is_refused) return true;
-    std::meta::info const owner_brand = stated_owner_brand_(brand);
+    std::meta::info const owner = ::foundation::reflect::bare_type(brand);
     for (std::size_t index = 0; index < reach.size; ++index) {
-        if (is_owner_or_key_of_(reach.types[index], brand, owner_brand)) return true;
+        if (is_owner_or_key_of_(reach.types[index], owner)) return true;
     }
     return false;
 }
@@ -618,17 +545,6 @@ struct StatesOwnerBrand {
 template <class Root, class Brand>
 concept ReachesNoLoanKey =
     IsKeyBrand<Brand> && !detail::reaches_loan_key_(^^std::remove_cvref_t<Root>, std::meta::dealias(^^LoanKey<Brand>));
-
-// True when a part of a body of a root door is safe for a key of the brand
-// (the borrow of a root door): it reaches no key of the brand in either region,
-// and it reaches no owner of the brand through a borrow.  A root door asks it
-// of its body, of the result of the body and of each parameter that is no key.
-// Complexity: two walks, linear in the distinct types that Root reaches, at
-// compile time only.
-template <class Root, class Brand>
-concept BorrowsNoKeyOwner =
-    ReachesNoLoanKey<Root, Brand>
-    && !detail::reaches_borrowed_key_owner_(^^std::remove_cvref_t<Root>, std::meta::dealias(^^Brand));
 
 // The statement of a class of the base whose own pointers to void name bytes
 // of data, such as the run of a tensor, and no object of the program (the

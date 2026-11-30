@@ -1,7 +1,7 @@
 // A function outside a holder names the type of the key of the holder, as a
-// parameter that a root door could fill.  The brand of the key is a private
+// parameter that a caller could fill.  The brand of the key is a private
 // member class of the holder, so no code outside the holder names the type of
-// the key, and no root door and no mint gives a key of it.
+// the key, and no door and no mint gives a key of it.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Frame.h>

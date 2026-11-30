@@ -225,7 +225,8 @@ static_assert(!is_keyless_v<Key> && !is_keyless_v<HoldsOther> && !is_keyless_v<V
               && !is_keyless_v<NamesItself>);
 static_assert(!is_keyless_v<NamesType<Key>> && !is_keyless_v<NamesType<Scalars*>>);
 
-// The borrow of a root door: the region of each part.
+// The walk of a borrow (the borrow of a marked class of
+// foundation/core/Frame.h): the region of each part.
 struct HoldsOwner {
     KeyedArray owner;
 };

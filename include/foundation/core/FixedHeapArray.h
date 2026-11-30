@@ -51,10 +51,10 @@
 //   body of with_mut gets the ViewMut<T, Fresh, N> of the elements in place,
 //   with the scope brand of the frame, and the door writes no byte of the
 //   array and copies no element.  The doors with no key are refused on such
-//   an array, and so are the value doors.  The key of an array that is a
-//   member of a class comes from a root door, and the mint above takes the
-//   brand with no key.  The key of a local array comes from the mint of
-//   foundation/core/KeyedMint.h:
+//   an array, and so are the value doors.  No door gives a key of a named
+//   brand, so a member of a class holds a holder Keyed of
+//   foundation/core/Keyed.h with an array with no key.  The key of a local
+//   array comes from the mint of foundation/core/KeyedMint.h:
 //     auto [array, key] = mint_keyed_owner(fixed_heap_array_owner<T, N>, alloc, fill)
 //   The spelling with no key brand has the brand Unkeyed and the doors above
 //   with no key.
@@ -394,7 +394,7 @@ public:
 
     // The same door with a borrow of the key for the call: body gets the
     // ViewMut, the key stays with the caller, and the door gives the result
-    // of body.  A root door lends the key of a named brand in this form.
+    // of body.
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires NamesNoArgument<Refused...> && KeyedFrameBody<Body, T, KeyBrand, Fresh, N>
     CRUCIBLE_INLINE constexpr auto with_mut(LoanKey<KeyBrand>& /*key*/, Body&& body) & noexcept {
@@ -481,7 +481,7 @@ public:
 // in new storage of the allocation door.  The allocation capability comes
 // first, so the allocation shows at its call.  The result is a prvalue, so
 // its holder takes it with no move.  A key brand gives a keyed array with no
-// key: its holder gets the key from a root door (the keyed array).
+// key, and no door gives a key of a named brand (the keyed array).
 // Complexity: one allocation and N copies.
 template <class T, std::size_t N, std::size_t Align = alignof(T), ::foundation::brand::IsBrand KeyBrand = Unkeyed,
           class Marker>

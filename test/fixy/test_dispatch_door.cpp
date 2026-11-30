@@ -1,18 +1,16 @@
-// Tests of the dispatch door of fixy/concurrent/Dispatch.h: the keys of
-// dispatch brands, the window of one dispatch on a thread, and the shape of
-// the record kernel of the vessel, whose redispatch records each nested
-// operation before the operation dispatches to its owner.
+// Tests of the dispatch door of fixy/concurrent/Dispatch.h: the window of one
+// dispatch on a thread, a body that opens the frames of the holders of its
+// owner, and the shape of the record kernel of the vessel, whose redispatch
+// records each nested operation before the operation dispatches to its owner.
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/Dispatch.h>
-#include <foundation/Linear.h>
 #include <foundation/core/Array.h>
-#include <foundation/core/RootKeys.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 
-#include <type_traits>
 #include <utility>
 
 namespace {
@@ -21,30 +19,19 @@ namespace fc = ::foundation::core;
 namespace fd = ::fixy::dispatch;
 namespace eff = ::foundation::effects;
 
-struct[[= fc::dispatch_brand{}]] LogBrand final {};
-struct[[= fc::dispatch_brand{}]] RingBrand final {};
-struct PlainBrand final {};
+struct LogBrand final {};
+struct RingBrand final {};
 
-// The stand-in of the Vigil: an owner of keyed owners of two dispatch brands,
-// which a dispatch body reaches through a borrow.
+// The stand-in of the Vigil: an owner of two holders, which a dispatch body
+// reaches through a borrow.
 struct Recorder {
-    fc::FixedArray<int, 4, LogBrand> log{};
-    fc::FixedArray<int, 4, RingBrand> ring{};
+    fc::Keyed<fc::FixedArray<int, 4>, LogBrand> log{};
+    fc::Keyed<fc::FixedArray<int, 4>, RingBrand> ring{};
 };
 
 using DispatchCtx = eff::ExecCtx<eff::ctx_cap::BrandedFg<Recorder>, eff::Row<>>;
 
 constexpr fc::TextView kNested{"fixy::dispatch: a dispatch opened inside a dispatch window of the same thread"};
-
-// A key of a dispatch brand does not move, and it is no linear class.  A key of
-// another brand moves, and it is linear.  Neither is trivially copyable, so
-// std::bit_cast builds neither.
-static_assert(!std::is_move_constructible_v<fc::LoanKey<LogBrand>>);
-static_assert(!::foundation::linear::is_linear_v<fc::LoanKey<LogBrand>>);
-static_assert(!std::is_trivially_copyable_v<fc::LoanKey<LogBrand>>);
-static_assert(std::is_nothrow_move_constructible_v<fc::LoanKey<PlainBrand>>);
-static_assert(::foundation::linear::is_linear_v<fc::LoanKey<PlainBrand>>);
-static_assert(fc::IsDispatchBrand<LogBrand> && !fc::IsDispatchBrand<PlainBrand>);
 
 // Only a context with a branded foreground source opens a dispatch.
 static_assert(fd::CtxOpensDispatch<DispatchCtx>);
@@ -55,22 +42,20 @@ static_assert(!fd::CtxOpensDispatch<::fixy::BgLoadCtx>);
 template <typename Body>
 concept DispatchesAnLvalueBody = requires(DispatchCtx const& ctx, Body& body) { fd::run_dispatch(ctx, body); };
 
-// The body borrows the owner of its brands, which the borrow walk of the
-// doors that start a thread would refuse, and opens a frame of each keyed
-// owner with its key.  The door gives the value of the body.
-void test_body_borrows_the_owners_of_its_brands(DispatchCtx const& ctx) {
+// The body borrows the owner of the holders and opens a frame of each holder.
+// The door gives the value of the body.
+void test_body_borrows_the_owner_of_its_holders(DispatchCtx const& ctx) {
     Recorder recorder{};
-    auto body = [&recorder](DispatchCtx const& /*dispatch_ctx*/, fc::LoanKey<LogBrand>& log_key,
-                            fc::LoanKey<RingBrand>& ring_key) noexcept {
-        recorder.log.with_mut(log_key, [](auto run) noexcept {
+    auto body = [&recorder](DispatchCtx const& /*dispatch_ctx*/) noexcept {
+        recorder.log.with_mut([](auto run) noexcept {
             auto element = run.get_mut(0).expect("the log holds the element");
             *element = 3;
         });
-        recorder.ring.with_mut(ring_key, [](auto run) noexcept {
+        recorder.ring.with_mut([](auto run) noexcept {
             auto element = run.get_mut(0).expect("the ring holds the element");
             *element = 4;
         });
-        return recorder.log.at(fc::index<0>()) + recorder.ring.at(fc::index<0>());
+        return recorder.log.read(fc::index<0>()) + recorder.ring.read(fc::index<0>());
     };
     static_assert(!DispatchesAnLvalueBody<decltype(body)>);
     int const sum = fd::run_dispatch(ctx, std::move(body));
@@ -79,8 +64,8 @@ void test_body_borrows_the_owners_of_its_brands(DispatchCtx const& ctx) {
 
 // The dispatch of one operation to the owner, in a window of its own.
 void dispatch_one_operation(DispatchCtx const& ctx, Recorder& recorder) noexcept {
-    fd::run_dispatch(ctx, [&recorder](DispatchCtx const& /*dispatch_ctx*/, fc::LoanKey<LogBrand>& key) noexcept {
-        recorder.log.with_mut(key, [](auto run) noexcept {
+    fd::run_dispatch(ctx, [&recorder](DispatchCtx const& /*dispatch_ctx*/) noexcept {
+        recorder.log.with_mut([](auto run) noexcept {
             auto element = run.get_mut(1).expect("the log holds the element");
             *element += 1;
         });
@@ -96,19 +81,21 @@ void test_a_record_during_the_redispatch_opens_its_own_window(DispatchCtx const&
     Recorder recorder{};
     dispatch_one_operation(ctx, recorder);
     dispatch_one_operation(ctx, recorder);
-    CRUCIBLE_FATAL_INVARIANT(recorder.log.at(fc::index<1>()) == 2);
+    CRUCIBLE_FATAL_INVARIANT(recorder.log.read(fc::index<1>()) == 2);
 }
 
 // A dispatch inside the window of the same thread ends the process: from the
-// body itself, and from a frame that the body opened.
+// body itself, and from a frame that the body opened.  The gate of a frame
+// refuses a frame body that reaches a holder of the class of the frame, so
+// the body opens a frame of a holder of its own, whose class the owner does
+// not hold, and the window still refuses the dispatch.
 void test_a_nested_dispatch_ends_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
             DispatchCtx const ctx = eff::testing::foreground<Recorder>();
             Recorder recorder{};
-            fd::run_dispatch(ctx, [&ctx, &recorder](DispatchCtx const& /*dispatch_ctx*/,
-                                                    fc::LoanKey<RingBrand>& /*ring_key*/) noexcept {
+            fd::run_dispatch(ctx, [&ctx, &recorder](DispatchCtx const& /*dispatch_ctx*/) noexcept {
                 dispatch_one_operation(ctx, recorder);
             });
         },
@@ -118,14 +105,14 @@ void test_a_nested_dispatch_ends_the_process(::fixy::TestRunnerCtx const& test) 
         [] noexcept {
             DispatchCtx const ctx = eff::testing::foreground<Recorder>();
             Recorder recorder{};
-            fd::run_dispatch(
-                ctx, [&ctx, &recorder](DispatchCtx const& /*dispatch_ctx*/, fc::LoanKey<RingBrand>& ring_key) noexcept {
-                    recorder.ring.with_mut(ring_key, [&ctx, &recorder](auto run) noexcept {
-                        dispatch_one_operation(ctx, recorder);
-                        auto element = run.get_mut(0).expect("the ring holds the element");
-                        *element = 1;
-                    });
+            fd::run_dispatch(ctx, [&ctx, &recorder](DispatchCtx const& /*dispatch_ctx*/) noexcept {
+                auto scratch = fc::mint_keyed(fc::fixed_array_owner<int, 4>);
+                scratch.with_mut([&ctx, &recorder](auto run) noexcept {
+                    dispatch_one_operation(ctx, recorder);
+                    auto element = run.get_mut(0).expect("the holder holds the element");
+                    *element = 1;
                 });
+            });
         },
         kNested);
     ::fixy::check::pass(test, "  a nested dispatch ends the process\n");
@@ -136,7 +123,7 @@ void test_a_nested_dispatch_ends_the_process(::fixy::TestRunnerCtx const& test) 
 int main() {
     ::fixy::TestRunnerCtx const test{eff::testing::test()};
     DispatchCtx const ctx = eff::testing::foreground<Recorder>();
-    test_body_borrows_the_owners_of_its_brands(ctx);
+    test_body_borrows_the_owner_of_its_holders(ctx);
     test_a_record_during_the_redispatch_opens_its_own_window(ctx);
     test_a_nested_dispatch_ends_the_process(test);
     return 0;

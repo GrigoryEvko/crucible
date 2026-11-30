@@ -241,9 +241,9 @@ static_assert(LendsMasked<Table, ReachingBody<OtherTable&>> && LendsMasked<Table
 static_assert(LendsMasked<Table, ReachingBody<int const&>> && LendsMasked<Table, ReachingBody<MaskedArray<int>&>>);
 static_assert(!LendsPosition<Words, ReachingBody<Words&>> && LendsPosition<Words, ReachingBody<Table&>>);
 static_assert(!LendsIndex<Line, ReachingBody<Line const&>> && LendsIndex<Line, ReachingBody<Table&>>);
-// A key of the brand of a holder from another source, such as a root door,
-// is no key of the holder: the brand of the key of a holder is a private
-// class.  So a body can hold such a key, and it opens nothing with it.
+// A key of the named brand of a holder is no key of the holder: the brand of
+// the key of a holder is a private class.  So a body can hold such a key, and
+// it opens nothing with it.
 static_assert(LendsMasked<Table, ReachingBody<LoanKey<CheckBrand>&>>);
 
 // The gate of an erased object.  A body that reaches an ErasedAddress or a

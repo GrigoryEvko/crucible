@@ -13,18 +13,10 @@
 //   (fixy/concurrent/HandleTraits.h), such as a parked handle, names the
 //   context, because each door of such a handle takes it.
 //
-// Keys of a stage
-//   After the handles and the context, a stage can name keys of named brands,
-//   LoanKey<B>&.  The stage door is a root door: it mints one key of each
-//   brand on the thread of the stage, through the entry of
-//   foundation/core/RootKeys.h, which also refuses a handle that reaches a key
-//   of such a brand, or an owner of such a brand through a borrow.
-//
 // The shape this header recognizes is the shape of a stage, so the
 // header sits beside the stage.
 
 #include <fixy/concurrent/HandleTraits.h>
-#include <foundation/core/RootKeys.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/reflect/Signature.h>
 
@@ -64,39 +56,29 @@ inline constexpr bool stage_ctx_param_v =
     && std::is_const_v<std::remove_reference_t<refl::param_type_t<FnPtr, I>>>
     && ::foundation::effects::IsExecCtx<std::remove_cvref_t<refl::param_type_t<FnPtr, I>>>;
 
-// A key of a named brand, LoanKey<B>&, which the stage door mints for the body
-// on the thread of the stage (the keys of a stage).
-template <auto FnPtr, std::size_t I>
-inline constexpr bool stage_key_param_v =
-    ::foundation::core::detail::key_brand_of_<refl::param_type_t<FnPtr, I>>::is_key;
-
 struct stage_arity_counts {
     std::size_t input_count = 0;
     std::size_t output_count = 0;
     std::size_t ctx_handle_count = 0;
     std::size_t ctx_count = 0;
-    std::size_t key_count = 0;
     bool ordered = true;
 };
 
-// The kinds of the parameters come in the order inputs, outputs, context,
-// keys.
+// The kinds of the parameters come in the order inputs, outputs, context.
 template <auto FnPtr, std::size_t I>
 consteval void consume_stage_param(stage_arity_counts& counts, bool& seen_output) noexcept {
     if constexpr (stage_input_param_v<FnPtr, I>) {
-        if (seen_output || counts.ctx_count != 0 || counts.key_count != 0) counts.ordered = false;
+        if (seen_output || counts.ctx_count != 0) counts.ordered = false;
         if (stage_ctx_handle_param_v<FnPtr, I>) ++counts.ctx_handle_count;
         ++counts.input_count;
     } else if constexpr (stage_output_param_v<FnPtr, I>) {
-        if (counts.ctx_count != 0 || counts.key_count != 0) counts.ordered = false;
+        if (counts.ctx_count != 0) counts.ordered = false;
         if (stage_ctx_handle_param_v<FnPtr, I>) ++counts.ctx_handle_count;
         seen_output = true;
         ++counts.output_count;
     } else if constexpr (stage_ctx_param_v<FnPtr, I>) {
-        if (counts.ctx_count != 0 || counts.key_count != 0) counts.ordered = false;
+        if (counts.ctx_count != 0) counts.ordered = false;
         ++counts.ctx_count;
-    } else if constexpr (stage_key_param_v<FnPtr, I>) {
-        ++counts.key_count;
     } else {
         counts.ordered = false;
     }
@@ -127,7 +109,6 @@ public:
     static constexpr std::size_t ctx_handle_count = counts.ctx_handle_count;
     // One when the body names its context, and zero otherwise.
     static constexpr std::size_t ctx_count = counts.ctx_count;
-    static constexpr std::size_t key_count = counts.key_count;
     static constexpr std::size_t handle_count = counts.input_count + counts.output_count;
     static constexpr bool ordered = counts.ordered;
 };
@@ -142,8 +123,7 @@ concept VariadicPipelineStage =
     ::foundation::reflect::arity_v<FnPtr> >= 2 && std::is_void_v<::foundation::reflect::return_type_t<FnPtr>>
     && StageNamesCtxOfItsHandles<FnPtr> && StageArity<FnPtr>::ordered && StageArity<FnPtr>::input_count > 0
     && StageArity<FnPtr>::output_count > 0
-    && StageArity<FnPtr>::handle_count + StageArity<FnPtr>::ctx_count + StageArity<FnPtr>::key_count
-           == ::foundation::reflect::arity_v<FnPtr>;
+    && StageArity<FnPtr>::handle_count + StageArity<FnPtr>::ctx_count == ::foundation::reflect::arity_v<FnPtr>;
 
 namespace detail {
 

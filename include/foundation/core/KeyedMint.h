@@ -77,7 +77,7 @@ namespace detail {
 // name the brand, and no LoanKey.
 [[nodiscard]] consteval bool is_keyed_owner_of_(std::meta::info type, std::meta::info brand) {
     std::meta::info const bare = std::meta::dealias(std::meta::remove_cv(type));
-    return !std::meta::is_reference_type(type) && !is_loan_key_type_(bare) && is_owner_or_key_of_(bare, brand, brand);
+    return !std::meta::is_reference_type(type) && !is_loan_key_type_(bare) && is_owner_or_key_of_(bare, brand);
 }
 
 // True when the type is a holder of its own key: a complete class with a data
@@ -210,9 +210,11 @@ mint_keyed_owner(Make const& make, Arguments&&... arguments) noexcept {
 // body finds no second holder of the storage, and the holder stays where its
 // maker built it.  The member is empty, so it takes no byte.  A class with
 // such a member is a holder of its own key, and its maker takes no key from a
-// mint (OwnHolderMake).
+// mint (OwnHolderMake).  The member cannot move, so the end of its scope ends
+// its linear key: the key holds no resource, so that end is its door
+// (scope_end_door of foundation/Linear.h).
 template <class Holder>
-class [[nodiscard]] HolderKey final {
+class [[nodiscard]][[= ::foundation::linear::scope_end_door{}]] HolderKey final {
     friend Holder;
 
     // The brand of the key.  It is private, so only the holder names it.

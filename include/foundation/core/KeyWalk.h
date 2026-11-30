@@ -2,9 +2,10 @@
 
 // The walks of the loan keys, over the kept parts of each class.
 //
-// A keyed door refuses a body that reaches a key of the brand of its owner, and
-// a root door refuses a body that reaches an owner of the brand through a
-// borrow (the gate and the borrow of a root door of foundation/core/Frame.h).
+// A keyed door refuses a body that reaches a key of the brand of its owner,
+// and the door of a held side of fixy/concurrent/SpscEnds.h refuses a body that
+// reaches a side of its proof through a borrow (the gate and the borrow of a
+// marked class of foundation/core/Frame.h).
 // The two gates read each class that a body reaches, and the bodies of one unit
 // reach the same classes again and again.  This header keeps what the gates
 // ask of one root:
@@ -50,8 +51,8 @@
 
 namespace foundation::core::detail {
 
-// The two regions of the walk of the borrow of a root door: what a value of
-// the root holds, and what it reaches through a borrow.
+// The two regions of the walk of a borrow: what a value of the root holds, and
+// what it reaches through a borrow.
 enum class BorrowRegion : unsigned char {
     held,
     borrowed,
@@ -444,8 +445,8 @@ struct MarkedClassTest final {
     return std::meta::is_convertible_type(std::meta::add_pointer(type), ^^MarkedClassTest);
 }
 
-// The marked specializations that the walk of the borrow of a root door reaches
-// through a borrow, from the node.  Each node has a region, and the walk keeps
+// The marked specializations that the walk of a borrow reaches through a
+// borrow, from the node.  Each node has a region, and the walk keeps
 // each pair of a type and a region one time:
 //   * a base and a member by value have the region of their class.  A member
 //     that is a reference, the target of a pointer, each part of a function
@@ -524,8 +525,8 @@ template <class Root, BorrowRegion Region>
 template <class Root, BorrowRegion Region>
 inline constexpr KeyReach owner_reach_v = list_owner_reach_<Root, Region>();
 
-// The reflection of the kept answer of the walk of the borrow of a root door
-// for a root in the region.
+// The reflection of the kept answer of the walk of a borrow for a root in the
+// region.
 [[nodiscard]] consteval std::meta::info kept_owner_reach_of(std::meta::info root, BorrowRegion region) {
     std::meta::info const arguments[] = {root, std::meta::reflect_constant(region)};
     return std::meta::substitute(^^owner_reach_v, arguments);
@@ -553,7 +554,7 @@ template <class Root, BorrowRegion Region>
     }
 }
 
-// True when the walk of the borrow of a root door, from a root in the region,
+// True when the walk of a borrow, from a root in the region,
 // reaches no marked class through a borrow and refuses nothing, in the form of
 // is_key_free_v.
 template <class Root, BorrowRegion Region>

@@ -1,12 +1,11 @@
 #pragma once
 
-// The dispatch door: the root door at the boundary of an outside dispatcher,
-// such as the dispatcher of PyTorch, that mints the keys of one dispatch.
+// The dispatch door: the door at the boundary of an outside dispatcher, such
+// as the dispatcher of PyTorch, that runs the body of one dispatch.
 //
 //   run_dispatch(ctx, body)   opens a dispatch window on the calling thread,
-//                             calls body(ctx, keys...) one time with one fresh
-//                             key of each brand that it names, closes the
-//                             window, and gives the value of the body
+//                             calls body(ctx) one time, closes the window,
+//                             and gives the value of the body
 //
 // Window
 //     The body of a dispatch reaches its owners through outside data, such as
@@ -14,23 +13,20 @@
 //     its type sees them.  A flag of the calling thread carries the proof
 //     instead: the door sets it when it opens the window and clears it when the
 //     window closes.  A call of the door that finds the flag set is a nested
-//     dispatch.  It ends the process, because two windows on one thread would
-//     hold two keys of one brand at the same time.  The flag is the one
-//     run-time check of the owner key, and it sits at an outside entry.
+//     dispatch.  It ends the process: the inner body reaches the owners of the
+//     outer body again through the outside data, so it could open a second
+//     frame of an owner whose frame the outer body holds open.  The flag is the
+//     one run-time check of the door, and it sits at an outside entry.
 //
-// Keys
-//     The body takes the context first, and then one key LoanKey<B>& of each
-//     brand that it names.  Each brand states dispatch_brand{} (the dispatch
-//     brand of foundation/core/Frame.h).  The doors that start a thread mint
-//     no key of such a brand, so a key of it lives on a thread only inside the
-//     window, and the window holds one key of each brand.  Such a key does not
-//     move, and no Ref, Box or View holds one, so the body keeps no key past
-//     the window.  So the door needs no walk of the type of the body.  The
-//     door takes the body by move into its own frame, and the body runs one
-//     time as an rvalue.  The entry of foundation/core/RootKeys.h mints the
-//     keys, and it takes the key of the frame doors, which DispatchFrameKeyDoor
-//     gives only to this door after it opens the window.  So no code mints a
-//     key of a dispatch brand outside a window.
+// Body
+//     The body takes the context, and it runs one time as an rvalue: the door
+//     takes it by move into its own frame and gives it to the once door
+//     call_once of foundation/Linear.h.  The door mints no key.  A body that
+//     opens frames of an owner holds a holder of its own key (Keyed of
+//     foundation/core/Keyed.h), or reaches one through the outside data.  The
+//     gate of a frame of a holder refuses a body that reaches the holder, so a
+//     dispatch that a frame body starts gets no holder of that frame through a
+//     capture.
 //
 // Gate
 //     The context of the call has a branded foreground source, which only a
@@ -58,9 +54,8 @@
 //     open windows.  The refusal of a nested dispatch is a cold function of
 //     src/fixy/concurrent/Dispatch.cpp.
 
-#include <foundation/NoObject.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
-#include <foundation/core/RootKeys.h>
 #include <foundation/effects/Ctx.h>
 
 #include <type_traits>
@@ -110,56 +105,21 @@ template <typename Ctx>
 concept CtxOpensDispatch =
     ::foundation::effects::IsExecCtx<Ctx> && ::foundation::effects::IsBrandedForeground<typename Ctx::cap_type>;
 
-// A body of the dispatch door for the context Ctx: an object that is not a
-// reference and not const, that runs as an rvalue with the context and then
-// one key LoanKey<B>& of each brand that it names (the keys).
+// A body of the dispatch door for the context Ctx: a class that is not a
+// reference and not const, and that runs one time as an rvalue with the
+// context, with no throw (the body).
 template <typename Body, typename Ctx>
-concept DispatchBody = !std::is_reference_v<Body> && !std::is_const_v<Body> && requires {
-    typename ::foundation::core::detail::root_body_result_<Body, ::foundation::core::root_key_brands_t<Body, 1>,
-                                                           Ctx const&>::type;
-};
+concept DispatchBody =
+    ::foundation::linear::OnceClosure<Body, Ctx const&> && std::is_nothrow_invocable_v<Body&&, Ctx const&>;
 
 // Opens a dispatch window on the calling thread, calls the body one time with
-// the context and one fresh key of each brand that it names, closes the
-// window, and gives the value of the body (the window).  A call inside a
-// window of the same thread ends the process.  DispatchFrameKeyDoor names it
-// as its friend, so this declaration stands before the door.
-template <typename Ctx, typename Body>
-    requires(!std::is_lvalue_reference_v<Body>) && CtxOpensDispatch<Ctx> && DispatchBody<Body, Ctx>
-auto run_dispatch(Ctx const& ctx, Body&& body) noexcept;
-
-}  // namespace fixy::dispatch
-
-namespace foundation::core {
-
-// The door of the dispatch door to the key of the frame doors (the doors of
-// the owners above foundation/core/Frame.h).  Its one member is private, and
-// run_dispatch of fixy/concurrent/Dispatch.h is its one friend.  The
-// invariant: run_dispatch opens the window of the calling thread first, and
-// then it gives the key to the entry of the dispatch door
-// (foundation/core/RootKeys.h), which mints the keys of one call of the body.
-// So no key of a dispatch brand comes from outside a window.  A home owner row
-// of utils/rule-table.txt keeps this definition in this header.
-class DispatchFrameKeyDoor final : ::foundation::NoObject<DispatchFrameKeyDoor> {
-    template <typename Ctx, typename Body>
-        requires(!std::is_lvalue_reference_v<Body>)
-             && ::fixy::dispatch::CtxOpensDispatch<Ctx> && ::fixy::dispatch::DispatchBody<Body, Ctx>
-    friend auto ::fixy::dispatch::run_dispatch(Ctx const& ctx, Body&& body) noexcept;
-
-    // The key of the frame doors, for the keys of one dispatch.
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
-};
-
-}  // namespace foundation::core
-
-namespace fixy::dispatch {
-
+// the context, closes the window, and gives the value of the body (the
+// window).  A call inside a window of the same thread ends the process.
 template <typename Ctx, typename Body>
     requires(!std::is_lvalue_reference_v<Body>) && CtxOpensDispatch<Ctx> && DispatchBody<Body, Ctx>
 auto run_dispatch(Ctx const& ctx, Body&& body) noexcept {
     detail::DispatchWindow_ const window{};
-    return ::foundation::core::detail::run_dispatch_body_<1>(::foundation::core::DispatchFrameKeyDoor::key_(),
-                                                             static_cast<Body&&>(body), ctx);
+    return ::foundation::linear::call_once(static_cast<Body&&>(body), ctx);
 }
 
 // A body that the caller names as an lvalue stays an object of the caller,
