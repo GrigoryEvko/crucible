@@ -60,8 +60,16 @@ struct Producer {
     [[nodiscard]] bool try_push(int const&) noexcept { return true; }
 };
 
+// The words of the large stages.  The stages only read them, so the array is
+// const, and its initializer fills it before main.
+[[nodiscard]] static ::fixy::HeapArray<std::uint64_t> make_large_data() {
+    return ::fixy::mint_heap_array_with<std::uint64_t>(
+        kAlloc, kLargeStageWords * kLargeStages,
+        [](std::size_t i) noexcept -> std::uint64_t { return i * 11400714819323198485ULL; });
+}
+
 ::fixy::FixedArray<std::uint64_t, 1024> small_data{};
-::fixy::HeapArray<std::uint64_t> large_data{};
+::fixy::HeapArray<std::uint64_t> const large_data = make_large_data();
 std::uint64_t small_sink = 0;
 
 struct alignas(64) SinkCell {
@@ -184,9 +192,6 @@ static void fill_inputs() {
     for (::fixy::Index<1024> const i : small_data.indices()) {
         small_data.set(i, i.raw() * 1315423911ULL);
     }
-    large_data = ::fixy::mint_heap_array_with<std::uint64_t>(
-        kAlloc, kLargeStageWords * kLargeStages,
-        [](std::size_t i) noexcept -> std::uint64_t { return i * 11400714819323198485ULL; });
 }
 
 }  // namespace pipeline_dispatch_bench

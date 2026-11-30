@@ -114,21 +114,20 @@ cipher::CompiledBody empty_row_body{};
 cipher::CompiledBody blind_pair_body{};
 cipher::CompiledBody bg_io_body{};
 
-// The bodies of the races are runs of this arena, which lives as long as the
-// process.
+// The bodies of the races are runs of an arena of main, which lives to the end
+// of the tests.
 auto g_test = ::foundation::effects::testing::test();
 
 // The family tag of the arena of the bodies of the races.
 struct[[= ::foundation::brand::arena_family_brand{}]] BodyArena final {};
 
-::fixy::BumpArena<BodyArena> g_runs =
-    ::fixy::mint_bump_arena<BodyArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
+using BodyRuns = ::fixy::BumpArena<BodyArena>;
 
 // A run of one body for each worker of a race.  Each race takes its run in its
-// own body, and the arena keeps the bodies for the process, so the slots of
+// own body, and the arena keeps the bodies to the end of main, so the slots of
 // the cache name them after the race.
-[[nodiscard]] Bodies make_bodies() noexcept {
-    auto run = g_runs.array(g_test.alloc, kWorkerCount, cipher::CompiledBody{});
+[[nodiscard]] Bodies make_bodies(BodyRuns& runs) noexcept {
+    auto run = runs.array(g_test.alloc, kWorkerCount, cipher::CompiledBody{});
     // A plain View of an arena run: the View carries no brand of its arena.
     return run.view().window<kWorkerCount>(0).expect("the run holds one body for each worker");
 }
@@ -333,9 +332,9 @@ void test_hash_distribution_sanity(::fixy::TestRunnerCtx const& test) {
 // Four threads, four slots, no overlap.  Distinct instantiations
 // hold distinct atomics, so there is nothing for them to race on,
 // and every slot must end up holding its own thread's body.
-void test_concurrent_inserts_disjoint_slots(::fixy::TestRunnerCtx const& test) {
+void test_concurrent_inserts_disjoint_slots(::fixy::TestRunnerCtx const& test, BodyRuns& runs) {
     RaceGate gate{};
-    Bodies const disjoint_bodies = make_bodies();
+    Bodies const disjoint_bodies = make_bodies(runs);
 
     // The instantiation is in the body of each worker, so each worker
     // reaches a different slot.
@@ -374,11 +373,11 @@ void test_concurrent_inserts_disjoint_slots(::fixy::TestRunnerCtx const& test) {
 // wins and the other three find the slot taken and do nothing, so
 // the slot ends up holding one of the four and no hybrid of them.
 // The isolation test above left this slot empty.
-void test_concurrent_inserts_same_slot_first_wins(::fixy::TestRunnerCtx const& test) {
+void test_concurrent_inserts_same_slot_first_wins(::fixy::TestRunnerCtx const& test, BodyRuns& runs) {
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache<&test_fn_c, int>().is_none());
 
     RaceGate gate{};
-    Bodies const contended_bodies = make_bodies();
+    Bodies const contended_bodies = make_bodies(runs);
     auto contender_of = [&gate, &contended_bodies](BodyIndex position) noexcept {
         return [&gate, &contended_bodies, position] noexcept {
             wait_at(gate);
@@ -452,9 +451,9 @@ void test_row_aware_slot_id_is_type_driven_not_hash_driven(::fixy::TestRunnerCtx
 // families compile to the same shape, so this adds no new
 // argument, but it does catch a refactor that weakens the memory
 // ordering on one family and not the other.
-void test_concurrent_inserts_disjoint_slots_in_row(::fixy::TestRunnerCtx const& test) {
+void test_concurrent_inserts_disjoint_slots_in_row(::fixy::TestRunnerCtx const& test, BodyRuns& runs) {
     RaceGate gate{};
-    Bodies const disjoint_row_bodies = make_bodies();
+    Bodies const disjoint_row_bodies = make_bodies(runs);
 
     auto worker_0 = [&gate, &disjoint_row_bodies] noexcept {
         wait_at(gate);
@@ -490,11 +489,11 @@ void test_concurrent_inserts_disjoint_slots_in_row(::fixy::TestRunnerCtx const& 
 
 // The same-slot race again, on the row-aware slots, for the same
 // reason.
-void test_concurrent_inserts_same_slot_first_wins_in_row(::fixy::TestRunnerCtx const& test) {
+void test_concurrent_inserts_same_slot_first_wins_in_row(::fixy::TestRunnerCtx const& test, BodyRuns& runs) {
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache_in_row<&cr_contention_fn, EmptyR, int>().is_none());
 
     RaceGate gate{};
-    Bodies const contended_row_bodies = make_bodies();
+    Bodies const contended_row_bodies = make_bodies(runs);
     auto contender_of = [&gate, &contended_row_bodies](BodyIndex position) noexcept {
         return [&gate, &contended_row_bodies, position] noexcept {
             wait_at(gate);
@@ -521,6 +520,7 @@ void test_concurrent_inserts_same_slot_first_wins_in_row(::fixy::TestRunnerCtx c
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    BodyRuns runs = ::fixy::mint_bump_arena<BodyArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
     pass(test, "test_computation_cache:\n");
     test_smoke_test_then_guard_rejects_reinvocation(test);
     pass(test, "  smoke_test_then_guard_rejects_reinvocation: PASSED\n");
@@ -540,9 +540,9 @@ int main() {
     pass(test, "  same_signature_different_name_distinct_keys: PASSED\n");
     test_hash_distribution_sanity(test);
     pass(test, "  hash_distribution_sanity: PASSED\n");
-    test_concurrent_inserts_disjoint_slots(test);
+    test_concurrent_inserts_disjoint_slots(test, runs);
     pass(test, "  concurrent_inserts_disjoint_slots: PASSED\n");
-    test_concurrent_inserts_same_slot_first_wins(test);
+    test_concurrent_inserts_same_slot_first_wins(test, runs);
     pass(test, "  concurrent_inserts_same_slot_first_wins: PASSED\n");
     test_row_aware_slots_are_isolated_by_row(test);
     pass(test, "  row_aware_slots_are_isolated_by_row: PASSED\n");
@@ -550,9 +550,9 @@ int main() {
     pass(test, "  row_blind_and_row_aware_slots_disjoint: PASSED\n");
     test_row_aware_slot_id_is_type_driven_not_hash_driven(test);
     pass(test, "  row_aware_slot_id_is_type_driven_not_hash_driven: PASSED\n");
-    test_concurrent_inserts_disjoint_slots_in_row(test);
+    test_concurrent_inserts_disjoint_slots_in_row(test, runs);
     pass(test, "  concurrent_inserts_disjoint_slots_in_row: PASSED\n");
-    test_concurrent_inserts_same_slot_first_wins_in_row(test);
+    test_concurrent_inserts_same_slot_first_wins_in_row(test, runs);
     pass(test, "  concurrent_inserts_same_slot_first_wins_in_row: PASSED\n");
     pass(test, "test_computation_cache: ALL PASSED\n");
     return 0;

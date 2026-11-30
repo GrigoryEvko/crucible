@@ -17,8 +17,8 @@ struct Ending final {
 };
 
 // An empty holder is a constant initializer, also for a payload with a
-// destructor.
-constinit inline Immortal<Ending> held{};
+// destructor.  The holder is const, so no code fills it.
+constinit inline Immortal<Ending> const held{};
 
 }  // namespace immortal_check
 

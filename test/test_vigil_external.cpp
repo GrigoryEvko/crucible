@@ -38,15 +38,18 @@ struct[[= ::foundation::brand::arena_family_brand{}]] MemoryArena final {};
 
 // The arena of the memory that the data addresses of the tensors point into.
 // The Vigil reads an address as a key, and gives it back through input_ptr,
-// and never reads through it.  Each test takes its memory as a run of this
-// arena, which lives until the end of the process, and gives the View of the
-// run to each helper.
-::fixy::BumpArena<MemoryArena> g_memory_arena =
-    ::fixy::mint_bump_arena<MemoryArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{16384});
+// and never reads through it.  Each test makes its arena before its Vigil, so
+// the arena outlives the Vigil, takes its memory as a run of the arena, and
+// gives the View of the run to each helper.
+using MemoryRuns = ::fixy::BumpArena<MemoryArena>;
+
+[[nodiscard]] MemoryRuns make_memory_arena() {
+    return ::fixy::mint_bump_arena<MemoryArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{16384});
+}
 
 // The memory of one test: a run of 16384 bytes of the arena.
-[[nodiscard]] ::fixy::ArenaRun<std::byte, MemoryArena> take_memory() {
-    return g_memory_arena.array(::foundation::effects::testing::test().alloc, 16384, std::byte{0});
+[[nodiscard]] ::fixy::ArenaRun<std::byte, MemoryArena> take_memory(MemoryRuns& arena) {
+    return arena.array(::foundation::effects::testing::test().alloc, 16384, std::byte{0});
 }
 
 // The offset of the batch of iteration iter, at an address of its own.
@@ -146,7 +149,8 @@ void publish_and_align(crucible::Vigil& vigil, ::fixy::View<std::byte> memory, u
 
 void test_external_follows_the_live_op() {
     using crucible::DispatchResult;
-    auto memory_run = take_memory();
+    MemoryRuns arena = make_memory_arena();
+    auto memory_run = take_memory(arena);
     // A plain View of an arena run: the View carries no brand of its arena.
     ::fixy::View<std::byte> const memory = memory_run.view();
     crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
@@ -172,7 +176,8 @@ void test_external_follows_the_live_op() {
 // batch, and not the data pointer of the view.
 void test_views_of_an_external_bind_its_storage() {
     using crucible::DispatchResult;
-    auto memory_run = take_memory();
+    MemoryRuns arena = make_memory_arena();
+    auto memory_run = take_memory(arena);
     // A plain View of an arena run: the View carries no brand of its arena.
     ::fixy::View<std::byte> const memory = memory_run.view();
     crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
@@ -203,7 +208,8 @@ void test_views_of_an_external_bind_its_storage() {
 // the address of the live R.
 void test_internal_slot_of_a_nest_keeps_its_pool_bytes() {
     using crucible::DispatchResult;
-    auto memory_run = take_memory();
+    MemoryRuns arena = make_memory_arena();
+    auto memory_run = take_memory(arena);
     // A plain View of an arena run: the View carries no brand of its arena.
     ::fixy::View<std::byte> const memory = memory_run.view();
     crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
@@ -238,7 +244,8 @@ void test_register_external_checks_the_plan() {
     using crucible::DispatchResult;
     using crucible::ExternalRefusal;
     using crucible::SlotId;
-    auto memory_run = take_memory();
+    MemoryRuns arena = make_memory_arena();
+    auto memory_run = take_memory(arena);
     // A plain View of an arena run: the View carries no brand of its arena.
     ::fixy::View<std::byte> const memory = memory_run.view();
     crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});

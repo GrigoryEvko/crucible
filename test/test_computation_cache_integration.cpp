@@ -88,12 +88,9 @@ using namespace test_computation_cache_integration_functions;
 using Slot = ::fixy::Option<::fixy::Ref<cipher::CompiledBody>>;
 using Bodies = ::fixy::View<cipher::CompiledBody>;
 
-// The family tag of the arena of the two populations of eight bodies.
+// The family tag of the arena of the two populations of eight bodies, which
+// main holds.
 struct[[= ::foundation::brand::arena_family_brand{}]] PopulationArena final {};
-
-// The arena of the two populations of eight bodies.
-::fixy::BumpArena<PopulationArena> g_population_arena =
-    ::fixy::mint_bump_arena<PopulationArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
 
 // The bodies that the scenarios insert.  Each object lives as long as the
 // process, as the slots do.
@@ -141,6 +138,8 @@ cipher::CompiledBody hot_body{};
 
 int main() {
     ::fixy::report(::fixy::Sink::Err, "test_computation_cache_integration:\n");
+    ::fixy::BumpArena<PopulationArena> population_arena =
+        ::fixy::mint_bump_arena<PopulationArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
 
     // A dispatcher looks up, branches to the cached body on a hit, and
     // compiles and inserts on a miss.  If a lookup after an insert ever
@@ -220,11 +219,11 @@ int main() {
         ::fixy::report(::fixy::Sink::Err, "  scenario 4 (population_disjointness): ");
 
         // The two populations are runs of the arena, which keeps their bodies
-        // for the process, as the slots name them after the scenario.
+        // to the end of main, as the slots name them after the scenario.
         ::fixy::ArenaRun<cipher::CompiledBody, PopulationArena> blind_run =
-            g_population_arena.array(::foundation::effects::testing::test().alloc, 8, cipher::CompiledBody{});
+            population_arena.array(::foundation::effects::testing::test().alloc, 8, cipher::CompiledBody{});
         ::fixy::ArenaRun<cipher::CompiledBody, PopulationArena> aware_run =
-            g_population_arena.array(::foundation::effects::testing::test().alloc, 8, cipher::CompiledBody{});
+            population_arena.array(::foundation::effects::testing::test().alloc, 8, cipher::CompiledBody{});
         // A plain View of an arena run: the View carries no brand of its arena.
         Bodies const blind_population = blind_run.view();
         // A plain View of an arena run: the View carries no brand of its arena.

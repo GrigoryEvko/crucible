@@ -34,26 +34,31 @@ namespace {
 }
 
 // One TCP socket for each number below 256 that a case names.  The bank
-// opens the socket of a number at its first use and keeps it open to the end
-// of the thread, so the pool never holds the shared ref of a closed socket.
-// Two numbers give two sockets, and one number gives one socket each time.
-// Only the main thread calls this function, and a handle stays on its thread
-// (fixy/os/Handle.h), so the bank is an object of the thread.
-[[nodiscard]] cntp::SocketFd test_socket(int number) {
-    thread_local ::foundation::core::FixedArray<crucible::test::TcpSocket, 256> bank{};
-    ::fixy::Index<256> const position =
-        ::fixy::Index<256>::check(static_cast<std::size_t>(number)).expect("the number of a test socket is below 256");
-    if (!bank.at(position).is_open()) {
-        ::fixy::TestRunnerCtx const ctx{fe::testing::test()};
-        bank.set(position, crucible::test::open_tcp_socket(ctx));
-        CRUCIBLE_TEST_ASSERT(kTest, bank.at(position).is_open());
+// opens the socket of a number at its first use and keeps it open to its own
+// end.  main holds the bank, so no pool of a case holds the shared ref of a
+// closed socket.  Two numbers give two sockets, and one number gives one
+// socket each time.  Only the main thread uses the bank, and a handle stays on
+// its thread (fixy/os/Handle.h).
+class SocketBank {
+public:
+    [[nodiscard]] cntp::SocketFd socket(int number) {
+        ::fixy::Index<256> const position = ::fixy::Index<256>::check(static_cast<std::size_t>(number))
+                                                .expect("the number of a test socket is below 256");
+        if (!sockets_.at(position).is_open()) {
+            ::fixy::TestRunnerCtx const ctx{fe::testing::test()};
+            sockets_.set(position, crucible::test::open_tcp_socket(ctx));
+            CRUCIBLE_TEST_ASSERT(kTest, sockets_.at(position).is_open());
+        }
+        return ::fixy::net::share_socket(sockets_.at(position).ref());
     }
-    return ::fixy::net::share_socket(bank.at(position).ref());
-}
 
-[[nodiscard]] cntp::LinearConnection<cntp::TransportClass::MtlsTcp> connection(int fd, cog::CogIdentity const& id,
-                                                                               std::uint64_t connection_id) {
-    cntp::SocketFd const socket = test_socket(fd);
+private:
+    ::foundation::core::FixedArray<crucible::test::TcpSocket, 256> sockets_{};
+};
+
+[[nodiscard]] cntp::LinearConnection<cntp::TransportClass::MtlsTcp>
+connection(SocketBank& bank, int fd, cog::CogIdentity const& id, std::uint64_t connection_id) {
+    cntp::SocketFd const socket = bank.socket(fd);
     auto cid = cntp::admit_connection_id(connection_id);
     CRUCIBLE_TEST_ASSERT(kTest, cid.is_ok());
     auto conn = cntp::mint_connection<cntp::TransportClass::MtlsTcp>(
@@ -94,7 +99,7 @@ cntp::PoolError error_of(::fixy::Result<MtlsConnection, cntp::PoolError> result)
     };
 }
 
-void test_admission_and_names() {
+void test_admission_and_names(SocketBank& bank) {
     static_assert(cntp::transport_class_name(cntp::TransportClass::RdmaRcQp) == "RdmaRcQp");
     static_assert(cntp::pool_error_name(cntp::PoolError::PoolFull) == "PoolFull");
     static_assert(cntp::pool_event_kind_name(cntp::PoolEventKind::Returned) == "returned");
@@ -121,7 +126,7 @@ void test_admission_and_names() {
     auto const admitted_id = std::move(id).expect("77 is positive");
 
     cog::CogIdentity empty{};
-    cntp::SocketFd const socket = test_socket(100);
+    cntp::SocketFd const socket = bank.socket(100);
     auto bad = cntp::mint_connection<cntp::TransportClass::MtlsTcp>(socket, empty, admitted_id);
     CRUCIBLE_TEST_ASSERT(kTest, error_of(std::move(bad)) == cntp::PoolError::InvalidRemoteCog);
 
@@ -132,7 +137,7 @@ void test_admission_and_names() {
     auto good = cntp::mint_connection<cntp::TransportClass::MtlsTcp>(socket, remote(9), admitted_id);
     MtlsConnection made = take(std::move(good));
     CRUCIBLE_TEST_ASSERT(kTest, made.peek().socket() == socket);
-    CRUCIBLE_TEST_ASSERT(kTest, !(made.peek().socket() == test_socket(101)));
+    CRUCIBLE_TEST_ASSERT(kTest, !(made.peek().socket() == bank.socket(101)));
     CRUCIBLE_TEST_ASSERT(kTest, made.peek().remote_uuid() == remote(9).uuid);
     CRUCIBLE_TEST_ASSERT(kTest, made.peek().connection_id().value() == 77);
     drop(std::move(made));
@@ -140,23 +145,23 @@ void test_admission_and_names() {
     ::fixy::check::pass(kTest, "  test_admission_and_names:       PASSED\n");
 }
 
-void test_lease_return_and_capacity() {
+void test_lease_return_and_capacity(SocketBank& bank) {
     ::fixy::ColdInitCtx init{fe::testing::init()};
     ::fixy::BgLoadCtx bg{fe::testing::bg()};
     auto id = remote(1);
     auto pool = cntp::mint_connection_pool<cntp::TransportClass::MtlsTcp, 2, 2>(init);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(10, id, 1), 100).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(11, id, 2), 100).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         error_of(pool.add_connection(bg, connection(12, id, 3), 100)) == cntp::PoolError::PoolFull);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 10, id, 1), 100).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 11, id, 2), 100).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(pool.add_connection(bg, connection(bank, 12, id, 3), 100))
+                                    == cntp::PoolError::PoolFull);
     CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 2);
 
     {
         auto lease = take(pool.lease(bg, id, 200));
         CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(lease));
         CRUCIBLE_TEST_ASSERT(kTest, (*lease).remote_uuid() == id.uuid);
-        CRUCIBLE_TEST_ASSERT(kTest, lease->socket() == test_socket(10));
+        CRUCIBLE_TEST_ASSERT(kTest, lease->socket() == bank.socket(10));
         static_assert(std::is_const_v<std::remove_reference_t<decltype(*lease)>>,
                       "a lease reads its connection and cannot rewrite it");
         CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 1);
@@ -190,23 +195,23 @@ void test_lease_return_and_capacity() {
     ::fixy::check::pass(kTest, "  test_lease_return_and_capacity: PASSED\n");
 }
 
-void test_unhealthy_idle_and_quarantine_eviction() {
+void test_unhealthy_idle_and_quarantine_eviction(SocketBank& bank) {
     ::fixy::ColdInitCtx init{fe::testing::init()};
     ::fixy::BgLoadCtx bg{fe::testing::bg()};
     auto id = remote(2);
     auto pool = cntp::mint_connection_pool<cntp::TransportClass::MtlsTcp, 2, 2>(init, config(2, 50));
 
-    cntp::SocketFd const fd20 = test_socket(20);
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(20, id, 20), 10).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(21, id, 21), 10).is_ok());
+    cntp::SocketFd const fd20 = bank.socket(20);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 20, id, 20), 10).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 21, id, 21), 10).is_ok());
     pool.mark_unhealthy(bg, id, fd20);
     pool.evict_unhealthy(bg, id);
     CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 1);
     pool.evict_idle(bg, id, 70);
     CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 0);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(22, id, 22), 100).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(23, id, 23), 100).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 22, id, 22), 100).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 23, id, 23), 100).is_ok());
     auto lease = take(pool.lease(bg, id, 110));
     CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 1);
     pool.drain_quarantined(bg, id);
@@ -217,14 +222,14 @@ void test_unhealthy_idle_and_quarantine_eviction() {
     ::fixy::check::pass(kTest, "  test_unhealthy_idle_and_quarantine_eviction: PASSED\n");
 }
 
-void test_quarantined_remote_refuses_a_lease() {
+void test_quarantined_remote_refuses_a_lease(SocketBank& bank) {
     ::fixy::ColdInitCtx init{fe::testing::init()};
     ::fixy::BgLoadCtx bg{fe::testing::bg()};
     auto id = remote(4);
     auto pool = cntp::mint_connection_pool<cntp::TransportClass::MtlsTcp, 2, 2>(init);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(90, id, 90), 0).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(91, id, 91), 0).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 90, id, 90), 0).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 91, id, 91), 0).is_ok());
     auto held = take(pool.lease(bg, id, 0));
     pool.drain_quarantined(bg, id);
 
@@ -239,20 +244,20 @@ void test_quarantined_remote_refuses_a_lease() {
     ::fixy::check::pass(kTest, "  test_quarantined_remote_refuses_a_lease: PASSED\n");
 }
 
-void test_configured_per_remote_limit() {
+void test_configured_per_remote_limit(SocketBank& bank) {
     ::fixy::ColdInitCtx init{fe::testing::init()};
     ::fixy::BgLoadCtx bg{fe::testing::bg()};
     auto id = remote(3);
     auto pool = cntp::mint_connection_pool<cntp::TransportClass::MtlsTcp, 2, 2>(init, config(1, 1000));
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(30, id, 30), 0).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         error_of(pool.add_connection(bg, connection(31, id, 31), 0)) == cntp::PoolError::PoolFull);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 30, id, 30), 0).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(pool.add_connection(bg, connection(bank, 31, id, 31), 0))
+                                    == cntp::PoolError::PoolFull);
 
     ::fixy::check::pass(kTest, "  test_configured_per_remote_limit: PASSED\n");
 }
 
-void test_event_ring_wrap_chronological_order() {
+void test_event_ring_wrap_chronological_order(SocketBank& bank) {
     // Indexing is chronological, not by physical slot.  Only a ring
     // that has wrapped can tell the two apart: until then the oldest
     // event happens to sit at slot zero.  Once it wraps, the oldest
@@ -268,8 +273,8 @@ void test_event_ring_wrap_chronological_order() {
     auto id = remote(10);
     auto pool = cntp::mint_connection_pool<cntp::TransportClass::MtlsTcp, 2, 2>(init);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(40, id, 1), 100).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(41, id, 2), 100).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 40, id, 1), 100).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 41, id, 2), 100).is_ok());
     for (int i = 0; i < 4; ++i) {
         auto lease = take(pool.lease(bg, id, std::uint64_t{200} + std::uint64_t(i)));
         CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(lease));
@@ -295,7 +300,7 @@ void test_event_ring_wrap_chronological_order() {
     ::fixy::check::pass(kTest, "  test_event_ring_wrap_chronological_order: PASSED\n");
 }
 
-void test_distinct_remote_counter_parity() {
+void test_distinct_remote_counter_parity(SocketBank& bank) {
     // The distinct-remote count is a cached counter rather than a
     // scan, so every path that can change it has to maintain it.  This
     // walks all of those paths and checks the count after each one.
@@ -309,28 +314,28 @@ void test_distinct_remote_counter_parity() {
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 0u);
 
     // Only the first connection to a remote raises the count.
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(50, first, 1), 0).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 50, first, 1), 0).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 1u);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(51, first, 2), 0).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 51, first, 2), 0).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 1u);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(60, second, 3), 0).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 60, second, 3), 0).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 2u);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(70, third, 4), 0).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 70, third, 4), 0).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 3u);
 
     // The admission gate reads that same counter, so a fourth remote
     // is refused once three are held.
     auto fourth = remote(23);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         error_of(pool.add_connection(bg, connection(80, fourth, 5), 0)) == cntp::PoolError::PoolFull);
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(pool.add_connection(bg, connection(bank, 80, fourth, 5), 0))
+                                    == cntp::PoolError::PoolFull);
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 3u);
 
     // Evicting one unhealthy connection leaves the remote with its
     // other one, so the count does not move.
-    cntp::SocketFd const fd50 = test_socket(50);
+    cntp::SocketFd const fd50 = bank.socket(50);
     pool.mark_unhealthy(bg, first, fd50);
     pool.evict_unhealthy(bg, first);
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 3u);
@@ -343,13 +348,13 @@ void test_distinct_remote_counter_parity() {
     pool.drain_quarantined(bg, second);
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 1u);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(80, fourth, 5), 0).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 80, fourth, 5), 0).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 2u);
 
     // A connection marked unhealthy while leased is drained when the
     // lease comes back, and it was the remote's only one.
     auto lease = take(pool.lease(bg, third, 0));
-    cntp::SocketFd const fd70 = test_socket(70);
+    cntp::SocketFd const fd70 = bank.socket(70);
     pool.mark_unhealthy(bg, third, fd70);
     lease.reset();
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 1u);
@@ -360,14 +365,15 @@ void test_distinct_remote_counter_parity() {
 // Two background threads take and return leases on one pool at once.  The
 // gate serializes them, so every lease finds a free slot or an honest
 // refusal, and the count of free connections is whole at the end.
-void test_concurrent_leases_keep_the_count() {
+void test_concurrent_leases_keep_the_count(SocketBank& bank) {
     ::fixy::ColdInitCtx init{fe::testing::init()};
     ::fixy::BgLoadCtx bg{fe::testing::bg()};
     auto id = remote(30);
     auto pool = cntp::mint_connection_pool<cntp::TransportClass::MtlsTcp, 1, 4>(init);
     for (int fd = 0; fd < 4; ++fd) {
         CRUCIBLE_TEST_ASSERT(
-            kTest, pool.add_connection(bg, connection(200 + fd, id, static_cast<std::uint64_t>(fd + 1)), 0).is_ok());
+            kTest,
+            pool.add_connection(bg, connection(bank, 200 + fd, id, static_cast<std::uint64_t>(fd + 1)), 0).is_ok());
     }
 
     std::atomic<int> granted{0};
@@ -425,14 +431,15 @@ int main() {
     static_assert(!cntp::CtxFitsConnectionPoolRuntime<::fixy::HotFgCtx>);
 
     ::fixy::report(::fixy::Sink::Out, "test_cntp_connection_pool:\n");
-    test_admission_and_names();
-    test_lease_return_and_capacity();
-    test_unhealthy_idle_and_quarantine_eviction();
-    test_quarantined_remote_refuses_a_lease();
-    test_configured_per_remote_limit();
-    test_event_ring_wrap_chronological_order();
-    test_distinct_remote_counter_parity();
-    test_concurrent_leases_keep_the_count();
+    SocketBank bank{};
+    test_admission_and_names(bank);
+    test_lease_return_and_capacity(bank);
+    test_unhealthy_idle_and_quarantine_eviction(bank);
+    test_quarantined_remote_refuses_a_lease(bank);
+    test_configured_per_remote_limit(bank);
+    test_event_ring_wrap_chronological_order(bank);
+    test_distinct_remote_counter_parity(bank);
+    test_concurrent_leases_keep_the_count(bank);
     test_gate_cache_line_isolation();
     ::fixy::check::pass(kTest, "test_cntp_connection_pool: all PASSED\n");
     return 0;

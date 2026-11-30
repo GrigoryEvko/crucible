@@ -53,22 +53,24 @@ constexpr std::uint32_t kOwnableChunks = 4 * (alloc::kChunksPerExtent - 1);
         .expect("the ladder gives a window of 4 GiB under the cap");
 }
 
-// The chunk source of the eight threads and the counts of the claims.  The
-// root of the allocator holds the source of the host window the same way: in
-// an object of the process, which each thread reaches with no capture.  The
-// window stays mapped to the end of the process.
-constinit core::Immortal<alloc::ChunkSource> shared_source{};
+// The counts of the claims of the eight threads.
 constinit core::Atomic<std::uint32_t> shared_claims{0};
 constinit core::Atomic<std::uint32_t> shared_refusals{0};
 
 // The work of one thread: claim chunks until the window has none, and give
 // each one the owner of the thread.  The count of the claims goes into the
-// shared count, and a refused commit into the count of refusals.
+// shared count, and a refused commit into the count of refusals.  The chunk
+// source lives in an Immortal of the test, as the source of the host window
+// lives in an Immortal of the root of the allocator, and each thread takes a
+// Ref of it, with the brand of the fill of the test.  The window stays mapped
+// to the end of the process.
+template <::foundation::brand::IsBrand Brand>
 struct Claimer {
     alloc::HeapId heap;
+    core::Ref<alloc::ChunkSource, Brand> shared_source;
 
     void operator()() const noexcept {
-        alloc::ChunkSource& source = *shared_source.get();
+        alloc::ChunkSource& source = *shared_source;
         alloc::UnitIndex const first_unit{core::StaticIndex<0>{}};
         std::uint32_t taken = 0;
         for (;;) {
@@ -91,22 +93,25 @@ struct Claimer {
 };
 
 void eight_threads_claim_each_chunk_once(TestRunnerCtx const& test) {
-    shared_source.fill(reserve_test_window());
-    Claimer one{alloc::HeapId{1}};
-    Claimer two{alloc::HeapId{2}};
-    Claimer three{alloc::HeapId{3}};
-    Claimer four{alloc::HeapId{4}};
-    Claimer five{alloc::HeapId{5}};
-    Claimer six{alloc::HeapId{6}};
-    Claimer seven{alloc::HeapId{7}};
-    Claimer eight{alloc::HeapId{8}};
+    core::Immortal<alloc::ChunkSource> held_source{};
+    auto const shared_source = held_source.fill(reserve_test_window());
+    Claimer one{alloc::HeapId{1}, shared_source};
+    Claimer two{alloc::HeapId{2}, shared_source};
+    Claimer three{alloc::HeapId{3}, shared_source};
+    Claimer four{alloc::HeapId{4}, shared_source};
+    Claimer five{alloc::HeapId{5}, shared_source};
+    Claimer six{alloc::HeapId{6}, shared_source};
+    Claimer seven{alloc::HeapId{7}, shared_source};
+    Claimer eight{alloc::HeapId{8}, shared_source};
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(one), std::move(two), std::move(three),
-                               std::move(four), std::move(five), std::move(six), std::move(seven), std::move(eight))
+    ::fixy::thread::run_joined_raw_probe(bg, test, "the eight threads claim chunks of one source on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(one), std::move(two),
+                                         std::move(three), std::move(four), std::move(five), std::move(six),
+                                         std::move(seven), std::move(eight))
         .expect("the host starts the eight threads of the test");
     CRUCIBLE_TEST_ASSERT(test, shared_refusals.load_acquire() == 0);
     CRUCIBLE_TEST_ASSERT(test, shared_claims.load_acquire() == kOwnableChunks);
-    alloc::ChunkSource& source = *shared_source.get();
+    alloc::ChunkSource& source = *shared_source;
     alloc::WindowRecord const record = source.record();
     std::uint32_t owned = 0;
     bool is_each_guard_free = true;
