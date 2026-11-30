@@ -1,0 +1,9 @@
+# Doors of a base header give no line of the kind ungated-body (the family door
+# gate of gate.cpp) when no function that they reach calls the body: a member
+# with the name forward that keeps no body, and a function of the base that a
+# pass through std::move reaches.  A gated door that calls its body through
+# std::forward, and a gated door that tests std::invocable, give none either.
+
+compile kept src/kept.cpp must-consume=on sentinel=include/fixy/Kept.h
+flag kept -freflection
+exit kept pass

@@ -1,0 +1,55 @@
+// Doors of a base header that name a cast, invoke or a test of an invocation,
+// and give no line of the kind ungated-body (the family door gate of gate.cpp):
+// each one states the gate, or no function that it reaches calls the body.
+// The doors run no code: the control only parses them.
+#pragma once
+
+#include <foundation/Linear.h>
+
+#include <concepts>
+#include <utility>
+
+namespace plant {
+
+// A member with the name forward, which keeps no body and calls none.
+struct Keeper {
+    int count = 0;
+
+    template <class Body>
+    void forward(Body const& /*body*/) noexcept {
+        ++count;
+    }
+};
+
+// The door gives its body to the member forward, which does not call it.
+template <class Body>
+void through_member_forward(Body&& body) noexcept {
+    Keeper keeper{};
+    keeper.forward(body);
+}
+
+// A function of the base that keeps no body and calls none.
+template <class Body>
+void count_body(Body&& /*body*/) noexcept {}
+
+// The door gives its body through std::move to that function.
+template <class Body>
+void through_move_count(Body body) noexcept {
+    ::plant::count_body(std::move(body));
+}
+
+// A gated door that calls its body through std::forward.
+template <class Body>
+    requires ::foundation::linear::HoldsNoLinearValue<Body>
+void gated_forward(Body&& body) noexcept {
+    std::forward<Body>(body)();
+}
+
+// A gated door whose constraint tests the invocation through std::invocable.
+template <class Body>
+    requires std::invocable<Body const&> && ::foundation::linear::HoldsNoLinearValue<Body>
+void gated_invocable(Body const& body) noexcept {
+    static_cast<void>(body);
+}
+
+}  // namespace plant

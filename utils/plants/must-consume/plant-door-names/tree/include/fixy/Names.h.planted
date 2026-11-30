@@ -1,0 +1,87 @@
+// Doors of a base header that call a function whose name is also the name of a
+// cast or of invoke of the namespace std (the family door gate of gate.cpp).
+// Only a function of the namespace std is such a cast or such an invoke, and
+// only a name of the namespace std is a test of an invocation.  A member with
+// the name move is a function of the base that calls the body, a member with
+// the name invoke keeps no body and calls none, and a concept of the base with
+// invocable in its name tests no call.  The doors run no code: the plant only
+// parses them.
+#pragma once
+
+#include <foundation/Linear.h>
+
+#include <functional>
+#include <utility>
+
+namespace plant {
+
+// A gated member with the name move, which calls the body that it takes.
+struct Mover {
+    template <class Body>
+        requires ::foundation::linear::HoldsNoLinearValue<Body>
+    void move(Body&& body) const noexcept {
+        body();
+    }
+};
+
+// The door gives its body to the member move, which calls it.
+template <class Body>
+void through_member_move(Body&& body) noexcept {
+    Mover const mover{};
+    mover.move(body);
+}
+
+// A member with the name invoke, which counts the bodies that it takes.
+struct Counter {
+    int count = 0;
+
+    template <class Body>
+    void invoke(Body const& /*body*/) noexcept {
+        ++count;
+    }
+};
+
+// The door gives its body to the member invoke, which does not call it.
+template <class Body>
+void through_member_invoke(Body&& body) noexcept {
+    Counter counter{};
+    counter.invoke(body);
+}
+
+// A gated door that calls its body.
+template <class Body>
+    requires ::foundation::linear::HoldsNoLinearValue<Body>
+void run_gated(Body&& body) noexcept {
+    static_cast<Body&&>(body)();
+}
+
+// The door calls its body through std::forward.
+template <class Body>
+void through_forward(Body&& body) noexcept {
+    std::forward<Body>(body)();
+}
+
+// The door calls its body through std::invoke.
+template <class Body>
+void through_invoke(Body&& body) noexcept {
+    std::invoke(std::forward<Body>(body));
+}
+
+// The door gives its body through std::move to the gated door, which calls it.
+template <class Body>
+void through_move_pass(Body body) noexcept {
+    ::plant::run_gated(std::move(body));
+}
+
+// A concept of the base whose name holds invocable, and that tests no call.
+template <class Body>
+concept invocable_tag = sizeof(Body) > 0;
+
+// The constraint of the door names that concept, and the door calls no body.
+template <class Body>
+    requires invocable_tag<Body>
+void hold_tagged(Body const& body) noexcept {
+    static_cast<void>(body);
+}
+
+}  // namespace plant

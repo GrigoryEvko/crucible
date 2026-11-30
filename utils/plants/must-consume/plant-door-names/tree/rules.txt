@@ -1,0 +1,15 @@
+# The rule table of this plant.  include/fixy/ is base code of the enforce mode
+# error, the unit of src/ is quarantined, and the base header can include the
+# linear marker of the repository, <utility> and <functional>, and name the
+# vocabulary of the marker and the casts and invoke of the namespace std.
+
+layer low 0 include/fixy/
+allow low <foundation/Linear.h>
+allow low <functional>
+allow low <utility>
+admit foundation::linear | the vocabulary of the linear marker, which the planted code names
+admit std::forward | the cast of a forwarding door
+admit std::move | the cast of a pass
+admit std::invoke | the call of a body
+quarantine src/
+enforce include/fixy/ error

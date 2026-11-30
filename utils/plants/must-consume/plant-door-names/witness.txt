@@ -1,0 +1,23 @@
+# Only a function of the namespace std is a cast or an invoke of the family door
+# gate of gate.cpp, and only a name of the namespace std is a test of an
+# invocation.  A door that gives its body to a member with the name move, which
+# calls it, gives a line of the kind ungated-body (29).  A door that gives its
+# body to a member with the name invoke, which calls no body, gives none (46),
+# and so does a door whose constraint names a concept of the base with
+# invocable in its name (83).  A call through std::forward (60) and through
+# std::invoke (66), and a pass through std::move to a gated door that calls the
+# body (72), give a line.  The ledger keys the kind on the header, and this
+# tree holds no ledger, so each line is a compile error in the enforce mode
+# error.
+
+compile names src/names.cpp must-consume=on sentinel=include/fixy/Names.h
+flag names -freflection
+exit names fail
+finding names must-consume ungated-body include/fixy/Names.h:29:6 | plant::through_member_move: body
+finding names must-consume ungated-body include/fixy/Names.h:60:6 | plant::through_forward: body
+finding names must-consume ungated-body include/fixy/Names.h:66:6 | plant::through_invoke: body
+finding names must-consume ungated-body include/fixy/Names.h:72:6 | plant::through_move_pass: body
+error names include/fixy/Names.h:29 | quarantine: ungated-body plant::through_member_move: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Names.h, whose enforce mode is error
+error names include/fixy/Names.h:60 | quarantine: ungated-body plant::through_forward: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Names.h, whose enforce mode is error
+error names include/fixy/Names.h:66 | quarantine: ungated-body plant::through_invoke: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Names.h, whose enforce mode is error
+error names include/fixy/Names.h:72 | quarantine: ungated-body plant::through_move_pass: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Names.h, whose enforce mode is error

@@ -34,7 +34,9 @@
 //       a call          the door calls the parameter, through a cast,
 //                       std::forward, std::move, a reference, an index of a
 //                       pack, std::invoke, or a capture in a lambda of its
-//                       body
+//                       body.  Only a function of the namespace std is such
+//                       a cast or such an invoke, so a call of a member with
+//                       the name move is a pass
 //       a pass          the door gives the parameter to a function of the base
 //                       that calls its own parameter at that place.  Each
 //                       candidate of the call that can take that count of
@@ -42,9 +44,10 @@
 //                       reading gives no line
 //       a test          the constraints of the door or of a class template
 //                       that holds it, or its return type, test the invocation
-//                       of the type: the callable argument of a name with
-//                       invocable or invoke_result in it (the first, and the
-//                       second of a form with invocable_r, whose first
+//                       of the type: the callable argument of a name of the
+//                       namespace std with invocable or invoke_result in it
+//                       (the first, and the second of a form with
+//                       invocable_r, whose first
 //                       argument is the result), a concept that
 //                       reaches such a name, or a requires-expression that
 //                       calls a parameter of the type.  A door that keeps its
@@ -157,8 +160,25 @@ bool is_same_parameter(tree type, int level, int index) {
     return TEMPLATE_TYPE_LEVEL(type) == level && TEMPLATE_TYPE_IDX(type) == index;
 }
 
-// The identifier that the callee of CALL names, or null.
-tree callee_name(tree call) {
+// True when DECL stands at the scope of the namespace std or of a namespace
+// inside it (the names of the standard library).  A member of a class stands
+// at no namespace scope.
+bool is_std_scope(tree decl) {
+    for (tree scope = CP_DECL_CONTEXT(decl);
+         scope != NULL_TREE && scope != global_namespace && TREE_CODE(scope) == NAMESPACE_DECL;
+         scope = CP_DECL_CONTEXT(scope)) {
+        if (DECL_NAMESPACE_STD_P(scope)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The function or the function template of the namespace std that the callee
+// of CALL names, or null.  A member, a dependent name, a name that the lookup
+// of the definition did not bind, and a function of a different namespace
+// give null (the bodies).
+tree std_callee(tree call) {
     tree callee = CALL_EXPR_FN(call);
     for (int depth = 0; callee != NULL_TREE && depth < kTypeDepth; ++depth) {
         switch (TREE_CODE(callee)) {
@@ -169,18 +189,9 @@ tree callee_name(tree call) {
             case OVERLOAD:
                 callee = OVL_FIRST(callee);
                 continue;
-            case BASELINK:
-                callee = BASELINK_FUNCTIONS(callee);
-                continue;
-            case SCOPE_REF:
-            case COMPONENT_REF:
-                callee = TREE_OPERAND(callee, 1);
-                continue;
-            case IDENTIFIER_NODE:
-                return callee;
             case FUNCTION_DECL:
             case TEMPLATE_DECL:
-                return DECL_NAME(callee);
+                return is_std_scope(callee) ? callee : NULL_TREE;
             default:
                 return NULL_TREE;
         }
@@ -188,14 +199,18 @@ tree callee_name(tree call) {
     return NULL_TREE;
 }
 
+// True when CALL is std::forward or std::move of one argument.
 bool is_cast_call(tree call) {
-    tree name = callee_name(call);
-    return call_expr_nargs(call) == 1 && (is_named(name, "forward") || is_named(name, "move"));
+    tree callee = std_callee(call);
+    return callee != NULL_TREE && call_expr_nargs(call) == 1
+        && (is_named(DECL_NAME(callee), "forward") || is_named(DECL_NAME(callee), "move"));
 }
 
+// True when CALL is std::invoke or std::invoke_r.
 bool is_invoke_call(tree call) {
-    tree name = callee_name(call);
-    return call_expr_nargs(call) >= 1 && (is_named(name, "invoke") || is_named(name, "invoke_r"));
+    tree callee = std_callee(call);
+    return callee != NULL_TREE && call_expr_nargs(call) >= 1
+        && (is_named(DECL_NAME(callee), "invoke") || is_named(DECL_NAME(callee), "invoke_r"));
 }
 
 // The parameter of FUNCTION that OPERAND names, through each cast, a
@@ -503,15 +518,18 @@ tree argument_at(tree arguments, int position) {
 }
 
 // True when DECL, a template or a concept, is a test of an invocation, a name
-// with invocable or invoke_result in it, and its callable in ARGUMENTS names
-// the template type parameter at LEVEL and INDEX.  The callable is the first
-// argument, and the second of a form with invocable_r in its name, whose
-// first argument is the result.
+// of the namespace std with invocable or invoke_result in it, and its callable
+// in ARGUMENTS names the template type parameter at LEVEL and INDEX.  The
+// callable is the first argument, and the second of a form with invocable_r in
+// its name, whose first argument is the result.
 bool tests_callable(tree decl, tree arguments, int level, int index) {
     if (decl != NULL_TREE && TREE_CODE(decl) == OVERLOAD) {
         decl = OVL_FIRST(decl);
     }
-    tree name = decl != NULL_TREE && DECL_P(decl) ? DECL_NAME(decl) : decl;
+    if (decl == NULL_TREE || !DECL_P(decl) || !is_std_scope(decl)) {
+        return false;
+    }
+    tree name = DECL_NAME(decl);
     if (name == NULL_TREE || TREE_CODE(name) != IDENTIFIER_NODE) {
         return false;
     }
