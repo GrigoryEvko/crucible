@@ -120,6 +120,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Equatable.h>
 #include <foundation/reflect/Members.h>
 
 #include <cstddef>
@@ -312,10 +313,52 @@ protected:
 
 namespace detail {
 
+// True when each code can build the empty class: it carries no annotation
+// no_start_over_bytes and no mark closed_tag, its default constructor is
+// trivial and public, and each of its bases is such a class.  Such a class
+// holds no state and no token, such as a base of doors.  A key, a proof and a
+// seal fail the test, because only a door or a constructor of their own
+// builds them.  So a copy of bytes that builds a class with such a base
+// builds nothing that a door alone gives.  The walks of foundation/core/Scalar.h
+// skip such an empty base, and is_bare_owner_ below counts no base of doors.
+// Linear in the bases that the walk reaches.
+[[nodiscard]] consteval bool is_free_empty_class_at(std::meta::info type) {
+    if (!std::meta::annotations_of_with_type(type, ^^::foundation::lifetime::no_start_over_bytes).empty()
+        || !std::meta::annotations_of_with_type(type, ^^::foundation::core::closed_tag).empty()
+        || !std::meta::is_trivially_default_constructible_type(type)) {
+        return false;
+    }
+    for (std::size_t index = 0; index < base_count(type); ++index) {
+        if (!is_free_empty_class_at(base_type_at(type, index))) return false;
+    }
+    return true;
+}
+
+// The base OwnerCore, among the bases of the class, that names the class as
+// its Owner, or the null reflection.  The caller gives the list of the bases,
+// the private ones too, so a walk asks for the list one time.
+// Complexity: O(bases).
+template <class Bases>
+[[nodiscard]] consteval std::meta::info own_core_of_(std::meta::info type, Bases const& bases) {
+    for (std::size_t index = 0; index < bases.size(); ++index) {
+        std::meta::info const base = std::meta::dealias(std::meta::type_of(bases[index]));
+        bool const is_core = std::meta::has_template_arguments(base) && std::meta::template_of(base) == ^^OwnerCore;
+        if (is_core && std::meta::dealias(std::meta::template_arguments_of(base)[1]) == std::meta::dealias(type)) {
+            return base;
+        }
+    }
+    return std::meta::info{};
+}
+
 // True when the type derives from the core that names it as its Owner, holds
-// nothing beside that core, and writes no move and no end of its own.  Only a
-// class of the base builds a core, so no other class is such an owner.  A class
-// that is only declared is no bare owner.  Complexity: O(bases + members).
+// nothing beside that core and bases of doors, and writes no move and no end of
+// its own.  A base of doors is an empty class that each code can build
+// (is_free_empty_class_at) and whose copies, moves and end are trivial, such as
+// the base of the read verbs of foundation/core/Array.h.  It holds no byte and
+// runs no code, so it does not count.  Only a class of the base builds a core,
+// so no other class is such an owner.  A class that is only declared is no
+// bare owner.  The core is found first, so a class with no core of its own
+// reads no annotation of a base.  Complexity: O(bases + members).
 [[nodiscard]] consteval bool is_bare_owner_(std::meta::info type) {
     if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) {
         return false;
@@ -325,13 +368,20 @@ namespace detail {
         return false;
     }
     auto const bases = std::meta::bases_of(type, everything);
-    if (bases.size() != 1) {
+    std::meta::info const core = own_core_of_(type, bases);
+    if (core == std::meta::info{}) {
         return false;
     }
-    std::meta::info const base = std::meta::dealias(std::meta::type_of(bases[0]));
-    if (!std::meta::has_template_arguments(base) || std::meta::template_of(base) != ^^OwnerCore
-        || std::meta::dealias(std::meta::template_arguments_of(base)[1]) != std::meta::dealias(type)) {
-        return false;
+    for (std::size_t index = 0; index < bases.size(); ++index) {
+        std::meta::info const base = std::meta::dealias(std::meta::type_of(bases[index]));
+        if (base == core) {
+            continue;
+        }
+        bool const is_door_base = std::meta::is_empty_type(base) && std::meta::is_trivially_copyable_type(base)
+                               && is_free_empty_class_at(base);
+        if (!is_door_base) {
+            return false;
+        }
     }
     auto const members = std::meta::members_of(type, everything);
     for (std::size_t index = 0; index < members.size(); ++index) {
@@ -579,8 +629,7 @@ consteval bool runs_no_code_(std::meta::info spelled, CodeEvent event, PartPath 
         if (event == CodeEvent::assign && !leaves_event_to_its_parts_(type, event)) {
             return false;
         }
-        std::meta::info const core = std::meta::dealias(std::meta::type_of(bases[0]));
-        return releases_no_code_(std::meta::template_arguments_of(core)[0], &here);
+        return releases_no_code_(std::meta::template_arguments_of(own_core_of_(type, bases))[0], &here);
     }
     if (!leaves_event_to_its_parts_(type, event)) {
         return false;

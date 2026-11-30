@@ -71,6 +71,7 @@
 #include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Equatable.h>
+#include <foundation/core/Owner.h>
 #include <foundation/reflect/Annotation.h>
 
 #include <concepts>
@@ -281,26 +282,6 @@ constexpr void visit_bases_([[maybe_unused]] T const& object, [[maybe_unused]] V
 // A class that nests deeper than this is refused, not walked.
 inline constexpr int max_plain_depth = 64;
 
-// True when each code can build the empty class: it carries no annotation
-// no_start_over_bytes and no mark closed_tag, its default constructor is
-// trivial and public, and each of its bases is such a class.  Such a class
-// holds no state and no token, such as a base of doors.  A key, a proof and a
-// seal fail the test, because only a door or a constructor of their own
-// builds them.  So a copy of bytes that builds a class with such a base
-// builds nothing that a door alone gives.  Linear in the bases that the walk
-// reaches.
-[[nodiscard]] consteval bool is_free_empty_class_at(std::meta::info type) {
-    if (!std::meta::annotations_of_with_type(type, ^^::foundation::lifetime::no_start_over_bytes).empty()
-        || !std::meta::annotations_of_with_type(type, ^^::foundation::core::closed_tag).empty()
-        || !std::meta::is_trivially_default_constructible_type(type)) {
-        return false;
-    }
-    for (std::size_t index = 0; index < base_count(type); ++index) {
-        if (!is_free_empty_class_at(base_type_at(type, index))) return false;
-    }
-    return true;
-}
-
 // True when the bytes of a value of the type are the whole value: each leaf
 // is an integer, a floating value, a bool or an enumeration, in an array or
 // a class at each depth.  The walk refuses a pointer, a member pointer and
@@ -309,8 +290,9 @@ inline constexpr int max_plain_depth = 64;
 // offset.  It refuses an empty class, whose value is its type alone, such
 // as a token or a key, as the whole type and as a member.  An empty base
 // holds no byte of its class (is_empty_base_at of Equatable.h).  The walk
-// skips an empty base that each code can build (is_free_empty_class_at),
-// such as a base of doors, and it refuses each other empty base.  It refuses
+// skips an empty base that each code can build (is_free_empty_class_at of
+// foundation/core/Owner.h), such as a base of doors, and it refuses each
+// other empty base.  It refuses
 // a class that carries the annotation no_start_over_bytes
 // (foundation/ByteSeal.h), whose values only its own constructors make, and
 // a class that carries the mark closed_tag (Choice.h), whose bytes hold the

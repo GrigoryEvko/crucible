@@ -308,18 +308,16 @@ class RunReadVerbs;
 
 // The door of the read verbs of an owner to the body of each get of a run and
 // to the root stage of enumerate() (RegionRefDoor of
-// foundation/core/Region.h).  Its members are private.  The base RunReadVerbs is
-// its friend, and so is a HeapArray.  The invariant: the View that view() of an
-// owner gives holds live elements only, so get() names the first element and
-// the count of that View.  enumerate() gives the View of the N elements of an
-// owner of a fixed count and the fresh brand of its call.  A home owner row of
-// utils/rule-table.txt keeps this definition in this header.
+// foundation/core/Region.h).  Its members are private, and the base
+// RunReadVerbs is its one friend.  The invariant: the first element and the
+// size() of an owner name its live elements only, as the View that view() of
+// the owner gives, so get() names a live element.  enumerate() gives the View
+// of the N elements of an owner of a fixed count and the fresh brand of its
+// call.  A home owner row of utils/rule-table.txt keeps this definition in this
+// header.
 class ArrayRefDoor final : ::foundation::NoObject<ArrayRefDoor> {
     template <class Owner, class T, std::size_t Extent, std::size_t Bound, ReadVerbSet Verbs>
     friend class RunReadVerbs;
-    template <class T, std::size_t Align>
-        requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
-    friend class HeapArray;
 
     // The element at position of the count live elements from first, as an
     // Option of a Ref of the brand, or no value at or past the count.
@@ -844,8 +842,9 @@ concept KeyedLinearElementBody = LinearElementBody<Body, T> && ReachesNoLoanKey<
 // is no argument of the base: a walk of the parts of a class reads each
 // template argument of a base, and a View there reads as a borrow.
 // The base is empty and each code can build it, so the owner keeps its size,
-// and a plain owner stays plain (is_free_empty_class_at of
-// foundation/core/Scalar.h).  It stands first in the base list of the owner.
+// a plain owner stays plain, and an owner on the core stays a bare owner
+// (is_free_empty_class_at and BareOwner of foundation/core/Owner.h).  It
+// stands first in the base list of the owner.
 //
 // Each verb takes the owner through its explicit object parameter, so no verb
 // casts this.  The parameter carries CRUCIBLE_LIFETIMEBOUND, and the deleted
@@ -952,7 +951,7 @@ public:
 // one definition serves the two.  at(index) indexes the first element of the
 // View that view() of the owner gives.  The base is empty and each code can build it, so the owner
 // keeps its size, and a plain owner stays plain (is_free_empty_class_at of
-// foundation/core/Scalar.h).  Each door takes the owner through its explicit
+// foundation/core/Owner.h).  Each door takes the owner through its explicit
 // object parameter, so no door casts this.  A door reads the owner through its
 // hidden friends, with the key of the frame doors of this header: frame_run_
 // gives the run, and frame_element_ gives one element.  The value doors and the
@@ -1832,7 +1831,8 @@ template <class T, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::transfer::by_arguments{}]][[= equal_parts{}]] HeapArray final
-    : public OwnerCore<detail::owner::HeapArrayState<T, Align>, HeapArray<T, Align>> {
+    : public RunReadVerbs<HeapArray<T, Align>, T, dynamic_extent, dynamic_extent, ReadVerbSet::all_verbs>,
+      public OwnerCore<detail::owner::HeapArrayState<T, Align>, HeapArray<T, Align>> {
     using State = detail::owner::HeapArrayState<T, Align>;
     using Core = OwnerCore<State, HeapArray>;
     // The key of the run, for the frame door frame_run_, a friend.
@@ -1845,14 +1845,25 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     template <class HeldOwner, class Brand>
     friend class Keyed;
 
-    // The body of get with the brand that the caller gives: the fresh brand of
-    // the call of get.
-    template <::foundation::brand::IsBrand Brand>
-    [[nodiscard]] CRUCIBLE_INLINE constexpr Option<Ref<T const, Brand>>
-    element_of_(std::size_t position) const noexcept {
-        return ArrayRefDoor::element_at_<Brand>(static_cast<T const*>(this->state_.first), this->state_.count,
-                                                position);
+    // The read verbs view, the loop, get and the iteration verbs come from the
+    // base RunReadVerbs.  The empty base stands first, and the array stays a
+    // bare owner (BareOwner of foundation/core/Owner.h).
+    using Reads = RunReadVerbs<HeapArray, T, dynamic_extent, dynamic_extent, ReadVerbSet::all_verbs>;
+    friend Reads;
+
+    // The View of the const elements, which view() of the base gives.  The
+    // mint bounds the count and gives storage for each count above zero, so
+    // the View comes through the key of an owner on the core, with no check.
+    // An assume of these two facts on the members gave the loop of the probe
+    // heap_array_sum two checks and a spill to the stack.  A write takes
+    // with_element for one element, or the frame door with_mut for the run, so
+    // no two Views of one array write the same elements.
+    [[nodiscard]] constexpr View<T const> read_run_() const noexcept {
+        return View<T const>{this->run_key_(), this->state_.first, this->state_.count};
     }
+
+    // The first element, which get() of the base reads with size().
+    [[nodiscard]] constexpr T const* read_first_() const noexcept { return this->state_.first; }
 
     // The body of exchange, and its fatal exit for an element that put a value
     // into this array while the exchange moved an element.
@@ -2024,42 +2035,6 @@ public:
     operator=(HeapArray const&) = delete("a HeapArray owns its storage alone: a copy would free the storage two times");
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return this->state_.count; }
-
-    // The View of the const elements.  It borrows this array.  The mint
-    // bounds the count and gives storage for each count above zero, so the
-    // View comes through the key of an owner on the core, with no check.  An
-    // assume of these two facts on the members gave the loop of the probe
-    // heap_array_sum two checks and a spill to the stack.  A write takes
-    // with_element for one element, or the frame door with_mut for the run,
-    // so no two Views of one array write the same elements.
-    [[nodiscard]] constexpr View<T const> view() const& noexcept {
-        return View<T const>{this->run_key_(), this->state_.first, this->state_.count};
-    }
-    void view() && = delete("a view of a temporary HeapArray points into storage that the full expression frees");
-    void view() const&& = delete("a view of a temporary HeapArray points into storage that the full expression frees");
-
-    // The loop `for (T const& element : array)`.
-    [[nodiscard]] constexpr ViewCursor<T const> begin() const& noexcept { return view().begin(); }
-    [[nodiscard]] constexpr ViewCursor<T const> end() const& noexcept { return view().end(); }
-    void begin() && = delete("a cursor of a temporary HeapArray points into storage that the full expression frees");
-    void end() && = delete("a cursor of a temporary HeapArray points into storage that the full expression frees");
-    void
-    begin() const&& = delete("a cursor of a temporary HeapArray points into storage that the full expression frees");
-    void end() const&& = delete("a cursor of a temporary HeapArray points into storage that the full expression frees");
-
-    // The element at position, for a read, as an Option of a Ref with the
-    // fresh brand of the call, or no value at or past the count: one compare.
-    // The pack refuses each explicit argument, and the result type holds the
-    // brand in undeducible_brand_t.
-    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-        requires(sizeof...(Refused) == 0)
-    [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
-    get(std::size_t position) const& noexcept {
-        return element_of_<Fresh>(position);
-    }
-    void get(std::size_t) && = delete("an element of a temporary HeapArray dangles at the end of the full expression");
-    void
-    get(std::size_t) const&& = delete("an element of a temporary HeapArray dangles at the end of the full expression");
 
     // The run of the elements for the frame door with_mut: a View that writes
     // them.  The key of a frame keeps each caller outside the base out, so
@@ -2250,29 +2225,6 @@ public:
         delete("an update in a temporary HeapArray writes storage that the full expression frees");
     template <class Body>
     void update(std::size_t position, Body&& body) const& = delete("a const HeapArray has no writer of its elements");
-
-    // The iteration verbs of the View of the const elements.
-    [[nodiscard]] constexpr auto reverse() const& noexcept { return view().reverse(); }
-    void
-    reverse() const&& = delete("a loop over a temporary HeapArray points into storage that the full expression frees");
-
-    template <std::size_t Width>
-        requires ViewExtent<T, Width> && (Width != dynamic_extent)
-    [[nodiscard]] constexpr auto windows() const& noexcept {
-        return view().template windows<Width>();
-    }
-    template <std::size_t Width>
-    void
-    windows() const&& = delete("a loop over a temporary HeapArray points into storage that the full expression frees");
-
-    template <std::size_t Width>
-        requires ViewExtent<T, Width> && (Width != dynamic_extent)
-    [[nodiscard]] constexpr auto chunks() const& noexcept {
-        return view().template chunks<Width>();
-    }
-    template <std::size_t Width>
-    void
-    chunks() const&& = delete("a loop over a temporary HeapArray points into storage that the full expression frees");
 
     // Two arrays are equal when they hold the same count of elements, and
     // each element equals the element at the same position of the other.

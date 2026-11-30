@@ -6611,8 +6611,8 @@ foundation_neg_compile_test(neg_core_heap_array_copied
   "use of deleted function .foundation::core::HeapArray<T, Align>::HeapArray\\(const foundation::core::HeapArray<T, Align>&\\) \\[with T = int; long unsigned int Align = 4\\]."
   "a HeapArray owns its storage alone: a copy would free the storage two times")
 foundation_neg_compile_test(neg_core_heap_array_view_of_temporary
-  "use of deleted function .void foundation::core::HeapArray<T, Align>::view\\(\\) && \\[with T = int; long unsigned int Align = 4\\]."
-  "a view of a temporary HeapArray points into storage that the full expression frees")
+  "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::view\\(this const Owner&&\\) .with Owner = foundation::core::HeapArray<int, 4>."
+  "a view of a temporary owner points into elements that the full expression ends: name the owner first")
 # The element door of a HeapArray carries the annotation borrow_match, so the
 # rule borrow-match refuses a second door of the same array in its arm.
 foundation_neg_compile_test(neg_core_heap_array_nested_element_door
@@ -7105,8 +7105,8 @@ foundation_neg_compile_test(neg_core_fixed_array_get_const_brand_from_target_typ
   "invalid .static_cast. from type .<unresolved overloaded function type>. to type .Pick."
   "foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(\\*\\)\\(const foundation::core::FixedArray<int, 4>&, long unsigned int\\) noexcept")
 foundation_neg_compile_test(neg_core_heap_array_get_const_brand_from_target_type
-  "no matches converting function .get. to type .using Pick = class foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(class foundation::core::HeapArray<int, 4>::\\*\\)\\(std::size_t\\) const & noexcept."
-  "typename foundation::brand::undeducible_brand<[A-Za-z_][A-Za-z0-9_]*>::type> > foundation::core::HeapArray<T, Align>::get\\(std::size_t\\) const &")
+  "invalid .static_cast. from type .<unresolved overloaded function type>. to type .Pick."
+  "foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(\\*\\)\\(const foundation::core::HeapArray<int, 4>&, long unsigned int\\) noexcept")
 foundation_neg_compile_test(neg_core_fixed_list_get_const_brand_from_target_type
   "no matches converting function .get. to type .using Pick = class foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(class foundation::core::FixedList<int, 4>::\\*\\)\\(std::size_t\\) const & noexcept."
   "typename foundation::brand::undeducible_brand<[A-Za-z_][A-Za-z0-9_]*>::type> > foundation::core::FixedList<T, N>::get\\(std::size_t\\) const &")

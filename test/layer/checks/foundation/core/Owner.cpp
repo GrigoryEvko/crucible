@@ -221,6 +221,42 @@ static_assert(BareOwner<CheckOwner> && BareOwner<SecondCheckOwner> && BareOwner<
 static_assert(!BareOwner<OwnerWithMember> && !BareOwner<OwnerWithMove> && !BareOwner<OwnerWithEnd>);
 static_assert(!BareOwner<ClassOnAnotherCore> && !BareOwner<owner::CheckState> && !BareOwner<int>);
 
+// A base of doors does not count: an empty base that each code can build, with
+// trivial copies, moves and end, beside the core.  An empty base with an end of
+// its own, an empty base with the mark of a closed tag, and a base with a byte
+// count, so an owner with one of them is no bare owner.
+struct DoorBase {};
+struct DoorBaseWithEnd {
+    ~DoorBaseWithEnd() { static_cast<void>(sizeof(*this)); }
+};
+struct[[= closed_tag{}]] MarkedDoorBase {};
+struct BaseWithByte {
+    unsigned char held = 0;
+};
+struct OwnerWithDoors final : public DoorBase, public OwnerCore<owner::CheckState, OwnerWithDoors> {
+    OwnerWithDoors() noexcept = default;
+    OwnerWithDoors(OwnerWithDoors&&) noexcept = default;
+    OwnerWithDoors& operator=(OwnerWithDoors&&) noexcept = default;
+};
+struct OwnerWithEndingDoors final : public DoorBaseWithEnd, public OwnerCore<owner::CheckState, OwnerWithEndingDoors> {
+    OwnerWithEndingDoors() noexcept = default;
+    OwnerWithEndingDoors(OwnerWithEndingDoors&&) noexcept = default;
+    OwnerWithEndingDoors& operator=(OwnerWithEndingDoors&&) noexcept = default;
+};
+struct OwnerWithMarkedDoors final : public MarkedDoorBase, public OwnerCore<owner::CheckState, OwnerWithMarkedDoors> {
+    OwnerWithMarkedDoors() noexcept = default;
+    OwnerWithMarkedDoors(OwnerWithMarkedDoors&&) noexcept = default;
+    OwnerWithMarkedDoors& operator=(OwnerWithMarkedDoors&&) noexcept = default;
+};
+struct OwnerWithByteBase final : public BaseWithByte, public OwnerCore<owner::CheckState, OwnerWithByteBase> {
+    OwnerWithByteBase() noexcept = default;
+    OwnerWithByteBase(OwnerWithByteBase&&) noexcept = default;
+    OwnerWithByteBase& operator=(OwnerWithByteBase&&) noexcept = default;
+};
+static_assert(BareOwner<OwnerWithDoors> && !MoveRunsCode<OwnerWithDoors>);
+static_assert(EndRunsCode<OwnerWithDoors> == EndRunsCode<CheckOwner>);
+static_assert(!BareOwner<OwnerWithEndingDoors> && !BareOwner<OwnerWithMarkedDoors> && !BareOwner<OwnerWithByteBase>);
+
 // The move of a bare owner runs no code of a caller, and its end runs none when its
 // state states that.  A class with a move or an end of its own can run code in each
 // of the two.
