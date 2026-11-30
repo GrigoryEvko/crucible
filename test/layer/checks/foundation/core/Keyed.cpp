@@ -66,6 +66,16 @@ static_assert(HoldsHeapArray<HeapArray<int>> && !HoldsHeapArray<MaskedArray<int>
 static_assert(HoldsMaskedArray<MaskedArray<int>> && !HoldsMaskedArray<FixedArray<int, 4>>);
 static_assert(HoldsFixedArray<FixedArray<int, 4>> && !HoldsFixedArray<HeapArray<int>>);
 
+// The kind reads the owner type itself: a cv-qualified owner and a reference
+// to an owner are no owner, and an alias reads as the type that it names.
+// The count and the index type of a fixed run come from the same functions.
+using LineOwner = FixedArray<int, 4>;
+static_assert(!KeyedOwner<HeapArray<int> const> && !KeyedOwner<FixedArray<int, 4>&> && KeyedOwner<LineOwner>);
+static_assert(!HoldsFixedRun<FixedArray<int, 4> const> && HoldsFixedRun<LineOwner>);
+static_assert(keyed_owner_extent_of_(^^LineOwner) == 4 && keyed_owner_extent_of_(^^HeapArray<int>) == dynamic_extent);
+static_assert(std::is_same_v<typename[:keyed_owner_index_of_(^^FixedHeapArray<int, 8>):], Index<8>>);
+static_assert(std::is_same_v<typename[:keyed_owner_index_of_(^^MaskedArray<int>):], NoKeyedIndex>);
+
 // The owner type is the first argument of a holder, and the requires clause of
 // a heap array holds the facts of its element and of its alignment.  So a
 // holder of a heap array of a const element, or of an alignment that is no

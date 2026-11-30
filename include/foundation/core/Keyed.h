@@ -154,6 +154,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <type_traits>
 
 namespace foundation::core {
@@ -169,25 +170,33 @@ enum class KeyedOwnerKind : unsigned char {
     fixed_heap_array,
 };
 
-template <class Owner>
-inline constexpr KeyedOwnerKind keyed_owner_kind_v = KeyedOwnerKind::none;
-template <class T, std::size_t Align>
-inline constexpr KeyedOwnerKind keyed_owner_kind_v<HeapArray<T, Align>> = KeyedOwnerKind::heap_array;
-template <class T, std::size_t Align>
-inline constexpr KeyedOwnerKind keyed_owner_kind_v<MaskedArray<T, Align>> = KeyedOwnerKind::masked_array;
-template <class T, std::size_t N>
-inline constexpr KeyedOwnerKind keyed_owner_kind_v<FixedArray<T, N>> = KeyedOwnerKind::fixed_array;
-template <class T, std::size_t N, std::size_t Align>
-inline constexpr KeyedOwnerKind keyed_owner_kind_v<FixedHeapArray<T, N, Align>> = KeyedOwnerKind::fixed_heap_array;
+// The kind of an owner type: one of the four arrays, with no cv qualifier
+// and no reference, or none.  The function is not a template, and it reads
+// only reflection functions, so no unit can change its answer for a type.
+// An alias reads as the type that it names.  Complexity: four compares of a
+// template.
+[[nodiscard]] consteval KeyedOwnerKind keyed_owner_kind_of_(std::meta::info owner) {
+    std::meta::info const bare = std::meta::dealias(owner);
+    if (bare != std::meta::dealias(std::meta::remove_cvref(owner)) || !std::meta::has_template_arguments(bare)) {
+        return KeyedOwnerKind::none;
+    }
+    std::meta::info const family = std::meta::template_of(bare);
+    if (family == ^^HeapArray) return KeyedOwnerKind::heap_array;
+    if (family == ^^MaskedArray) return KeyedOwnerKind::masked_array;
+    if (family == ^^FixedArray) return KeyedOwnerKind::fixed_array;
+    if (family == ^^FixedHeapArray) return KeyedOwnerKind::fixed_heap_array;
+    return KeyedOwnerKind::none;
+}
 
 // The count of the elements of a FixedArray owner or of a FixedHeapArray
-// owner, and dynamic_extent for each other owner.
-template <class Owner>
-inline constexpr std::size_t keyed_owner_extent_v = dynamic_extent;
-template <class T, std::size_t N>
-inline constexpr std::size_t keyed_owner_extent_v<FixedArray<T, N>> = N;
-template <class T, std::size_t N, std::size_t Align>
-inline constexpr std::size_t keyed_owner_extent_v<FixedHeapArray<T, N, Align>> = N;
+// owner, which is the second argument of each of the two templates, and
+// dynamic_extent for each other owner.  The function is not a template.
+// Complexity: the cost of the kind, and one read of an argument.
+[[nodiscard]] consteval std::size_t keyed_owner_extent_of_(std::meta::info owner) {
+    KeyedOwnerKind const kind = keyed_owner_kind_of_(owner);
+    if (kind != KeyedOwnerKind::fixed_array && kind != KeyedOwnerKind::fixed_heap_array) return dynamic_extent;
+    return std::meta::extract<std::size_t>(std::meta::template_arguments_of(std::meta::dealias(owner))[1]);
+}
 
 // The index of the element door of a holder of a FixedArray or of a
 // FixedHeapArray: the Index<N> of the array, and a class that no caller builds
@@ -198,37 +207,36 @@ class NoKeyedIndex final {
 
     constexpr NoKeyedIndex() noexcept = default;
 };
-template <class Owner>
-struct keyed_owner_index_ {
-    using type = NoKeyedIndex;
-};
-template <class T, std::size_t N>
-struct keyed_owner_index_<FixedArray<T, N>> {
-    using type = Index<N>;
-};
-template <class T, std::size_t N, std::size_t Align>
-struct keyed_owner_index_<FixedHeapArray<T, N, Align>> {
-    using type = Index<N>;
-};
+
+// The reflection of the index type of the element door of a holder of the
+// owner, as above.  The function is not a template.  Complexity: the cost of
+// the extent, and one substitution.
+[[nodiscard]] consteval std::meta::info keyed_owner_index_of_(std::meta::info owner) {
+    std::size_t const extent = keyed_owner_extent_of_(owner);
+    if (extent == dynamic_extent) return ^^NoKeyedIndex;
+    return std::meta::substitute(^^Index, {std::meta::reflect_constant(extent)});
+}
 
 }  // namespace detail
 
 // An owner that a holder has doors for: a HeapArray, a MaskedArray, a
-// FixedArray or a FixedHeapArray.
+// FixedArray or a FixedHeapArray.  Each concept of a kind below reads a
+// function that is not a template, so no specialization in a unit can make a
+// class of its own an owner of a holder, or give an owner a second kind.
 template <class Owner>
-concept KeyedOwner = detail::keyed_owner_kind_v<Owner> != detail::KeyedOwnerKind::none;
+concept KeyedOwner = detail::keyed_owner_kind_of_(^^Owner) != detail::KeyedOwnerKind::none;
 
 // The four kinds of an owner of a holder.  Each one is a concept, so a door
 // of a holder is more constrained than its refused twin, and a body that
 // passes binds to the door.
 template <class Owner>
-concept HoldsHeapArray = detail::keyed_owner_kind_v<Owner> == detail::KeyedOwnerKind::heap_array;
+concept HoldsHeapArray = detail::keyed_owner_kind_of_(^^Owner) == detail::KeyedOwnerKind::heap_array;
 template <class Owner>
-concept HoldsMaskedArray = detail::keyed_owner_kind_v<Owner> == detail::KeyedOwnerKind::masked_array;
+concept HoldsMaskedArray = detail::keyed_owner_kind_of_(^^Owner) == detail::KeyedOwnerKind::masked_array;
 template <class Owner>
-concept HoldsFixedArray = detail::keyed_owner_kind_v<Owner> == detail::KeyedOwnerKind::fixed_array;
+concept HoldsFixedArray = detail::keyed_owner_kind_of_(^^Owner) == detail::KeyedOwnerKind::fixed_array;
 template <class Owner>
-concept HoldsFixedHeapArray = detail::keyed_owner_kind_v<Owner> == detail::KeyedOwnerKind::fixed_heap_array;
+concept HoldsFixedHeapArray = detail::keyed_owner_kind_of_(^^Owner) == detail::KeyedOwnerKind::fixed_heap_array;
 
 // An owner with the count of its elements in its type: a FixedArray or a
 // FixedHeapArray.  A holder has one set of doors for the two: the
@@ -236,7 +244,7 @@ concept HoldsFixedHeapArray = detail::keyed_owner_kind_v<Owner> == detail::Keyed
 // proven index.  The concept is one atom, so each door and its refused twins
 // order as they do for one kind.
 template <class Owner>
-concept HoldsFixedRun = detail::keyed_owner_extent_v<Owner> != dynamic_extent;
+concept HoldsFixedRun = detail::keyed_owner_extent_of_(^^Owner) != dynamic_extent;
 
 // The owner that a maker gives to a holder for the arguments of its build:
 // the owner that the maker builds for the proof of Unkeyed.
@@ -277,9 +285,9 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= loan_key_m
                   "brand: a dispatch brand names the owners of a dispatch, and no holder takes it");
 
     using T = typename Owner::element_type;
-    using index_type_ = typename detail::keyed_owner_index_<Owner>::type;
+    using index_type_ = [:detail::keyed_owner_index_of_(^^Owner):];
 
-    static constexpr std::size_t extent_ = detail::keyed_owner_extent_v<Owner>;
+    static constexpr std::size_t extent_ = detail::keyed_owner_extent_of_(^^Owner);
 
     // The View that the read door lends: the const elements of the owner.
     using run_type_ = View<T const, extent_>;
