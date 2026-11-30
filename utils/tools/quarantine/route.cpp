@@ -196,12 +196,6 @@ bool is_raw_byte(tree type) { return type == unsigned_char_type_node || is_byte_
 // True for a class whose values own the storage that its pointers name.
 bool is_owner_class(tree type) { return CLASS_TYPE_P(type) && TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type); }
 
-// True for a class of the namespace std or of a namespace inside it.
-bool is_standard_class(tree type) {
-    tree top = top_namespace(type);
-    return top != NULL_TREE && top != global_namespace && DECL_NAMESPACE_STD_P(top);
-}
-
 // Calls VISIT with each type argument that the values of the owner TYPE of the
 // base hold (escape.cpp, the borrow).  Returns false for a class that is no such
 // owner.
@@ -277,8 +271,9 @@ void add_targets(tree type, TypeSet& set, Visits& visits) {
         return;
     }
     // An owner of the standard library, such as a std::vector, owns the storage
-    // that its pointers name.
-    if (is_owner_class(type) && is_standard_class(type)) {
+    // that its pointers name.  A class of the scope of std or of a namespace
+    // inside it is such an owner.
+    if (is_owner_class(type) && TYPE_MAIN_DECL(type) != NULL_TREE && is_std_scope(TYPE_MAIN_DECL(type))) {
         visit_type_arguments(type, add);
         return;
     }

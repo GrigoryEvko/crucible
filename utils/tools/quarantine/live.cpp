@@ -794,7 +794,7 @@ bool is_class_of(tree type, const char* space, const char* name) {
         return false;
     }
     if (std::strcmp(space, "std") == 0) {
-        return is_standard_class(type);
+        return is_std_scope(decl);
     }
     tree const core = CP_DECL_CONTEXT(decl);
     tree const foundation = core != NULL_TREE && TREE_CODE(core) == NAMESPACE_DECL ? CP_DECL_CONTEXT(core) : NULL_TREE;
@@ -830,8 +830,7 @@ long part_index_of(tree callee) {
     }
     tree const first = TREE_VALUE(TYPE_ARG_TYPES(type));
     tree const receiver = first != NULL_TREE && is_indirect_type(first) ? element_class(TREE_TYPE(first)) : NULL_TREE;
-    tree const scope = CP_DECL_CONTEXT(callee);
-    bool const is_of_std = scope != NULL_TREE && TREE_CODE(scope) == NAMESPACE_DECL && DECL_NAMESPACE_STD_P(scope);
+    bool const is_of_std = is_std_scope(callee);
     for (const PartDoor& row : kPartDoors) {
         bool const is_std = std::strcmp(row.space, "std") == 0;
         bool const is_door = std::strcmp(IDENTIFIER_POINTER(DECL_NAME(callee)), row.door) == 0

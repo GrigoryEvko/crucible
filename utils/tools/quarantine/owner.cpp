@@ -473,7 +473,7 @@ bool has_c_linkage(tree decl) {
 // when MEMBER is empty, as an admit row spells it: a qualified name that a
 // template does not resolve, or the namespace of a using-directive.
 void record_namespace_name(tree ns, const std::string& member, location_t location) {
-    if (ns != std_node && top_namespace(ns) != std_node) {
+    if (ns != std_node && !is_std_scope(ns)) {
         return;
     }
     std::string name = member.empty() ? qualified_name(ns) : qualified_name(ns) + "::" + member;
