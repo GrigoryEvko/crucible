@@ -1142,7 +1142,8 @@ location_t initialized_place(tree node) {
 // The walk reads the same nodes in the same sequence as the walk of the tree
 // does, and that walk then finds each node visited.  Complexity: linear in
 // the variables of a block.
-template <class Walk> void walk_initializers(tree node, Walk& walk, walk_tree_fn visit) {
+template <class Walk>
+void walk_initializers(tree node, Walk& walk, walk_tree_fn visit) {
     auto walk_at = [&walk, visit](tree* root, location_t place) {
         location_t const saved = walk.casts.initialized;
         walk.casts.initialized = place;
@@ -1158,8 +1159,8 @@ template <class Walk> void walk_initializers(tree node, Walk& walk, walk_tree_fn
     } else if (TREE_CODE(node) == DECL_EXPR) {
         // The walk of the tree reads the initializer of a temporary of the
         // compiler at its declaration statement, and of no other variable.
-        if (tree variable = DECL_EXPR_DECL(node); VAR_P(variable) && DECL_ARTIFICIAL(variable)
-                                                  && !TREE_STATIC(variable) && DECL_INITIAL(variable) != NULL_TREE) {
+        if (tree variable = DECL_EXPR_DECL(node); VAR_P(variable) && DECL_ARTIFICIAL(variable) && !TREE_STATIC(variable)
+                                                  && DECL_INITIAL(variable) != NULL_TREE) {
             walk_at(&DECL_INITIAL(variable), DECL_SOURCE_LOCATION(variable));
         }
     } else if (TREE_CODE(node) == INIT_EXPR) {
@@ -1871,8 +1872,8 @@ const CiteRow* cite_of_refinement(tree type) {
     }
     tree predicate = TREE_VEC_ELT(arguments, 0);
     tree predicate_type = predicate != NULL_TREE && TYPE_P(predicate) ? predicate
-                        : predicate != NULL_TREE                     ? TREE_TYPE(predicate)
-                                                                     : NULL_TREE;
+                        : predicate != NULL_TREE                      ? TREE_TYPE(predicate)
+                                                                      : NULL_TREE;
     if (predicate_type == NULL_TREE || !CLASS_TYPE_P(predicate_type)) {
         return nullptr;
     }
@@ -1951,8 +1952,8 @@ void check_retest(tree call, location_t location, const BodyWalk& walk) {
         }
         if (is_named) {
             record_in_unit(Kind::refined_retest, location,
-                         qualified_name(walk.function) + ": " + simple_name(refined.parameter)
-                             + ": decide::" + IDENTIFIER_POINTER(procedure));
+                           qualified_name(walk.function) + ": " + simple_name(refined.parameter)
+                               + ": decide::" + IDENTIFIER_POINTER(procedure));
         }
     }
 }
@@ -2336,7 +2337,8 @@ void check_raw_allocation(tree call) {
         return;
     }
     bool is_allocation = false;
-    for_each_function(callee_of(call), [&](tree function) { is_allocation = is_allocation || is_raw_allocator(function); });
+    for_each_function(callee_of(call),
+                      [&](tree function) { is_allocation = is_allocation || is_raw_allocator(function); });
     if (!is_allocation) {
         return;
     }
@@ -2673,8 +2675,8 @@ void check_expression_rules(tree node, BodyWalk& walk) {
                 // member counts at the place of that object.  The walk of a
                 // block reads each initializer before the statements, so the
                 // last place of the walk is not near the cast there.
-                check_unlocated_cast(
-                    node, walk.casts.initialized != UNKNOWN_LOCATION ? walk.casts.initialized : walk.last);
+                check_unlocated_cast(node,
+                                     walk.casts.initialized != UNKNOWN_LOCATION ? walk.casts.initialized : walk.last);
             }
             break;
         case STATIC_CAST_EXPR:
@@ -3100,7 +3102,8 @@ void finish_grant(const GrantRow& row, GrantUnit& unit) {
                 issue(named.name, is_own ? named.location : at);
             }
             std::string base = named.name.size() > 4 ? named.name.substr(0, named.name.size() - 4) : std::string{};
-            if (!base.empty() && named.name.compare(named.name.size() - 4, 4, "_sys") == 0 && catalog.count(base) != 0) {
+            if (!base.empty() && named.name.compare(named.name.size() - 4, 4, "_sys") == 0
+                && catalog.count(base) != 0) {
                 issue(base, is_own ? named.location : at);
             }
         }
