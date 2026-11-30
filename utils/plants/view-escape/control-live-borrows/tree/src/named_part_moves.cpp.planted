@@ -1,0 +1,31 @@
+// std::move of the reference that std::get gives names the part of the std::pair,
+// and the new owner of the moved part lives while the borrow of the member is in
+// use.  A move of a part of a different pair leaves the borrow alone.
+#include <foundation/core/Array.h>
+
+#include <tuple>
+#include <utility>
+
+namespace planted {
+
+using Items = ::foundation::core::HeapArray<int>;
+using Pair = std::pair<Items, Items>;
+
+unsigned long new_owner_lives() noexcept {
+    Pair pair{};
+    auto const view = pair.first.view();
+    Items const moved = std::move(std::get<0>(pair));
+    return view.size() + moved.size();
+}
+
+unsigned long part_of_a_different_pair() noexcept {
+    Pair pair{};
+    Pair other{};
+    auto const view = pair.first.view();
+    {
+        Items const moved = std::move(std::get<0>(other));
+    }
+    return view.size();
+}
+
+}  // namespace planted

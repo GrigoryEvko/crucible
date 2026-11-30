@@ -139,6 +139,11 @@
 # nothing, and a move out of its result takes the borrow of the member along to
 # the new owner, whose end ends the borrow (22).  An assignment of the pair ends a
 # borrow of its member too (29).
+#
+# In the unit named_part_moves std::move of the reference that std::get gives names
+# the part, so a move out of it takes the borrow of the member along to the new
+# owner, whose end ends the borrow (21).  An assignment of the pair ends a borrow of
+# its member too (28).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -569,3 +574,11 @@ finding door_moves view-escape stale-borrow src/door_moves.cpp:22:12 | borrow of
 finding door_moves view-escape stale-borrow src/door_moves.cpp:29:12 | borrow of pair.first in view after an assignment of pair
 error door_moves src/door_moves.cpp:22 | this use reads a borrow of pair.first in view after the end of the scope of moved
 error door_moves src/door_moves.cpp:29 | this use reads a borrow of pair.first in view after an assignment of pair
+
+compile named_part_moves src/named_part_moves.cpp
+flag named_part_moves -freflection
+exit named_part_moves fail
+finding named_part_moves view-escape stale-borrow src/named_part_moves.cpp:21:12 | borrow of pair.first in view after the end of the scope of moved
+finding named_part_moves view-escape stale-borrow src/named_part_moves.cpp:28:12 | borrow of pair.first in view after an assignment of pair
+error named_part_moves src/named_part_moves.cpp:21 | this use reads a borrow of pair.first in view after the end of the scope of moved
+error named_part_moves src/named_part_moves.cpp:28 | this use reads a borrow of pair.first in view after an assignment of pair

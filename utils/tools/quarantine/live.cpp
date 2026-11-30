@@ -1117,6 +1117,14 @@ private:
         if (node == NULL_TREE) {
             return {};
         }
+        // std::move of a door of a part names the part, as the door does (the parts).
+        if (tree const identity = identity_call(node)) {
+            tree const door = strip_value(CALL_EXPR_ARG(identity, 0));
+            if (door != NULL_TREE && TREE_CODE(door) == CALL_EXPR
+                && part_index_of(cp_get_callee_fndecl_nofold(door)) >= 0) {
+                return loans_of_value(door);
+            }
+        }
         if (TREE_CODE(node) == ADDR_EXPR) {
             tree object = strip_value(TREE_OPERAND(node, 0));
             if (object != NULL_TREE && TREE_CODE(object) == TARGET_EXPR) {

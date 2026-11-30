@@ -1,0 +1,31 @@
+// std::move of the reference that std::get gives names the part of the std::pair,
+// so a move out of it takes the borrow of the member of the same pair along to the
+// new owner, and the end of the scope of the new owner ends the borrow (21).  An
+// assignment of the pair ends a borrow of its member too (28).
+#include <foundation/core/Array.h>
+
+#include <tuple>
+#include <utility>
+
+namespace planted {
+
+using Items = ::foundation::core::HeapArray<int>;
+using Pair = std::pair<Items, Items>;
+
+unsigned long move_of_a_named_part() noexcept {
+    Pair pair{};
+    auto const view = pair.first.view();
+    {
+        Items const moved = std::move(std::get<0>(pair));
+    }
+    return view.size();
+}
+
+unsigned long assignment_of_the_pair() noexcept {
+    Pair pair{};
+    auto const view = pair.first.view();
+    pair = Pair{};
+    return view.size();
+}
+
+}  // namespace planted
