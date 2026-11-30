@@ -26,4 +26,32 @@ namespace foundation::core {
     return first + 1;
 }
 
+// A class that holds one View, and a class that holds an array of Views.
+struct OneView {
+    View<int const, 4> view;
+};
+struct TwoViews {
+    View<int const, 4> views[2];
+};
+
+// Doors that give each class from an array of the caller.
+[[nodiscard]] inline OneView one_view_of(FixedArray<int, 4> const& array) noexcept {
+    return OneView{array.view()};
+}
+[[nodiscard]] inline TwoViews two_views_of(FixedArray<int, 4> const& array) noexcept {
+    return TwoViews{{array.view(), array.view()}};
+}
+
+// The class with one View of a local array, through its door.
+[[nodiscard]] inline OneView one_view_through_door() noexcept {
+    FixedArray<int, 4> const local{};
+    return one_view_of(local);
+}
+
+// The class with an array of Views of a local array, through its door.
+[[nodiscard]] inline TwoViews two_views_through_door() noexcept {
+    FixedArray<int, 4> const local{};
+    return two_views_of(local);
+}
+
 }  // namespace foundation::core

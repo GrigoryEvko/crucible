@@ -392,7 +392,8 @@ using ReadClasses = std::unordered_set<tree>;
 // Adds the types that a borrow of TYPE names: the element of a reference or a
 // pointer, the target of a class with a refers mark (borrow_target of
 // plugin.cpp), and the targets of each part of a class that holds a borrow, such
-// as an Option of a Ref: a type argument, a base and a member.  A class with an
+// as an Option of a Ref: a type argument, a base, a member and the element of a
+// member of an array type.  A class with an
 // open answer can name each type in a wide reading, which the target null
 // stands for.  A walk at the bound of its stack fails closed with the same
 // target.  Complexity: linear in the classes and the parts that the type
@@ -407,6 +408,11 @@ void add_borrow_targets(tree type, std::vector<tree>& out, ReadClasses& read, in
     }
     if (TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == POINTER_TYPE) {
         out.push_back(TYPE_MAIN_VARIANT(TREE_TYPE(type)));
+        return;
+    }
+    // A member of an array type holds each borrow of its element type.
+    if (TREE_CODE(type) == ARRAY_TYPE) {
+        add_borrow_targets(TREE_TYPE(type), out, read, depth + 1);
         return;
     }
     type = TYPE_MAIN_VARIANT(type);

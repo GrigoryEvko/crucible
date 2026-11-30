@@ -12,7 +12,10 @@
 # (43), a name of a name (50), and the name that a closure returns (57).  The unit
 # bases is the sentinel unit of a planted base header: a View of a local array
 # (13), and a pointer plus an offset into a local array (19) and through a local
-# pointer (26).
+# pointer (26).  A door gives a class with one View (48) and a class with an
+# array of Views (54) of a local array.  The walk of the borrowed parameters
+# reads the same targets, so each door is a missing-mark of the rule
+# lifetime-twin.
 
 compile returns src/returns.cpp
 flag returns -freflection
@@ -68,6 +71,12 @@ exit bases fail
 finding bases view-escape escaped-borrow include/foundation/PlantedReturns.h:13:23 | borrow of the local local
 finding bases view-escape escaped-borrow include/foundation/PlantedReturns.h:19:20 | borrow of the local local
 finding bases view-escape escaped-borrow include/foundation/PlantedReturns.h:26:20 | borrow of the local local
+finding bases view-escape escaped-borrow include/foundation/PlantedReturns.h:48:29 | borrow of the local local
+finding bases view-escape escaped-borrow include/foundation/PlantedReturns.h:54:30 | borrow of the local local
+finding bases lifetime-twin missing-mark include/foundation/PlantedReturns.h:38:68 | foundation::core::one_view_of() parameter 1
+finding bases lifetime-twin missing-mark include/foundation/PlantedReturns.h:41:70 | foundation::core::two_views_of() parameter 1
 error bases include/foundation/PlantedReturns.h:13 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error bases include/foundation/PlantedReturns.h:19 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error bases include/foundation/PlantedReturns.h:26 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error bases include/foundation/PlantedReturns.h:48 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error bases include/foundation/PlantedReturns.h:54 | this function gives back a borrow of the local local, and that object ends with the frame of the function

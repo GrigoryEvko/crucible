@@ -7,6 +7,8 @@ namespace planted {
 [[nodiscard]] int read_each() noexcept;
 int read_each() noexcept {
     auto const view = ::foundation::core::view_of_local();
+    static_cast<void>(::foundation::core::one_view_through_door());
+    static_cast<void>(::foundation::core::two_views_through_door());
     return static_cast<int>(view.size()) + *::foundation::core::past_first_of_local()
          + *::foundation::core::past_first_through_pointer();
 }
