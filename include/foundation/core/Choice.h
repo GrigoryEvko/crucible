@@ -1373,6 +1373,11 @@ template <class Arm, class Payload>
 // is an incomplete class is a tag, which holds no value, so no rule lists it.
 // A closure is a class whose captures are its members.  Raw storage is an array
 // of bytes or a union in a member (holds_bytes of foundation/core/TypeParts.h).
+// Raw words at a depth (holds_raw_words of that header) can hold a value of a
+// type argument with no member that names it.  A class with raw words that
+// states no ownership and does not name such an argument stops the build when
+// the walk reads its parts, so no gate passes it.  An owner with raw words in
+// its own members gives its type arguments in in_bytes too.
 // A stated address is is_stated_address_ of that header.  The fact is_plain of
 // that header counts a pointer to a function and a pointer to member as plain,
 // so only in_arena reads it.
@@ -1514,6 +1519,12 @@ struct HoldsBorrow {
         TypeParts const parts = walk.open(node);
         if (parts.is_borrow) return true;
         if (node.region == in_result && parts.is_storage_owner) return lists_owned_(walk, parts, in_result);
+        // An owner that holds its value in its own raw words, such as a Lazy,
+        // has no member of the type of the value, so in_bytes reads its type
+        // arguments too.
+        bool const holds_value_in_words =
+            node.region == in_bytes && parts.is_storage_owner && holds_raw_words_in_place_(type);
+        if (holds_value_in_words && lists_owned_(walk, parts, in_bytes)) return true;
         return lists_held_(walk, node);
     }
 };

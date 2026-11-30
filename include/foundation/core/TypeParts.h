@@ -252,6 +252,15 @@ struct TypeParts {
     // value of a type argument only in a member of a type that names it, which
     // a walk reads.
     bool holds_bytes = false;
+    // A class with raw words at a depth: an array of bytes, a payload cell of
+    // an integer word (an Atomic of an integer of foundation/core/Atomic.h),
+    // or a base or a member that is a class, a union or an owner with raw
+    // words, such as a std::array of bytes or a FixedArray of such cells
+    // (holds_raw_words_).  A union holds raw words only through a member.
+    // Raw words can hold a value of a type argument with no member that names
+    // the argument, so a class with raw words that states no ownership stops
+    // the build when its parts are read (refuse_unstated_raw_words_).
+    bool holds_raw_words = false;
     bool is_plain = false;
 
     // The parts in their order.  The parts of a class with more than
@@ -387,6 +396,23 @@ consteval bool refuse_class_of_many_parts_() {
 template <class Class>
 inline constexpr bool refuses_class_of_many_parts_v = refuse_class_of_many_parts_<Class>();
 
+// The refusal of a class that can hold a value of a type argument in raw
+// words and that states no ownership (refuse_unstated_raw_words_).  Only the
+// list of such a class instantiates it.  The condition depends on Class and
+// is false for each class.
+template <class Class>
+consteval bool refuse_unstated_raw_words_of_() {
+    static_assert(sizeof(Class) == 0,
+                  "this class holds raw words (an array of bytes or an atomic word), and no base and no member of it "
+                  "names a type argument that can hold a value, so no walk reads what the words hold: state "
+                  "by_arguments{} or payload_cell{} of foundation/Transfer.h on a class of the base, or hold the "
+                  "value in a member of its type");
+    return false;
+}
+
+template <class Class>
+inline constexpr bool refuses_unstated_raw_words_v = refuse_unstated_raw_words_of_<Class>();
+
 // The list of the parts of one class.  The rows keep the first Room parts, and
 // size counts each one.
 template <std::size_t Room>
@@ -469,6 +495,153 @@ struct PlainClassTest final {
 // of PlainClassTest, so it is the kept answer itself.
 [[nodiscard]] consteval bool is_plain_class_(std::meta::info type) {
     return std::meta::is_convertible_type(std::meta::add_pointer(type), ^^PlainClassTest);
+}
+
+// True for a byte: the element of an array that holds raw bytes.
+[[nodiscard]] consteval bool is_byte_type_(std::meta::info type) {
+    std::meta::info const bare = std::meta::dealias(std::meta::remove_cv(type));
+    return bare == ^^unsigned char || bare == ^^char || bare == ^^signed char || bare == ^^char8_t
+        || bare == ^^std::byte;
+}
+
+// True for a word cell: a class that states payload_cell{} of
+// foundation/Transfer.h and holds an integer, such as an Atomic of an integer.
+// Its bits can hold a value of another type.
+[[nodiscard]] consteval bool is_word_cell_(std::meta::info type) {
+    if (!std::meta::is_class_type(type) || !std::meta::has_template_arguments(type)) return false;
+    std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
+    if (arguments.empty() || !std::meta::is_type(arguments[0])) return false;
+    return std::meta::is_integral_type(std::meta::dealias(arguments[0]))
+        && ::foundation::reflect::carries_annotation(type, ^^::foundation::transfer::payload_cell);
+}
+
+// The class that a pointer to a class with raw words converts to, as
+// PlainClassTest is for a plain class.  The answer is the kept answer of the
+// class.
+struct RawWordsTest final {
+    template <class Class>
+        requires(type_parts_v<Class>.holds_raw_words)
+    consteval RawWordsTest(Class*) noexcept {}
+};
+
+// The same test for an owner, whose kept parts read no member: its kept held
+// parts list its members, such as the array of words of a FixedArray.
+struct OwnedRawWordsTest final {
+    template <class Class>
+        requires(type_parts_v<Class>.is_storage_owner && held_parts_v<Class>.holds_raw_words)
+    consteval OwnedRawWordsTest(Class*) noexcept {}
+};
+
+// True when a part of this bare type holds raw words (holds_raw_words of
+// TypeParts): an array of bytes, a word cell, or a class, a union or an owner
+// with raw words in a base or a member.  Complexity: one read of the kept
+// answer of a class, and one more for an owner.
+[[nodiscard]] consteval bool holds_raw_words_(std::meta::info type) {
+    std::meta::info const bare = std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(type)));
+    if (is_byte_type_(bare)) return std::meta::is_array_type(std::meta::dealias(type));
+    if (!is_class_or_union_(bare) || !std::meta::is_complete_type(bare)) return false;
+    if (is_word_cell_(bare)) return true;
+    std::meta::info const pointer = std::meta::add_pointer(bare);
+    return std::meta::is_convertible_type(pointer, ^^RawWordsTest)
+        || std::meta::is_convertible_type(pointer, ^^OwnedRawWordsTest);
+}
+
+// The class that a pointer to a class with raw words in its own bases or
+// members converts to.  It reads the kept held parts, which list the members of
+// an owner too.
+struct HeldRawWordsTest final {
+    template <class Class>
+        requires(held_parts_v<Class>.holds_raw_words)
+    consteval HeldRawWordsTest(Class*) noexcept {}
+};
+
+// True when a base or a member of the complete class holds raw words, also
+// for an owner, whose kept parts read no member.  An owner such as a Lazy
+// holds its value in such words.  Complexity: one read of a kept answer.
+[[nodiscard]] consteval bool holds_raw_words_in_place_(std::meta::info type) {
+    return std::meta::is_convertible_type(std::meta::add_pointer(type), ^^HeldRawWordsTest);
+}
+
+// True when the type names the argument: the argument itself, an object
+// behind a pointer, a reference or an array of it, a type argument of a
+// specialization that names it, or a member of a class that is no
+// specialization, such as an anonymous union or a nested struct, that names
+// it.  A function type names no value, so it names no argument.  Complexity:
+// linear in the parts of the type to a depth of four classes.
+[[nodiscard]] consteval bool names_argument_(std::meta::info type, std::meta::info argument, int depth) {
+    std::meta::info bare = std::meta::dealias(std::meta::remove_cvref(type));
+    while (bare != argument && (std::meta::is_pointer_type(bare) || std::meta::is_array_type(bare))) {
+        bare = std::meta::dealias(std::meta::remove_cv(
+            std::meta::is_pointer_type(bare) ? std::meta::remove_pointer(bare) : std::meta::remove_all_extents(bare)));
+    }
+    if (bare == argument) return true;
+    if (!is_class_or_union_(bare) || depth == 0) return false;
+    if (std::meta::has_template_arguments(bare)) {
+        std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(bare);
+        for (std::size_t index = 0; index < arguments.size(); ++index) {
+            if (std::meta::is_type(arguments[index]) && names_argument_(arguments[index], argument, depth - 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (!std::meta::is_complete_type(bare)) return false;
+    // A nested struct and an anonymous union give their members in public.  A
+    // private member that names the argument is not read, so the class stops
+    // the build, which a statement of ownership corrects.
+    std::meta::access_context const in_public = std::meta::access_context::unprivileged();
+    std::vector<std::meta::info> const members = std::meta::nonstatic_data_members_of(bare, in_public);
+    for (std::size_t index = 0; index < members.size(); ++index) {
+        if (names_argument_(std::meta::type_of(members[index]), argument, depth - 1)) return true;
+    }
+    return false;
+}
+
+[[nodiscard]] consteval bool is_plain_held_(std::meta::info type);
+
+// True for a type argument whose value the raw words of the holder can hold,
+// and that a gate of a borrow must read: no incomplete class (a tag), no class
+// that derives from the holder (the argument of a base in the form of CRTP),
+// no type larger than the holder, no class that holds the holder, which
+// cannot stand in its words, and no plain part (a leaf, a plain class, a
+// pointer to a function), which holds no borrow.  The test of a plain part
+// comes last, because it reads the parts of the argument, and the parts of an
+// argument that holds the holder read the holder.
+[[nodiscard]] consteval bool can_hold_a_value_(std::meta::info argument, std::meta::info holder) {
+    std::meta::info const bare = std::meta::dealias(std::meta::remove_cvref(argument));
+    if (is_leaf_(bare) || std::meta::is_function_type(bare)) return false;
+    bool const is_class = is_class_or_union_(bare);
+    if (is_class && !std::meta::is_complete_type(bare)) return false;
+    if (is_class && std::meta::is_base_of_type(holder, bare)) return false;
+    if (std::meta::size_of(bare) > std::meta::size_of(holder)) return false;
+    if (is_class && names_argument_(bare, holder, 4)) return false;
+    return !is_plain_held_(bare);
+}
+
+// Stops the build for a specialization with raw words that states no
+// ownership, when a type argument can hold a value and no base and no member
+// names it.  The words of such a class can hold the value, and no walk reads
+// it, so each gate of a borrow would pass a class that holds one.  The caller
+// tests the marks of the class.  Complexity: linear in the type arguments times
+// the parts that names_argument_ reads.
+[[nodiscard]] consteval bool refuse_unstated_raw_words_(std::meta::info type, std::vector<std::meta::info> const& bases,
+                                                        std::vector<std::meta::info> const& members) {
+    std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        if (!std::meta::is_type(arguments[index]) || !can_hold_a_value_(arguments[index], type)) continue;
+        std::meta::info const argument = std::meta::dealias(std::meta::remove_cvref(arguments[index]));
+        bool is_named = false;
+        for (std::size_t base = 0; base < bases.size() && !is_named; ++base) {
+            is_named = names_argument_(std::meta::type_of(bases[base]), argument, 4);
+        }
+        for (std::size_t member = 0; member < members.size() && !is_named; ++member) {
+            is_named = names_argument_(std::meta::type_of(members[member]), argument, 4);
+        }
+        if (is_named) continue;
+        std::meta::info const refused[] = {type};
+        return std::meta::extract<bool>(std::meta::substitute(^^refuses_unstated_raw_words_v, refused));
+    }
+    return false;
 }
 
 // True for a template argument that is a value or an object, whose type can
@@ -718,6 +891,7 @@ template <std::size_t Room>
         std::meta::info const bare = ::foundation::reflect::bare_type(declared);
         bool const is_reference = std::meta::is_reference_type(declared);
         parts.holds_bytes = parts.holds_bytes || is_byte_storage_(bare);
+        parts.holds_raw_words = parts.holds_raw_words || (!is_reference && holds_raw_words_(bare));
         if (is_leaf_(bare) && !is_reference) continue;
         bool const is_const = std::meta::is_const_type(std::meta::remove_reference(declared));
         unsigned char facts = is_const ? bit_of_(PartFact::was_const) : 0;
@@ -767,6 +941,17 @@ consteval void list_parts_(TypeParts& parts, PartList<Room>& list, std::meta::in
     if (parts.hides_members && !lists_held_alone) return;
     bool const has_plain_bases = list_bases_(list, bases);
     bool const has_plain_members = list_members_(parts, list, members);
+    for (std::size_t index = 0; index < bases.size() && !parts.holds_raw_words; ++index) {
+        parts.holds_raw_words = holds_raw_words_(::foundation::reflect::bare_type(std::meta::type_of(bases[index])));
+    }
+    // A class that states its ownership, shares, keeps its own borrows or is
+    // synchronized by its proof says what its words hold.  Each other class
+    // with raw words names each type argument that can hold a value.
+    bool const states_its_words =
+        parts.is_storage_owner || parts.is_share || parts.keeps_own_borrows || parts.states_synchronized_by_proof;
+    if (parts.holds_raw_words && is_specialization && !states_its_words) {
+        static_cast<void>(refuse_unstated_raw_words_(type, bases, members));
+    }
     parts.size = list.size();
     // A class that states synchronized_by_proof{} is no plain class, so each
     // walk that reaches it runs the check of the mark.

@@ -4,13 +4,16 @@
 
 #include <foundation/Brand.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Text.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <meta>
 #include <utility>
 
@@ -292,6 +295,52 @@ static_assert(reads_scope_brands());
         && !is_brand<RowBrand<NamedMarkedCall const>>();
 }
 static_assert(reads_no_named_brand_through_a_const());
+
+// Raw words (holds_raw_words): an array of bytes, an Atomic of an integer, and
+// a member class or an owner that holds them.  An integer, an array of
+// integers and a sum of typed members hold none.
+template <class Bytes = unsigned char[8]>
+struct HoldsBytesOf {
+    alignas(8) Bytes bytes{};
+};
+using HoldsByteArray = HoldsBytesOf<>;
+struct HoldsWordCell {
+    Atomic<std::uint64_t> word{};
+};
+struct HoldsWordCells {
+    FixedArray<Atomic<std::uint64_t>, 2> words{};
+};
+struct HoldsByteOwner {
+    FixedArray<unsigned char, 8> bytes{};
+};
+struct HoldsRawMember {
+    HoldsByteArray inner{};
+};
+struct HoldsTyped {
+    int count = 0;
+    FixedArray<long, 2> words{};
+    Option<long> choice{};
+};
+static_assert(type_parts_v<HoldsByteArray>.holds_raw_words && type_parts_v<HoldsWordCell>.holds_raw_words);
+static_assert(type_parts_v<HoldsWordCells>.holds_raw_words && type_parts_v<HoldsByteOwner>.holds_raw_words);
+static_assert(type_parts_v<HoldsRawMember>.holds_raw_words && !type_parts_v<HoldsTyped>.holds_raw_words);
+
+// A class with raw words that names no argument and states no ownership
+// passes when no argument can stand in its words: a plain key holds no
+// borrow, and a type larger than the holder does not fit.  A borrow argument
+// stops the build (the fixtures neg_core_raw_words_*).
+template <class Key, class Bytes = unsigned char[4]>
+struct RawKeyed {
+    Bytes bytes{};
+};
+struct PlainKey {
+    int index = 0;
+};
+struct LargeHolder {
+    TextView text{};
+    FixedArray<long, 8> words{};
+};
+static_assert(type_parts_v<RawKeyed<PlainKey>>.holds_raw_words && type_parts_v<RawKeyed<LargeHolder>>.holds_raw_words);
 
 }  // namespace foundation::core::detail::type_parts_checks
 

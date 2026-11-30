@@ -1229,14 +1229,23 @@ struct[[= stated_address{}]] StatesAddress {
 }
 static_assert(walks_read_scope_classes_and_closures());
 static_assert(holds_both<StatesAddress<void*>> && holds_neither<StatesAddress<int>>);
-// A class with raw storage that states no ownership gives its members alone.
-// The two rules read no type argument of it, so a value of an argument in its
-// bytes is not found.  The rule in_arena reads the arguments of such a class.
+// A class with raw storage has no member of the type of its value.  With a
+// type argument that can hold a value and no statement of its ownership, it
+// stops the build when a walk reads its parts (the fixtures
+// neg_core_raw_words_*).  With a leaf argument it holds neither.  With a
+// statement, the two rules read its type arguments: in_result as for each
+// owner, and in_bytes because its own members hold raw words.
 template <class Held, class Bytes = unsigned char[sizeof(Held)]>
 struct RawSlot {
     alignas(Held) Bytes bytes{};
 };
-static_assert(holds_neither<RawSlot<int>> && holds_neither<RawSlot<TextView>> && holds_neither<RawSlot<int*>>);
+template <class Held, class Bytes = unsigned char[sizeof(Held)]>
+struct[[= ::foundation::transfer::by_arguments{}]] StatedRawSlot {
+    alignas(Held) Bytes bytes{};
+};
+static_assert(holds_neither<RawSlot<int>> && holds_neither<StatedRawSlot<int>>);
+static_assert(holds_both<StatedRawSlot<TextView>> && holds_both<StatedRawSlot<int*>>);
+static_assert(type_parts_v<RawSlot<int>>.holds_raw_words && !type_parts_v<RawSlot<int>>.is_storage_owner);
 
 // A temporary Result takes the deleted borrow match of an rvalue, so no arm
 // gives a reference into it.

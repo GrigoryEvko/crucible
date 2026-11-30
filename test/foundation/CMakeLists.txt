@@ -3764,6 +3764,18 @@ endforeach()
 foundation_neg_compile_test(neg_core_arena_frame_door_private
   "foundation::core::ArenaFrameDoor::open\\(.*. is private within this context"
   "neg_core_arena_frame_door_private\\.cpp:[0-9]+:[0-9]+: error")
+# A class that can hold a value of its type argument in raw words, names the
+# argument in no part and states no ownership stops the build in each gate of
+# a borrow: HoldsNoBorrow, ArenaKeeps and the store gate.
+foundation_neg_compile_test(neg_core_raw_words_holds_no_borrow
+  "static assertion failed: this class holds raw words \\(an array of bytes or an atomic word\\)"
+  "refuse_unstated_raw_words_of_\\(\\) \\[with Class = .anonymous.::RawCell<foundation::core::TextView>\\]")
+foundation_neg_compile_test(neg_core_raw_words_arena_keeps
+  "static assertion failed: this class holds raw words \\(an array of bytes or an atomic word\\)"
+  "refuse_unstated_raw_words_of_\\(\\) \\[with Class = .anonymous.::RawCell<foundation::core::TextView>\\]")
+foundation_neg_compile_test(neg_core_raw_words_store_gate
+  "static assertion failed: this class holds raw words \\(an array of bytes or an atomic word\\)"
+  "refuse_unstated_raw_words_of_\\(\\) \\[with Class = .anonymous.::RawCell<foundation::core::TextView>\\]")
 foundation_neg_compile_test(neg_core_arena_frame_box_as_an_lvalue
   "use of deleted function .void foundation::core::with_arena_frame"
   "with_arena_frame takes a Box by move and gives it back")

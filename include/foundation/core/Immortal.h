@@ -137,6 +137,10 @@ private:
         return object_;
     }
 
+    // The payload stands in raw words, and the class states no ownership.
+    // object_ names the payload through a pointer, which each gate of a borrow
+    // reads, so the class passes the refusal of raw words
+    // (refuse_unstated_raw_words_ of foundation/core/TypeParts.h).
     T* object_ = nullptr;
     alignas(T) unsigned char storage_[sizeof(T)]{};
 };

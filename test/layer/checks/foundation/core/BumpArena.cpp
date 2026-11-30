@@ -456,18 +456,20 @@ static_assert(ArenaKeeps<FixedList<HoldsCall, 2>, Family> && ArenaKeeps<Option<H
 static_assert(ArenaKeeps<Stated<void (*[2])(int)>, Family> && !ArenaKeeps<Stated<int* [2]>, Family>);
 static_assert(!ArenaKeeps<Stated<Stated<int*>>, Family> && !ArenaKeeps<Option<Stated<int*>>, Family>);
 static_assert(!ArenaKeeps<FixedList<Stated<Plain*>, 2>, Family>);
-// A class with raw storage that states no ownership gives its type arguments
-// and its members.  A type argument that is an incomplete class is a tag, which
-// holds no value, also behind a reference.
+// A class with raw storage states its ownership, and then it gives its type
+// arguments.  The same class with no statement stops the build when a walk
+// reads its parts (neg_core_raw_words_arena_keeps).  A type argument that is
+// an incomplete class is a tag, which holds no value, also behind a reference.
 template <class Held, class Bytes = unsigned char[sizeof(Held)]>
-struct RawSlot {
+struct[[= ::foundation::transfer::by_arguments{}]] RawSlot {
     alignas(Held) Bytes bytes{};
 };
 template <class Held, class Tag, class Bytes = unsigned char[sizeof(Held)]>
-struct RawTagged {
+struct[[= ::foundation::transfer::by_arguments{}]] RawTagged {
     alignas(Held) Bytes bytes{};
 };
-static_assert(type_parts_v<RawSlot<Plain>>.holds_bytes && !type_parts_v<RawSlot<Plain>>.is_storage_owner);
+static_assert(type_parts_v<RawSlot<Plain>>.is_storage_owner && held_parts_v<RawSlot<Plain>>.holds_bytes
+              && held_parts_v<RawSlot<Plain>>.holds_raw_words);
 static_assert(ArenaKeeps<RawSlot<Plain>, Family> && ArenaKeeps<RawSlot<Ref<int, Family>>, Family>);
 static_assert(!ArenaKeeps<RawSlot<View<int const>>, Family> && !ArenaKeeps<RawSlot<Ref<int, OtherFamily>>, Family>);
 static_assert(!ArenaKeeps<RawSlot<Stated<int*>>, Family> && ArenaKeeps<RawSlot<HoldsCall>, Family>);

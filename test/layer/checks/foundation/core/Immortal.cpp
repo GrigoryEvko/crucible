@@ -2,6 +2,9 @@
 
 #include <foundation/core/Immortal.h>
 
+#include <foundation/core/Choice.h>
+#include <foundation/core/Text.h>
+
 #include <cstdint>
 #include <type_traits>
 
@@ -45,5 +48,15 @@ static_assert(ImmortalPayload<immortal_check::Ending>);
 static_assert(!ImmortalPayload<std::uint64_t const>);
 static_assert(!ImmortalPayload<std::uint64_t[2]>);
 static_assert(!ImmortalPayload<std::uint64_t&>);
+
+// A holder keeps its payload in raw words and states no ownership.  Its member
+// object_ names the payload through a pointer, so the class passes the
+// refusal of raw words (refuse_unstated_raw_words_ of
+// foundation/core/TypeParts.h).  Each gate reads that pointer as a borrow and
+// as an address, for each payload, so no gate passes a holder.
+static_assert(detail::type_parts_v<Immortal<TextView>>.holds_raw_words
+              && !detail::type_parts_v<Immortal<TextView>>.is_storage_owner);
+static_assert(!HoldsNoBorrow<Immortal<std::uint64_t>> && !HoldsNoBorrow<Immortal<TextView>>);
+static_assert(detail::holds_address_(^^Immortal<std::uint64_t>));
 
 }  // namespace foundation::core

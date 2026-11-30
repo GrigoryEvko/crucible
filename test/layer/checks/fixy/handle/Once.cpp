@@ -43,6 +43,12 @@ static_assert(core::HoldsNoBorrow<Lazy<int>> && core::HoldsNoBorrow<Lazy<core::A
 static_assert(!core::HoldsNoBorrow<Lazy<Words>> && !core::HoldsNoBorrow<Lazy<core::Option<Words>>>);
 static_assert(core::ArenaKeeps<Lazy<int>, LazyCheckFamily> && !core::ArenaKeeps<Lazy<Words>, LazyCheckFamily>);
 
+// The std::array of its bytes is raw words of the members of a Lazy, so the
+// read of an address (holds_address_ of foundation/core/Choice.h) reads its
+// type argument too: a Lazy of a View names an object outside its bytes.
+static_assert(core::detail::held_parts_v<Lazy<int>>.holds_raw_words);
+static_assert(core::detail::holds_address_(^^Lazy<Words>) && !core::detail::holds_address_(^^Lazy<int>));
+
 // The store gate of a frame body reads the type argument too: a body that
 // captures a Lazy of a View by a reference that is not const could keep a View
 // of the frame in it.  A Lazy of a plain value, a const reference and a copy of
