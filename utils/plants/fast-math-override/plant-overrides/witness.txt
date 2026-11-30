@@ -4,7 +4,8 @@
 # between push_options and pop_options, a _Pragma, an attribute from a macro, a
 # declaration with no body, and each option that -ffast-math sets: also the
 # complex method, math-errno and excess precision.  The complex method of
-# Fortran rules relaxes the method of the floor too.  A pragma that a header
+# Fortran rules relaxes the method of the floor too, and excess-precision=16
+# changes bits against the standard style of the floor.  A pragma that a header
 # leaves on gives its options to the function after the include.  The command
 # line holds the floor of cmake/FpStrict.cmake.  The finding is an error in
 # each mode.
@@ -24,6 +25,7 @@ finding overrides fast-math-override fast-math-override src/fast.cpp:16:46 | com
 finding overrides fast-math-override fast-math-override src/fast.cpp:17:46 | complex_fortran (cx-method=fortran)
 finding overrides fast-math-override fast-math-override src/fast.cpp:18:43 | math_errno (no-math-errno)
 finding overrides fast-math-override fast-math-override src/fast.cpp:19:51 | excess_precision (excess-precision=fast)
+finding overrides fast-math-override fast-math-override src/fast.cpp:20:49 | excess_half (excess-precision=16)
 error overrides src/fast.cpp:1 | quarantine: fast-math-override gnu_attribute (unsafe-math-optimizations,associative-math,reciprocal-math,finite-math-only,no-signed-zeros,no-trapping-math,no-signaling-nans,no-rounding-math,no-math-errno,excess-precision=fast,cx-method=limited-range);
 error overrides src/fast.cpp:2 | quarantine: fast-math-override ofast_option (Ofast,excess-precision=fast,cx-method=limited-range);
 error overrides src/fast.cpp:5 | quarantine: fast-math-override pushed_pragma (associative-math);
@@ -36,6 +38,7 @@ error overrides src/fast.cpp:16 | quarantine: fast-math-override complex_range (
 error overrides src/fast.cpp:17 | quarantine: fast-math-override complex_fortran (cx-method=fortran);
 error overrides src/fast.cpp:18 | quarantine: fast-math-override math_errno (no-math-errno);
 error overrides src/fast.cpp:19 | quarantine: fast-math-override excess_precision (excess-precision=fast);
+error overrides src/fast.cpp:20 | quarantine: fast-math-override excess_half (excess-precision=16);
 
 compile leaky src/open.cpp
 flag leaky -fno-fast-math -ffp-contract=off -fno-associative-math -fno-reciprocal-math -fno-finite-math-only -fsignaling-nans -frounding-math -ftrapping-math

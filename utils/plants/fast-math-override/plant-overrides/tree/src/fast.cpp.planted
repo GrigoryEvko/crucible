@@ -17,3 +17,4 @@ double plain(double value) { return value; }
 [[gnu::optimize("cx-fortran-rules")]] double complex_fortran(double value) { return value; }
 [[gnu::optimize("no-math-errno")]] double math_errno(double value) { return value; }
 [[gnu::optimize("excess-precision=fast")]] double excess_precision(double value) { return value; }
+[[gnu::optimize("excess-precision=16")]] double excess_half(double value) { return value; }

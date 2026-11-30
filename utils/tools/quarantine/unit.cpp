@@ -25,7 +25,9 @@
 //     that -ffast-math sets: the eight flags of the family, math-errno, excess
 //     precision and the complex method.  It reads -Ofast and -ffp-contract
 //     too.  A complex method of Fortran rules relaxes the C99 method of the
-//     floor, so it is a finding too.  A function of a file of the
+//     floor, so it is a finding too.  Each style of excess precision other
+//     than the one of the command line changes bits, so each one is a
+//     finding, also excess-precision=16.  A function of a file of the
 //     root gets a finding when its own options turn on such an option and the
 //     command line of the unit does not.  PLUGIN_FINISH_DECL gives each
 //     declaration of a function, and PLUGIN_FINISH_PARSE_FUNCTION each
@@ -64,9 +66,10 @@ Place main_file_place() {
 
 // The names of the fast-math options that the options node turn on and the
 // options base do not: each field that -ffast-math sets (set_fast_math_flags
-// of gcc/opts.cc), -Ofast, the complex method of Fortran rules, and the cancel
-// of each flag of the floor of cmake/FpStrict.cmake.  The names are those of
-// the optimize attribute, in one order.
+// of gcc/opts.cc), -Ofast, the complex method of Fortran rules, each style of
+// excess precision other than the base, and the cancel of each flag of the
+// floor of cmake/FpStrict.cmake.  The names are those of the optimize
+// attribute, in one order.
 std::string fast_math_options(const cl_optimization& node, const cl_optimization& base) {
     std::string names;
     auto add = [&names](bool is_on, const char* name) {
@@ -88,8 +91,12 @@ std::string fast_math_options(const cl_optimization& node, const cl_optimization
     add(!node.x_flag_signaling_nans && base.x_flag_signaling_nans, "no-signaling-nans");
     add(!node.x_flag_rounding_math && base.x_flag_rounding_math, "no-rounding-math");
     add(!node.x_flag_errno_math && base.x_flag_errno_math, "no-math-errno");
-    add(node.x_flag_excess_precision == EXCESS_PRECISION_FAST && base.x_flag_excess_precision != EXCESS_PRECISION_FAST,
-        "excess-precision=fast");
+    // Each style of excess precision rounds a _Float16 or an x87 expression at
+    // its own places, so each style other than the floor changes bits.
+    bool const is_other_precision = node.x_flag_excess_precision != base.x_flag_excess_precision;
+    add(is_other_precision && node.x_flag_excess_precision == EXCESS_PRECISION_FAST, "excess-precision=fast");
+    add(is_other_precision && node.x_flag_excess_precision == EXCESS_PRECISION_STANDARD, "excess-precision=standard");
+    add(is_other_precision && node.x_flag_excess_precision == EXCESS_PRECISION_FLOAT16, "excess-precision=16");
     // The complex method is 0 for limited range, 1 for Fortran rules and 2 for
     // the C99 rules of the floor (gcc/common.opt, fcx-method=).
     add(node.x_flag_complex_method == 0 && base.x_flag_complex_method != 0, "cx-method=limited-range");
