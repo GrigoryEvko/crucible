@@ -1,0 +1,11 @@
+# A pattern calls a function with no qualifier, and the lookup set of the call
+# joins two namespaces.  The set of own_sets.cpp holds only functions of the
+# tree, so the call is no use of the library.  The set of admitted.cpp holds
+# std::move behind the inner set of the tree, and the row of std::move admits
+# the one argument of the call on line 22.
+
+compile own own_sets.cpp
+exit own pass
+
+compile admitted admitted.cpp
+exit admitted pass

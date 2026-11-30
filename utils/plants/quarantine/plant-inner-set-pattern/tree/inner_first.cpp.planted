@@ -1,0 +1,22 @@
+// A pattern with a dependent call whose lookup set joins two namespaces: two
+// functions of the tree, and a function of the library that a using-declaration
+// brings into a second namespace.  The set of the tree stands first, as an
+// inner set of the lookup set.
+#include <utility>
+
+namespace library_names {
+using std::cmp_less;
+}  // namespace library_names
+
+namespace own_names {
+bool cmp_less(int left, long right);
+bool cmp_less(long left, int right);
+}  // namespace own_names
+
+using namespace library_names;
+using namespace own_names;
+
+template <typename Value>
+bool is_less(Value left, Value right) {
+    return cmp_less(left, right);
+}

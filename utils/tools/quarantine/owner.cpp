@@ -295,14 +295,13 @@ bool takes_argument_count(tree function, int arguments) {
 // An overload set that the code names.  A template keeps the set of a
 // dependent call, and ARGUMENTS gives the argument count of that call, or -1.
 // Only a candidate that can take the count counts: std::move(value) then names
-// the cast of one argument and not the algorithm of three.
+// the cast of one argument and not the algorithm of three.  A lookup set of two
+// namespaces holds the set of each one as an inner set, and lkp_iterator gives
+// each function of each inner set.  The first candidate with a finding ends
+// the read.  Complexity: O(functions of the set).
 void check_overload_use(tree overload, location_t location, int arguments = -1, tree explicit_arguments = NULL_TREE) {
-    for (ovl_iterator candidate(overload, true); candidate; ++candidate) {
+    for (lkp_iterator candidate(overload); candidate; ++candidate) {
         tree function = *candidate;
-        if (TREE_CODE(function) == OVERLOAD) {
-            check_overload_use(function, location, arguments, explicit_arguments);
-            return;
-        }
         if (arguments >= 0 && !takes_argument_count(function, arguments)) {
             continue;
         }

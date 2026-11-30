@@ -1,0 +1,20 @@
+// A pattern with a dependent call whose lookup set joins two namespaces of
+// the tree, each with two functions.  No candidate is a function of the
+// library.
+namespace first_names {
+bool is_near(int left, long right);
+bool is_near(long left, int right);
+}  // namespace first_names
+
+namespace second_names {
+bool is_near(short left, long right);
+bool is_near(long left, short right);
+}  // namespace second_names
+
+using namespace first_names;
+using namespace second_names;
+
+template <typename Value>
+bool is_close(Value left, Value right) {
+    return is_near(left, right);
+}
