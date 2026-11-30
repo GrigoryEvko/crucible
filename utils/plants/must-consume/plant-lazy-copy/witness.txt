@@ -1,0 +1,14 @@
+# A holder of a token and of a part whose copy constructor the front end has
+# not declared yet can move, as a holder of a part whose copy constructor a
+# use declared before (the linear types of linear.cpp).  So each of the two
+# holders is linear, and each one that leaves its scope with no consume gives
+# the finding unconsumed (60, 62).  A holder of a part whose only copy
+# constructor takes a reference that is not const cannot move, so it is no
+# linear object and gives no line (64).
+
+compile holders src/holders.cpp must-consume=on
+flag holders -freflection
+exit holders pass
+judge holders
+finding holders must-consume unconsumed src/holders.cpp:60:35 | planted::drop_logged: holder (planted::LoggedHolder)
+finding holders must-consume unconsumed src/holders.cpp:62:35 | planted::drop_copied: holder (planted::CopiedHolder)

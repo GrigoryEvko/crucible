@@ -1,0 +1,63 @@
+// Holders of a token and of a part that the move of the holder cannot copy
+// are no linear objects (the linear types of linear.cpp): a part that declares
+// a move assignment, whose implicit copy constructor is deleted, and a part
+// with a destructor that holds a member that only moves.  A holder of a part
+// with a declared copy constructor moves, so it gives a line when it leaves
+// its scope with no consume.
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+};
+
+struct MoveAssigned {
+    int count = 0;
+    MoveAssigned() = default;
+    MoveAssigned& operator=(MoveAssigned&&) noexcept = default;
+};
+
+struct MoveAssignedHolder {
+    Token token;
+    MoveAssigned part;
+};
+
+struct OnlyMoved {
+    int count = 0;
+    OnlyMoved() = default;
+    OnlyMoved(OnlyMoved&&) noexcept = default;
+};
+
+struct Wrapped {
+    OnlyMoved inner;
+    ~Wrapped() { inner.count = 0; }
+};
+
+struct WrappedHolder {
+    Token token;
+    Wrapped wrapped;
+};
+
+struct Declared {
+    int count = 0;
+    Declared() = default;
+    Declared(Declared const&) = default;
+    ~Declared() { count = 0; }
+};
+
+struct DeclaredHolder {
+    Token token;
+    Declared part;
+};
+
+void drop_move_assigned() { MoveAssignedHolder holder{}; }
+
+void drop_wrapped() { WrappedHolder holder{}; }
+
+void drop_declared() { DeclaredHolder holder{}; }
+
+}  // namespace planted

@@ -1,0 +1,66 @@
+// A class that holds a token and a part with a destructor of its own is linear
+// (the linear types of linear.cpp).  The part declares no move constructor, so
+// the move of the holder copies the part.  The front end declares the copy
+// constructor of the part only at its first use.  The part Copied gets that
+// use before the question, and the part Logged never gets one.  The rule gives
+// the same answer for the two holders, so each holder that leaves its scope
+// with no consume gives a line.  A holder of a part whose only copy
+// constructor takes a reference that is not const cannot move, so the rule
+// tracks no object of it.
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+};
+
+struct Logged {
+    int count = 0;
+    ~Logged() { count = 0; }
+};
+
+struct Copied {
+    int count = 0;
+    ~Copied() { count = 0; }
+};
+
+// The use that declares the copy constructor of Copied.
+int copy_first(Copied const& copied) {
+    Copied other = copied;
+    return other.count;
+}
+
+struct LoggedHolder {
+    Token token;
+    Logged logged;
+};
+
+struct CopiedHolder {
+    Token token;
+    Copied copied;
+};
+
+// A part whose only copy constructor takes a reference that is not const, so
+// the move of a holder cannot take it, and the holder cannot move.
+struct Grabbed {
+    int count = 0;
+    Grabbed() = default;
+    Grabbed(Grabbed& other) noexcept : count{other.count} {}
+};
+
+struct GrabbedHolder {
+    Token token;
+    Grabbed grabbed;
+};
+
+void drop_logged() { LoggedHolder holder{}; }
+
+void drop_copied() { CopiedHolder holder{}; }
+
+void drop_grabbed() { GrabbedHolder holder{}; }
+
+}  // namespace planted

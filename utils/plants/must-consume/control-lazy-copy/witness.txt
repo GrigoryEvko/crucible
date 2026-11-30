@@ -1,0 +1,10 @@
+# A holder of a token and of a part that the move of the holder cannot copy is
+# no linear object, so it gives no line when it leaves its scope (the linear
+# types of linear.cpp): a part with a move assignment (57) and a part with a
+# member that only moves (59).  A holder of a part with a declared copy
+# constructor moves, so it gives the finding unconsumed (61).
+
+compile parts src/parts.cpp must-consume=on
+flag parts -freflection
+exit parts pass
+finding parts must-consume unconsumed src/parts.cpp:61:39 | planted::drop_declared: holder (planted::DeclaredHolder)

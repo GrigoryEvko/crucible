@@ -21,8 +21,11 @@
 //     of the class releases its resource, unless a part of the class is or
 //     holds a linear sum (the sum holders).  So is the end of the scope of a
 //     value whose linear parts each have such a class.  The rule reads whether
-//     a class can move from the constructors that the class declares, and it
-//     declares no implicit member and instantiates nothing.
+//     a class can move from the constructors that the class declares, and
+//     from the rules of the implicit move and copy constructors for the ones
+//     that the front end declares only at their first use.  It declares no
+//     implicit member and instantiates nothing, so the answer does not depend
+//     on the place of the question in the unit.
 //
 // Objects
 //     The rule tracks a linear local, a structured binding of a linear type, a
@@ -799,6 +802,7 @@ LinearNames linear_names;
 struct LinearCaches {
     std::unordered_map<unsigned, Linearity> linearity;
     std::unordered_map<unsigned, bool> can_move;
+    std::unordered_map<unsigned, bool> can_copy;
     std::unordered_map<unsigned, bool> ends_at_scope;
 };
 
@@ -898,16 +902,73 @@ tree element_type_of(tree type) {
     return type;
 }
 
+// True when a value of the complete class TYPE can be copied from a const
+// object: its declared copy constructor of a const reference is not deleted,
+// or its implicit copy constructor takes a const reference and can copy each
+// base and each member.  The front end declares an implicit copy constructor
+// only at its first use, and it deletes it when the class declares a move
+// constructor or a move assignment, when a member is an rvalue reference, or
+// when a member of a union has a copy constructor that is not trivial.
+// The walk declares no implicit member, so its answer is the same before and
+// after that use.  It reads no access and no destructor of a part.  A class
+// holds its bases and its members by value, so the walk meets no class again
+// on its path.  Complexity: the walk visits each class one time.
+bool can_copy(tree type, int depth) {
+    type = TYPE_MAIN_VARIANT(element_type_of(type));
+    if (!CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type) || depth > kTypeDepth) {
+        return true;
+    }
+    auto found = linear_caches.can_copy.find(TYPE_UID(type));
+    if (found != linear_caches.can_copy.end()) {
+        return found->second;
+    }
+    bool result = false;
+    if (CLASSTYPE_LAZY_COPY_CTOR(type)) {
+        result = TYPE_HAS_CONST_COPY_CTOR(type) && !classtype_has_move_assign_or_move_ctor_p(type, true);
+        if (tree binfo = TYPE_BINFO(type)) {
+            for (unsigned index = 0; index < BINFO_N_BASE_BINFOS(binfo) && result; ++index) {
+                result = can_copy(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), depth + 1);
+            }
+        }
+        for (tree field = TYPE_FIELDS(type); field != NULL_TREE && result; field = DECL_CHAIN(field)) {
+            if (TREE_CODE(field) != FIELD_DECL || DECL_FIELD_IS_BASE(field) || TREE_TYPE(field) == NULL_TREE) {
+                continue;
+            }
+            tree field_type = TREE_TYPE(field);
+            if (TYPE_REF_P(field_type)) {
+                result = !TYPE_REF_IS_RVALUE(field_type);
+                continue;
+            }
+            // A union deletes its implicit copy constructor when a member has a
+            // copy constructor that is not trivial.
+            tree part = TYPE_MAIN_VARIANT(element_type_of(field_type));
+            bool const is_complex_variant =
+                TREE_CODE(type) == UNION_TYPE && CLASS_TYPE_P(part) && TYPE_HAS_COMPLEX_COPY_CTOR(part);
+            result = !is_complex_variant && can_copy(field_type, depth + 1);
+        }
+    } else {
+        for (ovl_iterator constructor(CLASSTYPE_CONSTRUCTORS(type)); constructor; ++constructor) {
+            tree function = *constructor;
+            if (TREE_CODE(function) == FUNCTION_DECL && copy_fn_p(function) == 2 && !DECL_DELETED_FN(function)) {
+                result = true;
+                break;
+            }
+        }
+    }
+    linear_caches.can_copy.emplace(TYPE_UID(type), result);
+    return result;
+}
+
 // True when a value of the complete class TYPE can move: its declared move
 // constructor is not deleted, or the implicit move constructor can move each
-// base and each member.  With no move constructor, a declared copy
-// constructor that is not deleted moves it.  The walk declares no implicit
-// member, so it changes no tree.  A class that holds a linear part has no
-// implicit copy constructor that is not deleted, so a class with no move
-// constructor and no declared copy constructor cannot move.  A class holds its
-// bases and its members by value, so the walk meets no class again on its
-// path, and each part is complete when the class is.  Complexity: the walk
-// visits each class one time.
+// base and each member.  With no move constructor, a copy constructor of a
+// const reference moves it (can_copy), also one that the front end has not
+// declared yet.  A copy constructor of a reference that is not const takes no
+// rvalue.  The walk declares no implicit member, so it changes no tree, and
+// its answer does not depend on the place of the first question in the unit.
+// A class holds its bases and its members by value, so the walk meets no class
+// again on its path, and each part is complete when the class is.
+// Complexity: the walk visits each class one time.
 bool can_move(tree type, int depth) {
     type = TYPE_MAIN_VARIANT(element_type_of(type));
     if (!CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type) || depth > kTypeDepth) {
@@ -943,13 +1004,7 @@ bool can_move(tree type, int depth) {
         is_decided = true;
     }
     if (!is_decided) {
-        for (ovl_iterator constructor(CLASSTYPE_CONSTRUCTORS(type)); constructor; ++constructor) {
-            tree function = *constructor;
-            if (TREE_CODE(function) == FUNCTION_DECL && copy_fn_p(function) > 0) {
-                result = !DECL_DELETED_FN(function);
-                break;
-            }
-        }
+        result = can_copy(type, depth);
     }
     linear_caches.can_move.emplace(TYPE_UID(type), result);
     return result;
