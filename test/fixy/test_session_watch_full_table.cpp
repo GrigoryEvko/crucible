@@ -8,7 +8,8 @@
 //
 // The count of the records that a claim took stops at the capacity of the
 // table, so a claim on a full table gives no record, also when the count
-// is at the last value of its word.
+// is at the last value of its word.  A child of a fork forgets the records
+// of its parent, and it takes them again.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -135,6 +136,32 @@ void claim_count_does_not_wrap(::fixy::TestRunnerCtx const& test) {
     pass(test, "  claim_count_does_not_wrap: PASSED\n");
 }
 
+// The text that a child of a fork prints after it took a record.
+constexpr ::fixy::TextView kChildClaimed{"the child of a fork took a record"};
+
+// The hook of a fork forgets each record of the parent in the child, so the
+// child takes the records again, also when the parent held each record.  The
+// child ends with a report after a claim that took a record.  A claim that
+// gives no record lets the child exit with the code 0, and the test fails.
+void child_of_a_fork_takes_records_again(::fixy::TestRunnerCtx const& test) {
+    static_cast<void>(watch::mint_watch_hooks(::fixy::ColdInitCtx{::foundation::effects::testing::init()}));
+    Records records{};
+    fill_the_table(records);
+    expect_dies(
+        test,
+        [] noexcept {
+            ::foundation::core::Site const site{};
+            if (watch::claim<kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet)
+                != watch::endpoint_id::none) {
+                ::fixy::fatal("the child of a fork took a record");
+            }
+        },
+        kChildClaimed);
+    release_each_record(records);
+    CRUCIBLE_TEST_ASSERT(test, records.size() == watch::endpoint_capacity && "the table did not fill");
+    pass(test, "  child_of_a_fork_takes_records_again: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -142,5 +169,6 @@ int main() {
     test_channel_on_a_full_table_is_refused(test);
     rewind_of_a_channel_on_a_full_table_is_refused(test);
     claim_count_does_not_wrap(test);
+    child_of_a_fork_takes_records_again(test);
     return 0;
 }

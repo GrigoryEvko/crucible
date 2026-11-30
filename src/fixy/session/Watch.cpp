@@ -96,12 +96,17 @@ void report_live_on_signal(int signal_number) noexcept {
 }
 
 // Forgets every record in a child after fork.  The records belong to
-// threads of the parent, which the child does not have.
+// threads of the parent, which the child does not have.  The child takes
+// each record again: the count of claimed records and the free list start
+// empty.  Each record keeps its generation, and a claim gives it the next
+// one, so no mark of the parent names a session of the child.
 void forget_records_in_child() noexcept {
     std::uint32_t const bound = claimed_bound();
     for (std::uint32_t index = 1; index <= bound; ++index) {
         record_at_(index).is_live.store_release(0);
     }
+    g_registry.free_head.store_release(0);
+    g_registry.next_unused.store_release(0);
 }
 
 }  // namespace
