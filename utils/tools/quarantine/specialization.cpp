@@ -148,9 +148,16 @@ bool is_active = false;
 // (on_collection), because a tree keys the map.
 std::unordered_map<tree, TemplateHome> homes_by_template;
 
-// The home of each template of the rule by its qualified name, for the error
-// of a site (see the errors above).  No tree keys the map, so it stays for the unit.
-std::unordered_map<std::string, SiteHome> site_homes_by_entity;
+// The home of the template of each site that gives a finding, for the error
+// of the site (see the errors above).  The key is the place and the entity of
+// the finding, as the key of a finding is, so two templates of one name in
+// two files keep two homes.  No tree keys the map, so it stays for the unit.
+std::unordered_map<std::string, SiteHome> site_homes;
+
+// The key of site_homes for a site at FILE, LINE and COLUMN of ENTITY.
+std::string site_key(const FileEntry* file, int line, int column, const std::string& entity) {
+    return file->relative + ':' + std::to_string(line) + ':' + std::to_string(column) + ' ' + entity;
+}
 
 struct Names {
     tree open_extension = NULL_TREE;
@@ -204,7 +211,6 @@ const TemplateHome& home_of(tree general) {
         home.entity = qualified_name(general);
         home.is_function = result != NULL_TREE && TREE_CODE(result) == FUNCTION_DECL;
         home.is_open = !home.is_function && carries_open_mark(general);
-        site_homes_by_entity.emplace(home.entity, SiteHome{home.path, home.is_function});
         Place place = site_place(defining);
         if (place.file != nullptr && home.is_open) {
             add_finding(Kind::specialization_open_extension, nullptr, place, home.entity);
@@ -334,18 +340,25 @@ void note_template_site(tree template_decl, tree arguments, location_t location)
     if (path == home.path) {
         return;
     }
-    if (!home.is_open) {
-        add_finding(Kind::specialization_outside_home, nullptr, place, home.entity);
-    } else if (!owns_arguments(arguments, path)) {
-        add_finding(Kind::specialization_orphan, nullptr, place, home.entity);
+    Kind kind = Kind::specialization_outside_home;
+    if (home.is_open) {
+        if (owns_arguments(arguments, path)) {
+            return;
+        }
+        kind = Kind::specialization_orphan;
     }
+    site_homes.emplace(site_key(place.file, place.line, place.column, home.entity),
+                       SiteHome{home.path, home.is_function});
+    add_finding(kind, nullptr, place, home.entity);
 }
 
 void report_specialization(const Finding& finding) {
     const char* entity = finding.entity.c_str();
-    auto found = site_homes_by_entity.find(finding.entity);
-    const char* home = found != site_homes_by_entity.end() ? found->second.path.c_str() : "";
-    bool is_function = found != site_homes_by_entity.end() && found->second.is_function;
+    auto found = finding.file != nullptr
+                   ? site_homes.find(site_key(finding.file, finding.line, finding.column, finding.entity))
+                   : site_homes.end();
+    const char* home = found != site_homes.end() ? found->second.path.c_str() : "";
+    bool is_function = found != site_homes.end() && found->second.is_function;
     switch (finding.kind) {
         case Kind::specialization_outside_home: {
             error_at(finding.spelling, "this file specializes the template %qs outside its home %qs", entity, home);

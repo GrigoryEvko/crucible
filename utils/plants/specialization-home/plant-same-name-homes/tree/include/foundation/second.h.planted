@@ -1,0 +1,12 @@
+#pragma once
+
+namespace foundation::names {
+
+// A function template of the same qualified name with two parameters, in a
+// different header.
+template <class T>
+constexpr bool pick(T const&, int) {
+    return false;
+}
+
+}  // namespace foundation::names

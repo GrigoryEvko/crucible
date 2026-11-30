@@ -1,0 +1,12 @@
+# Two headers of the base each define a function template of the qualified
+# name foundation::names::pick, and a test file specializes each one.  Each
+# site is a compile error, and the error names the home of the template of
+# the site.
+compile forge test/forge.cpp specialization-home=on errors=forge
+exit forge fail
+finding forge specialization-home specialization test/forge.cpp:11:16 | foundation::names::pick
+finding forge proof-routes function-specialization test/forge.cpp:11:16 | function-specialization: foundation::names::pick
+finding forge specialization-home specialization test/forge.cpp:16:16 | foundation::names::pick
+finding forge proof-routes function-specialization test/forge.cpp:16:16 | function-specialization: foundation::names::pick
+text forge | this file specializes the template 'foundation::names::pick' outside its home 'include/foundation/first.h'
+text forge | this file specializes the template 'foundation::names::pick' outside its home 'include/foundation/second.h'

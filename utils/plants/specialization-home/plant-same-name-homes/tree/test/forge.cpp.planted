@@ -1,0 +1,21 @@
+// A test file specializes two function templates of one qualified name.
+// Each error names the home of its own template.
+#include <foundation/first.h>
+#include <foundation/second.h>
+
+namespace planted {
+struct Mine {};
+}  // namespace planted
+
+template <>
+constexpr bool foundation::names::pick<planted::Mine>(planted::Mine const&) {
+    return true;
+}
+
+template <>
+constexpr bool foundation::names::pick<planted::Mine>(planted::Mine const&, int) {
+    return true;
+}
+
+static_assert(foundation::names::pick(planted::Mine{}));
+static_assert(foundation::names::pick(planted::Mine{}, 0));

@@ -1,0 +1,11 @@
+#pragma once
+
+namespace foundation::names {
+
+// A function template with one parameter.
+template <class T>
+constexpr bool pick(T const&) {
+    return false;
+}
+
+}  // namespace foundation::names
