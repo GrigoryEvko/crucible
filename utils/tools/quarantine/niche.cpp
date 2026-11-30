@@ -415,11 +415,14 @@ tree visit_niche_node(tree* node, int* walk_subtrees, void* data) {
 }
 
 // PLUGIN_PRE_GENERICIZE: the sites of one body that a rule of each body reads
-// in this unit.  A niche door gives no site.
+// in this unit.  A niche door gives no site.  A clone of a constructor or a
+// destructor gets a second event on a copy of the body that cp_genericize
+// lowered, so the walk reads only the body that the source gives.
 void on_pre_genericize_niche(void* gcc_data, void*) {
     tree function = static_cast<tree>(gcc_data);
     if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || DECL_SAVED_TREE(function) == NULL_TREE
-        || !is_body_read_here(function, DECL_SOURCE_LOCATION(function)) || takes_niche_key(function)) {
+        || DECL_CLONED_FUNCTION_P(function) || !is_body_read_here(function, DECL_SOURCE_LOCATION(function))
+        || takes_niche_key(function)) {
         return;
     }
     hash_set<tree> read_addresses;
