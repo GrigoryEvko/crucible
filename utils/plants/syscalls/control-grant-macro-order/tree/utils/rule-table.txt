@@ -1,0 +1,10 @@
+# The rule table of this control.  The catalog of include/fixy/ is a base
+# file, and the grant file and the unit are quarantined.  The grant row names
+# the grant file, its alias and the catalog, with no door.
+
+layer floor 0 include/fixy/
+
+quarantine include/crucible/
+quarantine src/
+
+grant include/crucible/warden/Hardening.h crucible::warden::hardening_syscall_atoms fixy::atom::syscall::SyscallId

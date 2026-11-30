@@ -271,7 +271,10 @@
 //     enumeration of the system calls and the door files.  The code of the
 //     grant file is each body of the grant file, and each expression that a
 //     macro body of the grant file spells, in each file that expands the
-//     macro.  In a unit that reads the grant file, that code issues these
+//     macro.  The unit keeps the facts of a grant file from the point where
+//     the preprocessor enters the file (PLUGIN_INCLUDE_FILE), so the facts of
+//     a macro body do not depend on the order of the walks of the unit.  In a
+//     unit that reads the grant file, that code issues these
 //     system calls, each one an enumerator NAME of the enumeration:
 //       * a call or the address of the function NAME of the global namespace
 //         of a library header
@@ -2093,8 +2096,23 @@ void collect_facts(tree* body, tree function, location_t location, BodyFacts& fa
     cp_walk_tree(body, collect_body_facts, &walk, &visited);
 }
 
+// Each file that the preprocessor enters (the grants).  A grant file gets its
+// entry in grant_units when the unit enters the file, before the unit can
+// expand a macro of the file.  So a macro body of the grant file gives its
+// facts in each body and initializer that the unit walks after that point,
+// in each order of the walks.
+void on_enter_grant_file(void* gcc_data, void*) {
+    const char* name = static_cast<const char*>(gcc_data);
+    if (name == nullptr) {
+        return;
+    }
+    if (const GrantRow* grant = classify_file(name).grant) {
+        grant_units.try_emplace(grant);
+    }
+}
+
 // The grant row of the grant file that holds LOCATION, or null.  A unit that
-// read no grant file pays one test.
+// entered no grant file pays one test.
 const GrantRow* grant_row_at(location_t location) {
     if (grant_units.empty()) {
         return nullptr;
@@ -3390,6 +3408,7 @@ void register_expressions(const char* plugin_name) {
     register_callback(plugin_name, PLUGIN_SIZEOF_OR_ALIGNOF, on_sizeof_or_alignof, nullptr);
     register_callback(plugin_name, PLUGIN_FOLDED_INITIALIZER, on_folded_enum_cast, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_DECL, on_finish_enum_decl, nullptr);
+    register_callback(plugin_name, PLUGIN_INCLUDE_FILE, on_enter_grant_file, nullptr);
 }
 
 }  // namespace crucible_plugin

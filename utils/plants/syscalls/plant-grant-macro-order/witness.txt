@@ -1,0 +1,16 @@
+# The grant file holds a macro body and the body of a function template, and
+# no body that is no template.  The unit expands the macro in a body that the
+# walk reads before the template body, at the end of the parse.  The grant
+# file gets its facts from the point where the preprocessor enters it, so the
+# macro body issues munlock, which the alias does not grant: the finding
+# not-granted in the macro body.  The call of munlock is also a finding of the
+# rule quarantine where the unit expands the macro.
+
+compile uses src/uses.cpp rules=utils/rule-table.txt stage=c
+exit uses pass
+judge uses
+finding uses quarantine c-library-call include/crucible/warden/Hardening.h:11:49 | munlock
+finding uses quarantine c-library-call include/crucible/warden/Hardening.h:17:21 | madvise
+finding uses quarantine c-library-call src/uses.cpp:6:39 | munlock
+finding uses syscalls not-granted include/crucible/warden/Hardening.h:11:49 | munlock
+finding uses syscalls compared include/crucible/warden/Hardening.h:22:7 | 2 issued, 1 granted

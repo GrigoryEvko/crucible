@@ -1,0 +1,24 @@
+// A planted grant file with a macro body and the body of a function template,
+// and no body that is no template.  The walk reads the template body at the
+// end of the parse, after each body of the unit.  The macro body issues
+// munlock, which the alias does not grant.
+#pragma once
+
+#include <fixy/atoms/Syscall.h>
+
+#include <sys/mman.h>
+
+#define CRUCIBLE_PLANT_UNLOCK(address) ::munlock(address, 1)
+
+namespace crucible::warden {
+
+template <class Length>
+int advise(Length length) noexcept {
+    return ::madvise(nullptr, length, MADV_NORMAL);
+}
+
+namespace sc = ::fixy::atom::syscall;
+
+using hardening_syscall_atoms = sc::grant_list<sc::per<sc::SyscallId::madvise>>;
+
+}  // namespace crucible::warden

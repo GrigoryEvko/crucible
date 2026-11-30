@@ -1,0 +1,6 @@
+// A unit that expands the macro of the grant file in a body that is no
+// template.  The walk reads this body before the template body of the grant
+// file.
+#include <crucible/warden/Hardening.h>
+
+int unlock_region() noexcept { return CRUCIBLE_PLANT_UNLOCK(nullptr); }
