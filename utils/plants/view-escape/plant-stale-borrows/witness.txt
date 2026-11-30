@@ -18,8 +18,9 @@
 # (75), a source of chunks (81), and a list of bytes (87).
 # The unit blocks has the blocks of an owner that a caller can move: the bytes
 # behind a pointer (93), an array of bytes in a class behind a pointer (99), the storage
-# at an address that is a number (105), an element of a list (111), and a walk of the
-# state of a list (117).  The unit pointer_arrays has an owner with an array of pointers
+# at an address that is a number (105), an element of a list (111), a walk of the
+# state of a list (117), and an array of std::byte in a class behind a pointer (148).
+# The unit pointer_arrays has an owner with an array of pointers
 # (24), and the rule quarantine gives its lines for the array.  In the unit
 # pointer_views a View names the pointers that an owner holds: a View of void* (25)
 # and of int* (31) after an assignment of a HeapArray, and the slots of a
@@ -256,11 +257,13 @@ finding blocks view-escape stale-borrow src/blocks.cpp:99:12 | borrow of blocks 
 finding blocks view-escape stale-borrow src/blocks.cpp:105:12 | borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
 finding blocks view-escape stale-borrow src/blocks.cpp:111:12 | borrow of store.log in event after a call of planted::change with store, which reaches a function with no body in this unit
 finding blocks view-escape stale-borrow src/blocks.cpp:117:16 | borrow of store in walk after a call of planted::change with store, which reaches a function with no body in this unit
+finding blocks view-escape stale-borrow src/blocks.cpp:148:12 | borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
 error blocks src/blocks.cpp:93 | this use reads a borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
 error blocks src/blocks.cpp:99 | this use reads a borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
 error blocks src/blocks.cpp:105 | this use reads a borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
 error blocks src/blocks.cpp:111 | this use reads a borrow of store.log in event after a call of planted::change with store, which reaches a function with no body in this unit
 error blocks src/blocks.cpp:117 | this use reads a borrow of store in walk after a call of planted::change with store, which reaches a function with no body in this unit
+error blocks src/blocks.cpp:148 | this use reads a borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
 
 compile pointer_arrays src/pointer_arrays.cpp
 flag pointer_arrays -freflection

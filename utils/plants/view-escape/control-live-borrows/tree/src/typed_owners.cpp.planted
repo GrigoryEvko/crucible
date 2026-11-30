@@ -75,3 +75,41 @@ int list_of_padded_events(ListHolder& holder) noexcept {
 }
 
 }  // namespace planted
+
+// An owner whose elements hold an array of an enumeration of the tree with the
+// name byte.  The enumeration is no std::byte, so the blocks of the owner are no
+// raw blocks, and no block holds the int of the result.
+namespace codes {
+
+enum class byte : unsigned char { zero, one };
+
+}  // namespace codes
+
+namespace foundation::core {
+
+struct CodeNode final {
+    FixedArray<::codes::byte, 64> codes{};
+};
+
+class[[= owns_its_storage{}]] CodeBlocks final {
+public:
+    int const& at(unsigned long position) const& noexcept;
+
+private:
+    HeapArray<CodeNode> nodes_{};
+    int count_ = 0;
+};
+
+}  // namespace foundation::core
+
+namespace planted {
+
+void change(::foundation::core::CodeBlocks& blocks) noexcept;
+
+int blocks_of_codes(::foundation::core::CodeBlocks& blocks) noexcept {
+    int const& value = blocks.at(0);
+    change(blocks);
+    return value;
+}
+
+}  // namespace planted

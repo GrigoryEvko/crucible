@@ -118,3 +118,34 @@ unsigned long walk_of_a_list(Store& store) noexcept {
 }
 
 }  // namespace planted
+
+// An array of std::byte in a class behind a pointer is a raw block, as an array
+// of unsigned char is.
+namespace foundation::core {
+
+struct ByteNode final {
+    FixedArray<std::byte, 64> bytes{};
+};
+
+class[[= owns_its_storage{}]] StdByteBlocks final {
+public:
+    int const& at(unsigned long position) const& noexcept;
+
+private:
+    HeapArray<ByteNode> nodes_{};
+    int count_ = 0;
+};
+
+}  // namespace foundation::core
+
+namespace planted {
+
+void change(::foundation::core::StdByteBlocks& blocks) noexcept;
+
+int std_byte_blocks(::foundation::core::StdByteBlocks& blocks) noexcept {
+    int const& value = blocks.at(0);
+    change(blocks);
+    return value;
+}
+
+}  // namespace planted

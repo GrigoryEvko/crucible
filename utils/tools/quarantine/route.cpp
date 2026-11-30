@@ -178,10 +178,12 @@ tree readable_class(tree type, TypeSet* set = nullptr) {
     return type;
 }
 
+// True for std::byte: an enumeration with the name byte at the scope of std.
+// An enumeration of the tree with the name byte is no such type.
 bool is_byte_enumeration(tree type) {
     return TREE_CODE(type) == ENUMERAL_TYPE && TYPE_NAME(type) != NULL_TREE && DECL_P(TYPE_NAME(type))
         && DECL_NAME(TYPE_NAME(type)) != NULL_TREE
-        && std::strcmp(IDENTIFIER_POINTER(DECL_NAME(TYPE_NAME(type))), "byte") == 0;
+        && std::strcmp(IDENTIFIER_POINTER(DECL_NAME(TYPE_NAME(type))), "byte") == 0 && is_std_scope(TYPE_NAME(type));
 }
 
 // True for void, a type of one byte and std::byte.

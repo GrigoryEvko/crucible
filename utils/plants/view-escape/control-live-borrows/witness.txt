@@ -7,7 +7,9 @@
 # and after reset(), and the end of a different array and of a different table.  The
 # unit blocks has a result that names a store, and not an
 # element of the list that the store holds.  The unit typed_owners has owners of the
-# base that keep their blocks and that hold no raw block.  In the unit inner_owners an
+# base that keep their blocks and that hold no raw block, also an owner whose elements
+# hold an array of an enumeration of the tree with the name byte, which is no
+# std::byte.  In the unit inner_owners an
 # owner leaves its wrapper and lives while a borrow of it is in use.  In the unit
 # constructs a construct at a pointer moves an owner into an object that lives on.
 # In the unit segments a SegmentList of Views keeps a borrow of an element across

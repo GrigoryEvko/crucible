@@ -21,6 +21,7 @@ admit std::move | a cast to an rvalue reference
 admit std::tuple | the tuple whose parts a door of std lends
 admit std::pair | the pair whose parts a door of std lends
 admit std::array | the array whose parts a door of std lends
+admit std::byte | the element of a raw block
 admit std::variant | the sum whose alternatives share storage
 admit std::get | the door of std that lends a part or an alternative
 admit std::in_place_index | the tag of the first alternative of a sum
