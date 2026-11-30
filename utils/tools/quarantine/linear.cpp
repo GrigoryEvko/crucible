@@ -7542,9 +7542,15 @@ void on_pre_genericize_linear(void* gcc_data, void*) {
         add_instance_folds(function);
     }
     // The fact of an accessor serves each caller in this unit, also when the
-    // rule does not read the body of the accessor here (the accessors).
-    if (linear_mode.checks_must_consume && can_be_accessor(function)) {
-        note_accessor_field(function);
+    // rule does not read the body of the accessor here (the accessors).  The
+    // questions of the event run in no check, so is_open_question of plugin.h
+    // keeps the count of the unread parts as it was.
+    if (linear_mode.checks_must_consume) {
+        static_cast<void>(is_open_question([function] {
+            if (can_be_accessor(function)) {
+                note_accessor_field(function);
+            }
+        }));
     }
     is_analyzed = false;
     std::size_t const deferred = deferred_findings.size();
@@ -7555,9 +7561,9 @@ void on_pre_genericize_linear(void* gcc_data, void*) {
     }
     // The fact of a callee serves each caller in this unit (the summaries).  It
     // takes an incomplete class as a class that can be a sum, so it needs no
-    // second reading.
+    // second reading, and its questions leave the count as it was.
     if (linear_mode.checks_must_consume) {
-        note_kept_references(function);
+        static_cast<void>(is_open_question([function] { note_kept_references(function); }));
     }
     // The walk of the findings takes the element folds of the function.
     if (is_analyzed) {
@@ -7685,7 +7691,10 @@ void on_folded_initializer(void* gcc_data, void*) {
     if (data->kind != PLUGIN_FOLDED_ELEMENT && data->kind != PLUGIN_FOLDED_ARRAY_ELEMENT) {
         return;
     }
-    tree moved = moved_linear_decl(data->original);
+    // The event runs in no check, so the question keeps the count of the
+    // unread parts as it was.
+    tree moved = NULL_TREE;
+    static_cast<void>(is_open_question([&moved, data] { moved = moved_linear_decl(data->original); }));
     if (moved == NULL_TREE) {
         return;
     }
