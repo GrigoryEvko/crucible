@@ -253,10 +253,12 @@ private:
     SchemaHash hash_{};
     Checked name_;
 
-    // The friend gives a Result of this class.  The class is incomplete
+    // The two friends give a Result of this class.  The class is incomplete
     // here, and Result checks its payload, so the result type is deduced.
     template <SchemaNameBoundary Tag>
-    friend auto sanitize_schema_name(SchemaHash hash, ::fixy::Tagged<SchemaNameParts, Tag> const& name) noexcept;
+    friend auto sanitize_schema_name(SchemaHash hash, ::fixy::Tagged<SchemaNameParts, Tag> name) noexcept;
+    template <SchemaNameBoundary Tag>
+    friend auto sanitize_schema_name(SchemaHash hash, ::fixy::Tagged<::fixy::TextView, Tag> name) noexcept;
     friend class ::crucible::testing::UncheckedSchemaNameDoor;
 };
 
@@ -336,27 +338,53 @@ using AddSchemaName = ::fixy::CallRef<void(SanitizedSchemaName const&) noexcept>
 // operator of PyTorch, which no caller joins.  The Sanitized name holds the
 // hash, so a table registers it only on the hash of this check.  The result is
 // a Result<SanitizedSchemaName, SchemaNameError>, and the type is deduced, as
-// in the friend declaration of the name.  Complexity: the length of the name.
+// in the friend declaration of the name.  The check is the validator
+// SchemaNameCheck, on the hash of the context.  Complexity: the length of the
+// name.
+struct SchemaNameCheck {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+
+    [[nodiscard]] static constexpr ::fixy::Result<SchemaNameParts, SchemaNameError> check(SchemaNameParts parts,
+                                                                                          SchemaHash hash) noexcept {
+        using Checked = ::fixy::Result<SchemaNameParts, SchemaNameError>;
+        const ::fixy::Option<SchemaNameError> refusal = schema_name_error(hash, parts);
+        return refusal.match([](SchemaNameError const& refused) noexcept { return Checked{::fixy::err(refused)}; },
+                             [parts] noexcept {
+                                 if (parts.holds_zero()) return Checked{::fixy::err(SchemaNameError::holds_zero)};
+                                 return Checked{parts};
+                             });
+    }
+
+    // A name of one text is a name with no overload.
+    [[nodiscard]] static constexpr ::fixy::Result<SchemaNameParts, SchemaNameError> check(::fixy::TextView name,
+                                                                                          SchemaHash hash) noexcept {
+        return check(SchemaNameParts{name}, hash);
+    }
+};
+
+// The checked parts borrow the characters of the boundary, so each door names
+// the Result of the validator and matches it.
 template <SchemaNameBoundary Tag>
-[[nodiscard]] inline auto sanitize_schema_name(SchemaHash hash,
-                                               ::fixy::Tagged<SchemaNameParts, Tag> const& name) noexcept {
+[[nodiscard]] inline auto sanitize_schema_name(SchemaHash hash, ::fixy::Tagged<SchemaNameParts, Tag> name) noexcept {
     using Sanitized = ::fixy::Result<SanitizedSchemaName, SchemaNameError>;
-    const SchemaNameParts parts = name.value();
-    const ::fixy::Option<SchemaNameError> refusal = schema_name_error(hash, parts);
-    return refusal.match(
-        [](SchemaNameError const& refused) noexcept { return Sanitized{::fixy::err(refused)}; },
-        [hash, parts] noexcept {
-            if (parts.holds_zero()) return Sanitized{::fixy::err(SchemaNameError::holds_zero)};
-            return Sanitized{SanitizedSchemaName{
-                hash, ::fixy::mint_tagged<Tag>(parts).template retag<::fixy::tags::source::Sanitized>()}};
-        });
+    const auto checked = ::fixy::validate<SchemaNameCheck>(std::move(name), hash);
+    return checked.match(
+        [hash](::fixy::Tagged<SchemaNameParts, ::fixy::tags::source::Sanitized> parts) noexcept {
+            return Sanitized{SanitizedSchemaName{hash, parts}};
+        },
+        [](SchemaNameError refused) noexcept { return Sanitized{::fixy::err(refused)}; });
 }
 
 // The same for a name of one text.
 template <SchemaNameBoundary Tag>
-[[nodiscard]] inline auto sanitize_schema_name(SchemaHash hash,
-                                               ::fixy::Tagged<::fixy::TextView, Tag> const& name) noexcept {
-    return sanitize_schema_name(hash, ::fixy::mint_tagged<Tag>(SchemaNameParts{name.value()}));
+[[nodiscard]] inline auto sanitize_schema_name(SchemaHash hash, ::fixy::Tagged<::fixy::TextView, Tag> name) noexcept {
+    using Sanitized = ::fixy::Result<SanitizedSchemaName, SchemaNameError>;
+    const auto checked = ::fixy::validate<SchemaNameCheck>(std::move(name), hash);
+    return checked.match(
+        [hash](::fixy::Tagged<SchemaNameParts, ::fixy::tags::source::Sanitized> parts) noexcept {
+            return Sanitized{SanitizedSchemaName{hash, parts}};
+        },
+        [](SchemaNameError refused) noexcept { return Sanitized{::fixy::err(refused)}; });
 }
 
 // The search of the name that a program reserves for a schema hash: the

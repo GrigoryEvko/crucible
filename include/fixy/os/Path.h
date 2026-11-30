@@ -5,9 +5,9 @@
 //
 // A path is a Tagged over a foundation::os::PathText of at most kPathBytes
 // characters, with a zero after the last one.  The tag is the whole
-// mechanism: a helper that opens a file demands Path<Sanitized>, and the
-// only way to hold one is to have run a predicate below, because the retag
-// catalog admits the edge and the value constructor of Tagged is private.
+// mechanism: a helper that opens a file demands Path<Sanitized>, and a
+// validator below gives one only after its predicate passes (validate of
+// fixy/Tagged.h).  The value constructor of Tagged is private.
 //
 // The predicates read a TextView, and they read only the characters.  They
 // open nothing and resolve no link, so a path that passes need not exist.
@@ -153,27 +153,63 @@ check_absolute_root_locked(::foundation::core::TextView candidate, ::foundation:
     return ::foundation::core::Unit{};
 }
 
+// The three validators of a path from a boundary (validate of fixy/Tagged.h).
+// Each one earns Sanitized and gives the path that its check read.
+//
+//   NoDotDotPath    check_no_dotdot of the characters of a path
+//   RootLockedPath  check_no_dotdot, then check_absolute_root_locked under the
+//                   anchor of the context
+//   PathOfText      check_no_dotdot of a text, then the copy of the text into
+//                   a path.  The check refuses a zero byte and a text longer
+//                   than the bound, so the copy cannot fail.
+struct NoDotDotPath {
+    using earned_tag = tags::source::Sanitized;
+    [[nodiscard]] static ::foundation::core::Result<::foundation::os::PathText<kPathBytes>, PathTraversalError>
+    check(::foundation::os::PathText<kPathBytes>&& path) noexcept {
+        CRUCIBLE_TRY(_, check_no_dotdot(path.c_text().view()));
+        return std::move(path);
+    }
+};
+
+struct RootLockedPath {
+    using earned_tag = tags::source::Sanitized;
+    [[nodiscard]] static ::foundation::core::Result<::foundation::os::PathText<kPathBytes>, PathTraversalError>
+    check(::foundation::os::PathText<kPathBytes>&& path, ::foundation::core::TextView root_anchor) noexcept {
+        ::foundation::core::TextView const candidate = path.c_text().view();
+        CRUCIBLE_TRY(_, check_no_dotdot(candidate));
+        CRUCIBLE_TRY(_, check_absolute_root_locked(candidate, root_anchor));
+        return std::move(path);
+    }
+};
+
+struct PathOfText {
+    using earned_tag = tags::source::Sanitized;
+    [[nodiscard]] static ::foundation::core::Result<::foundation::os::PathText<kPathBytes>, PathTraversalError>
+    check(::foundation::core::TextView text) noexcept {
+        CRUCIBLE_TRY(_, check_no_dotdot(text));
+        ::foundation::os::PathText<kPathBytes> characters{};
+        characters.append(text).expect("the check refused a zero byte and a text longer than the bound");
+        return characters;
+    }
+};
+
 // The path of tainted under the tag Sanitized, or the first refusal of
 // check_no_dotdot.
 template <typename From>
-    requires RetagAllowed<From, tags::source::Sanitized>
+    requires ValidatorEarnsFrom<NoDotDotPath, From>
 [[nodiscard]] inline ::foundation::core::Result<Path<tags::source::Sanitized>, PathTraversalError>
 sanitize_path_no_dotdot(Path<From>&& tainted) noexcept {
-    CRUCIBLE_TRY(_, check_no_dotdot(tainted.value().c_text().view()));
-    return std::move(tainted).template retag<tags::source::Sanitized>();
+    return validate<NoDotDotPath>(std::move(tainted));
 }
 
 // The path of tainted under the tag Sanitized, when it passes
 // check_no_dotdot and lies under root_anchor.  The dot-dot check runs first,
 // so a candidate with a ".." part gives DotDotComponent.
 template <typename From>
-    requires RetagAllowed<From, tags::source::Sanitized>
+    requires ValidatorEarnsFrom<RootLockedPath, From>
 [[nodiscard]] inline ::foundation::core::Result<Path<tags::source::Sanitized>, PathTraversalError>
 sanitize_path_root_locked(Path<From>&& tainted, ::foundation::core::TextView root_anchor) noexcept {
-    ::foundation::core::TextView const candidate = tainted.value().c_text().view();
-    CRUCIBLE_TRY(_, check_no_dotdot(candidate));
-    CRUCIBLE_TRY(_, check_absolute_root_locked(candidate, root_anchor));
-    return std::move(tainted).template retag<tags::source::Sanitized>();
+    return validate<RootLockedPath>(std::move(tainted), root_anchor);
 }
 
 }  // namespace fixy::sanitize::path_traversal
@@ -181,16 +217,11 @@ sanitize_path_root_locked(Path<From>&& tainted, ::foundation::core::TextView roo
 namespace fixy {
 
 // The path of a text from outside, under the tag Sanitized, or the first
-// refusal of check_no_dotdot.  The checks run on the text, so the copy into
-// the path cannot fail.  The tag External is the only tag that this entry
-// takes.  Complexity: linear in the size of the text.
+// refusal of check_no_dotdot (PathOfText).  The tag External is the only tag
+// that this entry takes.  Complexity: linear in the size of the text.
 [[nodiscard]] inline ::foundation::core::Result<Path<tags::source::Sanitized>, PathTraversalError>
-sanitize_path(Tagged<::foundation::core::TextView, tags::source::External> const& external_text) noexcept {
-    ::foundation::core::TextView const text = external_text.value();
-    CRUCIBLE_TRY(_, sanitize::path_traversal::check_no_dotdot(text));
-    ::foundation::os::PathText<kPathBytes> characters{};
-    characters.append(text).expect("the check refused a zero byte and a text longer than the bound");
-    return retag<tags::source::Sanitized>(mint_tagged<tags::source::External>(std::move(characters)));
+sanitize_path(Tagged<::foundation::core::TextView, tags::source::External> external_text) noexcept {
+    return validate<sanitize::path_traversal::PathOfText>(std::move(external_text));
 }
 
 }  // namespace fixy

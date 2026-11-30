@@ -156,7 +156,14 @@ static void test_name_past_the_bound_is_refused() {
     CRUCIBLE_TEST_ASSERT(kTest, longest.append('a').is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, !t.insert(alloc_cap(), NZ(12), longest.view(), "f", 2));
     CRUCIBLE_TEST_ASSERT(kTest, !t.insert(alloc_cap(), NZ(13), "f.py", longest.view(), 3));
-    CRUCIBLE_TEST_ASSERT(kTest, t.size() == 1 && t.has(H(11)) && !t.has(H(12)) && !t.has(H(13)));
+    // The validator of a name from outside refuses the same names.
+    CRUCIBLE_TEST_ASSERT(kTest, !t.insert(alloc_cap(), NZ(14), ::fixy::mint_tagged<source::External>(longest.view()),
+                                          ::fixy::mint_tagged<source::External>(::fixy::TextView{"f"}), 4));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         !t.insert(alloc_cap(), NZ(15), ::fixy::mint_tagged<source::External>(::fixy::TextView{"f"}),
+                                   ::fixy::mint_tagged<source::External>(longest.view()), 5));
+    CRUCIBLE_TEST_ASSERT(kTest, t.size() == 1 && t.has(H(11)) && !t.has(H(12)) && !t.has(H(13)) && !t.has(H(14))
+                                    && !t.has(H(15)));
     ::fixy::check::pass(kTest, "  test_name_bound:                PASSED\n");
 }
 

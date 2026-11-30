@@ -103,16 +103,46 @@ struct CallSiteTable {
         return false;
     }
 
-    // These overloads strip the incoming tag and forward. The table only
-    // ever prints these names in diagnostics and never opens them as paths
-    // or passes them to a shell, so the tag records where a name came from
-    // rather than gating what may be done with it.
+    // The refusal of a name from outside the process.
+    enum class NameRefusal : uint8_t {
+        // The name holds more than MAX_NAME_CHARS characters.
+        too_long,
+    };
+
+    // The validator of a name from outside the process: a name of at most
+    // MAX_NAME_CHARS characters, which the table keeps.  The table prints a
+    // name in a report and never opens it as a path or gives it to a shell, so
+    // no other byte of a name is a risk here.
+    struct NameCheck {
+        using earned_tag = ::fixy::tags::source::Sanitized;
+        [[nodiscard]] static constexpr ::fixy::Result<::fixy::TextView, NameRefusal>
+        check(::fixy::TextView name) noexcept {
+            if (name.size() > MAX_NAME_CHARS) return ::fixy::err(NameRefusal::too_long);
+            return name;
+        }
+    };
+
+    // Each External name passes NameCheck, and an internal name gives up its
+    // tag.  A refused name gives false, as a name past the bound of the
+    // insert of two texts does.
     using ExternalName = ::fixy::Tagged<::fixy::TextView, ::fixy::tags::source::External>;
     using InternalName = ::fixy::Tagged<::fixy::TextView, ::fixy::tags::source::FromInternal>;
 
     [[nodiscard]] bool insert(::foundation::effects::Alloc alloc, NonZeroHash hash_nz, ExternalName filename,
                               ExternalName funcname, int32_t lineno) {
-        return insert(alloc, hash_nz, filename.value(), funcname.value(), lineno);
+        using CheckedName = ::fixy::Tagged<::fixy::TextView, ::fixy::tags::source::Sanitized>;
+        return ::fixy::validate<NameCheck>(std::move(filename))
+            .match(
+                [this, alloc, hash_nz, &funcname, lineno](CheckedName checked_filename) {
+                    return ::fixy::validate<NameCheck>(std::move(funcname))
+                        .match(
+                            [this, alloc, hash_nz, &checked_filename, lineno](CheckedName checked_funcname) {
+                                return insert(alloc, hash_nz, checked_filename.value(), checked_funcname.value(),
+                                              lineno);
+                            },
+                            [](NameRefusal) noexcept { return false; });
+                },
+                [](NameRefusal) noexcept { return false; });
     }
 
     [[nodiscard]] bool insert(::foundation::effects::Alloc alloc, NonZeroHash hash_nz, InternalName filename,

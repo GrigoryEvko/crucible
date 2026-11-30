@@ -83,9 +83,9 @@ struct IntegrityWrappedMessage {
 template <typename Payload>
 using IntegrityOwnedPayload = ::fixy::Linear<Payload>;
 
-// IntegrityVerified is an earned tag.  unwrap reaches it by the retag from
-// External, the edge whose discharge is the receiver recomputing the hash
-// and matching the one on the wire.
+// IntegrityVerified is an earned tag.  unwrap reaches it through the validator
+// PayloadHashMatches, whose check computes the hash again at the receiver and
+// compares it with the hash on the wire.
 template <typename Payload>
 using IntegrityVerifiedPayload =
     ::fixy::Tagged<IntegrityOwnedPayload<Payload>, ::fixy::tags::source::IntegrityVerified>;
@@ -371,24 +371,35 @@ wrap(Payload payload) noexcept(std::is_nothrow_move_constructible_v<Payload>) {
     };
 }
 
-// The hash of the payload must be the hash of the message.  A payload whose
-// hash is zero has no admitted hash, so it gives ZeroHash.  A refused message
-// ends its payload at the drop door, because no caller can verify it.
+// The validator of a payload from the wire: the hash of its bytes is the hash
+// of its message.  A payload whose hash is zero has no admitted hash, so it
+// gives ZeroHash.  A refused payload ends at its drop door, because no caller
+// can verify it.
+template <ByteContiguousPayload Payload>
+struct PayloadHashMatches {
+    using earned_tag = ::fixy::tags::source::IntegrityVerified;
+    [[nodiscard]] static ::fixy::Result<IntegrityOwnedPayload<Payload>, IntegrityError>
+    check(IntegrityOwnedPayload<Payload>&& payload, IntegrityHash const& expected) noexcept {
+        std::uint64_t const actual = xxhash64_raw(detail::payload_bytes(payload.peek()));
+        if (actual == 0) {
+            drop(std::move(payload));
+            return ::fixy::err(IntegrityError::ZeroHash);
+        }
+        if (actual != expected.value()) {
+            drop(std::move(payload));
+            return ::fixy::err(IntegrityError::HashMismatch);
+        }
+        return std::move(payload);
+    }
+};
+
+// The payload of a message under IntegrityVerified, when the hash of its bytes
+// is the hash of the message (PayloadHashMatches).
 template <ByteContiguousPayload Payload>
 [[nodiscard]] inline ::fixy::Result<IntegrityVerifiedPayload<Payload>, IntegrityError>
-unwrap(IntegrityWrappedMessage<IntegrityOwnedPayload<Payload>> message) noexcept(
-    std::is_nothrow_move_constructible_v<Payload>) {
-    std::uint64_t const actual = xxhash64_raw(detail::payload_bytes(message.payload.peek()));
-    if (actual == 0) {
-        drop(std::move(message.payload));
-        return ::fixy::err(IntegrityError::ZeroHash);
-    }
-    if (actual != message.hash.value()) {
-        drop(std::move(message.payload));
-        return ::fixy::err(IntegrityError::HashMismatch);
-    }
-    return ::fixy::mint_tagged<::fixy::tags::source::External>(std::move(message.payload))
-        .template retag<::fixy::tags::source::IntegrityVerified>();
+unwrap(IntegrityWrappedMessage<IntegrityOwnedPayload<Payload>> message) noexcept {
+    return ::fixy::validate<PayloadHashMatches<Payload>>(
+        ::fixy::mint_tagged<::fixy::tags::source::External>(std::move(message.payload)), message.hash);
 }
 
 }  // namespace crucible::cntp

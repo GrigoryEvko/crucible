@@ -109,6 +109,12 @@ int main() {
     CRUCIBLE_TEST_ASSERT(test, classify_kernel(SchemaHash{0ULL}) == CKernelId::OPAQUE);
     CRUCIBLE_TEST_ASSERT(test, classify_kernel(SchemaHash{UINT64_MAX}) == CKernelId::OPAQUE);
 
+    // The validator of a hash from outside refuses zero, the sentinel of no
+    // schema, so the sentinel classifies to no kernel after the call too.
+    CRUCIBLE_TEST_ASSERT(test,
+                         !register_schema_hash(kVigilForeground, external_hash(SchemaHash{0ULL}), CKernelId::GEMM_MM));
+    CRUCIBLE_TEST_ASSERT(test, classify_kernel(SchemaHash{0ULL}) == CKernelId::OPAQUE);
+
     // Lookup is a binary search, so the two values that fall outside the
     // registered range on either side are the interesting misses.
     CRUCIBLE_TEST_ASSERT(test, classify_kernel(SchemaHash{0x0001ULL}) == CKernelId::OPAQUE);

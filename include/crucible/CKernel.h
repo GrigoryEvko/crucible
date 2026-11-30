@@ -256,22 +256,44 @@ CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline CKernelTableSingleton global_ckernel_
     return ::fixy::mint_tagged<::fixy::tags::source::Singleton>(&table);
 }
 
-// False when the table is sealed, before the view or before the write, and
-// then nothing is registered.
+// The refusal of a schema hash from outside the process.
+enum class SchemaHashRefusal : uint8_t {
+    // The hash is zero, the sentinel of no schema.
+    zero_hash,
+};
+
+// The validator of a schema hash from outside the process: a hash other than
+// zero.  The table keys on the hash, and classify of the sentinel of no schema
+// must find no kernel.
+struct SchemaHashCheck {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard]] static constexpr ::fixy::Result<SchemaHash, SchemaHashRefusal> check(SchemaHash hash) noexcept {
+        if (hash.raw() == 0) return ::fixy::err(SchemaHashRefusal::zero_hash);
+        return hash;
+    }
+};
+
+// False when SchemaHashCheck refuses the hash, or when the table is sealed,
+// before the view or before the write.  Then nothing is registered.
 [[nodiscard]] inline bool register_schema_hash(VigilFgCtx const& fg,
                                                ::fixy::Tagged<SchemaHash, ::fixy::tags::source::External> schema_hash,
                                                CKernelId id) {
-    CKernelTable& table = *global_ckernel_table().value();
-    return table.mint_mutable_view(fg).match(
-        [&fg, &table, schema_hash, id](CKernelTable::MutableView view) {
-            return table.try_enter_write_section(fg).match(
-                [&table, &view, schema_hash, id](WriteSection<CKernelTable> section) {
-                    table.register_op(section, view, schema_hash.value(), id);
-                    return true;
-                },
-                [] { return false; });
-        },
-        [] { return false; });
+    return ::fixy::validate<SchemaHashCheck>(std::move(schema_hash))
+        .match(
+            [&fg, id](::fixy::Tagged<SchemaHash, ::fixy::tags::source::Sanitized> checked) {
+                CKernelTable& table = *global_ckernel_table().value();
+                return table.mint_mutable_view(fg).match(
+                    [&fg, &table, checked, id](CKernelTable::MutableView view) {
+                        return table.try_enter_write_section(fg).match(
+                            [&table, &view, checked, id](WriteSection<CKernelTable> section) {
+                                table.register_op(section, view, checked.value(), id);
+                                return true;
+                            },
+                            [] { return false; });
+                    },
+                    [] { return false; });
+            },
+            [](SchemaHashRefusal) noexcept { return false; });
 }
 
 // ---------------------------------------------------------------------

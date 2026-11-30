@@ -2616,7 +2616,7 @@ fixy_test(test_path)
 fixy_neg_compile_test(neg_path_sanitize_unadmitted_source
   "no matching function for call to .sanitize_path_no_dotdot\\("
   "constraints not satisfied"
-  "required for the satisfaction of .RetagAllowed<From, fixy::tags::source::Sanitized>. \\[with From = fixy::tags::source::CipherPath\\]"
+  "required for the satisfaction of .RetagAllowed<From, typename V::earned_tag>. \\[with From = fixy::tags::source::CipherPath; V = fixy::sanitize::path_traversal::NoDotDotPath\\]"
   "no operand of the disjunction is satisfied")
 
 # A Sanitized tag is the proof a predicate ran, so it cannot be minted

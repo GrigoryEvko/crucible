@@ -8,6 +8,17 @@ namespace {
 
 using ::fixy::TextView;
 
+// The value that a parser admitted, with no tag.  Each parser is the check of
+// a validator of its text (validate of fixy/Tagged.h), and the tag Sanitized
+// of its result names only the door that the text passed.
+template <class Value>
+[[nodiscard]] ::fixy::Result<Value, NicTelemetryError> admitted_(
+    ::fixy::Result<::fixy::Tagged<Value, ::fixy::tags::source::Sanitized>, NicTelemetryError>&& checked) noexcept {
+    return std::move(checked).map([](::fixy::Tagged<Value, ::fixy::tags::source::Sanitized> admitted) noexcept {
+        return std::move(admitted).into();
+    });
+}
+
 // A telemetry line is a key and a value at the two sides of a colon, an
 // equals sign or a space, in that order of choice.
 [[nodiscard]] constexpr text::Field split_key_value(TextView line) noexcept { return text::split_field(line, ":= "); }
@@ -47,10 +58,9 @@ template <typename T>
     return 0;
 }
 
-}  // namespace
-
-::fixy::Result<DeclaredNetdevCounters, NicTelemetryError> parse_netdev_counters(ExternalTelemetryText text) noexcept {
-    TextView input = text.value();
+// The parser of the counters of a network device: it refuses an empty text
+// and a text with no counter that it names.
+[[nodiscard]] ::fixy::Result<DeclaredNetdevCounters, NicTelemetryError> parse_netdev_text_(TextView input) noexcept {
     if (text::trim(input).size() == 0) {
         return ::fixy::err(NicTelemetryError::EmptyInput);
     }
@@ -91,8 +101,9 @@ template <typename T>
     return declare_netdev_counters(counters);
 }
 
-::fixy::Result<DeclaredQdiscBacklog, NicTelemetryError> parse_qdisc_backlog(ExternalTelemetryText text) noexcept {
-    TextView input = text.value();
+// The parser of the backlog of a queueing discipline: it refuses an empty text
+// and a text with no field that it names.
+[[nodiscard]] ::fixy::Result<DeclaredQdiscBacklog, NicTelemetryError> parse_qdisc_text_(TextView input) noexcept {
     if (text::trim(input).size() == 0) {
         return ::fixy::err(NicTelemetryError::EmptyInput);
     }
@@ -120,8 +131,9 @@ template <typename T>
     return declare_qdisc_backlog(backlog);
 }
 
-::fixy::Result<DeclaredSysctlSnapshot, NicTelemetryError> parse_sysctl_snapshot(ExternalTelemetryText text) noexcept {
-    TextView input = text.value();
+// The parser of a snapshot of the sysctl values: it refuses an empty text and
+// a text with no value that it names.
+[[nodiscard]] ::fixy::Result<DeclaredSysctlSnapshot, NicTelemetryError> parse_sysctl_text_(TextView input) noexcept {
     if (text::trim(input).size() == 0) {
         return ::fixy::err(NicTelemetryError::EmptyInput);
     }
@@ -165,6 +177,44 @@ template <typename T>
         return ::fixy::err(NicTelemetryError::MissingRequiredField);
     }
     return declare_sysctl_snapshot(snapshot);
+}
+
+// The three parsers as the validators of the text of a counter source.  A
+// text comes from the kernel or a tool, never from this process, so a parser
+// reads it only as the check of its validator.
+struct NetdevCountersText {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard]] static ::fixy::Result<DeclaredNetdevCounters, NicTelemetryError> check(TextView input) noexcept {
+        return parse_netdev_text_(input);
+    }
+};
+
+struct QdiscBacklogText {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard]] static ::fixy::Result<DeclaredQdiscBacklog, NicTelemetryError> check(TextView input) noexcept {
+        return parse_qdisc_text_(input);
+    }
+};
+
+struct SysctlSnapshotText {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard]] static ::fixy::Result<DeclaredSysctlSnapshot, NicTelemetryError> check(TextView input) noexcept {
+        return parse_sysctl_text_(input);
+    }
+};
+
+}  // namespace
+
+::fixy::Result<DeclaredNetdevCounters, NicTelemetryError> parse_netdev_counters(ExternalTelemetryText text) noexcept {
+    return admitted_(::fixy::validate<NetdevCountersText>(std::move(text)));
+}
+
+::fixy::Result<DeclaredQdiscBacklog, NicTelemetryError> parse_qdisc_backlog(ExternalTelemetryText text) noexcept {
+    return admitted_(::fixy::validate<QdiscBacklogText>(std::move(text)));
+}
+
+::fixy::Result<DeclaredSysctlSnapshot, NicTelemetryError> parse_sysctl_snapshot(ExternalTelemetryText text) noexcept {
+    return admitted_(::fixy::validate<SysctlSnapshotText>(std::move(text)));
 }
 
 }  // namespace crucible::topology

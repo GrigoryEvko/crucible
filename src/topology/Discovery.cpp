@@ -8,6 +8,17 @@ namespace {
 
 using ::fixy::TextView;
 
+// The value that a parser admitted, with no tag.  Each parser is the check of
+// a validator of its text (validate of fixy/Tagged.h), and the tag Sanitized
+// of its result names only the door that the text passed.
+template <class Value>
+[[nodiscard]] ::fixy::Result<Value, DiscoveryError>
+admitted_(::fixy::Result<::fixy::Tagged<Value, ::fixy::tags::source::Sanitized>, DiscoveryError>&& checked) noexcept {
+    return std::move(checked).map([](::fixy::Tagged<Value, ::fixy::tags::source::Sanitized> admitted) noexcept {
+        return std::move(admitted).into();
+    });
+}
+
 // A record line of a discovery tool is a key, a colon or a tab, and a value.
 [[nodiscard]] constexpr text::Field split_key_value(TextView line) noexcept { return text::split_field(line, ":\t"); }
 
@@ -90,11 +101,10 @@ flush_lspci_record(DiscoverySnapshot<MaxNodes, MaxEdges>& snapshot, TextView slo
             []() noexcept -> Flushed { return ::fixy::Unit{}; });
 }
 
-}  // namespace
-
-::fixy::Result<DiscoverySourceStatus, DiscoveryError>
-parse_lspci_vmm_tree(ExternalDiscoveryText text, DefaultDiscoverySnapshot& snapshot) noexcept {
-    TextView input = text.value();
+// The parser of the lspci tree: it refuses an empty text, and it adds to the
+// snapshot a node for each record that a fact keeps.
+[[nodiscard]] CRUCIBLE_NOINLINE ::fixy::Result<DiscoverySourceStatus, DiscoveryError>
+parse_lspci_text_(TextView input, DefaultDiscoverySnapshot& snapshot) noexcept {
     if (text::trim(input).size() == 0) {
         return ::fixy::err(DiscoveryError::EmptyInput);
     }
@@ -136,12 +146,13 @@ parse_lspci_vmm_tree(ExternalDiscoveryText text, DefaultDiscoverySnapshot& snaps
     return status;
 }
 
-::fixy::Result<DiscoverySourceStatus, DiscoveryError>
-parse_ethtool_info(ExternalDiscoveryText text, DefaultDiscoverySnapshot& snapshot, std::uint16_t node_index) noexcept {
+// The parser of the information of ethtool: it refuses a node index past the
+// snapshot and an empty text, and it keeps each field in the fact of the node.
+[[nodiscard]] CRUCIBLE_NOINLINE ::fixy::Result<DiscoverySourceStatus, DiscoveryError>
+parse_ethtool_info_text_(TextView input, DefaultDiscoverySnapshot& snapshot, std::uint16_t node_index) noexcept {
     if (node_index >= snapshot.node_count()) {
         return ::fixy::err(DiscoveryError::InvalidNodeIndex);
     }
-    TextView input = text.value();
     if (text::trim(input).size() == 0) {
         return ::fixy::err(DiscoveryError::EmptyInput);
     }
@@ -192,9 +203,10 @@ parse_ethtool_info(ExternalDiscoveryText text, DefaultDiscoverySnapshot& snapsho
     return status;
 }
 
-::fixy::Result<::fixy::Bits<cog::NicFeature>, DiscoveryError>
-parse_ethtool_features(ExternalDiscoveryText text) noexcept {
-    TextView input = text.value();
+// The parser of the features of ethtool: it refuses an empty text, and it
+// gives the set of the features that the text turns on.
+[[nodiscard]] CRUCIBLE_NOINLINE ::fixy::Result<::fixy::Bits<cog::NicFeature>, DiscoveryError>
+parse_ethtool_features_text_(TextView input) noexcept {
     if (text::trim(input).size() == 0) {
         return ::fixy::err(DiscoveryError::EmptyInput);
     }
@@ -221,9 +233,11 @@ parse_ethtool_features(ExternalDiscoveryText text) noexcept {
     return bits;
 }
 
-::fixy::Result<DiscoverySourceStatus, DiscoveryError>
-parse_lldp_neighbors(ExternalDiscoveryText text, DefaultDiscoverySnapshot& snapshot) noexcept {
-    TextView input = text.value();
+// The parser of the LLDP neighbors: it refuses an empty text and a snapshot
+// with no node, and it adds a node and an edge for each neighbor that a fact
+// keeps.
+[[nodiscard]] CRUCIBLE_NOINLINE ::fixy::Result<DiscoverySourceStatus, DiscoveryError>
+parse_lldp_text_(TextView input, DefaultDiscoverySnapshot& snapshot) noexcept {
     if (text::trim(input).size() == 0) {
         return ::fixy::err(DiscoveryError::EmptyInput);
     }
@@ -299,6 +313,64 @@ parse_lldp_neighbors(ExternalDiscoveryText text, DefaultDiscoverySnapshot& snaps
     };
     static_cast<void>(snapshot.record(status));
     return status;
+}
+
+// The four parsers as the validators of the text of a tool.  A text comes
+// from a tool or a peer, never from this process, so a parser reads it only
+// as the check of its validator.  Each parser body stays out of line
+// (CRUCIBLE_NOINLINE): a copy inlined through validate gives a false
+// maybe-uninitialized warning in the ThreadSanitizer build of GCC 16.
+struct LspciTreeText {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard]] static ::fixy::Result<DiscoverySourceStatus, DiscoveryError>
+    check(TextView input, DefaultDiscoverySnapshot& snapshot) noexcept {
+        return parse_lspci_text_(input, snapshot);
+    }
+};
+
+struct EthtoolInfoText {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard]] static ::fixy::Result<DiscoverySourceStatus, DiscoveryError>
+    check(TextView input, DefaultDiscoverySnapshot& snapshot, std::uint16_t node_index) noexcept {
+        return parse_ethtool_info_text_(input, snapshot, node_index);
+    }
+};
+
+struct EthtoolFeaturesText {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard]] static ::fixy::Result<::fixy::Bits<cog::NicFeature>, DiscoveryError> check(TextView input) noexcept {
+        return parse_ethtool_features_text_(input);
+    }
+};
+
+struct LldpNeighborsText {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard]] static ::fixy::Result<DiscoverySourceStatus, DiscoveryError>
+    check(TextView input, DefaultDiscoverySnapshot& snapshot) noexcept {
+        return parse_lldp_text_(input, snapshot);
+    }
+};
+
+}  // namespace
+
+::fixy::Result<DiscoverySourceStatus, DiscoveryError>
+parse_lspci_vmm_tree(ExternalDiscoveryText text, DefaultDiscoverySnapshot& snapshot) noexcept {
+    return admitted_(::fixy::validate<LspciTreeText>(std::move(text), snapshot));
+}
+
+::fixy::Result<DiscoverySourceStatus, DiscoveryError>
+parse_ethtool_info(ExternalDiscoveryText text, DefaultDiscoverySnapshot& snapshot, std::uint16_t node_index) noexcept {
+    return admitted_(::fixy::validate<EthtoolInfoText>(std::move(text), snapshot, node_index));
+}
+
+::fixy::Result<::fixy::Bits<cog::NicFeature>, DiscoveryError>
+parse_ethtool_features(ExternalDiscoveryText text) noexcept {
+    return admitted_(::fixy::validate<EthtoolFeaturesText>(std::move(text)));
+}
+
+::fixy::Result<DiscoverySourceStatus, DiscoveryError>
+parse_lldp_neighbors(ExternalDiscoveryText text, DefaultDiscoverySnapshot& snapshot) noexcept {
+    return admitted_(::fixy::validate<LldpNeighborsText>(std::move(text), snapshot));
 }
 
 }  // namespace crucible::topology

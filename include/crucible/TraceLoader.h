@@ -1194,15 +1194,23 @@ load_trace_(Ctx const& io, ::fixy::Path<::fixy::tags::source::Sanitized> const& 
     // A name with a hash that the program reserves for a different name would
     // sit on the hash before the internal name of the program, whose
     // registration then ends the process at the collision.  So the load
-    // refuses such a trace before it registers a name.
+    // refuses such a trace before it registers a name.  The check of the image
+    // ran the validator of a schema name on each name, so each name passes it
+    // here too, and the search reads the name that the validator gives.
     const bool has_reserved_name = [&checked, &reserve] noexcept {
         ::fixy::View<std::byte const> rest = checked.names();
         for (uint32_t index = 0; index < checked.num_names(); ++index) {
             const detail::TraceName entry =
                 detail::take_trace_name_(rest).expect("the checked image holds each name of its count");
-            if (reserve.is_reserved_for_other_name(entry.hash,
-                                                   SchemaNameParts{detail::trace_name_text_(entry).value()}))
-                return true;
+            const bool is_reserved_for_other =
+                ::fixy::validate<SchemaNameCheck>(detail::trace_name_text_(entry), entry.hash)
+                    .match(
+                        [&reserve,
+                         &entry](::fixy::Tagged<SchemaNameParts, ::fixy::tags::source::Sanitized> name) noexcept {
+                            return reserve.is_reserved_for_other_name(entry.hash, name.value());
+                        },
+                        [](SchemaNameError) noexcept { return false; });
+            if (is_reserved_for_other) return true;
         }
         return false;
     }();

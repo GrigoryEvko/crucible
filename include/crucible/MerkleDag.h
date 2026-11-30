@@ -154,19 +154,18 @@ template <std::size_t MaxLive>
 // unreportable by construction. Forwarding is what places this name on the
 // side of the comparison that has callers.
 //
-// What stays here is the precondition, which the reference deliberately does
-// not carry: the reference is also the fallback the vector routine takes
-// after its own screen, and re-checking ndim on that path would charge the
-// check twice for a value the caller already vouched for.
+// The rank of a descriptor is a TensorRank, which only a checked count of at
+// most kMaxTensorNDim builds, so the type holds the bound of each loop of the
+// reference, and the descriptor is read only through the validator of the
+// reference.
 [[nodiscard]] constexpr ::fixy::Saturated<uint64_t> compute_storage_nbytes(ExternalTensorMeta meta) {
-    CRUCIBLE_PRE(::foundation::decide::in_range<std::uint8_t>(meta.value().ndim, std::uint8_t{0}, std::uint8_t{8}));
-    return detail::compute_storage_nbytes_scalar(meta);
+    return detail::compute_storage_nbytes_scalar(std::move(meta));
 }
 
 [[nodiscard]] constexpr ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
 compute_storage_nbytes_det(ExternalTensorMeta meta) {
     return ::fixy::mint_band<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>>(
-        compute_storage_nbytes(meta));
+        compute_storage_nbytes(std::move(meta)));
 }
 
 // The frame of one DAG arena, and an object and a run that it makes, with the

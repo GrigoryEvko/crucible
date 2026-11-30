@@ -64,11 +64,13 @@ template <class T>
 // forwards to a non-constexpr one is only constexpr until someone evaluates
 // it. Nothing here is outside the constant-evaluation subset: the checked
 // arithmetic of the base is constexpr.
+//
+// A descriptor comes from outside the process, so the two routines read it
+// only as the check of a validator (validate of fixy/Tagged.h), below.
 
 [[nodiscard, gnu::const]] CRUCIBLE_INLINE constexpr ::fixy::Saturated<uint64_t>
-compute_storage_nbytes_scalar(ExternalTensorMeta meta) noexcept {
+measure_storage_scalar_(const TensorMeta& raw) noexcept {
     using Sat = ::fixy::Saturated<uint64_t>;
-    const TensorMeta& raw = meta.value();
     if (raw.ndim == 0) {
         return Sat::exact(element_size(raw.dtype).raw());
     }
@@ -119,20 +121,12 @@ compute_storage_nbytes_scalar(ExternalTensorMeta meta) noexcept {
     return Sat::exact(total_bytes);
 }
 
-[[nodiscard, gnu::const]]
-CRUCIBLE_INLINE ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
-compute_storage_nbytes_scalar_det(ExternalTensorMeta meta) noexcept {
-    return ::fixy::mint_band<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>>(
-        compute_storage_nbytes_scalar(meta));
-}
-
 // The screen leans one way. Answering false for an input that would in fact
 // have been safe costs a fall back to the scalar routine. Answering true for
 // an input that is not safe is a defect.
 
-[[nodiscard, gnu::pure]] CRUCIBLE_INLINE bool storage_nbytes_simd_safe_(ExternalTensorMeta meta) noexcept {
+[[nodiscard, gnu::pure]] CRUCIBLE_INLINE bool is_storage_simd_safe_(const TensorMeta& raw) noexcept {
     using ::foundation::simd::i64x8;
-    const TensorMeta& raw = meta.value();
 
     // The descriptor is aligned for its element type and no further, so the
     // load must not assume vector alignment.
@@ -169,9 +163,8 @@ compute_storage_nbytes_scalar_det(ExternalTensorMeta meta) noexcept {
 }
 
 [[nodiscard, gnu::pure]] CRUCIBLE_INLINE ::fixy::Saturated<uint64_t>
-compute_storage_nbytes_simd(ExternalTensorMeta meta) noexcept {
+measure_storage_simd_(const TensorMeta& raw) noexcept {
     using Sat = ::fixy::Saturated<uint64_t>;
-    const TensorMeta& raw = meta.value();
     if (raw.ndim == 0) {
         return Sat::exact(element_size(raw.dtype).raw());
     }
@@ -189,8 +182,8 @@ compute_storage_nbytes_simd(ExternalTensorMeta meta) noexcept {
         return Sat::exact(uint64_t{0});
     }
 
-    if (!storage_nbytes_simd_safe_(meta)) [[unlikely]] {
-        return compute_storage_nbytes_scalar(meta);
+    if (!is_storage_simd_safe_(raw)) [[unlikely]] {
+        return measure_storage_scalar_(raw);
     }
 
     // The screen above is what licenses this unchecked multiply: each live
@@ -237,11 +230,50 @@ compute_storage_nbytes_simd(ExternalTensorMeta meta) noexcept {
     return Sat::exact(total_bytes);
 }
 
+// The two validators of a descriptor from outside for its storage span.  Each
+// descriptor has a span, and a span past the largest count of 64 bits
+// saturates, so each check admits each descriptor and gives its span under
+// Sanitized.  The scalar check is the reference, and the vector check screens
+// its input and falls back to the scalar routine.
+struct ScalarStorageSpan {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard, gnu::const]] CRUCIBLE_INLINE static constexpr ::fixy::Saturated<uint64_t>
+    check(const TensorMeta& raw) noexcept {
+        return measure_storage_scalar_(raw);
+    }
+};
+
+struct SimdStorageSpan {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard, gnu::pure]] CRUCIBLE_INLINE static ::fixy::Saturated<uint64_t> check(const TensorMeta& raw) noexcept {
+        return measure_storage_simd_(raw);
+    }
+};
+
+// The span of the storage of a descriptor from outside, through each
+// validator, with and without the DetSafe band of a pure computation.
+[[nodiscard, gnu::const]] CRUCIBLE_INLINE constexpr ::fixy::Saturated<uint64_t>
+compute_storage_nbytes_scalar(ExternalTensorMeta meta) noexcept {
+    return ::fixy::validate<ScalarStorageSpan>(std::move(meta)).into();
+}
+
+[[nodiscard, gnu::const]]
+CRUCIBLE_INLINE ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
+compute_storage_nbytes_scalar_det(ExternalTensorMeta meta) noexcept {
+    return ::fixy::mint_band<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>>(
+        compute_storage_nbytes_scalar(std::move(meta)));
+}
+
+[[nodiscard, gnu::pure]] CRUCIBLE_INLINE ::fixy::Saturated<uint64_t>
+compute_storage_nbytes_simd(ExternalTensorMeta meta) noexcept {
+    return ::fixy::validate<SimdStorageSpan>(std::move(meta)).into();
+}
+
 [[nodiscard, gnu::pure]]
 CRUCIBLE_INLINE ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
 compute_storage_nbytes_simd_det(ExternalTensorMeta meta) noexcept {
     return ::fixy::mint_band<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>>(
-        compute_storage_nbytes_simd(meta));
+        compute_storage_nbytes_simd(std::move(meta)));
 }
 
 }  // namespace crucible::detail

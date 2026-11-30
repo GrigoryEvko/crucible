@@ -91,8 +91,17 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 static constexpr CdagFormatVersion CDAG_VERSION =
     ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{20});
 
+// The validator of the version word of an image: the version of this build.
+struct CdagVersionCheck {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard]] static constexpr ::fixy::Result<uint32_t, LoadError> check(uint32_t version) noexcept {
+        if (version != CDAG_VERSION.value()) return ::fixy::err(LoadError::version_mismatch);
+        return version;
+    }
+};
+
 [[nodiscard]] constexpr bool cdag_version_matches(ExternalCdagVersion disk_version) noexcept {
-    return disk_version.value() == CDAG_VERSION.value();
+    return ::fixy::validate<CdagVersionCheck>(std::move(disk_version)).is_ok();
 }
 
 // Ceilings on the counts a header may declare, an order of magnitude above
