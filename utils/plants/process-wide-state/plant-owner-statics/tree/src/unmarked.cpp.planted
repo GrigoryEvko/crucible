@@ -1,0 +1,16 @@
+// An object of a file of the libraries that holds an owner of the base with an
+// end, with no marker CRUCIBLE_PROCESS_WIDE.  The rule gives the line of the
+// kind loan-key-static, and the line of the kind unmarked-static.
+#include <foundation/core/Ref.h>
+#include <foundation/effects/Effect.h>
+
+namespace planted {
+
+namespace core = ::foundation::core;
+namespace eff = ::foundation::effects;
+
+inline eff::Alloc allocation() noexcept { return eff::testing::test().alloc; }
+
+inline core::Box<int> g_unmarked = core::mint_box<int>(allocation(), 1);
+
+}  // namespace planted

@@ -3,8 +3,10 @@
 // gate of the captures of the door admits the body.  A consume of the Box in
 // the body would free the object while the reference reads it.  The door
 // carries the annotation borrow_match, so the rule borrow-match refuses the
-// move of the Box in the body.
+// move of the Box in the body.  The static stands in a PROBE region, so the
+// kind loan-key-static of the rule process-wide-state gives it no error.
 
+#include <foundation/Quarantine.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
@@ -13,7 +15,9 @@
 namespace fc = ::foundation::core;
 
 int main() {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture reaches an owner through a static that its rule refuses")
     static fc::Box<int> box = fc::mint_box<int>(::foundation::effects::testing::test().alloc, 41);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     int const sum = fc::with_view(box, [](int const& object) noexcept {
         int const before = object;
         int const taken = std::move(box).consume();

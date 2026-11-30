@@ -172,7 +172,11 @@ static_assert(__GCC_DESTRUCTIVE_SIZE == 64,
 // static storage duration, and holds each one to this marker or to its ledger.
 // With the plugin, the marker also carries the attribute
 // quarantine::process_wide, which the plugin reads.  The attribute visibility
-// can also export a function, so the plugin does not read it.
+// can also export a function, so the plugin does not read it.  A marked
+// object that holds an owner of the base with an end is a claim of its
+// reviewer: no function that a body can call ends or replaces that owner while
+// a frame of the owner lends it.  So the rule does not refuse that owner in a
+// marked object, and it still refuses a loan key and a keyed owner there.
 #if defined(CRUCIBLE_QUARANTINE_ACTIVE)
 #define CRUCIBLE_PROCESS_WIDE [[gnu::visibility("default"), quarantine::process_wide]]
 #else

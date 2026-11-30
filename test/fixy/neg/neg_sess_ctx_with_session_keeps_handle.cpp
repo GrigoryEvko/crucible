@@ -1,11 +1,14 @@
 // The context-bound with_session lends the Resource for the body only.
 // This body moves its handle into a field of an object with static
 // storage, so the handle would outlive the call, and it returns nothing.
-// With no End handle to close, the body gate refuses the call.
+// With no End handle to close, the body gate refuses the call.  The static
+// stands in a PROBE region, so the kind loan-key-static of the rule
+// process-wide-state gives it no error.
 
 #include <fixy/session/Entry.h>
 #include <fixy/session/Mint.h>
 
+#include <foundation/Quarantine.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 
@@ -28,7 +31,9 @@ int main() {
             struct Holder {
                 std::remove_cvref_t<decltype(head)> kept;
             };
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture reaches an owner through a static that its rule refuses")
             static Holder holder{std::move(head)};
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         });
     (void)back;
     return 0;

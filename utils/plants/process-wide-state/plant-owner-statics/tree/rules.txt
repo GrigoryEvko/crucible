@@ -1,0 +1,9 @@
+# The rule table of the plant of the owner statics.  The units of test/ and
+# src/ are quarantined, and they can name the core family and the effects of
+# the base, whose owners the planted code holds.  test/ is no directory of the
+# libraries, so the rule gives no unmarked-static there.
+
+admit foundation::core | the owners of the core family, which the planted code holds
+admit foundation::effects | the allocation of the test context, which the planted owners take
+quarantine src/
+quarantine test/

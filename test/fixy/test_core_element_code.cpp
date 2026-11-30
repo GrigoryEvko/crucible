@@ -104,18 +104,24 @@ private:
 }
 
 [[nodiscard]] core::Box<Turning>& reached_box() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
     static core::Box<Turning> box = make_box(1);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return box;
 }
 [[nodiscard]] core::HeapArray<Turning>& reached_array() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
     static core::HeapArray<Turning> array = make_array(4);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return array;
 }
 [[nodiscard]] core::MaskedArray<Turning> make_masked_array(std::size_t count) noexcept {
     return core::mint_masked_array<Turning>(allocation(), count);
 }
 [[nodiscard]] core::MaskedArray<Turning>& reached_masked_array() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
     static core::MaskedArray<Turning> array = make_masked_array(4);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return array;
 }
 
@@ -425,7 +431,9 @@ private:
 };
 
 [[nodiscard]] core::Option<Payload>& reached_option() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
     static core::Option<Payload> option{core::none};
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return option;
 }
 

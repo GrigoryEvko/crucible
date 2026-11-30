@@ -1,0 +1,72 @@
+// Objects outside the base with static or thread storage duration that reach
+// an owner of the base with an end through a path that is not const.  A body
+// with no capture reaches each of them, so code in the body could end or
+// replace the owner while a frame of the owner lends it.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+#include <foundation/effects/Effect.h>
+
+namespace planted {
+
+namespace core = ::foundation::core;
+namespace eff = ::foundation::effects;
+
+eff::Alloc allocation() noexcept { return eff::testing::test().alloc; }
+
+// A Box at namespace scope.  The body of the frame calls a function that
+// replaces the Box, and then reads the freed storage.
+core::Box<int> g_box = core::mint_box<int>(allocation(), 1);
+
+void replace_box() noexcept { g_box = core::mint_box<int>(allocation(), 2); }
+
+int read_box() noexcept {
+    return core::with_view(g_box, [](int const& value) noexcept {
+        replace_box();
+        return value;
+    });
+}
+
+// A Box in a thread_local object, and behind a function.
+thread_local core::Box<int> t_box = core::mint_box<int>(allocation(), 3);
+
+core::Box<int>& held_box() noexcept {
+    static core::Box<int> box = core::mint_box<int>(allocation(), 4);
+    return box;
+}
+
+// A static local of a function template, which the rule reads in each
+// instance.
+template <class T>
+core::Box<T>& held_of() noexcept {
+    static core::Box<T> box = core::mint_box<T>(allocation(), T{5});
+    return box;
+}
+
+int read_held() noexcept {
+    return core::with_view(held_of<int>(), [](int const& value) noexcept { return value; });
+}
+
+// A static data member that holds a HeapArray, and a class of the program
+// with a Box member in a global.
+struct Table {
+    static inline core::HeapArray<int> rows = core::mint_heap_array(allocation(), 4, 0);
+};
+
+struct Holder {
+    core::Box<int> box;
+};
+
+Holder g_holder{core::mint_box<int>(allocation(), 6)};
+
+// A global Ref of a Box: the Ref writes the Box that it names.
+core::Option<core::Ref<core::Box<int>, core::StaticStorageBrand>> g_box_ref{};
+
+// A const holder with a mutable Box member, which a const path still replaces.
+struct Cached {
+    mutable core::Box<int> cache;
+};
+
+Cached const g_cached{core::mint_box<int>(allocation(), 7)};
+
+}  // namespace planted

@@ -826,7 +826,9 @@ private:
 }
 
 ReachedResult& reached_result() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
     static ReachedResult held{err(Refusal::full)};
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return held;
 }
 

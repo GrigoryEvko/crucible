@@ -8,7 +8,10 @@
 # unit sums.cpp has a static cell of a node that holds the cell before its sum
 # (45), and the walk of the statics asks the node first.  The walk that keeps
 # an open answer, or the answer of an incomplete class, gives none of the lines
-# 50, 53 and 78 of facts.cpp and 45 of sums.cpp.
+# 50, 53 and 78 of facts.cpp and 45 of sums.cpp.  The two nodes of sums.cpp
+# (46, 48) reach an owning Option, an owner of the base with an end, so they
+# are the kind loan-key-static of process-wide-state too (declaration.cpp, the
+# owner statics).
 
 compile facts src/facts.cpp must-consume=on
 flag facts -freflection
@@ -28,5 +31,7 @@ finding sums must-consume option-static src/sums.cpp:47:16 | planted::kept_first
 finding sums must-consume option-static src/sums.cpp:48:10 | planted::kept_first_node (planted::SumFirst)
 finding sums process-wide-state unmarked-static src/sums.cpp:45:17 | planted::kept_cell
 finding sums process-wide-state unmarked-static src/sums.cpp:46:11 | planted::kept_node
+finding sums process-wide-state loan-key-static src/sums.cpp:46:11 | planted::kept_node
 finding sums process-wide-state unmarked-static src/sums.cpp:47:16 | planted::kept_first_cell
 finding sums process-wide-state unmarked-static src/sums.cpp:48:10 | planted::kept_first_node
+finding sums process-wide-state loan-key-static src/sums.cpp:48:10 | planted::kept_first_node

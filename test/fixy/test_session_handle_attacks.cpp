@@ -394,8 +394,10 @@ struct Holder {
 }
 
 [[noreturn]] void static_handle_at_exit() {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the end of the process: a session handle lives in a static")
     static FreshHandle kept = fresh();
-    (void)kept;
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    static_cast<void>(kept);
     std::exit(kSilentExit);
 }
 
@@ -543,8 +545,10 @@ Task hold_across_suspension(FreshHandle handle) {
 }
 
 [[noreturn]] void quick_exit_with_static_handle() {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the end of the process: a session handle lives in a static")
     static FreshHandle kept = fresh();
-    (void)kept;
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    static_cast<void>(kept);
     std::quick_exit(kSilentExit);
 }
 

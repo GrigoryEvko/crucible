@@ -56,8 +56,11 @@
 // that such code puts into an owner in its end leaks, because the end of the
 // owner is at its last step.
 //
-// No rule of the compiler plugin finds such a second name, thus only this order
-// gives protection against it at run time.
+// Outside the base, the kind loan-key-static of the compiler plugin refuses a
+// static or a thread_local object that reaches such an owner.  Inside the base,
+// in an object that CRUCIBLE_PROCESS_WIDE marks, in a PROBE region, and for a
+// Ref or a registry that the element holds, only this order gives protection
+// against such a second name at run time.
 //
 // A state states the member runs_element_code as false when its release runs no
 // such code, such as the storage of bytes.  A state that ends elements names their

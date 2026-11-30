@@ -4423,10 +4423,10 @@ foundation_neg_compile_test(neg_core_box_read_hole_of_lent
 # captures of the read frame, and the rule borrow-match refuses its move of
 # the Box.
 foundation_neg_compile_test(neg_core_box_read_consume_static_box
-  "neg_core_box_read_consume_static_box\\.cpp:19:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
+  "neg_core_box_read_consume_static_box\\.cpp:23:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
   "the payload that the arm borrows can end while the arm holds its reference")
 foundation_neg_compile_test(neg_core_box_read_hole_of_static_box
-  "neg_core_box_read_hole_of_static_box\\.cpp:20:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
+  "neg_core_box_read_hole_of_static_box\\.cpp:24:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
   "the payload that the arm borrows can end while the arm holds its reference")
 # A body that reaches a writer of the Box of its frame through a closure that it
 # captures, an erased object, or an argument of the door does not compile:
@@ -5865,7 +5865,7 @@ foreach(_slot_walk_fixture neg_core_slot_map_key_walk_removes neg_core_slot_map_
     "a body of a walk of a SlotMap reaches a SlotMap of the same value type and generation word")
 endforeach()
 foundation_neg_compile_test(neg_core_slot_map_key_walk_static_map
-  "neg_core_slot_map_key_walk_static_map\\.cpp:22:[0-9]+: error: an object with static or thread storage duration reaches a loan key or a keyed owner"
+  "neg_core_slot_map_key_walk_static_map\\.cpp:22:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base"
   "shared_map\\(\\)::map")
 foundation_neg_compile_test(neg_core_slot_map_value_walk_inserts
   "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::for_each_value\\(Body&&\\) &"
@@ -6937,7 +6937,7 @@ foundation_neg_compile_test(neg_core_mint_keyed_cycle_reaches_first_call
 # A holder with static storage duration: a body of its door reaches it with no
 # capture, and the kind loan-key-static refuses the object.
 foundation_neg_compile_test(neg_core_keyed_static_holder
-  "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error: an object with static or thread storage duration reaches a loan key or a keyed owner through a path that is not const, so a body with no capture reaches it: planted::g_holder"
+  "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const, so a body with no capture reaches it: planted::g_holder"
   "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error")
 # A value read of a holder copies an element by its bytes, so an element with
 # an end of its own has none.  The read door gives no View out: a body that

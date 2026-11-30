@@ -13,6 +13,7 @@
 
 #include <fixy/Budgeted.h>
 #include <fixy/EpochVersioned.h>
+#include <foundation/Quarantine.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/ImageRead.h>
 
@@ -318,12 +319,16 @@ struct Reaching {
 };
 
 [[nodiscard]] EpochVersioned<Reaching<Holder::Version>>& version_holder() {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
     static EpochVersioned<Reaching<Holder::Version>> held{Reaching<Holder::Version>{1}, stamp_at(5, 5)};
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return held;
 }
 
 [[nodiscard]] Budgeted<Reaching<Holder::Budget>>& budget_holder() {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
     static Budgeted<Reaching<Holder::Budget>> held{Reaching<Holder::Budget>{1}, grant(8, 64)};
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return held;
 }
 

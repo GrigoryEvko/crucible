@@ -1,0 +1,45 @@
+// Objects outside the base with static or thread storage duration that reach
+// no owner of the base with an end through a path that is not const.  Each one
+// compiles, and the rule gives no line of the kind loan-key-static for it.
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+#include <foundation/effects/Effect.h>
+
+namespace planted {
+
+namespace core = ::foundation::core;
+namespace eff = ::foundation::effects;
+
+eff::Alloc allocation() noexcept { return eff::testing::test().alloc; }
+
+// A const owner: no code can end or replace it.
+core::Box<int> const g_constant = core::mint_box<int>(allocation(), 1);
+
+// Holders of elements with no end, and an Option of a value with no end.
+core::FixedArray<int, 4> g_values{};
+core::FixedList<int, 4> g_list{};
+core::Option<int> g_option{};
+
+// A thread_local object of a class with no owner, and an atomic cell.
+struct Counted {
+    int calls = 0;
+};
+
+thread_local Counted t_counted{};
+core::Atomic<int> g_count{0};
+
+// A Ref of a const Box, which reads the Box only.
+core::Option<core::Ref<core::Box<int> const, core::StaticStorageBrand>> g_read{};
+
+// A const holder whose mutable member holds no owner.
+struct Cached {
+    mutable int hits = 0;
+    core::Box<int> box;
+};
+
+Cached const g_cached{0, core::mint_box<int>(allocation(), 2)};
+
+}  // namespace planted

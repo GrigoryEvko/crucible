@@ -343,14 +343,14 @@ SUM_ERRORS = {
 }
 # The rule process-wide-state, and the start of the error of each of its kinds that are errors in each mode: an object
 # with static storage duration that holds a thread_bound class, and an object with static or thread storage duration
-# that reaches a loan key or a keyed owner (the thread-bound statics and the loan-key statics of
-# utils/tools/quarantine/declaration.cpp).  Its other kinds are lines of a ledger.
+# that reaches a loan key, a keyed owner or an owner of the base (the thread-bound statics, the loan-key statics and
+# the owner statics of utils/tools/quarantine/declaration.cpp).  Its other kinds are lines of a ledger.
 PROCESS_WIDE_RULE = "process-wide-state"
 STATIC_ERRORS = {
     "thread-bound-static": "an object with static storage duration holds a value of a class that states "
     "'thread_bound', so each thread reaches it: {entity}",
-    "loan-key-static": "an object with static or thread storage duration reaches a loan key or a keyed owner "
-    "through a path that is not const, so a body with no capture reaches it: {entity}",
+    "loan-key-static": "an object with static or thread storage duration reaches a loan key, a keyed owner or an "
+    "owner of the base through a path that is not const, so a body with no capture reaches it: {entity}",
 }
 # The rule fresh-brand, and the start of the error of each of its kinds (the errors of
 # utils/tools/quarantine/fresh_brand.cpp).  Each finding of the rule is an error in each mode.

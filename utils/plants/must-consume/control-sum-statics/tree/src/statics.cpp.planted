@@ -1,7 +1,9 @@
 // The objects of static or thread storage duration that hold no linear sum by
-// value (the sum holders of linear.cpp): a token, and a reference to an
+// value (the sum holders of linear.cpp): a token, and a const reference to an
 // Option.  The kind option-static names none of them: a static token ends with
-// the process too, but no run-time end of a sum is at stake there.
+// the process too, but no run-time end of a sum is at stake there.  The
+// reference is const, because the kind loan-key-static refuses a static that
+// reaches an owning Option through a path that is not const.
 #include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
 
@@ -27,7 +29,7 @@ Token global_token{1};
 
 int read_statics() {
     thread_local Token thread_token{2};
-    static Option<Token>& alias = slot();
+    static Option<Token> const& alias = slot();
     return global_token.handle + thread_token.handle + look(alias);
 }
 

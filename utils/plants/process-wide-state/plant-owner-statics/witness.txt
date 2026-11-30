@@ -1,0 +1,28 @@
+# Each object outside the base with static or thread storage duration whose
+# type reaches an owner of the base with an end through a path that is not
+# const is the kind loan-key-static (declaration.cpp, the owner statics), a
+# compile error in each mode: a Box at namespace scope that a function
+# replaces inside with_view (19), a thread_local Box (31), a static local Box
+# (34), a static local of a function template, through its instance (42), a
+# static data member that holds a HeapArray (53), a global of a class with a
+# Box member (60), a global Ref of a Box (63), and a const holder with a
+# mutable Box member (70).  The unit of src/ holds a Box with no marker
+# CRUCIBLE_PROCESS_WIDE, which also gives unmarked-static.
+
+compile owners test/owners.cpp errors=owners
+flag owners -freflection
+exit owners fail
+finding owners process-wide-state loan-key-static test/owners.cpp:19:16 | planted::g_box
+finding owners process-wide-state loan-key-static test/owners.cpp:31:29 | planted::t_box
+finding owners process-wide-state loan-key-static test/owners.cpp:34:27 | planted::held_box()::box
+finding owners process-wide-state loan-key-static test/owners.cpp:42:25 | planted::held_of()::box
+finding owners process-wide-state loan-key-static test/owners.cpp:53:40 | planted::Table::rows
+finding owners process-wide-state loan-key-static test/owners.cpp:60:8 | planted::g_holder
+finding owners process-wide-state loan-key-static test/owners.cpp:63:67 | planted::g_box_ref
+finding owners process-wide-state loan-key-static test/owners.cpp:70:14 | planted::g_cached
+
+compile unmarked src/unmarked.cpp errors=unmarked
+flag unmarked -freflection
+exit unmarked fail
+finding unmarked process-wide-state loan-key-static src/unmarked.cpp:14:23 | planted::g_unmarked
+finding unmarked process-wide-state unmarked-static src/unmarked.cpp:14:23 | planted::g_unmarked

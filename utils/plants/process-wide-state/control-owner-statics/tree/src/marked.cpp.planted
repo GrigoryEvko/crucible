@@ -1,0 +1,25 @@
+// Objects of a file of the libraries that the marker CRUCIBLE_PROCESS_WIDE
+// states, each of which holds an owner of the base with an end.  The marker
+// claims that no function that a body can call ends or replaces the owner
+// while a frame of the owner lends it, so the rule gives no line of the kind
+// loan-key-static for them.
+#include <foundation/Platform.h>
+#include <foundation/core/Ref.h>
+#include <foundation/effects/Effect.h>
+
+namespace planted {
+
+namespace core = ::foundation::core;
+namespace eff = ::foundation::effects;
+
+inline eff::Alloc allocation() noexcept { return eff::testing::test().alloc; }
+
+// A marked inline variable, and a marked function that holds a static local.
+CRUCIBLE_PROCESS_WIDE inline core::Box<int> g_table = core::mint_box<int>(allocation(), 1);
+
+CRUCIBLE_PROCESS_WIDE inline core::Box<int>& held_table() noexcept {
+    static core::Box<int> table = core::mint_box<int>(allocation(), 2);
+    return table;
+}
+
+}  // namespace planted

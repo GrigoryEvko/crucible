@@ -1,0 +1,16 @@
+# The control of the owner statics (declaration.cpp, the owner statics).  The
+# unit of test/ holds a const Box, holders of elements with no end, an Option
+# of an int, a thread_local object and an atomic cell with no owner, a Ref of
+# a const Box, and a const holder whose mutable member holds no owner.  The
+# unit of src/ holds a Box in an object that the marker CRUCIBLE_PROCESS_WIDE
+# states: on an inline variable, and on the function that holds a static
+# local.  Each unit compiles, and the rule gives no line of the kind
+# loan-key-static.
+
+compile plain test/plain.cpp
+flag plain -freflection
+exit plain pass
+
+compile marked src/marked.cpp
+flag marked -freflection
+exit marked pass

@@ -8,7 +8,10 @@
 # state of the sum there, and it refuses each such object.  The rule
 # process-wide-state names each object that can change and has no marker.  The
 # const closure (43) holds an Option, whose lend count is a mutable member, so
-# it can change too.
+# it can change too.  Each object that can change and reaches an owning Option
+# or Result, an owner of the base with an end, is the kind loan-key-static of
+# process-wide-state too (declaration.cpp, the owner statics).  The const
+# closure (43) reaches its Option through no mutable member, so it is not.
 
 compile statics src/statics.cpp must-consume=on errors=statics
 flag statics -freflection
@@ -21,9 +24,15 @@ finding statics must-consume option-static src/statics.cpp:41:32 | planted::read
 finding statics must-consume option-static src/statics.cpp:42:19 | planted::read_statics()::holder (planted::Holder)
 finding statics must-consume option-static src/statics.cpp:43:23 | planted::read_statics()::reader (planted::read_statics()::<lambda()>)
 finding statics process-wide-state unmarked-static src/statics.cpp:31:15 | planted::global_held
+finding statics process-wide-state loan-key-static src/statics.cpp:31:15 | planted::global_held
 finding statics process-wide-state unmarked-static src/statics.cpp:33:33 | planted::Statics::member_held
+finding statics process-wide-state loan-key-static src/statics.cpp:33:33 | planted::Statics::member_held
 finding statics process-wide-state unmarked-static src/statics.cpp:35:20 | planted::global_refused
+finding statics process-wide-state loan-key-static src/statics.cpp:35:20 | planted::global_refused
 finding statics process-wide-state unmarked-static src/statics.cpp:40:26 | planted::read_statics()::local_held
+finding statics process-wide-state loan-key-static src/statics.cpp:40:26 | planted::read_statics()::local_held
 finding statics process-wide-state unmarked-static src/statics.cpp:41:32 | planted::read_statics()::thread_held
+finding statics process-wide-state loan-key-static src/statics.cpp:41:32 | planted::read_statics()::thread_held
 finding statics process-wide-state unmarked-static src/statics.cpp:42:19 | planted::read_statics()::holder
+finding statics process-wide-state loan-key-static src/statics.cpp:42:19 | planted::read_statics()::holder
 finding statics process-wide-state unmarked-static src/statics.cpp:43:23 | planted::read_statics()::reader

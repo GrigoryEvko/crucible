@@ -223,6 +223,27 @@
 //     Ref still writes its target.  So the path goes on through such a part
 //     to its target, which keeps its own const.
 //
+// Owner statics (the rule process-wide-state)
+//     An owner of the base with an end is a class of the namespace foundation
+//     or fixy whose end runs code: it frees its storage, ends its elements or
+//     releases a resource.  A body with no capture reaches each object of
+//     static or thread storage duration, so a function that the body calls can
+//     end or replace such an owner while a frame of the owner lends it.  So a
+//     variable with static or thread storage duration whose type reaches such
+//     an owner through a path that is not const is the kind loan-key-static
+//     too, in a file outside the base.  The walk is the walk of the keys.  A
+//     const part ends the path, unless a mutable data member of it reaches
+//     such an owner.  A holder of elements with no end, such as a FixedArray of
+//     int, frees nothing when the code replaces it, so it is no such owner.
+//     An object that the marker CRUCIBLE_PROCESS_WIDE states in a file of the
+//     libraries is no line: the marker claims that no function that a body can
+//     call ends or replaces its owner while a frame lends it
+//     (include/foundation/Platform.h).  The base holds its own process-wide
+//     owners, and only the run-time order of foundation/core/Owner.h guards
+//     them.  A static of an instance of a template outside the base, which the
+//     walk of the pattern cannot read, comes at PLUGIN_FINISH_DECL
+//     (check_instance_static), for the keys and for the owners.
+//
 // Statics of a linear sum (the rule must-consume)
 //     The same walk of the statics gives each such variable to the rule
 //     must-consume, which refuses one whose type is or holds a linear sum
@@ -2707,18 +2728,72 @@ void check_process_wide_variable(tree decl, bool is_templated) {
     }
 }
 
-// The two walks of the static kinds: the walk of a class that states
-// thread_bound{} (the thread-bound statics), and the walk of a class with the
+// The three walks of the static kinds: the walk of a class that states
+// thread_bound{} (the thread-bound statics), the walk of a class with the
 // annotation loan_key_mark{} through each path that is not const (the
-// loan-key statics).
+// loan-key statics), and the walk of an owner of the base with an end through
+// each path that is not const (the owner statics).
 enum class StaticWalk : std::uint8_t {
     thread_bound,
     loan_key,
+    owner,
 };
 
 // The answers of each walk (ReachWalk).
 ReachAnswers thread_bound_classes;
 ReachAnswers loan_key_classes;
+ReachAnswers base_owner_classes;
+
+// True for an owner of the base with an end: a class of the namespace
+// foundation or fixy whose end runs code, such as the release of its
+// storage, the end of its elements or the release of a resource (the owner
+// statics).  A holder of elements with no end, such as a FixedArray of int,
+// keeps its storage in its own bytes, so a replace of it frees nothing.
+bool is_base_owner_with_end(tree type) {
+    static tree const foundation = get_identifier("foundation");
+    static tree const fixy = get_identifier("fixy");
+    if (!TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type)) {
+        return false;
+    }
+    tree const top = top_namespace(TYPE_MAIN_DECL(type));
+    return top != NULL_TREE && top != global_namespace && (DECL_NAME(top) == foundation || DECL_NAME(top) == fixy);
+}
+
+bool holds_static_mark(tree type, StaticWalk kind);
+
+// True when a const object of TYPE reaches an owner of the base with an end
+// through a mutable data member: a const path writes such a member, also in a
+// member, a base, an element or an owned type argument by value, which are
+// const too (the owner statics).  VISITED holds each class that the walk read.
+// Complexity: linear in the classes and the members that the type reaches by
+// value, times the scan of VISITED, plus the owner walk of each mutable member.
+bool holds_mutable_owner(tree type, std::vector<tree>& visited, int depth) {
+    type = type != NULL_TREE ? strip_array_types(type) : NULL_TREE;
+    if (type == NULL_TREE || type == error_mark_node || !CLASS_TYPE_P(type) || depth > kTypeDepth) {
+        return false;
+    }
+    type = TYPE_MAIN_VARIANT(type);
+    if (!COMPLETE_TYPE_P(type) || std::find(visited.begin(), visited.end(), type) != visited.end()) {
+        return false;
+    }
+    visited.push_back(type);
+    bool is_held = false;
+    visit_owned_arguments(type, held_owner_arguments(type), [&](tree argument) {
+        is_held = is_held || holds_mutable_owner(argument, visited, depth + 1);
+    });
+    tree binfo = TYPE_BINFO(type);
+    for (unsigned index = 0; !is_held && binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
+        is_held = holds_mutable_owner(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), visited, depth + 1);
+    }
+    for (tree field = TYPE_FIELDS(type); !is_held && field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) != FIELD_DECL || DECL_FIELD_IS_BASE(field)) {
+            continue;
+        }
+        is_held = DECL_MUTABLE_P(field) ? holds_static_mark(TREE_TYPE(field), StaticWalk::owner)
+                                        : holds_mutable_owner(TREE_TYPE(field), visited, depth + 1);
+    }
+    return is_held;
+}
 
 // True when the const of TYPE is shallow: a pointer, and a borrow of the base,
 // a class that states refers, refers_unique or refers_deep of
@@ -2754,7 +2829,8 @@ bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth)
     static tree const loan_key_mark = get_identifier("loan_key_mark");
     static tree const core = get_identifier("core");
     static tree const payload_cell = get_identifier("payload_cell");
-    bool const is_key_walk = kind == StaticWalk::loan_key;
+    // The walk of the owners reads the parts as the walk of the keys does.
+    bool const is_key_walk = kind != StaticWalk::thread_bound;
     if (depth > kTypeDepth) {
         walk.reach_unread_part();
         return false;
@@ -2762,10 +2838,13 @@ bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth)
     // A reference and an array reach their element in each walk, and a
     // pointer reaches it in the walk of the keys.  A const part ends the path
     // of the keys, unless its const is shallow: a const pointer and a const
-    // Ref still write their target.
+    // Ref still write their target.  In the walk of the owners, a const part
+    // reaches an owner only through a mutable data member, which the code can
+    // still replace (holds_mutable_owner).
     for (int step = 0; type != NULL_TREE && type != error_mark_node && step < kTypeDepth; ++step) {
         if (is_key_walk && TYPE_READONLY(type) && !has_shallow_const(type)) {
-            return false;
+            std::vector<tree> visited;
+            return kind == StaticWalk::owner && holds_mutable_owner(type, visited, 0);
         }
         bool const is_reached = TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == ARRAY_TYPE
                              || (is_key_walk && TREE_CODE(type) == POINTER_TYPE);
@@ -2785,8 +2864,18 @@ bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth)
     if (step != ReachWalk::Step::read) {
         return step == ReachWalk::Step::yes;
     }
-    bool is_held = is_key_walk ? carries_base_annotation(TYPE_ATTRIBUTES(type), loan_key_mark, core)
-                               : carries_base_annotation(TYPE_ATTRIBUTES(type), thread_bound, transfer);
+    bool is_held = false;
+    switch (kind) {
+        case StaticWalk::thread_bound:
+            is_held = carries_base_annotation(TYPE_ATTRIBUTES(type), thread_bound, transfer);
+            break;
+        case StaticWalk::loan_key:
+            is_held = carries_base_annotation(TYPE_ATTRIBUTES(type), loan_key_mark, core);
+            break;
+        case StaticWalk::owner:
+            is_held = is_base_owner_with_end(type);
+            break;
+    }
     tree binfo = TYPE_BINFO(type);
     for (unsigned index = 0; !is_held && binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
         is_held = reaches_static_mark(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), kind, walk, depth + 1);
@@ -2825,39 +2914,109 @@ bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth)
 }
 
 // True when TYPE holds a class of the mark of KIND (the thread-bound statics,
-// the loan-key statics).  Complexity: linear in the classes that the type
-// reaches (ReachWalk).
+// the loan-key statics, the owner statics).  Complexity: linear in the classes
+// that the type reaches (ReachWalk).
 bool holds_static_mark(tree type, StaticWalk kind) {
-    ReachWalk walk(kind == StaticWalk::loan_key ? loan_key_classes : thread_bound_classes);
+    ReachAnswers& answers = kind == StaticWalk::loan_key ? loan_key_classes
+                          : kind == StaticWalk::owner    ? base_owner_classes
+                                                         : thread_bound_classes;
+    ReachWalk walk(answers);
     return reaches_static_mark(type, kind, walk, 0);
+}
+
+// The type of DECL when it is a variable with static or thread storage
+// duration whose type depends on no template parameter, or null.
+tree static_object_type(tree decl) {
+    if (!VAR_P(decl) || DECL_ARTIFICIAL(decl)) {
+        return NULL_TREE;
+    }
+    duration_kind const duration = decl_storage_duration(decl);
+    if (duration != dk_static && duration != dk_thread) {
+        return NULL_TREE;
+    }
+    tree type = TREE_TYPE(decl);
+    return type == NULL_TREE || type == error_mark_node || uses_template_parms(type) ? NULL_TREE : type;
+}
+
+std::string holder_name(tree function);
+tree holder_function(tree function);
+
+// True when the marker CRUCIBLE_PROCESS_WIDE states the object DECL in a file
+// that the rule process-wide-state reads: on the variable, or on the function
+// that holds it as a static local.  The marker of such an object has no ledger
+// row, and a reviewer gives it.  On an object that holds an owner of the base
+// with an end, the marker claims that no function that a body can call ends or
+// replaces that owner while a frame of the owner lends it
+// (include/foundation/Platform.h).
+bool is_marked_process_wide(tree decl) {
+    if (library_place(DECL_SOURCE_LOCATION(decl)).file == nullptr) {
+        return false;
+    }
+    if (has_process_wide_marker(decl)) {
+        return true;
+    }
+    tree const context = DECL_CONTEXT(decl);
+    tree const holder =
+        context != NULL_TREE && TREE_CODE(context) == FUNCTION_DECL ? holder_function(context) : NULL_TREE;
+    return holder != NULL_TREE && has_process_wide_marker(holder);
+}
+
+// The loan-key statics and the owner statics of the variable DECL of the type
+// TYPE.  A body with no capture reaches DECL, so a key or a keyed owner that
+// DECL reaches lets the body open a second frame of an owner, and an owner of
+// the base with an end that DECL reaches lets the body end or replace the
+// owner while a frame of it lends it.  The owner statics read the files
+// outside the base only, and no object that the marker CRUCIBLE_PROCESS_WIDE
+// states (is_marked_process_wide).  The two give one line of the kind
+// loan-key-static.
+void check_loan_key_reach(tree decl, tree type, const std::string& entity) {
+    Place const place = property_place(DECL_SOURCE_LOCATION(decl));
+    bool const reads_owners = place.file_class == FileClass::quarantined && !is_marked_process_wide(decl);
+    if (holds_static_mark(type, StaticWalk::loan_key) || (reads_owners && holds_static_mark(type, StaticWalk::owner))) {
+        record_property(Kind::loan_key_static, place, entity);
+    }
 }
 
 // A variable with static storage duration whose type holds a class that
 // states thread_bound{}, and a variable with static or thread storage
-// duration whose type reaches a loan key or a keyed owner (the thread-bound
-// statics, the loan-key statics), or holds a linear sum (the statics of a
-// linear sum).  ENTITY names it.
+// duration whose type reaches a loan key, a keyed owner or an owner of the
+// base with an end (the thread-bound statics, the loan-key statics, the owner
+// statics), or holds a linear sum (the statics of a linear sum).  ENTITY names
+// it.
 void check_static_reach(tree decl, const std::string& entity) {
-    if (!VAR_P(decl) || DECL_ARTIFICIAL(decl)) {
+    tree const type = static_object_type(decl);
+    if (type == NULL_TREE) {
         return;
     }
-    duration_kind const duration = decl_storage_duration(decl);
-    if (duration != dk_static && duration != dk_thread) {
-        return;
-    }
-    tree type = TREE_TYPE(decl);
-    if (type == NULL_TREE || type == error_mark_node || uses_template_parms(type)) {
-        return;
-    }
-    if (duration == dk_static && holds_static_mark(type, StaticWalk::thread_bound)) {
+    if (decl_storage_duration(decl) == dk_static && holds_static_mark(type, StaticWalk::thread_bound)) {
         record_property(Kind::thread_bound_static, property_place(DECL_SOURCE_LOCATION(decl)), entity);
     }
-    if (holds_static_mark(type, StaticWalk::loan_key)) {
-        record_property(Kind::loan_key_static, property_place(DECL_SOURCE_LOCATION(decl)), entity);
-    }
+    check_loan_key_reach(decl, type, entity);
     check_static_linear_sum(decl, entity);
     check_static_borrow(decl, entity);
 }
+
+// A variable with static or thread storage duration of an instance of a
+// template whose place is outside the base: a static local of an instance of
+// a function template, a static data member of an instance of a class
+// template, and an instance of a variable template (the owner statics).  The
+// walk of the pattern cannot read a type that depends on a parameter, and
+// PLUGIN_FINISH_DECL gives each such variable when the front end makes the
+// instance.  Only the loan-key statics and the owner statics read it.
+void check_instance_static(tree decl) {
+    if (!VAR_P(decl) || !is_from_instantiation(decl) || static_object_type(decl) == NULL_TREE
+        || property_place(DECL_SOURCE_LOCATION(decl)).file_class != FileClass::quarantined) {
+        return;
+    }
+    tree const context = DECL_CONTEXT(decl);
+    std::string entity = context != NULL_TREE && TREE_CODE(context) == FUNCTION_DECL
+                           ? holder_name(context) + "::" + simple_name(decl)
+                           : qualified_name(decl);
+    check_or_wait({decl},
+                  [decl, entity = std::move(entity)] { check_loan_key_reach(decl, static_object_type(decl), entity); });
+}
+
+void on_finish_instance_static(void* gcc_data, void*) { check_instance_static(static_cast<tree>(gcc_data)); }
 
 // Each static and thread_local local of the blocks from BLOCK on, and of
 // their subblocks, for the static kinds (check_static_reach).  A local whose
@@ -2888,9 +3047,10 @@ void collect_static_locals(tree block, std::vector<tree>& objects, int depth) {
     }
 }
 
-// The name of the function that holds the static locals of FUNCTION: the
-// function itself, or the function that holds a lambda.
-std::string holder_name(tree function) {
+// The function that holds the static locals of FUNCTION: the function itself,
+// or the function that holds a lambda.  Null for a lambda outside each
+// function.
+tree holder_function(tree function) {
     tree current = function;
     for (int depth = 0; current != NULL_TREE && depth < kTypeDepth; ++depth) {
         if (TREE_CODE(current) != FUNCTION_DECL || !LAMBDA_FUNCTION_P(current)) {
@@ -2899,10 +3059,14 @@ std::string holder_name(tree function) {
         tree closure = DECL_CONTEXT(current);
         current = closure != NULL_TREE && TYPE_P(closure) ? CP_TYPE_CONTEXT(closure) : NULL_TREE;
     }
-    if (current == NULL_TREE || TREE_CODE(current) != FUNCTION_DECL) {
-        return qualified_name(function) + "()";
-    }
-    return qualified_name(current) + "()";
+    return current != NULL_TREE && TREE_CODE(current) == FUNCTION_DECL ? current : NULL_TREE;
+}
+
+// The name of the function that holds the static locals of FUNCTION
+// (holder_function), or of FUNCTION when no function holds it.
+std::string holder_name(tree function) {
+    tree const holder = holder_function(function);
+    return qualified_name(holder != NULL_TREE ? holder : function) + "()";
 }
 
 // The functions that hold a static local in this unit, by DECL_UID.
@@ -4115,14 +4279,15 @@ void walk_declarations() {
 void report_static_reach(const Finding& finding) {
     if (finding.kind == Kind::loan_key_static) {
         error_at(finding.spelling,
-                 "an object with static or thread storage duration reaches a loan key or a keyed owner through a path "
-                 "that is not const, so a body with no capture reaches it: %s",
+                 "an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of "
+                 "the base through a path that is not const, so a body with no capture reaches it: %s",
                  finding.entity.c_str());
         inform(finding.spelling,
-               "the gate of a keyed frame door reads what the body captures, and a body that captures nothing reaches "
-               "this object, so it could open a second frame of an owner");
+               "the gate of a frame door reads what the body captures, and a body that captures nothing reaches this "
+               "object, so it could open a second frame of an owner, or end or replace an owner while a frame of the "
+               "owner lends it");
         inform(finding.spelling,
-               "keep the key and the keyed owner in objects of automatic storage duration, or make the path const");
+               "keep the key and the owner in objects of automatic storage duration, or make the path const");
         return;
     }
     error_at(finding.spelling,
@@ -4148,6 +4313,7 @@ void register_declarations(const char* plugin_name) {
     register_callback(plugin_name, PLUGIN_PRE_GENERICIZE, on_pre_genericize_property, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_DECL, on_finish_stub_declaration, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_DECL, on_finish_lifetime_declaration, nullptr);
+    register_callback(plugin_name, PLUGIN_FINISH_DECL, on_finish_instance_static, nullptr);
     register_callback(plugin_name, PLUGIN_START_PARSE_FUNCTION, on_start_function_property, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_PARSE_FUNCTION, on_finish_function_property, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_TYPE, on_finish_witness_type, nullptr);

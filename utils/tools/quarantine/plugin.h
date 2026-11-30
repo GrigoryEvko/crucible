@@ -302,7 +302,9 @@
 //     loan-key-static       an object with static or thread storage duration
 //                           whose type reaches a loan key or a keyed owner
 //                           through a path that is not const (declaration.cpp,
-//                           the loan-key statics)
+//                           the loan-key statics), or an owner of the base
+//                           with an end, outside the base and with no marker
+//                           CRUCIBLE_PROCESS_WIDE (the owner statics)
 //     The rule lifetime-twin:
 //     missing-twin          a parameter that CRUCIBLE_LIFETIMEBOUND marks, with
 //                           no deleted overload that refuses a temporary there
