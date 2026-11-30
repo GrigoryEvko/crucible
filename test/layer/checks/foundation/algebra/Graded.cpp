@@ -15,6 +15,21 @@ static_assert(!std::is_trivially_copyable_v<grade_key<self_test_authority>>, "st
 static_assert(!std::is_implicit_lifetime_v<grade_key<self_test_authority>>,
               "a lifetime started over a buffer must not build a key");
 
+// A Graded that names a door takes only the key of that door in each keyed
+// door.  A Graded with the default door takes the key of each authority.
+using GNoDoor = Graded<ModalityKind::Absolute, TrivialBoolLattice, OneByteValue>;
+using GWithDoor = Graded<ModalityKind::Absolute, TrivialBoolLattice, OneByteValue, self_test_authority>;
+using GOtherDoor = Graded<ModalityKind::Absolute, TrivialBoolLattice, OneByteValue, stranger>;
+
+static_assert(std::is_same_v<GNoDoor::door_type, any_authority>
+              && std::is_same_v<GWithDoor::door_type, self_test_authority>);
+static_assert(std::is_empty_v<any_authority> && !std::is_void_v<GNoDoor::door_type>);
+static_assert(std::is_constructible_v<GNoDoor, grade_key<self_test_authority> const&, OneByteValue, bool>);
+static_assert(std::is_constructible_v<GWithDoor, grade_key<self_test_authority> const&, OneByteValue, bool>);
+static_assert(!std::is_constructible_v<GOtherDoor, grade_key<self_test_authority> const&, OneByteValue, bool>,
+              "a key of a class that the type does not name as its door pairs no value with a grade");
+static_assert(CanPeekMutWithKey<GWithDoor> && !CanPeekMutWithKey<GOtherDoor>);
+
 static_assert(Lattice<TrivialEmptyLattice>);
 static_assert(BoundedLattice<TrivialEmptyLattice>);
 static_assert(std::is_empty_v<TrivialEmptyLattice::element_type>);

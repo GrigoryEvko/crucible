@@ -901,6 +901,7 @@ witness <fixy/channels/SwmrSession.h> private | fixy::channels::swmr_session::Re
 witness <fixy/Qtt.h> private | fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int> | fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>{std::in_place, 42}
 witness <fixy/Refined.h> no-match | fixy::Refinement<fixy::positive, int, false> | fixy::Refinement<fixy::positive, int, false>{42}
 witness <fixy/Refined.h> private | fixy::TrustedRefinementKey | fixy::TrustedRefinementKey{}
+witness <fixy/Bands.h> private | fixy::BandDoor | fixy::BandDoor{}
 witness <fixy/Secret.h> private | fixy::Secret<int> | fixy::Secret<int>{foundation::algebra::graded_from_call, []() noexcept { return 42; }}
 witness <fixy/Tagged.h> private | fixy::Tagged<int, fixy::tags::source::External> | fixy::Tagged<int, fixy::tags::source::External>{42}
 witness <fixy/Fn.h> private | fixy::fn<int> | fixy::fn<int>{42}

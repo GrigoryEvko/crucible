@@ -1572,6 +1572,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^fa::is_graded_specialization, kMetafunction},
     {^^fa::graded_modality, kMetafunction},
     {^^fa::grade_key, kPasskey},
+    {^^fa::any_authority,
+     "the default door of Graded, which names no door: it holds no value, and a type that holds it admits the key "
+     "of each authority"},
     {^^fa::graded_from_call_t,
      "the tag that selects the keyed door of Graded that builds the value in place: it holds no value, and the door "
      "takes a grade_key beside it"},
@@ -2084,6 +2087,8 @@ inline constexpr StatedZero kZeros[] = {
                              "value in a signature"},
     {^^::fixy::SharedLockEndKey, kPasskey},
     {^^::fixy::TrustedRefinementKey, kPasskey},
+    {^^::fixy::BandDoor, "the door of the bands and of RecipeSpec: it has a static member only, no object of it "
+                         "exists, and it is never a value"},
     {^^::fixy::LockedMmap, "a shared lock that owns a mapping: it lends the mapping only to a body, and it is never a "
                            "value in a signature"},
     {^^::fixy::time::ClockReader, kFactory},

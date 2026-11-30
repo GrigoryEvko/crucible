@@ -22,8 +22,11 @@
 // search for mint_band< lists every site that asserts a tier.  The
 // substrate refuses the braces Band{value, {}} and a default value,
 // because both would pair a value with the tier and name no authority.
-// A class that builds a band through the substrate's keyed constructor
-// names itself in a grade_key, which the same kind of search finds.
+// Each band names BandDoor as its door, the fourth argument of Graded.  So
+// the keyed constructor of the substrate takes only the key of BandDoor,
+// and only the members of BandDoor make one.  Those members are private,
+// and they serve the doors of this header alone.  A file outside the base
+// cannot build a band through a grade_key of a class of its own.
 //
 // RecipeSpec is not a band.  It carries both numerical axes at run time,
 // so the grade is stored beside the value and the caller decides
@@ -99,9 +102,13 @@ using ::foundation::algebra::lattices::WaitLattice;
 
 // ── The generic band surface ────────────────────────────────────────
 //
-// Written once over every Graded<Absolute, L::At<v>, T>.  A per-band
-// detector, tier query or relax would repeat the same five lines for
-// every band, so none exists.
+// Written once over every Graded<Absolute, L::At<v>, T, BandDoor>.  A
+// per-band detector, tier query or relax would repeat the same five lines
+// for every band, so none exists.
+
+// The door of each band and of RecipeSpec.  Its definition stands after the
+// mints that it serves are declared.
+class BandDoor;
 
 // A pinned grade: the At<v> of a lattice over a scoped enum, whose outer
 // order puts the stronger claim higher.  relax moves a band down, and
@@ -120,13 +127,16 @@ concept IsPinnedGrade = requires {
                  == ::foundation::algebra::ClaimOrientation::stronger_is_higher;
 };
 
-// A band: the Absolute carrier over a pinned grade.  Top-level cv and
-// reference are stripped, as every recognition trait in the project
+// A band: the Absolute carrier over a pinned grade, with BandDoor as its
+// door.  A Graded over a pinned grade with no door admits the key of each
+// authority, so it is no band, and no gate reads its tier.  Top-level cv
+// and reference are stripped, as every recognition trait in the project
 // does.
 template <typename B>
 concept IsBand = ::foundation::algebra::IsGraded<B>
               && (std::remove_cvref_t<B>::modality == ::foundation::algebra::ModalityKind::Absolute)
-              && IsPinnedGrade<typename std::remove_cvref_t<B>::lattice_type>;
+              && IsPinnedGrade<typename std::remove_cvref_t<B>::lattice_type>
+              && std::same_as<typename std::remove_cvref_t<B>::door_type, BandDoor>;
 
 template <typename B>
 inline constexpr bool is_band_v = IsBand<B>;
@@ -162,8 +172,9 @@ template <IsBand B>
 // The band that pins another tier of the same outer lattice.
 template <typename B, auto NewTier>
     requires IsBand<B> && std::same_as<decltype(NewTier), band_tier_t<B>>
-using rebind_band_t = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
-                                                    typename band_lattice_t<B>::template At<NewTier>, band_value_t<B>>;
+using rebind_band_t =
+    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
+                                  typename band_lattice_t<B>::template At<NewTier>, band_value_t<B>, BandDoor>;
 
 // The admission query.  A band at tier t satisfies a consumer that
 // requires r exactly when r sits at or below t in the outer chain, so a
@@ -176,33 +187,91 @@ inline constexpr bool satisfies_v = band_lattice_t<B>::leq(Required, band_tier_v
 template <typename B>
 concept ExactBand = IsBand<B> && std::same_as<B, std::remove_cvref_t<B>>;
 
+// ── RecipeSpec ──────────────────────────────────────────────────────
+//
+// A value paired with the numerical strategy it was produced under: a
+// tolerance tier and a reduction family, both carried at run time.  The
+// tiers form a chain.  The families do not: two named families are
+// incomparable siblings under a wildcard that stands for all of them.
+//
+// A tighter tier and a wider family are the stronger claims, and the
+// grade is the product of the two order duals.  weaken() moves toward
+// RELAXED and None, and compose() gives the looser tier and the common
+// family.  RecipeSpec names BandDoor as its door, as a band does.
+
+using RecipeSpecLattice =
+    ::foundation::algebra::lattices::ProductLattice<::foundation::algebra::lattices::DualLattice<ToleranceLattice>,
+                                                    ::foundation::algebra::lattices::DualLattice<RecipeFamilyLattice>>;
+
+template <class T>
+using RecipeSpec =
+    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, RecipeSpecLattice, T, BandDoor>;
+
+// A payload a RecipeSpec can hold: an object that moves into the carrier.
+template <class T>
+concept RecipeSpecPayload = std::is_object_v<T> && std::move_constructible<T>;
+
+// ── The door of the bands ───────────────────────────────────────────
+
+// The door that builds each band and each RecipeSpec.  Its one member is
+// private, and the mints of this header are its friends.  So only those
+// mints pair a value with a tier, and a search for them lists each site
+// that asserts one.
+class BandDoor final {
+    // No code makes an object of the door.  The constructors are private
+    // and user-provided, so no bit copy and no lifetime start over bytes
+    // builds one either.
+    constexpr BandDoor() noexcept {}
+    constexpr BandDoor(BandDoor const&) noexcept {}
+
+public:
+    BandDoor& operator=(BandDoor const&) = delete("BandDoor has no object: its static member builds a band");
+
+private:
+    // Builds the value at the grade that the type pins, or at the stated
+    // grade of a RecipeSpec.
+    template <class G>
+    [[nodiscard]] static constexpr G
+    open_(typename G::value_type&& held,
+          typename G::grade_type grade) noexcept(std::is_nothrow_move_constructible_v<typename G::value_type>) {
+        return G{::foundation::algebra::grade_key<BandDoor>{}, std::move(held), grade};
+    }
+
+    template <ExactBand B>
+    friend constexpr B mint_band(band_value_t<B> value) noexcept(std::is_nothrow_move_constructible_v<band_value_t<B>>);
+
+    template <auto WeakerTier, IsBand B>
+        requires std::same_as<decltype(WeakerTier), band_tier_t<B>>
+              && (band_lattice_t<B>::leq(WeakerTier, band_tier_v<B>)) && (!std::is_lvalue_reference_v<B>)
+    friend constexpr rebind_band_t<B, WeakerTier>
+    relax(B&& band) noexcept(std::is_nothrow_move_constructible_v<band_value_t<B>>);
+
+    template <RecipeSpecPayload T>
+    friend constexpr RecipeSpec<T>
+    mint_recipe_spec(T value, Tolerance tier, RecipeFamily family) noexcept(std::is_nothrow_move_constructible_v<T>);
+};
+
 // The door through which a value takes a band's tier.  B names the band
-// exactly, so the tier a site asserts is spelled at that site.  The key's
-// authority is a class local to this function, which no other code can
-// name.
+// exactly, so the tier a site asserts is spelled at that site.
 template <ExactBand B>
 [[nodiscard]] constexpr B
 mint_band(band_value_t<B> value) noexcept(std::is_nothrow_move_constructible_v<band_value_t<B>>) {
-    struct door {
-        [[nodiscard]] static constexpr B
-        open(band_value_t<B>&& held) noexcept(std::is_nothrow_move_constructible_v<band_value_t<B>>) {
-            return B{::foundation::algebra::grade_key<door>{}, std::move(held), {}};
-        }
-    };
-    return door::open(std::move(value));
+    return BandDoor::open_<B>(std::move(value), {});
 }
 
 // relax moves a value down the chain and never up.  The requires clause
 // is the whole gate: a target above the pinned tier is a substitution
 // failure at the call site.  The const& form copies and so asks for a
 // copy-constructible payload, which moves the failure for a move-only T
-// out to overload resolution; the rvalue form moves.
+// out to overload resolution; the rvalue form moves.  The source band is
+// the evidence of the weaker tier, so relax takes no key of its own.
 template <auto WeakerTier, IsBand B>
     requires std::same_as<decltype(WeakerTier), band_tier_t<B>> && (band_lattice_t<B>::leq(WeakerTier, band_tier_v<B>))
           && std::copy_constructible<band_value_t<B>>
 [[nodiscard]] constexpr rebind_band_t<B, WeakerTier>
-relax(B const& band) noexcept(std::is_nothrow_copy_constructible_v<band_value_t<B>>) {
-    return mint_band<rebind_band_t<B, WeakerTier>>(band.peek());
+relax(B const& band) noexcept(std::is_nothrow_copy_constructible_v<band_value_t<B>>
+                              && std::is_nothrow_move_constructible_v<band_value_t<B>>) {
+    return relax<WeakerTier>(B{band});
 }
 
 template <auto WeakerTier, IsBand B>
@@ -210,7 +279,7 @@ template <auto WeakerTier, IsBand B>
           && (!std::is_lvalue_reference_v<B>)
 [[nodiscard]] constexpr rebind_band_t<B, WeakerTier>
 relax(B&& band) noexcept(std::is_nothrow_move_constructible_v<band_value_t<B>>) {
-    return mint_band<rebind_band_t<B, WeakerTier>>(std::move(band).consume());
+    return BandDoor::open_<rebind_band_t<B, WeakerTier>>(std::move(band).consume(), {});
 }
 
 // ── The bands ───────────────────────────────────────────────────────
@@ -219,36 +288,37 @@ relax(B&& band) noexcept(std::is_nothrow_move_constructible_v<band_value_t<B>>) 
 // is higher.
 template <DetSafeTier_v Tier, class T>
 using DetSafe =
-    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, DetSafeLattice::At<Tier>, T>;
+    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, DetSafeLattice::At<Tier>, T, BandDoor>;
 
 // Which allocation strategy produced the storage.  Cheaper is higher.
 template <AllocClassTag_v Tag, class T>
-using AllocClass =
-    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, AllocClassLattice::At<Tag>, T>;
+using AllocClass = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
+                                                 AllocClassLattice::At<Tag>, T, BandDoor>;
 
 // Where the persisted bytes live.  Faster recovery is higher.
 template <CipherTierTag_v Tier, class T>
-using CipherTier =
-    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, CipherTierLattice::At<Tier>, T>;
+using CipherTier = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
+                                                 CipherTierLattice::At<Tier>, T, BandDoor>;
 
 // How the producer waited for a cross-thread event.  Cheaper is higher.
 template <WaitStrategy_v Strategy, class T>
-using Wait = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, WaitLattice::At<Strategy>, T>;
+using Wait = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, WaitLattice::At<Strategy>, T,
+                                           BandDoor>;
 
 // How far the computation can deviate from an exact result.  Tighter is
 // higher.  There is no deduction from a value: every site names the
 // tier, or it would acquire one it never stated.
 template <Tolerance T_at, class T>
-using NumericalTier =
-    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, ToleranceLattice::At<T_at>, T>;
+using NumericalTier = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
+                                                    ToleranceLattice::At<T_at>, T, BandDoor>;
 
 // The lifetime the value was produced under.  The wider scope is
 // higher: a fleet-scoped value is available inside any single request.
 // relax narrows the scope; nothing widens it, because a request-scoped
 // value dies with the request.
 template <Lifetime_v Scope, class T>
-using OpaqueLifetime =
-    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, LifetimeLattice::At<Scope>, T>;
+using OpaqueLifetime = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
+                                                     LifetimeLattice::At<Scope>, T, BandDoor>;
 
 // The memory-visibility scope a publication was released under.  The
 // scopes form a partial order over two trunks that meet only at the
@@ -271,8 +341,8 @@ using OpaqueLifetime =
 // It would assert the value is visible to observers the fence never
 // reached.
 template <MemoryScope_v S, class T>
-using ScopedFence =
-    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, MemoryScopeLattice::At<S>, T>;
+using ScopedFence = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
+                                                  MemoryScopeLattice::At<S>, T, BandDoor>;
 
 // The backend that produced the value.  The order is partial: None is the
 // bottom, Portable is the top, and the named backends between them are
@@ -283,16 +353,16 @@ using ScopedFence =
 // named backend, is a compile error, because it would claim that the
 // value runs on hardware its producer never built for.
 template <VendorBackend_v Backend, class T>
-using Vendor =
-    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, VendorLattice::At<Backend>, T>;
+using Vendor = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, VendorLattice::At<Backend>,
+                                             T, BandDoor>;
 
 // The cache level that holds the working set of the value.  Nearer the
 // core is higher.  A Hot value serves a Warm requirement, because
 // evicting it outward is always possible.  A Cold value does not serve a
 // Hot one, because the consumer would pay a miss it did not budget for.
 template <ResidencyHeatTag_v Tier, class T>
-using ResidencyHeat =
-    ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, ResidencyHeatLattice::At<Tier>, T>;
+using ResidencyHeat = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
+                                                    ResidencyHeatLattice::At<Tier>, T, BandDoor>;
 
 namespace det_safe {
 template <typename T>
@@ -508,28 +578,7 @@ template <class R>
     requires ::foundation::effects::IsEffectRow<R>
 inline constexpr HotPathTier_v hot_path_tier_v = detail::hot_path_tier_of_<R>();
 
-// ── RecipeSpec ──────────────────────────────────────────────────────
-//
-// A value paired with the numerical strategy it was produced under: a
-// tolerance tier and a reduction family, both carried at run time.  The
-// tiers form a chain.  The families do not: two named families are
-// incomparable siblings under a wildcard that stands for all of them.
-//
-// A tighter tier and a wider family are the stronger claims, and the
-// grade is the product of the two order duals.  weaken() moves toward
-// RELAXED and None, and compose() gives the looser tier and the common
-// family.
-
-using RecipeSpecLattice =
-    ::foundation::algebra::lattices::ProductLattice<::foundation::algebra::lattices::DualLattice<ToleranceLattice>,
-                                                    ::foundation::algebra::lattices::DualLattice<RecipeFamilyLattice>>;
-
-template <class T>
-using RecipeSpec = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute, RecipeSpecLattice, T>;
-
-// A payload a RecipeSpec can hold: an object that moves into the carrier.
-template <class T>
-concept RecipeSpecPayload = std::is_object_v<T> && std::move_constructible<T>;
+// ── The reads of a RecipeSpec ───────────────────────────────────────
 
 // The door through which a value takes a numerical strategy.  The two
 // axes are a claim about how the value was produced, and nothing checks
@@ -537,22 +586,16 @@ concept RecipeSpecPayload = std::is_object_v<T> && std::move_constructible<T>;
 template <RecipeSpecPayload T>
 [[nodiscard]] constexpr RecipeSpec<T>
 mint_recipe_spec(T value, Tolerance tier, RecipeFamily family) noexcept(std::is_nothrow_move_constructible_v<T>) {
-    struct door {
-        [[nodiscard]] static constexpr RecipeSpec<T>
-        open(T&& held, Tolerance held_tier,
-             RecipeFamily held_family) noexcept(std::is_nothrow_move_constructible_v<T>) {
-            return RecipeSpec<T>{::foundation::algebra::grade_key<door>{}, std::move(held), {held_tier, held_family}};
-        }
-    };
-    return door::open(std::move(value), tier, family);
+    return BandDoor::open_<RecipeSpec<T>>(std::move(value), {tier, family});
 }
 
 // True when S is a RecipeSpec: the Absolute carrier over the product
-// lattice, whatever the payload.
+// lattice with BandDoor as its door, whatever the payload.
 template <typename S>
 concept IsRecipeSpec = ::foundation::algebra::IsGraded<S>
                     && (std::remove_cvref_t<S>::modality == ::foundation::algebra::ModalityKind::Absolute)
-                    && std::same_as<typename std::remove_cvref_t<S>::lattice_type, RecipeSpecLattice>;
+                    && std::same_as<typename std::remove_cvref_t<S>::lattice_type, RecipeSpecLattice>
+                    && std::same_as<typename std::remove_cvref_t<S>::door_type, BandDoor>;
 
 template <typename S>
 inline constexpr bool is_recipe_spec_v = IsRecipeSpec<S>;

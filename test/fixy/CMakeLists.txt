@@ -2374,10 +2374,10 @@ fixy_neg_compile_test(neg_bands_residency_heat_cold_at_hot
 # carrier that is not a band.  The second regex of each names the refused
 # candidate or the clause that refused it.
 fixy_neg_compile_test(neg_bands_braces_without_door
-  "no matching function for call to .foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::DetSafeLattice::At<foundation::algebra::lattices::DetSafeTier::Pure>, int>::Graded\\(<brace-enclosed initializer list>\\)."
-  "candidate [0-9]+: .template<class Authority> constexpr foundation::algebra::Graded<M, L, T>::Graded\\(const foundation::algebra::grade_key<Authority>&, T, grade_type\\)")
+  "no matching function for call to .foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::DetSafeLattice::At<foundation::algebra::lattices::DetSafeTier::Pure>, int, fixy::BandDoor>::Graded\\(<brace-enclosed initializer list>\\)."
+  "candidate [0-9]+: .template<class Authority> +requires +admits_authority_<Authority> constexpr foundation::algebra::Graded<M, L, T, Door>::Graded\\(const foundation::algebra::grade_key<Authority>&, T, grade_type\\)")
 fixy_neg_compile_test(neg_bands_peek_mut_rewrites_tier
-  "no matching function for call to .foundation::algebra::Graded<.*DetSafeTier::Pure>, int>::peek_mut\\(\\)."
+  "no matching function for call to .foundation::algebra::Graded<.*DetSafeTier::Pure>, int, fixy::BandDoor>::peek_mut\\(\\)."
   "required for the satisfaction of .GradeIgnoresBytes<L>. \\[with L = foundation::algebra::lattices::DetSafeLattice::At<foundation::algebra::lattices::DetSafeTier::Pure>\\]"
   "the expression .as_one_constraint\\(bool\\)\\(StatesSlot<L>\\) \\[with L = foundation::algebra::lattices::DetSafeLattice::At<foundation::algebra::lattices::DetSafeTier::Pure>\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_bands_mint_band_cv_band
@@ -2387,12 +2387,26 @@ fixy_neg_compile_test(neg_bands_mint_band_not_a_band
   "required for the satisfaction of .ExactBand<B>. .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::ProductLattice<"
   "required for the satisfaction of .IsBand<B>. .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::ProductLattice<")
 
+# A band names BandDoor as its door, so each keyed door of the substrate
+# takes only the key of BandDoor.  A class of the caller that builds a band
+# with a key of its own, a key of BandDoor that the caller builds, and a write
+# in place with a key of the caller do not compile.
+fixy_neg_compile_test(neg_bands_door_forged_authority
+  "neg_bands_door_forged_authority\\.cpp:12:[0-9]+: error: use of deleted function .foundation::algebra::Graded<M, L, T, Door>::Graded\\(const foundation::algebra::grade_key<Authority>&, T, grade_type\\) .with Authority = \\{anonymous\\}::my_door"
+  "the type names its door, and only the key of that door pairs a value with a grade")
+fixy_neg_compile_test(neg_bands_door_key_outside_door
+  "neg_bands_door_key_outside_door\\.cpp:7:[0-9]+: error: .constexpr foundation::algebra::grade_key<Authority>::grade_key\\(\\) \\[with Authority = fixy::BandDoor\\]. is private within this context"
+  "foundation/algebra/Graded\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_door_peek_mut_other_key
+  "neg_bands_door_peek_mut_other_key\\.cpp:11:[0-9]+: error: no matching function for call to .foundation::algebra::Graded<.*, int, fixy::BandDoor>::peek_mut\\(foundation::algebra::grade_key<\\{anonymous\\}::my_door>\\)."
+  "admits_authority_<Authority>")
+
 # A RecipeSpec takes its two axes at mint_recipe_spec and nowhere else.
 # Braces meet no constructor, and the door refuses a reference payload and
 # a payload that cannot move.
 fixy_neg_compile_test(neg_recipe_spec_braces_without_door
-  "no matching function for call to .foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::ProductLattice<foundation::algebra::lattices::DualLattice<foundation::algebra::lattices::ToleranceLattice>, foundation::algebra::lattices::DualLattice<foundation::algebra::lattices::RecipeFamilyLattice> >, int>::Graded\\(<brace-enclosed initializer list>\\)."
-  "candidate [0-9]+: .template<class Authority> constexpr foundation::algebra::Graded<M, L, T>::Graded\\(const foundation::algebra::grade_key<Authority>&, T, grade_type\\)")
+  "no matching function for call to .foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::ProductLattice<foundation::algebra::lattices::DualLattice<foundation::algebra::lattices::ToleranceLattice>, foundation::algebra::lattices::DualLattice<foundation::algebra::lattices::RecipeFamilyLattice> >, int, fixy::BandDoor>::Graded\\(<brace-enclosed initializer list>\\)."
+  "candidate [0-9]+: .template<class Authority> +requires +admits_authority_<Authority> constexpr foundation::algebra::Graded<M, L, T, Door>::Graded\\(const foundation::algebra::grade_key<Authority>&, T, grade_type\\)")
 fixy_neg_compile_test(neg_mint_recipe_spec_reference_payload
   "required for the satisfaction of .RecipeSpecPayload<T>. \\[with T = int&\\]"
   "the expression .is_object_v<T> \\[with T = int&\\]. evaluated to .false.")
@@ -2533,8 +2547,8 @@ fixy_neg_compile_test(neg_sat_det_raw_result_escape
   "conversion from .fixy::sat::DetSatPure<unsigned int>. \\{aka .foundation::algebra::Graded<"
   "to non-scalar type .fixy::Saturated<unsigned int>. requested")
 fixy_neg_compile_test(neg_sat_det_cross_tier_assignment
-  "conversion from .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::Pure>,\\[\\.\\.\\.\\]>."
-  "to non-scalar type .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::PhiloxRng>,\\[\\.\\.\\.\\]>. requested")
+  "conversion from .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::Pure>,\\[\\.\\.\\.\\],\\[\\.\\.\\.\\]>."
+  "to non-scalar type .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::PhiloxRng>,\\[\\.\\.\\.\\],\\[\\.\\.\\.\\]>. requested")
 fixy_test(test_checked)
 
 # Each compile-time gate of fixy/Checked.h stops the build at a value the

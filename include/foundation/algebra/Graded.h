@@ -37,6 +37,18 @@
 // at_bottom() without a key.  Where the grade is the value, or is
 // derived from it, construction from the value alone cannot pair it with
 // a false grade and takes no key.
+//
+// A key alone does not say which authority may assert a grade, because
+// each class can build a grade_key of itself.  So the fourth argument of
+// Graded names a door: a class of the base whose members build the values
+// of the type.  A Graded that names a door admits only the key of that
+// door in its keyed doors, and a key of each other class meets a deleted
+// constructor.  A type that users hold as a bare Graded, such as a band of
+// fixy/Bands.h, names its door, so a file outside the base cannot name an
+// authority that the type admits.  A Graded whose door is any_authority, the
+// default, admits the key of each authority.  A wrapper that holds its
+// Graded as a private member, such as fixy::Secret, keeps that form,
+// because no caller reaches its member.
 
 #include <foundation/algebra/ClaimOrientation.h>
 #include <foundation/algebra/Lattice.h>
@@ -145,11 +157,25 @@ using forwarded_t = decltype(std::forward_like<Self>(std::declval<T&>()));
 
 }  // namespace detail::graded
 
-template <ModalityKind M, typename L, typename T>
+// The default door of a Graded: it names no door, so the keyed doors of the
+// type admit the key of each authority.  It is a complete empty class and
+// not void, because a walk of the types of a value reads each template
+// argument, and an empty class holds no part.
+struct any_authority final {};
+
+template <ModalityKind M, typename L, typename T, typename Door = any_authority>
     requires LatticeGradesValue<L, T>
 class [[nodiscard]] Graded {
     static_assert(IsModality<M>, "Graded<M, L, T>: M must be one of Comonad / RelativeMonad / "
                                  "Absolute / Relative / Stepping.");
+
+    // The authorities whose key a keyed door of this type takes: the door
+    // that the type names, or each authority when it names none.  Graded
+    // itself rebuilds a value at a new grade in weaken and compose, so its
+    // own key is admitted too.
+    template <typename Authority>
+    static constexpr bool admits_authority_ =
+        std::same_as<Door, any_authority> || std::same_as<Authority, Door> || std::same_as<Authority, Graded>;
 
     static constexpr detail::graded::Regime regime_ = detail::graded::regime_of<L, T>();
     static constexpr bool stores_grade_ = regime_ == detail::graded::Regime::stored;
@@ -163,6 +189,9 @@ public:
     using lattice_type = L;
     using value_type = T;
     using grade_type = LatticeElement<L>;
+    // The door that builds the values of the type, or any_authority for a
+    // type that admits the key of each authority.
+    using door_type = Door;
 
 private:
     using stored_grade_type = std::conditional_t<stores_grade_, grade_type, detail::graded::no_stored_grade>;
@@ -259,6 +288,7 @@ public:
     // reads a member, and GCC skips a pre() clause that reads a member
     // during the constant evaluation of a foldable body.
     template <typename Authority>
+        requires admits_authority_<Authority>
     constexpr Graded(grade_key<Authority> const&, T value,
                      grade_type grade) noexcept(std::is_nothrow_move_constructible_v<T>
                                                 && std::is_nothrow_move_constructible_v<grade_type>)
@@ -278,9 +308,17 @@ public:
     // of the door above.  make holds no linear value by value
     // (HoldsNoLinearValue of foundation/Linear.h): the door calls it and ends
     // it, and a call is no consume.
+    // A Graded that names a door admits no key of a different authority.  The
+    // deleted twin gives the reason.
+    template <typename Authority>
+        requires(!admits_authority_<Authority>)
+    Graded(grade_key<Authority> const&, T value, grade_type grade) =
+        delete("the type names its door, and only the key of that door pairs a value with a grade: build the value "
+               "through the mint of the door that the type names, such as mint_band of fixy/Bands.h for a band");
+
     template <typename Authority, typename Make>
         requires std::is_invocable_v<Make&&> && std::same_as<std::invoke_result_t<Make&&>, T>
-                  && ::foundation::linear::HoldsNoLinearValue<Make>
+                  && ::foundation::linear::HoldsNoLinearValue<Make> && admits_authority_<Authority>
     constexpr Graded(grade_key<Authority> const&, graded_from_call_t, Make&& make,
                      grade_type grade) noexcept(std::is_nothrow_invocable_v<Make&&>
                                                 && std::is_nothrow_move_constructible_v<grade_type>)
@@ -298,6 +336,7 @@ public:
     // CRUCIBLE_LINEAR_BODY_REFUSAL.
     template <typename Authority, typename Make>
         requires std::is_invocable_v<Make&&> && (!::foundation::linear::HoldsNoLinearValue<Make>)
+                  && admits_authority_<Authority>
     Graded(grade_key<Authority> const& key, graded_from_call_t from_call, Make&& make, grade_type grade) =
         delete("the body holds a linear value by value, and the door calls it with no consume: keep the linear value "
                "a local of the caller, and let the body capture it by reference or take it as a parameter");
@@ -370,7 +409,7 @@ public:
 
     template <typename Authority>
     [[nodiscard]] constexpr T& peek_mut(grade_key<Authority> const&) & noexcept
-        requires mutation_admitted_
+        requires mutation_admitted_ && admits_authority_<Authority>
     {
         return value_;
     }
@@ -386,7 +425,7 @@ public:
     template <typename Authority>
     constexpr void set_grade(grade_key<Authority> const&, grade_type grade) & noexcept
         requires stores_grade_ && AbsoluteModality<M> && std::is_nothrow_move_constructible_v<grade_type>
-              && std::is_nothrow_move_assignable_v<grade_type>
+              && std::is_nothrow_move_assignable_v<grade_type> && admits_authority_<Authority>
     {
         CRUCIBLE_PRE(detail::graded::inside_order<L>(grade));
         grade_ = std::move(grade);
@@ -422,7 +461,7 @@ public:
     template <typename Authority>
     [[nodiscard]] static constexpr Graded inject(grade_key<Authority> const& key, T value, grade_type grade) noexcept(
         std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_constructible_v<grade_type>)
-        requires RelativeMonadModality<M>
+        requires RelativeMonadModality<M> && admits_authority_<Authority>
     {
         return Graded{key, std::move(value), std::move(grade)};
     }

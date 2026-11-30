@@ -207,7 +207,7 @@ foundation_neg_compile_test(neg_lattice_order_against_join
   "no matching function for call to .verify_lattice_axioms_at<Inverted>"
   "the expression .\\(laws_hold<L>\\)\\(\\) \\[with L = foundation::algebra::detail::InvertedOrder\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_lattice_bottom_above_top
-  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
+  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T, class Door> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
   "the expression .\\(laws_hold<L>\\)\\(\\) \\[with L = foundation::algebra::detail::ExchangedBounds\\]. evaluated to .false.")
 # A lattice whose name() gives a type other than a TextView.  lattice_name
 # refuses it, so the name never falls back to the sentinel with no error.
@@ -263,10 +263,10 @@ foundation_neg_compile_test(neg_graded_witness_names_another_grade
 # regex of each names the refused candidate or the claim-subject gate.
 foundation_neg_compile_test(neg_graded_grade_without_key
   "no matching function for call to .foundation::algebra::Graded<.*OneByteValue>::Graded\\(<brace-enclosed initializer list>\\)."
-  "candidate [0-9]+: .template<class Authority> constexpr foundation::algebra::Graded<M, L, T>::Graded\\(const foundation::algebra::grade_key<Authority>&, T, grade_type\\)")
+  "candidate [0-9]+: .template<class Authority> +requires +admits_authority_<Authority> constexpr foundation::algebra::Graded<M, L, T, Door>::Graded\\(const foundation::algebra::grade_key<Authority>&, T, grade_type\\)")
 foundation_neg_compile_test(neg_graded_set_grade_without_key
   "no matching function for call to .foundation::algebra::Graded<.*OneByteValue>::set_grade\\(bool\\)."
-  "candidate [0-9]+: .template<class Authority> constexpr void foundation::algebra::Graded<M, L, T>::set_grade\\(const foundation::algebra::grade_key<Authority>&, grade_type\\) &")
+  "candidate [0-9]+: .template<class Authority> constexpr void foundation::algebra::Graded<M, L, T, Door>::set_grade\\(const foundation::algebra::grade_key<Authority>&, grade_type\\) &")
 foundation_neg_compile_test(neg_graded_key_outside_its_authority
   "grade_key<Authority>::grade_key\\(\\) \\[with Authority = \\{anonymous\\}::Stranger\\]. is private within this context"
   "foundation/algebra/Graded\\.h:[0-9]+:[0-9]+: note: declared private here")
@@ -337,7 +337,7 @@ foundation_neg_compile_test(neg_effect_forged_is_observable
   "neg_effect_forged_is_observable\\.cpp:10:[0-9]+: error:")
 foundation_neg_compile_test(neg_graded_default_value_claims_bytes
   "no matching function for call to .foundation::algebra::Graded<.*OneByteValue>::Graded\\(\\)."
-  "required by the constraints of .template<foundation::algebra::ModalityKind M, class L, class T> constexpr foundation::algebra::Graded<M, L, T>::Graded\\(\\) requires ! foundation::algebra::Graded<M, L, T>::stores_grade_ \\|\\| \\(GradeIgnoresBytes<L>\\).")
+  "required by the constraints of .template<foundation::algebra::ModalityKind M, class L, class T, class Door> constexpr foundation::algebra::Graded<M, L, T, Door>::Graded\\(\\) requires ! foundation::algebra::Graded<M, L, T, Door>::stores_grade_ \\|\\| \\(GradeIgnoresBytes<L>\\).")
 
 # Weakening down the lattice is rejected during constant evaluation by
 # the in-body CRUCIBLE_PRE.  The first regex is the trap the shim uses to
@@ -479,23 +479,23 @@ foundation_neg_compile_test(neg_strong_counter_join_across_axes
 # lattice beside a payload that it does not name, and the third says that
 # neither the orientation nor a grade derived from the value admits it.
 foundation_neg_compile_test(neg_graded_version_counter_numeric_order
-  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
+  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T, class Door> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
   "satisfaction of .LatticeGradesValue<L, T>. .with L = foundation::algebra::lattices::StrongCounterLattice<foundation::algebra::lattices::counter_tags::epoch>. T = int."
   "no operand of the disjunction is satisfied")
 foundation_neg_compile_test(neg_graded_version_counter_in_product
-  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
+  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T, class Door> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
   "satisfaction of .LatticeGradesValue<L, T>. .with L = foundation::algebra::lattices::ProductLattice<foundation::algebra::lattices::DualLattice<foundation::algebra::lattices::StrongCounterLattice<foundation::algebra::lattices::counter_tags::epoch> >, foundation::algebra::lattices::StrongCounterLattice<foundation::algebra::lattices::counter_tags::generation> >. T = int."
   "no operand of the disjunction is satisfied")
 foundation_neg_compile_test(neg_graded_use_counter_dual
-  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
+  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T, class Door> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
   "satisfaction of .LatticeGradesValue<L, T>. .with L = foundation::algebra::lattices::DualLattice<foundation::algebra::lattices::StrongCounterLattice<foundation::algebra::lattices::counter_tags::peak_bytes> >. T = int."
   "no operand of the disjunction is satisfied")
 foundation_neg_compile_test(neg_graded_stored_grade_in_a_stronger_up_chain
-  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
+  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T, class Door> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
   "satisfaction of .LatticeGradesValue<L, T>. .with L = foundation::algebra::lattices::DetSafeLattice. T = int."
   "no operand of the disjunction is satisfied")
 foundation_neg_compile_test(neg_graded_stored_grade_in_an_unstated_order
-  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
+  "template constraint failure for .template<foundation::algebra::ModalityKind M, class L, class T, class Door> +requires +LatticeGradesValue<L, T> class foundation::algebra::Graded."
   "satisfaction of .LatticeGradesValue<L, T>. .with L = <unnamed>::UnstatedChain. T = int."
   "no operand of the disjunction is satisfied")
 # A counter tag that does not state its claim orientation is refused.
@@ -792,11 +792,11 @@ foundation_neg_compile_test(neg_computation_extract_capturing_lambda
 # are not members of a Computation.  The second regex of each names the
 # base that the access check refused.
 foundation_neg_compile_test(neg_computation_consume_is_not_a_member
-  "constexpr T foundation::algebra::Graded<M, L, T>::consume\\(\\) && \\[with foundation::algebra::ModalityKind M = foundation::algebra::ModalityKind::Relative; L = foundation::effects::EffectRowLattice::At<>; T = foundation::effects::Capability<foundation::effects::Effect::IO, foundation::effects::Test>\\]. is inaccessible within this context"
+  "constexpr T foundation::algebra::Graded<M, L, T, Door>::consume\\(\\) && \\[with foundation::algebra::ModalityKind M = foundation::algebra::ModalityKind::Relative; L = foundation::effects::EffectRowLattice::At<>; T = foundation::effects::Capability<foundation::effects::Effect::IO, foundation::effects::Test>; Door = foundation::algebra::any_authority\\]. is inaccessible within this context"
   "is not an accessible base of .std::remove_reference<foundation::effects::Computation<foundation::effects::Row<>, foundation::effects::Capability<foundation::effects::Effect::IO, foundation::effects::Test> >&>::type.")
 foundation_neg_compile_test(neg_computation_peek_mut_is_not_a_member
-  "constexpr T& foundation::algebra::Graded<M, L, T>::peek_mut\\(const foundation::algebra::grade_key<Authority>&\\) & requires .* \\[with Authority = \\{anonymous\\}::outside_authority; foundation::algebra::ModalityKind M = foundation::algebra::ModalityKind::Relative; L = foundation::effects::EffectRowLattice::At<foundation::effects::Effect::Bg>; T = int\\]. is inaccessible within this context"
-  ".foundation::algebra::Graded<foundation::algebra::ModalityKind::Relative, foundation::effects::EffectRowLattice::At<foundation::effects::Effect::Bg>, int>. is not an accessible base of .foundation::effects::Computation<foundation::effects::Row<foundation::effects::Effect::Bg>, int>.")
+  "constexpr T& foundation::algebra::Graded<M, L, T, Door>::peek_mut\\(const foundation::algebra::grade_key<Authority>&\\) & requires .* \\[with Authority = \\{anonymous\\}::outside_authority; foundation::algebra::ModalityKind M = foundation::algebra::ModalityKind::Relative; L = foundation::effects::EffectRowLattice::At<foundation::effects::Effect::Bg>; T = int; Door = foundation::algebra::any_authority\\]. is inaccessible within this context"
+  ".foundation::algebra::Graded<foundation::algebra::ModalityKind::Relative, foundation::effects::EffectRowLattice::At<foundation::effects::Effect::Bg>, int, foundation::algebra::any_authority>. is not an accessible base of .foundation::effects::Computation<foundation::effects::Row<foundation::effects::Effect::Bg>, int>.")
 
 # An engaged row is built only by the witnessed mint: the constructor from
 # a value is private, and the default constructor admits the empty row

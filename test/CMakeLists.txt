@@ -2827,8 +2827,8 @@ crucible_neg_compile_test(neg_dim_hash_raw_uint64
   "could not convert .raw. from .const uint64_t."
   "to .crucible::DimHashDet.")
 crucible_neg_compile_test(neg_dim_hash_cross_family
-  "could not convert .persistent. from .Graded<\\[...\\],\\[...\\],Tagged<\\[...\\],crucible::hash_family::FamilyA>>."
-  "to .Graded<\\[...\\],\\[...\\],Tagged<\\[...\\],crucible::hash_family::FamilyB>>.")
+  "could not convert .persistent. from .Graded<\\[...\\],\\[...\\],Tagged<\\[...\\],crucible::hash_family::FamilyA>,\\[...\\]>."
+  "to .Graded<\\[...\\],\\[...\\],Tagged<\\[...\\],crucible::hash_family::FamilyB>,\\[...\\]>.")
 
 # observe/HdrHistogram.h keeps the recording boundary typed and the merge
 # geometry exact:
@@ -3551,8 +3551,8 @@ crucible_neg_compile_test(neg_storage_nbytes_det_raw_saturated
   "conversion from .fixy::DetSafe<foundation::algebra::lattices::DetSafeTier::Pure, fixy::Saturated<long unsigned int> >."
   "to non-scalar type .fixy::Saturated<long unsigned int>. requested")
 crucible_neg_compile_test(neg_storage_nbytes_det_cross_tier
-  "conversion from .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::Pure>,\\[\\.\\.\\.\\]>."
-  "to non-scalar type .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::MonotonicClockRead>,\\[\\.\\.\\.\\]>. requested")
+  "conversion from .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::Pure>,\\[\\.\\.\\.\\],\\[\\.\\.\\.\\]>."
+  "to non-scalar type .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::MonotonicClockRead>,\\[\\.\\.\\.\\],\\[\\.\\.\\.\\]>. requested")
 
 # ─── Non-zero head invariant ──────────────────────────────────────
 #
@@ -3833,7 +3833,7 @@ crucible_neg_compile_test(neg_philox_op_key_det_raw_uint64
 # cold storage).
 crucible_neg_compile_test(neg_opaque_lifetime_per_request_at_per_fleet_fence
   "no matching function for call to .crucible::Cipher::commit_per_fleet."
-  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_REQUEST>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena> >. Scope = foundation::algebra::lattices::Lifetime::PER_FLEET.. evaluated to .false.")
+  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_REQUEST>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>. Scope = foundation::algebra::lattices::Lifetime::PER_FLEET.. evaluated to .false.")
 
 # The rest of the lifetime to tier refusals.  A request-scoped region
 # does not reach the warm tier, which survives a restart, and a
@@ -3842,16 +3842,16 @@ crucible_neg_compile_test(neg_opaque_lifetime_per_request_at_per_fleet_fence
 # commit entry point.
 crucible_neg_compile_test(neg_opaque_lifetime_per_request_at_per_program_fence
   "no matching function for call to .crucible::Cipher::commit_per_program."
-  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_REQUEST>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena> >. Scope = foundation::algebra::lattices::Lifetime::PER_PROGRAM.. evaluated to .false.")
+  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_REQUEST>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>. Scope = foundation::algebra::lattices::Lifetime::PER_PROGRAM.. evaluated to .false.")
 crucible_neg_compile_test(neg_opaque_lifetime_per_program_at_per_fleet_fence
   "no matching function for call to .crucible::Cipher::commit_per_fleet."
-  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_PROGRAM>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena> >. Scope = foundation::algebra::lattices::Lifetime::PER_FLEET.. evaluated to .false.")
+  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_PROGRAM>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>. Scope = foundation::algebra::lattices::Lifetime::PER_FLEET.. evaluated to .false.")
 crucible_neg_compile_test(neg_cipher_commit_per_request_bare_pointer
   "no matching function for call to .crucible::Cipher::commit_per_request."
   "the expression .is_band_of_v<foundation::algebra::lattices::LifetimeLattice, W> .with W = const crucible::RegionNode... evaluated to .false.")
 crucible_neg_compile_test(neg_cipher_commit_per_request_wrong_band
   "no matching function for call to .crucible::Cipher::commit_per_request."
-  "the expression .is_band_of_v<foundation::algebra::lattices::LifetimeLattice, W> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::CipherTierLattice::At<foundation::algebra::lattices::CipherTierTag::Hot>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena> >.. evaluated to .false.")
+  "the expression .is_band_of_v<foundation::algebra::lattices::LifetimeLattice, W> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::CipherTierLattice::At<foundation::algebra::lattices::CipherTierTag::Hot>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>.. evaluated to .false.")
 crucible_neg_compile_test(neg_cipher_commit_per_program_bare_pointer
   "no matching function for call to .crucible::Cipher::commit_per_program."
   "the expression .is_band_of_v<foundation::algebra::lattices::LifetimeLattice, W> .with W = const crucible::RegionNode... evaluated to .false.")
@@ -3868,13 +3868,13 @@ crucible_neg_compile_test(neg_cipher_content_addressed_null
 # structural along the whole lattice.  The first regex names the tier of
 # the value, and the second names the gate of the consumer.
 crucible_neg_compile_test(neg_recipe_registry_relaxed_at_bitexact_fence
-  "no matching function for call to .bitexact_fence_consumer\\(.*ToleranceLattice::At<foundation::algebra::lattices::Tolerance::RELAXED>, int>"
+  "no matching function for call to .bitexact_fence_consumer\\(.*ToleranceLattice::At<foundation::algebra::lattices::Tolerance::RELAXED>, int, fixy::BandDoor>"
   "requires +satisfies_v<W, foundation::algebra::lattices::Tolerance::BITEXACT>")
 crucible_neg_compile_test(neg_recipe_registry_fp64_at_bitexact_fence
-  "no matching function for call to .bitexact_fence_consumer\\(.*ToleranceLattice::At<foundation::algebra::lattices::Tolerance::ULP_FP64>, int>"
+  "no matching function for call to .bitexact_fence_consumer\\(.*ToleranceLattice::At<foundation::algebra::lattices::Tolerance::ULP_FP64>, int, fixy::BandDoor>"
   "requires +satisfies_v<W, foundation::algebra::lattices::Tolerance::BITEXACT>")
 crucible_neg_compile_test(neg_recipe_registry_fp16_at_bitexact_fence
-  "no matching function for call to .bitexact_fence_consumer\\(.*ToleranceLattice::At<foundation::algebra::lattices::Tolerance::ULP_FP16>, int>"
+  "no matching function for call to .bitexact_fence_consumer\\(.*ToleranceLattice::At<foundation::algebra::lattices::Tolerance::ULP_FP16>, int, fixy::BandDoor>"
   "requires +satisfies_v<W, foundation::algebra::lattices::Tolerance::BITEXACT>")
 
 # by_name_pinned takes a Tolerance.  A RecipeFamily enumerator in its
@@ -4156,7 +4156,7 @@ crucible_neg_compile_test(neg_replay_engine_bound_outside_its_context
 # setup) could flow into hot-path sites budgeted at a few ns per call.
 crucible_neg_compile_test(neg_alloc_class_heap_at_pool_fence
   "no matching function for call to .hot_path_slot_consumer"
-  "the expression .satisfies_v<Slot, foundation::algebra::lattices::AllocClassTag::Pool> \\[with Slot = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::AllocClassLattice::At<foundation::algebra::lattices::AllocClassTag::Heap>, int\\*>\\]. evaluated to .false.")
+  "the expression .satisfies_v<Slot, foundation::algebra::lattices::AllocClassTag::Pool> \\[with Slot = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::AllocClassLattice::At<foundation::algebra::lattices::AllocClassTag::Heap>, int\\*, fixy::BandDoor>\\]. evaluated to .false.")
 
 # ─── IsCacheableFunction concept rejection ────────────────────────
 # `auto FnPtr` accepts ANY structural NTTP — without the concept
@@ -4542,8 +4542,8 @@ crucible_neg_compile_test(neg_cipher_tier_restore_unmovable_payload
   "required for the satisfaction of .RestorableTier<T>. .with T = ImmovablePayload."
   "required for the satisfaction of .move_constructible<T>. .with T = ImmovablePayload.")
 crucible_neg_compile_test(neg_cipher_tier_restore_wrong_value_type
-  "could not convert .std::declval<foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::CipherTierLattice::At<foundation::algebra::lattices::CipherTierTag::Cold>, int> >"
-  "from .Graded<.....,.....,int>. to .Graded<.....,.....,crucible::ContentHash>.")
+  "could not convert .std::declval<foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::CipherTierLattice::At<foundation::algebra::lattices::CipherTierTag::Cold>, int, fixy::BandDoor> >"
+  "from .Graded<.....,.....,int,.....>. to .Graded<.....,.....,crucible::ContentHash,.....>.")
 crucible_neg_compile_test(neg_cipher_tier_restore_no_hash_projection
   "no matching function for call to .mint_restore<ProductionPayload>"
   "required for the satisfaction of .RestorableHashed<T>. .with T = ProductionPayload.")
