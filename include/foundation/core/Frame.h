@@ -240,13 +240,13 @@
 //   keeps its brand, because the brand is in its type.
 //
 // Borrow of a root door
-//   A key of a named brand has three sources.  A root door, which starts a
+//   A key of a named brand has two sources.  A root door, which starts a
 //   thread or is the door of one dispatch, mints a key for each brand that its
-//   body names in a trailing parameter LoanKey<B>&.  mint_held_key of
-//   foundation/core/KeyedMint.h gives a key of a held brand for the proof that
-//   only the holder of the brand builds.  A holder Keyed of
-//   foundation/core/Keyed.h mints the one key of a private brand of its own,
-//   which no code outside the holder names, so no root door gives a key of it.
+//   body names in a trailing parameter LoanKey<B>&.  A holder of its own key
+//   (the holder key HolderKey of foundation/core/KeyedMint.h), such as a holder
+//   Keyed of foundation/core/Keyed.h, mints the one key of a private brand of
+//   its own, which no code outside the holder names, so no root door gives a
+//   key of it.
 //   Another thread, or the caller of a root door in a frame of its own, can
 //   hold a key of the brand that the door mints.  So the
 //   door refuses a body that reaches an owner of the brand through a borrow:

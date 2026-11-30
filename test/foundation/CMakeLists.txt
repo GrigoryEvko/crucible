@@ -5231,15 +5231,6 @@ foundation_neg_compile_test(neg_core_mint_keyed_owner_linear_maker
 foundation_neg_compile_test(neg_core_keyed_mint_proof_private
   "static constexpr foundation::core::MintedBrand<Brand> foundation::core::KeyedMintFrameKeyDoor::proof_\\(\\) \\[with Brand = NamedBrand\\]. is private within this context"
   "neg_core_keyed_mint_proof_private\\.cpp:[0-9]+:[0-9]+: error")
-# The fixtures of mint_held_key (foundation/core/KeyedMint.h): a unit that is no
-# holder builds the private proof of a held brand, and a holder names a dispatch
-# brand, whose keys only the dispatch door mints.
-foundation_neg_compile_test(neg_core_mint_held_key_proof_private
-  "constexpr HeldBrand::key_proof::key_proof\\(\\). is private within this context"
-  "neg_core_mint_held_key_proof_private\\.cpp:[0-9]+:[0-9]+: error")
-foundation_neg_compile_test(neg_core_mint_held_key_dispatch_brand
-  "no matching function for call to .mint_held_key<DispatchBrand>\\(DispatchBrand::key_proof\\)."
-  "the expression .!\\(IsDispatchBrand<Brand>\\) \\[with Brand = DispatchBrand\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_fixed_array_owner_no_default
   "no matching function for call to .mint_keyed_owner\\(const foundation::core::FixedArrayOwner<.anonymous.::NoDefault, 4>&\\)."
   "the expression .is_nothrow_default_constructible_v<T> \\[with T = <unnamed>::NoDefault\\]. evaluated to .false.")
@@ -6821,11 +6812,8 @@ foundation_neg_compile_test(neg_core_keyed_arm_captures_its_holder
 foundation_neg_compile_test(neg_core_keyed_frame_body_captures_its_holder
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
-# A holder mints its one key itself.  Its brand names no key_proof, the brand
+# A holder mints its one key itself.  Its brand is no dispatch brand, the brand
 # of its key and the key are private, and no door takes a key.
-foundation_neg_compile_test(neg_core_keyed_brand_names_key_proof
-  "static assertion failed: the brand of a keyed holder names no key_proof"
-  "Keyed\\.h:[0-9]+:[0-9]+: error")
 foundation_neg_compile_test(neg_core_keyed_brand_is_no_key_brand
   "static assertion failed: the brand of a keyed holder is a named class or the fresh brand of mint_keyed, and no dispatch brand"
   "Keyed\\.h:[0-9]+:[0-9]+: error")

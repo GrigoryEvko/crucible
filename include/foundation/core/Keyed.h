@@ -83,13 +83,11 @@
 //   - The kind cast-from-void of the rule banned refuses a cast from a
 //     pointer to void to a pointer to the object, in each file of the tree
 //     outside the tools of utils/.
-//   Three forms of a key stand beside the holder, and a holder closes none of
+//   Two forms of a key stand beside the holder, and a holder closes neither of
 //   them:
 //   - A keyed FixedArray and a keyed FixedHeapArray take the brand of their
 //     key as a class argument, and their doors take the key from the caller
 //     (foundation/core/Array.h, foundation/core/FixedHeapArray.h).
-//   - mint_held_key of foundation/core/KeyedMint.h gives a key of a held
-//     brand to the class that builds its proof.
 //   - A root door mints a key of a named brand.  Such a key opens no holder,
 //     because the brand of the key of a holder is private.
 //
@@ -285,9 +283,6 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= loan_key_m
     static_assert(IsKeyBrand<Brand> && !IsDispatchBrand<Brand>,
                   "the brand of a keyed holder is a named class or the fresh brand of mint_keyed, and no dispatch "
                   "brand: only the dispatch door mints a key of a dispatch brand");
-    static_assert(!HeldKeyBrand<Brand>,
-                  "the brand of a keyed holder names no key_proof: the holder mints its one key itself, and no other "
-                  "code mints a key for it");
 
     using T = typename Owner::element_type;
     using index_type_ = typename detail::keyed_owner_index_<Owner>::type;
