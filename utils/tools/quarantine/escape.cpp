@@ -171,7 +171,9 @@ namespace crucible_plugin {
 
 namespace {
 
-// The deepest walk of a type or an expression.
+// The deepest walk of an expression.  A walk of a type reads each class one
+// time, and kTypeDepth of plugin.h only guards its stack.  A walk of a type
+// that reaches that bound fails closed.
 constexpr int kEscapeDepth = 32;
 
 // The marks of the borrow of the borrow.
@@ -289,9 +291,8 @@ bool reaches_borrow(tree type, ReachWalk& walk, int depth) {
     if (type == NULL_TREE || type == error_mark_node) {
         return false;
     }
-    if (depth > kEscapeDepth) {
-        walk.reach_unread_part();
-        return false;
+    if (depth > kTypeDepth) {
+        return true;
     }
     if (TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == POINTER_TYPE) {
         return TREE_CODE(TREE_TYPE(type)) != FUNCTION_TYPE && TREE_CODE(TREE_TYPE(type)) != METHOD_TYPE;
@@ -379,18 +380,24 @@ bool is_standard_reference(tree function) {
         && TREE_CODE(type) == REFERENCE_TYPE;
 }
 
-// The deepest walk of a type that could name something.
-constexpr int kNameDepth = 6;
+// The classes that one walk of the parts of a type read.  The walk reads each
+// class one time, so it stays linear at each depth.
+using ReadClasses = std::unordered_set<tree>;
 
 // Adds the types that a borrow of TYPE names: the element of a reference or a
 // pointer, the target of a class with a refers mark (borrow_target of
 // plugin.cpp), and the targets of each part of a class that holds a borrow, such
 // as an Option of a Ref: a type argument, a base and a member.  A class with an
 // open answer can name each type in a wide reading, which the target null
-// stands for.  Complexity: linear in the parts of the type, to the depth
-// kNameDepth.
-void add_borrow_targets(tree type, std::vector<tree>& out, int depth) {
-    if (type == NULL_TREE || type == error_mark_node || depth > kNameDepth) {
+// stands for.  A walk at the bound of its stack fails closed with the same
+// target.  Complexity: linear in the classes and the parts that the type
+// reaches.
+void add_borrow_targets(tree type, std::vector<tree>& out, ReadClasses& read, int depth) {
+    if (type == NULL_TREE || type == error_mark_node) {
+        return;
+    }
+    if (depth > kTypeDepth) {
+        out.push_back(NULL_TREE);
         return;
     }
     if (TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == POINTER_TYPE) {
@@ -398,7 +405,7 @@ void add_borrow_targets(tree type, std::vector<tree>& out, int depth) {
         return;
     }
     type = TYPE_MAIN_VARIANT(type);
-    if (!CLASS_TYPE_P(type)) {
+    if (!CLASS_TYPE_P(type) || !read.insert(type).second) {
         return;
     }
     BorrowAnswer const answer = borrow_answer(type);
@@ -418,18 +425,23 @@ void add_borrow_targets(tree type, std::vector<tree>& out, int depth) {
         }
         return;
     }
-    visit_type_arguments(type, [&](tree argument) { add_borrow_targets(argument, out, depth + 1); });
+    visit_type_arguments(type, [&](tree argument) { add_borrow_targets(argument, out, read, depth + 1); });
     // The field of a base is artificial, so the walk reads each base through the
     // binfo of the class, as a cursor on a common core holds its borrow there.
     tree binfo = TYPE_BINFO(type);
     for (unsigned index = 0; binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
-        add_borrow_targets(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), out, depth + 1);
+        add_borrow_targets(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), out, read, depth + 1);
     }
     for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
         if (TREE_CODE(field) == FIELD_DECL && !DECL_ARTIFICIAL(field)) {
-            add_borrow_targets(TREE_TYPE(field), out, depth + 1);
+            add_borrow_targets(TREE_TYPE(field), out, read, depth + 1);
         }
     }
+}
+
+void add_borrow_targets(tree type, std::vector<tree>& out) {
+    ReadClasses read;
+    add_borrow_targets(type, out, read, 0);
 }
 
 // How a walk of the origins reads an owner whose run lives outside it (the
@@ -440,17 +452,22 @@ enum class OutsideRuns : std::uint8_t {
     read,
 };
 
-// True when WHOLE holds a part of the type PART, in the walk of holds_part.
-bool reaches_part(tree whole, tree part, int depth, OutsideRuns runs) {
-    if (whole == NULL_TREE || whole == error_mark_node || depth > kNameDepth) {
+// True when WHOLE holds a part of the type PART, in the walk of holds_part.  A
+// class that the walk read gives no second answer, and the walk at the bound
+// of its stack fails closed.
+bool reaches_part(tree whole, tree part, ReadClasses& read, int depth, OutsideRuns runs) {
+    if (whole == NULL_TREE || whole == error_mark_node) {
         return false;
+    }
+    if (depth > kTypeDepth) {
+        return true;
     }
     whole = TYPE_MAIN_VARIANT(whole);
     if (whole == part) {
         return true;
     }
     if (TREE_CODE(whole) == ARRAY_TYPE) {
-        return reaches_part(TREE_TYPE(whole), part, depth + 1, runs);
+        return reaches_part(TREE_TYPE(whole), part, read, depth + 1, runs);
     }
     if (!CLASS_TYPE_P(whole)) {
         return false;
@@ -459,11 +476,14 @@ bool reaches_part(tree whole, tree part, int depth, OutsideRuns runs) {
         ++unread_parts;
         return false;
     }
+    if (!read.insert(whole).second) {
+        return false;
+    }
     tree const outside_core = runs == OutsideRuns::read ? outside_run_core(whole) : NULL_TREE;
     bool is_held = false;
     if (outside_core == NULL_TREE) {
         visit_type_arguments(
-            whole, [&](tree argument) { is_held = is_held || reaches_part(argument, part, depth + 1, runs); });
+            whole, [&](tree argument) { is_held = is_held || reaches_part(argument, part, read, depth + 1, runs); });
     }
     if (is_held) {
         return true;
@@ -473,13 +493,13 @@ bool reaches_part(tree whole, tree part, int depth, OutsideRuns runs) {
         if (BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)) == outside_core) {
             continue;
         }
-        if (reaches_part(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), part, depth + 1, runs)) {
+        if (reaches_part(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), part, read, depth + 1, runs)) {
             return true;
         }
     }
     for (tree field = TYPE_FIELDS(whole); field != NULL_TREE; field = DECL_CHAIN(field)) {
         if (TREE_CODE(field) == FIELD_DECL && !DECL_ARTIFICIAL(field)
-            && reaches_part(TREE_TYPE(field), part, depth + 1, runs)) {
+            && reaches_part(TREE_TYPE(field), part, read, depth + 1, runs)) {
             return true;
         }
     }
@@ -498,8 +518,8 @@ std::unordered_set<std::uint64_t> open_parts[2];
 // run lives outside it (outside_run_core) holds no part through its type
 // arguments or its core, which name the elements of the run.  A "no" is final
 // when the walk read each part, and at the end of the unit.  Complexity: linear
-// in the parts of the type, to the depth kNameDepth, one time for each pair with
-// a final answer, and one time in each body for each other pair.
+// in the classes and the parts that the type reaches, one time for each pair
+// with a final answer, and one time in each body for each other pair.
 bool holds_part(tree whole, tree part, OutsideRuns runs) {
     if (whole == NULL_TREE || whole == error_mark_node || part == NULL_TREE) {
         return false;
@@ -516,7 +536,8 @@ bool holds_part(tree whole, tree part, OutsideRuns runs) {
         return open_answer == OpenAnswer::each;
     }
     unsigned const first_unread = unread_parts;
-    bool const is_held = reaches_part(whole, part, 0, runs);
+    ReadClasses read;
+    bool const is_held = reaches_part(whole, part, read, 0, runs);
     if (is_held || unread_parts == first_unread || state.is_unit_parsed) {
         answers.emplace(key, is_held);
         return is_held;
@@ -539,7 +560,7 @@ enum class Lend : std::uint8_t {
 // borrows an owner of ints, and not a key, a flag or an Option of an index.
 bool could_name(tree result, tree object, Lend lend, OutsideRuns runs) {
     std::vector<tree> targets;
-    add_borrow_targets(result, targets, 0);
+    add_borrow_targets(result, targets);
     tree const bare = object != NULL_TREE ? TYPE_MAIN_VARIANT(object) : NULL_TREE;
     for (tree target : targets) {
         if (target == NULL_TREE || (lend == Lend::exact ? bare == target : holds_part(object, target, runs))) {
@@ -555,8 +576,8 @@ bool could_name(tree result, tree object, Lend lend, OutsideRuns runs) {
 bool could_forward(tree result, tree held, OutsideRuns runs) {
     std::vector<tree> results;
     std::vector<tree> helds;
-    add_borrow_targets(result, results, 0);
-    add_borrow_targets(held, helds, 0);
+    add_borrow_targets(result, results);
+    add_borrow_targets(held, helds);
     for (tree result_target : results) {
         for (tree held_target : helds) {
             if (held_target == NULL_TREE || result_target == NULL_TREE
@@ -1433,9 +1454,8 @@ bool reaches_unstatic_borrow(tree type, ReachWalk& walk, int depth) {
     if (type == NULL_TREE || type == error_mark_node) {
         return false;
     }
-    if (depth > kEscapeDepth) {
-        walk.reach_unread_part();
-        return false;
+    if (depth > kTypeDepth) {
+        return true;
     }
     if (TREE_CODE(type) == ARRAY_TYPE) {
         return reaches_unstatic_borrow(TREE_TYPE(type), walk, depth + 1);
@@ -1507,21 +1527,23 @@ tree find_unstatic_address(tree* node, int* walk_subtrees, void*) {
 // member by value, at each depth, also through the element of an array and
 // through a type argument that an owner of the base holds.  A store through
 // such a member changes a const object (the statics).  VISITED holds each
-// class that the walk read, so a class is read one time.  Complexity: linear
-// in the classes and the members that the type reaches, times the scan of
-// VISITED, plus the walk of each mutable member, to the depth kEscapeDepth.
-bool holds_mutable_borrow(tree type, std::vector<tree>& visited, int depth) {
+// class that the walk read, so a class is read one time.  The walk at the
+// bound of its stack fails closed.  Complexity: linear in the classes and the
+// members that the type reaches, plus the walk of each mutable member.
+bool holds_mutable_borrow(tree type, ReadClasses& visited, int depth) {
     while (type != NULL_TREE && TREE_CODE(type) == ARRAY_TYPE) {
         type = TREE_TYPE(type);
     }
-    if (type == NULL_TREE || type == error_mark_node || !CLASS_TYPE_P(type) || depth > kEscapeDepth) {
+    if (type == NULL_TREE || type == error_mark_node || !CLASS_TYPE_P(type)) {
         return false;
+    }
+    if (depth > kTypeDepth) {
+        return true;
     }
     type = TYPE_MAIN_VARIANT(type);
-    if (!COMPLETE_TYPE_P(type) || std::find(visited.begin(), visited.end(), type) != visited.end()) {
+    if (!COMPLETE_TYPE_P(type) || !visited.insert(type).second) {
         return false;
     }
-    visited.push_back(type);
     bool is_held = false;
     visit_owned_arguments(type, held_owner_arguments(type), [&](tree argument) {
         is_held = is_held || holds_mutable_borrow(argument, visited, depth + 1);
@@ -1552,7 +1574,7 @@ bool has_static_constant_initializer(tree decl) {
     if (cp_walk_tree_without_duplicates(&initial, find_unstatic_address, nullptr) != NULL_TREE) {
         return false;
     }
-    std::vector<tree> visited;
+    ReadClasses visited;
     return !holds_mutable_borrow(TREE_TYPE(decl), visited, 0);
 }
 

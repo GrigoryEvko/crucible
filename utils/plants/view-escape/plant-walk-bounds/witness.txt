@@ -1,0 +1,35 @@
+# Each borrow lies deep in its class, and each walk of a type reads each class
+# one time, with no small bound.  Each return names an object that ends with
+# the frame: a View of a local at the depth 2 (42) and 8 (47) of its class, the
+# run of a local owner at the depth 2 (56) and 8 (61) of its class, and a View
+# of a local at the depth 40 of its class (67).  Each object of static storage
+# holds a borrow at the depth 2 (75) and 40 (76) of its class, and each const
+# one in a mutable member at the depth 2 (77) and 40 (78).  Each object that is
+# not const is a line of the kind unmarked-static of the rule
+# process-wide-state, which reads each object of static storage.
+
+compile types src/types.cpp
+flag types -freflection
+exit types fail
+finding types view-escape escaped-borrow src/types.cpp:42:48 | borrow of the local items
+finding types view-escape escaped-borrow src/types.cpp:47:40 | borrow of the local items
+finding types view-escape escaped-borrow src/types.cpp:56:24 | borrow of the local owner
+finding types view-escape escaped-borrow src/types.cpp:61:24 | borrow of the local owner
+finding types view-escape escaped-borrow src/types.cpp:67:44 | borrow of the local items
+finding types view-escape static-borrow src/types.cpp:75:24 | planted::shallow_static
+finding types view-escape static-borrow src/types.cpp:76:25 | planted::deep_static
+finding types view-escape static-borrow src/types.cpp:77:34 | planted::shallow_mutable
+finding types view-escape static-borrow src/types.cpp:78:35 | planted::deep_mutable
+finding types process-wide-state unmarked-static src/types.cpp:75:24 | planted::shallow_static
+finding types process-wide-state unmarked-static src/types.cpp:76:25 | planted::deep_static
+finding types process-wide-state unmarked-static src/types.cpp:77:34 | planted::shallow_mutable
+finding types process-wide-state unmarked-static src/types.cpp:78:35 | planted::deep_mutable
+error types src/types.cpp:42 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error types src/types.cpp:47 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error types src/types.cpp:56 | this function gives back a borrow of the local owner, and that object ends with the frame of the function
+error types src/types.cpp:61 | this function gives back a borrow of the local owner, and that object ends with the frame of the function
+error types src/types.cpp:67 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error types src/types.cpp:75 | an object of static or thread storage duration holds a borrow that names no object of static storage: planted::shallow_static
+error types src/types.cpp:76 | an object of static or thread storage duration holds a borrow that names no object of static storage: planted::deep_static
+error types src/types.cpp:77 | an object of static or thread storage duration holds a borrow that names no object of static storage: planted::shallow_mutable
+error types src/types.cpp:78 | an object of static or thread storage duration holds a borrow that names no object of static storage: planted::deep_mutable

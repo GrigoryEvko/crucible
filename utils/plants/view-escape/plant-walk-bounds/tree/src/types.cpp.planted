@@ -1,0 +1,80 @@
+// Each borrow lies deep in its class.  Each return of a borrow of a local and
+// each object of static storage that holds a borrow is a finding of the rule
+// view-escape.  Each short arm holds the same borrow near the top of its
+// class.
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<int, 4>;
+using Run = fc::View<int const>;
+
+// A leaf at the depth Depth of its class.  Only the member names the leaf.
+template <int Depth, class Leaf>
+struct Nest {
+    Nest<Depth - 1, Leaf> inner{};
+};
+
+template <class Leaf>
+struct Nest<0, Leaf> {
+    Leaf leaf{};
+};
+
+// A leaf at the depth of its class.  The member and the type argument name the
+// inner layer, so each walk meets the leaf at the same depth.
+template <class Inner>
+struct Layer {
+    Inner inner{};
+};
+
+template <class Leaf>
+using Deep = Layer<Layer<Layer<Layer<Layer<Layer<Layer<Layer<Leaf>>>>>>>>;
+
+template <class Whole>
+Whole wrap(Run run) noexcept;
+
+// The targets of a borrow deep in its class.
+Layer<Layer<Run>> shallow_layers_of_a_local() noexcept {
+    Items const items{};
+    return wrap<Layer<Layer<Run>>>(items.view());
+}
+
+Deep<Run> deep_layers_of_a_local() noexcept {
+    Items const items{};
+    return wrap<Deep<Run>>(items.view());
+}
+
+// An owner deep in its class.
+Run run_of(Layer<Layer<Items>> const& owner) noexcept;
+Run run_of(Deep<Items> const& owner) noexcept;
+
+Run run_of_a_shallow_local_owner() noexcept {
+    Layer<Layer<Items>> const owner{};
+    return run_of(owner);
+}
+
+Run run_of_a_deep_local_owner() noexcept {
+    Deep<Items> const owner{};
+    return run_of(owner);
+}
+
+// A borrow deeper than each small bound of a walk of a type.
+Nest<40, Run> very_deep_nest_of_a_local() noexcept {
+    Items const items{};
+    return wrap<Nest<40, Run>>(items.view());
+}
+
+// Objects of static storage.
+struct Mutable {
+    mutable Run run{};
+};
+
+constinit Nest<2, Run> shallow_static{};
+constinit Nest<40, Run> deep_static{};
+constinit Nest<2, Mutable> const shallow_mutable{};
+constinit Nest<40, Mutable> const deep_mutable{};
+
+}  // namespace planted
