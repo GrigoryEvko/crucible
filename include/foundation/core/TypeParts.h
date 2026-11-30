@@ -354,11 +354,16 @@ struct ScopeBrandTest final {
 // True for a scope brand: the closure type of CRUCIBLE_SCOPE_BRAND, whose call
 // operator holds the mark foundation::brand::scope_brand, or a class template
 // specialization with such a type argument at each depth, such as the brand of
-// a view of a walk of rows.  A scope brand has no name, so the test reads no
-// named class.  A specialization has no name either, and it answers by its
-// arguments alone, so the test reads no member of it.  An incomplete class is
-// no brand.  The read is the read of is_plain_class_ with the constraint of
-// ScopeBrandTest.  Complexity: linear in the type arguments at each depth.
+// a view of a walk of rows.  This is the one rule of a scope brand in the
+// base, and each gate and walk that asks the question reads it.  A scope brand
+// has no name, so the test reads no named class.  A specialization has no name
+// either, and it answers by its arguments alone, so the test reads no member
+// of it.  So a named class and a specialization whose own call operator holds
+// the mark are no scope brand: CRUCIBLE_SCOPE_BRAND writes a closure, and the
+// rule brand-escape of the quarantine plugin reads only a closure with the
+// mark.  An incomplete class is no brand.  The read is the read of
+// is_plain_class_ with the constraint of ScopeBrandTest.  Complexity: linear
+// in the type arguments at each depth.
 [[nodiscard]] consteval bool is_scope_brand_(std::meta::info type) {
     if (!std::meta::is_class_type(type) || std::meta::has_identifier(type)) return false;
     if (!std::meta::is_complete_type(type)) return false;

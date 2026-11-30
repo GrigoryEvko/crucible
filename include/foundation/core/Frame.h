@@ -383,23 +383,6 @@ class FrameDoor final : ::foundation::NoObject<FrameDoor> {
 template <class Body, class Argument>
 using body_result_t = decltype(::std::declval<Body>()(::std::declval<Argument>()));
 
-// True when type is a scope brand or names one: the closure type of
-// CRUCIBLE_SCOPE_BRAND, whose call operator holds the mark
-// foundation::brand::scope_brand, or a class template specialization with
-// such a type argument at each depth, such as the brand of a view of a walk
-// of rows.  A value of a scope brand does not outlive the call of its mint
-// (foundation/Brand.h).  The walk of the predicate NamesScopeBrand of
-// foundation/core/TypeWalk.h gives the answer, from the type as it is spelled.
-// It reads each pair of a type and a region one time, so a class with many
-// template arguments, such as an index sequence of 256 positions, costs one
-// read of the list.  Complexity: linear in the members of each class that the
-// walk reads, and in the distinct type arguments at each depth.  An incomplete
-// class, such as a tag that a unit only declares, is no brand.
-[[nodiscard]] consteval bool names_scope_brand(std::meta::info type) {
-    return ::foundation::core::detail::run_walk_from_(NamesScopeBrand{},
-                                                      WalkNode{type, std::meta::info{}, WalkRegion::first, false});
-}
-
 }  // namespace detail
 
 // The object of a unique borrow: an object type that is not an array, not

@@ -25,8 +25,6 @@
 //                            a class whose brand changes no part (the key of
 //                            one brand)
 //   NamesBrand               the predicate "the type names the brand"
-//   NamesScopeBrand          the predicate "the type is a scope brand or names
-//                            one"
 //   ReachesWriter            the predicate of the writer gates of a body, with
 //                            the gates HoldsNoWriterOf, ReachesNoWriterOf and
 //                            ReachesNoWriterOfEach
@@ -621,43 +619,6 @@ struct NamesBrand {
     [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
         if (node.type == brand) return true;
         list_named_(walk, node.type, node.region);
-        return false;
-    }
-};
-
-// The predicate "the type is a scope brand or names one" (names_scope_brand of
-// foundation/core/Frame.h).  A hit is a complete class with a public call
-// operator that holds the mark foundation::brand::scope_brand, such as the
-// closure type of CRUCIBLE_SCOPE_BRAND.  A complete specialization lists each
-// type argument as it is spelled, with its alias read and its const and its
-// reference kept, so an argument that is a reference or a pointer names no
-// scope brand.  An incomplete class is no brand.  The completeness query
-// instantiates a specialization.  The walk opens no class through the door of
-// the engine: it reads the members of a class for the call operator alone.
-// Complexity: linear in the members of each class that it reads.
-struct NamesScopeBrand {
-    // True when the class has a public call operator with the mark.
-    [[nodiscard]] static consteval bool has_marked_call_(std::meta::info type) {
-        auto const is_marked_call = [](std::meta::info member) consteval {
-            return std::meta::is_function(member) && std::meta::is_operator_function(member)
-                && std::meta::operator_of(member) == std::meta::operators::op_parentheses
-                && ::foundation::reflect::carries_annotation(member, ^^::foundation::brand::scope_brand);
-        };
-        return ::foundation::reflect::find_member(type, std::meta::access_context::current(), is_marked_call)
-            != std::meta::info{};
-    }
-
-    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
-        std::meta::info const type = node.type;
-        if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) return false;
-        if (has_marked_call_(type)) return true;
-        if (!std::meta::has_template_arguments(type)) return false;
-        std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
-        for (std::size_t index = 0; index < arguments.size(); ++index) {
-            if (std::meta::is_type(arguments[index])) {
-                walk.push(WalkNode{std::meta::dealias(arguments[index]), std::meta::info{}, node.region, false});
-            }
-        }
         return false;
     }
 };

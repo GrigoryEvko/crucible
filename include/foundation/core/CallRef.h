@@ -104,8 +104,9 @@ namespace detail {
 // (scope brand).  A scope brand is the closure type of CRUCIBLE_SCOPE_BRAND,
 // which has no name.  The walk keeps a list of the types that it must read,
 // and a list of each class that it read, so it reads each class one time.
-// Each loop reads its list of reflection one time and indexes that copy, as
-// names_scope_brand does.  Complexity: the template arguments of each class,
+// Each loop reads its list of reflection one time and indexes that copy.  A
+// class with no name asks the one rule of a scope brand (is_scope_brand_ of
+// foundation/core/TypeParts.h).  Complexity: the template arguments of each class,
 // and the members and bases of each local class, times the scan of the list
 // of read classes, at compile time only.
 [[nodiscard]] consteval bool holds_scope_brand_(std::meta::info type) {
@@ -121,7 +122,7 @@ namespace detail {
             is_read = read[index] == bare;
         if (is_read) continue;
         read.push_back(bare);
-        if (!std::meta::has_identifier(bare) && names_scope_brand(bare)) return true;
+        if (!std::meta::has_identifier(bare) && is_scope_brand_(bare)) return true;
         if (std::meta::has_template_arguments(bare)) {
             std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(bare);
             for (std::size_t index = 0; index < arguments.size(); ++index) {

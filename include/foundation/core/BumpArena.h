@@ -272,8 +272,8 @@ concept CanFillArenaArray = ViewElement<T> && !std::is_const_v<T> && std::is_tri
 // The brand of a BumpArena: a named arena tag, or the scope brand of
 // with_bump_arena.
 template <class Brand>
-concept ArenaBrand =
-    NamedArenaTag<Brand> || (::foundation::brand::IsFreshBrand<Brand> && detail::names_scope_brand(^^Brand));
+concept ArenaBrand = NamedArenaTag<Brand>
+                  || (::foundation::brand::IsFreshBrand<Brand> && detail::is_scope_brand_(std::meta::dealias(^^Brand)));
 
 template <ArenaBrand Brand>
 class BumpArena;

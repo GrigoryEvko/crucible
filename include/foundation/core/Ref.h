@@ -552,8 +552,8 @@ as_ref(Option<T> const& option) noexcept;
 // erasure.  A Ref of an arena keeps the brand of its arena, so a field that
 // stores it names the arena that holds its object.
 template <class Brand>
-concept ErasableBrand = ::foundation::brand::IsFreshBrand<Brand> && !detail::names_scope_brand(^^Brand)
-                     && !detail::names_arena_brand_(^^Brand);
+concept ErasableBrand = ::foundation::brand::IsFreshBrand<Brand>
+                     && !detail::is_scope_brand_(std::meta::dealias(^^Brand)) && !detail::names_arena_brand_(^^Brand);
 
 // The door that drops the brand of a Ref (the definition below).  RefDoor
 // names it as a friend, so this declaration stands before the door.

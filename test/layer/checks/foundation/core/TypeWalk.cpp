@@ -621,11 +621,12 @@ static_assert(reaches_int<int> && reaches_int<int&> && reaches_int<int const&> &
 static_assert(reaches_int<Unrelated&> && reaches_int<Slot&> && reaches_int<Unrelated*>);
 static_assert(!reaches_int<long> && !reaches_int<HoldsLong&> && !reaches_int<HoldsUnrelated&>);
 
-// The brand walks of the frame doors on the engine: names_brand of
-// foundation/core/Choice.h, and names_scope_brand and stated_owner_brand_ of
-// foundation/core/Frame.h.  Each old loop stands here as an oracle, and each
-// engine form and each function of a header gives the verdict of its oracle,
-// for each type of a corpus and each brand of a list.  The corpus holds the
+// The brand walks of the frame doors: names_brand of foundation/core/Choice.h
+// and stated_owner_brand_ of foundation/core/Frame.h on the engine, and the
+// one rule of a scope brand, is_scope_brand_ of foundation/core/TypeParts.h.
+// Each old loop and the rule stand here as an oracle, and each engine form and
+// each function of a header gives the verdict of its oracle, for each type of
+// a corpus and each brand of a list.  The corpus holds the
 // types of the check files of the frame doors, the sums, Branded and the
 // arena frame, and the shapes that the old loops read in a different way than
 // a plain walk: a reference, a const or a pointer in a type argument, a value
@@ -644,27 +645,29 @@ static_assert(!reaches_int<long> && !reaches_int<HoldsLong&> && !reaches_int<Hol
     return false;
 }
 
-// The members of a class with a call operator that holds the mark of a scope
-// brand, as the old loop reads them.
+// A member that is a call operator with the mark of a scope brand.
 [[nodiscard]] consteval bool is_marked_call(std::meta::info member) {
     return std::meta::is_function(member) && std::meta::is_operator_function(member)
         && std::meta::operator_of(member) == std::meta::operators::op_parentheses
         && ::foundation::reflect::carries_annotation(member, ^^::foundation::brand::scope_brand);
 }
 
-// names_scope_brand before it moved onto the engine.  The lists are read with
-// the doors of the base, in the order of the old loop.
-[[nodiscard]] consteval bool old_names_scope_brand(std::meta::info type) {
+// The one rule of a scope brand, as a plain recursion: a complete class with
+// no name and no template arguments whose call operator holds the mark, or a
+// complete specialization with a type argument that is a scope brand.  A
+// named class and a specialization whose own call operator holds the mark are
+// no scope brand.
+[[nodiscard]] consteval bool scope_brand_by_rule(std::meta::info type) {
     if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) return false;
-    if (::foundation::reflect::find_member(type, std::meta::access_context::current(), is_marked_call)
-        != std::meta::info{}) {
-        return true;
+    if (!std::meta::has_template_arguments(type)) {
+        return !std::meta::has_identifier(type)
+            && ::foundation::reflect::find_member(type, std::meta::access_context::current(), is_marked_call)
+                   != std::meta::info{};
     }
-    if (!std::meta::has_template_arguments(type)) return false;
     std::size_t const count = template_argument_count(type);
     for (std::size_t index = 0; index < count; ++index) {
         std::meta::info const argument = template_argument_at(type, index);
-        if (std::meta::is_type(argument) && old_names_scope_brand(std::meta::dealias(argument))) return true;
+        if (std::meta::is_type(argument) && scope_brand_by_rule(std::meta::dealias(argument))) return true;
     }
     return false;
 }
@@ -690,9 +693,6 @@ static_assert(!reaches_int<long> && !reaches_int<HoldsLong&> && !reaches_int<Hol
     WalkNode const root{::foundation::reflect::bare_type(type), std::meta::info{}, WalkRegion::first, false};
     return run_walk_from_(NamesBrand{brand}, root);
 }
-[[nodiscard]] consteval bool engine_names_scope_brand(std::meta::info type) {
-    return run_walk_from_(NamesScopeBrand{}, WalkNode{type, std::meta::info{}, WalkRegion::first, false});
-}
 [[nodiscard]] consteval std::meta::info engine_stated_owner_brand(std::meta::info brand) {
     std::meta::info const bare = ::foundation::reflect::bare_type(brand);
     return keep_walk_(StatesOwnerBrand{bare}, bare, WalkRegion::first);
@@ -705,9 +705,10 @@ struct BrandCorpus final {};
 struct EachVerdictAgrees final {};
 
 // The first type of the corpus on which the engine form or the function of a
-// header disagrees with its oracle, or EachVerdictAgrees.  names_brand is
-// compared for each brand of the list.  Complexity: the corpus times the
-// brands, times one walk.
+// header disagrees with its oracle, or EachVerdictAgrees.  is_scope_brand_ of
+// the type with its alias read is compared with the rule, and names_brand for
+// each brand of the list.  Complexity: the corpus times the brands, times one
+// walk.
 [[nodiscard]] consteval std::meta::info first_disagreement(std::meta::info types, std::meta::info brands) {
     std::meta::info const listed = std::meta::dealias(types);
     std::meta::info const named = std::meta::dealias(brands);
@@ -715,8 +716,8 @@ struct EachVerdictAgrees final {};
     std::size_t const brand_count = template_argument_count(named);
     for (std::size_t index = 0; index < type_count; ++index) {
         std::meta::info const type = template_argument_at(listed, index);
-        bool const old_scope = old_names_scope_brand(type);
-        if (names_scope_brand(type) != old_scope || engine_names_scope_brand(type) != old_scope) return type;
+        std::meta::info const unaliased = std::meta::dealias(type);
+        if (is_scope_brand_(unaliased) != scope_brand_by_rule(unaliased)) return type;
         std::meta::info const old_owner = old_stated_owner_brand(type);
         if (stated_owner_brand_(type) != old_owner || engine_stated_owner_brand(type) != old_owner) return type;
         for (std::size_t place = 0; place < brand_count; ++place) {
@@ -738,7 +739,7 @@ enum class CheckError : unsigned char {
     refused
 };
 // A named class and a specialization whose own call operator holds the mark
-// of a scope brand.  The old loop reads the call operator of each class.
+// of a scope brand.  Neither one is a scope brand.
 struct NamedMarkedCall final {
     [[= ::foundation::brand::scope_brand{}]] void operator()() const noexcept {}
 };
@@ -791,9 +792,13 @@ static_assert(old_names_brand(^^BrandProof<CheckBrand>, ^^CheckBrand)
 static_assert(old_names_brand(^^NamesArguments<int, NamesArguments<DeclaredTag, CheckBrand>>, ^^CheckBrand));
 static_assert(!old_names_brand(^^Holds<CheckBrand*>, ^^CheckBrand) && !old_names_brand(^^CheckBrand[2], ^^CheckBrand));
 static_assert(!old_names_brand(^^ValueAndType<4, Needle>, ^^CheckBrand) && !old_names_brand(^^int, ^^CheckBrand));
-static_assert(old_names_scope_brand(^^NamedMarkedCall) && old_names_scope_brand(^^MarkedCall<int>));
-static_assert(old_names_scope_brand(^^Holds<MarkedCall<int>>) && !old_names_scope_brand(^^CheckBrand));
-static_assert(!old_names_scope_brand(^^NamesArguments<int>) && !old_names_scope_brand(^^int&));
+// The decided answer of the one rule for a named class and a specialization
+// whose own call operator holds the mark: no scope brand, also inside a
+// specialization.
+static_assert(!is_scope_brand_(^^NamedMarkedCall) && !is_scope_brand_(^^MarkedCall<int>));
+static_assert(!is_scope_brand_(^^Holds<MarkedCall<int>>) && !is_scope_brand_(^^Holds<NamedMarkedCall>));
+static_assert(!scope_brand_by_rule(^^MarkedCall<int>) && !scope_brand_by_rule(^^CheckBrand));
+static_assert(!scope_brand_by_rule(^^NamesArguments<int>) && !scope_brand_by_rule(^^int&));
 static_assert(old_stated_owner_brand(^^StatedSideBrand) == ^^CheckBrand);
 static_assert(old_stated_owner_brand(^^SecondBaseStates) == ^^CheckBrand);
 static_assert(old_stated_owner_brand(^^StatesTwo) == ^^SecondBrand);
@@ -822,18 +827,18 @@ static_assert(old_stated_owner_brand(^^DeclaredTag) == (^^DeclaredTag) && old_st
 static_assert(first_scope_disagreement() == ^^EachVerdictAgrees,
               std::meta::display_string_of(first_scope_disagreement()));
 
-// The old verdicts of the scope corpus.  The result is the number of the
-// first verdict that does not hold, or zero.
+// The verdicts of the rule for the scope corpus.  The result is the number of
+// the first verdict that does not hold, or zero.
 [[nodiscard]] consteval int first_lost_scope_verdict() {
     using Scope = CRUCIBLE_SCOPE_BRAND;
     using Fresh = CRUCIBLE_FRESH_BRAND;
     auto generic = [](auto value) noexcept { return value; };
-    if (!old_names_scope_brand(^^Scope)) return 1;
-    if (!old_names_scope_brand(^^WrapsBrand<WrapsBrand<Scope, 1>, 0>)) return 2;
-    if (old_names_scope_brand(^^Fresh)) return 3;
-    if (old_names_scope_brand(^^decltype(generic))) return 4;
-    if (old_names_scope_brand(^^WrapsBrand<Scope const&, 0>)) return 5;
-    if (old_names_scope_brand(^^WrapsBrand<Scope*, 0>)) return 6;
+    if (!scope_brand_by_rule(std::meta::dealias(^^Scope))) return 1;
+    if (!scope_brand_by_rule(^^WrapsBrand<WrapsBrand<Scope, 1>, 0>)) return 2;
+    if (scope_brand_by_rule(std::meta::dealias(^^Fresh))) return 3;
+    if (scope_brand_by_rule(^^decltype(generic))) return 4;
+    if (scope_brand_by_rule(^^WrapsBrand<Scope const&, 0>)) return 5;
+    if (scope_brand_by_rule(^^WrapsBrand<Scope*, 0>)) return 6;
     if (!old_names_brand(^^Option<Ref<int, Scope>>, std::meta::dealias(^^Scope))) return 7;
     return 0;
 }
