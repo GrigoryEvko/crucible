@@ -412,8 +412,8 @@ public:
 // of the owner that it builds in place (MintedBrand of
 // foundation/core/KeyedMint.h).  A class whose instances hold a key only for a
 // key brand, such as CyclicBuffer of fixy/CyclicBuffer.h, takes Unkeyed by
-// default, and holds no key then.  No mint and no holder gives a
-// LoanKey<Unkeyed>.  The class is a named empty class, so the rule
+// default, and holds no key then.  LoanKey takes only a key brand, so no type
+// names a LoanKey<Unkeyed>.  The class is a named empty class, so the rule
 // brand-escape reads no fresh brand in it, and a spelling of such a class with
 // no brand is no site of the rule erased-brand.
 struct Unkeyed final {};
@@ -447,9 +447,11 @@ concept IsDispatchBrand = IsKeyBrand<Brand> && is_dispatch_brand_(^^Brand);
 // builds no key.  It moves to another thread, and two threads never read one
 // key (not_shareable of foundation/Transfer.h).  A key holds no resource, so
 // the end of its scope is its door (scope_end_door of foundation/Linear.h).
-// DefaultBrand and Unkeyed name no owner, so no mint and no holder gives a
-// key of them.
+// DefaultBrand and Unkeyed name no owner, so the class takes only a key
+// brand, and a parameter or a member that names a key of them does not
+// compile.
 template <class Brand>
+    requires IsKeyBrand<Brand>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::scope_end_door{}]]
                    [[= ::foundation::transfer::not_shareable{}]][[= loan_key_mark{}]][[= detail::loan_key_class_{}]]
     LoanKey final {

@@ -6882,6 +6882,15 @@ foreach(loan_key_borrow box view view_mut ref_mut)
     "static assertion failed: a [A-Za-z]+ of (a )?LoanKeys? would (keep a borrow of the keys?|carry the key) past the frame that lent"
     "neg_core_${loan_key_borrow}_of_a_loan_key\\.cpp")
 endforeach()
+# LoanKey takes only a key brand: Unkeyed names no owner, so a helper or a
+# class with the brand of no key that names a key of it does not compile.  A
+# spelling of the erased identity DefaultBrand is a site of the rule
+# erased-brand already.
+foreach(loan_key_fixture of_unkeyed in_a_class_of_no_key)
+  foundation_neg_compile_test(neg_core_loan_key_${loan_key_fixture}
+    "neg_core_loan_key_${loan_key_fixture}\\.cpp:11:[0-9]+: error: template constraint failure for .template<class Brand> +requires +IsKeyBrand<Brand> class foundation::core::LoanKey."
+    "IsKeyBrand<Brand>")
+endforeach()
 foundation_neg_compile_test(neg_core_heap_array_mint_forged_body
   "no matching function for call to .foundation::core::HeapArray<int>::HeapArray\\(<brace-enclosed initializer list>\\)."
   "HeapArray\\(const foundation::core::detail::HeapArrayKey&, std::size_t, const T&\\) requires  is_nothrow_copy_constructible_v<T>")
