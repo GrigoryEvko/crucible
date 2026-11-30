@@ -2782,7 +2782,9 @@ constexpr auto HandleFactory::open_(SessionOpenKey const&, Resource r, HoldSlots
 }
 
 // The precondition reads the mark of the handle at End.  An end of a channel
-// names its peer, and an end of a session that is no channel names none.  A
+// names its peer, and an end of a session that is no channel names none.  An
+// end of a test channel or of a rewound channel has a record, because the two
+// mints of such a channel end the process on a full table of the watch.  A
 // policy that keeps no record has no mark to read, and a constant evaluation
 // claims no record.
 template <typename R, typename LoopCtx, typename Resource, typename EndLoopCtx, AbandonmentPolicy Policy>
@@ -2803,9 +2805,10 @@ constexpr auto HandleFactory::rewind(
 
 // The precondition reads the marks of the two handles at End.  The two ends
 // of one channel name each other (watch::are_ends_of_one_channel), and two
-// ends of two channels, or of no channel, do not.  An end that the watch
-// did not track names no record, so the rewind refuses it too.  A policy that
-// keeps no record links no record, and it has no mark to read.  A constant
+// ends of two channels, or of no channel, do not.  The mint of a test channel
+// and this rewind end the process on a full table of the watch, so each end
+// of a channel that reaches this door names its record.  A policy that keeps
+// no record links no record, and it has no mark to read.  A constant
 // evaluation claims no record, so it has no mark either.
 //
 // Each end rewinds to its position on a record of its own, which names the
@@ -2833,6 +2836,9 @@ constexpr auto HandleFactory::rewind_channel(
     const watch::session_ref session = claim_<R, Resource, Policy>(site);
     const watch::session_ref peer_session = claim_<PeerR, PeerResource, Policy>(site);
     if !consteval {
+        if constexpr (Policy::checks_abandonment) {
+            watch::require_records_of_a_channel(session.endpoint, peer_session.endpoint);
+        }
         watch::link(session.endpoint, peer_session.endpoint);
     }
     using NoSlots = HoldSlots<::foundation::permissions::EmptyPermSet>;
@@ -3125,6 +3131,11 @@ public:
         detail::channel_records records{};
         if !consteval {
             records = detail::claim_channel_<Proto, dual_of_t<Proto>, Policy, session_priority(^^ResourceA)>(site);
+            // Each end of a test channel can rewind, and a rewind reads the
+            // records of the two ends, so a full table ends the process here.
+            if constexpr (Policy::checks_abandonment) {
+                watch::require_records_of_a_channel(records.self, records.peer);
+            }
         }
         auto self =
             open_end_<Proto, dual_of_t<Proto>, ResourceA, ResourceB, Policy, ::foundation::permissions::EmptyPermSet>(

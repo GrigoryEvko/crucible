@@ -2874,6 +2874,9 @@ fixy_neg_compile_test(neg_sess_rewind_channel_loops_differ
 # channel refuses two ends whose marks do not name each other: two ends of
 # two channels, or an end of a channel and an end of no channel.
 fixy_test(test_session_rewind_channel)
+# A full table of the watch gives an end of a channel no record, so the mint
+# of a test channel and the rewind of a channel end the process.
+fixy_test(test_session_watch_full_table)
 
 # Delegate.h: a message that carries a live endpoint.  The test hands an
 # endpoint over a channel, hands an endpoint with the token of its set in

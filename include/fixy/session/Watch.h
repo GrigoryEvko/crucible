@@ -127,7 +127,9 @@
 //     against that endpoint.  No C++ event marks the first moment that a
 //     thread can reach an object, so no check can run there.
 //   - The table has a fixed capacity.  A session minted when it is full
-//     is not tracked, and a thread with no free slot is not either.
+//     is not tracked, and a thread with no free slot is not either.  The
+//     mint of a test channel and the rewind of a channel end the process
+//     then, because a rewind reads the records of the two ends of a channel.
 //
 // Every field of the endpoint table and the thread table is an atomic of the
 // Atomic family, so a reader on another thread never races a writer.  The
@@ -735,16 +737,37 @@ struct channel_mark {
 
 /// True when the two marks are the marks of the two ends of one channel:
 /// each names a record, and each names the record of the other as its peer.
-/// An end that the watch did not track, because its table was full, names
-/// no record, and it is the end of no channel that the watch can show.
+/// Each end of a channel whose ends can rewind names its record, because the
+/// mint of such a channel refuses a full table (require_records_of_a_channel).
 [[nodiscard]] constexpr bool are_ends_of_one_channel(channel_mark first, channel_mark second) noexcept {
     return first.self != 0 && second.self != 0 && first.peer == second.self && second.peer == first.self;
 }
 
-/// True when the mark names no peer, so its end is the end of no channel that
-/// the watch shows.  Such an end can rewind alone.  An end that the watch did
-/// not track names no record and no peer.
+/// True when the mark names no peer, so its end is the end of no channel.
+/// Such an end can rewind alone.  An end that the watch did not track names
+/// no record and no peer.  Such an end is no end of a channel that can
+/// rewind, because the mint of a test channel and the rewind of a channel
+/// refuse a full table, and the gate of a rewind refuses each forked end.
 [[nodiscard]] constexpr bool is_end_of_no_channel(channel_mark mark) noexcept { return mark.peer == 0; }
+
+namespace detail {
+
+/// Prints why a channel whose ends can rewind found no free record for an
+/// end, and aborts.  src/fixy/session/Watch.cpp holds the body.
+[[noreturn, gnu::cold]] void refuse_untracked_channel() noexcept;
+
+}  // namespace detail
+
+/// Ends the process when the watch gave no record to an end of a channel
+/// whose ends can rewind: a test channel or a rewound channel.  The
+/// precondition of a rewind reads the records of the two ends, so such a
+/// channel never starts untracked.  The table is a resource of the process,
+/// so the test runs on each mint of such a channel.
+inline void require_records_of_a_channel(endpoint_id first, endpoint_id second) noexcept {
+    if (first == endpoint_id::none || second == endpoint_id::none) [[unlikely]] {
+        detail::refuse_untracked_channel();
+    }
+}
 
 /// Ends the session of `endpoint`: it reached End, detached or cancelled.
 inline void release(endpoint_id endpoint) noexcept {

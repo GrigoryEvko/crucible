@@ -1,6 +1,6 @@
 // The cold code of the watch (fixy/session/Watch.h): the install of the
 // hooks, the reports at exit and at a fatal signal, the report of a
-// deadlock and the refusal of a wait.
+// deadlock, the refusal of a wait and the refusal of a channel with no record.
 //
 // The file includes no system header.  It installs the hooks through the
 // doors of fixy/os: the exit hook door, the fork hook of the thread door and
@@ -149,6 +149,17 @@ void refuse_wait(wait_refusal refusal, std::uint32_t waited, std::uint32_t held)
     print_endpoint("held", held);
     core::report(core::Sink::Err, "  priority {}\n", record_at_(held).priority.load_acquire());
     core::fatal("fixy::session: a wait that could close a cycle of waits ends the process");
+}
+
+void refuse_untracked_channel() noexcept {
+    core::report(core::Sink::Err,
+                 "\n"
+                 "fixy::session: diagnostic [Channel_With_No_Record]\n"
+                 "  The table of the watch holds {} live records of {}, and no record is free for an end of a\n"
+                 "  channel.  A rewind reads the records of the two ends of a channel, so a test channel and a\n"
+                 "  rewound channel never start untracked.  End a session before the mint of the channel.\n",
+                 count_live(), endpoint_capacity);
+    core::fatal("fixy::session: the watch has no free record for an end of a channel");
 }
 
 WatchHooks install_hooks_() noexcept {
