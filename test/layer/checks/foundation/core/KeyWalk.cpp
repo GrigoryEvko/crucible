@@ -22,7 +22,15 @@ struct OtherBrand final {};
 struct PlainBrand final {};
 using Key = LoanKey<CheckBrand>;
 using OtherKey = LoanKey<OtherBrand>;
-using KeyedArray = FixedArray<int, 4, CheckBrand>;
+
+// A marked class of a brand: a class with the key mark whose template argument
+// names the brand, as a holder Keyed of foundation/core/Keyed.h is.  It copies,
+// so a closure can capture it by value.
+template <class Brand>
+struct[[= loan_key_mark{}]] MarkedOwner final {
+    int value = 0;
+};
+using BrandOwner = MarkedOwner<CheckBrand>;
 
 template <class Root>
 consteval bool reaches_key() {
@@ -228,10 +236,10 @@ static_assert(!is_keyless_v<NamesType<Key>> && !is_keyless_v<NamesType<Scalars*>
 // The walk of a borrow (the borrow of a marked class of
 // foundation/core/Frame.h): the region of each part.
 struct HoldsOwner {
-    KeyedArray owner;
+    BrandOwner owner;
 };
 struct BorrowsOwner {
-    KeyedArray& owner;
+    BrandOwner& owner;
 };
 struct BorrowsHolder {
     HoldsOwner& holder;
@@ -248,14 +256,14 @@ template <class T>
 struct[[= ::foundation::transfer::payload_cell{}]] Cell {
     T payload;
 };
-static_assert(!borrows_owner<HoldsOwner>() && !borrows_owner<HoldsOwner[2]>() && !borrows_owner<KeyedArray>());
+static_assert(!borrows_owner<HoldsOwner>() && !borrows_owner<HoldsOwner[2]>() && !borrows_owner<BrandOwner>());
 static_assert(borrows_owner<BorrowsOwner>() && borrows_owner<BorrowsHolder>() && borrows_owner<HoldsOwner*>());
-static_assert(borrows_owner<void (*)(KeyedArray)>() && borrows_owner<KeyedArray HoldsOwner::*>());
-static_assert(borrows_owner<NamesTarget<KeyedArray>>() && !borrows_owner<NamesType<KeyedArray>>());
-static_assert(borrows_owner<NamesType<KeyedArray&>>());
-static_assert(!borrows_owner<OwnsTarget<KeyedArray>>() && borrows_owner<OwnsTarget<KeyedArray>*>());
-static_assert(!borrows_owner<NamesNumberFirst<1, KeyedArray>>());
-static_assert(borrows_owner<NamesFormFirst<NamesType, KeyedArray>>());
+static_assert(borrows_owner<void (*)(BrandOwner)>() && borrows_owner<BrandOwner HoldsOwner::*>());
+static_assert(borrows_owner<NamesTarget<BrandOwner>>() && !borrows_owner<NamesType<BrandOwner>>());
+static_assert(borrows_owner<NamesType<BrandOwner&>>());
+static_assert(!borrows_owner<OwnsTarget<BrandOwner>>() && borrows_owner<OwnsTarget<BrandOwner>*>());
+static_assert(!borrows_owner<NamesNumberFirst<1, BrandOwner>>());
+static_assert(borrows_owner<NamesFormFirst<NamesType, BrandOwner>>());
 static_assert(!borrows_owner<Cell<HoldsOwner>>() && !borrows_owner<Cell<HoldsOwner>*>());
 static_assert(borrows_owner<Ref<HoldsOwner, OtherBrand>>() && !borrows_owner<Box<HoldsOwner>>());
 static_assert(!borrows_owner<ValueClosure<HoldsOwner>>() && borrows_owner<ReferenceClosure<HoldsOwner>>());
@@ -320,7 +328,7 @@ template <class T>
 struct[[= ::foundation::transfer::by_arguments{}]] RefersToTarget {
     T& target;
 };
-static_assert(!borrows_owner<RefersToTarget<KeyedArray>>() && borrows_owner<RefersToTarget<KeyedArray>*>());
+static_assert(!borrows_owner<RefersToTarget<BrandOwner>>() && borrows_owner<RefersToTarget<BrandOwner>*>());
 
 }  // namespace detail::key_walk_checks
 
@@ -337,6 +345,6 @@ template <class T>
 struct[[= ::foundation::transfer::by_arguments{}]] RefersToTarget {
     T& target;
 };
-static_assert(checks::borrows_owner<RefersToTarget<checks::KeyedArray>>());
+static_assert(checks::borrows_owner<RefersToTarget<checks::BrandOwner>>());
 
 }  // namespace key_walk_outside_checks

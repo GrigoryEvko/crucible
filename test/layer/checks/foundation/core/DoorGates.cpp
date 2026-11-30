@@ -190,9 +190,9 @@ static_assert(keeps_frame_verdicts_v<HoldsTokenFrameBody> && keeps_frame_verdict
 static_assert(keeps_frame_verdicts_v<PlainBody> && keeps_frame_verdicts_v<HoldsTokenBody>);
 static_assert(keeps_frame_verdicts_v<KeepsPointer> && keeps_frame_verdicts_v<HoldsView&>);
 
-// The keyed element door (foundation/core/Array.h) states the gates of a keyed
-// frame body after its call and its result, and the linear twin of an element
-// door states LinearBody before its call.  Each of the two concepts gives the
+// The element door of a holder (KeyedElementBody of foundation/core/Array.h)
+// states the gates of a keyed frame body after its call and its result, and
+// the linear twin of an element door states LinearBody before its call.  Each of the two concepts gives the
 // verdict of the conjuncts that it stated before it took the names of this
 // header.
 struct KeyBrand final {};

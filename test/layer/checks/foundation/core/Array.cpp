@@ -122,9 +122,9 @@ concept ReadsTemporary = requires { std::declval<Array>().at(std::declval<Index<
 static_assert(!ViewsTemporary<FixedArray<int, 4>> && !ViewsTemporary<FixedArray<int, 4> const>);
 static_assert(!LoopsOverTemporary<FixedArray<int, 4>> && !ReadsTemporary<FixedArray<int, 4>>);
 
-// A keyed FixedArray lends its run in place through the member with_mut with
-// its key, and it lends no run with no key.  An array of Unkeyed lends no run.
-// The free frame door takes no FixedArray.
+// A FixedArray lends no run: no member with_mut takes a body, also with a
+// key.  The free frame door takes no FixedArray.  The control of each probe
+// is a class that lends a run in that form.
 struct RunDoorBrand final {};
 template <class Array>
 concept LendsRun = requires(Array&& array) { static_cast<Array&&>(array).with_mut([](auto) noexcept {}); };
@@ -132,9 +132,14 @@ template <class Array>
 concept LendsRunWithKey = requires(Array&& array, LoanKey<RunDoorBrand>& key) {
     static_cast<Array&&>(array).with_mut(key, [](auto) noexcept {});
 };
-using RunDoorInts = FixedArray<int, 4, RunDoorBrand>;
-static_assert(LendsRunWithKey<RunDoorInts&> && !LendsRunWithKey<RunDoorInts const&> && !LendsRunWithKey<RunDoorInts>);
-static_assert(!LendsRun<RunDoorInts&> && !LendsRun<FixedArray<int, 4>&> && !LendsRunWithKey<FixedArray<int, 4>&>);
+struct LendsEachForm final {
+    template <class Body>
+    void with_mut(Body&& body) & noexcept;
+    template <class Body>
+    void with_mut(LoanKey<RunDoorBrand>& key, Body&& body) & noexcept;
+};
+static_assert(LendsRun<LendsEachForm&> && LendsRunWithKey<LendsEachForm&>);
+static_assert(!LendsRun<FixedArray<int, 4>&> && !LendsRunWithKey<FixedArray<int, 4>&>);
 static_assert(!LendsRun<FixedArray<int, 4> const&> && !LendsRun<FixedArray<int, 4>>);
 static_assert(!ArrayFrameOwner<FixedArray<int, 4>> && ArrayFrameOwner<HeapArray<int>>);
 // The free frame door takes a HeapArray and a MaskedArray by move: each states
@@ -168,12 +173,10 @@ static_assert(ReadsElement<FixedArray<int, 4>&> && ReadsElement<FixedArray<int, 
 static_assert(!WritesElement<FixedArray<int, 4>&, int>);
 static_assert(WritesElement<FixedArray<Atomic<int>, 4>&, Atomic<int>>);
 
-// The value doors: an array of Unkeyed has them as an lvalue that is not
-// const, and a keyed array has none.  set and exchange take the element, and
-// the doors of the run take an element that copies as its bytes.  A keyed
-// array does not take an assignment, and it has the size of the plain array.
+// The value doors: an array has them as an lvalue that is not const.  set and
+// exchange take the element, and the doors of the run take an element that
+// copies as its bytes.
 struct ValueDoorBrand final {};
-using KeyedInts = FixedArray<int, 4, ValueDoorBrand>;
 template <class Array>
 concept SetsElement = requires(Array&& array) { static_cast<Array&&>(array).set(index<0>(), 2); };
 template <class Array>
@@ -202,7 +205,6 @@ concept HasNoValueDoor = !SetsElement<Array> && !ExchangesElement<Array> && !Upd
                       && !CopiesRun<Array> && !CopiesWindow<Array> && !SwapsArrays<Array>;
 static_assert(HasValueDoors<FixedArray<int, 4>&>);
 static_assert(HasNoValueDoor<FixedArray<int, 4> const&> && HasNoValueDoor<FixedArray<int, 4>>);
-static_assert(HasNoValueDoor<KeyedInts&> && HasNoValueDoor<KeyedInts const&>);
 // swap exchanges the elements of two arrays of one type, element by element.
 // It takes the second array by its name, an element that moves, and no array
 // of a different count.  The same array two times is no change.
@@ -211,7 +213,7 @@ concept SwapsWith = requires(Array& array, Other&& other) { array.swap(static_ca
 static_assert(SwapsWith<FixedArray<int, 4>, FixedArray<int, 4>&>);
 static_assert(!SwapsWith<FixedArray<int, 4>, FixedArray<int, 4>>
               && !SwapsWith<FixedArray<int, 4>, FixedArray<int, 8>&>);
-static_assert(!SwapsWith<FixedArray<int, 4>, FixedArray<int, 4> const&> && !SwapsWith<FixedArray<int, 4>, KeyedInts&>);
+static_assert(!SwapsWith<FixedArray<int, 4>, FixedArray<int, 4> const&>);
 static_assert(!SwapsArrays<FixedArray<Atomic<int>, 4>&>, "an element that does not move has no swap");
 static_assert(SwapsArrays<FixedArray<HeapArray<int>, 2>&>, "an element that only moves has the swap");
 static_assert(noexcept(std::declval<FixedArray<int, 4>&>().swap(std::declval<FixedArray<int, 4>&>())));
@@ -297,11 +299,7 @@ static_assert(sizeof(UpdateFrame<AssignedWithCode>) == 2 * sizeof(void*));
 static_assert(sizeof(HeapUpdateFrame<std::uint64_t, HeapArray<std::uint64_t>, std::size_t>)
               == 3 * sizeof(void*) + update_oracle_bytes);
 static_assert(sizeof(HeapUpdateFrame<int, HeapArray<int>, std::size_t>) == 3 * sizeof(void*));
-static_assert(!std::is_copy_assignable_v<KeyedInts> && !std::is_move_assignable_v<KeyedInts>);
-static_assert(std::is_copy_constructible_v<KeyedInts> && std::is_trivially_copyable_v<KeyedInts>);
-static_assert(!std::is_move_constructible_v<FixedArray<HeapArray<int>, 2, ValueDoorBrand>>);
 static_assert(std::is_move_constructible_v<FixedArray<HeapArray<int>, 2>>);
-static_assert(sizeof(KeyedInts) == sizeof(FixedArray<int, 4>) && std::is_standard_layout_v<KeyedInts>);
 
 // build_fixed_array gives the array alone for a body that gives void, and a
 // Record of the result and the array for each other body.
@@ -359,16 +357,14 @@ static_assert(MayBuild<ConstHolder&> && !MayBuild<MutableHolder const&> && MayBu
 // array that the body holds, and a holder behind two steps.
 static_assert(!MayBuild<View<WrapsHeld<FixedArray<int, 4>>>> && !MayBuild<WrapsHeld<Nested* [2]>>);
 static_assert(!MayBuild<WrapsHeld<Nested*>&> && !MayBuild<Nested**>);
-// The gate asks first for each array type that the door can build: a FixedArray
-// with no key.  A keyed array is no such type, so a body that writes one
-// passes.  A body that writes an array of a different type passes through the
-// walk for its own array type.
+// The gate asks first for each array type that the door can build: a
+// FixedArray.  A body that writes an array of a different type passes through
+// the walk for its own array type.
 static_assert(std::is_convertible_v<FixedArray<int, 4>*, detail::BuiltArrayTest>
               && std::is_convertible_v<FixedArray<Nested, 2>*, detail::BuiltArrayTest>);
-static_assert(!std::is_convertible_v<KeyedInts*, detail::BuiltArrayTest>
-              && !std::is_convertible_v<Nested*, detail::BuiltArrayTest>
+static_assert(!std::is_convertible_v<Nested*, detail::BuiltArrayTest>
               && !std::is_convertible_v<int*, detail::BuiltArrayTest>);
-static_assert(MayBuild<KeyedInts&> && MayBuild<FixedArray<int, 5>&> && !MayBuild<WrapsHeld<FixedArray<int, 4>>&>);
+static_assert(MayBuild<FixedArray<int, 5>&> && !MayBuild<WrapsHeld<FixedArray<int, 4>>&>);
 
 // The value door build_at: the element at a proven index becomes the value
 // of fn(args...), built in its place.  fn holds no state: a function, a
@@ -458,20 +454,6 @@ static_assert(!(FixedArray<int, 3>{4, 5, 6} == FixedArray<int, 3>{4, 5, 7}));
 static_assert(FixedArray<NoDefault, 2>{NoDefault{1}, NoDefault{2}}
               == FixedArray<NoDefault, 2>{NoDefault{1}, NoDefault{2}});
 
-[[nodiscard]] consteval int write_and_read() noexcept {
-    auto [array, key] = mint_keyed_owner(fixed_array_owner<int, 3>);
-    array.with_element(key, index<0>(), [](int& element) noexcept { element = 10; });
-    array.with_element(key, Index<3>::check(2).expect("2 is below 3"), [](int& element) noexcept { element = 30; });
-    array.with_mut(key,
-                   [](auto run) noexcept { fill(take_window(std::move(run), 1, 1).expect("one element fits"), 20); });
-    int total = 0;
-    for (Index<3> const position : array.indices()) {
-        total += array.at(position) * static_cast<int>(position.raw() + 1);
-    }
-    return total;
-}
-static_assert(write_and_read() == 10 * 1 + 20 * 2 + 30 * 3);
-
 // The View of an array reads each element at its proven index.
 [[nodiscard]] consteval int view_reads() noexcept {
     FixedArray<int, 4> array{7, 8, 9, 10};
@@ -487,12 +469,9 @@ static_assert(view_reads() == 7 + 8 + 9 + 10 + 10);
 // get reads below the count and gives no value at the count, in a constant
 // evaluation too.
 [[nodiscard]] consteval int get_reads() noexcept {
-    auto [array, key] = mint_keyed_owner(fixed_array_owner<int, 3>, FixedArray<int, 3>{5, 6, 7});
+    FixedArray<int, 3> array{5, 6, 7};
     int total = *array.get(2).expect("2 is below 3");
-    array.with_mut(key, [](auto run) noexcept {
-        auto element = run.get_mut(0).expect("0 is below 3");
-        *element = 1;
-    });
+    array.set(index<0>(), 1);
     total += array.at(index<0>());
     return array.get(3).is_none() ? total : -1;
 }

@@ -58,10 +58,10 @@ static_assert(::foundation::reflect::carries_annotation(std::meta::dealias(^^Lin
 static_assert(std::is_same_v<Words::owner_type, HeapArray<int>> && std::is_same_v<Words::element_type, int>);
 static_assert(std::is_same_v<Table::brand_type, CheckBrand> && std::is_same_v<Line::element_type, int>);
 
-// The owners of a holder.  A FixedArray with a key brand is no owner of a
-// holder: the holder holds the one key.
+// The owners of a holder.  A holder is no owner of a holder: the holder holds
+// the one key.
 static_assert(KeyedOwner<HeapArray<int>> && KeyedOwner<MaskedArray<int>> && KeyedOwner<FixedArray<int, 4>>);
-static_assert(!KeyedOwner<FixedArray<int, 4, CheckBrand>> && !KeyedOwner<int> && !KeyedOwner<Words>);
+static_assert(!KeyedOwner<int> && !KeyedOwner<Words>);
 static_assert(HoldsHeapArray<HeapArray<int>> && !HoldsHeapArray<MaskedArray<int>>);
 static_assert(HoldsMaskedArray<MaskedArray<int>> && !HoldsMaskedArray<FixedArray<int, 4>>);
 static_assert(HoldsFixedArray<FixedArray<int, 4>> && !HoldsFixedArray<HeapArray<int>>);
@@ -418,9 +418,8 @@ static_assert(!std::is_constructible_v<Words, FixedArrayOwner<int, 4> const&>);
 static_assert(!std::is_constructible_v<HeapLine, FixedHeapArrayOwner<int, 4, 64> const&, Alloc, int const&>);
 
 // The maker of the owner of a holder takes the proof of Unkeyed and gives the
-// array with no key.  The same maker gives the keyed array for the proof of a
-// key brand.  A callable with state, and a callable that takes no proof of
-// Unkeyed, are no such makers.
+// array, and it takes no proof of a key brand.  A callable with state, and a
+// callable that takes no proof of Unkeyed, are no such makers.
 static_assert(HeldOwnerMake<FixedArrayOwner<int, 4>>
               && HeldOwnerMake<FixedArrayOwner<int, 4>, FixedArray<int, 4> const&>);
 static_assert(HeldOwnerMake<FixedHeapArrayOwner<int, 4>, Alloc, int const&>);
@@ -428,18 +427,15 @@ static_assert(!HeldOwnerMake<FixedHeapArrayOwner<int, 4>> && !HeldOwnerMake<Fixe
 static_assert(std::is_same_v<held_owner_t<FixedArrayOwner<int, 4>>, FixedArray<int, 4>>);
 static_assert(
     std::is_same_v<held_owner_t<FixedHeapArrayOwner<int, 4, 64>, Alloc, int const&>, FixedHeapArray<int, 4, 64>>);
-static_assert(std::is_same_v<std::invoke_result_t<FixedArrayOwner<int, 4> const&, MintedBrand<CheckBrand>>,
-                             FixedArray<int, 4, CheckBrand>>);
-static_assert(
-    std::is_same_v<std::invoke_result_t<FixedHeapArrayOwner<int, 4> const&, MintedBrand<CheckBrand>, Alloc, int const&>,
-                   FixedHeapArray<int, 4, alignof(int), CheckBrand>>);
+static_assert(!std::is_invocable_v<FixedArrayOwner<int, 4> const&, MintedBrand<CheckBrand>>);
+static_assert(!std::is_invocable_v<FixedHeapArrayOwner<int, 4> const&, MintedBrand<CheckBrand>, Alloc, int const&>);
 struct PlainOwnerMaker final {
     [[nodiscard]] constexpr FixedArray<int, 4> operator()() const noexcept { return FixedArray<int, 4>{}; }
 };
 struct KeyedOnlyMaker final {
     template <IsKeyBrand Brand>
-    [[nodiscard]] constexpr FixedArray<int, 4, Brand> operator()(MintedBrand<Brand> /*proof*/) const noexcept {
-        return FixedArray<int, 4, Brand>{};
+    [[nodiscard]] constexpr FixedArray<int, 4> operator()(MintedBrand<Brand> /*proof*/) const noexcept {
+        return FixedArray<int, 4>{};
     }
 };
 struct MakerWithState final {
@@ -454,10 +450,9 @@ struct NoOwnerMaker final {
 static_assert(!HeldOwnerMake<PlainOwnerMaker> && !HeldOwnerMake<KeyedOnlyMaker> && !HeldOwnerMake<MakerWithState>);
 static_assert(!HeldOwnerMake<NoOwnerMaker> && !std::is_constructible_v<Line, PlainOwnerMaker const&>);
 
-// The kinds.  A FixedHeapArray with a key brand is no owner of a holder.  The
-// two arrays with a count in their type are one kind for the doors.
+// The kinds.  The two arrays with a count in their type are one kind for the
+// doors.
 static_assert(KeyedOwner<FixedHeapArray<int, 4>> && KeyedOwner<FixedHeapArray<int, 4, 64>>);
-static_assert(!KeyedOwner<FixedHeapArray<int, 4, alignof(int), CheckBrand>>);
 static_assert(HoldsFixedHeapArray<FixedHeapArray<int, 4>> && !HoldsFixedHeapArray<FixedArray<int, 4>>);
 static_assert(!HoldsFixedArray<FixedHeapArray<int, 4>> && !HoldsHeapArray<FixedHeapArray<int, 4>>);
 static_assert(HoldsFixedRun<FixedArray<int, 4>> && HoldsFixedRun<FixedHeapArray<int, 4>>);

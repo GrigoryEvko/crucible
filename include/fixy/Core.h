@@ -288,7 +288,6 @@ using ::foundation::core::mint_heap_array_zeroed;
 using ::foundation::core::mint_bit_set_from_bits;
 using ::foundation::core::mint_heap_bit_set;
 using ::foundation::core::mint_keyed;
-using ::foundation::core::mint_keyed_owner;
 using ::foundation::core::mint_masked_array;
 using ::foundation::core::mint_slot_map;
 using ::foundation::core::mint_small_list;

@@ -46,31 +46,26 @@ static_assert(std::is_same_v<decltype(std::declval<FixedHeapArray<int, 8> const&
 static_assert(std::is_same_v<decltype(std::declval<FixedHeapArray<int, 8>&>().view()), View<int const, 8>>);
 static_assert(std::is_same_v<decltype(std::declval<FixedHeapArray<int, 8>&>().at(index<3>())), int const&>);
 
-// A keyed array has the size of the array with no key, it carries the mark of
-// a keyed owner, and it opens a frame only with a key of its brand.
-struct KeyedCheckBrand final {};
-using KeyedWords = FixedHeapArray<int, 8, alignof(int), KeyedCheckBrand>;
+// An array carries no mark of a keyed owner, and it opens no frame: no door
+// lends its run to a body, with a key or with none.  A holder Keyed of
+// foundation/core/Keyed.h opens the frame of the array.
+struct CheckBrand final {};
 inline constexpr auto touch_run = [](auto run) noexcept { static_cast<void>(run.size()); };
 using TouchRun = decltype(touch_run);
 
-// A body that reaches the key of the brand through a reference.  The checks
-// read its type only, and no code builds one.
-struct KeyReachingRun {
-    LoanKey<KeyedCheckBrand>& key;
-    void operator()(auto run) const noexcept { static_cast<void>(run.size()); }
-};
-
 template <class Array, class Body>
 concept OpensWithNoKey = requires(Array& array, Body const& body) { array.with_mut(body); };
-// The control of OpensWithNoKey: a class that lends a run with no key.
-struct LendsWithNoKey final {
-    template <class Body>
-    void with_mut(Body const& body) & noexcept;
-};
 template <class Array, class Key, class Body>
 concept OpensWithKey = requires(Array& array, Key& key, Body const& body) { array.with_mut(key, body); };
+// The control of the two probes: a class that lends a run in each form.
+struct LendsInEachForm final {
+    template <class Body>
+    void with_mut(Body const& body) & noexcept;
+    template <class Body>
+    void with_mut(LoanKey<CheckBrand>& key, Body const& body) & noexcept;
+};
 
-// The value doors of an array with no key, and none of a keyed array.
+// The value doors of an array.
 template <class Array>
 concept HasValueDoors = requires(Array& array, View<int const, 8> run, View<int const> window) {
     array.set(index<0>(), 2);
@@ -85,23 +80,16 @@ template <class Array>
 concept CopiesWindow =
     requires(Array& array, View<int const> window) { static_cast<void>(array.copy_window(0, window)); };
 static_assert(HasValueDoors<FixedHeapArray<int, 8>> && !SetsElement<FixedHeapArray<int, 8> const>);
-static_assert(!SetsElement<KeyedWords> && !CopiesWindow<KeyedWords>);
+static_assert(CopiesWindow<FixedHeapArray<int, 8>> && !CopiesWindow<FixedHeapArray<int, 8> const>);
 template <class Array>
 concept UpdatesElement = requires(Array& array) { array.update(index<0>(), [](int&) noexcept {}); };
 static_assert(UpdatesElement<FixedHeapArray<int, 8>> && !UpdatesElement<FixedHeapArray<int, 8> const>);
-static_assert(!UpdatesElement<KeyedWords>);
 
-static_assert(sizeof(KeyedWords) == sizeof(FixedHeapArray<int, 8>));
-static_assert(::foundation::reflect::carries_annotation(std::meta::dealias(^^KeyedWords), ^^loan_key_mark));
 static_assert(!::foundation::reflect::carries_annotation(^^FixedHeapArray<int, 8>, ^^loan_key_mark));
-static_assert(OpensWithKey<KeyedWords, LoanKey<KeyedCheckBrand>, TouchRun>);
-static_assert(!OpensWithNoKey<KeyedWords, TouchRun> && !OpensWithNoKey<FixedHeapArray<int, 8>, TouchRun>);
-static_assert(OpensWithNoKey<LendsWithNoKey, TouchRun>);
-static_assert(!OpensWithKey<KeyedWords, LoanKey<KeyedCheckBrand>, KeyReachingRun>);
-static_assert(!OpensWithKey<FixedHeapArray<int, 8>, LoanKey<KeyedCheckBrand>, TouchRun>);
-static_assert(std::is_same_v<decltype(std::declval<KeyedWords&>().with_mut(std::declval<LoanKey<KeyedCheckBrand>>(),
-                                                                           std::declval<TouchRun const&>())),
-                             LoanKey<KeyedCheckBrand>>);
+static_assert(!OpensWithNoKey<FixedHeapArray<int, 8>, TouchRun>);
+static_assert(!OpensWithKey<FixedHeapArray<int, 8>, LoanKey<CheckBrand>, TouchRun>);
+static_assert(OpensWithNoKey<LendsInEachForm, TouchRun>
+              && OpensWithKey<LendsInEachForm, LoanKey<CheckBrand>, TouchRun>);
 
 }  // namespace detail::fixed_heap_array_checks
 

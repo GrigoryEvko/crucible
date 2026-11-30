@@ -2,7 +2,7 @@
 // lends no object of the View in place: the frame of a different array, and the
 // door update, which gives the body a copy of the element.
 #include <foundation/core/Array.h>
-#include <foundation/core/KeyedMint.h>
+#include <foundation/core/Keyed.h>
 
 namespace planted {
 
@@ -11,10 +11,10 @@ namespace fc = ::foundation::core;
 using View = fc::View<int const, 4>;
 
 int view_of_a_different_array() noexcept {
-    auto [array, key] = fc::mint_keyed_owner(fc::fixed_array_owner<int, 4>);
+    auto array = fc::mint_keyed(fc::fixed_array_owner<int, 4>);
     fc::FixedArray<int, 4> const other{1, 2, 3, 4};
     View const read = other.view();
-    return array.with_mut(key, [read](auto out) noexcept {
+    return array.with_mut([read](auto out) noexcept {
         for (int& element : out) {
             element = 7;
         }

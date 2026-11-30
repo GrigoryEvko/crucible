@@ -5,9 +5,9 @@
 //
 //   Keyed<HeapArray<T, Align>, Brand>     holds a HeapArray
 //   Keyed<MaskedArray<T, Align>, Brand>   holds a MaskedArray
-//   Keyed<FixedArray<T, N>, Brand>        holds a FixedArray with no key
+//   Keyed<FixedArray<T, N>, Brand>        holds a FixedArray
 //   Keyed<FixedHeapArray<T, N, Align>, Brand>
-//                                         holds a FixedHeapArray with no key
+//                                         holds a FixedHeapArray
 //
 // A body of a frame of an owner can reach the owner through a second name, and
 // code in the body could then open a second frame of it, or give it new
@@ -83,10 +83,6 @@
 //   - The kind cast-from-void of the rule banned refuses a cast from a
 //     pointer to void to a pointer to the object, in each file of the tree
 //     outside the tools of utils/.
-//   One form of a key stands beside the holder, and a holder does not close
-//   it: a keyed FixedArray and a keyed FixedHeapArray take the brand of their
-//   key as a class argument, and their doors take the key from the caller
-//   (foundation/core/Array.h, foundation/core/FixedHeapArray.h).
 //
 // Borrows
 //   No door of a holder gives a borrow of its storage out of a call.  A value
@@ -180,19 +176,18 @@ inline constexpr KeyedOwnerKind keyed_owner_kind_v<HeapArray<T, Align>> = KeyedO
 template <class T, std::size_t Align>
 inline constexpr KeyedOwnerKind keyed_owner_kind_v<MaskedArray<T, Align>> = KeyedOwnerKind::masked_array;
 template <class T, std::size_t N>
-inline constexpr KeyedOwnerKind keyed_owner_kind_v<FixedArray<T, N, Unkeyed>> = KeyedOwnerKind::fixed_array;
+inline constexpr KeyedOwnerKind keyed_owner_kind_v<FixedArray<T, N>> = KeyedOwnerKind::fixed_array;
 template <class T, std::size_t N, std::size_t Align>
-inline constexpr KeyedOwnerKind keyed_owner_kind_v<FixedHeapArray<T, N, Align, Unkeyed>> =
-    KeyedOwnerKind::fixed_heap_array;
+inline constexpr KeyedOwnerKind keyed_owner_kind_v<FixedHeapArray<T, N, Align>> = KeyedOwnerKind::fixed_heap_array;
 
 // The count of the elements of a FixedArray owner or of a FixedHeapArray
 // owner, and dynamic_extent for each other owner.
 template <class Owner>
 inline constexpr std::size_t keyed_owner_extent_v = dynamic_extent;
 template <class T, std::size_t N>
-inline constexpr std::size_t keyed_owner_extent_v<FixedArray<T, N, Unkeyed>> = N;
+inline constexpr std::size_t keyed_owner_extent_v<FixedArray<T, N>> = N;
 template <class T, std::size_t N, std::size_t Align>
-inline constexpr std::size_t keyed_owner_extent_v<FixedHeapArray<T, N, Align, Unkeyed>> = N;
+inline constexpr std::size_t keyed_owner_extent_v<FixedHeapArray<T, N, Align>> = N;
 
 // The index of the element door of a holder of a FixedArray or of a
 // FixedHeapArray: the Index<N> of the array, and a class that no caller builds
@@ -208,18 +203,18 @@ struct keyed_owner_index_ {
     using type = NoKeyedIndex;
 };
 template <class T, std::size_t N>
-struct keyed_owner_index_<FixedArray<T, N, Unkeyed>> {
+struct keyed_owner_index_<FixedArray<T, N>> {
     using type = Index<N>;
 };
 template <class T, std::size_t N, std::size_t Align>
-struct keyed_owner_index_<FixedHeapArray<T, N, Align, Unkeyed>> {
+struct keyed_owner_index_<FixedHeapArray<T, N, Align>> {
     using type = Index<N>;
 };
 
 }  // namespace detail
 
-// An owner that a holder has doors for: a HeapArray, a MaskedArray, or a
-// FixedArray or a FixedHeapArray with no key.
+// An owner that a holder has doors for: a HeapArray, a MaskedArray, a
+// FixedArray or a FixedHeapArray.
 template <class Owner>
 concept KeyedOwner = detail::keyed_owner_kind_v<Owner> != detail::KeyedOwnerKind::none;
 
@@ -236,7 +231,7 @@ template <class Owner>
 concept HoldsFixedHeapArray = detail::keyed_owner_kind_v<Owner> == detail::KeyedOwnerKind::fixed_heap_array;
 
 // An owner with the count of its elements in its type: a FixedArray or a
-// FixedHeapArray with no key.  A holder has one set of doors for the two: the
+// FixedHeapArray.  A holder has one set of doors for the two: the
 // element door at a proven index, the frame door of the run and the read at a
 // proven index.  The concept is one atom, so each door and its refused twins
 // order as they do for one kind.
@@ -244,14 +239,14 @@ template <class Owner>
 concept HoldsFixedRun = detail::keyed_owner_extent_v<Owner> != dynamic_extent;
 
 // The owner that a maker gives to a holder for the arguments of its build:
-// the owner with no key that the maker builds for the proof of Unkeyed.
+// the owner that the maker builds for the proof of Unkeyed.
 template <class Make, class... Arguments>
 using held_owner_t = std::invoke_result_t<Make const&, MintedBrand<Unkeyed>, Arguments&&...>;
 
 // A maker of the owner of a holder for the arguments: a stateless callable
 // that holds no linear value, takes the proof of Unkeyed and the arguments
 // with no throw, and gives an owner that a holder has doors for, as a prvalue.
-// The makers of the keyed owners are such makers, such as fixed_array_owner of
+// The makers of the arrays are such makers, such as fixed_array_owner of
 // foundation/core/Array.h.
 template <class Make, class... Arguments>
 concept HeldOwnerMake = std::is_empty_v<Make> && ::foundation::linear::HoldsNoLinearValue<Make>
@@ -275,11 +270,11 @@ concept KeyedElementArms =
 // because the heap arrays name the holder as a friend.
 template <class Owner, class Brand>
 class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= loan_key_mark{}]] Keyed final {
-    static_assert(KeyedOwner<Owner>, "a keyed holder holds a HeapArray, a MaskedArray, or a FixedArray or a "
-                                     "FixedHeapArray with no key");
+    static_assert(KeyedOwner<Owner>, "a keyed holder holds a HeapArray, a MaskedArray, a FixedArray or a "
+                                     "FixedHeapArray");
     static_assert(IsKeyBrand<Brand> && !IsDispatchBrand<Brand>,
                   "the brand of a keyed holder is a named class or the fresh brand of mint_keyed, and no dispatch "
-                  "brand: only the dispatch door mints a key of a dispatch brand");
+                  "brand: a dispatch brand names the owners of a dispatch, and no holder takes it");
 
     using T = typename Owner::element_type;
     using index_type_ = typename detail::keyed_owner_index_<Owner>::type;
@@ -654,8 +649,8 @@ public:
 
 // A holder of the fresh brand of the call site, for a local of a function:
 //   auto holder = mint_keyed(fixed_array_owner<int, 64>);
-// The maker builds the owner with no key from the arguments, and the holder
-// holds it beside its one key.  The holder comes back as a prvalue, so it is
+// The maker builds the owner from the arguments, and the holder holds it
+// beside its one key.  The holder comes back as a prvalue, so it is
 // the object that the call initializes, and nothing moves.  The brand is the
 // fresh brand of the call site (CRUCIBLE_FRESH_BRAND), in undeducible_brand_t,
 // so no caller names it, and the pack refuses each explicit argument.

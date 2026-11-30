@@ -151,8 +151,8 @@ static_assert(std::is_same_v<LoanKey<CheckBrand>::brand_type, CheckBrand>);
 
 // The gate: a key, a reference to it, a class that holds a reference to it
 // and a sum that holds it reach a key of the brand.  A key of a second brand,
-// a plain value and a keyed array do not.  DefaultBrand and Unkeyed name no
-// owner, so they have no gate.  A Ref of a key does not compile at all.
+// a plain value and an array do not.  DefaultBrand and Unkeyed name no owner,
+// so they have no gate.  A Ref of a key does not compile at all.
 struct OtherBrand final {};
 struct KeyReference {
     LoanKey<CheckBrand>& key;
@@ -162,21 +162,21 @@ static_assert(!ReachesNoLoanKey<LoanKey<CheckBrand>&, CheckBrand>);
 static_assert(!ReachesNoLoanKey<KeyReference, CheckBrand>);
 static_assert(!ReachesNoLoanKey<Option<LoanKey<CheckBrand>>, CheckBrand>);
 static_assert(ReachesNoLoanKey<LoanKey<OtherBrand>, CheckBrand> && ReachesNoLoanKey<int, CheckBrand>);
-static_assert(ReachesNoLoanKey<FixedArray<int, 4, CheckBrand>, CheckBrand>);
+static_assert(ReachesNoLoanKey<FixedArray<int, 4>, CheckBrand>);
 static_assert(!ReachesNoLoanKey<int, ::foundation::brand::DefaultBrand> && !ReachesNoLoanKey<int, Unkeyed>);
 
 // The borrow of a marked class: the walk finds a marked class of the brand
 // that a value borrows, and not one that it holds by value.  A marked class
-// of another brand is no hit.
-struct BorrowsKeyedOwner {
-    FixedArray<int, 4, CheckBrand>& owner;
+// of another brand is no hit.  A key of the brand is such a class.
+struct BorrowsMarkedClass {
+    LoanKey<CheckBrand>& key;
 };
-struct HoldsKeyedOwner {
-    FixedArray<int, 4, CheckBrand> owner;
+struct HoldsMarkedClass {
+    LoanKey<CheckBrand> key;
 };
-static_assert(reaches_borrowed_key_owner_(^^BorrowsKeyedOwner, ^^CheckBrand));
-static_assert(!reaches_borrowed_key_owner_(^^HoldsKeyedOwner, ^^CheckBrand));
-static_assert(!reaches_borrowed_key_owner_(^^BorrowsKeyedOwner, ^^OtherBrand));
+static_assert(reaches_borrowed_key_owner_(^^BorrowsMarkedClass, ^^CheckBrand));
+static_assert(!reaches_borrowed_key_owner_(^^HoldsMarkedClass, ^^CheckBrand));
+static_assert(!reaches_borrowed_key_owner_(^^BorrowsMarkedClass, ^^OtherBrand));
 
 // A key of a dispatch brand is a loan key as each other key: linear, and it
 // moves.  No holder takes a dispatch brand (the dispatch brand).
@@ -185,41 +185,25 @@ static_assert(IsDispatchBrand<CheckDispatchBrand> && !IsDispatchBrand<CheckBrand
 static_assert(::foundation::linear::is_linear_v<LoanKey<CheckDispatchBrand>>);
 static_assert(std::is_nothrow_move_constructible_v<LoanKey<CheckDispatchBrand>>);
 
-// A spelling with no key brand is the array of Unkeyed, with no key.  A
-// brand of a mint and a named brand are key brands.
-static_assert(std::is_same_v<FixedArray<int, 4>, FixedArray<int, 4, Unkeyed>>);
+// A brand of a mint and a named brand are key brands, and Unkeyed and
+// DefaultBrand are none.
 static_assert(IsKeyBrand<CheckBrand> && !IsKeyBrand<Unkeyed> && !IsKeyBrand<::foundation::brand::DefaultBrand>);
 
-// The keyed doors of a FixedArray: the move form gives the key back alone or
-// after the result, and the borrow form gives the result.  A keyed array has
-// no door with no key, and an array of Unkeyed has no frame door.
-using KeyedArray = FixedArray<int, 4, CheckBrand>;
-static_assert(
-    std::is_same_v<decltype(std::declval<KeyedArray&>().with_mut(std::declval<LoanKey<CheckBrand>>(), WritesNothing{})),
-                   LoanKey<CheckBrand>>);
-static_assert(std::is_same_v<decltype(std::declval<KeyedArray&>().with_mut(std::declval<LoanKey<CheckBrand>>(),
-                                                                           CountsElements{})),
-                             Record<std::size_t, LoanKey<CheckBrand>>>);
-static_assert(std::is_same_v<decltype(std::declval<KeyedArray&>().with_mut(std::declval<LoanKey<CheckBrand>&>(),
-                                                                           CountsElements{})),
-                             std::size_t>);
-static_assert(
-    std::is_same_v<
-        decltype(std::declval<KeyedArray&>().with_mut(std::declval<LoanKey<CheckBrand>&>(), WritesNothing{})), void>);
-// An array of Unkeyed opens no frame at all.  The last line is the control of
-// the test.
-struct LendsWithNoKey final {
+// A FixedArray opens no frame at all: no door of it takes a body, with a key
+// or with none.  The class LendsInEachForm is the control of the two probes.
+struct LendsInEachForm final {
     template <class Body>
     void with_mut(Body&& body) & noexcept;
+    template <class Body>
+    void with_mut(LoanKey<CheckBrand>& key, Body&& body) & noexcept;
 };
 template <class Array>
 constexpr bool opens_with_no_key = requires(Array& array) { array.with_mut(WritesNothing{}); };
-static_assert(!opens_with_no_key<KeyedArray> && !opens_with_no_key<FixedArray<int, 4>>);
-static_assert(opens_with_no_key<LendsWithNoKey>);
 template <class Array>
 constexpr bool opens_with_key =
     requires(Array& array, LoanKey<CheckBrand>& key) { array.with_mut(key, WritesNothing{}); };
-static_assert(opens_with_key<KeyedArray> && !opens_with_key<FixedArray<int, 4>>);
+static_assert(!opens_with_no_key<FixedArray<int, 4>> && !opens_with_key<FixedArray<int, 4>>);
+static_assert(opens_with_no_key<LendsInEachForm> && opens_with_key<LendsInEachForm>);
 
 // ── Erased object ─────────────────────────────────────────────────────
 

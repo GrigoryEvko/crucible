@@ -51,9 +51,6 @@
 //   ArenaFrame        nothing: the FrameRef    none                            none         scope_brand     agrees
 //                     of make, in a body
 //   ArenaParcel       view<I>()                none                            none         flow_kind       agrees
-//   FixedArray, keyed view, cursor, at, get    none (writes take the key)      none         flow_kind       agrees
-//   FixedHeapArray,   view, cursor, at         none (writes take the key)      none         flow_kind       agrees
-//   keyed
 //   UnwrittenBytes    nothing: write           none (fill and write take an    none         key_or_frame    agrees
 //                                              rvalue)
 //   KeyedBytes        nothing: with_view and   none (no move, no assignment)   none         capture_gate    agrees
@@ -78,9 +75,8 @@
 // a HeapArray, a MaskedArray, a FixedArray and a FixedHeapArray as its owner.
 //
 // Rows that open work changes
-//   The read doors of Option, Result and OneOf, and the read doors of the
-//   keyed owners, change in work that is open.  A series that changes one of
-//   them changes its pin in this file.
+//   The read doors of Option, Result and OneOf change in work that is open.
+//   A series that changes one of them changes its pin in this file.
 //
 // Open rows
 //   AlignedBytes gives a borrow out beside a door that frees the storage, and
@@ -210,8 +206,6 @@ using OwningResult = Result<Boxed, Fault>;
 using Sum = OneOf<int, long>;
 using Frame = ArenaFrame<Family, FrameScope>;
 using Parcel = ArenaParcel<Family, int>;
-using KeyedFixed = FixedArray<int, 4, RowBrand>;
-using KeyedFixedHeap = FixedHeapArray<int, 4, alignof(int), RowBrand>;
 using Unwritten = ::foundation::UnwrittenBytes;
 using KeyedBlock = ::foundation::KeyedBytes<RowBrand>;
 using Chunks = ::foundation::alloc::ChunkSource;
@@ -256,7 +250,7 @@ static_assert(requires(KeyedHeapLine const& line) { line.read(index<0>()); });
 static_assert(requires(KeyedWords const& words) { words.read(std::size_t{0}); });
 static_assert(requires(KeyedTable const& table) { table.read_masked(std::uint64_t{0}); });
 static_assert(is_keyed_owner<KeyedWords> && is_keyed_owner<KeyedTable> && is_keyed_owner<KeyedLine>
-              && !is_keyed_owner<Heap>);
+              && !is_keyed_owner<Heap> && !is_keyed_owner<Words> && !is_keyed_owner<FixedHeap>);
 static_assert(is_keyed_owner<KeyedHeapLine> && !std::is_move_constructible_v<KeyedHeapLine>
               && !std::is_move_assignable_v<KeyedHeapLine>);
 static_assert(holds_row<KeyedWords>(LendClass::lends_in_body, StorageMark::bare, LendStep::capture_gate,
@@ -434,19 +428,6 @@ concept GivesRunView = requires(Owner const& owner) { owner.template view<0>(); 
 static_assert(!GivesBorrowOut<Parcel> && GivesRunView<Parcel>);
 static_assert(holds_row<Parcel>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
-// A FixedArray and a FixedHeapArray with a key brand give the read verbs of
-// the plain arrays with no key.  Their writes take the key, and no door of
-// them frees the storage.
-static_assert(GivesView<KeyedFixed> && GivesCursor<KeyedFixed> && GivesElement<KeyedFixed>
-              && !GivesMaskedElement<KeyedFixed>);
-static_assert(is_keyed_owner<KeyedFixed> && !is_keyed_owner<Words>);
-static_assert(holds_row<KeyedFixed>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
-static_assert(GivesView<KeyedFixedHeap> && GivesCursor<KeyedFixedHeap> && !GivesElement<KeyedFixedHeap>
-              && !GivesMaskedElement<KeyedFixedHeap>);
-static_assert(is_keyed_owner<KeyedFixedHeap> && !is_keyed_owner<FixedHeap>);
-static_assert(holds_row<KeyedFixedHeap>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind,
-                                        LendRule::agrees));
-
 // An UnwrittenBytes gives no borrow out.  fill and write take the block by
 // an rvalue, so the block is in the call while a writer has its bytes.
 template <class Owner>
@@ -500,7 +481,7 @@ struct LendRoster final {};
 using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, KeyedWords, KeyedTable, KeyedLine, KeyedHeapLine,
                           List, Map, Bytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed,
                           Holed, Table, PlainOption, NicheOption, OwningOption, PlainResult, OwningResult, Sum, Frame,
-                          Parcel, KeyedFixed, KeyedFixedHeap, Unwritten, KeyedBlock, Chunks>;
+                          Parcel, Unwritten, KeyedBlock, Chunks>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as

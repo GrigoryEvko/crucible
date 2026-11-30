@@ -16,12 +16,14 @@
 //                       holds no name for the owner: the name that the caller
 //                       moved from holds no storage, or no element of a
 //                       FixedList
-//   owner.with_mut(key, body)
-//                       of a keyed FixedArray, an inline owner: body gets the
+//   holder.with_mut(body)
+//                       of a holder Keyed of a FixedArray, an inline owner
+//                       (foundation/core/Keyed.h): body gets the
 //                       ViewMut<T, Brand> of the elements in place, and the
 //                       door gives the result of body.  The door writes no
-//                       byte of the owner.  The LoanKey of the owner keeps a
-//                       second frame of it out (the loan key)
+//                       byte of the owner.  The holder keeps the LoanKey of
+//                       its frames, which keeps a second frame of it out (the
+//                       loan key)
 //   sum.with_mut(arms...)
 //                       of Option, Result and OneOf: the arm of the active
 //                       alternative gets the RefMut<T, Brand> of its payload
@@ -35,12 +37,12 @@
 //     with_mut(std::move(box), body)   the object of a Box
 //                       (foundation/core/Ref.h): the Box moves into the frame
 //                       and comes back, with no key
-//     array.with_mut(key, body)   a keyed FixedArray (Array.h) or a keyed
-//                       FixedHeapArray (FixedHeapArray.h), in place, with its
-//                       LoanKey (the loan key), by move or by a borrow of the
-//                       key
-//     array.with_element(key, index, body)   one element of a keyed
-//                       FixedArray or of a keyed FixedHeapArray, with its LoanKey
+//     holder.with_mut(body)   a FixedArray (Array.h) or a FixedHeapArray
+//                       (FixedHeapArray.h) in a holder Keyed (Keyed.h), in
+//                       place, with the key that the holder keeps (the loan
+//                       key)
+//     holder.with_element(index, body)   one element of a FixedArray or of a
+//                       FixedHeapArray in a holder Keyed
 //     array.with_masked(key, body)   the element at key & (count - 1) of a
 //                       MaskedArray (Array.h), given to the body in place, with
 //                       no LoanKey: the key is the position
@@ -49,9 +51,9 @@
 //                       key (foundation/AlignedBytes.h)
 //     sum.with_mut(arms...)   Option and Result (Choice.h) and OneOf (OneOf.h)
 //     array.with_element(index, body)   the element at an Index<N> of a
-//                       FixedArray or of a FixedHeapArray with no key, given
-//                       to the body in place (Array.h).  The body writes it
-//                       only when two threads can write it at the same time
+//                       FixedArray or of a FixedHeapArray, given to the body
+//                       in place (Array.h).  The body writes it only when two
+//                       threads can write it at the same time
 //     array.with_element(position, on_some, on_none)   the element at a
 //                       position of a HeapArray (Array.h), given to an arm in
 //                       place, with no key
@@ -86,8 +88,9 @@
 //   copy of the whole run for each frame.  So an inline owner lends its run
 //   in place, as a sum does.  Its name stays reachable in the body, through a
 //   capture, a Ref or a function that the body calls.  So it opens a frame
-//   only with the LoanKey of its brand, which the body cannot reach (the loan
-//   key), and an inline owner with no key opens none.
+//   only in a holder of the key of its frames, whose gate keeps the holder out
+//   of the body (the loan key), and an inline owner outside a holder opens
+//   none.
 //
 // Two forms
 //   A sum is a small value that its holder keeps, often as a member that
@@ -102,8 +105,8 @@
 //   An owner gives a run, and a door of a kernel reads the brands of runs to
 //   prove that they do not overlap (the alias proof).  That proof needs a
 //   frame that holds its owner, so the door of a heap owner takes the owner
-//   by move, and the door of an inline owner lends in place with the key of
-//   the owner (the two forms of an owner).
+//   by move, and the door of a holder of an inline owner lends in place with
+//   the key of the holder (the two forms of an owner).
 //
 // Brand of a frame
 //   Each frame door takes a scope brand (CRUCIBLE_SCOPE_BRAND of
@@ -113,7 +116,7 @@
 //   of the constructors of ViewMut and RefMut, so each unique borrow comes
 //   from a frame.  Each call site of a door gives its frame a brand of its
 //   own.  The door of a heap owner is a function at namespace scope.  The
-//   door of an inline owner and the door of a sum are member templates, and
+//   door of a holder and the door of a sum are member templates, and
 //   GCC 16 gives their default lambda a type for each call site too, as two
 //   nested frames of one Option type show.  No proof reads the brand of a
 //   frame of a sum.  The brand keeps the RefMut out
@@ -121,13 +124,11 @@
 //   object of static or thread storage duration.
 //
 // Alias proof
-//   A frame of a heap owner holds its owner by value, and a frame of an inline
-//   owner holds the one key of its brand, so no two live frames hold one
-//   object.  A second key of the brand from a second run of its mint call is
-//   the one route past this for a keyed owner of the class form (the brand of
-//   a key), and a holder Keyed closes it.  An owner owns its storage alone, so the runs of two frames do not
-//   overlap.  Thus two ViewMuts of two different brands name storage that does
-//   not overlap.  A call site that runs two times, in a loop or in
+//   A frame of a heap owner holds its owner by value, and a frame of a holder
+//   of an inline owner holds the one key of the holder, which no body of the
+//   frame reaches, so no two live frames hold one object.  An owner owns its
+//   storage alone, so the runs of two frames do not overlap.  Thus two
+//   ViewMuts of two different brands name storage that does not overlap.  A call site that runs two times, in a loop or in
 //   a recursion, gives its two frames one brand.  One brand proves no
 //   difference, so a reader of the brands takes the slow and safe path for
 //   it.  The proof needs a brand for each frame, and not a brand for each
@@ -166,34 +167,31 @@
 //   frame: through a capture, a function that the body calls, or a Ref of the
 //   owner.  Each door call gives its frame a brand of its own, so a second
 //   frame of the same owner would give a second ViewMut of a different brand
-//   over the same run, and the alias proof would be false.  So a keyed owner
-//   opens a frame only with a LoanKey<Brand> of its own brand:
-//     auto [array, key] = mint_keyed_owner(fixed_array_owner<int, 64>);
-//     key = array.with_mut(std::move(key), body);   the key moves into the
-//                       door, and the door gives it back after the body
-//     array.with_mut(key, body);                     the door borrows the key
-//                       for the call
-//   A key is a linear class with no state.  Only the mint of a keyed owner
-//   (mint_keyed_owner of foundation/core/KeyedMint.h) or a holder of its own
-//   key (HolderKey of the same header) makes one, with the key of the frame
-//   doors that the door class of its header gives (the doors of the owners
-//   above this header), so no body makes a key.  A spelling with no key brand, such as FixedArray<T, N>, has the
-//   brand Unkeyed and the doors with no key.  A FixedArray and a
-//   FixedHeapArray of Unkeyed have the value doors and no frame door.
+//   over the same run, and the alias proof would be false.  So an inline owner
+//   opens a frame only in a holder of its own key: a holder Keyed of
+//   foundation/core/Keyed.h, or a class with a member HolderKey of
+//   foundation/core/KeyedMint.h, such as a CyclicBuffer of a brand:
+//     auto holder = mint_keyed(fixed_array_owner<int, 64>);
+//     holder.with_mut(body);   the holder opens its owner with its own key
+//   A key is a linear class with no state.  Only the holder key HolderKey of
+//   foundation/core/KeyedMint.h makes one, with the key of the frame doors
+//   that the door class of its header gives (the doors of the owners above
+//   this header), so no body makes a key.  The key is a private member of its
+//   holder, and no door of a holder takes a key.  A FixedArray and a
+//   FixedHeapArray have the value doors and no frame door.
 //
 // Gate
-//   A keyed door refuses a body that reaches a key of the brand of its owner
+//   A door of a holder refuses a body that reaches the key of the holder
 //   (ReachesNoLoanKey): a capture of the key, a capture of an object that holds
 //   the key or that points to it, at each depth of the walk of
-//   foundation/core/KeyWalk.h.  The walk instantiates each class that it
-//   reaches through a pointer, and it refuses a class whose members it cannot
-//   read, such as an incomplete class behind a pointer.  So a body reaches no
-//   key, and a function that the body calls gets only what the body gives it.
-//   No code inside the body thus opens a second frame of an owner of the brand
-//   with a key of the caller.  A function that mints a key of the same brand
-//   again is a second route, which the gate of a keyed owner of the class form
-//   does not close (the brand of a key).  A value behind type erasure hides
-//   its type from the walk (the erased object).
+//   foundation/core/KeyWalk.h.  The holder holds its key, so a body that
+//   reaches the holder reaches the key.  The walk instantiates each class that
+//   it reaches through a pointer, and it refuses a class whose members it
+//   cannot read, such as an incomplete class behind a pointer.  So a body
+//   reaches no key, and a function that the body calls gets only what the body
+//   gives it.  No code inside the body thus opens a second frame of the
+//   holder.  A value behind type erasure hides its type from the walk (the
+//   erased object).
 //
 // Erased object
 //   A pointer to void names no class.  An ErasedAddress and a CallRef of
@@ -219,25 +217,18 @@
 //   outside this rule.
 //
 // Brand of a key
-//   A mint gives the fresh brand of its call site (CRUCIBLE_FRESH_BRAND), so
-//   the brand names one mint call and not one object.  Two objects of one
-//   brand come from two runs of the call or from a copy of an owner, and one
-//   key of the brand opens either one.  The gate keeps each key of the brand
-//   out of a body.  It does not keep the owner out: a keyed owner of the class
-//   form, such as a keyed FixedArray, is no key, so a body can capture it.  A
-//   function that the body calls can run the same mint call again, and that
-//   run gives a second key of the brand: a mint call that depends on no
-//   template parameter gives one brand to each instance of a function
-//   template.  With the owner from the body and that key, the function opens
-//   a second frame of the owner while the first frame is open.  No type and no
-//   rule refuses this shape for a keyed owner of the class form, so the frames
-//   of such an owner do not always open one at a time.  A holder Keyed of
-//   foundation/core/Keyed.h holds its key as a member, so its gate refuses a
-//   body that reaches the holder, and the shape does not compile.  The rule
-//   brand-escape keeps a fresh brand out of a result, a member and an object
-//   of static storage duration.  So a key of a fresh brand lives in the
-//   automatic storage of the scope of its mint.  A move or a copy of an owner
-//   keeps its brand, because the brand is in its type.
+//   The key of a holder has the brand of a private member class of its holder
+//   key (HolderKey of foundation/core/KeyedMint.h), and only the holder names
+//   that class.  So no mint and no door gives a key of that brand, and the key
+//   that the holder keeps is the one key of its frames.  The gate cannot tell
+//   one holder of a class from a second holder of the same class, so it
+//   refuses a body that reaches either.  A mint of a holder gives the fresh
+//   brand of its call site (CRUCIBLE_FRESH_BRAND) to the class of the holder,
+//   so two mint calls give two classes, and a body of a door of one can reach
+//   the other.  A function that the body calls can run the same mint call
+//   again, and that run gives a new holder with a key of its own, which opens
+//   only the new holder.  The rule brand-escape keeps a fresh brand out of a
+//   result, a member and an object of static storage duration.
 //
 // Doors that start a thread
 //   A door that starts a thread, the stage of a pipeline and the dispatch door
@@ -417,11 +408,14 @@ public:
     [[nodiscard]] constexpr T const* operator->() const& noexcept { return object_; }
 };
 
-// The brand of an owner with no key.  FixedArray<T, N> takes it by default,
-// and its frame doors take no key.  No mint and no holder gives a
+// The brand of no key.  A holder Keyed gives the proof of Unkeyed to the maker
+// of the owner that it builds in place (MintedBrand of
+// foundation/core/KeyedMint.h).  A class whose instances hold a key only for a
+// key brand, such as CyclicBuffer of fixy/CyclicBuffer.h, takes Unkeyed by
+// default, and holds no key then.  No mint and no holder gives a
 // LoanKey<Unkeyed>.  The class is a named empty class, so the rule
-// brand-escape reads no fresh brand in it, and a spelling of FixedArray<T, N>
-// is no site of the rule erased-brand.
+// brand-escape reads no fresh brand in it, and a spelling of such a class with
+// no brand is no site of the rule erased-brand.
 struct Unkeyed final {};
 
 // A brand whose owners open their frames only with a LoanKey of it: the
@@ -454,9 +448,7 @@ concept IsDispatchBrand = IsKeyBrand<Brand> && is_dispatch_brand_(^^Brand);
 // key (not_shareable of foundation/Transfer.h).  A key holds no resource, so
 // the end of its scope is its door (scope_end_door of foundation/Linear.h).
 // DefaultBrand and Unkeyed name no owner, so no mint and no holder gives a
-// key of them.  The signature of a keyed door of an owner of Unkeyed names
-// the type, and the keyed doors of such an owner take no key, so the class
-// takes each brand.
+// key of them.
 template <class Brand>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::scope_end_door{}]]
                    [[= ::foundation::transfer::not_shareable{}]][[= loan_key_mark{}]][[= detail::loan_key_class_{}]]
@@ -466,9 +458,9 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
 public:
     using brand_type = Brand;
 
-    // The key of a mint or of a holder of its own key, with the key of the
-    // frame doors that only FrameDoor builds.  Only the mints of a keyed owner
-    // and HolderKey of foundation/core/KeyedMint.h build a loan key.
+    // The key of a holder of its own key, with the key of the frame doors
+    // that only FrameDoor builds.  Only HolderKey of
+    // foundation/core/KeyedMint.h builds a loan key.
     constexpr explicit LoanKey(detail::FrameKey const& /*key*/) noexcept {}
 
     LoanKey(LoanKey const&) =
@@ -539,8 +531,8 @@ namespace detail {
 
 // True when no value of Root reaches a key of the brand (the gate): no part
 // of it, by value, through a reference, a pointer or a template argument, at
-// each depth, is a LoanKey<Brand>.  Each keyed door asks it of its body and of
-// the element of its owner.  The walk reads each class one time.  Complexity:
+// each depth, is a LoanKey<Brand>.  Each door of a holder asks it of its body
+// and of the element of its owner.  The walk reads each class one time.  Complexity:
 // linear in the distinct types that Root reaches, at compile time only.
 template <class Root, class Brand>
 concept ReachesNoLoanKey =

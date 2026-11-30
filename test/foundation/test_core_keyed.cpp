@@ -294,8 +294,8 @@ void test_masked_array() {
 struct RingBrand final {};
 struct CursorsBrand final {};
 
-// A class that holds a keyed FixedHeapArray as a member.  The array does not
-// move, so the holder builds it in place from the maker of the array.  The
+// A class that holds a holder of a FixedHeapArray as a member.  The array does
+// not move, so the holder builds it in place from the maker of the array.  The
 // second holder has a brand of its own, so a body of the ring opens it.
 class RingHolder {
 public:

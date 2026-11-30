@@ -1069,7 +1069,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::CyclicBufferFrameKeyDoor,
      "a door of CyclicBuffer to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::KeyedMintFrameKeyDoor,
-     "a door of the mint of a keyed owner to the key of the frame doors: static members only, never a value"},
+     "a door of the mint of a holder to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::ThreadTasksFrameKeyDoor,
      "a door of the thread doors to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::ParallelForFrameKeyDoor,
@@ -1381,11 +1381,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::FixedArray,
      "an inline array of elements: it holds storage and makes no claim about what the elements hold"},
     {^^::foundation::core::FixedArrayOwner,
-     "the maker of a FixedArray of a mint: it is empty and is only an argument of the mint of a keyed owner, of "
-     "mint_keyed and of the constructor of a holder Keyed"},
+     "the maker of the FixedArray of a holder: it is empty and is only an argument of mint_keyed and of the "
+     "constructor of a holder Keyed"},
     {^^::foundation::core::FixedHeapArrayOwner,
-     "the maker of a FixedHeapArray of a mint: it is empty and is only an argument of the mint of a keyed owner, of "
-     "mint_keyed and of the constructor of a holder Keyed"},
+     "the maker of the FixedHeapArray of a holder: it is empty and is only an argument of mint_keyed and of the "
+     "constructor of a holder Keyed"},
     {^^::foundation::core::HeapArray,
      "an array of elements on the heap: it holds storage and makes no claim about what the elements hold"},
     {^^::foundation::core::FixedHeapArray,

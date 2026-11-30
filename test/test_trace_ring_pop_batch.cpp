@@ -154,8 +154,8 @@ static void test_max_count_zero(crucible::test::OpenRing& ring) {
     ::fixy::check::pass(kTest, "  test_max_count_zero: PASSED\n");
 }
 
-// The outputs are five keyed arrays, so the drain has the fixed extent of a
-// batch, as the drain stage of the background thread has.
+// The outputs are five holders of a FixedArray, so the drain has the fixed
+// extent of a batch, as the drain stage of the background thread has.
 static void test_single_thread_fifo(crucible::test::OpenRing& ring) {
     constexpr uint32_t N = 100;
     for (uint64_t i = 0; i < N; ++i) {

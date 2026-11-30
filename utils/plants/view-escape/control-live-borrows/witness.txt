@@ -39,7 +39,7 @@
 # linear object reads it before its move, and a Ref of an owner that is no linear
 # class reads the moved-from owner.  A View of the heap block of a member of a
 # linear object lives past the move, and a View of an inline array is read before
-# the move.  In the unit holders a door of an owner in a Box lends its run to a
+# the move.  In the unit holders a door of a holder in a Box lends its run to a
 # closure that ends a different Box, and the Box ends after the door.  In the unit
 # takes a View of the array that take() moves out lives while the result lives.  A
 # holder Keyed lends its View only in a body, so the unit holds no holder.  In the

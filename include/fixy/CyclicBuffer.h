@@ -299,7 +299,7 @@ public:
     // reads as the newest.  The call writes no element.
     constexpr void pass_slot() noexcept { static_cast<void>(claim_slot_()); }
 
-    // ── The doors of a ring of Unkeyed (the value doors) ───────────────────
+    // Doors of a ring of Unkeyed (the value doors)
 
     // The read of the element of a slot: body gets it as const, in place.
     // Complexity: O(1), and the cost of body.
@@ -338,7 +338,7 @@ public:
         return storage_.update(slot, static_cast<Body&&>(body));
     }
 
-    // ── The doors of a held ring (the holder) ──────────────────────────────
+    // Doors of a held ring (the holder)
 
     // The claim door: body gets the element of the slot of the next claim in
     // place, as T&, and the door gives the result of body.  Complexity: O(1),

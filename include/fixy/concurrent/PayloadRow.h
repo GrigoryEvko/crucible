@@ -120,9 +120,9 @@ struct payload_family_rule {
 
 namespace detail {
 
-// ── the three rosters ───────────────────────────────────────────────
+// Three rosters
 //
-// Each entry is the reflection of a class TEMPLATE, so one entry covers
+// Each entry is the reflection of a class template, so one entry covers
 // every specialization of that family.  The Graded entry covers every
 // band wrapper, because every band wrapper is a Graded spelling.
 
@@ -247,9 +247,9 @@ struct hidden_payload<::foundation::core::Keyed<Owner, Brand>> {
     using type = Owner;
 };
 
-template <class T, std::size_t N, class KeyBrand>
-struct hidden_payload<::foundation::core::FixedArray<T, N, KeyBrand>> {
-    using type = typename ::foundation::core::FixedArray<T, N, KeyBrand>::element_type;
+template <class T, std::size_t N>
+struct hidden_payload<::foundation::core::FixedArray<T, N>> {
+    using type = typename ::foundation::core::FixedArray<T, N>::element_type;
 };
 
 template <class T, std::size_t Align>

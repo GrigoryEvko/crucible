@@ -1,10 +1,10 @@
 // Objects with static or thread storage duration that reach a loan key or a
 // keyed owner through a path that is not const.  A body with no capture
-// reaches each of them, and the gate of a keyed frame door reads only the
+// reaches each of them, and the gate of a door of a holder reads only the
 // captures of a body, so such an object would let a body open a second frame
-// of an owner.
-#include <foundation/core/Array.h>
+// of a holder.
 #include <foundation/core/Choice.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Ref.h>
 
 namespace planted {
@@ -15,11 +15,11 @@ namespace core = ::foundation::core;
 struct HolderBrand final {};
 
 struct Holder {
-    core::FixedArray<int, 64, HolderBrand> array{};
+    core::Keyed<core::FixedArray<int, 64>, HolderBrand> array{};
 };
 
-// A keyed array and its key in a global.
-auto g_pair = core::mint_keyed_owner(core::fixed_array_owner<int, 4>);
+// A holder of a named brand in a global.
+core::Keyed<core::FixedArray<int, 4>, HolderBrand> g_keyed{};
 
 // A holder in a global, in a thread_local object, and behind a function.
 Holder g_holder{};

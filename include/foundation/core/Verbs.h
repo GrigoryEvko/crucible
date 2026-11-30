@@ -61,8 +61,9 @@
 //
 // Two forms of with_mut, by a fact of the storage.  An owner that holds its
 // elements inline cannot give its storage to a frame with no copy of an
-// element.  It lends the elements in place through a member with a key:
-// owner.with_mut(key, body), as FixedArray does.  An owner that holds its
+// element.  It lends the elements in place through a member of a holder of its
+// key: holder.with_mut(body), as a holder Keyed of a FixedArray does
+// (foundation/core/Keyed.h).  An owner that holds its
 // elements on the heap alone moves a pointer and a count.  It moves into the
 // free door and comes back from it: with_mut(std::move(owner), body), as
 // HeapArray does (foundation/core/Array.h, ArrayFrameOwner).

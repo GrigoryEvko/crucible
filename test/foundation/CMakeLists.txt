@@ -3830,10 +3830,10 @@ foundation_neg_compile_test(neg_core_store_capture_reaches_an_array_of_an_incomp
 # The value door build_at of a FixedArray builds an element in its place, so
 # its function holds no state and no argument reaches the array.
 foundation_neg_compile_test(neg_core_fixed_array_build_at_fn_with_state
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::build_at\\("
+  "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\("
   "the function of build_at holds no state, so the door sees each value that it reads")
 foundation_neg_compile_test(neg_core_fixed_array_build_at_argument_reaches_element
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::build_at\\("
+  "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\("
   "an argument of build_at names the array, an element of it or a borrow of one of them")
 # An argument of a class that the unit only declares: the walk of the door
 # reads no member of it, so it stops the build and names the class
@@ -3841,7 +3841,7 @@ foundation_neg_compile_test(neg_core_fixed_array_build_at_argument_reaches_eleme
 foundation_neg_compile_test(neg_core_fixed_array_build_at_unread_class
   "static assertion failed: the walk of a gate reaches a class that it cannot read"
   "static assertion failed: later_holder::Later"
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::build_at\\(")
+  "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\(")
 # The exchange of a HeapArray moves a value into an element with no body.
 # A temporary array and a const array have no exchange.
 foundation_neg_compile_test(neg_core_heap_array_exchange_on_temporary
@@ -5059,10 +5059,10 @@ foundation_neg_compile_test(neg_core_view_windows_past_extent
   "no matching function for call to .foundation::core::View<int, 4>::windows<5>\\(\\)."
   "constexpr auto foundation::core::View<T, Extent>::windows\\(\\) const \\[with long unsigned int Width = Width; T = int; long unsigned int Extent = 4\\].")
 foundation_neg_compile_test(neg_core_fixed_array_reverse_of_temporary
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::reverse\\(\\) const && \\[with T = int; long unsigned int N = 4; KeyBrand = foundation::core::Unkeyed\\]."
+  "use of deleted function .void foundation::core::FixedArray<T, N>::reverse\\(\\) const && \\[with T = int; long unsigned int N = 4\\]."
   "a loop over a temporary FixedArray points into an object that the full expression ends")
 foundation_neg_compile_test(neg_core_fixed_array_chunks_of_temporary
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::chunks\\(\\) const && \\[with long unsigned int Width = 2; T = int; long unsigned int N = 4; KeyBrand = foundation::core::Unkeyed\\]."
+  "use of deleted function .void foundation::core::FixedArray<T, N>::chunks\\(\\) const && \\[with long unsigned int Width = 2; T = int; long unsigned int N = 4\\]."
   "a loop over a temporary FixedArray points into an object that the full expression ends")
 
 foundation_neg_compile_test(neg_core_index_zero_count
@@ -5113,11 +5113,11 @@ foundation_neg_compile_test(neg_core_fixed_array_partial_list
   "ArrayStorage\\(foundation::core::detail::ArrayParameter<T, Positions>\\.\\.\\.\\) requires  N <= foundation::core::detail::max_listed_array_count && \\(is_nothrow_move_constructible_v<T>\\) \\[with T = int; long unsigned int N = 3; long unsigned int \\.\\.\\.Positions = \\{0, 1, 2\\}\\]."
   "candidate expects 3 arguments, 2 provided")
 foundation_neg_compile_test(neg_core_fixed_array_list_past_bound
-  "no matching function for call to .foundation::core::FixedArray<int, 257, foundation::core::Unkeyed>::FixedArray\\(<brace-enclosed initializer list>\\)."
-  "FixedArray\\(\\) requires  is_nothrow_default_constructible_v<T> \\[with T = int; long unsigned int N = 257; KeyBrand = foundation::core::Unkeyed\\]."
+  "no matching function for call to .foundation::core::FixedArray<int, 257>::FixedArray\\(<brace-enclosed initializer list>\\)."
+  "FixedArray\\(\\) requires  is_nothrow_default_constructible_v<T> \\[with T = int; long unsigned int N = 257\\]."
   "candidate expects 0 arguments, 257 provided")
 foundation_neg_compile_test(neg_core_fixed_array_view_of_temporary
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::view\\(\\) && \\[with T = int; long unsigned int N = 4; KeyBrand = foundation::core::Unkeyed\\]."
+  "use of deleted function .void foundation::core::FixedArray<T, N>::view\\(\\) && \\[with T = int; long unsigned int N = 4\\]."
   "a view of a temporary FixedArray points into an object that the full expression ends")
 foundation_neg_compile_test(neg_core_fixed_array_subscript
   "no match for .operator\\[\\]. \\(operand types are .const foundation::core::FixedArray<int, 4>. and .std::size_t."
@@ -5133,36 +5133,28 @@ foundation_neg_compile_test(neg_core_fixed_array_nested_element_door
 # An array with no key opens no frame, also when the second frame comes
 # through a closure, a helper or a Ref that no rule reads.
 foundation_neg_compile_test(neg_core_fixed_array_nested_frame_door
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
   "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
 foundation_neg_compile_test(neg_core_fixed_array_frame_in_nested_closure
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
   "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
 foundation_neg_compile_test(neg_core_fixed_array_frame_in_closure_with_parameter
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
   "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
 foundation_neg_compile_test(neg_core_fixed_array_frame_through_helper
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
   "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
 foundation_neg_compile_test(neg_core_fixed_array_frame_through_ref
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
   "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
 foundation_neg_compile_test(neg_core_fixed_array_write_each_of_two_frames
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
   "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
 # An array with no key lends no element that a body writes, unless two threads
 # can write the element at the same time.
 foundation_neg_compile_test(neg_core_fixed_array_element_in_nested_closure
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_element\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedArray<T, N>::with_element\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
   "a FixedArray with no key lends no element that a body writes, because another name of the array could lend")
-# Two fixtures of mint_keyed_owner (foundation/core/KeyedMint.h): a brand that
-# the caller names, and a maker with state.
-foundation_neg_compile_test(neg_core_mint_keyed_owner_names_brand
-  "no matching function for call to .mint_keyed_owner<.anonymous.::HeldBrand>\\(const foundation::core::FixedArrayOwner<int, 4>&\\)."
-  "the expression .sizeof \\.\\.\\. \\(Refused \\.\\.\\.\\) == 0 \\[with Refused = .<unnamed>::HeldBrand.\\]. evaluated to .false.")
-foundation_neg_compile_test(neg_core_mint_keyed_owner_maker_with_state
-  "no matching function for call to .mint_keyed_owner\\(.anonymous.::FilledArrayOwner\\)."
-  "the expression .is_empty_v<Make> \\[with Make = <unnamed>::FilledArrayOwner\\]. evaluated to .false.")
 # The proof of the mint of a holder is private (foundation/core/KeyedMint.h).
 foundation_neg_compile_test(neg_core_keyed_mint_proof_private
   "static constexpr foundation::core::MintedBrand<Brand> foundation::core::KeyedMintFrameKeyDoor::proof_\\(\\) \\[with Brand = NamedBrand\\]. is private within this context"
@@ -5180,11 +5172,11 @@ foundation_neg_compile_test(neg_core_fixed_array_set_on_const
 # it outside, and the body writes the array through no name.  An element with
 # no nothrow assignment puts its copy back with no code of its own.
 foundation_neg_compile_test(neg_core_fixed_array_update_move_only
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedArray<T, N>::update\\(foundation::core::Index<Count>, Body&&\\) &"
   "update gives the body a copy of the element and moves the copy back")
 foreach(_update_in_slot ends moves)
   foundation_neg_compile_test(neg_core_fixed_array_update_${_update_in_slot}_in_slot
-    "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
+    "use of deleted function .void foundation::core::FixedArray<T, N>::update\\(foundation::core::Index<Count>, Body&&\\) &"
     "update of an element with no nothrow assignment ends the element in its slot and starts the copy there")
 endforeach()
 foundation_neg_compile_test(neg_core_fixed_array_update_gives_reference
@@ -6588,7 +6580,7 @@ foundation_neg_compile_test(neg_core_view_get_forged_body
   "redefinition of .static constexpr auto foundation::core::RegionRefDoor::element_at_\\(T\\*, std::size_t, std::size_t\\)."
   "previously declared here")
 foundation_neg_compile_test(neg_core_fixed_array_get_of_temporary
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::get\\(std::size_t\\) && \\[with T = int; long unsigned int N = 4; KeyBrand = foundation::core::Unkeyed; std::size_t = long unsigned int\\]."
+  "use of deleted function .void foundation::core::FixedArray<T, N>::get\\(std::size_t\\) && \\[with T = int; long unsigned int N = 4; std::size_t = long unsigned int\\]."
   "an element of a temporary FixedArray dangles at the end of the full expression")
 foundation_neg_compile_test(neg_core_heap_array_without_allocation_marker
   "no matching function for call to .mint_heap_array\\(foundation::effects::cap::IO, int, int\\)."
@@ -6639,22 +6631,22 @@ foundation_neg_compile_test(neg_core_fixed_heap_array_alignment_not_power
   "no matching function for call to .mint_fixed_heap_array<int, 4, 12>\\(foundation::core::Alloc, int\\)."
   "the expression .\\(Align & Align - 1\\) == 0 \\[with Align = 12\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_fixed_heap_array_moved
-  "use of deleted function .foundation::core::FixedHeapArray<T, N, Align, KeyBrand>::FixedHeapArray\\(foundation::core::FixedHeapArray<T, N, Align, KeyBrand>&&\\)"
+  "use of deleted function .foundation::core::FixedHeapArray<T, N, Align>::FixedHeapArray\\(foundation::core::FixedHeapArray<T, N, Align>&&\\)"
   "a FixedHeapArray holds its storage from its mint to its end, so no door tests a null pointer")
 foundation_neg_compile_test(neg_core_fixed_heap_array_assigned
-  "use of deleted function .foundation::core::FixedHeapArray<T, N, Align, KeyBrand>& foundation::core::FixedHeapArray<T, N, Align, KeyBrand>::operator=\\(foundation::core::FixedHeapArray<T, N, Align, KeyBrand>&&\\)"
+  "use of deleted function .foundation::core::FixedHeapArray<T, N, Align>& foundation::core::FixedHeapArray<T, N, Align>::operator=\\(foundation::core::FixedHeapArray<T, N, Align>&&\\)"
   "a FixedHeapArray holds its storage from its mint to its end, so no door tests a null pointer")
 foundation_neg_compile_test(neg_core_fixed_heap_array_two_mutable_views
   "conversion from .View<const int,\\[\\.\\.\\.\\]>. to non-scalar type .View<int,\\[\\.\\.\\.\\]>. requested"
   "neg_core_fixed_heap_array_two_mutable_views\\.cpp:12:")
 foundation_neg_compile_test(neg_core_fixed_heap_array_nested_frame_door
-  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align, KeyBrand>::with_mut\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align>::with_mut\\(Body&&\\) &"
   "a FixedHeapArray with no key opens no frame, because another name of the array could open a second frame")
 foundation_neg_compile_test(neg_core_fixed_heap_array_element_written_with_no_key
-  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align, KeyBrand>::with_element\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align>::with_element\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
   "a FixedHeapArray with no key lends no element that a body writes, because another name of the array could lend")
 foundation_neg_compile_test(neg_core_fixed_heap_array_update_ends_in_slot
-  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align, KeyBrand>::update\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align>::update\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
   "update of an element with no nothrow assignment ends the element in its slot and starts the copy there")
 # The statement names_data_bytes of a class of the base: the gate of an erased
 # object (ReachesNoErasedObject of foundation/core/Frame.h) does not trust it
@@ -6686,6 +6678,19 @@ foundation_neg_compile_test(neg_core_keyed_body_captures_second_holder
 foundation_neg_compile_test(neg_core_keyed_body_captures_holding_object
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
+# A Box that holds a holder is an object that holds it: a body that captures
+# the Box could end it while the frame is open.
+foundation_neg_compile_test(neg_core_keyed_body_captures_its_box
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+# No door of a holder gives a borrow of an element out of a call, and a holder
+# takes only an element that it can drop.
+foundation_neg_compile_test(neg_core_keyed_element_gives_a_borrow_out
+  "no matching function for call to .foundation::core::Keyed<.*>::with_element\\("
+  "required for the satisfaction of .KeyedElementBody<Body, typename Owner::element_type")
+foundation_neg_compile_test(neg_core_keyed_linear_element
+  "static assertion failed: a keyed holder ends the elements of its owner, so an element is droppable"
+  "neg_core_keyed_linear_element\\.cpp:[0-9]+:[0-9]+:")
 foundation_neg_compile_test(neg_core_keyed_arm_captures_its_holder
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
@@ -6769,8 +6774,8 @@ foundation_neg_compile_test(neg_core_keyed_fixed_heap_frame_reads_a_view
   "neg_core_keyed_fixed_heap_frame_reads_a_view\\.cpp:23:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) const &"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
 # The fixtures of mint_keyed (foundation/core/Keyed.h): a brand that the
-# caller names, a maker that gives only a keyed owner, a maker that holds a
-# linear value, and a move of the minted holder.
+# caller names, a maker that takes only the proof of a key brand, a maker that
+# holds a linear value, and a move of the minted holder.
 foundation_neg_compile_test(neg_core_mint_keyed_names_brand
   "no matching function for call to .mint_keyed<.anonymous.::HeldBrand>\\(const foundation::core::FixedArrayOwner<int, 4>&\\)."
   "the expression .sizeof \\.\\.\\. \\(Refused \\.\\.\\.\\) == 0 \\[with Refused = .<unnamed>::HeldBrand.\\]. evaluated to .false.")
@@ -6781,14 +6786,13 @@ foundation_neg_compile_test(neg_core_mint_keyed_linear_maker
   "use of deleted function .void foundation::core::mint_keyed\\(const Make&, Arguments&& ...\\) \\[with Refused = \\{\\}; Make = TokenArrayOwner; Arguments = \\{\\}\\]."
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_mint_keyed_moved
-  "use of deleted function .foundation::core::Keyed<foundation::core::FixedArray<int, 4, foundation::core::Unkeyed>, foundation::core::<lambda\\(\\)> >::Keyed\\(foundation::core::Keyed<foundation::core::FixedArray<int, 4, foundation::core::Unkeyed>, foundation::core::<lambda\\(\\)> >&&\\)."
+  "use of deleted function .foundation::core::Keyed<foundation::core::FixedArray<int, 4>, foundation::core::<lambda\\(\\)> >::Keyed\\(foundation::core::Keyed<foundation::core::FixedArray<int, 4>, foundation::core::<lambda\\(\\)> >&&\\)."
   "a holder does not move, so a body of a door finds no second holder of its storage")
 # Recursion shape of a local holder.  A function template calls itself from a
 # body of a door of its holder and gives the holder to the inner call, which
 # would open a second frame of it.  The gate of the key refuses each nested
 # arm: the frame door and the element door, with a holder of a named brand and
-# with a minted holder.  The same shape on a keyed FixedArray of the class form
-# compiles, because its two instances share the brand of one mint call.
+# with a minted holder.
 foundation_neg_compile_test(neg_core_keyed_recursion_nested_frame
   "neg_core_keyed_recursion_nested_frame\\.cpp:32:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
@@ -7074,7 +7078,7 @@ foundation_neg_compile_test(neg_heap_scope_not_friend
 # and a type that names a held brand matches no function.
 foundation_neg_compile_test(neg_core_fixed_array_get_const_brand_from_target_type
   "no matches converting function .get. to type .using Pick = class foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(class foundation::core::FixedArray<int, 4>::\\*\\)\\(std::size_t\\) const & noexcept."
-  "typename foundation::brand::undeducible_brand<[A-Za-z_][A-Za-z0-9_]*>::type> > foundation::core::FixedArray<T, N, KeyBrand>::get\\(std::size_t\\) const &")
+  "typename foundation::brand::undeducible_brand<[A-Za-z_][A-Za-z0-9_]*>::type> > foundation::core::FixedArray<T, N>::get\\(std::size_t\\) const &")
 foundation_neg_compile_test(neg_core_heap_array_get_const_brand_from_target_type
   "no matches converting function .get. to type .using Pick = class foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(class foundation::core::HeapArray<int, 4>::\\*\\)\\(std::size_t\\) const & noexcept."
   "typename foundation::brand::undeducible_brand<[A-Za-z_][A-Za-z0-9_]*>::type> > foundation::core::HeapArray<T, Align>::get\\(std::size_t\\) const &")
@@ -7159,7 +7163,7 @@ foundation_neg_compile_test(neg_core_zip_different_fixed_extents
   "\\[with Other = foundation::core::detail::ViewStage<const int, 5>; Stage = foundation::core::detail::ViewStage<const int, 4>\\]"
   "two walks of different fixed extents have different counts, so the longer walk has elements with no pair")
 foundation_neg_compile_test(neg_core_fixed_array_enumerate_of_temporary
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::enumerate\\(\\) const && \\[with T = int; long unsigned int N = 4; KeyBrand = foundation::core::Unkeyed\\]."
+  "use of deleted function .void foundation::core::FixedArray<T, N>::enumerate\\(\\) const && \\[with T = int; long unsigned int N = 4\\]."
   "a loop over a temporary FixedArray points into an object that the full expression ends")
 
 # ── The door directory of the base floor: foundation/os ───────────────

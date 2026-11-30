@@ -5,7 +5,6 @@
 #include <foundation/core/Array.h>
 
 #include <type_traits>
-#include <utility>
 
 namespace foundation::core {
 
@@ -14,69 +13,13 @@ namespace detail::keyed_mint_checks {
 struct CheckBrand final {};
 
 // The proof of a brand is empty and copies, no caller makes one, and no copy
-// of bytes builds one.
+// of bytes builds one.  The checks of the mint of a holder Keyed stand in the
+// check file of foundation/core/Keyed.h.
 static_assert(std::is_empty_v<MintedBrand<CheckBrand>>
               && std::is_trivially_copy_constructible_v<MintedBrand<CheckBrand>>);
 static_assert(!std::is_default_constructible_v<MintedBrand<CheckBrand>>);
 static_assert(!std::is_trivially_copyable_v<MintedBrand<CheckBrand>>);
 static_assert(std::is_same_v<MintedBrand<CheckBrand>::brand_type, CheckBrand>);
-
-// A maker whose owner has no key brand, and a maker whose owner has a brand
-// other than the brand of the mint.
-struct UnkeyedOwner final {
-    template <class Brand>
-    [[nodiscard]] constexpr FixedArray<int, 4> operator()(MintedBrand<Brand> /*proof*/) const noexcept {
-        return {};
-    }
-};
-
-struct OtherBrand final {};
-
-struct OwnerOfOtherBrand final {
-    template <class Brand>
-    [[nodiscard]] constexpr FixedArray<int, 4, OtherBrand> operator()(MintedBrand<Brand> /*proof*/) const noexcept {
-        return {};
-    }
-};
-
-// A maker that can throw, and a maker that gives a reference to an owner.
-struct ThrowingOwner final {
-    template <class Brand>
-    [[nodiscard]] constexpr FixedArray<int, 4, Brand> operator()(MintedBrand<Brand> /*proof*/) const {
-        return {};
-    }
-};
-
-struct ReferenceOwner final {
-    template <class Brand>
-    [[nodiscard]] FixedArray<int, 4, Brand>& operator()(MintedBrand<Brand> /*proof*/) const noexcept;
-};
-
-// The gate takes the maker of a family, and refuses each maker above.
-static_assert(KeyedOwnerMake<FixedArrayOwner<int, 4>, CheckBrand>);
-static_assert(!KeyedOwnerMake<UnkeyedOwner, CheckBrand>);
-static_assert(!KeyedOwnerMake<OwnerOfOtherBrand, CheckBrand>);
-static_assert(!KeyedOwnerMake<ThrowingOwner, CheckBrand>);
-static_assert(!KeyedOwnerMake<ReferenceOwner, CheckBrand>);
-
-// The owner and the key of one mint carry one brand, and two mints give two
-// brands.
-consteval bool mints_pair_one_brand() {
-    auto [first, first_key] = mint_keyed_owner(fixed_array_owner<int, 4>);
-    auto [second, second_key] = mint_keyed_owner(fixed_array_owner<int, 4>);
-    using FirstBrand = typename std::remove_cvref_t<decltype(first_key)>::brand_type;
-    using SecondBrand = typename std::remove_cvref_t<decltype(second_key)>::brand_type;
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(first)>, FixedArray<int, 4, FirstBrand>>);
-    static_assert(!std::is_same_v<FirstBrand, SecondBrand>);
-    first_key = first.with_mut(std::move(first_key), [](auto run) noexcept {
-        for (int& element : run) {
-            element = 3;
-        }
-    });
-    static_cast<void>(second_key);
-    return first.at(index<3>()) == 3 && second.at(index<0>()) == 0;
-}
-static_assert(mints_pair_one_brand());
 
 // The holder key is empty, only its holder builds it, it does not copy or
 // move, and a class that holds one as a member takes no byte for it and does
@@ -113,12 +56,38 @@ struct OwnHolderOwner final {
     }
 };
 
+// A maker that can throw, a maker that gives a reference to a holder, and a
+// maker that gives a class with no holder key.
+struct ThrowingHolderOwner final {
+    template <class Brand>
+    [[nodiscard]] constexpr OwnHolder<Brand> operator()(MintedBrand<Brand> proof) const {
+        return OwnHolder<Brand>{proof, 0};
+    }
+};
+
+struct ReferenceHolderOwner final {
+    template <class Brand>
+    [[nodiscard]] OwnHolder<Brand>& operator()(MintedBrand<Brand> proof) const noexcept;
+};
+
+struct KeylessOwner final {
+    template <class Brand>
+    [[nodiscard]] constexpr FixedArray<int, 4> operator()(MintedBrand<Brand> /*proof*/) const noexcept {
+        return {};
+    }
+};
+
+// The gate takes the maker of a holder of its own key, and refuses each maker
+// above.  The maker of a FixedArray takes only the proof of Unkeyed, which a
+// holder Keyed gives, so it is no such maker.
 static_assert(sizeof(OwnHolder<CheckBrand>) == sizeof(int));
 static_assert(!std::is_copy_constructible_v<OwnHolder<CheckBrand>>
               && !std::is_move_constructible_v<OwnHolder<CheckBrand>>);
 static_assert(OwnHolderMake<OwnHolderOwner, CheckBrand, int>);
+static_assert(!OwnHolderMake<ThrowingHolderOwner, CheckBrand> && !OwnHolderMake<ReferenceHolderOwner, CheckBrand>);
+static_assert(!OwnHolderMake<KeylessOwner, CheckBrand>);
 static_assert(!OwnHolderMake<FixedArrayOwner<int, 4>, CheckBrand>);
-static_assert(!KeyedOwnerMake<OwnHolderOwner, CheckBrand, int>);
+static_assert(!std::is_invocable_v<FixedArrayOwner<int, 4> const&, MintedBrand<CheckBrand>>);
 
 // The mint gives the holder of the fresh brand of its call in place, two mints
 // give two brands, and the gate of the holder refuses a body that reaches it.

@@ -742,9 +742,9 @@ using FrameCorpus = BrandCorpus<
     NamesArguments<DeclaredTag, Needle>, NamesArguments<int, NamesArguments<DeclaredTag, CheckBrand>>,
     NamesArguments<CheckBrand const&, int>, ValueAndType<4, CheckBrand>, ValueAndType<'a', Needle>,
     Result<CheckRef, CheckError>, Result<int, CheckError>, OneOf<int, CheckRef>, OneOf<int, Needle>, Box<Needle>,
-    Box<BrandProof<CheckBrand>>, Ints, FixedArray<int, 4, CheckBrand>, LoanKey<CheckBrand>, BrandedIndex<CheckBrand>,
-    BrandedView<int, CheckBrand>, Link<int, CheckBrand>, ArenaRun<int, CheckBrand>, FrameLink<int, CheckBrand>,
-    EpochOf<MemberTag>, Ref<int, EpochOf<MemberTag>>, MemberTag, FamilyTag, Unkeyed, ::foundation::brand::DefaultBrand,
+    Box<BrandProof<CheckBrand>>, Ints, LoanKey<CheckBrand>, BrandedIndex<CheckBrand>, BrandedView<int, CheckBrand>,
+    Link<int, CheckBrand>, ArenaRun<int, CheckBrand>, FrameLink<int, CheckBrand>, EpochOf<MemberTag>,
+    Ref<int, EpochOf<MemberTag>>, MemberTag, FamilyTag, Unkeyed, ::foundation::brand::DefaultBrand,
     std::integer_sequence<int, 1, 2>, NamedMarkedCall, MarkedCall<int>, Holds<NamedMarkedCall>, Holds<MarkedCall<int>>,
     NamedMarkedCall const, WrapsBrand<CheckBrand, 0>, WrapsBrand<WrapsBrand<CheckBrand, 1>, 0>>;
 using NamedBrands = BrandCorpus<CheckBrand, SecondBrand, Needle, MemberTag, EpochOf<MemberTag>>;

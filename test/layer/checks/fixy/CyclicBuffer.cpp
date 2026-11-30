@@ -129,10 +129,9 @@ static_assert(!std::is_copy_assignable_v<CB8> && !std::is_move_assignable_v<CB8>
 static_assert(!std::is_copy_assignable_v<HeldRing<int>> && !std::is_move_assignable_v<HeldRing<int>>);
 static_assert(sizeof(HeldRing<std::uint32_t>) == sizeof(CyclicBuffer<std::uint32_t, 8>));
 
-// The maker of a held ring makes a holder of its own key, and the mint of a
-// keyed owner refuses it: no key of a held ring leaves a mint.
+// The maker of a held ring makes a holder of its own key: no mint gives a key
+// of a held ring.
 static_assert(::foundation::core::OwnHolderMake<CyclicBufferOwner<int, 8>, CheckBrand>);
-static_assert(!::foundation::core::KeyedOwnerMake<CyclicBufferOwner<int, 8>, CheckBrand>);
 
 // The ring gives no reference to an element out: each door lends one element
 // to a body for the time of the call.

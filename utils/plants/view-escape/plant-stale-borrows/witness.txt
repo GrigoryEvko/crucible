@@ -82,8 +82,8 @@
 #
 # In the unit holders a Box holds an owner whose elements have no end of their own,
 # a door of that owner lends its run to a closure, and the closure ends the Box by a
-# captured reference: a keyed FixedArray and its with_mut (33), and a WindowStack and
-# its with_window (47).
+# captured reference: a WindowStack and its with_window (28).  A holder Keyed in a Box
+# has no such shape: the gate of its door refuses a body that reaches the Box.
 #
 # In the unit takes a call through a reference that writes a holder moves its array
 # out into its result, as take() does, and a View of the array is stale after the
@@ -209,26 +209,24 @@ exit syntax fail
 compile owners src/owners.cpp
 flag owners -freflection
 exit owners fail
-finding owners view-escape stale-borrow src/owners.cpp:54:13 | borrow of arena in ref after a call of planted::move_away_and_end with arena
-finding owners view-escape stale-borrow src/owners.cpp:61:12 | borrow of arena in run after an assignment of arena
-finding owners view-escape stale-borrow src/owners.cpp:67:12 | borrow of block in view after a call of foundation::AlignedBytes::reset with block
-finding owners view-escape stale-borrow src/owners.cpp:76:12 | borrow of map in view after a call of foundation::core::SlotMap::remove with map
-finding owners view-escape stale-borrow src/owners.cpp:82:12 | borrow of nested in view after a call of foundation::core::HeapArray::exchange with nested
-finding owners view-escape stale-borrow src/owners.cpp:89:12 | borrow of keyed in view after a call of foundation::core::FixedArray::with_element with keyed
-finding owners view-escape stale-borrow src/owners.cpp:96:12 | borrow of frozen in view after an assignment of frozen
-finding owners view-escape stale-borrow src/owners.cpp:105:12 | borrow of local in view after a call of a closure that captures local
-finding owners view-escape stale-borrow src/owners.cpp:114:12 | borrow of local in view after a call of a closure that captures local
-finding owners view-escape stale-borrow src/owners.cpp:120:53 | borrow of items in a closure of fixy::with_region after a move of items
-error owners src/owners.cpp:54 | this use reads a borrow of arena in ref after a call of planted::move_away_and_end with arena
-error owners src/owners.cpp:61 | this use reads a borrow of arena in run after an assignment of arena
-error owners src/owners.cpp:67 | this use reads a borrow of block in view after a call of foundation::AlignedBytes::reset with block
-error owners src/owners.cpp:76 | this use reads a borrow of map in view after a call of foundation::core::SlotMap::remove with map
-error owners src/owners.cpp:82 | this use reads a borrow of nested in view after a call of foundation::core::HeapArray::exchange with nested
-error owners src/owners.cpp:89 | this use reads a borrow of keyed in view after a call of foundation::core::FixedArray::with_element with keyed
-error owners src/owners.cpp:96 | this use reads a borrow of frozen in view after an assignment of frozen
-error owners src/owners.cpp:105 | this use reads a borrow of local in view after a call of a closure that captures local
-error owners src/owners.cpp:114 | this use reads a borrow of local in view after a call of a closure that captures local
-error owners src/owners.cpp:120 | this use reads a borrow of items in a closure of fixy::with_region after a move of items
+finding owners view-escape stale-borrow src/owners.cpp:50:13 | borrow of arena in ref after a call of planted::move_away_and_end with arena
+finding owners view-escape stale-borrow src/owners.cpp:57:12 | borrow of arena in run after an assignment of arena
+finding owners view-escape stale-borrow src/owners.cpp:63:12 | borrow of block in view after a call of foundation::AlignedBytes::reset with block
+finding owners view-escape stale-borrow src/owners.cpp:72:12 | borrow of map in view after a call of foundation::core::SlotMap::remove with map
+finding owners view-escape stale-borrow src/owners.cpp:78:12 | borrow of nested in view after a call of foundation::core::HeapArray::exchange with nested
+finding owners view-escape stale-borrow src/owners.cpp:85:12 | borrow of frozen in view after an assignment of frozen
+finding owners view-escape stale-borrow src/owners.cpp:94:12 | borrow of local in view after a call of a closure that captures local
+finding owners view-escape stale-borrow src/owners.cpp:103:12 | borrow of local in view after a call of a closure that captures local
+finding owners view-escape stale-borrow src/owners.cpp:109:53 | borrow of items in a closure of fixy::with_region after a move of items
+error owners src/owners.cpp:50 | this use reads a borrow of arena in ref after a call of planted::move_away_and_end with arena
+error owners src/owners.cpp:57 | this use reads a borrow of arena in run after an assignment of arena
+error owners src/owners.cpp:63 | this use reads a borrow of block in view after a call of foundation::AlignedBytes::reset with block
+error owners src/owners.cpp:72 | this use reads a borrow of map in view after a call of foundation::core::SlotMap::remove with map
+error owners src/owners.cpp:78 | this use reads a borrow of nested in view after a call of foundation::core::HeapArray::exchange with nested
+error owners src/owners.cpp:85 | this use reads a borrow of frozen in view after an assignment of frozen
+error owners src/owners.cpp:94 | this use reads a borrow of local in view after a call of a closure that captures local
+error owners src/owners.cpp:103 | this use reads a borrow of local in view after a call of a closure that captures local
+error owners src/owners.cpp:109 | this use reads a borrow of items in a closure of fixy::with_region after a move of items
 
 compile marked src/marked.cpp
 flag marked -freflection
@@ -504,10 +502,8 @@ error linear_moves src/linear_moves.cpp:71 | this use reads a borrow of token.it
 compile holders src/holders.cpp
 flag holders -freflection
 exit holders fail
-finding holders view-escape stale-borrow src/holders.cpp:33:18 | borrow of box in a closure of foundation::core::FixedArray::with_mut after a call of a closure that captures box
-finding holders view-escape stale-borrow src/holders.cpp:47:21 | borrow of box in a closure of foundation::core::WindowStack::with_window after a call of a closure that captures box
-error holders src/holders.cpp:33 | this use reads a borrow of box in a closure of foundation::core::FixedArray::with_mut after a call of a closure that captures box
-error holders src/holders.cpp:47 | this use reads a borrow of box in a closure of foundation::core::WindowStack::with_window after a call of a closure that captures box
+finding holders view-escape stale-borrow src/holders.cpp:28:21 | borrow of box in a closure of foundation::core::WindowStack::with_window after a call of a closure that captures box
+error holders src/holders.cpp:28 | this use reads a borrow of box in a closure of foundation::core::WindowStack::with_window after a call of a closure that captures box
 
 compile takes src/takes.cpp
 flag takes -freflection

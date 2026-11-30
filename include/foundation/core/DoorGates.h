@@ -35,9 +35,7 @@
 // a fact of its own: a result that does not leave the frame
 // (CRUCIBLE_FRAME_RESULT_REFUSAL), arms of a frame door of a sum that pass
 // the gates and are no arms of the door (CRUCIBLE_SUM_FRAME_ARM_REFUSAL), a
-// body that reaches a key of its owner
-// (CRUCIBLE_KEY_REACHING_FRAME_REFUSAL, CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL),
-// a body that reaches its keyed holder (CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL),
+// body that reaches its keyed holder (CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL),
 // a body or an element that reaches an erased object
 // (CRUCIBLE_ERASED_BODY_REFUSAL, CRUCIBLE_ERASED_ELEMENT_REFUSAL) and an owner
 // that the caller did not move (CRUCIBLE_NAMED_OWNER_REFUSAL).
@@ -116,17 +114,6 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
     "an arm of the frame door of a sum takes the RefMut of its part and throws nothing, the arms give one type, and " \
     "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand "    \
     "of the frame: give a plain value"
-
-// The reason of the key twin of a keyed frame door: the body reaches a key of
-// the brand of its owner (ReachesNoLoanKey of foundation/core/Frame.h).
-#define CRUCIBLE_KEY_REACHING_FRAME_REFUSAL                                                                         \
-    "a body of a keyed frame reaches a LoanKey of the brand of its owner, so code in the body could open a second " \
-    "frame of the owner: capture only what the body reads, and keep the key with the caller"
-
-// The reason of the key twin of a keyed element door of an owner.
-#define CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL                                                                       \
-    "a body of a keyed element door reaches a LoanKey of the brand of its owner, so code in the body could give a " \
-    "second reference to the element: capture only what the body reads, and keep the key with the caller"
 
 // The reason of the erasure twin of a door of a keyed holder: the body reaches
 // an erased object (ReachesNoErasedObject of foundation/core/Frame.h).

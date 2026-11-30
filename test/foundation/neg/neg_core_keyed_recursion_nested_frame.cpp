@@ -4,9 +4,9 @@
 // ViewMuts of one array.  The body must capture its holder to give it away,
 // and a holder holds its key, so the gate of the key refuses the body.
 //
-// The same shape on a keyed FixedArray of the class form compiles: the two
-// instances of the function share the brand of one mint call, the inner
-// instance holds a key of that brand, and the array is no key.
+// No door of a holder takes a key from its caller, so the inner call holds no
+// key that opens the holder of the outer call.  The holder itself is the one
+// route to its frames, and the gate of the key closes it.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Keyed.h>

@@ -1,35 +1,27 @@
 #pragma once
 
-// The mint of a keyed in-place owner and its key (the loan key of
-// foundation/core/Frame.h), and the one key of a holder.
+// The mint of a holder of its own key, and the one key of a holder (the loan
+// key of foundation/core/Frame.h).
 //
-//   auto [array, key] = mint_keyed_owner(fixed_array_owner<int, 64>);
 //   auto holder = mint_keyed(maker, arguments...);
-//
-// mint_keyed_owner gives a Record of the owner of the fresh brand of its call
-// site and the one LoanKey of that brand, which a body uses to open the
-// frames of the owner.  The maker of the family of the owner builds the owner:
-// a stateless callable that takes the proof MintedBrand<Brand> and the
-// arguments of the mint, and gives the owner of the brand as a prvalue.  Each
-// family names its maker beside its owner, such as fixed_array_owner of
-// foundation/core/Array.h, so a new family needs no mint of its own.  The
-// Record takes the owner as a prvalue part, so an owner that does not move
-// comes back with no move.
 //
 // A holder of its own key keeps the one key of its frames as a private member
 // (the holder key below), and no door of it takes a key.  Its maker builds it
 // from the proof of the fresh brand of a call of mint_keyed, which gives the
-// holder as a prvalue and no key.
+// holder as a prvalue and no key.  Each family names its maker beside its
+// holder, such as cyclic_buffer_owner of fixy/CyclicBuffer.h, so a new family
+// needs no mint of its own.
 //
 // The brand is the fresh brand of the call site (CRUCIBLE_FRESH_BRAND), in
 // undeducible_brand_t, so no caller names it, and no target type sets it.  The
 // pack refuses each explicit argument.  The brand names the site, and not one
-// object: two runs of the site give two owners of one brand (the brand of a
-// key of foundation/core/Frame.h).
+// object: two runs of the site give two holders of one brand.
 //
 // MintedBrand<Brand> is the proof that the mint of the brand runs.  Its one
-// constructor is private, and only this mint makes one, so a maker builds an
-// owner only inside a mint.
+// constructor is private, and only the door of this header makes one, so a
+// maker builds a holder only inside a mint.  The proof of Unkeyed is the proof
+// that a holder Keyed of foundation/core/Keyed.h gives the maker of the owner
+// that it builds in place.
 //
 // Complexity: the cost of the maker.
 
@@ -39,8 +31,6 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Frame.h>
-#include <foundation/core/LoanKeyTrait.h>
-#include <foundation/core/Record.h>
 
 #include <meta>
 #include <type_traits>
@@ -52,12 +42,12 @@ class KeyedMintFrameKeyDoor;
 template <class Holder>
 class HolderKey;
 
-// The proof that the mint of a keyed owner of the brand runs.  The class is
-// empty and copies.  Its one constructor is private, and the door of the mint
-// is its one friend.  The seal makes its assignment user-provided, so no copy
-// of bytes builds a proof.  The proof of the brand Unkeyed is the proof of a
-// holder Keyed (foundation/core/Keyed.h) that builds its owner in place: a
-// maker that takes it gives the owner with no key.
+// The proof that the mint of the brand runs.  The class is empty and copies.
+// Its one constructor is private, and the door of the mint is its one friend.
+// The seal makes its assignment user-provided, so no copy of bytes builds a
+// proof.  The proof of the brand Unkeyed is the proof of a holder Keyed
+// (foundation/core/Keyed.h) that builds its owner in place: a maker that takes
+// it gives the owner with no key.
 template <class Brand>
 class [[nodiscard]] MintedBrand final {
     friend class KeyedMintFrameKeyDoor;
@@ -71,14 +61,6 @@ public:
 };
 
 namespace detail {
-
-// True when the type is a keyed in-place owner of the brand: a complete class
-// with loan_key_mark of foundation/core/LoanKeyTrait.h whose template arguments
-// name the brand, and no LoanKey.
-[[nodiscard]] consteval bool is_keyed_owner_of_(std::meta::info type, std::meta::info brand) {
-    std::meta::info const bare = std::meta::dealias(std::meta::remove_cv(type));
-    return !std::meta::is_reference_type(type) && !is_loan_key_type_(bare) && is_owner_or_key_of_(bare, brand);
-}
 
 // True when the type is a holder of its own key: a complete class with a data
 // member HolderKey (the holder key).  The read takes the kept parts of the
@@ -99,21 +81,9 @@ namespace detail {
 
 }  // namespace detail
 
-// The owner that a maker gives for the brand and the arguments of a mint.
+// The holder that a maker gives for the brand and the arguments of a mint.
 template <class Make, class Brand, class... Arguments>
 using keyed_owner_t = std::invoke_result_t<Make const&, MintedBrand<Brand>, Arguments&&...>;
-
-// A maker of a keyed owner for the brand and the arguments: a stateless
-// callable that holds no linear value, takes the proof of the brand and the
-// arguments with no throw, and gives a keyed in-place owner of the brand as a
-// prvalue.  A holder of its own key takes no key from a mint, so its maker is
-// no such maker (OwnHolderMake).
-template <class Make, class Brand, class... Arguments>
-concept KeyedOwnerMake =
-    std::is_empty_v<Make> && ::foundation::linear::HoldsNoLinearValue<Make>
-    && std::is_nothrow_invocable_v<Make const&, MintedBrand<Brand>, Arguments&&...>
-    && detail::is_keyed_owner_of_(^^keyed_owner_t<Make, Brand, Arguments...>, std::meta::dealias(^^Brand))
-    && !detail::holds_own_key_(^^keyed_owner_t<Make, Brand, Arguments...>);
 
 // A maker of a holder of its own key for the brand and the arguments: a
 // stateless callable that holds no linear value, takes the proof of the brand
@@ -133,29 +103,18 @@ template <class... Refused, class Make, class... Arguments, ::foundation::brand:
 [[nodiscard]] constexpr keyed_owner_t<Make, ::foundation::brand::undeducible_brand_t<Fresh>, Arguments...>
 mint_keyed(Make const& make, Arguments&&... arguments) noexcept;
 
-// The mint of a keyed owner (the definition below).  KeyedMintFrameKeyDoor
-// names it as a friend, so this declaration stands before the door, and the
-// default argument of the brand belongs to it.
-template <class... Refused, class Make, class... Arguments, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-    requires(sizeof...(Refused) == 0) && KeyedOwnerMake<Make, Fresh, Arguments...>
-[[nodiscard]] constexpr Record<keyed_owner_t<Make, ::foundation::brand::undeducible_brand_t<Fresh>, Arguments...>,
-                               LoanKey<::foundation::brand::undeducible_brand_t<Fresh>>>
-mint_keyed_owner(Make const& make, Arguments&&... arguments) noexcept;
-
-// The door of the mint of a keyed owner to the key of the frame doors (the
-// doors of the owners above foundation/core/Frame.h).  Its members are private,
-// and mint_keyed_owner, the mint of a holder of its own key, the holder key
-// HolderKey and the holder template Keyed of foundation/core/Keyed.h are its
-// friends.  The invariant: mint_keyed_owner gives the one key of the fresh
-// brand of its call, beside the owner of that brand that the maker builds from
-// the proof of the brand.  A HolderKey mints the one key of the private brand
-// of its holder as its own member and gives it to no code.  The mint of a holder of its own key gives the proof of the fresh
-// brand of its call to the maker of the holder, and no key.  A holder Keyed
-// opens the frames of the owner that it holds only in its own doors, and it
-// takes the proof of Unkeyed only in its own constructor, for the maker that
-// builds its owner in place.  A home owner row of utils/rule-table.txt keeps
-// this definition in this header, and a second row keeps the one definition of
-// Keyed in its header.
+// The door of the mint of a holder to the key of the frame doors (the doors of
+// the owners above foundation/core/Frame.h).  Its members are private, and the
+// mint of a holder of its own key, the holder key HolderKey and the holder
+// template Keyed of foundation/core/Keyed.h are its friends.  The invariant:
+// the mint of a holder of its own key gives the proof of the fresh brand of its
+// call to the maker of the holder, and no key.  A HolderKey mints the one key
+// of the private brand of its holder as its own member and gives it to no
+// code.  A holder Keyed opens the frames of the owner that it holds only in its
+// own doors, and it takes the proof of Unkeyed only in its own constructor, for
+// the maker that builds its owner in place.  A home owner row of
+// utils/rule-table.txt keeps this definition in this header, and a second row
+// keeps the one definition of Keyed in its header.
 class KeyedMintFrameKeyDoor final : ::foundation::NoObject<KeyedMintFrameKeyDoor> {
     template <class Owner, class Brand>
     friend class Keyed;
@@ -163,16 +122,11 @@ class KeyedMintFrameKeyDoor final : ::foundation::NoObject<KeyedMintFrameKeyDoor
     friend class HolderKey;
 
     template <class... Refused, class Make, class... Arguments, ::foundation::brand::IsBrand Fresh>
-        requires(sizeof...(Refused) == 0) && KeyedOwnerMake<Make, Fresh, Arguments...>
-    friend constexpr auto ::foundation::core::mint_keyed_owner(Make const& make, Arguments&&... arguments) noexcept
-        -> Record<keyed_owner_t<Make, ::foundation::brand::undeducible_brand_t<Fresh>, Arguments...>,
-                  LoanKey<::foundation::brand::undeducible_brand_t<Fresh>>>;
-    template <class... Refused, class Make, class... Arguments, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && OwnHolderMake<Make, Fresh, Arguments...>
     friend constexpr auto ::foundation::core::mint_keyed(Make const& make, Arguments&&... arguments) noexcept
         -> keyed_owner_t<Make, ::foundation::brand::undeducible_brand_t<Fresh>, Arguments...>;
 
-    // The key of the frame doors, for the key of a mint.
+    // The key of the frame doors, for the key of a holder.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
 
     // The proof of the brand of a mint.
@@ -181,20 +135,6 @@ class KeyedMintFrameKeyDoor final : ::foundation::NoObject<KeyedMintFrameKeyDoor
         return MintedBrand<Brand>{};
     }
 };
-
-// A keyed owner of the fresh brand of the call site and its LoanKey: auto
-// [owner, key] = mint_keyed_owner(maker, arguments...).  The maker builds the
-// owner from the proof of the brand and the arguments.  The owner and the key
-// come back as prvalue parts of the Record.  Complexity: the cost of the
-// maker.
-template <class... Refused, class Make, class... Arguments, ::foundation::brand::IsBrand Fresh>
-    requires(sizeof...(Refused) == 0) && KeyedOwnerMake<Make, Fresh, Arguments...>
-[[nodiscard]] constexpr Record<keyed_owner_t<Make, ::foundation::brand::undeducible_brand_t<Fresh>, Arguments...>,
-                               LoanKey<::foundation::brand::undeducible_brand_t<Fresh>>>
-mint_keyed_owner(Make const& make, Arguments&&... arguments) noexcept {
-    return {make(KeyedMintFrameKeyDoor::proof_<Fresh>(), static_cast<Arguments&&>(arguments)...),
-            LoanKey<Fresh>{KeyedMintFrameKeyDoor::key_()}};
-}
 
 // The one key of a holder (the holder key): the empty member that a holder
 // keeps beside its owner, as Keyed of foundation/core/Keyed.h does, and as
@@ -209,10 +149,10 @@ mint_keyed_owner(Make const& make, Arguments&&... arguments) noexcept {
 // The member does not copy and does not move, so its holder does neither: a
 // body finds no second holder of the storage, and the holder stays where its
 // maker built it.  The member is empty, so it takes no byte.  A class with
-// such a member is a holder of its own key, and its maker takes no key from a
-// mint (OwnHolderMake).  The member cannot move, so the end of its scope ends
-// its linear key: the key holds no resource, so that end is its door
-// (scope_end_door of foundation/Linear.h).
+// such a member is a holder of its own key, and its maker takes the proof of
+// the fresh brand of a mint (OwnHolderMake).  The member cannot move, so the
+// end of its scope ends its linear key: the key holds no resource, so that end
+// is its door (scope_end_door of foundation/Linear.h).
 template <class Holder>
 class [[nodiscard]][[= ::foundation::linear::scope_end_door{}]] HolderKey final {
     friend Holder;
@@ -251,11 +191,5 @@ template <class... Refused, class Make, class... Arguments, ::foundation::brand:
 mint_keyed(Make const& make, Arguments&&... arguments) noexcept {
     return make(KeyedMintFrameKeyDoor::proof_<Fresh>(), static_cast<Arguments&&>(arguments)...);
 }
-
-// A maker that holds a linear value by value binds to this overload, so the
-// refusal gives its reason.
-template <class... Refused, class Make, class... Arguments>
-    requires(!::foundation::linear::HoldsNoLinearValue<Make>)
-void mint_keyed_owner(Make const& make, Arguments&&... arguments) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace foundation::core

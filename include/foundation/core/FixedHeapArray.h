@@ -3,7 +3,7 @@
 // The fixed heap array of the Region family: exactly N elements on the heap,
 // at the alignment Align.
 //
-//   FixedHeapArray<T, N, Align, KeyBrand>
+//   FixedHeapArray<T, N, Align>
 //                       N elements in storage of the allocation door, which
 //                       the mint fills.  The count is in the type, as for a
 //                       FixedArray, and the elements are on the heap, as for
@@ -36,28 +36,20 @@
 //                       when two threads can write one element at the same
 //                       time, such as an Atomic, and as T const& in each
 //                       other case, and the door gives the result of body
-// The result of each body holds no borrow.  An array with no key opens no
-// frame of its run, as a FixedArray with no key opens none (the frame door of
-// foundation/core/Array.h).
+// The result of each body holds no borrow.  An array opens no frame of its run,
+// as a FixedArray opens none (the frame door of foundation/core/Array.h).
 //
-// Keyed array
-//   FixedHeapArray<T, N, Align, KeyBrand> with a key brand opens its frames
-//   only with a LoanKey<KeyBrand> (the loan key in foundation/core/Frame.h),
-//   as a keyed FixedArray does:
-//     key = array.with_mut(std::move(key), body)
-//     array.with_mut(key, body)
-//     key = array.with_element(std::move(key), index, body)
-//     array.with_element(key, index, body)
+// Holder
+//   A holder Keyed of foundation/core/Keyed.h holds the array beside the one
+//   key of its frames, and its doors lend the run and each element in place:
+//     Keyed<FixedHeapArray<T, N>, Brand> holder{fixed_heap_array_owner<T, N>, alloc, fill}
+//     auto holder = mint_keyed(fixed_heap_array_owner<T, N>, alloc, fill)
+//     holder.with_mut(body)
+//     holder.with_element(index, body)
 //   body of with_mut gets the ViewMut<T, Fresh, N> of the elements in place,
 //   with the scope brand of the frame, and the door writes no byte of the
-//   array and copies no element.  The doors with no key are refused on such
-//   an array, and so are the value doors.  No door gives a key of a named
-//   brand, so a member of a class holds a holder Keyed of
-//   foundation/core/Keyed.h with an array with no key.  The key of a local
-//   array comes from the mint of foundation/core/KeyedMint.h:
-//     auto [array, key] = mint_keyed_owner(fixed_heap_array_owner<T, N>, alloc, fill)
-//   The spelling with no key brand has the brand Unkeyed and the doors above
-//   with no key.
+//   array and copies no element.  The gate of each door of the holder refuses
+//   a body that reaches the holder.
 //
 // Owner
 //   The array does not copy and does not move.  The mint gives a prvalue, so
@@ -99,7 +91,7 @@ template <class T, std::size_t N, std::size_t Align, class Marker>
 concept CanMintFixedHeapArray =
     CanMintHeapArray<T, Align, Marker> && IndexCount<N> && ViewExtent<T, N> && DroppablePayload<T>;
 
-template <class T, std::size_t N, std::size_t Align, ::foundation::brand::IsBrand KeyBrand>
+template <class T, std::size_t N, std::size_t Align>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
           && DroppablePayload<T>
 class FixedHeapArray;
@@ -112,7 +104,7 @@ class FixedHeapArray;
 // elements only.  FixedHeapArray is the one friend, and a home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class FixedHeapArrayCountDoor final : ::foundation::NoObject<FixedHeapArrayCountDoor> {
-    template <class T, std::size_t N, std::size_t Align, ::foundation::brand::IsBrand KeyBrand>
+    template <class T, std::size_t N, std::size_t Align>
         requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
               && DroppablePayload<T>
     friend class FixedHeapArray;
@@ -127,12 +119,10 @@ class FixedHeapArrayCountDoor final : ::foundation::NoObject<FixedHeapArrayCount
 // The door of a FixedHeapArray to the key of the frame doors (the doors of
 // the owners above foundation/core/Frame.h).  Its one member is private, and
 // FixedHeapArray is its one friend.  The invariant: the array reads the run
-// of the HeapArray that it holds, and it lends its own elements in place, in
-// the frame of a door of the array, with the scope brand of the call of the
-// door.  A home owner row of utils/rule-table.txt keeps this definition in
-// this header.
+// of the HeapArray that it holds, for its own storage.  A home owner row of
+// utils/rule-table.txt keeps this definition in this header.
 class FixedHeapArrayFrameKeyDoor final : ::foundation::NoObject<FixedHeapArrayFrameKeyDoor> {
-    template <class T, std::size_t N, std::size_t Align, ::foundation::brand::IsBrand KeyBrand>
+    template <class T, std::size_t N, std::size_t Align>
         requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
               && DroppablePayload<T>
     friend class FixedHeapArray;
@@ -141,16 +131,11 @@ class FixedHeapArrayFrameKeyDoor final : ::foundation::NoObject<FixedHeapArrayFr
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
 };
 
-template <class T, std::size_t N, std::size_t Align = alignof(T), ::foundation::brand::IsBrand KeyBrand = Unkeyed>
+template <class T, std::size_t N, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
           && DroppablePayload<T>
-class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= loan_key_mark_when<IsKeyBrand<KeyBrand>>]]
-    FixedHeapArray final {
+class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] FixedHeapArray final {
     HeapArray<T, Align> storage_;
-
-    // An array of a key brand opens its frames only with its LoanKey (the keyed
-    // array).  An array of Unkeyed, the default, opens no frame.
-    static constexpr bool is_keyed_ = IsKeyBrand<KeyBrand>;
 
     // The first element.  The mint gives storage of N elements, and the array
     // does not move, so the storage lives until the end of the array.
@@ -228,118 +213,82 @@ public:
 
     // The value doors of one element and of the run, as a FixedArray gives
     // them (foundation/core/Array.h): no body runs while a door writes, so no
-    // door takes a key, and a keyed array has none of them.  A window copy
-    // always inlines, so an append of a ring costs no call.  Complexity: O(1)
-    // for one element, O(N) for the run, and O(source.size()) for a window.
+    // door takes a key.  A window copy always inlines, so an append of a ring
+    // costs no call.  Complexity: O(1) for one element, O(N) for the run, and
+    // O(source.size()) for a window.
     void set(Index<N> index, T const& value) & noexcept
-        requires(!is_keyed_) && std::is_nothrow_copy_assignable_v<T>
+        requires std::is_nothrow_copy_assignable_v<T>
     {
         first_()[index.raw()] = value;
     }
     void set(Index<N> index, T&& value) & noexcept
-        requires(!is_keyed_) && std::is_nothrow_move_assignable_v<T>
+        requires std::is_nothrow_move_assignable_v<T>
     {
         first_()[index.raw()] = static_cast<T&&>(value);
     }
     [[nodiscard]] T exchange(Index<N> index, T value) & noexcept
-        requires(!is_keyed_) && std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T>
+        requires std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T>
     {
         T held = static_cast<T&&>(first_()[index.raw()]);
         first_()[index.raw()] = static_cast<T&&>(value);
         return held;
     }
     template <class Body>
-        requires(!is_keyed_)
-             && UpdatableElement<T> && std::is_invocable_v<Body, T&> && HoldsNoBorrow<detail::body_result_t<Body, T&>>
-             && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
+        requires UpdatableElement<T> && std::is_invocable_v<Body, T&> && HoldsNoBorrow<detail::body_result_t<Body, T&>>
+              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     [[= ::foundation::linear::borrow_match{}]] auto
         update(Index<N> index, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
         detail::UpdateFrame<T> frame{first_()[index.raw()]};
         return frame.run(static_cast<Body&&>(body));
     }
     template <class Body>
-        requires(!is_keyed_) && CopiedOutElement<T> && (!PutBackElement<T>)
-                 && std::is_invocable_v<Body, T&> && ::foundation::linear::HoldsNoLinearValue<Body>
+        requires CopiedOutElement<T> && (!PutBackElement<T>)
+                  && std::is_invocable_v<Body, T&> && ::foundation::linear::HoldsNoLinearValue<Body>
     void update(Index<N> index, Body&& body) & = delete(
         "update of an element with no nothrow assignment ends the element in its slot and starts the copy there, so "
-        "the move and the end of the element run no code: give the element a nothrow assignment, or make the array "
-        "with mint_keyed_owner and call with_element(key, index, body)");
-    template <class... Arguments>
-        requires is_keyed_
-    void update(Arguments&&... arguments) & = delete(
-        "a keyed FixedHeapArray has no update door, because another name of it could write an element while a frame "
-        "of it is open: call with_element(key, index, body)");
+        "the move and the end of the element run no code: give the element a nothrow assignment, or hold the array "
+        "in a holder Keyed (foundation/core/Keyed.h) and call with_element(index, body)");
     void fill(T const& value) & noexcept
-        requires(!is_keyed_) && RegionCopyElement<T>
+        requires RegionCopyElement<T>
     {
         ::foundation::core::fill(FixedHeapArrayCountDoor::held_run_<N>(first_()), value);
     }
     CRUCIBLE_INLINE void copy_from(View<T const, N> source) & noexcept
-        requires(!is_keyed_) && RegionCopyElement<T>
+        requires RegionCopyElement<T>
     {
         ::foundation::core::copy(FixedHeapArrayCountDoor::held_run_<N>(first_()), source);
     }
     [[nodiscard]] CRUCIBLE_INLINE Result<Unit, LengthMismatch> copy_window(std::size_t start,
                                                                            View<T const> source) & noexcept
-        requires(!is_keyed_) && RegionCopyElement<T>
+        requires RegionCopyElement<T>
     {
         return detail::copy_into_window_(FixedHeapArrayCountDoor::held_run_<N>(first_()), start, source);
     }
-    template <class... Arguments>
-        requires is_keyed_
-    void set(Arguments&&... arguments) & = delete(
-        "a keyed FixedHeapArray has no value door, because another name of it could write an element while a frame of "
-        "it is open: call with_element(key, index, body)");
-    template <class... Arguments>
-        requires is_keyed_
-    void exchange(Arguments&&... arguments) & = delete(
-        "a keyed FixedHeapArray has no value door, because another name of it could write an element while a frame of "
-        "it is open: call with_element(key, index, body)");
-    template <class... Arguments>
-        requires is_keyed_
-    void fill(Arguments&&... arguments) & = delete(
-        "a keyed FixedHeapArray has no value door, because another name of it could write the run while a frame of it "
-        "is open: call with_mut(key, body)");
-    template <class... Arguments>
-        requires is_keyed_
-    void copy_from(Arguments&&... arguments) & = delete(
-        "a keyed FixedHeapArray has no value door, because another name of it could write the run while a frame of it "
-        "is open: call with_mut(key, body)");
-    template <class... Arguments>
-        requires is_keyed_
-    void copy_window(Arguments&&... arguments) & = delete(
-        "a keyed FixedHeapArray has no value door, because another name of it could write the run while a frame of it "
-        "is open: call with_mut(key, body)");
 
     // The frame door of one element: body gets the element at a proven index
     // in place, for the time of the call, and the door gives the result of
     // body, which holds no borrow.  A const array gives a const element.  An
-    // array with no key gives an element that body writes only when two
-    // threads can write it at the same time, as a FixedArray does.
-    // Complexity: O(1), and the cost of body.
+    // array gives an element that body writes only when two threads can write
+    // it at the same time, as a FixedArray does.  Complexity: O(1), and the
+    // cost of body.
     template <class Body>
-        requires(!is_keyed_) && ::foundation::transfer::Synchronized<T> && std::is_invocable_v<Body, T&>
-             && HoldsNoBorrow<detail::body_result_t<Body, T&>> && ::foundation::linear::HoldsNoLinearValue<Body>
-             && StoresNoBorrowOutside<Body>
+        requires ::foundation::transfer::Synchronized<T> && std::is_invocable_v<Body, T&>
+              && HoldsNoBorrow<detail::body_result_t<Body, T&>> && ::foundation::linear::HoldsNoLinearValue<Body>
+              && StoresNoBorrowOutside<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(Index<N> index, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
         return static_cast<Body&&>(body)(first_()[index.raw()]);
     }
     template <class Body>
-        requires(!is_keyed_) && ::foundation::transfer::Synchronized<T> && LinearElementBody<Body, T>
+        requires ::foundation::transfer::Synchronized<T> && LinearElementBody<Body, T>
     void with_element(Index<N> index, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires(!is_keyed_) && (!::foundation::transfer::Synchronized<T>)
+        requires(!::foundation::transfer::Synchronized<T>)
                  && std::is_invocable_v<Body, T&> && (!std::is_invocable_v<Body, T const&>)
     void with_element(Index<N> index, Body&& body) & = delete(
         "a FixedHeapArray with no key lends no element that a body writes, because another name of the array could "
-        "lend the same element: call set, exchange or update(index, body), or make the array with mint_keyed_owner "
-        "and call with_element(key, index, body)");
-    template <class Body>
-        requires is_keyed_ && std::is_invocable_v<Body, T&>
-    void with_element(Index<N> index, Body&& body) & = delete(
-        "a keyed FixedHeapArray lends an element that a body writes only with its LoanKey: call with_element(key, "
-        "index, body)");
+        "lend the same element: call set, exchange or update(index, body), or hold the array in a holder Keyed "
+        "(foundation/core/Keyed.h) and call with_element(index, body)");
     template <class Body>
         requires std::is_invocable_v<Body, T const&> && HoldsNoBorrow<detail::body_result_t<Body, T const&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
@@ -357,114 +306,13 @@ public:
     void with_element(Index<N> index, Body&& body) const&& =
         delete("a frame door of a temporary FixedHeapArray lends an element that the full expression frees");
 
-    // An array with no key opens no frame, and a keyed array opens a frame
-    // only with its key, so a body with no key binds to one of these two
-    // overloads, and the refusal gives its reason.
+    // An array opens no frame of its own, so each body binds to this overload,
+    // and the refusal gives its reason.
     template <class Body>
-        requires(!is_keyed_)
     void with_mut(Body&& body) & = delete(
         "a FixedHeapArray with no key opens no frame, because another name of the array could open a second frame of "
-        "the same run: call fill, copy_from or copy_window, or make the array with mint_keyed_owner and call "
-        "with_mut(key, body)");
-    template <class Body>
-        requires is_keyed_
-    void with_mut(Body&& body) & =
-        delete("a keyed FixedHeapArray opens a frame only with its LoanKey: call with_mut(std::move(key), body) or "
-               "with_mut(key, body)");
-
-    // Keyed array: the frame door with the key of the brand of the array,
-    // as the keyed frame door of a FixedArray (foundation/core/Array.h): body
-    // gets the ViewMut<T, Fresh, N> of the elements in place, so the door
-    // copies no element.  The key moves into the door and comes back, alone
-    // for a body that gives void, and after the result in a Record for each
-    // other body.  The body reaches no key of the brand (the gate in
-    // foundation/core/Frame.h).  The frame brand is the scope brand of the
-    // call, so copy() takes its memcpy and write_each its restrict loop.  The
-    // door always inlines, so a body that its caller inlines costs no call.
-    // Complexity: O(1), and the cost of body.
-    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires NamesNoArgument<Refused...> && KeyedFrameBody<Body, T, KeyBrand, Fresh, N>
-    [[nodiscard]] CRUCIBLE_INLINE constexpr detail::frame_return_t<detail::body_result_t<Body&&, ViewMut<T, Fresh, N>>,
-                                                                   LoanKey<KeyBrand>>
-    with_mut(LoanKey<KeyBrand>&& key, Body&& body) & noexcept {
-        return detail::give_run_back_<Fresh>(FixedHeapArrayFrameKeyDoor::key_(), std::move(key),
-                                             FixedHeapArrayCountDoor::held_run_<N>(first_()),
-                                             static_cast<Body&&>(body));
-    }
-
-    // The same door with a borrow of the key for the call: body gets the
-    // ViewMut, the key stays with the caller, and the door gives the result
-    // of body.
-    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires NamesNoArgument<Refused...> && KeyedFrameBody<Body, T, KeyBrand, Fresh, N>
-    CRUCIBLE_INLINE constexpr auto with_mut(LoanKey<KeyBrand>& /*key*/, Body&& body) & noexcept {
-        return static_cast<Body&&>(body)(
-            ViewMut<T, Fresh, N>{FixedHeapArrayFrameKeyDoor::key_(), FixedHeapArrayCountDoor::held_run_<N>(first_())});
-    }
-
-    // A body that reaches a key of the brand of the array binds to these
-    // overloads, so the refusal gives its reason.
-    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && is_keyed_ && KeyReachingFrameBody<Body, T, KeyBrand, Fresh, N>
-    void with_mut(LoanKey<KeyBrand>&& key, Body&& body) & = delete(CRUCIBLE_KEY_REACHING_FRAME_REFUSAL);
-    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && is_keyed_ && KeyReachingFrameBody<Body, T, KeyBrand, Fresh, N>
-    void with_mut(LoanKey<KeyBrand>& key, Body&& body) & = delete(CRUCIBLE_KEY_REACHING_FRAME_REFUSAL);
-    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && is_keyed_ && KeyedLinearFrameBody<Body, T, KeyBrand, Fresh, N>
-    void with_mut(LoanKey<KeyBrand>&& key, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && is_keyed_ && KeyedLinearFrameBody<Body, T, KeyBrand, Fresh, N>
-    void with_mut(LoanKey<KeyBrand>& key, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    // The twins of KeyedFrameBody (foundation/core/Array.h), which read no call
-    // of the body.
-    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires NamesNoArgument<Refused...> && KeyedFrameGates<Body, T, KeyBrand>
-    void with_mut(LoanKey<KeyBrand>&& key, Body&& body) & = delete(CRUCIBLE_FRAME_BODY_REFUSAL);
-    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires NamesNoArgument<Refused...> && KeyedFrameGates<Body, T, KeyBrand>
-    void with_mut(LoanKey<KeyBrand>& key, Body&& body) & = delete(CRUCIBLE_FRAME_BODY_REFUSAL);
-    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && is_keyed_ && KeyedStoringFrameBody<Body, T, KeyBrand, Fresh, N>
-    void with_mut(LoanKey<KeyBrand>&& key, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && is_keyed_ && KeyedStoringFrameBody<Body, T, KeyBrand, Fresh, N>
-    void with_mut(LoanKey<KeyBrand>& key, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-
-    // Keyed array: the element door with the key, as the keyed element
-    // door of a FixedArray.  Complexity: O(1), and the cost of body.
-    template <class Body>
-        requires is_keyed_ && KeyedElementBody<Body, T, KeyBrand>
-    [[nodiscard]] constexpr detail::frame_return_t<detail::body_result_t<Body&&, T&>, LoanKey<KeyBrand>>
-    with_element(LoanKey<KeyBrand>&& key, Index<N> index, Body&& body) & noexcept {
-        using Given = detail::body_result_t<Body&&, T&>;
-        if constexpr (std::is_void_v<Given>) {
-            static_cast<Body&&>(body)(first_()[index.raw()]);
-            return std::move(key);
-        } else {
-            return detail::frame_return_t<Given, LoanKey<KeyBrand>>{static_cast<Body&&>(body)(first_()[index.raw()]),
-                                                                    std::move(key)};
-        }
-    }
-    template <class Body>
-        requires is_keyed_ && KeyedElementBody<Body, T, KeyBrand>
-    constexpr auto with_element(LoanKey<KeyBrand>& /*key*/, Index<N> index, Body&& body) & noexcept {
-        return static_cast<Body&&>(body)(first_()[index.raw()]);
-    }
-    template <class Body>
-        requires is_keyed_ && std::is_nothrow_invocable_v<Body&&, T&> && (!ReachesNoLoanKey<Body, KeyBrand>)
-    void with_element(LoanKey<KeyBrand>&& key, Index<N> index,
-                      Body&& body) & = delete(CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL);
-    template <class Body>
-        requires is_keyed_ && std::is_nothrow_invocable_v<Body&&, T&> && (!ReachesNoLoanKey<Body, KeyBrand>)
-    void with_element(LoanKey<KeyBrand>& key, Index<N> index,
-                      Body&& body) & = delete(CRUCIBLE_KEY_REACHING_ELEMENT_REFUSAL);
-    template <class Body>
-        requires is_keyed_ && KeyedLinearElementBody<Body, T, KeyBrand>
-    void with_element(LoanKey<KeyBrand>&& key, Index<N> index, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <class Body>
-        requires is_keyed_ && KeyedLinearElementBody<Body, T, KeyBrand>
-    void with_element(LoanKey<KeyBrand>& key, Index<N> index, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+        "the same run: call fill, copy_from or copy_window, or hold the array in a holder Keyed "
+        "(foundation/core/Keyed.h) and call with_mut(body)");
 
     template <class Body>
     void with_mut(Body&& body) const& = delete("a const FixedHeapArray lends no writer of its elements: read them "
@@ -480,38 +328,32 @@ public:
 // The one door of a FixedHeapArray: N copies of fill at the alignment Align,
 // in new storage of the allocation door.  The allocation capability comes
 // first, so the allocation shows at its call.  The result is a prvalue, so
-// its holder takes it with no move.  A key brand gives a keyed array with no
-// key, and no door gives a key of a named brand (the keyed array).
-// Complexity: one allocation and N copies.
-template <class T, std::size_t N, std::size_t Align = alignof(T), ::foundation::brand::IsBrand KeyBrand = Unkeyed,
-          class Marker>
+// its holder takes it with no move.  Complexity: one allocation and N copies.
+template <class T, std::size_t N, std::size_t Align = alignof(T), class Marker>
     requires CanMintFixedHeapArray<T, N, Align, Marker>
-[[nodiscard]] FixedHeapArray<T, N, Align, KeyBrand> mint_fixed_heap_array(Marker /*allocation*/,
-                                                                          T const& fill) noexcept {
-    return FixedHeapArray<T, N, Align, KeyBrand>{detail::HeapArrayDoor::key(), fill};
+[[nodiscard]] FixedHeapArray<T, N, Align> mint_fixed_heap_array(Marker /*allocation*/, T const& fill) noexcept {
+    return FixedHeapArray<T, N, Align>{detail::HeapArrayDoor::key(), fill};
 }
 
-// The maker of a keyed FixedHeapArray of N copies of a value, for the mint of
-// foundation/core/KeyedMint.h (the loan key of foundation/core/Frame.h):
-// auto [array, key] = mint_keyed_owner(fixed_heap_array_owner<T, N>, alloc, fill).
-// The maker takes the proof of the brand of the mint, so it builds an array
-// only inside a mint.  The allocation capability comes first of the arguments,
-// so the allocation shows at the call.  The maker is also the maker of the
-// array of a holder Keyed (foundation/core/Keyed.h), which builds the array in
-// place, because the array does not move:
+// The maker of the FixedHeapArray of a holder Keyed (foundation/core/Keyed.h),
+// of N copies of a value.  The holder builds the array in place, because the
+// array does not move:
 //   auto holder = mint_keyed(fixed_heap_array_owner<T, N>, alloc, fill);
 //   Keyed<FixedHeapArray<T, N>, Brand> holder{fixed_heap_array_owner<T, N>, alloc, fill};
-// A holder gives the maker the proof of Unkeyed, and the maker gives the array
-// with no key.  Complexity: one allocation and N copies.
+// The maker takes the proof of Unkeyed (MintedBrand of
+// foundation/core/KeyedMint.h), which only a holder gives, so it builds an
+// array only for a holder.  The allocation capability comes first of the
+// arguments, so the allocation shows at the call.  Complexity: one allocation
+// and N copies.
 template <class T, std::size_t N, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
           && DroppablePayload<T>
 struct FixedHeapArrayOwner final {
-    template <::foundation::brand::IsFreshBrand Brand, class Marker>
+    template <class Marker>
         requires CanMintFixedHeapArray<T, N, Align, Marker>
-    [[nodiscard]] FixedHeapArray<T, N, Align, Brand> operator()(MintedBrand<Brand> /*proof*/, Marker /*allocation*/,
-                                                                T const& fill) const noexcept {
-        return FixedHeapArray<T, N, Align, Brand>{detail::HeapArrayDoor::key(), fill};
+    [[nodiscard]] FixedHeapArray<T, N, Align> operator()(MintedBrand<Unkeyed> /*proof*/, Marker /*allocation*/,
+                                                         T const& fill) const noexcept {
+        return FixedHeapArray<T, N, Align>{detail::HeapArrayDoor::key(), fill};
     }
 };
 
