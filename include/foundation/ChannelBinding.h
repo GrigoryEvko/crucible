@@ -136,16 +136,22 @@ public:
     // cannot read through a null pointer anyway, and GCC refuses a contract
     // whose condition reads a run-time object while it tries to fold a
     // const initializer, which every inline function here is exposed to.
+    // The report of a failed check is an out-of-line cold function, so the
+    // use holds one test and one branch, and no setup of the report.
     [[nodiscard, gnu::always_inline]] constexpr Channel* operator->() const noexcept {
         if !consteval {
-            CRUCIBLE_FATAL_INVARIANT(channel_ != nullptr);
+            if (channel_ == nullptr) [[unlikely]] {
+                unbound_abort_();
+            }
         }
         return channel_;
     }
 
     [[nodiscard, gnu::always_inline]] constexpr Channel& operator*() const noexcept {
         if !consteval {
-            CRUCIBLE_FATAL_INVARIANT(channel_ != nullptr);
+            if (channel_ == nullptr) [[unlikely]] {
+                unbound_abort_();
+            }
         }
         return *channel_;
     }
@@ -165,6 +171,12 @@ public:
     }
 
 private:
+    // The report of a use of a binding that a move or an unbind emptied.  It
+    // takes no argument, so the branch of a use calls it with no setup.
+    [[noreturn]] CRUCIBLE_COLD static void unbound_abort_() noexcept {
+        ::foundation::detail::fail_invariant("fatal invariant", "channel_ != nullptr", __FILE__, __LINE__);
+    }
+
     Channel* channel_;
 };
 

@@ -1,8 +1,7 @@
 // A moved-from channel handle fails closed.
 //
-// Each endpoint of fixy/concurrent/PermissionedChannel.h and
-// fixy/concurrent/PermissionedChannel.h holds its channel through
-// foundation/ChannelBinding.h, which the move clears.  The move gives the
+// Each endpoint of fixy/concurrent/PermissionedChannel.h holds its channel
+// through foundation/ChannelBinding.h, which the move clears.  The move gives the
 // linear Permission or the pool share to the new handle, so a use of the
 // source would act through a token it no longer holds.  Each attack below
 // runs in a child process, which must end by SIGABRT.  The attacks run
@@ -19,18 +18,33 @@
 //
 // A frame door gives each handle to its body, so each case moves the handle
 // in that body.
+//
+// The OwnerEnd of fixy/concurrent/ChaseLevDeque.h holds its deque through the
+// same binding, so the source of its move is no second writer of bottom.
+//
+// The static rules refuse a use of a moved-from end through a pointer or
+// through a reference that a call gives back, for each linear end.  Two
+// shapes compile on each end, with only a counted line of the rule
+// must-consume: a callee that takes the end by an lvalue reference and moves
+// it out, and a try_ call that takes the end by value and fails.  The merge
+// producer is not linear, so each shape compiles on it with no line.  The
+// attacks below run these shapes, and the binding ends each of them.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/ChaseLevDeque.h>
+#include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include <foundation/ChannelBinding.h>
 #include <foundation/Linear.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 
@@ -53,6 +67,8 @@ auto threaded_root() noexcept {
 
 using Spsc = c::channel_t<int, 8, decltype(spsc_root())>;
 using Mpsc = c::channel_t<int, 8, decltype(mpsc_root())>;
+// A Box channel of the SPSC root: its tags are the tags of Spsc.
+using BoxChannel = c::box_channel_t<int, 2, decltype(spsc_root())>;
 
 // The binding costs one pointer, and it keeps the handle move-only.  The
 // type of a handle names the scope of its frame, so each body below gives
@@ -112,6 +128,28 @@ struct BoundValue {
 template <typename Handle>
 [[gnu::noipa]] Handle& opaque_ref(Handle& handle) {
     return handle;
+}
+
+// A callee that takes an end by an lvalue reference and moves it out.  The
+// caller sees no move, and its old name stays in scope.
+template <typename End>
+[[gnu::noipa]] End take_through_reference(End& end) noexcept {
+    return End{std::move(end)};
+}
+
+// A try_ call that takes an end by value and fails.  The end moved into the
+// parameter also on the failure, so the old name of the caller is empty.
+template <typename End>
+[[gnu::noipa]] bool try_end_linear(End end) noexcept {
+    ::foundation::linear::drop(std::move(end));
+    return false;
+}
+
+// The same try_ call for an end that is not linear, which its scope ends.
+template <typename End>
+[[gnu::noipa]] bool try_end_shared(End end) noexcept {
+    [[maybe_unused]] End const kept{std::move(end)};
+    return false;
 }
 
 void spsc_producer() {
@@ -186,6 +224,157 @@ void binding_after_move() {
     (void)*opaque_ref(first);
 }
 
+// The SPSC producer moved out through a callee, then pushed under its old name.
+void spsc_producer_moved_through_callee() {
+    Spsc channel{};
+    auto [producer_perm, consumer_perm] = spsc_halves();
+    c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
+                 [](auto producer, auto consumer) noexcept {
+                     auto taken = take_through_reference(producer);
+                     static_cast<void>(producer.try_push(1));
+                     ::foundation::linear::drop(std::move(taken));
+                     ::foundation::linear::drop(std::move(producer));
+                     ::foundation::linear::drop(std::move(consumer));
+                 });
+}
+
+// The SPSC producer moved into a try_ call that fails, then pushed.
+void spsc_producer_moved_by_failed_try() {
+    Spsc channel{};
+    auto [producer_perm, consumer_perm] = spsc_halves();
+    c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
+                 [](auto producer, auto consumer) noexcept {
+                     if (!try_end_linear(std::move(producer))) {
+                         static_cast<void>(opaque_ref(producer).try_push(1));
+                     }
+                     ::foundation::linear::drop(std::move(consumer));
+                 });
+}
+
+// The MPSC producer is not linear, so each shape compiles with no line of a
+// rule.  The binding is its one guard.
+template <typename Shape>
+void with_mpsc_producer(Shape shape) {
+    auto [producer_root, consumer_perm] = mpsc_halves();
+    ::foundation::linear::drop(std::move(consumer_perm));
+    Mpsc channel{std::move(producer_root)};
+    static_cast<void>(
+        c::with_producer(channel, ::foundation::effects::testing::test().nondet, [&shape](auto producer) noexcept {
+            shape(producer);
+        }).expect("the channel lends a producer while no exclusive is out"));
+}
+
+void mpsc_producer_moved_through_callee() {
+    with_mpsc_producer([](auto& producer) noexcept {
+        [[maybe_unused]] auto const taken = take_through_reference(producer);
+        static_cast<void>(producer.try_push(1));
+    });
+}
+
+void mpsc_producer_through_ref_after_move() {
+    with_mpsc_producer([](auto& producer) noexcept {
+        auto const alias = ::foundation::core::to(producer);
+        [[maybe_unused]] auto const moved = std::move(producer);
+        static_cast<void>(alias->try_push(1));
+    });
+}
+
+void mpsc_producer_moved_by_failed_try() {
+    with_mpsc_producer([](auto& producer) noexcept {
+        if (!try_end_shared(std::move(producer))) {
+            static_cast<void>(opaque_ref(producer).try_push(1));
+        }
+    });
+}
+
+// The producer end of a Box channel holds an SPSC producer, so its binding is
+// the binding of that producer.
+[[nodiscard]] ::fixy::Box<int> make_boxed(int value) noexcept {
+    return ::fixy::mint_box<int>(::foundation::effects::testing::test().alloc, value);
+}
+
+void box_producer_moved_through_callee() {
+    BoxChannel channel{};
+    auto [producer_perm, consumer_perm] = spsc_halves();
+    c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
+                 [](auto producer, auto consumer) noexcept {
+                     auto taken = take_through_reference(producer);
+                     static_cast<void>(producer.try_push(make_boxed(1)));
+                     ::foundation::linear::drop(std::move(taken));
+                     ::foundation::linear::drop(std::move(producer));
+                     ::foundation::linear::drop(std::move(consumer));
+                 });
+}
+
+void box_producer_moved_by_failed_try() {
+    BoxChannel channel{};
+    auto [producer_perm, consumer_perm] = spsc_halves();
+    c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
+                 [](auto producer, auto consumer) noexcept {
+                     if (!try_end_linear(std::move(producer))) {
+                         static_cast<void>(opaque_ref(producer).try_push(make_boxed(1)));
+                     }
+                     ::foundation::linear::drop(std::move(consumer));
+                 });
+}
+
+// The deque of the OwnerEnd attacks.
+using Deque = c::ChaseLevDeque<std::uint64_t, 64>;
+using DequeOwner = Deque::OwnerEnd;
+constexpr std::uint64_t kDequeItems = 4096;
+
+// The OwnerEnd moved out through a callee, then pushed under its old name.
+void owner_end_moved_through_callee() {
+    Deque deque{};
+    auto ends = c::mint_chase_lev_ends(deque);
+    DequeOwner taken = take_through_reference(ends.owner);
+    static_cast<void>(ends.owner.push_bottom(1));
+    ::foundation::linear::drop(std::move(taken));
+    ::foundation::linear::drop(std::move(ends.owner));
+}
+
+// The OwnerEnd moved into a try_ call that fails, then popped.
+void owner_end_moved_by_failed_try() {
+    Deque deque{};
+    auto ends = c::mint_chase_lev_ends(deque);
+    if (!try_end_linear(std::move(ends.owner))) {
+        static_cast<void>(opaque_ref(ends.owner).pop_bottom());
+    }
+}
+
+// A callee moves the OwnerEnd out, a thread pushes through the target, and the
+// caller pushes under the old name at the same time.  Two threads would write
+// bottom, and a push of one would overwrite the cell and the bottom of the
+// other.
+void owner_end_second_writer_on_two_threads() {
+    Deque deque{};
+    auto ends = c::mint_chase_lev_ends(deque);
+    DequeOwner moved = take_through_reference(ends.owner);
+    auto const old_name = ::foundation::core::to(ends.owner);
+    ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
+    auto values = ::fixy::thread::run_beside(
+                      ctx, ::fixy::thread::ThreadOptions{},
+                      [handle = std::move(moved)]() mutable noexcept {
+                          std::uint64_t pushed = 0;
+                          for (std::uint64_t item = 0; item < kDequeItems; ++item) {
+                              if (handle.push_bottom(item)) ++pushed;
+                              static_cast<void>(handle.pop_bottom());
+                          }
+                          ::foundation::linear::drop(std::move(handle));
+                          return pushed;
+                      },
+                      [old_name]() noexcept {
+                          std::uint64_t pushed = 0;
+                          for (std::uint64_t item = 0; item < kDequeItems; ++item) {
+                              if (old_name->push_bottom(item)) ++pushed;
+                          }
+                          return pushed;
+                      })
+                      .expect("the thread door starts the thread that pushes");
+    static_cast<void>(values);
+    ::foundation::linear::drop(std::move(ends.owner));
+}
+
 // A use that the binding catches ends the process, so each attack runs in a
 // child through expect_dies of the Check family.  The child must end by
 // SIGABRT with the failed invariant of the binding.
@@ -197,7 +386,37 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, mpsc_producer_in_drained_window, kNoChannel);
     ::fixy::check::expect_dies(test, mpsc_consumer, kNoChannel);
     ::fixy::check::expect_dies(test, binding_after_move, kNoChannel);
+    ::fixy::check::expect_dies(test, spsc_producer_moved_through_callee, kNoChannel);
+    ::fixy::check::expect_dies(test, spsc_producer_moved_by_failed_try, kNoChannel);
+    ::fixy::check::expect_dies(test, mpsc_producer_moved_through_callee, kNoChannel);
+    ::fixy::check::expect_dies(test, mpsc_producer_through_ref_after_move, kNoChannel);
+    ::fixy::check::expect_dies(test, mpsc_producer_moved_by_failed_try, kNoChannel);
+    ::fixy::check::expect_dies(test, box_producer_moved_through_callee, kNoChannel);
+    ::fixy::check::expect_dies(test, box_producer_moved_by_failed_try, kNoChannel);
     ::fixy::check::pass(test, "  each use of a moved-from handle or binding ends the process\n");
+}
+
+// The source of a move of an OwnerEnd holds an empty binding, so each door of
+// it ends the process before it writes bottom.
+void moved_from_owner_ends_end_the_process(::fixy::TestRunnerCtx const& test) {
+    constexpr ::fixy::TextView kNoChannel{"foundation: fatal invariant failed: channel_ != nullptr"};
+    ::fixy::check::expect_dies(test, owner_end_moved_through_callee, kNoChannel);
+    ::fixy::check::expect_dies(test, owner_end_moved_by_failed_try, kNoChannel);
+    ::fixy::check::expect_dies(test, owner_end_second_writer_on_two_threads, kNoChannel);
+    ::fixy::check::pass(test, "  each door of a moved-from OwnerEnd ends the process\n");
+}
+
+// The target of a move of an OwnerEnd is the one writer of bottom, and a
+// StealerEnd still takes the items that it pushed.
+[[nodiscard]] int moved_into_owner_end_works() {
+    Deque deque{};
+    auto ends = c::mint_chase_lev_ends(deque);
+    DequeOwner moved{std::move(ends.owner)};
+    bool const is_pushed = moved.push_bottom(5) && moved.push_bottom(6);
+    std::uint64_t const stolen = ends.stealer.steal_top().value_or(0);
+    std::uint64_t const popped = moved.pop_bottom().value_or(0);
+    ::foundation::linear::drop(std::move(moved));
+    return is_pushed && stolen == 5 && popped == 6 ? 0 : 1;
 }
 
 [[nodiscard]] int moved_into_handles_work() {
@@ -278,9 +497,11 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     moved_from_handles_end_the_process(test);
+    moved_from_owner_ends_end_the_process(test);
     CRUCIBLE_TEST_ASSERT(test, binding_moves_its_pointer() == 0 && "the binding did not move its pointer");
     CRUCIBLE_TEST_ASSERT(test, moved_into_handles_work() == 0 && "a moved-into handle lost its channel");
+    CRUCIBLE_TEST_ASSERT(test, moved_into_owner_end_works() == 0 && "a moved-into OwnerEnd lost its deque");
     CRUCIBLE_TEST_ASSERT(test, handle_moved_into_a_thread() == 0 && "a handle moved into a thread lost items");
-    ::fixy::check::pass(test, "test_channel_moved_from: 6 attacks refused\n");
+    ::fixy::check::pass(test, "test_channel_moved_from: 16 attacks refused\n");
     return 0;
 }

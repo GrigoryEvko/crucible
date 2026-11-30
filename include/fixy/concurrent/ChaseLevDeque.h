@@ -39,8 +39,17 @@
 //     writer in its type (the cell of an owner of foundation/core/Atomic.h),
 //     and only the OwnerEnd makes that proof, so no other code stores bottom.
 //     Each deque of one type takes the same proof type.  The structure keeps
-//     two deques apart: the Ref of an OwnerEnd is const, so each OwnerEnd
+//     two deques apart: an OwnerEnd has no assignment, so each OwnerEnd
 //     reaches only the deque of its mint.
+//   - The OwnerEnd holds its deque through the binding of
+//     foundation/ChannelBinding.h, as a handle of a channel does.  A move
+//     gives the binding to the target and leaves the source empty, and each
+//     door of an empty end ends the process.  So the source of a move is no
+//     second writer of bottom.  The static rules refuse a use of the source
+//     through a pointer or through a reference that a call gives back.  A
+//     move through a callee that takes the end by an lvalue reference, and a
+//     try_ call that moves the end also when it fails, give only a counted
+//     line of the rule must-consume, so the check stays in each build.
 //   - A StealerEnd copies, and two threads can use one at the same time: its
 //     one part is a const Ref of a deque that two threads can write, so it is
 //     Synchronized.  It holds steal_top and the snapshots.
@@ -55,6 +64,7 @@
 
 #include <fixy/Mutation.h>
 
+#include <foundation/ByteSeal.h>
 #include <foundation/ChannelBinding.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
@@ -102,10 +112,11 @@ namespace foundation::core {
 // The door of a ChaseLevDeque to the door of a Ref (the doors of the owners
 // above foundation/core/Ref.h).  Its one member is private, and ChaseLevDeque
 // of fixy/concurrent/ChaseLevDeque.h is its one friend.  The invariant: the
-// deque lends itself only to the two ends that mint_chase_lev_ends builds,
-// with the brand of the ends of its type.  The deque is pinned, so it does
-// not move under an end, and a second mint of one deque ends the process.  A
-// home owner row of utils/rule-table.txt keeps this definition in this header.
+// deque lends itself only to the StealerEnd that mint_chase_lev_ends builds,
+// with the brand of the ends of its type.  The OwnerEnd holds a binding of the
+// deque in place of a Ref.  The deque is pinned, so it does not move under an
+// end, and a second mint of one deque ends the process.  A home owner row of
+// utils/rule-table.txt keeps this definition in this header.
 class ChaseLevDequeRefDoor final : ::foundation::NoObject<ChaseLevDequeRefDoor> {
     template <::fixy::concurrent::DequeValue T, std::size_t Capacity>
     friend class ::fixy::concurrent::ChaseLevDeque;
@@ -168,10 +179,17 @@ private:
     using cell_index = ::foundation::core::Index<Capacity>;
     using bottom_proof = ::foundation::SoleWriterProof<OwnerEnd, DequeBottom>;
     using end_ref = ::foundation::core::Ref<ChaseLevDeque, DequeEndBrand<ChaseLevDeque>>;
+    using owner_binding = ::foundation::ChannelBinding<ChaseLevDeque>;
 
-    // The Ref of the deque that each end holds.
+    // The Ref of the deque that a StealerEnd holds.
     [[nodiscard]] static end_ref lend_(ChaseLevDeque& deque) noexcept {
         return ::foundation::core::ChaseLevDequeRefDoor::lend_<DequeEndBrand<ChaseLevDeque>>(deque);
+    }
+
+    // The binding of the deque that the OwnerEnd holds.  Only the deque builds
+    // the key of a binding to itself.
+    [[nodiscard]] static owner_binding bind_(ChaseLevDeque& deque) noexcept {
+        return owner_binding{deque, ::foundation::BindingKey<ChaseLevDeque>{}};
     }
 
     // The acquire load of top pairs with the thieves' releasing CAS, so
@@ -289,17 +307,20 @@ private:
     ::foundation::EndpointClaim owner_claim_{};
 };
 
-// The end of the owner of a deque (the ends).  Its Ref is const, so it
+// The end of the owner of a deque (the ends).  It has no assignment, so it
 // reaches only the deque of its mint, and each proof of bottom that it makes
-// writes that deque.
+// writes that deque.  No lifetime starts over bytes as an OwnerEnd, so no
+// bytes become a second writer of bottom.
 template <DequeValue T, std::size_t Capacity>
-class [[nodiscard]][[= ::foundation::linear::linear{}]]
-                   [[= ::foundation::transfer::not_shareable{}]] ChaseLevDeque<T, Capacity>::OwnerEnd {
-    end_ref const deque_;
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::transfer::not_shareable{}]]
+                   [[= ::foundation::lifetime::no_start_over_bytes{}]] ChaseLevDeque<T, Capacity>::OwnerEnd {
+    // The deque of the mint.  A move leaves the source empty, and each door
+    // of an empty end ends the process (the ends).
+    owner_binding deque_;
 
     // Takes the claim of the owner for the life of the deque, so a second
     // OwnerEnd of one deque ends the process here.
-    explicit OwnerEnd(ChaseLevDeque& deque) noexcept : deque_{lend_(deque)} {
+    explicit OwnerEnd(ChaseLevDeque& deque) noexcept : deque_{bind_(deque)} {
         deque_->owner_claim_.take("a second OwnerEnd of one work-stealing deque.  Mint the ends of a deque one time.");
     }
 
@@ -313,9 +334,9 @@ public:
     OwnerEnd(OwnerEnd const&) =
         delete("an OwnerEnd is the one writer of the bottom of its deque, and a copy is a second");
     OwnerEnd& operator=(OwnerEnd const&) = delete("an OwnerEnd names one deque for its life");
-    // A move gives the deque to the target.  The static rule use-after-move
-    // refuses a use of the moved-from local, as for a Permission.
-    OwnerEnd(OwnerEnd&& other) noexcept : deque_{other.deque_} {}
+    // A move gives the deque to the target and leaves the source empty, so a
+    // door of the source ends the process and writes no bottom.
+    OwnerEnd(OwnerEnd&&) noexcept = default;
     OwnerEnd& operator=(OwnerEnd&&) = delete("an OwnerEnd names one deque for its life");
     ~OwnerEnd() = default;
 

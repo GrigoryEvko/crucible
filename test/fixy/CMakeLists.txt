@@ -5133,6 +5133,16 @@ fixy_neg_compile_test(neg_chase_lev_deque_push_from_stealer
 fixy_neg_compile_test(neg_chase_lev_deque_raw_pointer
   "template constraint failure for .template<class T, long unsigned int Capacity>  requires  DequeValue<T> class fixy::concurrent::ChaseLevDeque."
   "required for the satisfaction of .Sendable<T>. .with T = int\\*.")
+# The OwnerEnd is linear, so a move of it ends each borrow of it, and the
+# plugin refuses a push through a Ref or a pointer that names the source of
+# the move.  The binding of the end ends the process for the two shapes that
+# compile (test_channel_moved_from).
+fixy_neg_compile_test(neg_chase_lev_deque_owner_end_ref_after_move
+  "this use reads a borrow of ends.owner in alias after a move of ends.owner"
+  "the borrowed object can end here, so the use reads dead storage")
+fixy_neg_compile_test(neg_chase_lev_deque_owner_end_pointer_after_move
+  "this use reads a borrow of ends.owner in alias after a move of ends.owner"
+  "the borrowed object can end here, so the use reads dead storage")
 
 # A capacity that is not a power of two makes the mask drop bits, and
 # two live positions collide on one slot with nothing to detect it.
