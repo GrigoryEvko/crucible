@@ -670,6 +670,35 @@ PROBES: tuple[Probe, ...] = (
         "pointer and the copy of the raw form: a key is empty, and the door lends the run in place",
         calls=("memmove",),
     ),
+    Probe(
+        "keyed_holder_with_element",
+        "with_element of a holder Keyed of a FixedArray with an Index is the or of the raw subscript into its "
+        "element, with no bounds test and no call of the body: the key of a holder is an empty member",
+    ),
+    Probe(
+        "keyed_holder_frame_copy",
+        "a copy between the frames of two holders Keyed is the memcpy of the raw form: the two frames have two "
+        "brands, so the alias proof keeps the memcpy.  The test of a run that its view gave up folds away, because "
+        "each frame names an array",
+    ),
+    Probe(
+        "keyed_holder_frame_write_each",
+        "write_each between the frames of two holders Keyed is the loop of the restrict pointers of the raw form: the "
+        "two brands keep the restrict loop.  The test of a run that its view gave up folds away, because each frame "
+        "names an array",
+    ),
+    Probe(
+        "keyed_holder_frame_update_each",
+        "update_each between the frames of two holders Keyed is the loop of the plain pointers of the raw form: the "
+        "door gives write_each a View of its own output, so the loop reads the output at a position before it writes "
+        "there",
+    ),
+    Probe(
+        "keyed_holder_heap_frame_copy",
+        "a copy into the FixedHeapArray of a holder Keyed through its frame door is the load of the pointer and the "
+        "copy of the raw form: the key of a holder is an empty member, and the door lends the run in place",
+        calls=("memmove",),
+    ),
     Probe("fixed_array_set", "set of a FixedArray at a proven index is one store, with no check"),
     Probe(
         "fixed_array_update",

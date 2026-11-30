@@ -572,6 +572,63 @@ struct ShapeHeapBrand final {};
     target.with_mut(key, [words](auto run) noexcept { fixy::copy(std::move(run), words); });
 }
 
+// The holder twins of the probes of the class form above: each array stands in
+// a holder Keyed with a brand of its own, and no door takes a key.
+
+// The or of a bit into one word of the FixedArray of a holder through its
+// element door.  The key of a holder is an empty member, so the door adds no
+// load and no argument.
+[[gnu::used]] void keyed_holder_with_element(
+    ::foundation::core::Keyed<::foundation::core::FixedArray<std::uint64_t, 128>, ShapeElementBrand>& words,
+    fixy::Index<128> position, std::uint64_t bit) noexcept {
+    words.with_element(position, [bit](std::uint64_t& word) noexcept { word |= bit; });
+}
+
+// The holders of the probes of two frames, one brand for each holder.
+using ShapeSourceHolder = ::foundation::core::Keyed<::foundation::core::FixedArray<int, 64>, ShapeSourceBrand>;
+using ShapeTargetHolder = ::foundation::core::Keyed<::foundation::core::FixedArray<int, 64>, ShapeTargetBrand>;
+
+// A copy from the frame of one holder into the frame of another: the two
+// frames have two brands, so the copy is one memcpy (the alias proof of
+// foundation/core/Frame.h).
+[[gnu::used]] void keyed_holder_frame_copy(ShapeSourceHolder& source, ShapeTargetHolder& target) noexcept {
+    source.with_mut([&target](auto source_run) noexcept {
+        target.with_mut([&source_run](auto target_run) noexcept {
+            static_cast<void>(::foundation::core::copy(std::move(target_run), source_run).is_ok());
+        });
+    });
+}
+
+// write_each from the frame of one holder into the frame of another: the two
+// brands give the loop of restrict pointers.
+[[gnu::used]] void keyed_holder_frame_write_each(ShapeSourceHolder& source, ShapeTargetHolder& target) noexcept {
+    source.with_mut([&target](auto source_run) noexcept {
+        target.with_mut([&source_run](auto target_run) noexcept {
+            static_cast<void>(::foundation::core::write_each(std::move(target_run), ShapeTwice{}, source_run).is_ok());
+        });
+    });
+}
+
+// update_each from the frame of one holder into the frame of another: the
+// door reads the output as its first input, so it takes the loop of plain
+// pointers.
+[[gnu::used]] void keyed_holder_frame_update_each(ShapeSourceHolder& source, ShapeTargetHolder& target) noexcept {
+    source.with_mut([&target](auto source_run) noexcept {
+        target.with_mut([&source_run](auto target_run) noexcept {
+            static_cast<void>(::foundation::core::update_each(std::move(target_run), ShapeAdd{}, source_run).is_ok());
+        });
+    });
+}
+
+// A copy of a run into the FixedHeapArray of a holder through its frame door,
+// as the metadata log writes its ring.  The array holds a pointer and a
+// count, so the code loads the pointer and copies the run.
+[[gnu::used]] void keyed_holder_heap_frame_copy(
+    ::foundation::core::Keyed<::foundation::core::FixedHeapArray<std::uint64_t, 64>, ShapeHeapBrand>& target,
+    fixy::View<std::uint64_t const, 64> words) noexcept {
+    target.with_mut([words](auto run) noexcept { fixy::copy(std::move(run), words); });
+}
+
 // An element of eight words.
 struct SlotOfWords {
     std::uint64_t first = 0;
@@ -2233,6 +2290,33 @@ struct RawHeapWords final {
 // The copy into a keyed heap array before the key: the load of the pointer
 // and one copy.
 [[gnu::used]] void keyed_heap_array_frame_copy_raw(RawHeapWords& target, std::uint64_t const* words) noexcept {
+    std::memmove(target.first, words, 64 * sizeof(std::uint64_t));
+}
+
+// The raw twins of the holder probes: the same code as the raw twins of the
+// class form.
+[[gnu::used]] void keyed_holder_with_element_raw(std::uint64_t* first, std::uint32_t position,
+                                                 std::uint64_t bit) noexcept {
+    first[position] |= bit;
+}
+
+[[gnu::used]] void keyed_holder_frame_copy_raw(int* target, int const* source) noexcept {
+    std::memcpy(target, source, 64 * sizeof(int));
+}
+
+[[gnu::used]] void keyed_holder_frame_write_each_raw(int* __restrict target, int const* __restrict source) noexcept {
+    for (std::size_t position = 0; position != 64; ++position) {
+        target[position] = source[position] * 2;
+    }
+}
+
+[[gnu::used]] void keyed_holder_frame_update_each_raw(int* target, int const* source) noexcept {
+    for (std::size_t position = 0; position != 64; ++position) {
+        target[position] = target[position] + source[position];
+    }
+}
+
+[[gnu::used]] void keyed_holder_heap_frame_copy_raw(RawHeapWords& target, std::uint64_t const* words) noexcept {
     std::memmove(target.first, words, 64 * sizeof(std::uint64_t));
 }
 
