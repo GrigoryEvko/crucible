@@ -77,6 +77,133 @@ static_assert(::fixy::KeyedTag<TestLadderChecked> && !::fixy::MintableTag<TestLa
 static_assert(!RetagAllowed<vessel_trust::FromPytorch, TestLadderChecked>);
 static_assert(!::fixy::KeyedTagDropsToValue<TestLadderChecked>);
 
+// ── The validator door ──────────────────────────────────────────────
+
+// The refusal of a check of the test.
+enum class OverLimit : std::uint8_t {
+    above_limit,
+};
+
+// The limit of a check with a context: a strict limit of 10, or a lax limit
+// of 100.
+enum class LimitMode : std::uint8_t {
+    strict,
+    lax,
+};
+
+// A validator of the test: a value of at most 100 passes, under Sanitized.
+struct AtMostHundred {
+    using earned_tag = source::Sanitized;
+    [[nodiscard]] static constexpr ::fixy::Result<int, OverLimit> check(int value) noexcept {
+        if (value > 100) return ::fixy::err(OverLimit::above_limit);
+        return value;
+    }
+};
+
+// A validator with a context: a value passes when it is at most the limit of
+// the mode.
+struct AtMostLimit {
+    using earned_tag = source::Sanitized;
+    [[nodiscard]] static constexpr ::fixy::Result<int, OverLimit> check(int value, LimitMode mode) noexcept {
+        if (value > (mode == LimitMode::strict ? 10 : 100)) return ::fixy::err(OverLimit::above_limit);
+        return value;
+    }
+};
+
+// A validator of a text: a text with a character passes.  The admitted value
+// is a view of the text, so the result of the door holds a borrow.
+struct NonEmptyText {
+    using earned_tag = source::Sanitized;
+    [[nodiscard]] static constexpr ::fixy::Result<::fixy::TextView, OverLimit> check(::fixy::TextView text) noexcept {
+        if (text.size() == 0) return ::fixy::err(OverLimit::above_limit);
+        return text;
+    }
+};
+
+// A validator whose check admits each payload: it gives the double of the
+// value, under IntegrityVerified.
+struct Doubled {
+    using earned_tag = source::IntegrityVerified;
+    [[nodiscard]] static constexpr int check(int value) noexcept { return value * 2; }
+};
+
+// Three classes that are no validator of an External int, each for one
+// reason: a check that can throw, a check that takes the payload as a mutable
+// lvalue, and an earned tag that names a source.
+struct ThrowingCheck {
+    using earned_tag = source::Sanitized;
+    [[nodiscard]] static int check(int value) { return value; }
+};
+struct LvalueCheck {
+    using earned_tag = source::Sanitized;
+    [[nodiscard]] static int check(int& value) noexcept { return value; }
+};
+struct EarnsSource {
+    using earned_tag = source::FromUser;
+    [[nodiscard]] static constexpr int check(int value) noexcept { return value; }
+};
+
+static_assert(::fixy::ValidatorOf<AtMostHundred, int> && ::fixy::ValidatorOf<AtMostLimit, int, LimitMode>
+              && ::fixy::ValidatorOf<Doubled, int>);
+static_assert(!::fixy::ValidatorOf<ThrowingCheck, int> && !::fixy::ValidatorOf<LvalueCheck, int>
+                  && !::fixy::ValidatorOf<AtMostLimit, int>,
+              "a check that can throw, a check of a mutable lvalue and a missing context are no validator");
+static_assert(::fixy::ValidatorEarnsFrom<AtMostHundred, source::External>
+                  && ::fixy::ValidatorEarnsFrom<AtMostHundred, source::FromUser>
+                  && ::fixy::ValidatorEarnsFrom<Doubled, source::External>,
+              "a validator opens each tag from which an edge enters its earned tag");
+static_assert(::fixy::ValidatorEarnsFrom<AtMostHundred, source::Sanitized>,
+              "a validator checks again a value under its own earned tag");
+static_assert(!::fixy::ValidatorEarnsFrom<AtMostHundred, source::FromInternal>
+                  && !::fixy::ValidatorEarnsFrom<Doubled, source::FromUser>
+                  && !::fixy::ValidatorEarnsFrom<EarnsSource, source::External>,
+              "no edge and a tag that is not earned give no validator");
+
+// The door takes the value by move and nothing else.
+template <typename V, typename W>
+concept ValidatesLvalue = requires(W& raw) { ::fixy::validate<V>(raw); };
+template <typename V, typename W>
+concept ValidatesRvalue = requires(W&& raw) { ::fixy::validate<V>(std::move(raw)); };
+static_assert(!ValidatesLvalue<AtMostHundred, Tagged<int, source::External>>);
+static_assert(ValidatesRvalue<AtMostHundred, Tagged<int, source::External>>);
+static_assert(!ValidatesRvalue<AtMostHundred, Tagged<int, source::FromInternal>>);
+
+// The door gives a Result of a Tagged for a check that gives a Result, and a
+// Tagged for a check that admits each payload.
+static_assert(std::is_same_v<decltype(::fixy::validate<AtMostHundred>(mint_tagged<source::External>(1))),
+                             ::fixy::Result<Tagged<int, source::Sanitized>, OverLimit>>);
+static_assert(std::is_same_v<decltype(::fixy::validate<Doubled>(mint_tagged<source::External>(1))),
+                             Tagged<int, source::IntegrityVerified>>);
+
+// The door in a constant expression: an admitted value, a refused value, a
+// context and a check that admits each payload.
+constexpr bool admits_in_bound =
+    ::fixy::validate<AtMostHundred>(mint_tagged<source::External>(42))
+        .match([](Tagged<int, source::Sanitized> admitted) noexcept { return admitted.value() == 42; },
+               [](OverLimit) noexcept { return false; });
+static_assert(admits_in_bound);
+constexpr bool refuses_past_bound = ::fixy::validate<AtMostHundred>(mint_tagged<source::External>(142)).is_err();
+static_assert(refuses_past_bound);
+constexpr bool context_decides =
+    ::fixy::validate<AtMostLimit>(mint_tagged<source::External>(42), LimitMode::strict).is_err()
+    && ::fixy::validate<AtMostLimit>(mint_tagged<source::External>(42), LimitMode::lax).is_ok();
+static_assert(context_decides);
+static_assert(::fixy::validate<Doubled>(mint_tagged<source::External>(21)).value() == 42);
+
+// An admitted value that holds a borrow leaves the door through the named
+// Result of the check, as a copy of the view.
+static_assert(
+    std::is_same_v<decltype(::fixy::validate<NonEmptyText>(mint_tagged<source::External>(::fixy::TextView{"ab"}))),
+                   ::fixy::Result<Tagged<::fixy::TextView, source::Sanitized>, OverLimit>>);
+constexpr bool admits_a_view = [] {
+    const auto checked = ::fixy::validate<NonEmptyText>(mint_tagged<source::External>(::fixy::TextView{"ab"}));
+    return checked.match([](Tagged<::fixy::TextView, source::Sanitized> text) noexcept { return text.value().size(); },
+                         [](OverLimit) noexcept { return std::size_t{0}; })
+        == 2;
+}();
+static_assert(admits_a_view);
+static_assert(::fixy::validate<NonEmptyText>(mint_tagged<source::External>(::fixy::TextView{})).is_err());
+
 struct Config {
     int port;
 };
@@ -393,9 +520,30 @@ int check_remaining_doors() {
     return 0;
 }
 
+// The validator door at run time: a value that the program reads at run time
+// passes or fails the check, and a refused value gives its reason.
+int check_validate_door() {
+    int probe = 0;
+    for (int loop = 0; loop < 8; ++loop)
+        probe += loop;  // not foldable to a literal
+
+    const bool is_admitted =
+        ::fixy::validate<AtMostHundred>(mint_tagged<source::External>(probe))
+            .match([probe](Tagged<int, source::Sanitized> admitted) noexcept { return admitted.value() == probe; },
+                   [](OverLimit) noexcept { return false; });
+    if (!is_admitted) return 60;
+    const ::fixy::Option<OverLimit> refusal =
+        ::fixy::validate<AtMostHundred>(mint_tagged<source::External>(probe * 10)).err();
+    if (refusal != ::fixy::some(OverLimit::above_limit)) return 61;
+    if (::fixy::validate<AtMostLimit>(mint_tagged<source::FromUser>(probe), LimitMode::strict).is_ok()) return 62;
+    if (::fixy::validate<Doubled>(mint_tagged<source::External>(probe)).value() != probe * 2) return 63;
+    return 0;
+}
+
 }  // namespace
 
 int main() {
+    if (int rc = check_validate_door(); rc != 0) return rc;
     if (int rc = check_remaining_doors(); rc != 0) return rc;
     if (int rc = check_retag_route(); rc != 0) return rc;
     if (int rc = check_arch_weakening(); rc != 0) return rc;

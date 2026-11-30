@@ -1891,6 +1891,15 @@ fixy_neg_compile_test(neg_tagged_keyed_foreign_text
   "no matching function for call to .mint_tagged<Checked>\\(foundation::core::ForeignText\\)."
   "satisfaction of .BoundaryTag<Tag>. \\[with Tag = Checked\\]")
 
+# A validator opens a value only along an edge of the catalog from the tag of
+# the value into its earned tag, and only with a check that does not throw.
+fixy_neg_compile_test(neg_tagged_validate_no_edge
+  "no matching function for call to .validate<PassThrough>\\(std::remove_reference<fixy::Tagged<int, fixy::tags::source::FromInternal>&>::type\\)."
+  "satisfaction of .ValidatorEarnsFrom<V, From>. \\[with V = PassThrough; From = fixy::tags::source::FromInternal\\]")
+fixy_neg_compile_test(neg_tagged_validate_throwing_check
+  "no matching function for call to .validate<ThrowingCheck>\\(std::remove_reference<fixy::Tagged<int, fixy::tags::source::External>&>::type\\)."
+  "satisfaction of .ValidatorOf<V, T, Context ...>. \\[with V = ThrowingCheck; T = int; Context = \\{\\}\\]")
+
 # declassify<Policy>() is the one way out of a Secret: std::bit_cast
 # cannot read the value out, because a Secret is not trivially copyable.
 fixy_neg_compile_test(neg_secret_bit_cast_out

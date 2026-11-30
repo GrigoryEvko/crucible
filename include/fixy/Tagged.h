@@ -47,6 +47,11 @@
 // of them.  To enumerate the authorization surface, search the alias
 // names (`Declared`), not the factory prefix.
 //
+// A validator opens a value from a boundary: validate<V>(std::move(value))
+// gives the value that the check of V admits, under the tag that V earns.  The
+// check is the validator, and the door only moves the payload into it and the
+// result out of it.  So the value holds only what the check gives.
+//
 // The one catalog below also holds the path and architecture edges.
 // The tag namespaces live in fixy/Tags.h.
 
@@ -56,6 +61,7 @@
 #include <foundation/Platform.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/algebra/lattices/TrustLattice.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Text.h>
 #include <foundation/core/TypeParts.h>
@@ -355,6 +361,55 @@ template <typename To, typename T>
 retag(Tagged<T, typename To::earned_from>&& tagged,
       typename To::retag_key key) noexcept(std::is_nothrow_move_constructible_v<T>);
 
+// ── The validator door ──────────────────────────────────────────────
+//
+// A validator is a class with two members.  The member type earned_tag names
+// the tag that the check earns.  The static member check takes the payload as
+// an rvalue and the context of the call, does not throw, and gives what the
+// validator admits.  A check gives a Result of the admitted value and of the
+// reason of a refusal.  A check that admits each payload, as the storage span
+// of a tensor descriptor does, gives the admitted value itself.
+//
+// The earned tag is a tag that a discharge edge of the catalog enters from the
+// tag of the value.  So a validator of a value from outside earns Sanitized or
+// IntegrityVerified, and a search for `validate<` lists each door from a
+// boundary.  A check that gives its payload back unchanged opens the value
+// with no check, and the name of its validator is the place that states it.
+
+// The value that the check of V gives for a payload T and a context.
+template <typename V, typename T, typename... Context>
+using validator_check_t = decltype(V::check(std::declval<T>(), std::declval<Context>()...));
+
+// A validator of a payload T in a context: a class with the member type
+// earned_tag and a static check that takes the payload as an rvalue and the
+// context, does not throw, and gives an object that is not const.
+template <typename V, typename T, typename... Context>
+concept ValidatorOf =
+    std::is_class_v<V> && requires { typename V::earned_tag; } && requires(T&& payload, Context&&... context) {
+        { V::check(static_cast<T&&>(payload), static_cast<Context&&>(context)...) } noexcept;
+    } && std::is_object_v<validator_check_t<V, T, Context...>> && !std::is_const_v<validator_check_t<V, T, Context...>>;
+
+// True when a discharge edge of the catalog enters Tag (earned_tag::is_earned).
+template <typename Tag>
+concept EarnedTag = detail::earned_tag::is_earned(^^Tag);
+
+// A validator that opens a value under the tag From: its earned tag is an
+// earned tag that an edge of the catalog enters from From.  A value under the
+// earned tag itself passes too, so a door can check again a value that it was
+// given.  No edge enters a keyed tag, so no validator earns one.
+template <typename V, typename From>
+concept ValidatorEarnsFrom = std::is_class_v<typename V::earned_tag> && RetagAllowed<From, typename V::earned_tag>
+                          && EarnedTag<typename V::earned_tag>;
+
+// Opens a value under the tag From through the validator V.  The payload moves
+// into the check of V with the context, and the result holds what the check
+// gives, under the earned tag of V: a Result of a Tagged and of the reason of
+// a refusal, or a Tagged for a check that admits each payload.  O(1), and the
+// cost of the check.
+template <typename V, typename T, typename From, typename... Context>
+    requires ValidatorOf<V, T, Context...> && ValidatorEarnsFrom<V, From>
+[[nodiscard]] constexpr auto validate(Tagged<T, From>&& raw, Context&&... context) noexcept;
+
 // A Tagged under an earned tag must not be built from bytes, or
 // std::bit_cast<Tagged<int, Sanitized>>(raw) forges the claim that the
 // factory refuses.  So under an earned tag the two assignments are
@@ -407,6 +462,10 @@ private:
         requires KeyedTag<To>
     friend constexpr Tagged<U, To> retag(Tagged<U, typename To::earned_from>&& tagged,
                                          typename To::retag_key key) noexcept(std::is_nothrow_move_constructible_v<U>);
+
+    template <typename V, typename U, typename From, typename... Context>
+        requires ValidatorOf<V, U, Context...> && ValidatorEarnsFrom<V, From>
+    friend constexpr auto validate(Tagged<U, From>&& raw, Context&&... context) noexcept;
 
     // A tag that names a key with a public constructor makes no Tagged.
     static_assert(ValidTaggedTag<Tag>,
@@ -514,6 +573,46 @@ template <typename To, typename T>
 retag(Tagged<T, typename To::earned_from>&& tagged,
       [[maybe_unused]] typename To::retag_key key) noexcept(std::is_nothrow_move_constructible_v<T>) {
     return Tagged<T, To>{std::move(tagged).into()};
+}
+
+// The two arms of a Result name its value type and its error type, which the
+// reflection of the Result gives.  No trait gives them, so no unit can
+// specialize the type that validate gives.  The door always inlines, so a
+// check that inlines costs no call and no value in memory.
+template <typename V, typename T, typename From, typename... Context>
+    requires ValidatorOf<V, T, Context...> && ValidatorEarnsFrom<V, From>
+[[nodiscard, gnu::always_inline]] constexpr auto validate(Tagged<T, From>&& raw, Context&&... context) noexcept {
+    using Earned = typename V::earned_tag;
+    using Checked = validator_check_t<V, T, Context...>;
+    if constexpr (::foundation::reflect::IsInstanceOf<Checked, ^^::foundation::core::Result>) {
+        using Admitted = [:std::meta::template_arguments_of(std::meta::dealias(^^Checked))[0]:];
+        using Refusal = [:std::meta::template_arguments_of(std::meta::dealias(^^Checked))[1]:];
+        using Validated = ::foundation::core::Result<Tagged<Admitted, Earned>, Refusal>;
+        if constexpr (::foundation::core::HoldsNoBorrow<Validated>) {
+            return V::check(std::move(raw.impl_).consume(), static_cast<Context&&>(context)...)
+                .match(
+                    [](Admitted admitted) noexcept {
+                        return Validated{Tagged<Admitted, Earned>{static_cast<Admitted&&>(admitted)}};
+                    },
+                    [](Refusal refusal) noexcept {
+                        return Validated{::foundation::core::err(static_cast<Refusal&&>(refusal))};
+                    });
+        } else {
+            // An admitted value that holds a borrow, such as a view of the text
+            // that the check read, leaves the named Result as a copy.  The
+            // borrow names the bytes of the boundary, not the Result.
+            const Checked checked = V::check(std::move(raw.impl_).consume(), static_cast<Context&&>(context)...);
+            return checked.match(
+                [](Admitted admitted) noexcept {
+                    return Validated{Tagged<Admitted, Earned>{static_cast<Admitted&&>(admitted)}};
+                },
+                [](Refusal refusal) noexcept {
+                    return Validated{::foundation::core::err(static_cast<Refusal&&>(refusal))};
+                });
+        }
+    } else {
+        return Tagged<Checked, Earned>{V::check(std::move(raw.impl_).consume(), static_cast<Context&&>(context)...)};
+    }
 }
 
 // True when T, with its references and qualifiers removed, is a Tagged.
