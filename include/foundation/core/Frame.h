@@ -643,23 +643,25 @@ namespace detail {
 // True when a public member function of the class can give an object back: a
 // member function template that is no constructor, or a member function whose
 // result is a pointer, or a reference to a type other than the class.  The
-// read takes the public members alone.  A friend is no member, so the check
-// file of the class answers for each friend.  Complexity: linear in the
-// members of the class, at compile time only.
+// read takes the public members alone, through find_member of
+// foundation/reflect/Members.h.  It reads the class itself, because the kept
+// parts of foundation/core/TypeParts.h hold no member function, and it runs one
+// time for each class that states names_data_bytes (states_data_bytes_v).  A
+// friend is no member, so the check file of the class answers for each friend.
+// Complexity: linear in the members of the class, at compile time only.
 [[nodiscard]] consteval bool gives_object_back_(std::meta::info type) {
-    std::vector<std::meta::info> const members = std::meta::members_of(type, std::meta::access_context::unprivileged());
-    for (std::size_t index = 0; index < members.size(); ++index) {
-        std::meta::info const member = members[index];
-        if (std::meta::is_constructor_template(member)) continue;
+    auto const gives_back = [type](std::meta::info member) consteval {
+        if (std::meta::is_constructor_template(member)) return false;
         if (std::meta::is_function_template(member)) return true;
         if (!std::meta::is_function(member) || std::meta::is_constructor(member) || std::meta::is_destructor(member)) {
-            continue;
+            return false;
         }
         std::meta::info const result = std::meta::dealias(std::meta::return_type_of(member));
         if (std::meta::is_pointer_type(result)) return true;
-        if (std::meta::is_reference_type(result) && ::foundation::reflect::bare_type(result) != type) return true;
-    }
-    return false;
+        return std::meta::is_reference_type(result) && ::foundation::reflect::bare_type(result) != type;
+    };
+    return ::foundation::reflect::find_member(type, std::meta::access_context::unprivileged(), gives_back)
+        != std::meta::info{};
 }
 
 // True for a class that states names_data_bytes{}, when the walk trusts the
