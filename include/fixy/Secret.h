@@ -25,6 +25,7 @@
 #include <fixy/GradedFacade.h>
 #include <fixy/Tags.h>
 #include <foundation/Lifetime.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/algebra/lattices/ConfLattice.h>
@@ -32,6 +33,7 @@
 #include <foundation/core/Zeroize.h>
 #include <foundation/diag/FailClosed.h>
 #include <foundation/reflect/Instance.h>
+#include <foundation/reflect/TypeComponents.h>
 
 #include <compare>
 #include <concepts>
@@ -140,9 +142,77 @@ template <typename F, typename T>
 template <typename F, typename T>
 concept TransformTakesPayloadByReference = detail::transform_takes_payload_by_reference_<F, T>();
 
+namespace detail {
+
+// The depth to which the walk of a callable reads the objects that it
+// reaches.  A walk that gets to the depth counts as one that writes, so the
+// rule fails closed, also on a type that reaches itself through a pointer.
+inline constexpr int transform_walk_depth = 8;
+
+[[nodiscard]] consteval bool reaches_writable_object_(std::meta::info type, int depth);
+
+// True when a part of a class can write an object outside the class: a
+// reference to an object that is not const, a member declared mutable, or a
+// part that reaches such an object.
+[[nodiscard]] consteval bool part_reaches_writable_object_(::foundation::reflect::TypeNode const& part, int depth) {
+    if (part.is_mutable) return true;
+    if (part.was_reference && !part.was_const) return true;
+    return reaches_writable_object_(part.type, depth - 1);
+}
+
+// True when a value of the type can write an object outside its own bytes:
+// it holds a pointer to an object that is not const, or a class part that
+// can, also behind a reference or a pointer to const.  A class whose state the
+// walk cannot read counts as one that writes.  The walk reads the captures of
+// a closure through member_components_of of foundation/reflect/TypeComponents.h.
+// Complexity: linear in the parts that the walk reaches, to
+// transform_walk_depth levels.
+[[nodiscard]] consteval bool reaches_writable_object_(std::meta::info type, int depth) {
+    if (depth <= 0) return true;
+    std::meta::info const bare = std::meta::dealias(std::meta::remove_cv(type));
+    if (std::meta::is_pointer_type(bare)) {
+        std::meta::info const pointee = std::meta::remove_pointer(bare);
+        if (std::meta::is_function_type(pointee)) return false;
+        if (!std::meta::is_const_type(pointee)) return true;
+        return reaches_writable_object_(pointee, depth - 1);
+    }
+    if (std::meta::is_array_type(bare)) return reaches_writable_object_(std::meta::remove_all_extents(bare), depth);
+    if (!std::meta::is_class_type(bare) && !std::meta::is_union_type(bare)) return false;
+    if (!std::meta::is_complete_type(bare)) return true;
+    ::foundation::reflect::TypeNode const root{bare, true};
+    if (::foundation::reflect::holds_unreadable_state(root)) return true;
+    for (::foundation::reflect::TypeNode const& part : ::foundation::reflect::member_components_of(root)) {
+        if (part_reaches_writable_object_(part, depth)) return true;
+    }
+    return false;
+}
+
+}  // namespace detail
+
+// The callable holds no reference and no pointer through which it writes an
+// object outside it, by a capture or by a member.  Such a callable could put
+// the payload, or a value derived from it, in that object, and the value
+// would leave classification with no declassify<Policy>() and no audit
+// entry.  A callable reads an input of the caller through a capture by value
+// or by reference to const, and it gives each result as its return value,
+// which the derived Secret holds.  A write to an object of static storage is
+// out of reach of the rule: no capture and no member names it.
+template <typename F>
+concept TransformWritesNoOuterObject =
+    !detail::reaches_writable_object_(^^std::remove_cvref_t<F>, detail::transform_walk_depth);
+
 template <typename F, typename T>
 concept SecretTransformer = std::invocable<F, T&&> && TransformReturnsByValue<F, T> && TransformReturnsNonVoid<F, T>
-                         && TransformTakesPayloadByReference<F, T>;
+                         && TransformTakesPayloadByReference<F, T> && TransformWritesNoOuterObject<F>;
+
+// The rules of derive() on its callable, which reads the payload by
+// reference to const: the rules of transform() over T const&.  The callable
+// also holds no linear value by value, because derive calls it and a call is
+// no consume.
+template <typename F, typename T>
+concept SecretDeriver = std::invocable<F, T const&> && !std::is_reference_v<std::invoke_result_t<F, T const&>>
+                     && !std::is_void_v<std::invoke_result_t<F, T const&>> && TransformTakesPayloadByReference<F, T>
+                     && TransformWritesNoOuterObject<F> && ::foundation::linear::HoldsNoLinearValue<F>;
 
 // A payload that a Secret can hold: a value that the Secret clears after a
 // move from it and at its end (ClearsOnEnd of foundation/core/Zeroize.h).  A
@@ -311,9 +381,11 @@ public:
                "declassify<HashForCompare>().");
 
     // This is not a way out of classification: it derives a different
-    // classified value from the original.  The callable is trusted for
-    // the duration of the call, so the intended use is a stateless
-    // transformation such as a decode or a hash fold.
+    // classified value from the original.  The callable holds no reference
+    // and no pointer through which it writes an object outside it
+    // (TransformWritesNoOuterObject), so its one output is its return value,
+    // and the intended use is a transformation such as a decode or a hash
+    // fold.
     //
     // The callable gets the payload in its place in this Secret, as an
     // rvalue reference, and it takes the payload by reference.  So the call
@@ -365,6 +437,43 @@ public:
                                       "by value or by reference to a different type, and nothing zeroizes that copy "
                                       "at the end of the call.  Take the payload by reference, as T const& or T&&, "
                                       "with one call operator.");
+
+    // A callable that holds a reference or a pointer through which it can
+    // write an object outside it binds to this overload, so the refusal
+    // gives its reason.
+    template <typename F>
+        requires std::invocable<F, T&&> && TransformReturnsByValue<F, T> && TransformReturnsNonVoid<F, T>
+                  && TransformTakesPayloadByReference<F, T> && (!TransformWritesNoOuterObject<F>)
+    void transform(F&& f) && = delete("[Secret_TransformWritesOutside] the callable of transform() holds a reference "
+                                      "or a pointer through which it can write an object outside it, so the payload "
+                                      "could leave with no declassify<Policy>().  Capture each input by value or by "
+                                      "reference to const, and return each result: the derived Secret holds it.");
+
+    // Derives a classified value from the payload and keeps this Secret.
+    // The callable reads the payload in its place, by reference to const, so
+    // the call makes no copy and moves nothing out, and the payload needs no
+    // clear.  The rules on the callable are the rules of transform() over
+    // T const&.  The derived Secret is the prvalue of the return, and the
+    // result of the callable is built in its payload.
+    template <typename F>
+        requires SecretDeriver<F, T>
+    [[nodiscard]] constexpr auto derive(F&& f) const& noexcept(std::is_nothrow_invocable_v<F, T const&>)
+        -> Secret<std::invoke_result_t<F, T const&>> {
+        using R = std::invoke_result_t<F, T const&>;
+        return Secret<R>{::foundation::algebra::graded_from_call,
+                         [this, &f]() noexcept(std::is_nothrow_invocable_v<F, T const&>) -> R {
+                             return std::forward<F>(f)(impl_.peek());
+                         }};
+    }
+
+    // A callable that breaks a rule of derive() binds to this overload, so
+    // the refusal gives its reason.
+    template <typename F>
+        requires std::invocable<F, T const&> && (!SecretDeriver<F, T>)
+    void derive(F&& f) const& = delete("[Secret_DeriveRefused] the callable of derive() takes the payload by reference "
+                                       "to T, returns a value, and holds no reference or pointer through which it can "
+                                       "write an object outside it.  Capture each input by value or by reference to "
+                                       "const, and return each result: the derived Secret holds it.");
 
     // The length of a classified value is classified.  The deleted
     // accessor gives the reason at a call, and a requires-expression over

@@ -5,8 +5,9 @@
 // key and its tag, and their byte order.
 //
 // The key is a classified value.  It stays in a fixy::Secret, and each
-// operation takes the key and gives it back beside its result.  The key
-// leaves the Secret only inside transform(), for the duration of one hash.
+// operation takes the key and gives it back beside its result.  The key is
+// read only inside derive(), by reference to const, for the duration of one
+// hash, and the hash is the derived Secret.
 //
 // A tag leaves classification through HashForCompare: a tag is a hash of
 // the message under the key, and it does not release the key.  verify()
@@ -29,13 +30,10 @@ namespace fixy::siphash {
 // Computes the tag of the message and gives the key back beside it.
 [[nodiscard]] constexpr ::foundation::core::Record<Secret<::foundation::core::SipKeyBytes>, ::foundation::core::SipTag>
 sign(Secret<::foundation::core::SipKeyBytes>&& key, ::foundation::core::View<std::byte const> message) noexcept {
-    Secret<::foundation::core::SipTag> tag = mint_secret<::foundation::core::SipTag>();
-    Secret<::foundation::core::SipKeyBytes> kept =
-        std::move(key).transform([&](::foundation::core::SipKeyBytes const& raw) noexcept {
-            tag = mint_secret<::foundation::core::SipTag>(::foundation::core::sip_hash(raw, message));
-            return raw;
-        });
-    return {std::move(kept), std::move(tag).declassify<tags::secret_policy::HashForCompare>()};
+    Secret<::foundation::core::SipTag> tag = key.derive([message](::foundation::core::SipKeyBytes const& raw) noexcept {
+        return ::foundation::core::sip_hash(raw, message);
+    });
+    return {std::move(key), std::move(tag).declassify<tags::secret_policy::HashForCompare>()};
 }
 
 // Gives the key back beside the answer to one question: does the tag
@@ -43,14 +41,11 @@ sign(Secret<::foundation::core::SipKeyBytes>&& key, ::foundation::core::View<std
 [[nodiscard]] constexpr ::foundation::core::Record<Secret<::foundation::core::SipKeyBytes>, bool>
 verify(Secret<::foundation::core::SipKeyBytes>&& key, ::foundation::core::View<std::byte const> message,
        ::foundation::core::SipTag const& tag) noexcept {
-    Secret<bool> matches = mint_secret<bool>(false);
-    Secret<::foundation::core::SipKeyBytes> kept =
-        std::move(key).transform([&](::foundation::core::SipKeyBytes const& raw) noexcept {
-            ::foundation::core::SipTag const computed = ::foundation::core::sip_hash(raw, message);
-            matches = mint_secret<bool>(ct::eq(computed.view(), tag.view()));
-            return raw;
-        });
-    return {std::move(kept), std::move(matches).declassify<tags::secret_policy::HashForCompare>()};
+    Secret<bool> matches = key.derive([message, &tag](::foundation::core::SipKeyBytes const& raw) noexcept {
+        ::foundation::core::SipTag const computed = ::foundation::core::sip_hash(raw, message);
+        return ct::eq(computed.view(), tag.view());
+    });
+    return {std::move(key), std::move(matches).declassify<tags::secret_policy::HashForCompare>()};
 }
 
 }  // namespace fixy::siphash

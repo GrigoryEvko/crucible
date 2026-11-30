@@ -242,8 +242,9 @@ struct TransformFacts {
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the callable of a transform reads the payload in the buffer of the Secret")
 // Transforms a Secret in a buffer of bytes with a callable that takes the
-// payload as Param.  The callable records where its parameter lives, and the
-// probe reads the buffer after the call, before the end of the Secret.
+// payload as Param.  The callable gives where its parameter lives as its
+// result, because a callable of transform writes no object outside it, and
+// the probe reads the buffer after the call, before the end of the Secret.
 template <class Param>
 [[nodiscard]] TransformFacts storage_after_transform() noexcept {
     using Carrier = SecretKind::Carrier;
@@ -251,20 +252,22 @@ template <class Param>
     Carrier* const carrier = ::new(static_cast<void*>(storage)) Carrier(SecretKind::make());
     std::uintptr_t const first = std::bit_cast<std::uintptr_t>(static_cast<unsigned char*>(storage));
     std::uintptr_t const last = first + sizeof(Carrier);
-    TransformFacts facts{};
-    ::fixy::Secret<int> derived = std::move(*carrier).transform([&facts, first, last](Param payload) noexcept {
+    ::fixy::Secret<TransformFacts> derived = std::move(*carrier).transform([first, last](Param payload) noexcept {
         std::uintptr_t const address = std::bit_cast<std::uintptr_t>(&payload);
-        facts.is_in_storage = address >= first && address + sizeof(KeyBytes) <= last;
-        facts.is_payload = is_pattern(payload);
-        return 7;
+        TransformFacts read{};
+        read.is_in_storage = address >= first && address + sizeof(KeyBytes) <= last;
+        read.is_payload = is_pattern(payload);
+        read.derived = 7;
+        return read;
     });
     volatile unsigned char const* const bytes = storage;
-    facts.is_zero_after = true;
+    bool is_zero_after = true;
     for (std::size_t index = 0; index < sizeof(Carrier); ++index) {
-        facts.is_zero_after = facts.is_zero_after && bytes[index] == 0;
+        is_zero_after = is_zero_after && bytes[index] == 0;
     }
     carrier->~Carrier();
-    facts.derived = std::move(derived).declassify<secret_policy::HashForCompare>();
+    TransformFacts facts = std::move(derived).declassify<secret_policy::HashForCompare>();
+    facts.is_zero_after = is_zero_after;
     return facts;
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

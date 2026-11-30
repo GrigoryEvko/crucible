@@ -257,6 +257,54 @@ int check_transform_and_declassify() {
     return 0;
 }
 
+// derive reads the payload by reference to const and keeps the Secret, so
+// a key gives one value and stays classified for the next one.  A callable
+// reads an input of the caller through a capture by value or by reference
+// to const.
+int check_derive_keeps_the_source() {
+    Secret<CardNumber> const card = mint_secret<CardNumber>(std::uint64_t{4242});
+    std::uint64_t const salt = 0x10;
+    Secret<std::uint64_t> salted =
+        card.derive([salt](CardNumber const& c) noexcept -> std::uint64_t { return c.digits ^ salt; });
+    Secret<std::uint64_t> doubled = card.derive([&salt](CardNumber const& c) noexcept { return c.digits * 2 + salt; });
+    if (std::move(salted).declassify<secret_policy::HashForCompare>() != (std::uint64_t{4242} ^ 0x10)) return 70;
+    if (std::move(doubled).declassify<secret_policy::HashForCompare>() != std::uint64_t{4242} * 2 + 0x10) return 71;
+    return 0;
+}
+
+// A callable of transform or derive writes no object outside it.  A
+// capture by reference to an object that is not const, a pointer to one,
+// and a capture of a mutable view are refused, and a capture by value or by
+// reference to const is admitted.
+template <typename F>
+concept TransformsCardNumber = requires(Secret<CardNumber>&& card, F&& f) {
+    { std::move(card).transform(std::forward<F>(f)) } -> std::same_as<Secret<std::uint64_t>>;
+};
+template <typename F>
+concept DerivesCardNumber = requires(Secret<CardNumber> const& card, F&& f) {
+    { card.derive(std::forward<F>(f)) } -> std::same_as<Secret<std::uint64_t>>;
+};
+
+std::uint64_t outer_sink = 0;
+std::uint64_t const outer_input = 3;
+auto const writes_through_reference = [&sink = outer_sink](CardNumber const& c) noexcept -> std::uint64_t {
+    sink = c.digits;
+    return 0;
+};
+auto const writes_through_pointer = [sink = &outer_sink](CardNumber const& c) noexcept -> std::uint64_t {
+    *sink = c.digits;
+    return 0;
+};
+auto const reads_through_reference_to_const = [&input = outer_input](CardNumber const& c) noexcept -> std::uint64_t {
+    return c.digits + input;
+};
+static_assert(!TransformsCardNumber<decltype(writes_through_reference)>);
+static_assert(!TransformsCardNumber<decltype(writes_through_pointer)>);
+static_assert(TransformsCardNumber<decltype(reads_through_reference_to_const)>);
+static_assert(!DerivesCardNumber<decltype(writes_through_reference)>);
+static_assert(!DerivesCardNumber<decltype(writes_through_pointer)>);
+static_assert(DerivesCardNumber<decltype(reads_through_reference_to_const)>);
+
 int check_length_release() {
     Secret<std::array<std::uint8_t, 16>> key =
         mint_secret<std::array<std::uint8_t, 16>>(std::array<std::uint8_t, 16>{std::uint8_t{0xA5}});
@@ -334,6 +382,7 @@ int check_each_policy_edge() {
 int main() {
     if (int rc = check_each_policy_edge(); rc != 0) return rc;
     if (int rc = check_transform_and_declassify(); rc != 0) return rc;
+    if (int rc = check_derive_keeps_the_source(); rc != 0) return rc;
     if (int rc = check_length_release(); rc != 0) return rc;
     if (int rc = check_zeroize(); rc != 0) return rc;
     if (int rc = check_move_transfer(); rc != 0) return rc;

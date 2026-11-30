@@ -1329,6 +1329,15 @@ fixy_neg_compile_test(neg_secret_transform_takes_payload_by_converted_reference
 fixy_neg_compile_test(neg_secret_transform_with_two_call_operators
   "use of deleted function .void fixy::Secret<T>::transform\\(F&&\\) && \\[with F = .anonymous.::TwoCalls. T = int\\]."
   "Secret_TransformCopiesPayload")
+# A callable of transform writes no object outside it.  A capture by
+# reference of an object of the caller and a capture of this could take the
+# payload out with no declassify<Policy>(), so each meets the deleted form.
+fixy_neg_compile_test(neg_secret_transform_writes_reference_capture
+  "neg_secret_transform_writes_reference_capture\\.cpp:11:[0-9]+: error: use of deleted function .void fixy::Secret<T>::transform\\(F&&\\) && \\[with F = main\\(\\)::<lambda\\(const int&\\)>. T = int\\]."
+  "Secret_TransformWritesOutside")
+fixy_neg_compile_test(neg_secret_transform_writes_this_capture
+  "neg_secret_transform_writes_this_capture\\.cpp:14:[0-9]+: error: use of deleted function .void fixy::Secret<T>::transform\\(F&&\\) && \\[with F = .anonymous.::Session::rotate\\(fixy::Secret<int>&&\\)::<lambda\\(const int&\\)>. T = int\\]."
+  "Secret_TransformWritesOutside")
 
 # The combinatorial half, as one walk over the atom catalog.
 # Registered as a positive test: the claims are static_asserts, so the
