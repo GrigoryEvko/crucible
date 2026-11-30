@@ -1,0 +1,42 @@
+# Bodies that a collection could free before the end of the unit, each with a
+# local whose type reaches a class that is incomplete when the rule reads it
+# (the waiting checks of plugin.h): the constructor and the destructor, whose
+# bodies the front end clones, the lambdas of a sizeof, of a decltype, of a
+# requires-expression, of an alias template and of a static_assert, and a
+# function whose return type the unit deduces.  The class Carrier is complete
+# at line 66, so only the run at the end of the unit gives each line of the
+# kind escaped-function-pointer.  The compile collected runs a garbage
+# collection at each opportunity and gives the same lines: no collection frees
+# the subject of a check that waits here.
+
+compile early src/unreached.cpp linear-shapes=on
+flag early -freflection
+exit early pass
+compile collected src/unreached.cpp linear-shapes=on findings=early
+flag collected -freflection --param=ggc-min-expand=0 --param=ggc-min-heapsize=0
+exit collected pass
+judge early
+finding early brand-escape escaped-alias src/unreached.cpp:7:7 | planted: Mark, the brand of src/unreached.cpp:7
+finding early brand-escape escaped-function-pointer src/unreached.cpp:13:16 | planted::Cloned::Cloned: constructor_sink, the brand of src/unreached.cpp:7
+finding early brand-escape escaped-function-pointer src/unreached.cpp:17:16 | planted::Cloned::~Cloned: destructor_sink, the brand of src/unreached.cpp:7
+finding early brand-escape escaped-return src/unreached.cpp:23:19 | planted::unevaluated::(lambda)::operator(): the brand of src/unreached.cpp:7
+finding early brand-escape escaped-function-pointer src/unreached.cpp:24:16 | planted::unevaluated::(lambda)::operator(): sizeof_sink, the brand of src/unreached.cpp:7
+finding early brand-escape escaped-function-pointer src/unreached.cpp:30:12 | planted::(lambda)::operator(): alias_sink, the brand of src/unreached.cpp:7
+finding early brand-escape escaped-function-pointer src/unreached.cpp:38:16 | planted::(lambda)::operator(): requires_sink, the brand of src/unreached.cpp:7
+finding early brand-escape escaped-function-pointer src/unreached.cpp:48:12 | planted::(lambda)::operator(): alias_template_sink, the brand of src/unreached.cpp:7
+finding early brand-escape escaped-function-pointer src/unreached.cpp:55:12 | planted::(lambda)::operator(): assert_sink, the brand of src/unreached.cpp:7
+finding early brand-escape escaped-function-pointer src/unreached.cpp:61:12 | planted::deduced: deduced_sink, the brand of src/unreached.cpp:7
+finding early brand-escape escaped-alias src/unreached.cpp:68:11 | planted::Carrier: brand_type, the brand of src/unreached.cpp:7
+finding early quarantine raw-function-pointer src/unreached.cpp:13:16 | constructor_sink
+finding early quarantine raw-function-pointer src/unreached.cpp:17:16 | destructor_sink
+finding early quarantine raw-function-pointer src/unreached.cpp:23:19 | operator()
+finding early quarantine raw-function-pointer src/unreached.cpp:24:16 | sizeof_sink
+finding early quarantine raw-function-pointer src/unreached.cpp:30:12 | alias_sink
+finding early quarantine raw-pointer-object src/unreached.cpp:36:5 | operator()
+finding early quarantine raw-pointer-object src/unreached.cpp:37:12 | typed
+finding early quarantine raw-function-pointer src/unreached.cpp:38:16 | requires_sink
+finding early quarantine raw-pointer-object src/unreached.cpp:46:25 | operator()
+finding early quarantine raw-pointer-object src/unreached.cpp:47:8 | typed
+finding early quarantine raw-function-pointer src/unreached.cpp:48:12 | alias_template_sink
+finding early quarantine raw-function-pointer src/unreached.cpp:55:12 | assert_sink
+finding early quarantine raw-function-pointer src/unreached.cpp:61:12 | deduced_sink

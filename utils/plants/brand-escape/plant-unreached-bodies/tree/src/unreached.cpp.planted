@@ -1,0 +1,72 @@
+// Bodies that a collection could free before the end of the unit, each with a
+// local whose type reaches a class that is incomplete when the rule reads it.
+#include <foundation/Brand.h>
+
+namespace planted {
+
+using Mark = decltype([] [[= ::foundation::brand::scope_brand{}]] () noexcept {});
+
+struct Carrier;
+
+struct Cloned {
+    Cloned() {
+        void (*constructor_sink)(Carrier*) = nullptr;
+        static_cast<void>(constructor_sink);
+    }
+    ~Cloned() {
+        void (*destructor_sink)(Carrier*) = nullptr;
+        static_cast<void>(destructor_sink);
+    }
+};
+
+inline int unevaluated() {
+    return sizeof([] {
+        void (*sizeof_sink)(Carrier*) = nullptr;
+        return sizeof_sink;
+    }());
+}
+
+using Alias = decltype([] {
+    void (*alias_sink)(Carrier*) = nullptr;
+    return alias_sink == nullptr;
+}());
+
+template <class T>
+concept Dependent = requires {
+    [] {
+        T* typed = nullptr;
+        void (*requires_sink)(Carrier*) = nullptr;
+        static_cast<void>(requires_sink);
+        return typed;
+    };
+};
+static_assert(Dependent<int>);
+
+template <class T>
+using PerUse = decltype([] {
+    T* typed = nullptr;
+    void (*alias_template_sink)(Carrier*) = nullptr;
+    static_cast<void>(alias_template_sink);
+    return typed;
+});
+int const use_alias = sizeof(PerUse<int>);
+
+static_assert([] {
+    void (*assert_sink)(Carrier*) = nullptr;
+    return assert_sink == nullptr;
+}());
+
+template <class T>
+auto deduced(T value) {
+    void (*deduced_sink)(Carrier*) = nullptr;
+    static_cast<void>(deduced_sink);
+    return value;
+}
+using Deduced = decltype(deduced(1));
+
+struct Carrier {
+    using brand_type = Mark;
+    int word = 0;
+};
+
+}  // namespace planted
