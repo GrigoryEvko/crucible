@@ -14,6 +14,10 @@
 #include <foundation/Platform.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/DoorGates.h>
+#include <foundation/core/Frame.h>
+#include <foundation/core/KeyedMint.h>
+#include <foundation/core/LoanKeyTrait.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -155,55 +159,21 @@ enum class ExternalRefusal : uint8_t {
     PooledSlot,  // the plan puts the slot in the pool, which owns its bytes
 };
 
-class Vigil;
-
-// Key of a context
-//   A change of the mode of a context, an activation, a deactivation or a
-//   switch of region, takes the key of the context, LoanKey<ContextKeyBrand>
-//   (the loan key of foundation/core/Frame.h).  The brand is a held brand
-//   (foundation/core/KeyedMint.h): its proof has a private constructor, and
-//   its friends are the two holders of a key.  The Vigil mints the key of its
-//   own context and keeps it private, and mint_context_key gives a test the
-//   key of its fixture.  One key opens each context, because the brand names
-//   no context.  So a holder opens only its own context with its key.
-struct ContextKeyBrand final {
-    class key_proof final {
-        friend class ::crucible::Vigil;
-        friend constexpr ::foundation::core::LoanKey<ContextKeyBrand>
-        mint_context_key(::foundation::effects::Test const& test) noexcept;
-
-        constexpr key_proof() noexcept {}
-
-    public:
-        key_proof(key_proof const&) = delete("a proof of the key of a context stays with the holder that made it");
-        key_proof&
-        operator=(key_proof const&) = delete("a proof of the key of a context stays with the holder that made it");
-    };
-};
-
-// The key of a context.
-using ContextKey = ::foundation::core::LoanKey<ContextKeyBrand>;
-
-// The key of a context for a test, which keeps it in its fixture beside its
-// context.  The capability of a test keeps product code out, so in product
-// code only the Vigil mints a key of a context.
-[[nodiscard]] constexpr ContextKey mint_context_key(::foundation::effects::Test const& /*test*/) noexcept {
-    return ::foundation::core::mint_held_key<ContextKeyBrand>(ContextKeyBrand::key_proof{});
-}
-
 struct CrucibleContext;
 class CompiledScope;
 
-// The body of with_compiled (the compiled scope): it takes the scope with no
-// throw, its result holds no borrow, it reaches no key of a context, and it keeps
-// no linear value and no borrow outside.  So no body changes the mode of a
-// context, opens a second scope, or keeps the scope past its call.
-template <class Body>
+// The body of with_compiled (the compiled scope), for the brand of the key of a
+// context: it takes the scope with no throw, its result holds no borrow, it
+// reaches no key of the brand, and it keeps no linear value and no borrow
+// outside.  The context holds its key as a member (the key of a context), so a
+// body that reaches no key of the brand reaches no context.  So no body changes
+// the mode of a context, opens a second scope, or keeps the scope past its call.
+template <class Body, class Brand>
 concept CompiledBody =
     std::is_nothrow_invocable_v<Body&&, CompiledScope&>
     && (std::is_void_v<std::invoke_result_t<Body&&, CompiledScope&>>
         || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, CompiledScope&>>)
-    && ::foundation::core::ReachesNoLoanKey<Body, ContextKeyBrand> && ::foundation::linear::HoldsNoLinearValue<Body>
+    && ::foundation::core::ReachesNoLoanKey<Body, Brand> && ::foundation::linear::HoldsNoLinearValue<Body>
     && ::foundation::core::StoresNoBorrowOutside<Body>;
 
 // The result of a body of the scope: the result of body, or Unit for a body that
@@ -218,16 +188,40 @@ template <class Body>
 using CompiledAnswer = ::fixy::Option<CompiledResult<Body>>;
 
 // The body of a scope of external slots: the body of the scope of its context
-// (CompiledBody).
-template <class Body>
-concept ExternalScopeBody = CompiledBody<Body>;
+// (CompiledBody), for the brand of the key of the context.
+template <class Body, class Brand>
+concept ExternalScopeBody = CompiledBody<Body, Brand>;
 
 // The answer of a scope of external slots: the refusal of the list, or the result
 // of body.
 template <class Body>
 using ExternalAnswer = ::fixy::Result<CompiledResult<Body>, ViewRefusal>;
 
-struct CrucibleContext {
+// Key of a context
+//   A context holds the one key of its doors as a private member (the holder
+//   key of foundation/core/KeyedMint.h), and no door takes a key.  The key has
+//   the brand of a private member class of HolderKey<CrucibleContext>, which
+//   no code outside the context names.  So the walk of the gate
+//   (ReachesNoLoanKey of foundation/core/Frame.h) finds the key in each object
+//   that holds a context: the context, the replay state of a Vigil, the Vigil,
+//   and each object that points to one of them.  The gate of the compiled
+//   scope refuses a body that reaches a key of the brand, so no body changes
+//   the mode of a context or opens a second scope, also through a reference to
+//   const.  A body reads the state of its context through scope.context().
+//   The gate cannot tell one context from a second one, so it refuses a body
+//   that reaches either.
+//
+//   A door that changes the mode or reads an address takes a mutable name of
+//   the context.  A const name, such as Vigil::context() and
+//   CompiledScope::context(), reads only the state.  In product code only the
+//   replay state of a Vigil holds a mutable name of its context.
+//
+//   A second name of a context that no capture shows, such as an object of
+//   static storage duration, passes the gate of the types.  The rule
+//   process-wide-state refuses such an object in include/, src/ and vessel/,
+//   and the lend of the pool ends the process at a change of the mode in a
+//   body (PoolAllocator, the lent pool).
+struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
     // The caller gives the allocation capability of its context.  The pool
     // of each region that the context activates allocates through it.
     explicit CrucibleContext(::foundation::effects::Alloc allocation) noexcept : allocation_{allocation} {}
@@ -238,15 +232,13 @@ struct CrucibleContext {
     CrucibleContext& operator=(CrucibleContext&&) = delete("PoolAllocator has interior pointers into pool");
 
     // Replays region from its first op.  A region with no memory plan cannot
-    // replay, so the context stays as it is and the call returns false.  The
-    // four doors that change the mode take the key of the context (the key of
-    // a context).
-    [[nodiscard]] bool activate(ContextKey& key, const RegionNode& region) CRUCIBLE_NO_THREAD_SAFETY {
+    // replay, so the context stays as it is and the call returns false.
+    [[nodiscard]] bool activate(const RegionNode& region) CRUCIBLE_NO_THREAD_SAFETY {
         if (region.plan.is_none()) [[unlikely]]
             return false;
         const DagRef<MemoryPlan const> plan = region.plan.expect("the test above found the plan");
 
-        if (mode_ == ContextMode::COMPILED) deactivate(key);
+        if (mode_ == ContextMode::COMPILED) deactivate();
 
         pool_.init(allocation_, *plan);
         engine_.init_(region, pool_);
@@ -261,7 +253,7 @@ struct CrucibleContext {
         return true;
     }
 
-    void deactivate(ContextKey& /*key*/) {
+    void deactivate() {
         mode_ = ContextMode::RECORD;
         drop_external_reads_();
         // The engine lets its region go, so a stale proof of the active mode
@@ -280,31 +272,42 @@ struct CrucibleContext {
     // Stops the replay at a divergence that no guard of an op saw, such as
     // a change of the numerics of the run, and counts the divergence as an
     // advance that gives DIVERGED does.
-    void deactivate_on_divergence(ContextKey& key) {
+    void deactivate_on_divergence() {
         CRUCIBLE_PRE(mode_ == ContextMode::COMPILED);
         diverged_count_.bump();
-        deactivate(key);
+        deactivate();
     }
 
+private:
+    // The brand of the key of this context (the key of a context).  It is
+    // private, so no code outside the context and its scope names the type of
+    // the key.
+    using key_brand = typename ::foundation::core::HolderKey<CrucibleContext>::brand;
+
+public:
     // Lends the compiled scope of this context to body while the context
     // replays a region, and gives the result of body.  While the context
     // records, body does not run, and the door gives no value (the compiled
-    // scope).  The key of the context opens the door.  The definition follows
-    // the class CompiledScope.  Complexity: one test of the mode, and the cost
-    // of body.
+    // scope).  The definition follows the class CompiledScope.  Complexity:
+    // one test of the mode, and the cost of body.
     template <class Body>
-        requires CompiledBody<Body>
-    [[nodiscard]] CRUCIBLE_INLINE CompiledAnswer<Body> with_compiled(ContextKey& key, Body&& body) & noexcept;
+        requires CompiledBody<Body, key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
+    [[nodiscard]] CRUCIBLE_INLINE CompiledAnswer<Body> with_compiled(Body&& body) & noexcept;
 
-    // A body that reaches a key of a context, and a temporary context, bind to
-    // these overloads, so the refusal gives its reason.
+    // A body that reaches an erased object or a context, and a temporary
+    // context, bind to these overloads, so the refusal gives its reason.  An
+    // erased object hides the type behind it, so the walk of the gate cannot
+    // read the context there (the erased object of foundation/core/Frame.h).
     template <class Body>
-        requires(!::foundation::core::ReachesNoLoanKey<Body, ContextKeyBrand>)
-    void with_compiled(ContextKey& key, Body&& body) & =
-        delete("a body of with_compiled reaches a key of a context, so it could change the mode of a context or open a "
-               "second scope: capture no key, and no object that holds one");
+        requires CompiledBody<Body, key_brand> && (!::foundation::core::ReachesNoErasedObject<Body>)
+    void with_compiled(Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class Body>
-    void with_compiled(ContextKey& key, Body&& body) && =
+        requires(!::foundation::core::ReachesNoLoanKey<Body, key_brand>)
+    void with_compiled(Body&& body) & =
+        delete("a body of with_compiled reaches a context, so it could change the mode of the context or open a second "
+               "scope: capture no context and no object that holds one, and read the context through scope.context()");
+    template <class Body>
+    void with_compiled(Body&& body) && =
         delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
 
     // The address of the slot of an output or an input of the matched op
@@ -312,37 +315,37 @@ struct CrucibleContext {
     // the vessel.  The address stays valid until the next dispatch or the next
     // change of the mode of the context.  A body of with_compiled gives no
     // address back, so an address leaves the replay only through these two
-    // doors.  Each takes the key of the context, which in product code only the
-    // Vigil holds.  The position and the time of the call come from the front
-    // end, so each door gives a refusal: NotReplaying while the context
-    // records, and the refusals of the engine (ReplayEngine::output_ptr).
-    // Complexity: O(1).
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress read_output_address(ContextKey& /*key*/, OutputPosition position) const& {
+    // doors.  The position and the time of the call come from the front end,
+    // so each door gives a refusal: NotReplaying while the context records,
+    // and the refusals of the engine (ReplayEngine::output_ptr).  Complexity:
+    // O(1).
+    // A const name of the context reads no address: only a mutable name, which the Vigil holds, reads one.
+    [[nodiscard]] CRUCIBLE_HOT SlotAddress read_output_address(OutputPosition position) & {
         if (mode_ != ContextMode::COMPILED) [[unlikely]]
             return ::fixy::err(AddressRefusal::NotReplaying);
         return output_ptr_(position);
     }
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress read_input_address(ContextKey& /*key*/, InputPosition position) const& {
+    // A const name of the context reads no address: only a mutable name, which the Vigil holds, reads one.
+    [[nodiscard]] CRUCIBLE_HOT SlotAddress read_input_address(InputPosition position) & {
         if (mode_ != ContextMode::COMPILED) [[unlikely]]
             return ::fixy::err(AddressRefusal::NotReplaying);
         return input_ptr_(position);
     }
-    SlotAddress read_output_address(ContextKey& key, OutputPosition position) const&& =
+    SlotAddress read_output_address(OutputPosition position) && =
         delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
-    SlotAddress read_input_address(ContextKey& key, InputPosition position) const&& =
+    SlotAddress read_input_address(InputPosition position) && =
         delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
 
     // Safe to call part-way through an iteration.  A region with no memory
     // plan cannot replay, so the context stays as it is and the call returns
     // false.
-    [[nodiscard]] bool switch_region(ContextKey& key, const RegionNode& alt, uint32_t div_pos)
-        CRUCIBLE_NO_THREAD_SAFETY {
+    [[nodiscard]] bool switch_region(const RegionNode& alt, uint32_t div_pos) CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(mode_ == ContextMode::COMPILED);
         if (alt.plan.is_none()) [[unlikely]]
             return false;
         const DagRef<MemoryPlan const> new_plan = alt.plan.expect("the test above found the plan");
 
-        if (div_pos == 0) return activate(key, alt);
+        if (div_pos == 0) return activate(alt);
 
         // Armed in a release build. A compiled context replays a region that
         // has a plan, and the migration reads the slots of the two plans. The
@@ -569,9 +572,10 @@ private:
     //   an address for it.  A scope in body can register other slots, such as a
     //   batch beside the parameters of an outer scope.  The pool is lent for the
     //   time of body, so a deactivation, an activation or a switch of region in
-    //   it ends the process (PoolAllocator, the lent pool).  A body reaches no key
-    //   of a context, so only a second key, which a test can mint, reaches such a
-    //   change.  A body that meets a divergence gives it back as its result.
+    //   it ends the process (PoolAllocator, the lent pool).  A body reaches no
+    //   context, so only a second name that no capture shows, such as a static
+    //   context of a test, reaches such a change.  A body that meets a
+    //   divergence gives it back as its result.
     //
     //   with_foreign_views is the same scope for bytes whose owner is outside the
     //   program.  The frame of the door cannot hold that owner, so the caller
@@ -1114,24 +1118,29 @@ private:
     // it adds no storage.  It has no initializer, because the one
     // constructor sets it.
     [[no_unique_address]] ::foundation::effects::Alloc allocation_;
+    // The one key of the doors of this context (the key of a context).  It is
+    // empty, so it takes no byte.  No member gives it out, and no door takes a
+    // key, so its one reader is the walk of the gate.  It does not copy and
+    // does not move.
+    [[no_unique_address]] ::foundation::core::HolderKey<CrucibleContext> key_{};
 };
 
 // Compiled scope
-//   with_compiled(key, body) of a CrucibleContext lends a CompiledScope to
-//   body while the context replays a region, and gives no value while it
-//   records.  The scope holds each door of the compiled mode: the advance of an
-//   op, the addresses and the views of the slots of the matched op, the list
-//   and the binds of the reads of the external slots, and the scopes of
-//   external slots.
+//   with_compiled(body) of a CrucibleContext lends a CompiledScope to body
+//   while the context replays a region, and gives no value while it records.
+//   The scope holds each door of the compiled mode: the advance of an op, the
+//   addresses and the views of the slots of the matched op, the list and the
+//   binds of the reads of the external slots, and the scopes of external
+//   slots.
 //
-//   A door that changes the mode takes the key of the context (the key of a
-//   context), and the gate of with_compiled refuses a body that reaches a key
-//   of a context (CompiledBody).  So no body changes the mode of a context
-//   while a scope lives, and no body opens a second scope.  The scope does not
-//   copy or move, and the result of a body holds no borrow, so the scope ends
-//   with the call of its body.  So no proof of the compiled mode outlives the
-//   mode, and no door of the scope tests the mode.  The scope holds its context
-//   and the private proof of the mode of the context.
+//   The gate of with_compiled refuses a body that reaches a context (the key
+//   of a context), and the scope gives its context only by a reference to
+//   const.  So no body changes the mode of a context while a scope lives, and
+//   no body opens a second scope.  The scope does not copy or move, and the
+//   result of a body holds no borrow, so the scope ends with the call of its
+//   body.  So no proof of the compiled mode outlives the mode, and no door of
+//   the scope tests the mode.  The scope holds its context and the private
+//   proof of the mode of the context.
 class [[nodiscard]] CompiledScope final {
 public:
     CompiledScope(CompiledScope const&) = delete("a compiled scope lives for the call of the body of with_compiled");
@@ -1243,23 +1252,34 @@ public:
 
     // The scopes of external slots (the scope of external slots of
     // CrucibleContext): body gets this scope while the bytes of the slots of
-    // the list are in the pool.  Complexity: O(entries of the list), and the
-    // cost of body.
+    // the list are in the pool.  The gate of each door is the gate of
+    // with_compiled.  Complexity: O(entries of the list), and the cost of body.
     template <class Body>
-        requires ExternalScopeBody<Body>
+        requires ExternalScopeBody<Body, CrucibleContext::key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
     [[nodiscard]] ::fixy::Record<ExternalAnswer<Body>, ExternalBlocks> with_external_blocks(ExternalBlocks&& given,
                                                                                             Body&& body) & noexcept {
         return context_->with_external_blocks_(std::move(given), *this, static_cast<Body&&>(body));
     }
     template <class Licence, class Body>
-        requires ForeignViewLicence<Licence> && ExternalScopeBody<Body>
+        requires ForeignViewLicence<Licence> && ExternalScopeBody<Body, CrucibleContext::key_brand>
+              && ::foundation::core::ReachesNoErasedObject<Body>
     [[nodiscard]] ::fixy::Record<ExternalAnswer<Body>, ::fixy::HeapArray<ForeignView>>
     with_foreign_views(::fixy::HeapArray<ForeignView>&& given, Body&& body) & noexcept {
         return context_->with_foreign_views_(std::move(given), *this, static_cast<Body&&>(body));
     }
 
-    // A list that stays with the caller and a foreign list with no licence bind
-    // to these overloads, so the refusal gives its reason.
+    // A body that reaches an erased object, a list that stays with the caller
+    // and a foreign list with no licence bind to these overloads, so the
+    // refusal gives its reason.
+    template <class Body>
+        requires ExternalScopeBody<Body, CrucibleContext::key_brand>
+                  && (!::foundation::core::ReachesNoErasedObject<Body>)
+    void with_external_blocks(ExternalBlocks&& given, Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
+    template <class Licence, class Body>
+        requires ForeignViewLicence<Licence> && ExternalScopeBody<Body, CrucibleContext::key_brand>
+                  && (!::foundation::core::ReachesNoErasedObject<Body>)
+    void with_foreign_views(::fixy::HeapArray<ForeignView>&& given,
+                            Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class Body>
     void with_external_blocks(ExternalBlocks& given, Body&& body) & = delete(
         "with_external_blocks takes the blocks into its frame and gives them back: pass std::move(blocks), and keep "
@@ -1290,8 +1310,8 @@ private:
 };
 
 template <class Body>
-    requires CompiledBody<Body>
-CRUCIBLE_INLINE CompiledAnswer<Body> CrucibleContext::with_compiled(ContextKey& /*key*/, Body&& body) & noexcept {
+    requires CompiledBody<Body, CrucibleContext::key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
+CRUCIBLE_INLINE CompiledAnswer<Body> CrucibleContext::with_compiled(Body&& body) & noexcept {
     using Answer = CompiledAnswer<Body>;
     if (mode_ != ContextMode::COMPILED) [[unlikely]]
         return Answer{::fixy::none};

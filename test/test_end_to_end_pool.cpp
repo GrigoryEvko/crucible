@@ -34,9 +34,8 @@ constexpr std::size_t kTensorBytes = 4096;
 void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/,
                      DagRef<const RegionNode> region) noexcept {
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
-    const auto replayed = ctx.with_compiled(context_key, [](CompiledScope& scope) noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
         // The byte that the next write of an output writes, and that the next
         // read of an input expects.
         std::uint8_t pattern = 0x11;
@@ -84,7 +83,7 @@ void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& 
 
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 1);
 
-    ctx.deactivate(context_key);
+    ctx.deactivate();
 }
 
 // The outputs and the inputs of each op are inside the pool.
@@ -94,12 +93,11 @@ void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& 
 void check_pool_bounds(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/,
                        DagRef<const RegionNode> region) noexcept {
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().pool_base().is_some());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().pool_bytes() > 0);
 
-    const auto replayed = ctx.with_compiled(context_key, [](CompiledScope& scope) noexcept {
+    const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
         // True when the door lends the output of the matched op, with the
         // tensor bytes.
         const auto is_output_inside = [&scope]() noexcept {
@@ -138,7 +136,7 @@ void check_pool_bounds(crucible::test::TraceRig& /*rig*/, BackgroundThread const
     });
     CRUCIBLE_TEST_ASSERT(kTest, replayed.is_some());
 
-    ctx.deactivate(context_key);
+    ctx.deactivate();
 }
 
 }  // namespace

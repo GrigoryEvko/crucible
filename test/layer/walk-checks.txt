@@ -15,6 +15,7 @@
 crucible/BackgroundThread.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 crucible/CKernel.cpp | 0.5 | ::fixy::tags::admitted_retags, ::foundation::transfer::door_probe_contexts, unknown
 crucible/CallSiteTable.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+crucible/CrucibleContext.cpp | unmeasured | ::fixy::session::combinators
 crucible/DimHash.cpp | 0.0 | ::fixy::tags::admitted_retags
 crucible/MerkleDag.cpp | 3.9 | ::foundation::transfer::door_probe_contexts, unknown
 crucible/MetaLogSession.cpp | 0.5 | ::fixy::session::combinators, ::fixy::session::pole_tables

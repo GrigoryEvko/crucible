@@ -8,8 +8,7 @@
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    auto context_key = crucible::mint_context_key(test);
-    crucible::CrucibleContext{test.alloc}.with_compiled(context_key, [](crucible::CompiledScope& scope) noexcept {
+    crucible::CrucibleContext{test.alloc}.with_compiled([](crucible::CompiledScope& scope) noexcept {
         auto given = scope.with_external_blocks(crucible::ExternalBlocks{}, [](crucible::CompiledScope&) noexcept {});
         static_cast<void>(given);
     });

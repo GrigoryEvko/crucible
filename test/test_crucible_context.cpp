@@ -171,8 +171,7 @@ static void test_activate() {
         });
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
 
     CRUCIBLE_TEST_ASSERT(kTest, ctx.mode() == ContextMode::COMPILED);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
@@ -192,8 +191,7 @@ static void test_activate_no_plan() {
     const crucible::DagRef<RegionNode> region = build_region_with_no_plan(test.alloc, arena, 1);
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, !ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, !ctx.activate(*region));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
 
     ::fixy::check::pass(kTest, "  test_activate_no_plan: PASSED\n");
@@ -223,26 +221,27 @@ static void test_full_replay() {
         });
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
     // A context that records gives no address, and the call ends nothing.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.read_output_address(context_key, crucible::OutputPosition{0})
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.read_output_address(crucible::OutputPosition{0})
                                     .err()
                                     .is_some_and(is_refusal(crucible::AddressRefusal::NotReplaying)));
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
     const auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
     // No op of the region matched yet, so the context has no op to answer for.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.read_input_address(context_key, crucible::InputPosition{0})
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.read_input_address(crucible::InputPosition{0})
                                     .err()
                                     .is_some_and(is_refusal(crucible::AddressRefusal::NoMatchedOp)));
 
-    const auto replayed = ctx.with_compiled(context_key, [&ctx = ::fixy::as_const(ctx),
-                                                          &pv](crucible::CompiledScope& scope) noexcept {
+    // The gate of the scope refuses a body that reaches the context, so the
+    // body reads the context through the scope.
+    const auto replayed = ctx.with_compiled([&pv](crucible::CompiledScope& scope) noexcept {
+        CrucibleContext const& context = scope.context();
         constexpr crucible::OutputPosition first_output{0};
         const crucible::ReplayStep step = scope.advance(SchemaHash{100}, ShapeHash{200});
         CRUCIBLE_TEST_ASSERT(kTest, step.status() == ReplayStatus::MATCH);
         // The proof of the match gives the address of the slot with no refusal.
         const crucible::MatchedOp op0 = scope.matched_op(step).expect("a MATCH step gives the proof of its op");
-        CRUCIBLE_TEST_ASSERT(kTest, scope.output_address(op0, first_output) == ctx.pool().slot_ptr(SlotId{0}, pv));
+        CRUCIBLE_TEST_ASSERT(kTest, scope.output_address(op0, first_output) == context.pool().slot_ptr(SlotId{0}, pv));
         // Op 0 has one output and no input.  A position past them gives its
         // refusal, and the replay goes on.
         CRUCIBLE_TEST_ASSERT(kTest, scope.output_ptr(crucible::OutputPosition{1})
@@ -252,20 +251,20 @@ static void test_full_replay() {
                                         .err()
                                         .is_some_and(is_refusal(crucible::AddressRefusal::NoPosition)));
         const ::fixy::Option<::fixy::RunAddress> p0 = scope.output_ptr(first_output).expect("op 0 has an output");
-        CRUCIBLE_TEST_ASSERT(kTest, p0 == ctx.pool().slot_ptr(SlotId{0}, pv));
+        CRUCIBLE_TEST_ASSERT(kTest, p0 == context.pool().slot_ptr(SlotId{0}, pv));
 
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{101}, ShapeHash{201}).status() == ReplayStatus::COMPLETE);
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 1);
+        CRUCIBLE_TEST_ASSERT(kTest, context.compiled_iterations() == 1);
 
         // The rewind is lazy, so after COMPLETE the position still sits on
         // the final op and its output pointer is still readable.
         const ::fixy::Option<::fixy::RunAddress> p1 = scope.output_ptr(first_output).expect("op 1 has an output");
-        CRUCIBLE_TEST_ASSERT(kTest, p1 == ctx.pool().slot_ptr(SlotId{1}, pv));
+        CRUCIBLE_TEST_ASSERT(kTest, p1 == context.pool().slot_ptr(SlotId{1}, pv));
 
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
+        CRUCIBLE_TEST_ASSERT(kTest, context.is_compiled());
         // The rewind after COMPLETE puts the cursor at the first op, so the
         // next advance reads the first op of the region.
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.engine().ops_matched() == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, context.engine().ops_matched() == 0);
 
         // The next advance matches the first op of the region again.
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{100}, ShapeHash{200}).status() == ReplayStatus::MATCH);
@@ -298,10 +297,9 @@ static void test_divergence() {
         });
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
 
-    const auto replayed = ctx.with_compiled(context_key, [](crucible::CompiledScope& scope) noexcept {
+    const auto replayed = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{100}, ShapeHash{200}).status() == ReplayStatus::MATCH);
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{999}, ShapeHash{201}).status() == ReplayStatus::DIVERGED);
     });
@@ -311,7 +309,7 @@ static void test_divergence() {
     // decision, which the deactivate below stands in for.
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
 
-    ctx.deactivate(context_key);
+    ctx.deactivate();
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.active_region().is_none());
 
@@ -357,21 +355,19 @@ static void test_reactivate() {
         });
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
 
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region_a));
-    const auto first_status = ctx.with_compiled(context_key, [](crucible::CompiledScope& scope) noexcept {
-        return scope.advance(SchemaHash{10}, ShapeHash{20}).status();
-    });
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region_a));
+    const auto first_status = ctx.with_compiled(
+        [](crucible::CompiledScope& scope) noexcept { return scope.advance(SchemaHash{10}, ShapeHash{20}).status(); });
     CRUCIBLE_TEST_ASSERT(kTest, first_status == ::fixy::some(ReplayStatus::COMPLETE));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 1);
 
     // Activating the second region deactivates the first implicitly.  Each
-    // activation takes the key, so the replays sit in scopes that end before
-    // the next activation.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region_b));
+    // activation takes a mutable name of the context, which no body reaches,
+    // so the replays sit in scopes that end before the next activation.
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region_b));
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(ctx.active_region(), ::fixy::some(region_b)));
-    const auto is_replayed = ctx.with_compiled(context_key, [](crucible::CompiledScope& scope) noexcept {
+    const auto is_replayed = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
         return scope.advance(SchemaHash{30}, ShapeHash{40}).status() == ReplayStatus::MATCH
             && scope.advance(SchemaHash{31}, ShapeHash{41}).status() == ReplayStatus::COMPLETE;
     });
@@ -435,12 +431,11 @@ static void test_external_slots() {
         });
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
 
     alignas(256) char fake_param[128];
     const crucible::TensorData param_data = crucible::test::host_data(fake_param);
-    const auto status = ctx.with_compiled(context_key, [param_data](crucible::CompiledScope& scope) noexcept {
+    const auto status = ctx.with_compiled([param_data](crucible::CompiledScope& scope) noexcept {
         scope.register_external(SlotId{1}, param_data).expect("the plan marks slot 1 external");
         return scope.advance(SchemaHash{50}, ShapeHash{60}).status();
     });
@@ -502,9 +497,8 @@ static void test_register_external_refusals() {
     const crucible::TensorData data{given, crucible::kHostDevice};
 
     CrucibleContext ctx{g_test.alloc};
-    auto context_key = crucible::mint_context_key(g_test);
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *external_region));
-    const auto refused_on_external = ctx.with_compiled(context_key, [data](crucible::CompiledScope& scope) noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*external_region));
+    const auto refused_on_external = ctx.with_compiled([data](crucible::CompiledScope& scope) noexcept {
         const auto refusal_of = [&scope, data](SlotId sid) noexcept {
             return scope.register_external(sid, data).err();
         };
@@ -519,14 +513,13 @@ static void test_register_external_refusals() {
         CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().slot_ptr(SlotId{1}, pv) == ::fixy::some(given));
     }
 
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *pooled_region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*pooled_region));
     {
         auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
         const ::fixy::Option<::fixy::RunAddress> planned = ctx.pool().slot_ptr(SlotId{1}, pv);
         CRUCIBLE_TEST_ASSERT(kTest, planned.is_some() && !(planned == ::fixy::some(given)));
-        const auto refusal = ctx.with_compiled(context_key, [data](crucible::CompiledScope& scope) noexcept {
-            return scope.register_external(SlotId{1}, data).err();
-        });
+        const auto refusal = ctx.with_compiled(
+            [data](crucible::CompiledScope& scope) noexcept { return scope.register_external(SlotId{1}, data).err(); });
         CRUCIBLE_TEST_ASSERT(kTest, refusal == ::fixy::some(::fixy::some(ExternalRefusal::PooledSlot)));
         CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().slot_ptr(SlotId{1}, pv) == planned);
     }
@@ -579,13 +572,12 @@ static void test_external_reads_follow_the_region() {
     CRUCIBLE_TEST_ASSERT(kTest, output_op.input_records().size() == 0u);
 
     CrucibleContext ctx{g_test.alloc};
-    auto context_key = crucible::mint_context_key(g_test);
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *external_region));
-    const auto first_reads =
-        ctx.with_compiled(context_key, [&ctx = ::fixy::as_const(ctx), &first_op, &second_op, &output_op, first_data,
-                                        second_data](crucible::CompiledScope& scope) noexcept {
-            auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
-            const auto held = [&ctx, &pv] noexcept { return ctx.pool().slot_ptr(SlotId{1}, pv); };
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*external_region));
+    const auto first_reads = ctx.with_compiled(
+        [&first_op, &second_op, &output_op, first_data, second_data](crucible::CompiledScope& scope) noexcept {
+            CrucibleContext const& context = scope.context();
+            auto pv = context.pool().mint_initialized_view(kVigilForeground);
+            const auto held = [&context, &pv] noexcept { return context.pool().slot_ptr(SlotId{1}, pv); };
             // The activation lists no read.
             scope.bind_external_reads(OpIndex{0}, first_op);
             CRUCIBLE_TEST_ASSERT(kTest, held().is_none());
@@ -615,52 +607,53 @@ static void test_external_reads_follow_the_region() {
     // The switch to another region after op 0 drops the list, and so does an
     // activation.  Slot 1 of the two regions is a pooled slot, and it keeps
     // its window.
-    const auto check_pooled_region = [&ctx, &context_key, &first_op] noexcept {
-        const auto checked = ctx.with_compiled(
-            context_key, [&ctx = ::fixy::as_const(ctx), &first_op](crucible::CompiledScope& scope) noexcept {
-                auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
-                const ::fixy::Option<::fixy::RunAddress> planned = ctx.pool().slot_ptr(SlotId{1}, pv);
-                scope.rewind_external_reads();
-                scope.bind_external_reads(OpIndex{0}, first_op);
-                scope.list_external_reads(OpIndex{0});
-                scope.bind_external_reads(OpIndex{0}, first_op);
-                CRUCIBLE_TEST_ASSERT(kTest, planned.is_some() && ctx.pool().slot_ptr(SlotId{1}, pv) == planned);
-            });
+    const auto check_pooled_region = [&ctx, &first_op] noexcept {
+        const auto checked = ctx.with_compiled([&first_op](crucible::CompiledScope& scope) noexcept {
+            CrucibleContext const& context = scope.context();
+            auto pv = context.pool().mint_initialized_view(kVigilForeground);
+            const ::fixy::Option<::fixy::RunAddress> planned = context.pool().slot_ptr(SlotId{1}, pv);
+            scope.rewind_external_reads();
+            scope.bind_external_reads(OpIndex{0}, first_op);
+            scope.list_external_reads(OpIndex{0});
+            scope.bind_external_reads(OpIndex{0}, first_op);
+            CRUCIBLE_TEST_ASSERT(kTest, planned.is_some() && context.pool().slot_ptr(SlotId{1}, pv) == planned);
+        });
         CRUCIBLE_TEST_ASSERT(kTest, checked.is_some());
     };
-    const auto list_reads = [&ctx, &context_key] noexcept {
-        const auto listed = ctx.with_compiled(
-            context_key, [](crucible::CompiledScope& scope) noexcept { scope.list_external_reads(OpIndex{0}); });
+    const auto list_reads = [&ctx] noexcept {
+        const auto listed =
+            ctx.with_compiled([](crucible::CompiledScope& scope) noexcept { scope.list_external_reads(OpIndex{0}); });
         CRUCIBLE_TEST_ASSERT(kTest, listed.is_some());
     };
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.switch_region(context_key, *pooled_alternate, 1));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.switch_region(*pooled_alternate, 1));
     check_pooled_region();
 
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *external_region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*external_region));
     list_reads();
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *pooled_region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*pooled_region));
     check_pooled_region();
 
     // A deactivation ends the pool of the region, and it drops the list with
     // it, so the next activation starts with no read of the old plan.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *external_region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*external_region));
     list_reads();
-    ctx.deactivate(context_key);
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *pooled_region));
+    ctx.deactivate();
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*pooled_region));
     check_pooled_region();
 
     // The activation of the external region again starts with an empty list,
     // and a new list gives its read.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *external_region));
-    const auto last_reads = ctx.with_compiled(context_key, [&ctx = ::fixy::as_const(ctx), &first_op, &second_op,
-                                                            second_data](crucible::CompiledScope& scope) noexcept {
-        auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
-        scope.bind_external_reads(OpIndex{0}, first_op);
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().slot_ptr(SlotId{1}, pv).is_none());
-        scope.list_external_reads(OpIndex{0});
-        scope.bind_external_reads(OpIndex{0}, second_op);
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().slot_ptr(SlotId{1}, pv) == ::fixy::some(second_data));
-    });
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*external_region));
+    const auto last_reads =
+        ctx.with_compiled([&first_op, &second_op, second_data](crucible::CompiledScope& scope) noexcept {
+            CrucibleContext const& context = scope.context();
+            auto pv = context.pool().mint_initialized_view(kVigilForeground);
+            scope.bind_external_reads(OpIndex{0}, first_op);
+            CRUCIBLE_TEST_ASSERT(kTest, context.pool().slot_ptr(SlotId{1}, pv).is_none());
+            scope.list_external_reads(OpIndex{0});
+            scope.bind_external_reads(OpIndex{0}, second_op);
+            CRUCIBLE_TEST_ASSERT(kTest, context.pool().slot_ptr(SlotId{1}, pv) == ::fixy::some(second_data));
+        });
     CRUCIBLE_TEST_ASSERT(kTest, last_reads.is_some());
 
     ::fixy::check::pass(kTest, "  test_external_reads_follow_the_region: PASSED\n");
@@ -742,22 +735,21 @@ static void test_integration_sweep_line() {
         });
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
 
     alignas(256) char fake_param[128];
     std::memset(fake_param, 0xEE, 128);
     const auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
 
-    const auto replayed = ctx.with_compiled(context_key, [&ctx = ::fixy::as_const(ctx), &pv,
-                                                          &fake_param](crucible::CompiledScope& scope) noexcept {
+    const auto replayed = ctx.with_compiled([&pv, &fake_param](crucible::CompiledScope& scope) noexcept {
+        CrucibleContext const& context = scope.context();
         constexpr crucible::OutputPosition first_output{0};
         scope.register_external(SlotId{2}, crucible::test::host_data(fake_param))
             .expect("the plan marks slot 2 external");
 
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{0xAA}, ShapeHash{0xBB}).status() == ReplayStatus::MATCH);
         CRUCIBLE_TEST_ASSERT(kTest, scope.output_ptr(first_output).expect("op 0 has an output")
-                                        == ctx.pool().slot_ptr(SlotId{0}, pv));
+                                        == context.pool().slot_ptr(SlotId{0}, pv));
         // The external slot resolves to registered storage, not into the pool.
         CRUCIBLE_TEST_ASSERT(
             kTest, crucible::test::host_ptr(scope.input_ptr(crucible::InputPosition{0}).expect("op 0 has an input"))
@@ -767,17 +759,17 @@ static void test_integration_sweep_line() {
 
         CRUCIBLE_TEST_ASSERT(kTest,
                              scope.advance(SchemaHash{0xCC}, ShapeHash{0xDD}).status() == ReplayStatus::COMPLETE);
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 1);
+        CRUCIBLE_TEST_ASSERT(kTest, context.compiled_iterations() == 1);
 
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{0xAA}, ShapeHash{0xBB}).status() == ReplayStatus::MATCH);
         // Nothing is claimed about the bytes across iterations, only that the
         // address is stable: a real op would run eagerly and overwrite them.
         auto* p = crucible::test::host_ptr<uint8_t>(scope.output_ptr(first_output).expect("op 0 has an output"));
-        CRUCIBLE_TEST_ASSERT(kTest, p == crucible::test::host_ptr(ctx.pool().slot_ptr(SlotId{0}, pv)));
+        CRUCIBLE_TEST_ASSERT(kTest, p == crucible::test::host_ptr(context.pool().slot_ptr(SlotId{0}, pv)));
 
         CRUCIBLE_TEST_ASSERT(kTest,
                              scope.advance(SchemaHash{0xCC}, ShapeHash{0xDD}).status() == ReplayStatus::COMPLETE);
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 2);
+        CRUCIBLE_TEST_ASSERT(kTest, context.compiled_iterations() == 2);
 
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{0xAA}, ShapeHash{0xBB}).status() == ReplayStatus::MATCH);
         CRUCIBLE_TEST_ASSERT(kTest,
@@ -786,7 +778,7 @@ static void test_integration_sweep_line() {
     CRUCIBLE_TEST_ASSERT(kTest, replayed.is_some());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 1);
 
-    ctx.deactivate(context_key);
+    ctx.deactivate();
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
 
     ::fixy::check::pass(kTest, "  test_integration_sweep_line: PASSED\n");
@@ -816,36 +808,34 @@ static void test_divergence_counter() {
         });
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
 
     // The statuses of two advances in one compiled scope.
-    const auto advance_two = [&ctx, &context_key](SchemaHash first, SchemaHash second) noexcept {
+    const auto advance_two = [&ctx](SchemaHash first, SchemaHash second) noexcept {
         return ctx
-            .with_compiled(context_key,
-                           [first, second](crucible::CompiledScope& scope) noexcept {
-                               const ReplayStatus first_status = scope.advance(first, ShapeHash{20}).status();
-                               const ReplayStatus second_status = scope.advance(second, ShapeHash{21}).status();
-                               return first_status == ReplayStatus::MATCH ? second_status : first_status;
-                           })
+            .with_compiled([first, second](crucible::CompiledScope& scope) noexcept {
+                const ReplayStatus first_status = scope.advance(first, ShapeHash{20}).status();
+                const ReplayStatus second_status = scope.advance(second, ShapeHash{21}).status();
+                return first_status == ReplayStatus::MATCH ? second_status : first_status;
+            })
             .expect("each call activates the context first");
     };
 
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
     CRUCIBLE_TEST_ASSERT(kTest, advance_two(SchemaHash{10}, SchemaHash{99}) == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 1);
-    ctx.deactivate(context_key);
+    ctx.deactivate();
 
-    // Each activation takes the key, so every replay sits in a scope that ends
-    // before the next activation.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
-    const auto diverged = ctx.with_compiled(context_key, [](crucible::CompiledScope& scope) noexcept {
-        return scope.advance(SchemaHash{99}, ShapeHash{20}).status();
-    });
+    // Each activation takes a mutable name of the context, which no body
+    // reaches, so every replay sits in a scope that ends before the next
+    // activation.
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    const auto diverged = ctx.with_compiled(
+        [](crucible::CompiledScope& scope) noexcept { return scope.advance(SchemaHash{99}, ShapeHash{20}).status(); });
     CRUCIBLE_TEST_ASSERT(kTest, diverged == ::fixy::some(ReplayStatus::DIVERGED));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 2);
-    ctx.deactivate(context_key);
+    ctx.deactivate();
 
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
     CRUCIBLE_TEST_ASSERT(kTest, advance_two(SchemaHash{10}, SchemaHash{11}) == ReplayStatus::COMPLETE);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 2);  // unchanged
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 1);
@@ -942,8 +932,7 @@ static void test_slot_views() {
         });
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
 
     // Each byte of the external input holds 0x3f, so each float of it has
     // the bits 0x3f3f3f3f.  Slot 4 gets an address alone.
@@ -956,11 +945,10 @@ static void test_slot_views() {
 
     // The context stays compiled for each check of the views, so one compiled
     // scope holds them.
-    const auto checked = ctx.with_compiled(
-        context_key, [&ctx = ::fixy::as_const(ctx), &input, address_data](crucible::CompiledScope& scope) noexcept {
-            scope.register_external(SlotId{4}, address_data).expect("the plan marks slot 4 external");
-            check_slot_views_in(ctx, scope, input);
-        });
+    const auto checked = ctx.with_compiled([&input, address_data](crucible::CompiledScope& scope) noexcept {
+        scope.register_external(SlotId{4}, address_data).expect("the plan marks slot 4 external");
+        check_slot_views_in(scope.context(), scope, input);
+    });
     CRUCIBLE_TEST_ASSERT(kTest, checked.is_some());
 
     ::fixy::check::pass(kTest, "  test_slot_views: PASSED\n");
@@ -1141,15 +1129,12 @@ static void test_external_blocks_live_for_their_scope() {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     const crucible::DagRef<RegionNode> region = make_region_of_two_externals(arena);
     CrucibleContext ctx{g_test.alloc};
-    auto context_key = crucible::mint_context_key(g_test);
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
-    const auto checked =
-        ctx.with_compiled(context_key, [&ctx = ::fixy::as_const(ctx)](crucible::CompiledScope& scope) noexcept {
-            check_external_blocks_in(ctx, scope);
-        });
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    const auto checked = ctx.with_compiled(
+        [](crucible::CompiledScope& scope) noexcept { check_external_blocks_in(scope.context(), scope); });
     CRUCIBLE_TEST_ASSERT(kTest, checked.is_some());
 
-    ctx.deactivate(context_key);
+    ctx.deactivate();
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
     ::fixy::check::pass(kTest, "  test_external_blocks_live_for_their_scope: PASSED\n");
 }
@@ -1300,8 +1285,9 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
 }
 
 // A context of static storage.  A body reaches it by a second name, which no
-// type gate of a body door sees.  A change of its mode in the body also needs a
-// second key, which only a test mints.
+// capture shows, so the type gate of a body door does not see it.  The doors of
+// a context take no key, so the body changes its mode through that name.  The
+// rule process-wide-state refuses such an object outside test/.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a static owner is the second name of a change in the body of its lend")
 static CrucibleContext g_lent_context{::foundation::effects::testing::test().alloc};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -1312,40 +1298,35 @@ template <class Change>
 static void change_in_a_block_scope(Change const& change) noexcept {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     const crucible::DagRef<RegionNode> region = make_region_of_two_externals(arena);
-    auto context_key = crucible::mint_context_key(g_test);
-    CRUCIBLE_TEST_ASSERT(kTest, g_lent_context.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, g_lent_context.activate(*region));
     ::foundation::AlignedBytes block = make_external_block();
     const crucible::ExternalWindow slot_one = make_window(SlotId{1}, ::fixy::ByteCount{std::size_t{0}});
-    const auto scoped = g_lent_context.with_compiled(
-        context_key, [&block, &slot_one, &change](crucible::CompiledScope& scope) noexcept {
+    const auto scoped =
+        g_lent_context.with_compiled([&block, &slot_one, &change](crucible::CompiledScope& scope) noexcept {
             return in_block_scope(scope, slot_one, block, change).is_ok();
         });
     CRUCIBLE_TEST_ASSERT(kTest, scoped == ::fixy::some(true));
-    g_lent_context.deactivate(context_key);
+    g_lent_context.deactivate();
 }
 
 // The plan of a context stays for the time of a scope of external slots: a
-// change of it in the body, through a second name of the context and with a
-// second key that the body mints, ends the process.
+// change of it in the body, through a second name of the context, ends the
+// process.
 static void test_external_blocks_keep_the_plan() {
     constexpr ::fixy::TextView refusal{
         "foundation: fatal: an init, a detach or the end of a PoolAllocator while a body door lends it"};
     ::fixy::check::expect_dies(
         kTest,
         [] noexcept {
-            change_in_a_block_scope([](crucible::CompiledScope&) noexcept {
-                auto second_key = crucible::mint_context_key(::foundation::effects::testing::test());
-                g_lent_context.deactivate(second_key);
-            });
+            change_in_a_block_scope([](crucible::CompiledScope&) noexcept { g_lent_context.deactivate(); });
         },
         refusal);
     ::fixy::check::expect_dies(
         kTest,
         [] noexcept {
             change_in_a_block_scope([](crucible::CompiledScope&) noexcept {
-                auto second_key = crucible::mint_context_key(::foundation::effects::testing::test());
                 ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
-                static_cast<void>(g_lent_context.activate(second_key, *make_region_of_two_externals(arena)));
+                static_cast<void>(g_lent_context.activate(*make_region_of_two_externals(arena)));
             });
         },
         refusal);
@@ -1361,9 +1342,8 @@ template <class Change>
 static void change_the_lent_context(Change const& change) noexcept {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     const crucible::DagRef<RegionNode> region = make_region_reading_slot_one(arena, false, SchemaHash{51});
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, g_lent_context.activate(context_key, *region));
-    const auto written = g_lent_context.with_compiled(context_key, [&change](crucible::CompiledScope& scope) noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, g_lent_context.activate(*region));
+    const auto written = g_lent_context.with_compiled([&change](crucible::CompiledScope& scope) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{50}, ShapeHash{60}).status() == ReplayStatus::MATCH);
         return scope.with_output_views<std::uint8_t>([&change](auto& views) noexcept {
             change();
@@ -1373,21 +1353,26 @@ static void change_the_lent_context(Change const& change) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, written.is_some_and([](auto const& lent) noexcept {
         return lent.is_ok_and([](std::size_t const& count) noexcept { return count == 1; });
     }));
-    g_lent_context.deactivate(context_key);
+    g_lent_context.deactivate();
 }
 
 // The outputs of an op are lent for the time of the body, so a change of the
-// plan through a second name of the context and a second key ends the process
-// in the body.  The deactivation after the body is the control.
+// plan through a second name of the context ends the process in the body.  The
+// deactivation after the body is the control.
 static void test_lent_outputs_refuse_a_change_of_the_plan() {
     constexpr ::fixy::TextView refusal{
         "foundation: fatal: an init, a detach or the end of a PoolAllocator while a body door lends it"};
     ::fixy::check::expect_dies(
+        kTest, [] noexcept { change_the_lent_context([] noexcept { g_lent_context.deactivate(); }); }, refusal);
+    ::fixy::check::expect_dies(
+        kTest, [] noexcept { change_the_lent_context([] noexcept { g_lent_context.deactivate_on_divergence(); }); },
+        refusal);
+    ::fixy::check::expect_dies(
         kTest,
         [] noexcept {
             change_the_lent_context([] noexcept {
-                auto second_key = crucible::mint_context_key(::foundation::effects::testing::test());
-                g_lent_context.deactivate(second_key);
+                ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+                static_cast<void>(g_lent_context.activate(*make_region_reading_slot_one(arena, false, SchemaHash{52})));
             });
         },
         refusal);
@@ -1395,30 +1380,9 @@ static void test_lent_outputs_refuse_a_change_of_the_plan() {
         kTest,
         [] noexcept {
             change_the_lent_context([] noexcept {
-                auto second_key = crucible::mint_context_key(::foundation::effects::testing::test());
-                g_lent_context.deactivate_on_divergence(second_key);
-            });
-        },
-        refusal);
-    ::fixy::check::expect_dies(
-        kTest,
-        [] noexcept {
-            change_the_lent_context([] noexcept {
-                auto second_key = crucible::mint_context_key(::foundation::effects::testing::test());
                 ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
                 static_cast<void>(
-                    g_lent_context.activate(second_key, *make_region_reading_slot_one(arena, false, SchemaHash{52})));
-            });
-        },
-        refusal);
-    ::fixy::check::expect_dies(
-        kTest,
-        [] noexcept {
-            change_the_lent_context([] noexcept {
-                auto second_key = crucible::mint_context_key(::foundation::effects::testing::test());
-                ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
-                static_cast<void>(g_lent_context.switch_region(
-                    second_key, *make_region_reading_slot_one(arena, false, SchemaHash{52}), 1));
+                    g_lent_context.switch_region(*make_region_reading_slot_one(arena, false, SchemaHash{52}), 1));
             });
         },
         refusal);

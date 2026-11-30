@@ -10,8 +10,7 @@
 int main() {
     auto const test = ::foundation::effects::testing::test();
     crucible::CrucibleContext ctx{test.alloc};
-    auto context_key = crucible::mint_context_key(test);
-    auto kept = ctx.with_compiled(context_key, [](crucible::CompiledScope& scope) noexcept {
+    auto kept = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
         return scope.matched_op(scope.advance(crucible::SchemaHash{1}, crucible::ShapeHash{2}))
             .expect("the scope matched the op");
     });

@@ -56,14 +56,14 @@ void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*b
     }
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(ctx.active_region(), ::fixy::some(region)));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().is_initialized());
 
-    const auto replayed = ctx.with_compiled(context_key, [&ctx = ::fixy::as_const(ctx)](CompiledScope& scope) noexcept {
+    const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
+        CrucibleContext const& context = scope.context();
         for (uint32_t i = 0; i < NUM_OPS; i++) {
             const ReplayStatus s = scope.advance(SCHEMA[i], SHAPE[i]).status();
             if (i < NUM_OPS - 1) {
@@ -73,7 +73,7 @@ void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*b
             }
             CRUCIBLE_TEST_ASSERT(kTest, scope.output_ptr(OutputPosition{0}).expect("each op has an output").is_some());
         }
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 1);
+        CRUCIBLE_TEST_ASSERT(kTest, context.compiled_iterations() == 1);
 
         // No explicit reset: the first advance after COMPLETE rewinds.
         for (uint32_t i = 0; i < NUM_OPS; i++) {
@@ -89,34 +89,34 @@ void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*b
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 2);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 0);
 
-    ctx.deactivate(context_key);
+    ctx.deactivate();
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
 }
 
 void check_divergence(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/,
                       DagRef<const RegionNode> region) noexcept {
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
-    const auto replayed = ctx.with_compiled(context_key, [&ctx = ::fixy::as_const(ctx)](CompiledScope& scope) noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
+        CrucibleContext const& context = scope.context();
         for (uint32_t i = 0; i < 3; i++) {
             CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SCHEMA[i], SHAPE[i]).status() == ReplayStatus::MATCH);
         }
 
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{0xBAD}, SHAPE[3]).status() == ReplayStatus::DIVERGED);
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 1);
+        CRUCIBLE_TEST_ASSERT(kTest, context.diverged_count() == 1);
         // A divergence does not switch modes.  Choosing a fallback is the
         // caller's decision, not the context's.
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
+        CRUCIBLE_TEST_ASSERT(kTest, context.is_compiled());
 
         // The position did not move, so op 3 is still the one under test.
         // This time the schema matches and the shape does not.
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SCHEMA[3], ShapeHash{0xBAD}).status() == ReplayStatus::DIVERGED);
-        CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 2);
+        CRUCIBLE_TEST_ASSERT(kTest, context.diverged_count() == 2);
     });
     CRUCIBLE_TEST_ASSERT(kTest, replayed.is_some());
 
-    ctx.deactivate(context_key);
+    ctx.deactivate();
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
 }
 

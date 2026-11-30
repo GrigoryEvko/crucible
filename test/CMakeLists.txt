@@ -4755,24 +4755,24 @@ crucible_neg_compile_test(neg_replay_engine_mint_active_view_in_field
 
 # The compiled scope of a context (with_compiled) lends the doors of the compiled
 # mode to a body for one call, and no proof of the mode outlives the scope.
-#   * neg_crucible_context_compiled_body_reaches_the_key,
-#     neg_crucible_context_compiled_body_reaches_a_second_key and
-#     neg_crucible_context_compiled_body_changes_the_mode: a body reaches no key
-#     of a context, by a capture or through a member of a holder, so no body
-#     changes the mode or opens a second scope.
+#   * neg_crucible_context_compiled_body_reaches_its_context,
+#     neg_crucible_context_compiled_body_reaches_a_second_context and
+#     neg_crucible_context_compiled_body_changes_the_mode: a body reaches no
+#     context, by a capture, by a reference to const or through a member of a
+#     holder, so no body changes the mode or opens a second scope.
 #   * neg_crucible_context_scope_leaves_its_body,
 #     neg_crucible_context_scope_gives_an_address and
 #     neg_crucible_context_scope_copied: the scope and an address of the pool do
 #     not leave the body.
-crucible_neg_compile_test(neg_crucible_context_compiled_body_reaches_the_key
-  "use of deleted function .void crucible::CrucibleContext::with_compiled\\(crucible::ContextKey&, Body&&\\) &"
-  "a body of with_compiled reaches a key of a context")
-crucible_neg_compile_test(neg_crucible_context_compiled_body_reaches_a_second_key
-  "use of deleted function .void crucible::CrucibleContext::with_compiled\\(crucible::ContextKey&, Body&&\\) &"
-  "a body of with_compiled reaches a key of a context")
+crucible_neg_compile_test(neg_crucible_context_compiled_body_reaches_its_context
+  "use of deleted function .void crucible::CrucibleContext::with_compiled\\(Body&&\\) &"
+  "a body of with_compiled reaches a context")
+crucible_neg_compile_test(neg_crucible_context_compiled_body_reaches_a_second_context
+  "use of deleted function .void crucible::CrucibleContext::with_compiled\\(Body&&\\) &"
+  "a body of with_compiled reaches a context")
 crucible_neg_compile_test(neg_crucible_context_compiled_body_changes_the_mode
-  "use of deleted function .void crucible::CrucibleContext::with_compiled\\(crucible::ContextKey&, Body&&\\) &"
-  "a body of with_compiled reaches a key of a context")
+  "use of deleted function .void crucible::CrucibleContext::with_compiled\\(Body&&\\) &"
+  "a body of with_compiled reaches a context")
 crucible_neg_compile_test(neg_crucible_context_scope_leaves_its_body
   "no matching function for call to .crucible::CrucibleContext::with_compiled\\("
   "CompiledBody"
@@ -4817,39 +4817,35 @@ crucible_neg_compile_test(neg_crucible_context_unchecked_register_of_a_slot_id
   "neg_crucible_context_unchecked_register_of_a_slot_id\\.cpp:17:")
 crucible_neg_compile_test(neg_crucible_context_register_external_unread_refusal
   "ignoring return value of .*crucible::CompiledScope::register_external\\(crucible::SlotId, crucible::TensorData"
-  "neg_crucible_context_register_external_unread_refusal\\.cpp:17:")
+  "neg_crucible_context_register_external_unread_refusal\\.cpp:16:")
 
-# A key of a context opens each context, so only its holders mint one: the
-# Vigil, for its own context, and a test through mint_context_key.
-#   * neg_crucible_context_key_of_init_context and
-#     neg_crucible_context_key_of_foreground: mint_context_key takes the
-#     capability of a test, and no context of product code.
-#   * neg_crucible_context_key_proof_private: the proof of the brand has a
-#     private constructor, so no other code mints a key with mint_held_key.
-crucible_neg_compile_test(neg_crucible_context_key_of_init_context
-  "invalid initialization of reference of type .const foundation::effects::Test&. from expression of type .const foundation::effects::Init."
-  "neg_crucible_context_key_of_init_context\\.cpp:13:")
-crucible_neg_compile_test(neg_crucible_context_key_of_foreground
-  "invalid initialization of reference of type .const foundation::effects::Test&. from expression of type .const foundation::effects::ExecCtx<foundation::effects::ctx_cap::BrandedFg<crucible::Vigil>"
-  "neg_crucible_context_key_of_foreground\\.cpp:12:")
-crucible_neg_compile_test(neg_crucible_context_key_proof_private
-  "constexpr crucible::ContextKeyBrand::key_proof::key_proof\\(\\). is private within this context"
-  "neg_crucible_context_key_proof_private\\.cpp:11:")
-
-# The proof of the key of a context names the Vigil as a friend, so a body in a
-# member of the Vigil mints a second key.  The key is a local of the body, and
-# the gate of the compiled scope reads only the captures.  Such a body still
-# changes no mode of the context of the Vigil:
-#   * neg_vigil_second_context_key_changes_the_mode: the scope gives its
-#     context only for a read.
-#   * neg_vigil_second_context_key_reaches_the_context: the context is a
-#     private member of the replay state of the Vigil.
-crucible_neg_compile_test(neg_vigil_second_context_key_changes_the_mode
+# A context holds the key of its doors, and no door takes a key.  A door that
+# changes the mode or reads an address takes a mutable name of the context,
+# and in product code only the replay state of a Vigil holds one.
+#   * neg_crucible_context_key_brand_private: no code outside the context names
+#     the brand of its key.
+#   * neg_vigil_context_read_changes_the_mode and
+#     neg_vigil_context_read_gives_an_address: Vigil::context() gives the
+#     context only for a read of its state.
+#   * neg_vigil_scope_context_changes_the_mode: a body in a member of the Vigil
+#     that captures nothing gets the context from the scope only for a read.
+#   * neg_vigil_body_reaches_the_replay_context: the context is a private member
+#     of the replay state of the Vigil.
+crucible_neg_compile_test(neg_crucible_context_key_brand_private
+  "using crucible::CrucibleContext::key_brand = struct foundation::core::HolderKey<crucible::CrucibleContext>::brand. is private within this context"
+  "neg_crucible_context_key_brand_private\\.cpp:12:")
+crucible_neg_compile_test(neg_vigil_context_read_changes_the_mode
   "passing .const crucible::CrucibleContext. as .this. argument discards qualifiers"
-  "in call to .void crucible::CrucibleContext::deactivate\\(crucible::ContextKey&\\).")
-crucible_neg_compile_test(neg_vigil_second_context_key_reaches_the_context
+  "in call to .void crucible::CrucibleContext::deactivate\\(\\).")
+crucible_neg_compile_test(neg_vigil_context_read_gives_an_address
+  "passing .const crucible::CrucibleContext. as .this. argument discards qualifiers"
+  "crucible::CrucibleContext::read_output_address")
+crucible_neg_compile_test(neg_vigil_scope_context_changes_the_mode
+  "passing .const crucible::CrucibleContext. as .this. argument discards qualifiers"
+  "in call to .void crucible::CrucibleContext::deactivate\\(\\).")
+crucible_neg_compile_test(neg_vigil_body_reaches_the_replay_context
   "crucible::CrucibleContext crucible::Vigil::ReplayState::ctx_. is private within this context"
-  "neg_vigil_second_context_key_reaches_the_context\\.cpp:21:")
+  "neg_vigil_body_reaches_the_replay_context\\.cpp:17:")
 
 # The bytes of an external slot are in the pool only for the time of a body, and
 # the scope owns their blocks for that time, so no read reads ended memory.
@@ -4857,7 +4853,9 @@ crucible_neg_compile_test(neg_vigil_second_context_key_reaches_the_context
 #     move, so no name of one is in the body.
 #   * neg_crucible_context_external_blocks_of_temporary: the door lends a context
 #     that has a name.
-#   * neg_crucible_context_external_blocks_body_holds_the_context: the body holds
+#   * neg_crucible_context_external_blocks_body_holds_the_context: the body
+#     reaches no context, as the body of with_compiled.
+#   * neg_crucible_context_external_blocks_body_holds_a_view_slot: the body holds
 #     no reference to a class that can store a View.
 #   * neg_crucible_context_external_blocks_body_gives_a_view: the result of the
 #     body holds no View.
@@ -4872,9 +4870,13 @@ crucible_neg_compile_test(neg_crucible_context_external_blocks_named
   "use of deleted function .void crucible::CompiledScope::with_external_blocks\\("
   "with_external_blocks takes the blocks into its frame and gives them back")
 crucible_neg_compile_test(neg_crucible_context_external_blocks_of_temporary
-  "use of deleted function .void crucible::CrucibleContext::with_compiled\\(crucible::ContextKey&, Body&&\\) &&"
+  "use of deleted function .void crucible::CrucibleContext::with_compiled\\(Body&&\\) &&"
   "a temporary context releases its pool at the end of the statement")
 crucible_neg_compile_test(neg_crucible_context_external_blocks_body_holds_the_context
+  "no matching function for call to .crucible::CompiledScope::with_external_blocks\\("
+  "ExternalScopeBody"
+  "ReachesNoLoanKey")
+crucible_neg_compile_test(neg_crucible_context_external_blocks_body_holds_a_view_slot
   "no matching function for call to .crucible::CompiledScope::with_external_blocks\\("
   "ExternalScopeBody"
   "StoresNoBorrowOutside")

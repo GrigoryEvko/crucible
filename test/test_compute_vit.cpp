@@ -202,8 +202,7 @@ int main() {
                    static_cast<unsigned long>(plan.pool_bytes), plan.num_slots(), plan.num_external);
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
 
     Reference reference;
@@ -238,11 +237,10 @@ int main() {
     };
     // The body gives the answer alone: a result of a body of the scope holds no
     // owner of bytes, so the blocks end in the body after the scope.
-    const auto replayed =
-        ctx.with_compiled(context_key, [&weight_blocks, &replay_iterations](CompiledScope& scope) noexcept {
-            auto [answer, held] = scope.with_external_blocks(std::move(weight_blocks), replay_iterations);
-            return answer.is_ok() && held.blocks.size() == 12;
-        });
+    const auto replayed = ctx.with_compiled([&weight_blocks, &replay_iterations](CompiledScope& scope) noexcept {
+        auto [answer, held] = scope.with_external_blocks(std::move(weight_blocks), replay_iterations);
+        return answer.is_ok() && held.blocks.size() == 12;
+    });
     CRUCIBLE_TEST_ASSERT(kTest, replayed == ::fixy::some(true));
 
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 50);

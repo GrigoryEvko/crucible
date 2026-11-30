@@ -27,29 +27,63 @@ static_assert(!ForeignViewLicence<foreign_block_stays const> && !ForeignViewLice
               && !ForeignViewLicence<OwnLicence> && !ForeignViewLicence<int>);
 static_assert(std::is_final_v<foreign_block_stays>);
 
-// The gate of the body of the compiled scope and of a scope of external slots.
+// The gate of the body of the compiled scope and of a scope of external slots,
+// for a brand of this check in the place of the private brand of the key of a
+// context.
+struct CheckBrand final {};
 using EmptyBody = decltype([](CompiledScope&) noexcept {});
 using CountBody = decltype([](CompiledScope const& scope) noexcept { return scope.context().compiled_iterations(); });
 using ThrowingBody = decltype([](CompiledScope&) {});
 using PoolBody = decltype([](CompiledScope& scope) noexcept -> const PoolAllocator& { return scope.context().pool(); });
 using AddressBody = decltype([](CompiledScope& scope) noexcept { return scope.output_ptr(OutputPosition{0}); });
 struct KeyBody {
-    ContextKey& key;
+    ::foundation::core::LoanKey<CheckBrand>& key;
     void operator()(CompiledScope& /*scope*/) const noexcept {}
 };
-static_assert(CompiledBody<EmptyBody>);
-static_assert(CompiledBody<EmptyBody&>);
-static_assert(CompiledBody<CountBody>);
-static_assert(!CompiledBody<ThrowingBody>, "a body of a scope must not throw past the drop of its slots");
-static_assert(!CompiledBody<PoolBody>, "a result must hold no borrow of the context");
-static_assert(!CompiledBody<AddressBody>, "an address of a slot leaves the replay only through a keyed door");
-static_assert(!CompiledBody<KeyBody>, "a body that holds a key of a context could change the mode of a context");
-static_assert(ExternalScopeBody<EmptyBody> && !ExternalScopeBody<KeyBody>);
+static_assert(CompiledBody<EmptyBody, CheckBrand>);
+static_assert(CompiledBody<EmptyBody&, CheckBrand>);
+static_assert(CompiledBody<CountBody, CheckBrand>);
+static_assert(!CompiledBody<ThrowingBody, CheckBrand>, "a body of a scope must not throw past the drop of its slots");
+static_assert(!CompiledBody<PoolBody, CheckBrand>, "a result must hold no borrow of the context");
+static_assert(!CompiledBody<AddressBody, CheckBrand>,
+              "an address of a slot leaves the replay only through the address doors of a mutable context");
+static_assert(!CompiledBody<KeyBody, CheckBrand>, "a body that reaches a key of the brand reaches a context");
+static_assert(ExternalScopeBody<EmptyBody, CheckBrand> && !ExternalScopeBody<KeyBody, CheckBrand>);
 static_assert(std::is_same_v<ExternalAnswer<EmptyBody>, ::fixy::Result<::fixy::Unit, ViewRefusal>>);
 static_assert(std::is_same_v<CompiledAnswer<CountBody>, ::fixy::Option<uint64_t>>);
 
+// The door of the compiled scope, with the private brand of the key of the
+// context (the key of a context).  A body that reaches a context, also a
+// second one or one by a reference to const, and a body that reaches an
+// erased object open no scope.
+// The decltype of the call needs no complete answer, so the check reads no Option and no open template behind it.
+template <class Body>
+concept OpensScope = requires(CrucibleContext& context, Body&& body) {
+    sizeof(decltype(context.with_compiled(static_cast<Body&&>(body)))*);
+};
+struct ContextBody {
+    CrucibleContext const& context;
+    void operator()(CompiledScope& /*scope*/) const noexcept {}
+};
+struct ErasedBody {
+    ::foundation::core::ErasedAddress hidden{};
+    void operator()(CompiledScope& /*scope*/) const noexcept {}
+};
+static_assert(OpensScope<EmptyBody> && OpensScope<CountBody> && OpensScope<KeyBody>);
+static_assert(!OpensScope<ContextBody>, "a body that reaches a context could change its mode or open a second scope");
+static_assert(!OpensScope<ErasedBody>, "an erased object hides a context from the walk of the gate");
+
+// Only a mutable name of a context reads an address of a slot.
+template <class Context>
+concept ReadsAddress = requires(Context&& context) {
+    static_cast<Context&&>(context).read_output_address(OutputPosition{0});
+    static_cast<Context&&>(context).read_input_address(InputPosition{0});
+};
+static_assert(ReadsAddress<CrucibleContext&>);
+static_assert(!ReadsAddress<CrucibleContext const&> && !ReadsAddress<CrucibleContext&&>);
+
 // The scope does not copy or move, and the key of a context costs no byte.
 static_assert(!std::is_copy_constructible_v<CompiledScope> && !std::is_move_constructible_v<CompiledScope>);
-static_assert(std::is_empty_v<ContextKey> && ::foundation::core::HeldKeyBrand<ContextKeyBrand>);
+static_assert(std::is_empty_v<::foundation::core::HolderKey<CrucibleContext>>);
 
 }  // namespace crucible

@@ -150,22 +150,21 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
 // compiled scope holds the walk of the region.  No address leaves the scope,
 // so the body keeps the last address from the optimizer and gives the last
 // status back.
-ReplayStatus walk_context(CrucibleContext& ctx, crucible::ContextKey& key, ::fixy::View<const TraceEntry> ops) {
+ReplayStatus walk_context(CrucibleContext& ctx, ::fixy::View<const TraceEntry> ops) {
     return ctx
-        .with_compiled(key,
-                       [ops](crucible::CompiledScope& scope) noexcept {
-                           ReplayStatus last = ReplayStatus::MATCH;
-                           ::fixy::Option<::fixy::RunAddress> last_ptr{::fixy::none};
-                           for (const TraceEntry& op : ops) {
-                               const crucible::ReplayStep s = scope.advance(op.schema_hash, op.shape_hash);
-                               for (const crucible::MatchedOp& matched : scope.matched_op(s))
-                                   last_ptr = scope.output_address(matched, crucible::OutputPosition{0});
-                               bench::do_not_optimize(s);
-                               last = s.status();
-                           }
-                           bench::do_not_optimize(last_ptr);
-                           return last;
-                       })
+        .with_compiled([ops](crucible::CompiledScope& scope) noexcept {
+            ReplayStatus last = ReplayStatus::MATCH;
+            ::fixy::Option<::fixy::RunAddress> last_ptr{::fixy::none};
+            for (const TraceEntry& op : ops) {
+                const crucible::ReplayStep s = scope.advance(op.schema_hash, op.shape_hash);
+                for (const crucible::MatchedOp& matched : scope.matched_op(s))
+                    last_ptr = scope.output_address(matched, crucible::OutputPosition{0});
+                bench::do_not_optimize(s);
+                last = s.status();
+            }
+            bench::do_not_optimize(last_ptr);
+            return last;
+        })
         .expect("the bench activates the context first");
 }
 
@@ -193,12 +192,11 @@ int main() {
         BenchRegion br{n};
         const ::foundation::effects::Test test = ::foundation::effects::testing::test();
         CrucibleContext engine_owner{test.alloc};
-        auto context_key = crucible::mint_context_key(test);
-        (void)engine_owner.activate(context_key, *br.region);
+        (void)engine_owner.activate(*br.region);
         ReplayEngine& engine = engine_owner.engine(test);
 
         CrucibleContext ctx{test.alloc};
-        (void)ctx.activate(context_key, *br.region);
+        (void)ctx.activate(*br.region);
 
         // The ops of the region, which each walk reads.
         const ::fixy::View<const TraceEntry> region_ops = br.region->ops.view();
@@ -221,7 +219,7 @@ int main() {
                               bench::do_not_optimize(p);
                           }));
         bench::add_report(reports, bench::run(label4, [&] {
-                              auto p = walk_context(ctx, context_key, region_ops);
+                              auto p = walk_context(ctx, region_ops);
                               bench::do_not_optimize(p);
                           }));
     }

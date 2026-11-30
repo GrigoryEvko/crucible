@@ -555,8 +555,7 @@ int main() {
     bench::add_report(reports, [&] {
         BenchRegion br{SCHEMA.view(), SHAPE.view()};
         CrucibleContext engine_owner{br.test.alloc};
-        auto context_key = crucible::mint_context_key(br.test);
-        (void)engine_owner.activate(context_key, *br.region);
+        (void)engine_owner.activate(*br.region);
         ReplayEngine& engine = engine_owner.engine(br.test);
         auto av = engine.mint_active_view(kVigilForeground);
 
@@ -576,8 +575,7 @@ int main() {
     bench::add_report(reports, [&] {
         BenchRegion br{SCHEMA.view(), SHAPE.view()};
         CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-        auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-        (void)ctx.activate(context_key, *br.region);
+        (void)ctx.activate(*br.region);
 
         // Each op opens one compiled scope, as a dispatch of the Vigil does.  The
         // body gives the step to the sink, as the row of the engine does, and the
@@ -587,17 +585,16 @@ int main() {
         OpSlot slot = ::fixy::index<0>();
         auto r = bench::run("CrucibleContext::advance (cyclic, 8 ops)", [&] {
             bench::do_not_optimize(ctx);
-            const bool is_replayed = ctx.with_compiled(context_key,
-                                                       [schema = SCHEMA.at(slot), shape = SHAPE.at(slot)](
+            const bool is_replayed = ctx.with_compiled([schema = SCHEMA.at(slot), shape = SHAPE.at(slot)](
                                                            crucible::CompiledScope& scope) noexcept {
-                                                           auto step = scope.advance(schema, shape);
-                                                           bench::do_not_optimize(step);
-                                                       })
+                                            auto step = scope.advance(schema, shape);
+                                            bench::do_not_optimize(step);
+                                        })
                                          .is_some();
             bench::do_not_optimize(is_replayed);
             slot = next_in_cycle(slot);
         });
-        ctx.deactivate(context_key);
+        ctx.deactivate();
         return r;
     }());
 
@@ -612,25 +609,23 @@ int main() {
         }
         BenchRegion br{big_sch.view(), big_shp.view()};
         CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-        auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-        (void)ctx.activate(context_key, *br.region);
+        (void)ctx.activate(*br.region);
 
         // Each op opens one compiled scope, and the body sinks the step, as in
         // the row of 8 ops.
         BigSlot slot = ::fixy::index<0>();
         auto r = bench::run("CrucibleContext::advance (cyclic, 32 ops)", [&] {
             bench::do_not_optimize(ctx);
-            const bool is_replayed = ctx.with_compiled(context_key,
-                                                       [schema = big_sch.at(slot), shape = big_shp.at(slot)](
+            const bool is_replayed = ctx.with_compiled([schema = big_sch.at(slot), shape = big_shp.at(slot)](
                                                            crucible::CompiledScope& scope) noexcept {
-                                                           auto step = scope.advance(schema, shape);
-                                                           bench::do_not_optimize(step);
-                                                       })
+                                            auto step = scope.advance(schema, shape);
+                                            bench::do_not_optimize(step);
+                                        })
                                          .is_some();
             bench::do_not_optimize(is_replayed);
             slot = next_in_cycle(slot);
         });
-        ctx.deactivate(context_key);
+        ctx.deactivate();
         return r;
     }());
 

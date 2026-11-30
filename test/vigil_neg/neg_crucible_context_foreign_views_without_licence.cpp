@@ -8,8 +8,7 @@
 int main() {
     auto const test = ::foundation::effects::testing::test();
     crucible::CrucibleContext ctx{test.alloc};
-    auto context_key = crucible::mint_context_key(test);
-    auto given = ctx.with_compiled(context_key, [](crucible::CompiledScope& scope) noexcept {
+    auto given = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
         scope.with_foreign_views(::fixy::HeapArray<crucible::ForeignView>{}, [](crucible::CompiledScope&) noexcept {});
     });
     static_cast<void>(given);

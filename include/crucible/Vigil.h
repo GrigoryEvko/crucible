@@ -54,7 +54,6 @@
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Keyed.h>
-#include <foundation/core/KeyedMint.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
@@ -305,8 +304,8 @@ public:
         //
         // The gate returns the context of this Vigil's claim, which the record
         // path takes.  It is the one check of the thread on each path of the
-        // dispatch: the replay below takes the key of the context, which this
-        // Vigil holds, and checks the thread no second time.
+        // dispatch: the replay below opens the context, which this Vigil
+        // holds, and checks the thread no second time.
         const VigilFgCtx fg = assert_producer_thread_();
         const TraceRing::Entry& entry = op.entry();
 
@@ -319,7 +318,7 @@ public:
         // the advance runs only in the compiled mode.  The body advances, binds
         // the reads of the external slots, and gives the step back.  The binds
         // of the data slots and the divergence run after it: they write this
-        // Vigil, which holds the key of the context, and no body reaches the key.
+        // Vigil, which holds the context, and no body reaches the context.
         const SchemaHash schema_hash = entry.schema_hash;
         const ShapeHash shape_hash = entry.shape_hash;
         ::fixy::Option<ReplayStep> replayed = replay_.with_compiled(
@@ -1057,7 +1056,7 @@ private:
     // The advance and the binds run in one compiled scope of the context, so
     // one test of the mode serves them.  The body of the scope reaches the data
     // slots of this Vigil and no other part of it, because this Vigil holds the
-    // key of the context.  A DIVERGED step binds nothing.
+    // context.  A DIVERGED step binds nothing.
     [[nodiscard]] CRUCIBLE_INLINE static ReplayStep replay_op_(CompiledScope& scope, SchemaHash schema_hash,
                                                                ShapeHash shape_hash, const ValidatedOp& op,
                                                                BoundScalars& bound) {
@@ -1658,11 +1657,12 @@ private:
     // doors of a replay, the activation and the switch, refuse such a region.
     // The check runs once for each activation or switch, never for each op.
     //
-    // The key of the context (the key of a context of crucible/CrucibleContext.h)
-    // is a private member beside the context, so a change of the mode costs no
-    // instruction to reach it.  A key of the brand opens each context, and it
-    // does not prove which one.  So the Vigil reaches a door that takes the key
-    // only through this class, with its own key and its own context.
+    // The context holds its own key (the key of a context of
+    // crucible/CrucibleContext.h), and its doors take no key.  A door that
+    // changes the mode or reads an address takes a mutable name of the
+    // context, and this class holds the one mutable name of the context of the
+    // Vigil.  context() gives a const name, which reads only the state.  So the
+    // Vigil reaches a door that changes the mode only through this class.
     class ReplayState {
     public:
         // The context allocates the pool of each region that it activates,
@@ -1678,7 +1678,7 @@ private:
         // region has no memory plan, or when its numerics are not the
         // numerics of the run.  Returns true when the context replays.
         [[nodiscard]] bool activate(const RegionNode& region) {
-            if (!(region.numerics == numerics_) || !ctx_.activate(key_, region)) {
+            if (!(region.numerics == numerics_) || !ctx_.activate(region)) {
                 deactivate();
                 return false;
             }
@@ -1689,7 +1689,7 @@ private:
         // Records from the next op.
         void deactivate() {
             if (!ctx_.is_compiled()) return;
-            ctx_.deactivate(key_);
+            ctx_.deactivate();
             mode_.publish_recording_after_divergence(mode_writer_);
         }
 
@@ -1698,7 +1698,7 @@ private:
         // false, and the context stays on its region.
         [[nodiscard]] bool switch_region(const RegionNode& alt, uint32_t div_pos) {
             if (!(alt.numerics == numerics_)) return false;
-            return ctx_.switch_region(key_, alt, div_pos);
+            return ctx_.switch_region(alt, div_pos);
         }
 
         // The numerics of the run become numerics.  A region that replays
@@ -1708,37 +1708,34 @@ private:
         bool change_numerics(NumericsHash numerics) {
             numerics_ = numerics;
             if (!ctx_.is_compiled()) return false;
-            ctx_.deactivate_on_divergence(key_);
+            ctx_.deactivate_on_divergence();
             mode_.publish_recording_after_divergence(mode_writer_);
             return true;
         }
 
         // Lends the compiled scope of the context to body while the context
-        // replays, with the key of the context, and gives no value while it
-        // records (CrucibleContext::with_compiled).  The gate of the door
-        // refuses a body that reaches the key, so a body that names this class
-        // or the Vigil does not compile.
+        // replays, and gives no value while it records
+        // (CrucibleContext::with_compiled).  The gate of the door refuses a
+        // body that reaches the context, so a body that names this class or
+        // the Vigil does not compile.
+        // The door of the context states the gate, so this private forward states none.
         template <class Body>
-            requires CompiledBody<Body>
         [[nodiscard]] CRUCIBLE_INLINE CompiledAnswer<Body> with_compiled(Body&& body) noexcept {
-            return ctx_.with_compiled(key_, static_cast<Body&&>(body));
+            return ctx_.with_compiled(static_cast<Body&&>(body));
         }
 
-        // The addresses of the slots of the matched op for the vessel, with the
-        // key of the context (CrucibleContext::read_output_address).
+        // The addresses of the slots of the matched op for the vessel
+        // (CrucibleContext::read_output_address), through the mutable name of
+        // the context.
         [[nodiscard]] SlotAddress read_output_address(OutputPosition position) noexcept {
-            return ctx_.read_output_address(key_, position);
+            return ctx_.read_output_address(position);
         }
         [[nodiscard]] SlotAddress read_input_address(InputPosition position) noexcept {
-            return ctx_.read_input_address(key_, position);
+            return ctx_.read_input_address(position);
         }
 
     private:
         CrucibleContext ctx_;
-        // The one key of ctx_ (the key of a context).  The key is empty, so it
-        // takes no byte.
-        [[no_unique_address]] ContextKey key_{
-            ::foundation::core::mint_held_key<ContextKeyBrand>(ContextKeyBrand::key_proof{})};
         NumericsHash numerics_{};
         // The one writer of the mode cell.  The producer thread holds it, so
         // only the producer thread publishes a mode.  It stands before the

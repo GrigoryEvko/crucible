@@ -34,8 +34,8 @@
 // Complexity: the cost of the maker.
 //
 // Held key
-//   A class that holds a keyed owner as a member, such as the replay context of
-//   a Vigil, names the brand of the owner in the type of the member.  No class
+//   A class that holds a keyed owner as a member names the brand of the owner
+//   in the type of the member.  No class
 //   names a fresh brand, so the brand of such an owner is a named class, and a
 //   key of it comes from mint_held_key:
 //     key_{mint_held_key<HeldBrand>(HeldBrand::key_proof{})}

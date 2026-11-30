@@ -89,8 +89,7 @@
 //     key as a class argument, and their doors take the key from the caller
 //     (foundation/core/Array.h, foundation/core/FixedHeapArray.h).
 //   - mint_held_key of foundation/core/KeyedMint.h gives a key of a held
-//     brand to the class that builds its proof.  The replay context of a
-//     Vigil holds such a key beside its state, and its door takes the key.
+//     brand to the class that builds its proof.
 //   - A root door mints a key of a named brand.  Such a key opens no holder,
 //     because the brand of the key of a holder is private.
 //

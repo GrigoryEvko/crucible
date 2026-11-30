@@ -314,8 +314,7 @@ int main() {
                    static_cast<unsigned long>(plan.pool_bytes), plan.num_slots(), plan.num_external);
 
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    auto context_key = crucible::mint_context_key(::foundation::effects::testing::test());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(context_key, *region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
 
     // The blocks of the external slots are in the scope for the time of the
@@ -348,7 +347,7 @@ int main() {
                           .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(test.alloc, windows.view())};
     // The scope gives the blocks back into their list, and the body gives the
     // answer alone: a result of a body of the scope holds no owner of bytes.
-    const auto replayed = ctx.with_compiled(context_key, [&blocks, &replay_iterations](CompiledScope& scope) noexcept {
+    const auto replayed = ctx.with_compiled([&blocks, &replay_iterations](CompiledScope& scope) noexcept {
         auto [answer, held] = scope.with_external_blocks(std::move(blocks), replay_iterations);
         blocks = std::move(held);
         return answer.is_ok();
