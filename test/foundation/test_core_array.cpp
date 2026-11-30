@@ -635,6 +635,44 @@ void test_get_reads_below_the_count() {
     CRUCIBLE_TEST_ASSERT(kTest, empty.get(0).is_none());
 }
 
+// get gives a Ref of the element below the count, and no value at or past the
+// count, for the View and the ViewMut of the frame of a holder, for the View
+// of its read door, and for a FixedArray.  The holder keeps the writes of each
+// frame.
+void test_get_reads_below_the_count_in_a_holder() {
+    auto numbers =
+        ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 4>, FixedArray<int, 4>{4, 8, 15, 16});
+    numbers.with_mut([](auto run) noexcept {
+        View<int const> const elements = run.view();
+        CRUCIBLE_TEST_ASSERT(kTest, *elements.get(2).expect("the position is below the count") == 15);
+        CRUCIBLE_TEST_ASSERT(kTest, elements.get(4).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, elements.get(~std::size_t{0}).is_none());
+        auto first = run.get_mut(0).expect("the position is below the count");
+        *first = 5;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, numbers.read(index<0>()) == 5);
+
+    numbers.with_view([](View<int const, 4> fixed_view) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, *fixed_view.get(3).expect("the position is below the count") == 16);
+        CRUCIBLE_TEST_ASSERT(kTest, fixed_view.get(4).is_none());
+    });
+
+    numbers.with_mut([](auto run) noexcept {
+        auto second = run.get_mut(1).expect("the position is below the count");
+        *second = 9;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, numbers.read(index<1>()) == 9 && numbers.read(std::size_t{4}).is_none());
+
+    // A Ref from get of a FixedArray reaches the element of the array.  Each
+    // call of get has a fresh brand, and same_object accepts two brands.
+    FixedArray<int, 4> const plain{4, 8, 15, 16};
+    CRUCIBLE_TEST_ASSERT(kTest, *plain.get(1).expect("the position is below the count") == 8);
+    CRUCIBLE_TEST_ASSERT(kTest, plain.get(4).is_none());
+    auto const third = plain.get(2).expect("the position is below the count");
+    CRUCIBLE_TEST_ASSERT(
+        kTest, ::foundation::core::same_object(third, plain.get(2).expect("the position is below the count")));
+}
+
 void test_fixed_array_of_a_type_with_no_default() {
     FixedArray<NoDefault, 3> const values{NoDefault{1}, NoDefault{2}, NoDefault{3}};
     int total = 0;
@@ -717,6 +755,7 @@ int main() {
     test_prefix_up_to_is_total();
     test_erase_brand_keeps_the_run();
     test_get_reads_below_the_count();
+    test_get_reads_below_the_count_in_a_holder();
     test_fixed_array_of_a_type_with_no_default();
     test_fixed_array_view_of_a_static_is_constant();
     test_fixed_array_agrees_with_std_array();

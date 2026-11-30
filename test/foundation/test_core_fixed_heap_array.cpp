@@ -84,6 +84,40 @@ void test_doors_write_in_place() {
     CRUCIBLE_FATAL_INVARIANT(words.at(index<0>()) == 10 && words.at(index<3>()) == 13);
 }
 
+// The doors of a holder of a FixedHeapArray write in place: the element of the
+// element door and the run of the frame door lie at the elements that the read
+// door lends.  No View of a holder lives outside its read door, so the test
+// compares the addresses of the elements.
+void test_holder_doors_write_in_place() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    auto words = ::foundation::core::mint_keyed(::foundation::core::fixed_heap_array_owner<std::uint64_t, 4>, alloc,
+                                                std::uint64_t{1});
+    ::foundation::core::Address const first =
+        words.with_view([](::foundation::core::View<std::uint64_t const, 4> run) noexcept {
+            return ::foundation::core::address_of(::foundation::core::to(run.at(index<0>())));
+        });
+    ::foundation::core::Address const third =
+        words.with_view([](::foundation::core::View<std::uint64_t const, 4> run) noexcept {
+            return ::foundation::core::address_of(::foundation::core::to(run.at(index<2>())));
+        });
+    bool const is_element_in_place = words.with_element(index<2>(), [third](std::uint64_t& word) noexcept {
+        word |= 16;
+        return ::foundation::core::address_of(::foundation::core::to(word)) == third;
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_element_in_place && words.read(index<2>()) == 17);
+
+    bool const is_run_in_place = words.with_mut([first](auto run) noexcept {
+        static_assert(decltype(run)::extent == 4);
+        std::uint64_t next = 10;
+        for (std::uint64_t& word : run) {
+            word = next++;
+        }
+        return ::foundation::core::address_of(::foundation::core::to(run.view().at(index<0>()))) == first;
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_run_in_place);
+    CRUCIBLE_FATAL_INVARIANT(words.read(index<0>()) == 10 && words.read(index<3>()) == 13);
+}
+
 // The element door of an array with no key gives an element that a body reads,
 // and an element that two threads can write at the same time.
 void test_element_door_with_no_key() {
@@ -212,6 +246,7 @@ void test_large_ring() {
 int main() {
     test_fill_and_reads();
     test_doors_write_in_place();
+    test_holder_doors_write_in_place();
     test_element_door_with_no_key();
     test_value_doors();
     test_keyed_maker();

@@ -175,6 +175,52 @@ void test_keyed_array() {
     CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(target.view(), array.view()));
 }
 
+// A holder of a FixedArray of initial values lends its run in place.  The body
+// writes the elements of the array itself, and a body that gives a value gives
+// it alone.  The door copies no element: the address of the first element in
+// the body is the address of the first element that the read door lends.  The
+// element door writes one element in place.  A copy between the frames of two
+// holders of two mint calls takes the memcpy of the alias proof.
+void test_fixed_array_holder() {
+    auto holder =
+        ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 4>, FixedArray<int, 4>{1, 2, 3, 4});
+    holder.with_mut([](auto out) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, out.size() == 4);
+        for (int& element : out) {
+            element *= 10;
+        }
+    });
+    int const total = holder.with_mut([](auto out) noexcept { return sum_of(out); });
+    int const read_total = holder.with_view([](View<int const, 4> run) noexcept { return sum_of(run); });
+    CRUCIBLE_TEST_ASSERT(kTest, total == 100 && read_total == 100);
+    ::foundation::core::Address const first = holder.with_view([](View<int const, 4> run) noexcept {
+        return ::foundation::core::address_of(::foundation::core::to(run.at(::foundation::core::index<0>())));
+    });
+    bool const is_in_place = holder.with_mut([first](auto out) noexcept {
+        return ::foundation::core::address_of(::foundation::core::to(out.view().at(::foundation::core::index<0>())))
+            == first;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_in_place);
+
+    int const third = holder.with_element(::foundation::core::index<2>(), [](int& element) noexcept {
+        element += 1;
+        return element;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, third == 31 && holder.read(::foundation::core::index<2>()) == 31);
+
+    auto target = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 4>);
+    holder.with_mut([&target](auto source_view) noexcept {
+        target.with_mut([&source_view](auto target_view) noexcept {
+            static_assert(
+                ::foundation::core::DisjointInput<decltype(source_view), typename decltype(target_view)::brand_type>);
+            ::foundation::core::copy(std::move(target_view), source_view).expect("the two runs have one count");
+        });
+    });
+    for (::foundation::core::Index<4> const position : holder.indices()) {
+        CRUCIBLE_TEST_ASSERT(kTest, target.read(position) == holder.read(position));
+    }
+}
+
 // A HeapArray gives its storage to the frame, so the name that the caller
 // moved from holds no element while the body runs.
 void test_heap_array() {
@@ -1035,6 +1081,7 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, pair_total == 7 && calls == 1);
     test_fixed_array();
     test_keyed_array();
+    test_fixed_array_holder();
     test_heap_array();
     test_masked_array();
     test_fixed_list();
