@@ -6794,6 +6794,12 @@ tree walk_shapes(tree* node_pointer, int* walk_subtrees, void* data) {
 // The rule brand-reentry at the end of the unit: a call with a branded
 // argument whose callee can reach the caller again.  Complexity: one search
 // of the call graph for each branded call, O(V + E) each.
+// Open route: a function template whose generic parameter takes the key of a
+// map that its body mints calls itself with that key.  The call makes a second
+// instance, a different function in the graph, and a mint that depends on no
+// template parameter gives the two instances one brand.  In the second
+// instance a template argument gives the brand, so it is bound there, and the
+// rule gives no finding for the two instances.
 void report_reentries() {
     for (const BrandedCall& call : call_graph.branded_calls) {
         std::unordered_set<int> seen;
