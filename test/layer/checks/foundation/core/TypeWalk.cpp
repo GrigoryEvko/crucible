@@ -8,6 +8,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Branded.h>
 #include <foundation/core/BumpArena.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DataAddress.h>
 #include <foundation/core/Frame.h>
@@ -845,6 +846,94 @@ static_assert(first_scope_disagreement() == ^^EachVerdictAgrees,
     return 0;
 }
 static_assert(first_lost_scope_verdict() == 0);
+
+// The gate of a CallRef callable on the engine (HoldsScopeBrand of
+// foundation/core/CallRef.h).  The old walk stands here as an oracle, with the
+// lists of the base: it reads the core of each type one time, the type
+// arguments of each class, and the bases and the members of each complete
+// local class.  The engine form gives its verdict for each type of a corpus of
+// closures and local classes.
+[[nodiscard]] consteval bool old_holds_scope_brand(std::meta::info root) {
+    namespace refl = ::foundation::reflect;
+    refl::TypeNodeList pending;
+    pending.push_back(refl::TypeNode{root});
+    for (std::size_t next = 0; next < pending.size(); ++next) {
+        std::meta::info const bare = scope_brand_core_(pending.begin()[next].type);
+        if (!std::meta::is_class_type(bare)) continue;
+        bool is_read = false;
+        for (std::size_t index = 0; index < next; ++index) {
+            is_read = is_read || scope_brand_core_(pending.begin()[index].type) == bare;
+        }
+        if (is_read) continue;
+        if (!std::meta::has_identifier(bare) && is_scope_brand_(bare)) return true;
+        if (std::meta::has_template_arguments(bare)) {
+            std::size_t const count = template_argument_count(bare);
+            for (std::size_t index = 0; index < count; ++index) {
+                std::meta::info const argument = template_argument_at(bare, index);
+                if (std::meta::is_type(argument)) pending.push_back(refl::TypeNode{argument});
+            }
+        }
+        if (!std::meta::is_complete_type(bare) || !is_local_class_(bare)) continue;
+        for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{bare, true})) {
+            pending.push_back(part);
+        }
+    }
+    return false;
+}
+
+// The first type of the corpus on which the gate and its oracle disagree, or
+// EachVerdictAgrees.
+[[nodiscard]] consteval std::meta::info first_hold_disagreement(std::meta::info types) {
+    std::meta::info const listed = std::meta::dealias(types);
+    std::size_t const count = template_argument_count(listed);
+    for (std::size_t index = 0; index < count; ++index) {
+        std::meta::info const type = std::meta::dealias(template_argument_at(listed, index));
+        if (holds_scope_brand_(type) != old_holds_scope_brand(type)) return type;
+    }
+    return ^^EachVerdictAgrees;
+}
+
+// The corpus: closures that capture a scope brand by value and by reference,
+// and a closure of a closure, each a local class whose members the walk reads,
+// a local class that reaches itself, and shapes that hold no brand.  The rule
+// brand-escape refuses a local class with a member of a fresh or a scope
+// brand, so no such class stands here.  The result is the first disagreement,
+// or the type of the first verdict of the oracle that does not hold.
+[[nodiscard]] consteval std::meta::info first_scope_hold_disagreement() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    using Fresh = CRUCIBLE_FRESH_BRAND;
+    Scope scope{};
+    int value = 0;
+    auto holds_value = [scope]() noexcept { static_cast<void>(scope); };
+    auto holds_reference = [&scope]() noexcept { static_cast<void>(scope); };
+    auto holds_int = [&value]() noexcept { return value; };
+    auto holds_closure = [&holds_reference]() noexcept { holds_reference(); };
+    static_cast<void>(holds_value);
+    static_cast<void>(holds_int);
+    static_cast<void>(holds_closure);
+    struct HoldsNoBrand {
+        int count = 0;
+    };
+    struct ReachesItself {
+        Option<Ref<ReachesItself, CheckBrand>> next{};
+    };
+    using HoldCorpus =
+        BrandCorpus<decltype(holds_value), decltype(holds_reference), decltype(holds_int), decltype(holds_closure),
+                    HoldsNoBrand, ReachesItself, Scope, Scope const*, Scope[2], WrapsBrand<Scope, 0>, Holds<Fresh>,
+                    Ref<int, Scope>, Fresh, NamedMarkedCall, Holds<NamedMarkedCall>, int, void (*)() noexcept>;
+    if (!old_holds_scope_brand(^^decltype(holds_value)) || !old_holds_scope_brand(^^decltype(holds_closure))) {
+        return ^^decltype(holds_value);
+    }
+    if (!old_holds_scope_brand(^^Scope const*) || old_holds_scope_brand(^^decltype(holds_int))) {
+        return ^^decltype(holds_int);
+    }
+    if (old_holds_scope_brand(^^ReachesItself) || old_holds_scope_brand(^^Holds<NamedMarkedCall>)) {
+        return ^^ReachesItself;
+    }
+    return first_hold_disagreement(^^HoldCorpus);
+}
+static_assert(first_scope_hold_disagreement() == ^^EachVerdictAgrees,
+              std::meta::display_string_of(first_scope_hold_disagreement()));
 
 // The key of one brand.  The statement walks of foundation/core/Choice.h keep
 // their verdict under the key class, and walk_statement reads the full type.

@@ -60,7 +60,10 @@
 //     its template arguments only.  The walk goes through references,
 //     pointers and arrays.  It has no depth limit, so no brand is too deep
 //     for it.  It reads each class one time, so it ends on a local class
-//     that points to itself.
+//     that points to itself.  It is a predicate of the walk engine of
+//     foundation/core/TypeWalk.h, so it takes at most 512 types from one
+//     root, and a root that reaches more stops the build, as a local class
+//     whose state reflection does not show does.
 //
 // The gates of the shape are the builtins of the compiler.  The gate of the
 // scope brand reads the type by reflection.
@@ -100,44 +103,46 @@ namespace detail {
     return false;
 }
 
-// True when type holds a scope brand at a step of the walk of the gate
-// (scope brand).  A scope brand is the closure type of CRUCIBLE_SCOPE_BRAND,
-// which has no name.  The walk keeps a list of the types that it must read,
-// and a list of each class that it read, so it reads each class one time.
-// Each loop reads its list of reflection one time and indexes that copy.  A
-// class with no name asks the one rule of a scope brand (is_scope_brand_ of
-// foundation/core/TypeParts.h).  Complexity: the template arguments of each class,
-// and the members and bases of each local class, times the scan of the list
-// of read classes, at compile time only.
-[[nodiscard]] consteval bool holds_scope_brand_(std::meta::info type) {
-    std::meta::access_context const context = std::meta::access_context::unchecked();
-    std::vector<std::meta::info> pending{type};
-    std::vector<std::meta::info> read;
-    while (!pending.empty()) {
-        std::meta::info const bare = scope_brand_core_(pending.back());
-        pending.pop_back();
-        if (!std::meta::is_class_type(bare)) continue;
-        bool is_read = false;
-        for (std::size_t index = 0; index < read.size() && !is_read; ++index)
-            is_read = read[index] == bare;
-        if (is_read) continue;
-        read.push_back(bare);
-        if (!std::meta::has_identifier(bare) && is_scope_brand_(bare)) return true;
-        if (std::meta::has_template_arguments(bare)) {
-            std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(bare);
-            for (std::size_t index = 0; index < arguments.size(); ++index) {
-                if (std::meta::is_type(arguments[index])) pending.push_back(arguments[index]);
+// The predicate "a value of the type holds a scope brand" (scope brand), on
+// the walk engine of foundation/core/TypeWalk.h.  A hit is a class with no
+// name that is a scope brand or names one (is_scope_brand_ of
+// foundation/core/TypeParts.h).  A class lists the core of each type argument
+// (scope_brand_core_), and a complete local class lists the core of each base
+// and each member, from the one step of foundation/reflect/TypeComponents.h.
+// The walk names each type, and it asks a class whether it is complete only
+// when it reads the class.  A local class whose state reflection does not show
+// stops the build at the door of the engine.  Complexity: the template
+// arguments of each class, and the members and bases of each local class.
+struct HoldsScopeBrand {
+    // Lists the core of the type in the region.
+    static consteval void push_core_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
+        walk.push_named(scope_brand_core_(type), region);
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        namespace refl = ::foundation::reflect;
+        std::meta::info const type = scope_brand_core_(node.type);
+        if (!std::meta::is_class_type(type)) return false;
+        if (!std::meta::has_identifier(type) && is_scope_brand_(type)) return true;
+        if (std::meta::has_template_arguments(type)) {
+            for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{type, false})) {
+                if (!argument.is_value_argument) push_core_(walk, argument.type, node.region);
             }
         }
-        if (!std::meta::is_complete_type(bare) || !is_local_class_(bare)) continue;
-        std::vector<std::meta::info> const members = std::meta::nonstatic_data_members_of(bare, context);
-        for (std::size_t index = 0; index < members.size(); ++index)
-            pending.push_back(std::meta::type_of(members[index]));
-        std::vector<std::meta::info> const bases = std::meta::bases_of(bare, context);
-        for (std::size_t index = 0; index < bases.size(); ++index)
-            pending.push_back(std::meta::type_of(bases[index]));
+        if (!std::meta::is_complete_type(type) || !is_local_class_(type)) return false;
+        for (refl::TypeNode const& part : walk.direct_parts(WalkNode{type, std::meta::info{}, node.region, true})) {
+            push_core_(walk, part.type, node.region);
+        }
+        return false;
     }
-    return false;
+};
+
+// True when type holds a scope brand at a step of the walk of the gate (scope
+// brand, HoldsScopeBrand).  The unit keeps the answer of each type that the
+// walk reaches, and the answer of a closure is the union of the answers of its
+// captures (the closure rule of foundation/core/TypeWalk.h).
+[[nodiscard]] consteval bool holds_scope_brand_(std::meta::info type) {
+    return !is_clear_named_root_<HoldsScopeBrand>(type, WalkRegion::first);
 }
 
 }  // namespace detail
