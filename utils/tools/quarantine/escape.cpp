@@ -612,6 +612,8 @@ tree standard_reference_object(tree call) {
     return argument;
 }
 
+// The value of NODE with each conversion taken off.  A pointer plus an offset
+// names the object of the pointer, as strip_value of live.cpp reads it.
 tree strip_conversions(tree node) {
     for (int depth = 0; node != NULL_TREE && depth < kEscapeDepth; ++depth) {
         node = tree_strip_any_location_wrapper(node);
@@ -623,6 +625,7 @@ tree strip_conversions(tree node) {
             case SAVE_EXPR:
             case CLEANUP_POINT_EXPR:
             case EXPR_STMT:
+            case POINTER_PLUS_EXPR:
                 node = TREE_OPERAND(node, 0);
                 continue;
             default:

@@ -1,0 +1,14 @@
+// The sentinel unit of the planted base header foundation/PlantedReturns.h,
+// so the rule reads the bodies of that header.
+#include <foundation/PlantedReturns.h>
+
+namespace planted {
+
+[[nodiscard]] int read_each() noexcept;
+int read_each() noexcept {
+    auto const view = ::foundation::core::view_of_local();
+    return static_cast<int>(view.size()) + *::foundation::core::past_first_of_local()
+         + *::foundation::core::past_first_through_pointer();
+}
+
+}  // namespace planted

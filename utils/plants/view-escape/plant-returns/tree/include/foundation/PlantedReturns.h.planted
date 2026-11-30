@@ -1,0 +1,29 @@
+// Returns of a borrow of a local in a base file.  Each one names an object
+// that ends with the frame of the function.
+#pragma once
+
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace foundation::core {
+
+// The View of a local array.
+[[nodiscard]] inline View<int const, 4> view_of_local() noexcept {
+    FixedArray<int, 4> const local{};
+    return local.view();
+}
+
+// A pointer to the second element of a local array: a pointer plus an offset.
+[[nodiscard]] inline int const* past_first_of_local() noexcept {
+    int local[4]{};
+    return local + 1;
+}
+
+// The same pointer through a local pointer.
+[[nodiscard]] inline int const* past_first_through_pointer() noexcept {
+    int local[4]{};
+    int const* first = local;
+    return first + 1;
+}
+
+}  // namespace foundation::core

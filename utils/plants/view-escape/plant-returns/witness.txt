@@ -9,7 +9,10 @@
 # The second compile shows that a parse with no object gives the same errors.  The unit
 # names has a local reference whose initializer is a call: the return of the name (20),
 # the name in an aggregate (26), a name of a range loop (34), one arm of a conditional
-# (43), a name of a name (50), and the name that a closure returns (57).
+# (43), a name of a name (50), and the name that a closure returns (57).  The unit
+# bases is the sentinel unit of a planted base header: a View of a local array
+# (13), and a pointer plus an offset into a local array (19) and through a local
+# pointer (26).
 
 compile returns src/returns.cpp
 flag returns -freflection
@@ -58,3 +61,13 @@ error names src/names.cpp:34 | this function gives back a borrow of the local li
 error names src/names.cpp:43 | this function gives back a borrow of the local array, and that object ends with the frame of the function
 error names src/names.cpp:50 | this function gives back a borrow of the local array, and that object ends with the frame of the function
 error names src/names.cpp:57 | this function gives back a borrow of the local array, and that object ends with the frame of the function
+
+compile bases src/base_returns.cpp
+flag bases -freflection -fplugin-arg-crucible_quarantine-sentinel=include/foundation/PlantedReturns.h
+exit bases fail
+finding bases view-escape escaped-borrow include/foundation/PlantedReturns.h:13:23 | borrow of the local local
+finding bases view-escape escaped-borrow include/foundation/PlantedReturns.h:19:20 | borrow of the local local
+finding bases view-escape escaped-borrow include/foundation/PlantedReturns.h:26:20 | borrow of the local local
+error bases include/foundation/PlantedReturns.h:13 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error bases include/foundation/PlantedReturns.h:19 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error bases include/foundation/PlantedReturns.h:26 | this function gives back a borrow of the local local, and that object ends with the frame of the function
