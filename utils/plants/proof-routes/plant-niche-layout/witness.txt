@@ -1,0 +1,17 @@
+# A friend of a class that states its niche gives the address of a field to a
+# constructor at a parameter by a reference that is not const.  The
+# constructor holds the object that it builds as its first argument, also in
+# an AGGR_INIT_EXPR, so the field meets the parameter of its own position.
+# Each call is the kind niche-access: the field at the first parameter of a
+# constructor whose second parameter reads (40), and the field at its second
+# parameter (41).  A plain function with the field (42) is the same kind.  A
+# walk that pairs the argument at k with the parameter at k + 1 reads line 40
+# as a read.
+
+compile layout src/layout.cpp stage=c
+flag layout -freflection
+exit layout pass
+judge layout
+finding layout proof-routes niche-access src/layout.cpp:40:79 | niche-access: planted::Slot writes the field raw_ in planted::write_first
+finding layout proof-routes niche-access src/layout.cpp:41:86 | niche-access: planted::Slot writes the field raw_ in planted::write_second
+finding layout proof-routes niche-access src/layout.cpp:42:51 | niche-access: planted::Slot writes the field raw_ in planted::write_plain

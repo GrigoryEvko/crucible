@@ -3989,6 +3989,17 @@ inline tree argument_at(tree call, int index) {
     return TREE_CODE(call) == AGGR_INIT_EXPR ? AGGR_INIT_EXPR_ARG(call, index) : CALL_EXPR_ARG(call, index);
 }
 
+// True when the argument at INDEX of a call of CALLEE is the object that a
+// constructor builds.  Each form of the call holds that object first, as the
+// parameter list of the constructor does, so argument k meets parameter k.  In
+// an AGGR_INIT_EXPR the operands after the slot are the arguments of the call
+// (cp-tree.def), build_aggr_init_expr of gcc/cp/tree.cc copies each argument
+// of the CALL_EXPR, and simplify_aggr_init_expr of gcc/cp/semantics.cc puts
+// the address of the slot at argument 0.
+inline bool is_built_object_argument(tree callee, int index) {
+    return index == 0 && callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL && DECL_CONSTRUCTOR_P(callee);
+}
+
 // True when FUNCTION is a function of the global namespace of a library
 // header named NAME.
 inline bool is_library_function(tree function, tree name) {

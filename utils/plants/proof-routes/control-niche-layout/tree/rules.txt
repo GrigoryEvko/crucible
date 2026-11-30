@@ -1,0 +1,6 @@
+# The rule table of the control of the argument layout of a constructor in
+# the niche access.  The unit of src/ is quarantined, and it names the niche
+# statement.
+
+admit foundation::core | the niche statement, which the planted code names
+quarantine src/

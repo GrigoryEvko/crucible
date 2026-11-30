@@ -1,0 +1,44 @@
+// A friend of a class that states its niche gives the address of a field to
+// a constructor.  The constructor holds the object that it builds as its first
+// argument, also in an AGGR_INIT_EXPR, so the second argument meets the first
+// parameter.  A field at a parameter by a reference that is not const can be
+// written, so each such call is the kind niche-access: a constructor with the
+// field first (40) and a constructor with the field second (41).  A plain
+// function with the field (42) is the same kind.
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+// A constructor whose first parameter writes and whose second parameter reads.
+struct WriteFirst {
+    WriteFirst(unsigned& written, unsigned const& read) noexcept;
+    ~WriteFirst();
+};
+
+// A constructor whose first parameter reads and whose second parameter writes.
+struct ReadFirst {
+    ReadFirst(unsigned const& read, unsigned& written) noexcept;
+    ~ReadFirst();
+};
+
+void keep(WriteFirst const& kept) noexcept;
+void keep(ReadFirst const& kept) noexcept;
+void take(unsigned& written) noexcept;
+
+class Slot {
+    unsigned raw_ = 1;
+
+    friend void write_first(Slot& slot, unsigned& other) noexcept;
+    friend void write_second(Slot& slot, unsigned& other) noexcept;
+    friend void write_plain(Slot& slot) noexcept;
+
+public:
+    static constexpr foundation::core::niche_statement is_niche_empty_never_built{};
+    [[nodiscard]] unsigned raw() const noexcept { return raw_; }
+};
+
+void write_first(Slot& slot, unsigned& other) noexcept { keep(WriteFirst{slot.raw_, other}); }
+void write_second(Slot& slot, unsigned& other) noexcept { keep(ReadFirst{other, slot.raw_}); }
+void write_plain(Slot& slot) noexcept { take(slot.raw_); }
+
+}  // namespace planted

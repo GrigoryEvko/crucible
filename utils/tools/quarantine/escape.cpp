@@ -889,7 +889,10 @@ public:
         bool is_lend_taken = false;
         std::size_t const first_found = out.size();
         std::vector<tree> moved;
-        for (int index = is_constructor ? 1 : 0; index < count; ++index) {
+        for (int index = 0; index < count; ++index) {
+            if (is_built_object_argument(callee, index)) {
+                continue;
+            }
             tree argument = argument_at(call, index);
             tree type = argument != NULL_TREE ? TREE_TYPE(argument) : NULL_TREE;
             if (type == NULL_TREE) {

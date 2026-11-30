@@ -1,0 +1,12 @@
+# A friend of a class that states its niche gives the address of a field to a
+# constructor at a parameter by a reference to const, which only reads, and
+# no line names the kind niche-access: the field at the first parameter of a
+# constructor whose second parameter writes, the field at the second
+# parameter of a constructor whose first parameter writes, and a plain
+# function that reads.  The plant plant-niche-layout refuses the field at a
+# parameter that writes.
+
+compile layout src/layout.cpp stage=c
+flag layout -freflection
+exit layout pass
+judge layout

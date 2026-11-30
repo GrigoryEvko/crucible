@@ -1386,7 +1386,7 @@ private:
             tree const parameter_type = parameter != NULL_TREE ? TREE_VALUE(parameter) : NULL_TREE;
             parameter = parameter != NULL_TREE ? TREE_CHAIN(parameter) : NULL_TREE;
             tree const argument = argument_at(call, index);
-            if ((is_constructor && index == 0) || argument == NULL_TREE
+            if (is_built_object_argument(callee, index) || argument == NULL_TREE
                 || (parameter_type != NULL_TREE && VOID_TYPE_P(parameter_type))) {
                 continue;
             }
@@ -1499,7 +1499,7 @@ private:
         for (int index = 0; index < argument_count(call); ++index) {
             tree parameter_type = parameter != NULL_TREE ? TREE_VALUE(parameter) : NULL_TREE;
             parameter = parameter != NULL_TREE ? TREE_CHAIN(parameter) : NULL_TREE;
-            if (is_constructor && index == 0) {
+            if (is_built_object_argument(callee, index)) {
                 continue;
             }
             add_indices(found, loans_of_argument(argument_at(call, index), parameter_type, result,
@@ -2744,7 +2744,7 @@ private:
             // The target of an assignment is a store.
             if (is_assignment && index == 0) {
                 walk_target(object_of(argument_at(call, index)));
-            } else if (!(is_constructor && index == 0)) {
+            } else if (!is_built_object_argument(callee, index)) {
                 walk_expression(argument_at(call, index));
             }
         }
@@ -2761,7 +2761,7 @@ private:
         for (int index = 0; index < count; ++index) {
             tree parameter_type = parameter != NULL_TREE ? TREE_VALUE(parameter) : NULL_TREE;
             parameter = parameter != NULL_TREE ? TREE_CHAIN(parameter) : NULL_TREE;
-            if (parameter_type == NULL_TREE || VOID_TYPE_P(parameter_type) || (is_constructor && index == 0)) {
+            if (parameter_type == NULL_TREE || VOID_TYPE_P(parameter_type) || is_built_object_argument(callee, index)) {
                 arguments.emplace_back();
                 continue;
             }

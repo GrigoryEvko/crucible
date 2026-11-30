@@ -1,0 +1,40 @@
+// A friend of a class that states its niche gives the address of a field to
+// a constructor at a parameter by a reference to const, which only reads.  The
+// constructor holds the object that it builds as its first argument, also in
+// an AGGR_INIT_EXPR, so the second argument meets the first parameter.  No
+// call writes the field, and no line names the kind niche-access: the field
+// first (34), the field second (35), and a plain function that reads (36).
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+struct ReadFirst {
+    ReadFirst(unsigned const& read, unsigned& written) noexcept;
+    ~ReadFirst();
+};
+
+struct ReadSecond {
+    ReadSecond(unsigned& written, unsigned const& read) noexcept;
+    ~ReadSecond();
+};
+
+void keep(ReadFirst const& kept) noexcept;
+void keep(ReadSecond const& kept) noexcept;
+void look(unsigned const& read) noexcept;
+
+class Slot {
+    unsigned raw_ = 1;
+
+    friend void read_first(Slot& slot, unsigned& other) noexcept;
+    friend void read_second(Slot& slot, unsigned& other) noexcept;
+    friend void read_plain(Slot& slot) noexcept;
+
+public:
+    static constexpr foundation::core::niche_statement is_niche_empty_never_built{};
+};
+
+void read_first(Slot& slot, unsigned& other) noexcept { keep(ReadFirst{slot.raw_, other}); }
+void read_second(Slot& slot, unsigned& other) noexcept { keep(ReadSecond{other, slot.raw_}); }
+void read_plain(Slot& slot) noexcept { look(slot.raw_); }
+
+}  // namespace planted

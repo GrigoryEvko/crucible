@@ -247,22 +247,19 @@ tree callee_of(tree call) {
 
 // Marks each address that the call passes to a parameter that is a pointer
 // or a reference to const, also the object of a const member function: the
-// callee only reads through it.  The walk visits the call before its
+// callee only reads through it.  Argument k meets parameter k in each form of
+// the call, and the object that a constructor builds is no argument of the
+// caller (is_built_object_argument).  The walk visits the call before its
 // arguments, so the mark comes first.  Complexity: linear in the arguments.
 void mark_read_arguments(const NicheWalk& walk, tree call, tree callee) {
-    bool const is_aggregate = TREE_CODE(call) == AGGR_INIT_EXPR;
-    int const count = is_aggregate ? aggr_init_expr_nargs(call) : call_expr_nargs(call);
+    int const count = argument_count(call);
     tree parameter = TYPE_ARG_TYPES(TREE_TYPE(callee));
-    // A construction holds its object in its slot, and not in its arguments.
-    if (is_aggregate && AGGR_INIT_VIA_CTOR_P(call) && parameter != NULL_TREE) {
-        parameter = TREE_CHAIN(parameter);
-    }
     for (int index = 0; index < count && parameter != NULL_TREE && parameter != void_list_node;
          ++index, parameter = TREE_CHAIN(parameter)) {
-        if (!points_to_const(TREE_VALUE(parameter))) {
+        if (is_built_object_argument(callee, index) || !points_to_const(TREE_VALUE(parameter))) {
             continue;
         }
-        tree argument = is_aggregate ? AGGR_INIT_EXPR_ARG(call, index) : CALL_EXPR_ARG(call, index);
+        tree argument = argument_at(call, index);
         STRIP_NOPS(argument);
         if (argument != NULL_TREE && TREE_CODE(argument) == ADDR_EXPR) {
             walk.read_addresses->add(argument);

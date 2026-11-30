@@ -516,12 +516,11 @@ void record_taken_objects(ArmWalk& walk, tree call, tree callee) {
         return;
     }
     bool const is_member = DECL_LANG_SPECIFIC(callee) != nullptr && DECL_OBJECT_MEMBER_FUNCTION_P(callee);
-    bool const is_constructor = is_member && DECL_CONSTRUCTOR_P(callee);
     tree parameter = TYPE_ARG_TYPES(TREE_TYPE(callee));
     for (int index = 0; index < argument_count(call); ++index) {
         tree type = parameter != NULL_TREE ? TREE_VALUE(parameter) : NULL_TREE;
         parameter = parameter != NULL_TREE ? TREE_CHAIN(parameter) : NULL_TREE;
-        if (index == 0 && is_constructor) {
+        if (is_built_object_argument(callee, index)) {
             continue;
         }
         tree argument = argument_at(call, index);
