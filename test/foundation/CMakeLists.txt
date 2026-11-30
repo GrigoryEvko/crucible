@@ -1688,7 +1688,7 @@ crucible_contract_ignore_target(test_read_view_lend_needs_a_share_ignore)
 # The children of two regions do not fold into one parent.
 foundation_neg_compile_test(neg_brand_combine_children_of_two_regions
   "static assertion failed"
-  "the two children carry different brands, so they were split from two different regions of one tag"
+  "the two children carry different brands, so they do not come from one split"
   "detail::perm_brands_agree\\(std::initializer_list<std::meta::info>\\{.*\\^\\^foundation::permissions::Permission<\\{anonymous\\}::Left")
 
 # The fresh brand sits after the argument pack, so a spelled brand is

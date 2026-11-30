@@ -75,6 +75,16 @@
 //     run.  A new door that pairs two values of one fresh brand takes an id
 //     too, and it joins this list.
 //
+//     Two doors pair two values of one fresh brand by their type alone:
+//     mint_permission_combine and mint_permission_combine_n of
+//     foundation/permissions/Permission.h.  A token is empty, so it has no
+//     word for an id.  Two splits of two runs of one root site give children
+//     of one brand, and a combine takes a child of each split.  Each caller
+//     of a combine in the product pairs the children of its own split in one
+//     frame (the two fork doors), or compares the addresses of the shards of
+//     its split (recombine of fixy/OwnedRegion.h).  A new caller of a combine
+//     does one of the two.
+//
 // 3.  A brand refuses by identity and a deleted rvalue twin refuses by
 //     value category.  They are two mechanisms for two failures.  The
 //     twin stops a borrow being taken from a temporary, which no brand

@@ -1400,8 +1400,9 @@ template <typename In, typename... Args>
     using Brand = detail::perm_brand_t<Args...[sizeof...(Args) - 2]>;
     static_assert(detail::perm_brands_agree({^^Args...}),
                   "mint_permission_combine<In>(Permission<L>&&, Permission<R>&&): the two children carry "
-                  "different brands, so they were split from two different regions of one tag.  Only the "
-                  "children of one split recombine into their parent.");
+                  "different brands, so they do not come from one split.  Give the combine the two children of one "
+                  "split.  The combine pairs children by their brand and tags only, so it does not tell apart the "
+                  "splits of two runs of one root site, which give one brand (foundation/Brand.h).");
     static_assert(::foundation::brand::IsFreshBrand<Brand>,
                   "mint_permission_combine<In>: the children are on the erased identity DefaultBrand.  The parent "
                   "would be an erased token of In, and a singleton root of In would then be a second erased token "
@@ -1524,8 +1525,9 @@ mint_permission_combine_n(Args&&...) noexcept {
     using Brand = detail::first_perm_brand_t<Args...>;
     static_assert(detail::perm_brands_agree({^^Args...}),
                   "mint_permission_combine_n<Parent, Children...>(...): the children carry different brands, "
-                  "so they were split from different regions of one tag.  Only the children of one split "
-                  "recombine into their parent.");
+                  "so they do not come from one split.  Give the combine the children of one split.  The combine "
+                  "pairs children by their brand and tags only, so it does not tell apart the splits of two runs "
+                  "of one root site, which give one brand (foundation/Brand.h).");
     static_assert(::foundation::brand::IsFreshBrand<Brand>,
                   "mint_permission_combine_n<Parent, Children...>: the children are on the erased identity "
                   "DefaultBrand.  The parent would be an erased token of Parent, and a singleton root of Parent "
