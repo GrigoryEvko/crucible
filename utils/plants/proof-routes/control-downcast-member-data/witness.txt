@@ -1,0 +1,11 @@
+# No access of src/member_data.cpp gives a line of the kind downcast.  Each
+# pointer to a data member names a member of the class of the object or of a
+# base class, also at an offset (30 to 36).  The range loop over an array (41)
+# and the end of a class with tail padding (27) give conversions of the front
+# end, which name no member: to an array of the class, and to the type of the
+# class as a base.  The rule quarantine gives its line for the array.
+
+compile member_data src/member_data.cpp stage=c
+exit member_data pass
+judge member_data
+finding member_data quarantine c-array-object src/member_data.cpp:39:18 | holders

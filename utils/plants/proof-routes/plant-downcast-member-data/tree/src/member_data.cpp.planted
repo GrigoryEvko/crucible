@@ -1,0 +1,53 @@
+// Each function of this unit reads or writes a data member of a derived class
+// through a reference to its base class.  It casts a pointer to a data member
+// of the derived class to a pointer to a data member of its base class.  The
+// front end folds each access into an offset from the address of the object.
+namespace planted {
+
+struct Named {
+    int name = 0;
+};
+
+struct Counted {
+    int calls = 0;
+};
+
+struct Empty {};
+
+struct Holder : Counted {
+    int value = 0;
+    long total = 0;
+};
+
+struct Shifted : Named, Counted {
+    int value = 0;
+};
+
+struct Marked : Empty {
+    int value = 0;
+};
+
+using ValueOfCounted = int Counted::*;
+
+int read_value(Counted& base) { return base.*static_cast<ValueOfCounted>(&Holder::value); }
+
+void write_total(Counted& base) { base.*static_cast<long Counted::*>(&Holder::total) = 3; }
+
+int read_const(Counted const& base) { return base.*static_cast<ValueOfCounted>(&Holder::value); }
+
+int at_an_offset(Counted& base) { return base.*static_cast<ValueOfCounted>(&Shifted::value); }
+
+int at_offset_zero(Empty& base) { return base.*static_cast<int Empty::*>(&Marked::value); }
+
+int functional_cast(Counted& base) { return base.*ValueOfCounted(&Holder::value); }
+
+int in_an_initializer(Counted& base) {
+    int const held = base.*static_cast<ValueOfCounted>(&Holder::value);
+    return held;
+}
+
+template <class Derived> int read_through(Counted& base) { return base.*static_cast<ValueOfCounted>(&Derived::value); }
+
+int read_both(Counted& first, Counted& second) { return read_through<Holder>(first) + read_through<Shifted>(second); }
+
+}  // namespace planted

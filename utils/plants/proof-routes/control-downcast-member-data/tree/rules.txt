@@ -1,0 +1,5 @@
+# The rule table of the control of the accesses through a pointer to a data
+# member of the class of the object or of its base class.  Each file of src/
+# is quarantined.
+
+quarantine src/

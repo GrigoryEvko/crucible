@@ -1,0 +1,52 @@
+// No access of this unit gives a line of the kind downcast.  Each pointer to a
+// data member names a member of the class of the object or of one of its base
+// classes, also at an offset.  A range loop over an array of a class and the
+// end of a class with tail padding make conversions of the front end, which
+// name no member.
+namespace planted {
+
+struct Named {
+    int name = 0;
+};
+
+struct Counted {
+    int calls = 0;
+};
+
+struct Holder : Counted {
+    int value = 0;
+};
+
+struct Shifted : Named, Counted {
+    int value = 0;
+};
+
+struct Ended {
+    long wide = 0;
+    char narrow = 0;
+    ~Ended() { narrow = 0; }
+};
+
+int own_member(Holder& holder) { return holder.*&Holder::value; }
+
+int base_member(Holder& holder) { return holder.*&Counted::calls; }
+
+int base_member_at_an_offset(Shifted& shifted) { return shifted.*&Counted::calls; }
+
+int upcast_member(Shifted& shifted) { return shifted.*static_cast<int Shifted::*>(&Counted::calls); }
+
+int range_loop() {
+    Holder const holders[2] = {};
+    int total = 0;
+    for (Holder const& holder : holders) {
+        total += holder.value;
+    }
+    return total;
+}
+
+int end_with_tail_padding() {
+    Ended const ended;
+    return ended.narrow;
+}
+
+}  // namespace planted

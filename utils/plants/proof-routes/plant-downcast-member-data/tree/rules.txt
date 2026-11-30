@@ -1,0 +1,5 @@
+# The rule table of the plant of the casts of a pointer to a data member of a
+# derived class to a pointer to a data member of its base class.  Each file of
+# src/ is quarantined.
+
+quarantine src/

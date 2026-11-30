@@ -365,9 +365,9 @@
 //     downcast              a cast in a quarantined file that makes a pointer
 //                           or a reference to a class from a pointer or a
 //                           reference to one of its base classes, or a
-//                           pointer to a member function of a base class from
-//                           a pointer to a member function of a derived class,
-//                           which a capture gate of the base cannot read
+//                           pointer to a member of a base class from a
+//                           pointer to a member of a derived class, which a
+//                           capture gate of the base cannot read
 //     The rule witness-roster:
 //     unrostered-witness    a class of a base file with a door shape and no
 //                           witness row of the rule table

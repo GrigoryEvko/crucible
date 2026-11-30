@@ -153,13 +153,27 @@
 //                       base class: a call through it runs the member
 //                       function of the derived class on the object behind a
 //                       reference to the base class.  Such a cast counts at
-//                       the address of the member function.  The kind does
-//                       not read a cast of a pointer to void that a variable
+//                       the address of the member function.  The front end
+//                       folds an access through a constant pointer to a data
+//                       member into a conversion of the address of the
+//                       object to a pointer to the type of the member, and a
+//                       constant offset.  So the cast of a pointer to a data
+//                       member of a derived class leaves only that shape: a
+//                       conversion of a pointer or a reference to a class to
+//                       a pointer or a reference to a type, at an offset
+//                       where the class and its base classes hold no data
+//                       member of that type (is_member_downcast).  KEY is
+//                       then BASE -> TYPE at byte OFFSET, because the fold
+//                       keeps no name of the derived class.  A pointer to a
+//                       member of the class or of a base class gives no line.
+//                       A pointer to a data member that a variable keeps
+//                       gives an offset that is no constant, and the kind
+//                       raw-function-pointer of the rule quarantine refuses
+//                       the variable.  GCC refuses a cast pointer to a data
+//                       member as a template argument.  The kind does not
+//                       read a cast of a pointer to void that a variable
 //                       keeps, which the kind cast-from-void of the rule
-//                       banned refuses.  It does not read a cast of a pointer
-//                       to a data member either: the front end folds it into
-//                       an offset from the address of the object, so no
-//                       conversion of a pointer to a member stays in the body
+//                       banned refuses
 //     GCC keeps no tree of the explicit instantiations and of the sizeof of a
 //     raw allocation that a plugin can read.  At the
 //     end of the parse, an explicit instantiation of a class has the place of
@@ -305,6 +319,10 @@ struct DowncastPlaces {
     // cast, and the conversion under it has none.
     tree tested = NULL_TREE;
     location_t tested_place = UNKNOWN_LOCATION;
+    // The conversion under the last sum of a pointer and a constant offset.
+    // The sum gives the offset of a folded access through a pointer to a data
+    // member, so the conversion under it is no access at the offset 0.
+    tree offset_conversion = NULL_TREE;
 };
 
 struct BodyWalk {
@@ -892,6 +910,97 @@ bool is_method_downcast(tree node, tree& base, tree& derived) {
         && BINFO_N_BASE_BINFOS(TYPE_BINFO(derived)) != 0 && DERIVED_FROM_P(base, derived);
 }
 
+// True when the class TYPE holds a data member of the type MEMBER at the byte
+// OFFSET: a member of the class, of one of its base classes or of an anonymous
+// union or class in it, at each depth.  A pointer to a data member of the
+// class, or of a base class that converts to it with no cast, names such a
+// member.  Complexity: linear in the fields of the class and of its base
+// classes, to the depth kTypeDepth.
+bool names_member_at(tree type, tree member, HOST_WIDE_INT offset, int depth) {
+    if (depth > kTypeDepth) {
+        return false;
+    }
+    for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) != FIELD_DECL || TREE_TYPE(field) == NULL_TREE || DECL_FIELD_OFFSET(field) == NULL_TREE) {
+            continue;
+        }
+        tree position = byte_position(field);
+        if (!tree_fits_shwi_p(position)) {
+            continue;
+        }
+        HOST_WIDE_INT const start = tree_to_shwi(position);
+        tree field_type = TYPE_MAIN_VARIANT(TREE_TYPE(field));
+        if (DECL_FIELD_IS_BASE(field) || ANON_AGGR_TYPE_P(field_type)) {
+            if (CLASS_TYPE_P(field_type) && names_member_at(field_type, member, offset - start, depth + 1)) {
+                return true;
+            }
+            continue;
+        }
+        if (start == offset && field_type == member) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The two types of a conversion of a compiled body that makes a pointer or a
+// reference to MEMBER from a pointer or a reference to an object of the class
+// BASE, when BASE holds no data member of the type MEMBER at the byte OFFSET.
+// Returns false for each other node.  The front end folds an access through a
+// constant pointer to a data member, as base.*static_cast<int Base::*>(&
+// Derived::value), into such a conversion and a constant offset.  The cast of
+// the pointer to a member of the derived class leaves no other trace in the
+// body, and the access reaches a member of the derived class through a
+// reference to its base class.  A pointer to a member of the class or of a
+// base class names a member of the class at its offset, so it gives no line.
+// A cast between a class and its base class is a downcast or an upcast, which
+// is_downcast reads.
+bool is_member_downcast(tree node, tree& base, tree& member, HOST_WIDE_INT offset) {
+    if (TREE_CODE(node) != NOP_EXPR && TREE_CODE(node) != CONVERT_EXPR) {
+        return false;
+    }
+    tree target = TREE_TYPE(node);
+    tree operand = TREE_OPERAND(node, 0);
+    if (target == NULL_TREE || (!TYPE_PTR_P(target) && !TYPE_REF_P(target)) || operand == NULL_TREE) {
+        return false;
+    }
+    member = TREE_TYPE(target);
+    if (member == NULL_TREE || VOID_TYPE_P(member) || FUNC_OR_METHOD_TYPE_P(member)) {
+        return false;
+    }
+    // A call through a pointer to a member function reads the slot of a
+    // virtual table at the start of the object.  The tree has no virtual
+    // function, so the slot is no data member, and the kind reads the cast of
+    // the pointer to a member function (is_method_downcast).
+    member = TYPE_MAIN_VARIANT(member);
+    if (member == TYPE_MAIN_VARIANT(vtbl_ptr_type_node)) {
+        return false;
+    }
+    operand = tree_strip_any_location_wrapper(operand);
+    base = pointed_class(TREE_TYPE(operand));
+    if (base == NULL_TREE || base == member || !COMPLETE_TYPE_P(base) || is_null_pointer(operand)) {
+        return false;
+    }
+    // The front end makes three such conversions of its own: to the type of a
+    // class as a base, which the end of an object with tail padding writes, to
+    // an array of the class, whose first element the object is, and from the
+    // frame of a coroutine.  The front end names that frame MANGLED.Frame, and
+    // no class of the source has a dot in its name.  No pointer to a data
+    // member names such a type.  A view of the bytes of an object, through a
+    // pointer to char, unsigned char or std::byte, reads the representation of
+    // the object, which the language permits for each object.  A byte holds no
+    // owner, so a member of bytes gives no line either.
+    tree const element = TYPE_MAIN_VARIANT(strip_array_types(member));
+    tree const base_name = TYPE_IDENTIFIER(base);
+    bool const is_front_end_class = base_name != NULL_TREE && strchr(IDENTIFIER_POINTER(base_name), '.') != nullptr;
+    if (IS_FAKE_BASE_TYPE(member) || element == base || is_front_end_class || is_byte_access_type(element)) {
+        return false;
+    }
+    bool const is_related = CLASS_TYPE_P(member)
+                         && (!COMPLETE_TYPE_P(member) || DERIVED_FROM_P(member, base) || DERIVED_FROM_P(base, member));
+    return !is_related && !names_member_at(base, member, offset, 0);
+}
+
 // The finding downcast at LOCATION, in a quarantined file only.  The entity
 // names the two classes and no instance of a template, so each instance of
 // one cast with the same two classes gives the same line.
@@ -904,6 +1013,59 @@ void record_downcast(tree base, tree derived, location_t location) {
                 std::string(kind_name(Kind::route_downcast)) + ": " + type_text(base) + " -> " + type_text(derived));
 }
 
+// The finding downcast of a folded access through a pointer to a data member
+// at LOCATION, in a quarantined file only.  The fold keeps no name of the
+// derived class, so the entity names the class of the object, the type of the
+// member and its byte offset.
+void record_member_downcast(tree base, tree member, HOST_WIDE_INT offset, location_t location) {
+    Place place = route_place(location);
+    if (place.file_class != FileClass::quarantined || place.file == nullptr) {
+        return;
+    }
+    add_finding(Kind::route_downcast, nullptr, place,
+                std::string(kind_name(Kind::route_downcast)) + ": " + type_text(base) + " -> " + type_text(member)
+                    + " at byte " + std::to_string(offset));
+}
+
+// A folded access through a pointer to a data member at NODE, a node of a
+// compiled body (is_member_downcast): a sum of a conversion and a constant
+// offset, or a conversion at the offset 0 that no sum holds.  The walk reads
+// the sum before its operands.  A sum with an offset that is no constant takes
+// a pointer to a member that a variable or a parameter keeps, which the kind
+// raw-function-pointer of the rule quarantine refuses, so it gives no line.
+// Returns true when NODE is a sum.  The line counts at the place of the object
+// of an initializer, at the location of NODE, or at LAST.
+bool check_member_downcast(tree node, location_t last, DowncastPlaces& places) {
+    tree conversion = node;
+    HOST_WIDE_INT offset = 0;
+    bool const is_sum = TREE_CODE(node) == POINTER_PLUS_EXPR;
+    if (is_sum) {
+        conversion = tree_strip_any_location_wrapper(TREE_OPERAND(node, 0));
+        places.offset_conversion = conversion;
+        tree added = TREE_OPERAND(node, 1);
+        STRIP_NOPS(added);
+        if (TREE_CODE(added) != INTEGER_CST || !tree_fits_shwi_p(added)) {
+            return true;
+        }
+        offset = tree_to_shwi(added);
+    } else if (node == places.offset_conversion) {
+        return false;
+    }
+    tree base = NULL_TREE;
+    tree member = NULL_TREE;
+    if (!is_member_downcast(conversion, base, member, offset)) {
+        return is_sum;
+    }
+    location_t place = last;
+    if (places.initialized != UNKNOWN_LOCATION) {
+        place = places.initialized;
+    } else if (EXPR_HAS_LOCATION(node)) {
+        place = EXPR_LOCATION(node);
+    }
+    record_member_downcast(base, member, offset, place);
+    return is_sum;
+}
+
 // A cast to a derived class at NODE, a node of a compiled body.  A cast in
 // the initializer of a variable or of a data member counts at the place of
 // that object.  Each other conversion counts at its own location, at the
@@ -911,12 +1073,17 @@ void record_downcast(tree base, tree derived, location_t location) {
 // with a location, when the front end gave it none.  A cast of a pointer to a
 // member function counts at the address of the member function, because the
 // front end makes two conversions with no location for one cast of a constant.
+// A folded access through a pointer to a data member counts as
+// check_member_downcast tells.
 void check_downcast(tree node, location_t last, DowncastPlaces& places) {
     if (TREE_CODE(node) == COND_EXPR) {
         if (EXPR_HAS_LOCATION(node)) {
             places.tested = TREE_OPERAND(node, 1);
             places.tested_place = EXPR_LOCATION(node);
         }
+        return;
+    }
+    if (check_member_downcast(node, last, places)) {
         return;
     }
     tree base = NULL_TREE;

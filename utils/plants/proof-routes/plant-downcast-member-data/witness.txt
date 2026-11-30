@@ -1,0 +1,28 @@
+# Each function of src/member_data.cpp casts a pointer to a data member of a
+# derived class to a pointer to a data member of its base class, and each
+# access through the cast gives one line of the kind downcast.  The front end
+# folds the access into an offset from the address of the object, so the line
+# names the class of the object, the type of the member and its byte offset:
+#   32        a read
+#   34        a write of a member of another type at another offset
+#   36        a read through a const reference
+#   38        a base class at an offset in the derived class
+#   40        a member at the offset 0, behind an empty base class
+#   42        a functional cast, which -Wold-style-cast does not refuse
+#   45        a cast in the initializer of a variable, at the variable
+#   49        the generic helper of line 47.  Its two instances give one
+#             line, at the place of the second call: the two members have
+#             one type and one offset in the base class
+# No ledger row admits a line, so the rule gives an error for each one.
+
+compile member_data src/member_data.cpp stage=c
+exit member_data pass
+judge member_data
+finding member_data proof-routes downcast src/member_data.cpp:32:44 | downcast: planted::Counted -> int at byte 4
+finding member_data proof-routes downcast src/member_data.cpp:34:39 | downcast: planted::Counted -> long int at byte 8
+finding member_data proof-routes downcast src/member_data.cpp:36:50 | downcast: planted::Counted -> int at byte 4
+finding member_data proof-routes downcast src/member_data.cpp:38:46 | downcast: planted::Counted -> int at byte 4
+finding member_data proof-routes downcast src/member_data.cpp:40:46 | downcast: planted::Empty -> int at byte 0
+finding member_data proof-routes downcast src/member_data.cpp:42:49 | downcast: planted::Counted -> int at byte 4
+finding member_data proof-routes downcast src/member_data.cpp:45:15 | downcast: planted::Counted -> int at byte 4
+finding member_data proof-routes downcast src/member_data.cpp:49:116 | downcast: planted::Counted -> int at byte 4
