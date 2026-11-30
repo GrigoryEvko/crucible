@@ -7558,6 +7558,12 @@ void on_pre_genericize_linear(void* gcc_data, void*) {
     if (read_or_keep_body(function, BodyReader{&read_function, nullptr, &keep_folds})) {
         deferred_findings.resize(deferred);
         waiting_owned_closures.resize(waiting);
+    } else {
+        // keep_folds keeps the folds before keep_body of plugin.cpp tests that
+        // the copy is exact.  A body that it does not keep gets no reading at
+        // the end of the unit, so its folds go, and no table holds their
+        // copies, which no root holds.
+        kept_folds.erase(DECL_UID(function));
     }
     // The fact of a callee serves each caller in this unit (the summaries).  It
     // takes an incomplete class as a class that can be a sum, so it needs no
