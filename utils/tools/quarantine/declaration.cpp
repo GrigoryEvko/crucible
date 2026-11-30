@@ -3313,7 +3313,13 @@ void report_lifetime_claims() {
 
 // One parameter by a const reference that a return of its function borrows,
 // with no mark (the borrowed parameters).  The function can be an instance of
-// a template, and the place is the place of the parameter in its pattern.
+// a template, and the place is the place of the parameter in its pattern.  A
+// root keeps each tree of a claim to the end of the parse (the collections of
+// plugin.h): the bindings of its scope keep a function that is no instance and
+// a pattern, the body of the function that declares its class keeps a member
+// of a local class, the specialization tables of pt.cc keep an instance, and
+// the type of the function keeps the type of the parameter.  The walk of the
+// end of the parse reads each claim.
 struct BorrowClaim {
     tree function = NULL_TREE;
     tree pattern = NULL_TREE;  // the pattern of an instance, or the function itself
