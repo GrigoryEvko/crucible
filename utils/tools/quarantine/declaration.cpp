@@ -2759,17 +2759,25 @@ bool is_base_owner_with_end(tree type) {
     return top != NULL_TREE && top != global_namespace && (DECL_NAME(top) == foundation || DECL_NAME(top) == fixy);
 }
 
-bool holds_static_mark(tree type, StaticWalk kind);
+bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth);
 
 // True when a const object of TYPE reaches an owner of the base with an end
 // through a mutable data member: a const path writes such a member, also in a
 // member, a base, an element or an owned type argument by value, which are
-// const too (the owner statics).  VISITED holds each class that the walk read.
-// Complexity: linear in the classes and the members that the type reaches by
-// value, times the scan of VISITED, plus the owner walk of each mutable member.
-bool holds_mutable_owner(tree type, std::vector<tree>& visited, int depth) {
+// const too (the owner statics).  The walk of a mutable member is a part of
+// the walk WALK of the caller, at the depth of the caller, so a class that
+// reaches its own const form through such a member meets itself on the path
+// of WALK, and the walk ends.  VISITED holds each class that this walk of the
+// const parts read.  Complexity: linear in the classes and the members that
+// the type reaches by value, times the scan of VISITED, plus the owner walk of
+// each mutable member.
+bool holds_mutable_owner(tree type, ReachWalk& walk, std::vector<tree>& visited, int depth) {
     type = type != NULL_TREE ? strip_array_types(type) : NULL_TREE;
-    if (type == NULL_TREE || type == error_mark_node || !CLASS_TYPE_P(type) || depth > kTypeDepth) {
+    if (type == NULL_TREE || type == error_mark_node || !CLASS_TYPE_P(type)) {
+        return false;
+    }
+    if (depth > kTypeDepth) {
+        walk.reach_unread_part();
         return false;
     }
     type = TYPE_MAIN_VARIANT(type);
@@ -2779,18 +2787,18 @@ bool holds_mutable_owner(tree type, std::vector<tree>& visited, int depth) {
     visited.push_back(type);
     bool is_held = false;
     visit_owned_arguments(type, held_owner_arguments(type), [&](tree argument) {
-        is_held = is_held || holds_mutable_owner(argument, visited, depth + 1);
+        is_held = is_held || holds_mutable_owner(argument, walk, visited, depth + 1);
     });
     tree binfo = TYPE_BINFO(type);
     for (unsigned index = 0; !is_held && binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
-        is_held = holds_mutable_owner(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), visited, depth + 1);
+        is_held = holds_mutable_owner(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), walk, visited, depth + 1);
     }
     for (tree field = TYPE_FIELDS(type); !is_held && field != NULL_TREE; field = DECL_CHAIN(field)) {
         if (TREE_CODE(field) != FIELD_DECL || DECL_FIELD_IS_BASE(field)) {
             continue;
         }
-        is_held = DECL_MUTABLE_P(field) ? holds_static_mark(TREE_TYPE(field), StaticWalk::owner)
-                                        : holds_mutable_owner(TREE_TYPE(field), visited, depth + 1);
+        is_held = DECL_MUTABLE_P(field) ? reaches_static_mark(TREE_TYPE(field), StaticWalk::owner, walk, depth + 1)
+                                        : holds_mutable_owner(TREE_TYPE(field), walk, visited, depth + 1);
     }
     return is_held;
 }
@@ -2844,7 +2852,7 @@ bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth)
     for (int step = 0; type != NULL_TREE && type != error_mark_node && step < kTypeDepth; ++step) {
         if (is_key_walk && TYPE_READONLY(type) && !has_shallow_const(type)) {
             std::vector<tree> visited;
-            return kind == StaticWalk::owner && holds_mutable_owner(type, visited, 0);
+            return kind == StaticWalk::owner && holds_mutable_owner(type, walk, visited, depth);
         }
         bool const is_reached = TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == ARRAY_TYPE
                              || (is_key_walk && TREE_CODE(type) == POINTER_TYPE);

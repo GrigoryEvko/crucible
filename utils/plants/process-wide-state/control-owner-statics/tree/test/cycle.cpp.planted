@@ -1,0 +1,19 @@
+// A class that reaches its own const form through a mutable member, with no
+// owner of the base on the path.  The walk of the owners reads the const form
+// inside the same walk, so the walk ends, and the rule gives no line of the
+// kind loan-key-static.
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace core = ::foundation::core;
+
+struct Node {
+    mutable core::Option<core::Ref<Node const, core::StaticStorageBrand>> parent{};
+};
+
+Node g_node{};
+Node const g_const_node{};
+
+}  // namespace planted
