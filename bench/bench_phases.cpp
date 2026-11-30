@@ -275,13 +275,19 @@ void check_ops_without_metas(::fixy::View<const TraceEntry> ops, ::fixy::View<co
 // not write them.  Each body of an epoch captures the state, the metadata log
 // by a const reference and the trace by a const reference, and not the
 // BackgroundThread, so it reaches no arena of the BackgroundThread.
-BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState& state, MetaLog const& meta_log,
-                                            const LoadedTrace& trace, NumericsHash numerics,
+BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState& state,
+                                            MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
+                                            const LoadedTrace& trace CRUCIBLE_LIFETIMEBOUND, NumericsHash numerics,
                                             TraceScratch::Epoch& scratch) {
     return BackgroundThread::build_trace_from(state, meta_log, A, scratch, trace.entries.view(),
                                               trace.meta_starts.view(), trace.scope_hashes.view(),
                                               trace.callsite_hashes.view(), trace.depths.view(), numerics);
 }
+BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLog&&, const LoadedTrace&,
+                                            NumericsHash, TraceScratch::Epoch&) = delete("a temporary log ends first");
+BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLog const&, LoadedTrace&&,
+                                            NumericsHash,
+                                            TraceScratch::Epoch&) = delete("a temporary trace ends first");
 
 // ── Top-level Report via bench::run ──────────────────────────────────
 //

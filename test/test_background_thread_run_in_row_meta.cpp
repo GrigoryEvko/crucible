@@ -76,7 +76,8 @@ struct Work {
     // The graph of the count ops of the work, in the epoch, with the state of
     // the build of a thread that runs no pipeline (with_trace_build_state).
     // The build reads the first count elements of each array.
-    [[nodiscard]] BackgroundThread::TraceBuild build(BackgroundThread::TraceBuildState& state, MetaLog const& log,
+    [[nodiscard]] BackgroundThread::TraceBuild build(BackgroundThread::TraceBuildState& state,
+                                                     MetaLog const& log CRUCIBLE_LIFETIMEBOUND,
                                                      crucible::NumericsHash numerics,
                                                      ::foundation::effects::Alloc alloc,
                                                      crucible::TraceScratch::Epoch& scratch) const {
@@ -84,6 +85,9 @@ struct Work {
                                                   first_ops(scope_hashes), first_ops(callsite_hashes),
                                                   first_ops(depths), numerics);
     }
+    BackgroundThread::TraceBuild
+    build(BackgroundThread::TraceBuildState&, MetaLog&&, crucible::NumericsHash, ::foundation::effects::Alloc,
+          crucible::TraceScratch::Epoch&) const = delete("a temporary log ends before the build");
 
     // The region of the work, which the handle of a thread that runs no
     // pipeline builds from the log.

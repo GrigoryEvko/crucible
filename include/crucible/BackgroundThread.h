@@ -2154,25 +2154,38 @@ public:
     // the region, which own their memory.  The content hash of the region
     // folds numerics, the numerics of the stream at the cut of the ops
     // (BgBuildWork::numerics).
+    // The MetaLog is a log of a thread, and the walk of the borrows reads the
+    // runs of the region as borrows, so the parameter is marked and a
+    // temporary MetaLog binds to the deleted twin.
     [[nodiscard]] static TraceBuild
-    build_trace_from(TraceBuildState& state, MetaLog const& meta_log, ::foundation::effects::Alloc a,
-                     TraceScratch::Epoch& scratch, ::fixy::View<const TraceRing::Entry> trace,
-                     ::fixy::View<const MetaIndex> meta_starts, ::fixy::View<const ScopeHash> scope_hashes,
-                     ::fixy::View<const CallsiteHash> callsite_hashes, ::fixy::View<const OpDepth> depths,
-                     NumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    build_trace_from(TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
+                     ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
+                     ::fixy::View<const TraceRing::Entry> trace, ::fixy::View<const MetaIndex> meta_starts,
+                     ::fixy::View<const ScopeHash> scope_hashes, ::fixy::View<const CallsiteHash> callsite_hashes,
+                     ::fixy::View<const OpDepth> depths, NumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         return build_trace_(state, meta_log, a, scratch, trace, meta_starts, scope_hashes, callsite_hashes, depths,
                             numerics);
     }
+    static TraceBuild build_trace_from(TraceBuildState&, MetaLog&&, ::foundation::effects::Alloc, TraceScratch::Epoch&,
+                                       ::fixy::View<const TraceRing::Entry>, ::fixy::View<const MetaIndex>,
+                                       ::fixy::View<const ScopeHash>, ::fixy::View<const CallsiteHash>,
+                                       ::fixy::View<const OpDepth>,
+                                       NumericsHash) = delete("a temporary MetaLog ends before the build");
 
 private:
     // The build of build_trace_from, which the build stage calls on its own
     // thread, in src/BackgroundThreadTraceBuild.cpp.
     [[nodiscard]] static TraceBuild
-    build_trace_(TraceBuildState& state, MetaLog const& meta_log, ::foundation::effects::Alloc a,
+    build_trace_(TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND, ::foundation::effects::Alloc a,
                  TraceScratch::Epoch& scratch, ::fixy::View<const TraceRing::Entry> trace,
                  ::fixy::View<const MetaIndex> meta_starts, ::fixy::View<const ScopeHash> scope_hashes,
                  ::fixy::View<const CallsiteHash> callsite_hashes, ::fixy::View<const OpDepth> depths,
                  NumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+    static TraceBuild build_trace_(TraceBuildState&, MetaLog&&, ::foundation::effects::Alloc, TraceScratch::Epoch&,
+                                   ::fixy::View<const TraceRing::Entry>, ::fixy::View<const MetaIndex>,
+                                   ::fixy::View<const ScopeHash>, ::fixy::View<const CallsiteHash>,
+                                   ::fixy::View<const OpDepth>,
+                                   NumericsHash) = delete("a temporary MetaLog ends before the build");
 
     // The body of build_trace_.  Each column is a fixy::BrandedView of
     // one branded scope over the ops, so one index of an op reads each
@@ -2182,10 +2195,15 @@ private:
     // terminate pad for its contract checks and its arrays.
     template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static TraceBuild
-    build_trace_columns_(TraceBuildState& state, MetaLog const& meta_log, ::foundation::effects::Alloc a,
-                         TraceScratch::Epoch& scratch, TraceColumn trace_data, MetaColumn meta_data,
-                         ScopeColumn scope_data, CallsiteColumn callsite_data, DepthColumn depth_data,
-                         NumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+    build_trace_columns_(TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
+                         ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch, TraceColumn trace_data,
+                         MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
+                         DepthColumn depth_data, NumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+    template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn>
+    static TraceBuild build_trace_columns_(TraceBuildState&, MetaLog&&, ::foundation::effects::Alloc,
+                                           TraceScratch::Epoch&, TraceColumn, MetaColumn, ScopeColumn, CallsiteColumn,
+                                           DepthColumn,
+                                           NumericsHash) = delete("a temporary MetaLog ends before the build");
 
     // The totals of the scan of one build, which give the count of each run
     // of its region, and the numerics that the content hash folds.
