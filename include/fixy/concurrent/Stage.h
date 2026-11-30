@@ -80,10 +80,16 @@ concept StageOutputRowAdmitted =
 
 namespace detail {
 
-// True when each parameter of the stage body moves to another thread.  A
-// parameter is a handle that the body takes by move, so the walk asks
-// Sendable of the handle itself.  Complexity: linear in the count of the
-// parameters, times the walk of foundation/Transfer.h.
+// True when each parameter of the stage body moves to another thread.  The
+// walk asks Sendable of the type under each reference: a handle that the body
+// takes by rvalue reference, and the context that it takes by reference to
+// const.  A handle can hold a reference to const of an object of the caller,
+// and it passes when that object is Shareable.  That is sound: the pipeline
+// parks its caller while each stage runs, and the closure checks of the thread
+// doors refuse a writer beside a pipeline that holds such a stage
+// (neg_stage_reads_beside_a_writer, neg_stage_reads_while_a_body_writes).
+// Complexity: linear in the count of the parameters, times the walk of
+// foundation/Transfer.h.
 template <auto FnPtr>
 [[nodiscard]] consteval bool are_stage_parameters_sendable() {
     const std::meta::info function = std::meta::remove_pointer(^^decltype(FnPtr));

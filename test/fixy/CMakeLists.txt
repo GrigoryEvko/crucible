@@ -8247,6 +8247,16 @@ endforeach()
 fixy_neg_compile_test(neg_stage_handle_writes_a_holder
   "no matching function for call to .mint_stage<.anonymous.::writing_stage>"
   "are_stage_parameters_sendable<FnPtr>")
+# A stage handle that holds a reference to const of a holder of the caller
+# moves to the thread of the stage.  The pipeline parks its caller while each
+# stage runs, and the closure checks of the thread doors refuse a writer of the
+# holder beside a pipeline of such a stage.
+fixy_neg_compile_test(neg_stage_reads_beside_a_writer
+  "static assertion failed: run_beside: the body captures .pipeline. \\(field [_a-z]+, type fixy::concurrent::Pipeline<"
+  "its type is not SendableBeside")
+fixy_neg_compile_test(neg_stage_reads_while_a_body_writes
+  "static assertion failed: run_joined: the body captures .holder. \\(field [_a-z]+, type foundation::core::Keyed<foundation::core::FixedArray<int, 4>, .anonymous.::HolderBrand>&\\)"
+  "a write through this reference that is not const races")
 # A frame slot of the thread doors holds its body one time: a copy of a slot
 # meets its deleted copy, and a take of a named slot meets the deleted take
 # of an lvalue, which would leave the moved body for a second read.

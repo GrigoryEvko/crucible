@@ -2,22 +2,25 @@
 // body of fixy/os/ThreadTasks.h): no door mints a key.  A body builds its
 // holder in place, or owns a Box of a class that holds one, and opens its
 // frames.  A body that borrows a holder of the caller runs while the caller
-// waits, and two bodies read one holder through references to const.  The
-// fixtures neg_holder_frame_* hold each route that would open a second frame
-// of a holder whose frame is open.
+// waits, two bodies read one holder through references to const, and a stage
+// reads one through its handle.  The fixtures neg_holder_frame_* hold each
+// route that would open a second frame of a holder whose frame is open.
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/Pipeline.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
+#include <cstddef>
 #include <utility>
 
 namespace {
 
+namespace cc = ::fixy::concurrent;
 namespace fc = ::foundation::core;
 namespace ft = ::fixy::thread;
 
@@ -177,10 +180,53 @@ void test_two_bodies_read_one_holder(::fixy::BgLoadCtx const& ctx) {
         [](::foundation::os::Errno const&) noexcept { return false; }));
 }
 
+// The handles of a stage that reads a holder of the caller through a reference
+// to const.
+struct ReadChannel {};
+struct ReadingConsumer {
+    using channel_type = ReadChannel;
+    static constexpr std::size_t per_call_working_set = 64;
+    static constexpr std::size_t channel_capacity = 0;
+    Holder const& holder;
+    [[nodiscard]] fc::Option<int> try_pop() noexcept { return fc::Option<int>::some(1); }
+};
+struct ReadingProducer {
+    using channel_type = ReadChannel;
+    static constexpr std::size_t per_call_working_set = 64;
+    static constexpr std::size_t channel_capacity = 0;
+    [[nodiscard]] bool try_push(int const&) noexcept { return true; }
+};
+
+void reading_stage(ReadingConsumer&& in, ReadingProducer&&) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(in.holder.read(fc::index<1>()) == 1);
+}
+
+// A stage reads a holder of the caller through a reference to const.  The
+// pipeline parks its caller while the stage runs, run directly and inside one
+// joined body, so no writer runs beside the stage.  The writers beside such a
+// stage do not compile: neg_stage_reads_beside_a_writer and
+// neg_stage_reads_while_a_body_writes.
+void test_stage_reads_a_holder_of_the_caller() {
+    Holder holder{};
+    bump_second(holder);
+    ::fixy::HotFgCtx stage_ctx = ::foundation::effects::testing::foreground();
+    ::fixy::BgDrainCtx const coordinator{::foundation::effects::testing::bg()};
+    auto direct = cc::mint_pipeline(
+        coordinator, cc::mint_stage<&reading_stage>(stage_ctx, ReadingConsumer{holder}, ReadingProducer{}));
+    std::move(direct).run(coordinator);
+    auto joined = cc::mint_pipeline(
+        coordinator, cc::mint_stage<&reading_stage>(stage_ctx, ReadingConsumer{holder}, ReadingProducer{}));
+    auto body = [pipeline = std::move(joined)](::fixy::BgDrainCtx const& run_ctx) mutable noexcept {
+        std::move(pipeline).run(run_ctx);
+    };
+    CRUCIBLE_FATAL_INVARIANT(ft::run_joined(coordinator, ft::ThreadOptions{}, std::move(body)).is_ok());
+}
+
 }  // namespace
 
 int main() {
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
+    test_stage_reads_a_holder_of_the_caller();
     test_joined_body_builds_its_holder(ctx);
     test_context_and_two_holders(ctx);
     test_two_copies_of_one_body(ctx);
