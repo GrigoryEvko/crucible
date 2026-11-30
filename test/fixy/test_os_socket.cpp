@@ -404,8 +404,8 @@ congestion_of(IoBlockCtx const& ctx, fixy::net::SocketRef<fixy::net::socket_kind
     if (!handle.is_open()) return 51;
     auto const netlink = handle.ref();
     if (fixy::net::bind_netlink(ctx, netlink).is_err()) return 52;
-    auto [reply, reply_key] = fixy::mint_keyed_owner(fixy::fixed_array_owner<std::byte, 8192>);
-    foundation::os::Errno const first_error = reply.with_mut(reply_key, [&ctx, &netlink](auto run) noexcept {
+    auto reply = fixy::mint_keyed(fixy::fixed_array_owner<std::byte, 8192>);
+    foundation::os::Errno const first_error = reply.with_mut([&ctx, &netlink](auto run) noexcept {
         return fixy::net::receive_with_timestamps(ctx, netlink, std::move(run))
             .err()
             .value_or(foundation::os::Errno::eio);
@@ -417,7 +417,7 @@ congestion_of(IoBlockCtx const& ctx, fixy::net::SocketRef<fixy::net::socket_kind
     if (fixy::net::send_bytes(ctx, netlink, foundation::core::bytes(request)).value_or(0) != sizeof(request)) return 54;
     // The payload names the brand of the frame, so the check reads the
     // message in the frame.
-    return reply.with_mut(reply_key, [&ctx, &netlink](auto run) noexcept -> int {
+    return reply.with_mut([&ctx, &netlink](auto run) noexcept -> int {
         auto const received = fixy::net::receive_with_timestamps(ctx, netlink, std::move(run));
         return received.match(
             [](auto const& message) noexcept -> int {

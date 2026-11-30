@@ -46,24 +46,24 @@ static_assert(!::foundation::core::LaneOpOf<ScalarAdd, float, float, float>, "Sc
 // An input of another frame, with a brand of its own, takes the proof of the
 // brands, and a dense add over two frames writes each sum.
 void branded_inputs(::fixy::TestRunnerCtx const& test) noexcept {
-    auto [values, values_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<float, 40>);
-    auto [addends, addends_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<float, 40>);
-    values.with_mut(values_key, [](auto run) noexcept {
+    auto values = ::fixy::mint_keyed(::fixy::fixed_array_owner<float, 40>);
+    auto addends = ::fixy::mint_keyed(::fixy::fixed_array_owner<float, 40>);
+    values.with_mut([](auto run) noexcept {
         float next = 0.5f;
         for (float& value : run) {
             value = next;
             next += 1.0f;
         }
     });
-    addends.with_mut(addends_key, [](auto run) noexcept {
+    addends.with_mut([](auto run) noexcept {
         for (float& addend : run) {
             addend = 100.0f;
         }
     });
     ::fixy::FixedArray<std::size_t, 2> const sizes{2, 20};
     ::fixy::FixedArray<std::size_t, 2> const strides{20, 1};
-    bool const is_written = values.with_mut(values_key, [&](auto target_run) noexcept {
-        return addends.with_mut(addends_key, [&](auto source_run) noexcept {
+    bool const is_written = values.with_mut([&](auto target_run) noexcept {
+        return addends.with_mut([&](auto source_run) noexcept {
             auto const source = ::fixy::mint_strided_view_mut(std::move(source_run), sizes.view(), strides.view(), 0)
                                     .expect("a dense matrix has no overlap");
             auto out = ::fixy::mint_strided_view_mut(std::move(target_run), sizes.view(), strides.view(), 0)
@@ -74,7 +74,8 @@ void branded_inputs(::fixy::TestRunnerCtx const& test) noexcept {
     });
     bool is_summed = true;
     float expected = 100.5f;
-    for (float const value : values) {
+    for (::fixy::Index<40> const position : values.indices()) {
+        float const value = values.read(position);
         is_summed = is_summed && ::fixy::bit_cast<std::uint32_t>(value) == ::fixy::bit_cast<std::uint32_t>(expected);
         expected += 1.0f;
     }
@@ -116,19 +117,19 @@ void fill_and_edges(::fixy::TestRunnerCtx const& test) noexcept {
     CRUCIBLE_TEST_ASSERT(test,
                          is_filled && ::fixy::bit_cast<std::uint64_t>(total) == ::fixy::bit_cast<std::uint64_t>(17.5));
 
-    auto [point, point_key] =
-        ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<double, 3>, ::fixy::FixedArray<double, 3>{1.0, 2.0, 3.0});
+    auto point = ::fixy::mint_keyed(::fixy::fixed_array_owner<double, 3>, ::fixy::FixedArray<double, 3>{1.0, 2.0, 3.0});
     ::fixy::FixedArray<double, 3> const source{4.0, 5.0, 6.0};
     ::fixy::StridedView<double const> const one =
         ::fixy::mint_strided_view(source.view(), no_axes, no_axes, 2).expect("one element fits");
-    bool const is_one = point.with_mut(point_key, [&](auto run) noexcept {
+    bool const is_one = point.with_mut([&](auto run) noexcept {
         auto out = ::fixy::mint_strided_view_mut(std::move(run), no_axes, no_axes, 1).expect("one element fits");
         return ::foundation::core::write_pointwise(out, Negate{}, one).is_ok();
     });
     ::fixy::FixedArray<double, 3> const one_expected{1.0, -6.0, 3.0};
-    CRUCIBLE_TEST_ASSERT(
-        test,
-        is_one && same_bits(::fixy::View<double const>{point.view()}, ::fixy::View<double const>{one_expected.view()}));
+    bool const is_negated = point.with_view([&one_expected](auto run) noexcept {
+        return same_bits(::fixy::View<double const>{run}, ::fixy::View<double const>{one_expected.view()});
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_one && is_negated);
     pass(test, "  fill_and_edges: PASSED\n");
 }
 

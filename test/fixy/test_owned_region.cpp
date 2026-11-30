@@ -190,9 +190,9 @@ void test_adopt_refuses_a_run_of_another_count(TestRunnerCtx const& test) {
 // lends.  The region proves ownership of the bytes but does not own the
 // storage, so a write through it lands in the array of the caller.
 void test_region_scope_door_writes_its_storage(TestRunnerCtx const& test) {
-    auto [storage, storage_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<std::uint64_t, 6>,
-                                                           ::fixy::FixedArray<std::uint64_t, 6>{1, 2, 3, 4, 5, 6});
-    storage.with_mut(storage_key, [&test](auto run) noexcept {
+    auto storage = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::uint64_t, 6>,
+                                      ::fixy::FixedArray<std::uint64_t, 6>{1, 2, 3, 4, 5, 6});
+    storage.with_mut([&test](auto run) noexcept {
         auto [sum, back] = ::fixy::with_region<DataScope>(std::move(run), [](auto region) noexcept {
             auto written = ::fixy::with_mut(std::move(region), [](auto elements) noexcept {
                 auto element = elements.get_mut(5).expect("the region holds six elements");
@@ -206,7 +206,7 @@ void test_region_scope_door_writes_its_storage(TestRunnerCtx const& test) {
         static_cast<void>(back);
         CRUCIBLE_TEST_ASSERT(test, sum == 1 + 2 + 3 + 4 + 5 + 60);
     });
-    CRUCIBLE_TEST_ASSERT(test, storage.at(::fixy::index<5>()) == 60);
+    CRUCIBLE_TEST_ASSERT(test, storage.read(::fixy::index<5>()) == 60);
 }
 
 // Every total from 0 to 64 into every shard count from 1 to 16.  A split

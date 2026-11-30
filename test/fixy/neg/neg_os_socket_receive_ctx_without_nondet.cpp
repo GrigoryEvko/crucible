@@ -6,6 +6,7 @@
 
 #include <fixy/os/Socket.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 
 namespace eff = foundation::effects;
 
@@ -15,8 +16,8 @@ using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effe
 
 [[maybe_unused]] void attempt(IoBlockCtx const& ctx,
                               fixy::net::SocketHandle<fixy::net::socket_kind::NetlinkRoute> const& socket) {
-    auto [buffer, buffer_key] = foundation::core::mint_keyed_owner(foundation::core::fixed_array_owner<std::byte, 4>);
-    buffer.with_mut(buffer_key, [&ctx, &socket](auto run) noexcept {
+    auto buffer = foundation::core::mint_keyed(foundation::core::fixed_array_owner<std::byte, 4>);
+    buffer.with_mut([&ctx, &socket](auto run) noexcept {
         [[maybe_unused]] auto received = fixy::net::receive_bytes(ctx, socket.ref(), std::move(run));
     });
 }
