@@ -46,9 +46,9 @@ test/fixy/ | double-consume | 10 | - | the cells of the niche form of test_qtt_t
 test/fixy/ | unconsumed | 129 | - | twelve lines are the tests of the backstops of a session handle, which drop a live handle or a live endpoint in a child process.  The other lines state no cause
 test/fixy/ | use-after-consume | 23 | - | the tests of moved-from channels, regions, sessions and tracked values read a consumed object on purpose, to show that it is empty or that a use of it aborts (PROBE_FILES of the rule use-after-move)
 test/foundation/ | borrow-move-out | 3 | - | test_core_hole spends one lent Hole two times on purpose, and the probe of a Hole consumes a spent Hole through a Ref, each to show that the spend ends the process
-test/foundation/ | double-consume | 7 | - | test_core_hole spends one lent Hole two times on purpose, and test_moved_from_token and test_core_owner_probe move a token and a region through the reference helper through() and then again on purpose, to show that the second spend and the moved-from value end the process
+test/foundation/ | double-consume | 8 | - | test_core_hole spends one lent Hole two times on purpose, and test_moved_from_token and test_core_owner_probe move a token and a region through the reference helper through() and then again on purpose, to show that the second spend and the moved-from value end the process.  test_core_box claims one box word two times on purpose, to show that the second claim ends the process
 test/foundation/ | unconsumed | 8 | - | -
-test/foundation/ | use-after-consume | 8 | - | test_core_owner_probe reads a moved-from OwnedRegion, and test_moved_from_token reads a moved-from writer through a reference helper, on purpose, to show that the use aborts
+test/foundation/ | use-after-consume | 10 | - | test_core_owner_probe reads a moved-from OwnedRegion, and test_moved_from_token reads a moved-from writer through a reference helper, on purpose, to show that the use aborts.  test_core_box reads a moved box word and a sealed box word on purpose, to show that the move and the seal leave the word empty
 test/layer/checks/fixy/channels/ | unconsumed | 9 | - | -
 test/layer/checks/foundation/core/ | unconsumed | 1 | - | -
 test/layer/checks/foundation/permissions/ | unconsumed | 4 | - | -

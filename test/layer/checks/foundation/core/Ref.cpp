@@ -60,15 +60,22 @@ static_assert(!std::is_copy_constructible_v<detail::BoxKey>);
 static_assert(!std::is_copy_assignable_v<detail::BoxKey>);
 static_assert(!std::is_trivially_copyable_v<detail::BoxKey>);
 
-// The word of a Box is one pointer: trivially copyable and trivially
-// destructible.  Only a member of the authority builds its key, and no byte
-// copy builds one.  A word of one authority is no word of another, and only
-// a Box and the open of a cell build a word that holds an object.
+// The word of a Box is one pointer, and it is linear: it has no copy and no
+// assignment, its move does not throw, and std::bit_cast builds no word.
+// Only a member of the authority builds its key, and no byte copy builds
+// one.  A word of one authority is no word of another, and only a Box and
+// the open of a cell build a word that holds an object.  The fixtures
+// neg_core_box_word_copy_claimed_two_times and
+// neg_core_box_word_copy_into_borrow_body show the refusal of a copy.
 struct WordAuthority {};
 struct OtherAuthority {};
 static_assert(sizeof(BoxWord<int, WordAuthority>) == sizeof(void*));
-static_assert(std::is_trivially_copyable_v<BoxWord<int, WordAuthority>>);
-static_assert(std::is_trivially_destructible_v<BoxWord<int, WordAuthority>>);
+static_assert(::foundation::linear::is_linear_v<BoxWord<int, WordAuthority>>);
+static_assert(!std::is_trivially_copyable_v<BoxWord<int, WordAuthority>>);
+static_assert(!std::is_copy_constructible_v<BoxWord<int, WordAuthority>>);
+static_assert(!std::is_copy_assignable_v<BoxWord<int, WordAuthority>>);
+static_assert(!std::is_move_assignable_v<BoxWord<int, WordAuthority>>);
+static_assert(std::is_nothrow_move_constructible_v<BoxWord<int, WordAuthority>>);
 static_assert(std::is_nothrow_default_constructible_v<BoxWord<int, WordAuthority>>);
 static_assert(!std::is_constructible_v<BoxWord<int, WordAuthority>, int*>);
 static_assert(!std::is_same_v<BoxWord<int, WordAuthority>, BoxWord<int, OtherAuthority>>);

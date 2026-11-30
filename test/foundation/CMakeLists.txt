@@ -4339,9 +4339,21 @@ foundation_neg_compile_test(neg_core_box_word_borrow_body_stores_ref
   "use of deleted function .void foundation::core::BoxWord<T, Authority>::borrow\\(const foundation::core::box_word_key<Authority>&, Body&&\\) const \\[with Body = Table::keep\\(foundation::core::BoxWord<int, Table>\\)::<lambda\\(int&\\)>. T = int. Authority = Table\\]."
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_box_word_borrow_body_claims_word
-  "neg_core_box_word_borrow_body_claims_word\\.cpp:15:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move word\\)"
+  "neg_core_box_word_borrow_body_claims_word\\.cpp:19:[0-9]+: error: this call gives one object to two parameters: argument 0 and a capture of argument 2 of foundation::core::BoxWord::borrow name word, a linear foundation::core::BoxWord<int, Table>"
+  "neg_core_box_word_borrow_body_claims_word\\.cpp:19:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move word\\)"
   "the payload that the arm borrows can end while the arm holds its reference")
-# A word is not linear, so a Box of a linear payload gives no word.
+# A word names its object alone, so a word has no copy.  The first fixture
+# copies a word and claims the two names, which freed one object two times.
+# The second fixture copies a word into the body of its borrow and claims the
+# copy there, which freed the object that the door lent.
+foundation_neg_compile_test(neg_core_box_word_copy_claimed_two_times
+  "neg_core_box_word_copy_claimed_two_times\\.cpp:13:[0-9]+: error: use of deleted function .foundation::core::BoxWord<T, Authority>::BoxWord\\(const foundation::core::BoxWord<T, Authority>&\\) \\[with T = int. Authority = Table\\]."
+  "a word names its object alone: a copy would let two claims free the object")
+foundation_neg_compile_test(neg_core_box_word_copy_into_borrow_body
+  "neg_core_box_word_copy_into_borrow_body\\.cpp:15:[0-9]+: error: use of deleted function .foundation::core::BoxWord<T, Authority>::BoxWord\\(const foundation::core::BoxWord<T, Authority>&\\) \\[with T = int. Authority = Table\\]."
+  "a word names its object alone: a copy would let two claims free the object")
+# The end of an authority ends the object of each word that it holds with no
+# consume, so a Box of a linear payload gives no word.
 foundation_neg_compile_test(neg_core_box_word_of_linear_payload
   "no matching function for call to .foundation::core::Box<foundation::core::Hole<8, 8> >::release_to_word\\(foundation::core::box_word_key<Channel>\\)."
   "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8>\\]")

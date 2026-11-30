@@ -658,26 +658,27 @@ public:
     }
 
     // The label of the object of a word that the courier holds, read through
-    // a borrow, and the address of the object.
-    [[nodiscard]] static int label_of(::foundation::core::BoxWord<CountedObject, WordCourier> word) noexcept {
+    // a borrow, and the address of the object.  A word has no copy, so each
+    // borrow takes the word of the caller by reference.
+    [[nodiscard]] static int label_of(::foundation::core::BoxWord<CountedObject, WordCourier> const& word) noexcept {
         return word.borrow(::foundation::core::box_word_key<WordCourier>{},
                            [](CountedObject& object) noexcept { return object.label(); });
     }
     [[nodiscard]] static ::foundation::core::Address
-    address_of(::foundation::core::BoxWord<CountedObject, WordCourier> word) noexcept {
+    address_of(::foundation::core::BoxWord<CountedObject, WordCourier> const& word) noexcept {
         return word.borrow(::foundation::core::box_word_key<WordCourier>{}, [](CountedObject& object) noexcept {
             return ::foundation::core::address_of(::foundation::core::to(object));
         });
     }
 
     // Writes the label of the object of a word through a borrow.
-    static void relabel(::foundation::core::BoxWord<CountedObject, WordCourier> word, int label) noexcept {
+    static void relabel(::foundation::core::BoxWord<CountedObject, WordCourier> const& word, int label) noexcept {
         word.borrow(::foundation::core::box_word_key<WordCourier>{},
                     [label](CountedObject& object) noexcept { object.relabel(label); });
     }
 
     // The borrow of a word, for the test of the empty word.
-    static void borrow_of(::foundation::core::BoxWord<int, WordCourier> word) noexcept {
+    static void borrow_of(::foundation::core::BoxWord<int, WordCourier> const& word) noexcept {
         word.borrow(::foundation::core::box_word_key<WordCourier>{},
                     [](int& object) noexcept { static_cast<void>(object); });
     }
@@ -726,16 +727,16 @@ void test_word_of_no_object_aborts(::fixy::TestRunnerCtx const& test) {
     Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 3);
     Box<int> target{std::move(source)};
     ::fixy::check::expect_dies(
-        test, [&source] { static_cast<void>(WordCourier::send(std::move(source))); },
+        test, [&source] { static_cast<void>(WordCourier::receive(WordCourier::send(std::move(source)))); },
         "a borrow of a Box that holds no object");
     CRUCIBLE_FATAL_INVARIANT(*target == 3);
 }
 
-// A word moves into a cell and back.  The seal leaves the word empty.  A copy
-// of the cell names the same object, and the open leaves the cell that it
-// takes empty, so the authority opens only a cell that it took out of its
-// ring or its slot.  The claim of the word of the open gives a Box of the
-// same object, and the object ends one time.
+// A word moves into a cell and back.  A move of a word and the seal of a word
+// leave the source empty.  A copy of the cell names the same object, and the
+// open leaves the cell that it takes empty, so the authority opens only a
+// cell that it took out of its ring or its slot.  The claim of the word of
+// the open gives a Box of the same object, and the object ends one time.
 void test_cell_round_trip() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
@@ -743,8 +744,11 @@ void test_cell_round_trip() {
         Box<CountedObject> sent = mint_box<CountedObject>(alloc, 13);
         ::foundation::core::Address const address = address_in(sent);
         ::foundation::core::BoxWord<CountedObject, WordCourier> word = WordCourier::send(std::move(sent));
-        ::foundation::core::BoxCell<CountedObject, WordCourier> cell = WordCourier::seal(std::move(word));
-        CRUCIBLE_FATAL_INVARIANT(word.is_empty() && !cell.is_empty());
+        ::foundation::core::BoxWord<CountedObject, WordCourier> moved{std::move(word)};
+        CRUCIBLE_FATAL_INVARIANT(word.is_empty() && !moved.is_empty());
+
+        ::foundation::core::BoxCell<CountedObject, WordCourier> cell = WordCourier::seal(std::move(moved));
+        CRUCIBLE_FATAL_INVARIANT(moved.is_empty() && !cell.is_empty());
         ::foundation::core::BoxCell<CountedObject, WordCourier> const copy = cell;
         ::foundation::core::BoxWord<CountedObject, WordCourier> opened = WordCourier::open(std::move(cell));
         CRUCIBLE_FATAL_INVARIANT(cell.is_empty() && !copy.is_empty() && !opened.is_empty());
@@ -816,7 +820,12 @@ void test_word_borrow(::fixy::TestRunnerCtx const& test) {
     }
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
     ::fixy::check::expect_dies(
-        test, [] { WordCourier::borrow_of(::foundation::core::BoxWord<int, WordCourier>{}); },
+        test,
+        [] {
+            ::foundation::core::BoxWord<int, WordCourier> empty_word{};
+            WordCourier::borrow_of(empty_word);
+            static_cast<void>(WordCourier::seal(std::move(empty_word)));
+        },
         "a borrow of the empty box word");
 }
 

@@ -77,10 +77,10 @@
 // object as a reference with no test.
 //
 // A Box moves to another thread through a ring of cells as a BoxCell (the
-// word of a Box below).  release_to_word gives the object to a word of an
-// authority, seal gives the word to a cell that a ring copies, open gives
-// the cell back as a word, and claim_box gives the object of the word to a
-// new Box.  Only a member of the authority builds the key of the doors.
+// word of a Box below).  release_to_word gives the object to a linear word
+// of an authority, seal gives the word to a cell that a ring copies, open
+// gives the cell back as a word, and claim_box gives the object of the word
+// to a new Box.  Only a member of the authority builds the key of the doors.
 //
 // A Hole<Size, Align> is the credit of the family: the heap storage of one
 // object with no object in it.  mint_hole<Size, Align>(alloc) takes the
@@ -1247,6 +1247,8 @@ class Box;
 // cell.  The consumer opens the cell as a word and gives the word to
 // claim_box, which gives a new Box of the same object.
 //
+// A word is linear: it has no copy, and a move leaves the source empty.  So
+// one word names one object, and no copy of a word reaches a second claim.
 // The word names an authority in its type, and each door takes the key of
 // that authority.  box_word_key<Authority> has one friend, Authority, so only
 // a member of the authority builds a key, and only the authority claims the
@@ -1254,12 +1256,12 @@ class Box;
 //
 // claim_box takes the word that the authority gives up, as an rvalue, and
 // leaves the word empty.  A named word goes to the claim through std::move,
-// and a deleted twin refuses a named word with no move.  The rule
-// use-after-move refuses a second claim of one name, and a claim of an empty
-// word ends the process.  A copy of a word is a second name that no rule
-// reads, so the authority claims each word that it made one time.  At its own
-// end it claims each word that it still holds, so the Box of the claim ends
-// the object.  A word that no claim takes leaks its object.
+// and a deleted twin refuses a named word with no move.  The rules
+// use-after-move and must-consume refuse a second claim of one name, and a
+// claim of an empty word ends the process.  The rule must-consume also
+// refuses a path that drops a word, because a word that no claim takes leaks
+// its object.  At its own end the authority claims each word that it still
+// holds, so the Box of the claim ends the object.
 //
 // A ring cell copies its value, and a table of a foreign caller keeps it as
 // bits, so the cell of a word is trivially copyable.  seal moves the address
@@ -1297,9 +1299,9 @@ class Box;
 // of the claim ends the object with no consume.  So only a Box of a payload
 // that is not linear gives a word (DroppableBoxPayload).
 //
-// The empty word holds no object.  A claimed word and a sealed word are
-// empty, and a claim or a borrow of an empty word ends the process through
-// fatal().  The empty cell holds no object too.  A cell of a ring holds it
+// The empty word holds no object.  A moved word, a claimed word and a sealed
+// word are empty, and a claim or a borrow of an empty word ends the process
+// through fatal().  The empty cell holds no object too.  A cell of a ring holds it
 // before its first write, an opened cell is empty, and an open or an
 // unchecked borrow of an empty cell ends the process.
 template <class Authority>
@@ -1359,14 +1361,17 @@ concept BoxWordBody = BoxWordCallable<Body, T> && FrameGates<Body>;
 // The object of a Box, given to the words of one authority (the word of a
 // Box).  Only a Box and the open of a cell build a word that holds an object.
 // Only a Box takes the object of a word, and only a member of the authority
-// borrows it or seals it into a cell.  A word owns the object behind its
-// pointer, as the Box that made it did, so it moves between threads as its
-// payload does.  The authority names no object that the word holds, and it
-// can be a class that its own body names while it is incomplete, so the mark
-// names only the position of the payload (foundation/Transfer.h, rule 6).
+// borrows it or seals it into a cell.  The word is linear, so no copy of it
+// names the object a second time, and no lifetime start over bytes builds
+// one.  A word owns the object behind its pointer, as the Box that made it
+// did, so it moves between threads as its payload does.  The authority names
+// no object that the word holds, and it can be a class that its own body
+// names while it is incomplete, so the mark names only the position of the
+// payload (foundation/Transfer.h, rule 6).
 template <BoxPayload T, class Authority>
     requires std::is_class_v<Authority>
-class[[= ::foundation::transfer::by_arguments<0>{}]] BoxWord {
+class[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]]
+     [[= ::foundation::transfer::by_arguments<0>{}]] BoxWord {
     template <BoxPayload U>
     friend class Box;
     friend class BoxCell<T, Authority>;
@@ -1375,9 +1380,27 @@ class[[= ::foundation::transfer::by_arguments<0>{}]] BoxWord {
 
     constexpr explicit BoxWord(T* object) noexcept : object_{object} {}
 
+    // Gives the object to the Box of a claim, and the word is then empty.
+    [[nodiscard]][[= ::foundation::linear::detach_door{}]] constexpr T* detach_() && noexcept {
+        T* const object = object_;
+        object_ = nullptr;
+        return object;
+    }
+
 public:
     // The empty word.
     constexpr BoxWord() noexcept = default;
+
+    // The move leaves the source empty, so a claim of the moved name ends the
+    // process and frees no object a second time.
+    constexpr BoxWord(BoxWord&& other) noexcept : object_{other.object_} { other.object_ = nullptr; }
+
+    BoxWord(BoxWord const&) = delete("a word names its object alone: a copy would let two claims free the object");
+    BoxWord&
+    operator=(BoxWord const&) = delete("a word names its object alone: a copy would let two claims free the object");
+    BoxWord& operator=(BoxWord&&) =
+        delete("an assignment would drop the object of the target word: claim or seal the target first");
+    ~BoxWord() = default;
 
     // True for the empty word.
     [[nodiscard]] constexpr bool is_empty() const noexcept { return object_ == nullptr; }
@@ -1616,14 +1639,13 @@ public:
     // its home, as above.
     template <class Authority>
     explicit Box(BoxWord<T, Authority>&& word, box_word_key<Authority> const& /*key*/) noexcept
-        : Core{State{claimed_(word.object_)}} {
-        word.object_ = nullptr;
-    }
+        : Core{State{claimed_(std::move(word).detach_())}} {}
 
     // Gives the object to a word of the authority of the key, and the Box
     // then holds no object (the word of a Box).  A Box that holds no object
-    // ends the process through fatal().  A word is not linear, so a Box of a
-    // linear payload gives no word.
+    // ends the process through fatal().  The end of an authority ends the
+    // object of each word that it holds with no consume, so a Box of a linear
+    // payload gives no word.
     template <class Authority>
         requires DroppableBoxPayload<T>
     [[nodiscard]] BoxWord<T, Authority> release_to_word(box_word_key<Authority> const& /*key*/) && noexcept {

@@ -1,6 +1,6 @@
-// A word of a Box is not linear, and no path consumes the object of a word.
-// So a Box of a linear payload gives no word.  A Hole is linear, so a Box of
-// a Hole is a Box of a linear payload.
+// The end of an authority ends the object of each word that it holds with no
+// consume.  So a Box of a linear payload gives no word.  A Hole is linear, so
+// a Box of a Hole is a Box of a linear payload.
 
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
