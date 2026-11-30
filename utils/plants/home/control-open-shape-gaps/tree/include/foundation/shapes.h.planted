@@ -1,0 +1,39 @@
+#pragma once
+
+#include <meta>
+
+namespace foundation::shapes {
+
+struct yes {};
+
+// Templates that a unit can specialize: the compile has no argument
+// specialization-home=on, so no template is sealed.
+template <class T> inline constexpr bool open_v = false;
+template <class T> struct open_trait : yes {};
+template <class T> struct open_size {
+    char bytes[2]{};
+};
+
+// A concept that reads a property of its arguments, as a concept of a library.
+template <class Derived, class Base> concept DerivesFrom = __is_base_of(Base, Derived);
+
+// The known shape: a gate reads a variable template.
+template <class T> concept ReadsVariable = open_v<T>;
+
+// A gate reads a property of the type of an open trait, and no member.
+template <class T> concept DerivesYes = DerivesFrom<open_trait<T>, yes>;
+template <class T> concept BaseOfYes = __is_base_of(yes, open_trait<T>);
+template <class T> concept SizedTwo = sizeof(open_size<T>) == 2;
+
+// A gate reads an open trait through a reflection, with a function that is
+// not a template.
+consteval bool is_two_bytes(std::meta::info type) { return std::meta::size_of(type) == 2; }
+template <class T> concept ReflectsInstance = is_two_bytes(^^open_size<T>);
+template <class T> concept ReflectsTemplate = is_two_bytes(std::meta::substitute(^^open_size, {^^T}));
+
+// A gate calls a function that is not a template, whose body reads an open
+// template.
+consteval bool reads_open_body() { return open_v<long>; }
+template <class T> concept ReadsBody = reads_open_body();
+
+}  // namespace foundation::shapes

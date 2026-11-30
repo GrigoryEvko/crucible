@@ -162,6 +162,19 @@
 //     clang compiles.  A gate and a body in a function body, such as a lambda
 //     with a requires-clause, outside the body of combine_ids.  A use of a
 //     name, and not its declaration.
+//     Three shapes of a gate give no open-read: a property of the type of a
+//     class template instance, such as sizeof or a concept over the
+//     instance, a reflection of an instance or of a template, and the body
+//     of a function that is no template and that the gate calls.  With the
+//     rule specialization-home on, each template that the unit defines with
+//     no row and no open mark is sealed.  So through the three shapes a gate
+//     reads only a template with the open mark or with a trait row, and a
+//     fence holds each specialization of such a template.  The rule
+//     specialization-home refuses an orphan of a marked template, such as
+//     niche (utils/plants/specialization-home/plant-orphan-forgeries), and
+//     this family refuses a site of a trait row outside the paths of the
+//     row, such as armed_cell (utils/plants/home/plant-trait-forgeries).
+//     The control control-open-shape-gaps pins the three shapes.
 
 #include "plugin.h"
 

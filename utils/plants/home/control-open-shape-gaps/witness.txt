@@ -1,0 +1,17 @@
+# Three shapes of a gate read a template that a unit can specialize, and the
+# kind open-read gives no line for them: a property of the type of a class
+# template instance (a concept that reads __is_base_of, the trait itself, and
+# sizeof), a reflection of an instance or of the template with a function
+# that is not a template, and the body of a function that is not a template.
+# The compile has no argument specialization-home=on, so no template is
+# sealed.  The gate that reads a variable template gives its line, so the
+# compile reads the gates of the header.  This control pins the three gaps.
+# With specialization-home on, the shapes reach only a template with the
+# open mark or with a trait home row, and those rules hold each of their
+# specializations: specialization-home/plant-orphan-forgeries refuses an
+# orphan of niche, and home/plant-trait-forgeries refuses a specialization of
+# armed_cell outside the paths of its row.
+compile shapes src/shapes.cpp
+flag shapes -freflection -fplugin-arg-crucible_quarantine-sentinel=include/foundation/shapes.h
+exit shapes pass
+finding shapes home open-read include/foundation/shapes.h:21:44 | foundation::shapes::open_v

@@ -1,0 +1,16 @@
+// The unit of the header of the gates.  A specialization of an open template
+// in a different file changes the answer of each gate.
+
+#include <foundation/shapes.h>
+
+namespace planted {
+struct Mine {};
+}  // namespace planted
+
+static_assert(!foundation::shapes::ReadsVariable<planted::Mine>);
+static_assert(foundation::shapes::DerivesYes<planted::Mine>);
+static_assert(foundation::shapes::BaseOfYes<planted::Mine>);
+static_assert(foundation::shapes::SizedTwo<planted::Mine>);
+static_assert(foundation::shapes::ReflectsInstance<planted::Mine>);
+static_assert(foundation::shapes::ReflectsTemplate<planted::Mine>);
+static_assert(!foundation::shapes::ReadsBody<planted::Mine>);
