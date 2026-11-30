@@ -6950,6 +6950,44 @@ foundation_neg_compile_test(neg_core_keyed_view_kept_past_take
 foundation_neg_compile_test(neg_core_keyed_view_body_writes_its_view
   "neg_core_keyed_view_body_writes_its_view\\.cpp:26:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
+# The routes of a keyed holder of a FixedArray or of a FixedHeapArray that no
+# other fixture of a holder holds: a View kept past the frame, a result that
+# names the brand of the frame, a body that holds a linear value or can throw,
+# a Ref and a reference member that reach the holder, an erased address in a
+# static object, and the makers and the mint that the gate of a holder refuses.
+foundation_neg_compile_test(neg_core_keyed_frame_view_kept_past_its_frame
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_keyed_fixed_array_owner_no_default
+  "no matching function for call to .mint_keyed\\(const foundation::core::FixedArrayOwner<.anonymous.::NoDefault, 4>&\\)."
+  "is_nothrow_default_constructible_v<T>")
+foundation_neg_compile_test(neg_core_keyed_frame_gives_brand
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) &"
+  "and it names no brand of the frame: give a plain value")
+foundation_neg_compile_test(neg_core_keyed_frame_body_holds_linear_value
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_keyed_frame_body_can_throw
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) &"
+  "the body of a frame door takes the ViewMut and throws nothing")
+foundation_neg_compile_test(neg_core_keyed_body_reaches_holder_through_ref
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_body_reaches_holder_through_reference
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_fixed_heap_owner_without_allocation
+  "no matching function for call to .mint_keyed\\(const foundation::core::FixedHeapArrayOwner<int, 4, 4>&, foundation::effects::cap::IO, int\\)."
+  "CanMintFixedHeapArray")
+foundation_neg_compile_test(neg_core_mint_keyed_maker_with_state
+  "no matching function for call to .mint_keyed\\(.anonymous.::FilledArrayOwner\\)."
+  "the expression .is_empty_v<Make> \\[with Make = <unnamed>::FilledArrayOwner\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_ref_names_a_loan_key
+  "static assertion failed: a Ref of a LoanKey would keep a borrow of the key past the frame that lent"
+  "neg_core_ref_names_a_loan_key\\.cpp")
+foundation_neg_compile_test(neg_core_keyed_erased_address_in_static_opens_second_frame
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_reach"
+  "neg_core_keyed_erased_address_in_static_opens_second_frame.cpp:[0-9]+:[0-9]+: error")
 # The body of an element door or a frame door holds no linear value by value:
 # a by-move capture of a linear end, and a by-value capture of a struct that
 # holds one, each bind to the linear twin of the door.
