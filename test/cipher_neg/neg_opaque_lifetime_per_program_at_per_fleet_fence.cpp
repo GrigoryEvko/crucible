@@ -30,7 +30,8 @@ int main() {
         ::foundation::core::with_arena_frame(arena, [alloc = store_ctx.cap().alloc](auto& frame) noexcept {
             return ::crucible::mint_dag_node<::crucible::RegionNode>(alloc, frame).weaken();
         });
-    auto program_scoped = ::fixy::mint_band<::fixy::opaque_lifetime::PerProgram<RegionRef>>(region);
+    auto program_scoped =
+        ::fixy::mint_band<::fixy::opaque_lifetime::PerProgram<RegionRef>>(::fixy::mint_opaque_lifetime_key(), region);
     auto result = cipher.commit_per_fleet(view, std::move(program_scoped));
     return static_cast<int>(static_cast<bool>(std::move(result).consume()));
 }

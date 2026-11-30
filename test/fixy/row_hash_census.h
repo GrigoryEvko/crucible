@@ -2087,6 +2087,10 @@ inline constexpr StatedZero kZeros[] = {
                              "value in a signature"},
     {^^::fixy::SharedLockEndKey, kPasskey},
     {^^::fixy::TrustedRefinementKey, kPasskey},
+    {^^::fixy::DetSafeKey, kPasskey},
+    {^^::fixy::AllocClassKey, kPasskey},
+    {^^::fixy::WaitKey, kPasskey},
+    {^^::fixy::OpaqueLifetimeKey, kPasskey},
     {^^::fixy::BandDoor, "the door of the bands and of RecipeSpec: it has a static member only, no object of it "
                          "exists, and it is never a value"},
     {^^::fixy::LockedMmap, "a shared lock that owns a mapping: it lends the mapping only to a body, and it is never a "

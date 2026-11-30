@@ -94,7 +94,8 @@ concept runs_in = requires(C const& c, Ctx const& ctx) { c.run(ctx); };
 static_assert(runs_in<fixy::band_value_t<TotIoInt>, TestCtx>);
 static_assert(!runs_in<fixy::band_value_t<fixy::Tot<fixy::AllRow, int>>, TestCtx>);
 
-constexpr PureInt pinned = fixy::mint_band<PureInt>(Computation<Row<>, int>::mint_computation(42));
+constexpr PureInt pinned =
+    fixy::mint_band<PureInt>(fixy::mint_det_safe_key(), Computation<Row<>, int>::mint_computation(42));
 
 // An engaged row is built only by the witnessed mint, under a context
 // that owns the atom.
@@ -117,9 +118,9 @@ void instantiate_every_alias_outside_an_assert() noexcept {
     static_assert(fixy::IsPure<fixy::PureRow> && fixy::IsAll<fixy::AllRow>);
 
     IoCtx const io_ctx{::foundation::effects::testing::test()};
-    fixy::Pure<int> pure_value = fixy::mint_band<fixy::Pure<int>>(Computation<Row<>, int>{});
+    fixy::Pure<int> pure_value = fixy::mint_band<fixy::Pure<int>>(fixy::mint_det_safe_key(), Computation<Row<>, int>{});
     fixy::Tot<Row<Effect::IO>, int> tot_value = fixy::mint_band<fixy::Tot<Row<Effect::IO>, int>>(
-        Computation<Row<>, int>::mint_computation_in_ctx<Effect::IO>(io_ctx, 0));
+        fixy::mint_det_safe_key(), Computation<Row<>, int>::mint_computation_in_ctx<Effect::IO>(io_ctx, 0));
 
     [[maybe_unused]] auto pure_tier = fixy::tier_of(pure_value);
     [[maybe_unused]] auto tot_tier = fixy::tier_of(tot_value);
@@ -136,14 +137,14 @@ int main() {
     volatile int raw = 5;
     const int seed = raw;
 
-    PureInt pure = fixy::mint_band<PureInt>(Computation<Row<>, int>::mint_computation(seed));
+    PureInt pure = fixy::mint_band<PureInt>(fixy::mint_det_safe_key(), Computation<Row<>, int>::mint_computation(seed));
     if (pure.peek().extract() != seed) {
         std::fprintf(stderr, "test_aliases: Pure<int> lost its value\n");
         return 1;
     }
 
-    PureMove pure_move =
-        fixy::mint_band<PureMove>(Computation<Row<>, MoveOnlyValue>::mint_computation(MoveOnlyValue{seed}));
+    PureMove pure_move = fixy::mint_band<PureMove>(
+        fixy::mint_det_safe_key(), Computation<Row<>, MoveOnlyValue>::mint_computation(MoveOnlyValue{seed}));
     MoveOnlyValue out = std::move(pure_move).consume().extract();
     if (out.v != seed) {
         std::fprintf(stderr, "test_aliases: Pure<MoveOnlyValue> lost its value\n");
@@ -152,6 +153,7 @@ int main() {
 
     IoCtx const io_ctx{::foundation::effects::testing::test()};
     TotIoMove tot_move = fixy::mint_band<TotIoMove>(
+        fixy::mint_det_safe_key(),
         Computation<Row<>, MoveOnlyValue>::mint_computation_in_ctx<Effect::IO>(io_ctx, MoveOnlyValue{seed}));
     auto relaxed = fixy::relax<fixy::DetSafeTier_v::PhiloxRng>(std::move(tot_move));
     if (fixy::tier_of(relaxed) != fixy::DetSafeTier_v::PhiloxRng) {
@@ -167,9 +169,9 @@ int main() {
     // leaves through run.  A value at the row of every atom has no exit.
     TestCtx const test_ctx{::foundation::effects::testing::test()};
     auto tot_test = fixy::mint_band<fixy::Tot<TestRow, std::unique_ptr<int>>>(
-        Computation<Row<>, std::unique_ptr<int>>::mint_computation_in_ctx<Effect::IO>(io_ctx,
-                                                                                      std::make_unique<int>(seed))
-            .template weaken<TestRow>());
+        fixy::mint_det_safe_key(), Computation<Row<>, std::unique_ptr<int>>::mint_computation_in_ctx<Effect::IO>(
+                                       io_ctx, std::make_unique<int>(seed))
+                                       .template weaken<TestRow>());
     if (*tot_test.peek().run(test_ctx) != seed) {
         std::fprintf(stderr, "test_aliases: Tot<TestRow, unique_ptr<int>> lost its value\n");
         return 1;

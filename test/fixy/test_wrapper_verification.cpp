@@ -531,7 +531,7 @@ static_assert(!satisfies_v<opaque_lifetime::PerRequest<int>, Lifetime_v::PER_FLE
 }
 
 [[nodiscard]] bool smoke_bands() {
-    auto pure = mint_band<det_safe::Pure<int>>(42);
+    auto pure = mint_band<det_safe::Pure<int>>(mint_det_safe_key(), 42);
     if (pure.peek() != 42) return false;
     auto philox = relax<DetSafeTier_v::PhiloxRng>(pure);  // const& form copies
     if (philox.peek() != 42 || tier_of(philox) != DetSafeTier_v::PhiloxRng) return false;

@@ -62,19 +62,39 @@ static_assert(!can_relax<PhiloxInt, DetSafeTier_v::Pure>,
 // The tier is asserted at the door and nowhere else: not with braces,
 // not with a default value, not from the substrate side, and not with a
 // cv or reference spelling of the band.
-template <typename B>
-concept can_mint_band = requires(band_value_t<B> v) { mint_band<B>(std::move(v)); };
+// The gate takes the door of a key as an optional argument: with no door it
+// asks for the keyless mint, and with a door it asks for the mint with the
+// key of that door.
+template <typename B, auto... KeyDoor>
+concept can_mint_band = requires(band_value_t<B> v) { mint_band<B>(KeyDoor()..., std::move(v)); };
 template <typename B>
 concept can_build_at_bottom = requires(band_value_t<B> v) { B::at_bottom(std::move(v)); };
 
-static_assert(can_mint_band<PureInt>);
-static_assert(!can_mint_band<PureInt const>);
-static_assert(!can_mint_band<PureInt&>);
+static_assert(!can_mint_band<PureInt>, "a gate reads a Pure tier, so its mint takes the key");
+static_assert(can_mint_band<PureInt, &mint_det_safe_key>);
+static_assert(!can_mint_band<PureInt const, &mint_det_safe_key>);
+static_assert(!can_mint_band<PureInt&, &mint_det_safe_key>);
 static_assert(!std::is_constructible_v<PureInt, int, typename PureInt::grade_type>);
 static_assert(!std::is_default_constructible_v<PureInt>);
 static_assert(!can_build_at_bottom<PureInt>);
 
-constexpr PureInt pinned_pure = mint_band<PureInt>(42);
+// The key form holds for each tier above the bottom of the four lattices
+// that a gate reads, and the bottom tier and each other band take no key.
+// A key of one lattice opens no band of another lattice.
+static_assert(EvidenceBand<det_safe::PhiloxRng<int>> && !EvidenceBand<det_safe::NDS<int>>);
+static_assert(can_mint_band<det_safe::NDS<int>> && !can_mint_band<det_safe::NDS<int>, &mint_det_safe_key>);
+static_assert(!can_mint_band<alloc_class::Pool<int>> && can_mint_band<alloc_class::Pool<int>, &mint_alloc_class_key>);
+static_assert(can_mint_band<alloc_class::HugePage<int>>);
+static_assert(!can_mint_band<wait::UmwaitC01<int>> && can_mint_band<wait::UmwaitC01<int>, &mint_wait_key>);
+static_assert(can_mint_band<wait::Block<int>>);
+static_assert(!can_mint_band<opaque_lifetime::PerFleet<int>>
+              && can_mint_band<opaque_lifetime::PerFleet<int>, &mint_opaque_lifetime_key>);
+static_assert(can_mint_band<opaque_lifetime::PerRequest<int>>);
+static_assert(!can_mint_band<alloc_class::Pool<int>, &mint_det_safe_key>);
+static_assert(!can_mint_band<det_safe::Pure<int>, &mint_wait_key>);
+static_assert(can_mint_band<cipher_tier::Hot<int>> && !EvidenceBand<cipher_tier::Hot<int>>);
+
+constexpr PureInt pinned_pure = mint_band<PureInt>(mint_det_safe_key(), 42);
 static_assert(pinned_pure.peek() == 42);
 static_assert(tier_of(pinned_pure) == DetSafeTier_v::Pure);
 static_assert(relax<DetSafeTier_v::PhiloxRng>(pinned_pure).peek() == 42);

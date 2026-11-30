@@ -103,7 +103,7 @@ inline constexpr uint64_t kStorageOffsetMix = kDimMixSeed * 17;
 }
 
 [[nodiscard, gnu::pure]] CRUCIBLE_INLINE DimHashDet dim_hash_simd_det(const TensorMeta& meta) noexcept {
-    return ::fixy::mint_band<DimHashDet>(dim_hash(dim_hash_simd(meta)));
+    return ::fixy::mint_band<DimHashDet>(::fixy::mint_det_safe_key(), dim_hash(dim_hash_simd(meta)));
 }
 
 // The reference. A change to the algorithm has to land here and in the
@@ -119,7 +119,7 @@ inline constexpr uint64_t kStorageOffsetMix = kDimMixSeed * 17;
 }
 
 [[nodiscard, gnu::pure]] CRUCIBLE_INLINE DimHashDet dim_hash_scalar_det(const TensorMeta& meta) noexcept {
-    return ::fixy::mint_band<DimHashDet>(dim_hash(dim_hash_scalar(meta)));
+    return ::fixy::mint_band<DimHashDet>(::fixy::mint_det_safe_key(), dim_hash(dim_hash_scalar(meta)));
 }
 
 }  // namespace crucible::detail

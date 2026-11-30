@@ -26,7 +26,9 @@
 // the keyed constructor of the substrate takes only the key of BandDoor,
 // and only the members of BandDoor make one.  Those members are private,
 // and they serve the doors of this header alone.  A file outside the base
-// cannot build a band through a grade_key of a class of its own.
+// cannot build a band through a grade_key of a class of its own.  The mint
+// of a band whose tier a gate reads takes a key as well, and the section of
+// the keys below gives the rule.
 //
 // RecipeSpec is not a band.  It carries both numerical axes at run time,
 // so the grade is stored beside the value and the caller decides
@@ -187,6 +189,109 @@ inline constexpr bool satisfies_v = band_lattice_t<B>::leq(Required, band_tier_v
 template <typename B>
 concept ExactBand = IsBand<B> && std::same_as<B, std::remove_cvref_t<B>>;
 
+// ── The keys of the bands that a gate reads ─────────────────────────
+//
+// A gate reads the tier of four bands as evidence: ClaimsReplay of
+// fixy/Collision.h reads DetSafe, ClaimsNoAllocation reads AllocClass,
+// ClaimsUserSpaceWait reads Wait, and LifetimePinnedRegion of
+// crucible/Cipher.h reads OpaqueLifetime.  A tier above the bottom of such
+// a band is a claim that the gate trusts and no check proves.  So the mint
+// of such a band takes the key of its lattice first, as
+// mint_band<det_safe::Pure<T>>(mint_det_safe_key(), value).  The door of a
+// key takes no parameter, so argument-dependent lookup never finds it, and
+// each call spells its name.  The door-use row of each key door in
+// utils/rule-table.txt names each file that may call it.
+//
+// The bottom tier of the chain satisfies only the requirement that each
+// band of the lattice satisfies.  It claims nothing that a band with no key
+// could not claim, so its mint takes no key.  A refusal there would block
+// correct code, such as a store that waits with a block.
+//
+// A key is an empty class with a private default constructor and a private
+// copy constructor, both user-provided, and a deleted copy assignment.  So
+// no bit copy and no lifetime start over bytes builds a key, and a key that
+// a caller keeps in a variable passes to no mint.  A key is empty, and a
+// mint inlines, so a key costs no instruction.
+
+class DetSafeKey;
+class AllocClassKey;
+class WaitKey;
+class OpaqueLifetimeKey;
+
+[[nodiscard]] constexpr DetSafeKey mint_det_safe_key() noexcept;
+[[nodiscard]] constexpr AllocClassKey mint_alloc_class_key() noexcept;
+[[nodiscard]] constexpr WaitKey mint_wait_key() noexcept;
+[[nodiscard]] constexpr OpaqueLifetimeKey mint_opaque_lifetime_key() noexcept;
+
+// The key of a DetSafe band above NonDeterministicSyscall.
+class [[nodiscard]] DetSafeKey final {
+    friend constexpr DetSafeKey mint_det_safe_key() noexcept;
+
+    constexpr DetSafeKey() noexcept {}
+    constexpr DetSafeKey(DetSafeKey const&) noexcept {}
+
+public:
+    DetSafeKey& operator=(DetSafeKey const&) =
+        delete("a key of a band serves one call: pass mint_det_safe_key() in the call of mint_band");
+};
+
+// The key of an AllocClass band above HugePage.
+class [[nodiscard]] AllocClassKey final {
+    friend constexpr AllocClassKey mint_alloc_class_key() noexcept;
+
+    constexpr AllocClassKey() noexcept {}
+    constexpr AllocClassKey(AllocClassKey const&) noexcept {}
+
+public:
+    AllocClassKey& operator=(AllocClassKey const&) =
+        delete("a key of a band serves one call: pass mint_alloc_class_key() in the call of mint_band");
+};
+
+// The key of a Wait band above Block.
+class [[nodiscard]] WaitKey final {
+    friend constexpr WaitKey mint_wait_key() noexcept;
+
+    constexpr WaitKey() noexcept {}
+    constexpr WaitKey(WaitKey const&) noexcept {}
+
+public:
+    WaitKey& operator=(WaitKey const&) =
+        delete("a key of a band serves one call: pass mint_wait_key() in the call of mint_band");
+};
+
+// The key of an OpaqueLifetime band above PER_REQUEST.
+class [[nodiscard]] OpaqueLifetimeKey final {
+    friend constexpr OpaqueLifetimeKey mint_opaque_lifetime_key() noexcept;
+
+    constexpr OpaqueLifetimeKey() noexcept {}
+    constexpr OpaqueLifetimeKey(OpaqueLifetimeKey const&) noexcept {}
+
+public:
+    OpaqueLifetimeKey& operator=(OpaqueLifetimeKey const&) =
+        delete("a key of a band serves one call: pass mint_opaque_lifetime_key() in the call of mint_band");
+};
+
+// The one door of each key.
+[[nodiscard]] constexpr DetSafeKey mint_det_safe_key() noexcept { return DetSafeKey{}; }
+[[nodiscard]] constexpr AllocClassKey mint_alloc_class_key() noexcept { return AllocClassKey{}; }
+[[nodiscard]] constexpr WaitKey mint_wait_key() noexcept { return WaitKey{}; }
+[[nodiscard]] constexpr OpaqueLifetimeKey mint_opaque_lifetime_key() noexcept { return OpaqueLifetimeKey{}; }
+
+// The key that the mint of a band takes, or void for a band of a lattice
+// that no gate reads.
+template <IsBand B>
+using band_key_t = std::conditional_t<
+    IsBandOf<DetSafeLattice, B>, DetSafeKey,
+    std::conditional_t<IsBandOf<AllocClassLattice, B>, AllocClassKey,
+                       std::conditional_t<IsBandOf<WaitLattice, B>, WaitKey,
+                                          std::conditional_t<IsBandOf<LifetimeLattice, B>, OpaqueLifetimeKey, void>>>>;
+
+// A band whose tier a gate reads as evidence: a band of a lattice with a
+// key, at a tier above the bottom of its chain.
+template <typename B>
+concept EvidenceBand = ExactBand<B> && (!std::is_void_v<band_key_t<B>>)
+                    && (!band_lattice_t<B>::leq(band_tier_v<B>, band_lattice_t<B>::bottom()));
+
 // ── RecipeSpec ──────────────────────────────────────────────────────
 //
 // A value paired with the numerical strategy it was produced under: a
@@ -238,7 +343,13 @@ private:
     }
 
     template <ExactBand B>
+        requires(!EvidenceBand<B>)
     friend constexpr B mint_band(band_value_t<B> value) noexcept(std::is_nothrow_move_constructible_v<band_value_t<B>>);
+
+    template <ExactBand B>
+        requires EvidenceBand<B>
+    friend constexpr B mint_band(band_key_t<B>,
+                                 band_value_t<B> value) noexcept(std::is_nothrow_move_constructible_v<band_value_t<B>>);
 
     template <auto WeakerTier, IsBand B>
         requires std::same_as<decltype(WeakerTier), band_tier_t<B>>
@@ -252,12 +363,33 @@ private:
 };
 
 // The door through which a value takes a band's tier.  B names the band
-// exactly, so the tier a site asserts is spelled at that site.
+// exactly, so the tier a site asserts is spelled at that site.  A band
+// whose tier a gate reads takes the form with a key below.
 template <ExactBand B>
+    requires(!EvidenceBand<B>)
 [[nodiscard]] constexpr B
 mint_band(band_value_t<B> value) noexcept(std::is_nothrow_move_constructible_v<band_value_t<B>>) {
     return BandDoor::open_<B>(std::move(value), {});
 }
+
+// The door of a band whose tier a gate reads as evidence.  The key of its
+// lattice comes first, from a call of its door in the same expression.
+template <ExactBand B>
+    requires EvidenceBand<B>
+[[nodiscard]] constexpr B
+mint_band(band_key_t<B>, band_value_t<B> value) noexcept(std::is_nothrow_move_constructible_v<band_value_t<B>>) {
+    return BandDoor::open_<B>(std::move(value), {});
+}
+
+// A band whose tier a gate reads takes the key of its lattice.  The deleted
+// twin gives the reason.
+template <ExactBand B>
+    requires EvidenceBand<B>
+B mint_band(band_value_t<B> value) =
+    delete("a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first: "
+           "mint_det_safe_key(), mint_alloc_class_key(), mint_wait_key() or mint_opaque_lifetime_key().  Only the "
+           "files of the door-use row of the key call its door: take the band from a door that computes the value, "
+           "relax a stronger band, or mint the bottom tier, which claims nothing");
 
 // relax moves a value down the chain and never up.  The requires clause
 // is the whole gate: a target above the pinned tier is a substitution

@@ -84,10 +84,15 @@ struct StoreRoot {
         .expect("the test opens its store");
 }
 
-// The band's door is the one site that asserts a lifetime.
+// The band's door is the one site that asserts a lifetime.  A scope above
+// PER_REQUEST is evidence for the commit doors, so its mint takes the key.
 template <Lifetime_v Scope>
 [[nodiscard]] static OpaqueLifetime<Scope, RegionRef> pinned(RegionRef region) {
-    return ::fixy::mint_band<OpaqueLifetime<Scope, RegionRef>>(region);
+    if constexpr (Scope == Lifetime_v::PER_REQUEST) {
+        return ::fixy::mint_band<OpaqueLifetime<Scope, RegionRef>>(region);
+    } else {
+        return ::fixy::mint_band<OpaqueLifetime<Scope, RegionRef>>(::fixy::mint_opaque_lifetime_key(), region);
+    }
 }
 
 // The root of the store tag of one test.  The temporary directory has a new

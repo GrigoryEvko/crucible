@@ -2401,6 +2401,51 @@ fixy_neg_compile_test(neg_bands_door_peek_mut_other_key
   "neg_bands_door_peek_mut_other_key\\.cpp:11:[0-9]+: error: no matching function for call to .foundation::algebra::Graded<.*, int, fixy::BandDoor>::peek_mut\\(foundation::algebra::grade_key<\\{anonymous\\}::my_door>\\)."
   "admits_authority_<Authority>")
 
+# A gate reads the tier of a band of DetSafe, AllocClass, Wait or
+# OpaqueLifetime above its bottom as evidence, so its mint takes the key of
+# its lattice first.  Only the door of a key makes one, a key serves one
+# call, a mint with no key meets the deleted form with its reason, and no
+# other value converts to a key.
+fixy_neg_compile_test(neg_bands_det_safe_key_outside_door
+  "neg_bands_det_safe_key_outside_door\\.cpp:8:[0-9]+: error: .constexpr fixy::DetSafeKey::DetSafeKey\\(\\). is private within this context"
+  "fixy/Bands\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_det_safe_key_kept
+  "neg_bands_det_safe_key_kept\\.cpp:9:[0-9]+: error: .constexpr fixy::DetSafeKey::DetSafeKey\\(const fixy::DetSafeKey&\\). is private within this context"
+  "fixy/Bands\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_det_safe_no_key
+  "neg_bands_det_safe_no_key\\.cpp:7:[0-9]+: error: use of deleted function .B fixy::mint_band\\(band_value_t<B>\\) .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::DetSafeLattice::At<foundation::algebra::lattices::DetSafeTier::Pure>"
+  "a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first")
+fixy_neg_compile_test(neg_bands_det_safe_not_a_key
+  "no matching function for call to .mint_band<fixy::det_safe::Pure<int> >\\(int, int\\)."
+  "no known conversion for argument 1 from .int. to .fixy::band_key_t<")
+fixy_neg_compile_test(neg_bands_alloc_class_key_outside_door
+  "neg_bands_alloc_class_key_outside_door\\.cpp:8:[0-9]+: error: .constexpr fixy::AllocClassKey::AllocClassKey\\(\\). is private within this context"
+  "fixy/Bands\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_alloc_class_key_kept
+  "neg_bands_alloc_class_key_kept\\.cpp:9:[0-9]+: error: .constexpr fixy::AllocClassKey::AllocClassKey\\(const fixy::AllocClassKey&\\). is private within this context"
+  "fixy/Bands\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_alloc_class_no_key
+  "neg_bands_alloc_class_no_key\\.cpp:7:[0-9]+: error: use of deleted function .B fixy::mint_band\\(band_value_t<B>\\) .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::AllocClassLattice::At<foundation::algebra::lattices::AllocClassTag::Pool>"
+  "a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first")
+fixy_neg_compile_test(neg_bands_wait_key_outside_door
+  "neg_bands_wait_key_outside_door\\.cpp:8:[0-9]+: error: .constexpr fixy::WaitKey::WaitKey\\(\\). is private within this context"
+  "fixy/Bands\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_wait_key_kept
+  "neg_bands_wait_key_kept\\.cpp:9:[0-9]+: error: .constexpr fixy::WaitKey::WaitKey\\(const fixy::WaitKey&\\). is private within this context"
+  "fixy/Bands\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_wait_no_key
+  "neg_bands_wait_no_key\\.cpp:8:[0-9]+: error: use of deleted function .B fixy::mint_band\\(band_value_t<B>\\) .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::WaitLattice::At<foundation::algebra::lattices::WaitStrategy::UmwaitC01>"
+  "a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first")
+fixy_neg_compile_test(neg_bands_opaque_lifetime_key_outside_door
+  "neg_bands_opaque_lifetime_key_outside_door\\.cpp:8:[0-9]+: error: .constexpr fixy::OpaqueLifetimeKey::OpaqueLifetimeKey\\(\\). is private within this context"
+  "fixy/Bands\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_opaque_lifetime_key_kept
+  "neg_bands_opaque_lifetime_key_kept\\.cpp:9:[0-9]+: error: .constexpr fixy::OpaqueLifetimeKey::OpaqueLifetimeKey\\(const fixy::OpaqueLifetimeKey&\\). is private within this context"
+  "fixy/Bands\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_opaque_lifetime_no_key
+  "neg_bands_opaque_lifetime_no_key\\.cpp:8:[0-9]+: error: use of deleted function .B fixy::mint_band\\(band_value_t<B>\\) .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_FLEET>"
+  "a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first")
+
 # A RecipeSpec takes its two axes at mint_recipe_spec and nowhere else.
 # Braces meet no constructor, and the door refuses a reference payload and
 # a payload that cannot move.

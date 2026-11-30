@@ -33,17 +33,17 @@ using DetSatPure = DetSafe<DetSafeTier_v::Pure, Saturated<T>>;
 
 template <::foundation::core::Integer T>
 CRUCIBLE_CONST constexpr DetSatPure<T> add_sat_det(T a, T b) noexcept {
-    return mint_band<DetSatPure<T>>(add_sat_checked(a, b));
+    return mint_band<DetSatPure<T>>(mint_det_safe_key(), add_sat_checked(a, b));
 }
 
 template <::foundation::core::Integer T>
 CRUCIBLE_CONST constexpr DetSatPure<T> sub_sat_det(T a, T b) noexcept {
-    return mint_band<DetSatPure<T>>(sub_sat_checked(a, b));
+    return mint_band<DetSatPure<T>>(mint_det_safe_key(), sub_sat_checked(a, b));
 }
 
 template <::foundation::core::Integer T>
 CRUCIBLE_CONST constexpr DetSatPure<T> mul_sat_det(T a, T b) noexcept {
-    return mint_band<DetSatPure<T>>(mul_sat_checked(a, b));
+    return mint_band<DetSatPure<T>>(mint_det_safe_key(), mul_sat_checked(a, b));
 }
 
 // Each *_sat_into steps a counter: the checked result of the counter and the

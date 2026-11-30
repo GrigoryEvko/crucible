@@ -372,17 +372,19 @@ static void test_move_semantics_through_wrapper() {
 // pass.
 
 static_assert(
-    std::is_same_v<decltype(Philox::generate_det(uint64_t{0}, mint_band<DetSafe<DetSafeTier_v::Pure, uint64_t>>(0ull))),
+    std::is_same_v<decltype(Philox::generate_det(uint64_t{0}, mint_band<DetSafe<DetSafeTier_v::Pure, uint64_t>>(
+                                                                  ::fixy::mint_det_safe_key(), 0ull))),
                    Philox::DetSafePhiloxCounter>,
     "generate_det(uint64, DetSafe<Pure, uint64>) MUST return "
     "DetSafePhiloxCounter.  The Pure key satisfies the PhiloxRng-or-stronger "
     "requires-clause.");
 
-static_assert(std::is_same_v<decltype(Philox::generate_det(
-                                 uint64_t{0}, mint_band<DetSafe<DetSafeTier_v::PhiloxRng, uint64_t>>(0ull))),
-                             Philox::DetSafePhiloxCounter>,
-              "generate_det(uint64, DetSafe<PhiloxRng, uint64>) MUST return "
-              "DetSafePhiloxCounter.  PhiloxRng key satisfies the gate at the boundary.");
+static_assert(
+    std::is_same_v<decltype(Philox::generate_det(uint64_t{0}, mint_band<DetSafe<DetSafeTier_v::PhiloxRng, uint64_t>>(
+                                                                  ::fixy::mint_det_safe_key(), 0ull))),
+                   Philox::DetSafePhiloxCounter>,
+    "generate_det(uint64, DetSafe<PhiloxRng, uint64>) MUST return "
+    "DetSafePhiloxCounter.  PhiloxRng key satisfies the gate at the boundary.");
 
 // A requires-clause that admits everything compiles just as happily
 // as one that admits the right things, so the rejections need their
@@ -403,8 +405,8 @@ static_assert(!can_compose_chain<DetSafeTier_v::EntropyRead>);
 static_assert(!can_compose_chain<DetSafeTier_v::FilesystemMtime>);
 static_assert(!can_compose_chain<DetSafeTier_v::NonDeterministicSyscall>);
 
-inline constexpr auto kChainConstexpr =
-    Philox::generate_det(uint64_t{0}, mint_band<DetSafe<DetSafeTier_v::Pure, uint64_t>>(42ull));
+inline constexpr auto kChainConstexpr = Philox::generate_det(
+    uint64_t{0}, mint_band<DetSafe<DetSafeTier_v::Pure, uint64_t>>(::fixy::mint_det_safe_key(), 42ull));
 static_assert(band_tier_v<decltype(kChainConstexpr)> == DetSafeTier_v::PhiloxRng);
 
 // Passing the key wrapped buys compile-time checking and nothing
@@ -416,11 +418,12 @@ static void test_typed_chain_bit_equal_to_peek_chain() {
     constexpr uint64_t offset = 0x1234567890ABCDEFull;
     constexpr uint64_t key_raw = 0xDEADBEEFCAFEBABEull;
 
-    const auto key_form1 = mint_band<DetSafe<DetSafeTier_v::Pure, uint64_t>>(key_raw);
+    const auto key_form1 = mint_band<DetSafe<DetSafeTier_v::Pure, uint64_t>>(::fixy::mint_det_safe_key(), key_raw);
     const auto rng_form1 = Philox::generate_det(offset, key_form1.peek());
-    const auto rng_form2 = Philox::generate_det(offset, mint_band<DetSafe<DetSafeTier_v::Pure, uint64_t>>(key_raw));
-    const auto rng_form3 =
-        Philox::generate_det(offset, mint_band<DetSafe<DetSafeTier_v::PhiloxRng, uint64_t>>(key_raw));
+    const auto rng_form2 = Philox::generate_det(
+        offset, mint_band<DetSafe<DetSafeTier_v::Pure, uint64_t>>(::fixy::mint_det_safe_key(), key_raw));
+    const auto rng_form3 = Philox::generate_det(
+        offset, mint_band<DetSafe<DetSafeTier_v::PhiloxRng, uint64_t>>(::fixy::mint_det_safe_key(), key_raw));
 
     CRUCIBLE_TEST_ASSERT(kTest, rng_form1.peek() == rng_form2.peek());
     CRUCIBLE_TEST_ASSERT(kTest, rng_form1.peek() == rng_form3.peek());

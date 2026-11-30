@@ -44,10 +44,34 @@ struct MoveOnlyValue {
     constexpr MoveOnlyValue& operator=(MoveOnlyValue&&) noexcept = default;
 };
 
+// The mint of a band at each tier.  A band whose tier a gate reads takes
+// the key of its lattice, and each other band takes no key.
+template <class B>
+[[nodiscard]] constexpr B mint_each_band(fixy::band_value_t<B> value) noexcept {
+    if constexpr (!fixy::EvidenceBand<B>) {
+        return fixy::mint_band<B>(std::move(value));
+    } else if constexpr (fixy::IsBandOf<fixy::DetSafeLattice, B>) {
+        return fixy::mint_band<B>(fixy::mint_det_safe_key(), std::move(value));
+    } else if constexpr (fixy::IsBandOf<fixy::AllocClassLattice, B>) {
+        return fixy::mint_band<B>(fixy::mint_alloc_class_key(), std::move(value));
+    } else if constexpr (fixy::IsBandOf<fixy::WaitLattice, B>) {
+        return fixy::mint_band<B>(fixy::mint_wait_key(), std::move(value));
+    } else {
+        return fixy::mint_band<B>(fixy::mint_opaque_lifetime_key(), std::move(value));
+    }
+}
+
+// The four lattices whose tier a gate reads as evidence.
+template <typename L>
+inline constexpr bool is_gated_lattice =
+    std::is_same_v<L, fixy::DetSafeLattice> || std::is_same_v<L, fixy::AllocClassLattice>
+    || std::is_same_v<L, fixy::WaitLattice> || std::is_same_v<L, fixy::LifetimeLattice>;
+
 // A band over every tier of a lattice costs sizeof(T), aligns as T, is
 // a Graded specialization with the substrate's diagnostic surface,
 // answers the tier queries with the tier it was named with, and takes
-// its tier at mint_band alone.
+// its tier at mint_band alone.  A tier above the bottom of a gated lattice
+// takes a key, and each other tier takes none.
 template <typename L, template <auto, class> class Band>
 [[nodiscard]] consteval bool every_tier_is_a_band() noexcept {
     using E = typename L::element_type;
@@ -83,7 +107,8 @@ template <typename L, template <auto, class> class Band>
         if (!std::is_move_constructible_v<BMove>) return false;
         if (std::is_default_constructible_v<BInt>) return false;
         if (std::is_constructible_v<BInt, int, typename BInt::grade_type>) return false;
-        if (fixy::mint_band<BInt>(7).peek() != 7) return false;
+        if (fixy::EvidenceBand<BInt> != (is_gated_lattice<L> && tier != L::bottom())) return false;
+        if (mint_each_band<BInt>(7).peek() != 7) return false;
         // A band satisfies its own tier and the bottom, and every tier
         // above it is not satisfied.
         if (!fixy::satisfies_v<BInt, tier>) return false;
@@ -146,7 +171,7 @@ static_assert(!fixy::is_band_v<fixy::RecipeSpec<int>>);
 
 // mint_band is the construction door: the value is held at the one tier
 // the type names.
-constexpr auto pure_from_bottom = fixy::mint_band<fixy::det_safe::Pure<int>>(42);
+constexpr auto pure_from_bottom = fixy::mint_band<fixy::det_safe::Pure<int>>(fixy::mint_det_safe_key(), 42);
 static_assert(pure_from_bottom.peek() == 42);
 static_assert(fixy::tier_of(pure_from_bottom) == fixy::DetSafeTier_v::Pure);
 
@@ -288,7 +313,7 @@ int main() {
     volatile int raw = 7;
     const int seed = raw;
 
-    auto pure = fixy::mint_band<fixy::det_safe::Pure<int>>(seed);
+    auto pure = fixy::mint_band<fixy::det_safe::Pure<int>>(fixy::mint_det_safe_key(), seed);
     if (pure.peek() != seed) {
         std::fprintf(stderr, "test_bands: mint_band<Pure<int>>(seed) lost its value\n");
         return 1;
@@ -316,14 +341,16 @@ int main() {
         return 1;
     }
 
-    auto fleet = fixy::mint_band<fixy::opaque_lifetime::PerFleet<MoveOnlyValue>>(MoveOnlyValue{seed});
+    auto fleet = fixy::mint_band<fixy::opaque_lifetime::PerFleet<MoveOnlyValue>>(fixy::mint_opaque_lifetime_key(),
+                                                                                 MoveOnlyValue{seed});
     auto request = fixy::relax<fixy::Lifetime_v::PER_REQUEST>(std::move(fleet));
     if (std::move(request).consume().v != seed) {
         std::fprintf(stderr, "test_bands: relax of a move-only fleet value lost it\n");
         return 1;
     }
 
-    auto arena = fixy::mint_band<fixy::alloc_class::Arena<std::unique_ptr<int>>>(std::make_unique<int>(seed));
+    auto arena = fixy::mint_band<fixy::alloc_class::Arena<std::unique_ptr<int>>>(fixy::mint_alloc_class_key(),
+                                                                                 std::make_unique<int>(seed));
     if (*arena.peek() != seed) {
         std::fprintf(stderr, "test_bands: Arena<unique_ptr<int>> lost its value\n");
         return 1;

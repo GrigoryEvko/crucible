@@ -72,6 +72,11 @@
       "constructor": "(?<!~)\\bWindowRecord\\("
     },
     {
+      "name": "neg_witness_allocclasskey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bAllocClassKey\\("
+    },
+    {
       "name": "neg_witness_appendonly_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bAppendOnly\\("
@@ -1012,6 +1017,11 @@
       "constructor": "(?<!~)\\bAlignedBytesKey\\("
     },
     {
+      "name": "neg_witness_detsafekey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bDetSafeKey\\("
+    },
+    {
       "name": "neg_witness_diag_detail_canonical_id_cell_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bcanonical_id_cell\\("
@@ -1280,6 +1290,11 @@
       "name": "neg_witness_observe_timingsink_span_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSpan\\("
+    },
+    {
+      "name": "neg_witness_opaquelifetimekey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bOpaqueLifetimeKey\\("
     },
     {
       "name": "neg_witness_orderedappendonly_direct_construction",
@@ -1807,6 +1822,11 @@
       "constructor": "(?<!~)\\bVersionStamp\\("
     },
     {
+      "name": "neg_witness_waitkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bWaitKey\\("
+    },
+    {
       "name": "neg_witness_widemonotonic_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bWideMonotonic\\("
@@ -2269,6 +2289,22 @@
     },
     {
       "type": "fixy::BandDoor",
+      "header": "fixy/Bands.h"
+    },
+    {
+      "type": "fixy::DetSafeKey",
+      "header": "fixy/Bands.h"
+    },
+    {
+      "type": "fixy::AllocClassKey",
+      "header": "fixy/Bands.h"
+    },
+    {
+      "type": "fixy::WaitKey",
+      "header": "fixy/Bands.h"
+    },
+    {
+      "type": "fixy::OpaqueLifetimeKey",
       "header": "fixy/Bands.h"
     },
     {

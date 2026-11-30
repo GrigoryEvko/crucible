@@ -261,7 +261,7 @@ compute_storage_nbytes_scalar(ExternalTensorMeta meta) noexcept {
 CRUCIBLE_INLINE ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
 compute_storage_nbytes_scalar_det(ExternalTensorMeta meta) noexcept {
     return ::fixy::mint_band<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>>(
-        compute_storage_nbytes_scalar(std::move(meta)));
+        ::fixy::mint_det_safe_key(), compute_storage_nbytes_scalar(std::move(meta)));
 }
 
 [[nodiscard, gnu::pure]] CRUCIBLE_INLINE ::fixy::Saturated<uint64_t>
@@ -273,7 +273,7 @@ compute_storage_nbytes_simd(ExternalTensorMeta meta) noexcept {
 CRUCIBLE_INLINE ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
 compute_storage_nbytes_simd_det(ExternalTensorMeta meta) noexcept {
     return ::fixy::mint_band<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>>(
-        compute_storage_nbytes_simd(std::move(meta)));
+        ::fixy::mint_det_safe_key(), compute_storage_nbytes_simd(std::move(meta)));
 }
 
 }  // namespace crucible::detail

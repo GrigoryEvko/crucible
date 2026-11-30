@@ -371,14 +371,17 @@ struct CRUCIBLE_OWNER PoolAllocator {
     // The pool tier is also the safe claim for the base address. When the
     // pool is large enough to be huge-page aligned its tier is weaker than
     // pool, so the pool claim holds either way. The huge-page variant below
-    // states the stronger one and fences the small case out with a
-    // precondition.
+    // states that the mapping is huge-page aligned, and its precondition
+    // fences the small case out. HugePage is the bottom tier of the chain,
+    // so it claims nothing about the allocator, and its mint takes no key.
+    // A Pool claim is evidence for the gate ClaimsNoAllocation, so its mint
+    // takes the key of the lattice.
     using PinnedAddress = ::fixy::alloc_class::Pool<::fixy::Option<::fixy::RunAddress>>;
     using HugePinnedAddress = ::fixy::alloc_class::HugePage<::fixy::Option<::fixy::RunAddress>>;
 
     [[nodiscard, gnu::pure, gnu::hot, gnu::always_inline]]
     inline PinnedAddress slot_ptr_pinned(SlotId sid, InitializedView const& view) const& noexcept {
-        return ::fixy::mint_band<PinnedAddress>(slot_ptr(sid, view));
+        return ::fixy::mint_band<PinnedAddress>(::fixy::mint_alloc_class_key(), slot_ptr(sid, view));
     }
 
     PinnedAddress slot_ptr_pinned(SlotId, InitializedView const&) const&& =
@@ -388,7 +391,7 @@ struct CRUCIBLE_OWNER PoolAllocator {
     // result.
     [[nodiscard, gnu::pure]]
     inline PinnedAddress pool_base_pinned() const& noexcept {
-        return ::fixy::mint_band<PinnedAddress>(pool_address_());
+        return ::fixy::mint_band<PinnedAddress>(::fixy::mint_alloc_class_key(), pool_address_());
     }
 
     PinnedAddress pool_base_pinned() const&& =

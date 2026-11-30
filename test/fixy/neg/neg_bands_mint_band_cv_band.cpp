@@ -4,6 +4,6 @@
 #include <fixy/Bands.h>
 
 int main() {
-    auto const pure = fixy::mint_band<fixy::det_safe::Pure<int> const>(7);
+    auto const pure = fixy::mint_band<fixy::det_safe::Pure<int> const>(fixy::mint_det_safe_key(), 7);
     return pure.peek();
 }

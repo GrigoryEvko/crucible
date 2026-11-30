@@ -7,7 +7,7 @@
 #include <cstdlib>
 
 int main() {
-    auto pure = fixy::mint_band<fixy::det_safe::Pure<int>>(7);
+    auto pure = fixy::mint_band<fixy::det_safe::Pure<int>>(fixy::mint_det_safe_key(), 7);
     pure.peek_mut() = std::rand();
     return pure.peek();
 }

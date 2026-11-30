@@ -37,11 +37,13 @@ struct Philox {
 
     [[nodiscard]] static constexpr DetSafePhiloxCounter generate_det(::fixy::Philox4x32::Counter counter,
                                                                      ::fixy::Philox4x32::Key key) {
-        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::Philox4x32::generate(counter, key));
+        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::mint_det_safe_key(),
+                                                       ::fixy::Philox4x32::generate(counter, key));
     }
 
     [[nodiscard]] static constexpr DetSafePhiloxCounter generate_det(uint64_t offset, uint64_t key) {
-        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::Philox4x32::generate(offset, key));
+        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::mint_det_safe_key(),
+                                                       ::fixy::Philox4x32::generate(offset, key));
     }
 
     // Taking the key as a tier-carrying type lets a caller chain a key
@@ -51,27 +53,30 @@ struct Philox {
         requires(::fixy::DetSafeLattice::leq(::fixy::DetSafeTier_v::PhiloxRng, KeyTier))
     [[nodiscard]] static constexpr DetSafePhiloxCounter generate_det(uint64_t offset,
                                                                      ::fixy::DetSafe<KeyTier, uint64_t> key) {
-        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::Philox4x32::generate(offset, std::move(key).consume()));
+        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::mint_det_safe_key(),
+                                                       ::fixy::Philox4x32::generate(offset, std::move(key).consume()));
     }
 
     [[nodiscard]] static constexpr DetSafePhiloxFloat to_uniform_det(uint32_t x) {
-        return ::fixy::mint_band<DetSafePhiloxFloat>(to_uniform(x));
+        return ::fixy::mint_band<DetSafePhiloxFloat>(::fixy::mint_det_safe_key(), to_uniform(x));
     }
 
     [[nodiscard]] static constexpr DetSafePhiloxDouble to_uniform_d_det(uint32_t x) {
-        return ::fixy::mint_band<DetSafePhiloxDouble>(to_uniform_d(x));
+        return ::fixy::mint_band<DetSafePhiloxDouble>(::fixy::mint_det_safe_key(), to_uniform_d(x));
     }
 
     // The Box-Muller transform with in-tree polynomial sin, cos and log and a
     // correctly rounded square root. It calls no platform math library, so
     // the result is the same on each platform, bit for bit.
     [[nodiscard]] static DetSafePhiloxFloatPair box_muller_polynomial_det(uint32_t u1_raw, uint32_t u2_raw) {
-        return ::fixy::mint_band<DetSafePhiloxFloatPair>(::fixy::fp::box_muller_polynomial(u1_raw, u2_raw));
+        return ::fixy::mint_band<DetSafePhiloxFloatPair>(::fixy::mint_det_safe_key(),
+                                                         ::fixy::fp::box_muller_polynomial(u1_raw, u2_raw));
     }
 
     [[nodiscard]] static constexpr DetSafePureKey op_key_det(uint64_t master_counter, uint32_t op_index,
                                                              ContentHash content_hash) {
-        return ::fixy::mint_band<DetSafePureKey>(op_key_bytes_(master_counter, op_index, content_hash));
+        return ::fixy::mint_band<DetSafePureKey>(::fixy::mint_det_safe_key(),
+                                                 op_key_bytes_(master_counter, op_index, content_hash));
     }
 
 private:

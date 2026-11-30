@@ -165,7 +165,7 @@ template <std::size_t MaxLive>
 [[nodiscard]] constexpr ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
 compute_storage_nbytes_det(ExternalTensorMeta meta) {
     return ::fixy::mint_band<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>>(
-        compute_storage_nbytes(std::move(meta)));
+        ::fixy::mint_det_safe_key(), compute_storage_nbytes(std::move(meta)));
 }
 
 // The frame of one DAG arena, and an object and a run that it makes, with the

@@ -16,7 +16,7 @@ struct MoveOnlyValue {
 };
 
 int main() {
-    auto pure = fixy::mint_band<fixy::det_safe::Pure<MoveOnlyValue>>(MoveOnlyValue{42});
+    auto pure = fixy::mint_band<fixy::det_safe::Pure<MoveOnlyValue>>(fixy::mint_det_safe_key(), MoveOnlyValue{42});
     auto philox = fixy::relax<fixy::DetSafeTier_v::PhiloxRng>(pure);
     return philox.peek().v;
 }

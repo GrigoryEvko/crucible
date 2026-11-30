@@ -331,7 +331,7 @@ private:
     }
 
     ::fixy::View<std::byte const> input_{};
-    FountainSeed seed_ = ::fixy::mint_band<FountainSeed>(0);
+    FountainSeed seed_ = ::fixy::mint_band<FountainSeed>(::fixy::mint_det_safe_key(), 0);
     source_byte_count source_bytes_ = ::fixy::mint_refined_constant<packet_type::source_bytes_range, std::size_t{1}>();
     std::uint32_t next_id_ = 0;
     bool active_ = false;
