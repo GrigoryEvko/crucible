@@ -233,19 +233,19 @@ int main() {
 
     // A model of four parameters, and one step of the optimizer.
     constexpr std::size_t N = 4;
-    auto [params, params_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<float, N>,
-                                                         ::fixy::FixedArray<float, N>{1.0f, -0.5f, 2.0f, 0.0f});
-    auto [m, m_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<float, N>);
-    auto [v, v_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<float, N>);
+    auto params =
+        ::fixy::mint_keyed(::fixy::fixed_array_owner<float, N>, ::fixy::FixedArray<float, N>{1.0f, -0.5f, 2.0f, 0.0f});
+    auto m = ::fixy::mint_keyed(::fixy::fixed_array_owner<float, N>);
+    auto v = ::fixy::mint_keyed(::fixy::fixed_array_owner<float, N>);
     const ::fixy::FixedArray<float, N> grad{0.1f, -0.2f, 0.05f, 0.0f};
 
     // The step writes the three state arrays through the runs that their frame doors lend.  The caller gives the
     // step the erased writer of each run by move, so the step is the one writer of each array for the call.
-    params.with_mut(params_key, [&bound, &m, &m_key, &v, &v_key, &grad](auto params_run) noexcept {
+    params.with_mut([&bound, &m, &v, &grad](auto params_run) noexcept {
         auto params_line = line_of(std::move(params_run));
-        m.with_mut(m_key, [&bound, &v, &v_key, &grad, &params_line](auto first_moment_run) noexcept {
+        m.with_mut([&bound, &v, &grad, &params_line](auto first_moment_run) noexcept {
             auto first_moment_line = line_of(std::move(first_moment_run));
-            v.with_mut(v_key, [&bound, &grad, &params_line, &first_moment_line](auto second_moment_run) noexcept {
+            v.with_mut([&bound, &grad, &params_line, &first_moment_line](auto second_moment_run) noexcept {
                 auto second_moment_line = line_of(std::move(second_moment_run));
                 bound.value()(
                     ::fixy::side_as<buffer_role::Parameters>(::fixy::erase_brand(std::move(params_line))),
@@ -259,15 +259,15 @@ int main() {
     });
 
     ::fixy::report(::fixy::Sink::Out, "custom_optimizer params after 1 step: [{}, {}, {}, {}]\n",
-                   params.at(::fixy::index<0>()), params.at(::fixy::index<1>()), params.at(::fixy::index<2>()),
-                   params.at(::fixy::index<3>()));
+                   params.read(::fixy::index<0>()), params.read(::fixy::index<1>()), params.read(::fixy::index<2>()),
+                   params.read(::fixy::index<3>()));
 
     // After the first step the bias correction gives m' = g and v' = g^2,
     // so each parameter with a gradient moves by lr against the sign of
     // its gradient.  The parameter with a zero gradient does not move.
     const ::fixy::FixedArray<float, N> expected{0.99f, -0.49f, 1.99f, 0.0f};
     for (::fixy::Index<N> const i : params.indices()) {
-        if (::fixy::fp::abs(params.at(i) - expected.at(i)) > 1e-5f) return 1;
+        if (::fixy::fp::abs(params.read(i) - expected.at(i)) > 1e-5f) return 1;
     }
 
     ::fixy::report(::fixy::Sink::Out, "BoundOptimizer sizeof = {} (== sizeof(AdamStepPtr) {})\n",

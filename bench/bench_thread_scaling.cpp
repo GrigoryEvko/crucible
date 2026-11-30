@@ -742,8 +742,8 @@ void run_consumer(RowHome& home, LineIndex line) noexcept {
                                        std::uint64_t& sum) noexcept { return pop_reference<Kind>(from, sum); },
             home.references, ::fixy::View<Item>{});
     } else {
-        auto [out, out_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<Item, kPopBatch>);
-        item_sum = out.with_mut(out_key, [&state](auto run) noexcept {
+        auto out = ::fixy::mint_keyed(::fixy::fixed_array_owner<Item, kPopBatch>);
+        item_sum = out.with_mut([&state](auto run) noexcept {
             return run_consumer_loop(
                 state,
                 [] [[gnu::always_inline]] (RowState & from, auto& items, std::uint64_t& sum) noexcept {

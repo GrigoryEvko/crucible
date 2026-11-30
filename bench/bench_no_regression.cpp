@@ -351,9 +351,8 @@ run_rule(WorkloadInputs const& inputs, fc::WorkBudget budget, ::fixy::ViewMut<Pr
                     options);
             });
     }
-    auto [table, table_key] =
-        ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<std::uint32_t, PieceTable::size()>, pieces);
-    table.with_mut(table_key, [&ctx, &test, budget, &options, &inputs, &sink, &tally](auto run) noexcept {
+    auto table = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::uint32_t, PieceTable::size()>, pieces);
+    table.with_mut([&ctx, &test, budget, &options, &inputs, &sink, &tally](auto run) noexcept {
         static_cast<void>(::fixy::with_region<PieceTableWhole>(std::move(run), [&ctx, &test, budget, &options, &inputs,
                                                                                 &sink, &tally](auto region) noexcept {
             return ::fixy::spawn::mint_parallel_for_with_thread_options<::fixy::spawn::BodyCoupling::Independent,

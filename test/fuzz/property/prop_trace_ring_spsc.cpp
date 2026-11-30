@@ -203,18 +203,18 @@ int run_on_ring(crucible::test::OpenRing& ring, crucible::fuzz::prop::Config con
         // Drain everything; verify FIFO order + wrap-around memcpy.
         // Drain in two chunks so the first straddles the wrap.
         constexpr uint32_t CHUNK = 4096;
-        auto [out_e, out_e_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<TraceRing::Entry, CHUNK>);
-        auto [out_m, out_m_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<MetaIndex, CHUNK>);
-        auto [out_s, out_s_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<ScopeHash, CHUNK>);
-        auto [out_c, out_c_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<CallsiteHash, CHUNK>);
-        auto [out_d, out_d_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<OpDepth, CHUNK>);
+        auto out_e = ::fixy::mint_keyed(::fixy::fixed_array_owner<TraceRing::Entry, CHUNK>);
+        auto out_m = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, CHUNK>);
+        auto out_s = ::fixy::mint_keyed(::fixy::fixed_array_owner<ScopeHash, CHUNK>);
+        auto out_c = ::fixy::mint_keyed(::fixy::fixed_array_owner<CallsiteHash, CHUNK>);
+        auto out_d = ::fixy::mint_keyed(::fixy::fixed_array_owner<OpDepth, CHUNK>);
         uint32_t delivered = 0;
         while (delivered < CAP) {
-            const uint32_t got = out_e.with_mut(out_e_key, [&](auto run_e) noexcept {
-                return out_m.with_mut(out_m_key, [&](auto run_m) noexcept {
-                    return out_s.with_mut(out_s_key, [&](auto run_s) noexcept {
-                        return out_c.with_mut(out_c_key, [&](auto run_c) noexcept {
-                            return out_d.with_mut(out_d_key, [&](auto run_d) noexcept {
+            const uint32_t got = out_e.with_mut([&](auto run_e) noexcept {
+                return out_m.with_mut([&](auto run_m) noexcept {
+                    return out_s.with_mut([&](auto run_s) noexcept {
+                        return out_c.with_mut([&](auto run_c) noexcept {
+                            return out_d.with_mut([&](auto run_d) noexcept {
                                 return ring.drain(std::move(run_e), std::move(run_m), std::move(run_s),
                                                   std::move(run_c), std::move(run_d));
                             });
@@ -226,12 +226,12 @@ int run_on_ring(crucible::test::OpenRing& ring, crucible::fuzz::prop::Config con
             for (uint32_t k = 0; k < got; ++k) {
                 const uint32_t i = delivered + k;
                 const ::fixy::Index<CHUNK> slot = ::fixy::Index<CHUNK>::check(k).expect("a drain gives at most CHUNK");
-                CRUCIBLE_FATAL_INVARIANT(out_e.at(slot).schema_hash == SchemaHash{uint64_t{i} + 1});
-                CRUCIBLE_FATAL_INVARIANT(out_e.at(slot).shape_hash == ShapeHash{~uint64_t{i} + 1});
-                CRUCIBLE_FATAL_INVARIANT(out_m.at(slot) == MetaIndex{i});
-                CRUCIBLE_FATAL_INVARIANT(out_s.at(slot) == ScopeHash{0xA0000000ULL | i});
-                CRUCIBLE_FATAL_INVARIANT(out_c.at(slot) == CallsiteHash{0xB0000000ULL | i});
-                if (out_d.at(slot) != OpDepth{static_cast<uint16_t>(i)})
+                CRUCIBLE_FATAL_INVARIANT(out_e.read(slot).schema_hash == SchemaHash{uint64_t{i} + 1});
+                CRUCIBLE_FATAL_INVARIANT(out_e.read(slot).shape_hash == ShapeHash{~uint64_t{i} + 1});
+                CRUCIBLE_FATAL_INVARIANT(out_m.read(slot) == MetaIndex{i});
+                CRUCIBLE_FATAL_INVARIANT(out_s.read(slot) == ScopeHash{0xA0000000ULL | i});
+                CRUCIBLE_FATAL_INVARIANT(out_c.read(slot) == CallsiteHash{0xB0000000ULL | i});
+                if (out_d.read(slot) != OpDepth{static_cast<uint16_t>(i)})
                     ::fixy::fatal("the drain changed the depth of an op");
             }
             delivered += got;
@@ -286,13 +286,11 @@ int run_on_ring(crucible::test::OpenRing& ring, crucible::fuzz::prop::Config con
             uint64_t total_drained = 0;
 
             // Reusable drain output buffer.
-            auto [out_e, out_e_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<TraceRing::Entry, MAX_OPS_PER_PHASE>);
-            auto [out_m, out_m_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<MetaIndex, MAX_OPS_PER_PHASE>);
-            auto [out_s, out_s_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<ScopeHash, MAX_OPS_PER_PHASE>);
-            auto [out_c, out_c_key] =
-                ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<CallsiteHash, MAX_OPS_PER_PHASE>);
-            auto [out_d, out_d_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<OpDepth, MAX_OPS_PER_PHASE>);
+            auto out_e = ::fixy::mint_keyed(::fixy::fixed_array_owner<TraceRing::Entry, MAX_OPS_PER_PHASE>);
+            auto out_m = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, MAX_OPS_PER_PHASE>);
+            auto out_s = ::fixy::mint_keyed(::fixy::fixed_array_owner<ScopeHash, MAX_OPS_PER_PHASE>);
+            auto out_c = ::fixy::mint_keyed(::fixy::fixed_array_owner<CallsiteHash, MAX_OPS_PER_PHASE>);
+            auto out_d = ::fixy::mint_keyed(::fixy::fixed_array_owner<OpDepth, MAX_OPS_PER_PHASE>);
 
             for (const ::fixy::Index<K_PHASES> p : ::fixy::IndexRange<K_PHASES>{}) {
                 const uint16_t n = s.count.at(p);
@@ -324,11 +322,11 @@ int run_on_ring(crucible::test::OpenRing& ring, crucible::fuzz::prop::Config con
                     }
                 } else {
                     const uint32_t want = static_cast<uint32_t>(n);
-                    const uint32_t got = out_e.with_mut(out_e_key, [&](auto run_e) noexcept {
-                        return out_m.with_mut(out_m_key, [&](auto run_m) noexcept {
-                            return out_s.with_mut(out_s_key, [&](auto run_s) noexcept {
-                                return out_c.with_mut(out_c_key, [&](auto run_c) noexcept {
-                                    return out_d.with_mut(out_d_key, [&](auto run_d) noexcept {
+                    const uint32_t got = out_e.with_mut([&](auto run_e) noexcept {
+                        return out_m.with_mut([&](auto run_m) noexcept {
+                            return out_s.with_mut([&](auto run_s) noexcept {
+                                return out_c.with_mut([&](auto run_c) noexcept {
+                                    return out_d.with_mut([&](auto run_d) noexcept {
                                         return ring.drain(::fixy::take_window(std::move(run_e), 0, want)
                                                               .expect("a phase fits the buffer"),
                                                           ::fixy::take_window(std::move(run_m), 0, want)
@@ -357,11 +355,11 @@ int run_on_ring(crucible::test::OpenRing& ring, crucible::fuzz::prop::Config con
                         const auto& want_slot = slot_at(mirror, (mirror_tail + k) & (MIRROR_CAPACITY - 1u));
                         const ::fixy::Index<MAX_OPS_PER_PHASE> slot =
                             ::fixy::Index<MAX_OPS_PER_PHASE>::check(k).expect("a drain gives at most one phase");
-                        if (!entry_equal(out_e.at(slot), want_slot.entry)) return false;
-                        if (out_m.at(slot) != want_slot.meta_start) return false;
-                        if (out_s.at(slot) != want_slot.scope_hash) return false;
-                        if (out_c.at(slot) != want_slot.callsite_hash) return false;
-                        if (out_d.at(slot) != want_slot.depth) return false;
+                        if (!entry_equal(out_e.read(slot), want_slot.entry)) return false;
+                        if (out_m.read(slot) != want_slot.meta_start) return false;
+                        if (out_s.read(slot) != want_slot.scope_hash) return false;
+                        if (out_c.read(slot) != want_slot.callsite_hash) return false;
+                        if (out_d.read(slot) != want_slot.depth) return false;
                     }
                     mirror_tail += got;
                     total_drained += got;

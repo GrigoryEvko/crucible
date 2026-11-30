@@ -470,16 +470,15 @@ int main() {
     bench::print("\n=== product folds and codec ===\n\n");
 
     volatile uint64_t vbytes = 4096;
-    auto [image, image_key] =
-        ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<std::byte, ::fixy::encoded_size_v<crucible::TensorSlot>>);
+    auto image = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::byte, ::fixy::encoded_size_v<crucible::TensorSlot>>);
     crucible::TensorSlot slot{};
     slot.nbytes = 64;
     slot.dtype = crucible::ScalarType::Float;
     slot.slot_id = crucible::SlotId{3};
-    image.with_mut(image_key, [&slot](auto run) noexcept { ::fixy::encode(slot, std::move(run)); });
+    image.with_mut([&slot](auto run) noexcept { ::fixy::encode(slot, std::move(run)); });
 
     // Tiny FeedbackEdge (2 × u16 = 4 B); span of 8 edges per call.
-    auto [edges_buf, edges_key] = ::fixy::mint_keyed_owner(
+    auto edges_buf = ::fixy::mint_keyed(
         ::fixy::fixed_array_owner<crucible::FeedbackEdge, 8>,
         ::fixy::FixedArray<crucible::FeedbackEdge, 8>{{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {7, 0}});
     volatile uint16_t bump = 0;  // prevents constant-fold
@@ -497,19 +496,20 @@ int main() {
     ::fixy::FixedArray<bench::Report, 9> refactor_reports{
         bench::run("feedback_signature  (family, 8 edges)",
                    [&] {
-                       edges_buf.with_element(edges_key, ::fixy::index<0>(),
-                                              [&bump](crucible::FeedbackEdge& edge) noexcept {
-                                                  edge.output_idx = bump;
-                                              });  // perturb each iter
-                       auto h = crucible::feedback_signature(edges_buf.view());
+                       edges_buf.with_element(::fixy::index<0>(), [&bump](crucible::FeedbackEdge& edge) noexcept {
+                           edge.output_idx = bump;
+                       });  // perturb each iter
+                       auto h =
+                           edges_buf.with_view([](auto edges) noexcept { return crucible::feedback_signature(edges); });
                        bench::do_not_optimize(h);
                    }),
         bench::run("feedback_signature  (packed, 8 edges)",
                    [&] {
-                       edges_buf.with_element(
-                           edges_key, ::fixy::index<0>(),
-                           [&bump](crucible::FeedbackEdge& edge) noexcept { edge.output_idx = bump; });
-                       auto h = feedback_signature_packed(edges_buf.view());
+                       edges_buf.with_element(::fixy::index<0>(), [&bump](crucible::FeedbackEdge& edge) noexcept {
+                           edge.output_idx = bump;
+                       });
+                       auto h =
+                           edges_buf.with_view([](auto edges) noexcept { return feedback_signature_packed(edges); });
                        bench::do_not_optimize(h);
                    }),
         bench::run("loopterm_hash       (family)",
@@ -546,21 +546,20 @@ int main() {
         bench::run("encode<TensorSlot>   (40 bytes)",
                    [&] {
                        slot.offset_bytes = vbytes;
-                       image.with_mut(image_key, [&slot](auto run) noexcept { ::fixy::encode(slot, std::move(run)); });
+                       image.with_mut([&slot](auto run) noexcept { ::fixy::encode(slot, std::move(run)); });
                        bench::do_not_optimize(image);
                    }),
         bench::run("copy of 40 bytes     (reference)",
                    [&] {
                        slot.offset_bytes = vbytes;
-                       image.with_mut(image_key, [&slot](auto run) noexcept {
-                           ::fixy::copy(std::move(run), ::fixy::bytes(slot));
-                       });
+                       image.with_mut(
+                           [&slot](auto run) noexcept { ::fixy::copy(std::move(run), ::fixy::bytes(slot)); });
                        bench::do_not_optimize(image);
                    }),
         bench::run("decode<TensorSlot>   (40 bytes)",
                    [&] {
-                       const auto& read = image;
-                       auto back = ::fixy::decode<crucible::TensorSlot>(read.view());
+                       auto back = image.with_view(
+                           [](auto encoded) noexcept { return ::fixy::decode<crucible::TensorSlot>(encoded); });
                        bench::do_not_optimize(back);
                    }),
     };

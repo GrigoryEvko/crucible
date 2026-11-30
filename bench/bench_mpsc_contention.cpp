@@ -128,12 +128,12 @@ struct BatchedPushWorker {
 
     void operator()() noexcept {
         gate.arrive_and_wait();
-        auto [buf, buf_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<Item, BATCH>);
+        auto buf = ::fixy::mint_keyed(::fixy::fixed_array_owner<Item, BATCH>);
         std::size_t pushed = 0;
         while (pushed < kPerProducer) {
             const std::size_t remaining = kPerProducer - pushed;
             const std::size_t n = (remaining < BATCH) ? remaining : BATCH;
-            buf.with_mut(buf_key, [this, pushed, n](auto run) noexcept {
+            buf.with_mut([this, pushed, n](auto run) noexcept {
                 for (std::size_t i = 0; i < n; ++i) {
                     auto element = run.get_mut(i).expect("a position of a batch is below BATCH");
                     *element = base + (pushed + i);
@@ -141,8 +141,10 @@ struct BatchedPushWorker {
             });
             std::size_t in_batch = 0;
             while (in_batch < n) {
-                const std::size_t r = ring.try_push_batch(
-                    buf.view().window(in_batch, n - in_batch).expect("the rest of a batch lies inside it"));
+                const std::size_t r = buf.with_view([this, in_batch, n](auto items) noexcept {
+                    return ring.try_push_batch(
+                        items.window(in_batch, n - in_batch).expect("the rest of a batch lies inside it"));
+                });
                 if (r > 0) {
                     in_batch += r;
                 } else {
@@ -162,12 +164,12 @@ struct DrainWorker {
 
     void operator()() noexcept {
         gate.arrive_and_wait();
-        auto [buf, buf_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<Item, 64>);
+        auto buf = ::fixy::mint_keyed(::fixy::fixed_array_owner<Item, 64>);
         std::size_t local = 0;
         // A pop of an MPSC ring is a merge, so it takes the tag of Nondet.
         const ::foundation::effects::cap::Nondet merge = ::foundation::effects::testing::test().nondet;
         while (local < total) {
-            const std::size_t n = buf.with_mut(buf_key, [this, merge](auto run) noexcept {
+            const std::size_t n = buf.with_mut([this, merge](auto run) noexcept {
                 return ring.try_pop_batch(RingOwner::consumer(), merge, std::move(run));
             });
             if (n == 0) {

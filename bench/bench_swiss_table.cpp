@@ -183,14 +183,14 @@ int main() {
     }());
 
     bench::add_report(reports, [&] {
-        auto [ctrl, ctrl_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<int8_t, kGroupWidth>);
-        ctrl.with_mut(ctrl_key, [](auto run) noexcept { fill_ctrl(std::move(run), 0.75, 42); });
+        auto ctrl = ::fixy::mint_keyed(::fixy::fixed_array_owner<int8_t, kGroupWidth>);
+        ctrl.with_mut([](auto run) noexcept { fill_ctrl(std::move(run), 0.75, 42); });
         const int8_t miss = 0x7F;
-        ctrl.with_mut(ctrl_key, [miss](auto run) noexcept {
+        ctrl.with_mut([miss](auto run) noexcept {
             for (int8_t& byte : run)
                 if (byte == miss) byte = 0x01;
         });
-        auto group = CtrlGroup::load(ctrl.view());
+        auto group = ctrl.with_view([](auto bytes) noexcept { return CtrlGroup::load(bytes); });
         return bench::run("match(h2) — 0 matches (miss)", [&] {
             auto m = group.match(miss);
             bench::do_not_optimize(m);
@@ -198,16 +198,16 @@ int main() {
     }());
 
     bench::add_report(reports, [&] {
-        auto [ctrl, ctrl_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<int8_t, kGroupWidth>);
-        ctrl.with_mut(ctrl_key, [](auto run) noexcept { fill_ctrl(std::move(run), 0.75, 42); });
+        auto ctrl = ::fixy::mint_keyed(::fixy::fixed_array_owner<int8_t, kGroupWidth>);
+        ctrl.with_mut([](auto run) noexcept { fill_ctrl(std::move(run), 0.75, 42); });
         const int8_t target = 0x37;
-        ctrl.with_mut(ctrl_key, [target](auto cells) noexcept {
+        ctrl.with_mut([target](auto cells) noexcept {
             for (std::size_t first = 0; first + 4 <= cells.size(); first += 4) {
                 auto byte = cells.get_mut(first).expect("a chunk of four lies inside the group");
                 *byte = target;
             }
         });
-        auto group = CtrlGroup::load(ctrl.view());
+        auto group = ctrl.with_view([](auto bytes) noexcept { return CtrlGroup::load(bytes); });
         return bench::run("match(h2) — multiple matches", [&] {
             auto m = group.match(target);
             bench::do_not_optimize(m);
@@ -291,14 +291,14 @@ int main() {
     }());
 
     bench::add_report(reports, [&] {
-        auto [ctrl, ctrl_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<int8_t, kGroupWidth>);
-        ctrl.with_mut(ctrl_key, [](auto run) noexcept { fill_ctrl(std::move(run), 0.75, 42); });
+        auto ctrl = ::fixy::mint_keyed(::fixy::fixed_array_owner<int8_t, kGroupWidth>);
+        ctrl.with_mut([](auto run) noexcept { fill_ctrl(std::move(run), 0.75, 42); });
         const int8_t miss = 0x7E;
-        ctrl.with_mut(ctrl_key, [miss](auto run) noexcept {
+        ctrl.with_mut([miss](auto run) noexcept {
             for (int8_t& byte : run)
                 if (byte == miss) byte = 0x01;
         });
-        auto group = CtrlGroup::load(ctrl.view());
+        auto group = ctrl.with_view([](auto bytes) noexcept { return CtrlGroup::load(bytes); });
         return bench::run("probe step (match+empty, miss→stop)", [&] {
             auto matches = group.match(miss);
             bool found = static_cast<bool>(matches);

@@ -400,27 +400,24 @@ int run_bench(::fixy::os::Args const& arguments) {
         // holds the sides of a rig of its own, which no stage reads either.
         crucible::test::TraceRig sides{};
 
-        // The drain buffers have static storage; 4× 4096-element arrays on
-        // the stack blow past our 512 kB stack-usage budget.
-        auto [batch, batch_key] = ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<TraceRing::Entry, 4096>,
-                                                           test.alloc, TraceRing::Entry{});
-        auto [meta_batch, meta_key] =
-            ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<MetaIndex, 4096>, test.alloc, MetaIndex{});
-        auto [scope_batch, scope_key] =
-            ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<ScopeHash, 4096>, test.alloc, ScopeHash{});
-        auto [callsite_batch, callsite_key] =
-            ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<CallsiteHash, 4096>, test.alloc, CallsiteHash{});
-        auto [depth_batch, depth_key] =
-            ::fixy::mint_keyed_owner(::fixy::fixed_heap_array_owner<OpDepth, 4096>, test.alloc, OpDepth{});
+        // The five drain buffers are heap arrays: five arrays of 4096 elements
+        // on the stack pass the stack-usage budget of 512 kB.
+        auto batch =
+            ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<TraceRing::Entry, 4096>, test.alloc, TraceRing::Entry{});
+        auto meta_batch = ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<MetaIndex, 4096>, test.alloc, MetaIndex{});
+        auto scope_batch = ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<ScopeHash, 4096>, test.alloc, ScopeHash{});
+        auto callsite_batch =
+            ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<CallsiteHash, 4096>, test.alloc, CallsiteHash{});
+        auto depth_batch = ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<OpDepth, 4096>, test.alloc, OpDepth{});
         // The first n entries of the five batches are the drained trace.  No
         // later code writes the batches.
         // The drain runs in the frame of the Box of the ring, in the frames of
         // the five batches.
-        const uint32_t n = batch.with_mut(batch_key, [&](auto batch_run) noexcept {
-            return meta_batch.with_mut(meta_key, [&](auto meta_run) noexcept {
-                return scope_batch.with_mut(scope_key, [&](auto scope_run) noexcept {
-                    return callsite_batch.with_mut(callsite_key, [&](auto callsite_run) noexcept {
-                        return depth_batch.with_mut(depth_key, [&](auto depth_run) noexcept {
+        const uint32_t n = batch.with_mut([&](auto batch_run) noexcept {
+            return meta_batch.with_mut([&](auto meta_run) noexcept {
+                return scope_batch.with_mut([&](auto scope_run) noexcept {
+                    return callsite_batch.with_mut([&](auto callsite_run) noexcept {
+                        return depth_batch.with_mut([&](auto depth_run) noexcept {
                             auto [drained, held_ring] =
                                 ::fixy::with_mut(std::move(ring_box), [&](crucible::test::OpenRing& ring) noexcept {
                                     return ring.drain(std::move(batch_run), std::move(meta_run), std::move(scope_run),
@@ -438,8 +435,8 @@ int run_bench(::fixy::os::Args const& arguments) {
             meta_log.reset();
             bench_rng_state = 0x1111222233334444ULL;
             for (uint32_t i = 0; i < n; i++) {
-                const TraceRing::Entry& entry =
-                    batch.at(::fixy::Index<4096>::check(i).expect("the drain fills at most the batch"));
+                const TraceRing::Entry entry =
+                    batch.read(::fixy::Index<4096>::check(i).expect("the drain fills at most the batch"));
                 const uint16_t total_metas = static_cast<uint16_t>(entry.num_inputs + entry.num_outputs);
                 ::fixy::FixedArray<TensorMeta, 8> metas{};
                 for (uint16_t j = 0; j < total_metas && j < 8; j++) {
@@ -465,40 +462,52 @@ int run_bench(::fixy::os::Args const& arguments) {
             }
         };
 
-        // The build reads the first n entries of each batch.
-        const ::fixy::View<const TraceRing::Entry> drained =
-            batch.view().window(0, n).expect("the drain fills at most the batch");
-        const ::fixy::View<const MetaIndex> drained_metas =
-            meta_batch.view().window(0, n).expect("the drain fills at most the batch");
-        const ::fixy::View<const ScopeHash> drained_scopes =
-            scope_batch.view().window(0, n).expect("the drain fills at most the batch");
-        const ::fixy::View<const CallsiteHash> drained_callsites =
-            callsite_batch.view().window(0, n).expect("the drain fills at most the batch");
-        const ::fixy::View<const OpDepth> drained_depths =
-            depth_batch.view().window(0, n).expect("the drain fills at most the batch");
-
         TraceScratch scratch{Bytes{size_t{1} << 20}};
         // One frame holds the state of the build for each iteration.  The
         // bodies capture the metadata log by a const reference, and not the
         // BackgroundThread.
         MetaLog const& log = *meta_log.view();
+
+        // The build reads the first n entries of each batch.  The read doors of
+        // the five batches lend the runs in each call of the build, because a
+        // body of a door writes no object that holds a borrow, such as the log.
+        // Each body takes the runs of the outer bodies by value.
+        const auto build_drained = [&batch, &meta_batch, &scope_batch, &callsite_batch, &depth_batch, &log,
+                                    n](BackgroundThread::TraceBuildState& state, auto alloc, TraceScratch::Epoch& epoch,
+                                       NumericsHash numerics) noexcept {
+            batch.with_view([&](auto batch_run) noexcept {
+                meta_batch.with_view([&, batch_run](auto meta_run) noexcept {
+                    scope_batch.with_view([&, batch_run, meta_run](auto scope_run) noexcept {
+                        callsite_batch.with_view([&, batch_run, meta_run, scope_run](auto callsite_run) noexcept {
+                            depth_batch.with_view(
+                                [&, batch_run, meta_run, scope_run, callsite_run](auto depth_run) noexcept {
+                                    auto built = BackgroundThread::build_trace_from(
+                                        state, log, alloc, epoch,
+                                        batch_run.window(0, n).expect("the drain fills at most the batch"),
+                                        meta_run.window(0, n).expect("the drain fills at most the batch"),
+                                        scope_run.window(0, n).expect("the drain fills at most the batch"),
+                                        callsite_run.window(0, n).expect("the drain fills at most the batch"),
+                                        depth_run.window(0, n).expect("the drain fills at most the batch"), numerics);
+                                    bench::do_not_optimize(built);
+                                });
+                        });
+                    });
+                });
+            });
+        };
+
         bench::Report report{};
         crucible::with_background_thread(
             test.alloc, sides.ring_side(), sides.log_side(), {},
             [&](BackgroundThread const& /*bg*/, auto stopped) noexcept {
                 NumericsHash const numerics = stopped.numerics();
-                const auto measure = [&repopulate_meta_log, &scratch, &log, &test, drained, drained_metas,
-                                      drained_scopes, drained_callsites, drained_depths,
+                const auto measure = [&repopulate_meta_log, &scratch, &build_drained, &test,
                                       numerics](BackgroundThread::TraceBuildState& state) noexcept {
                     return bench::run("build_trace (481 ops, full pipeline)", [&] {
                         repopulate_meta_log();
-                        scratch.arena.with_epoch([&state, &log, alloc = test.alloc, drained, drained_metas,
-                                                  drained_scopes, drained_callsites, drained_depths,
+                        scratch.arena.with_epoch([&state, &build_drained, alloc = test.alloc,
                                                   numerics](TraceScratch::Epoch& epoch) noexcept {
-                            auto built = BackgroundThread::build_trace_from(
-                                state, log, alloc, epoch, drained, drained_metas, drained_scopes, drained_callsites,
-                                drained_depths, numerics);
-                            bench::do_not_optimize(built);
+                            build_drained(state, alloc, epoch, numerics);
                         });
                     });
                 };
