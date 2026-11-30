@@ -160,20 +160,6 @@ bool is_same_parameter(tree type, int level, int index) {
     return TEMPLATE_TYPE_LEVEL(type) == level && TEMPLATE_TYPE_IDX(type) == index;
 }
 
-// True when DECL stands at the scope of the namespace std or of a namespace
-// inside it (the names of the standard library).  A member of a class stands
-// at no namespace scope.
-bool is_std_scope(tree decl) {
-    for (tree scope = CP_DECL_CONTEXT(decl);
-         scope != NULL_TREE && scope != global_namespace && TREE_CODE(scope) == NAMESPACE_DECL;
-         scope = CP_DECL_CONTEXT(scope)) {
-        if (DECL_NAMESPACE_STD_P(scope)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // The function or the function template of the namespace std that the callee
 // of CALL names, or null.  A member, a dependent name, a name that the lookup
 // of the definition did not bind, and a function of a different namespace

@@ -1027,12 +1027,6 @@ bool function_carries_base_annotation(tree function, tree name, tree space) {
         && carries_base_annotation(DECL_ATTRIBUTES(general_pattern), name, space);
 }
 
-// True for a function of the namespace std itself.
-static bool is_std_function(tree function) {
-    tree scope = CP_DECL_CONTEXT(function);
-    return scope != NULL_TREE && TREE_CODE(scope) == NAMESPACE_DECL && DECL_NAMESPACE_STD_P(scope);
-}
-
 bool is_std_move_cast(tree function) {
     static tree const move = get_identifier("move");
     static tree const forward = get_identifier("forward");
@@ -1043,13 +1037,13 @@ bool is_std_move_cast(tree function) {
     }
     tree name = DECL_NAME(function);
     return (name == move || name == forward || name == move_if_noexcept || name == forward_like)
-        && is_std_function(function);
+        && is_std_scope(function);
 }
 
 bool is_std_as_const(tree function) {
     static tree const as_const = get_identifier("as_const");
     return function != NULL_TREE && TREE_CODE(function) == FUNCTION_DECL && DECL_NAME(function) == as_const
-        && is_std_function(function);
+        && is_std_scope(function);
 }
 
 // The report of the unit.  CAN_ADD_DEPENDENCIES is true at PLUGIN_FINISH_UNIT,

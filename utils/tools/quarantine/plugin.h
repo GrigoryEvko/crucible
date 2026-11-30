@@ -3444,6 +3444,21 @@ bool function_carries_base_annotation(tree function, tree name, tree space);
 bool is_std_move_cast(tree function);
 bool is_std_as_const(tree function);
 
+// True when DECL stands at the scope of the namespace std or of a namespace
+// inside it, such as an inline namespace of a version (the names of the
+// standard library).  A member of a class stands at no namespace scope.
+// Complexity: linear in the depth of the namespaces.
+inline bool is_std_scope(tree decl) {
+    for (tree scope = CP_DECL_CONTEXT(decl);
+         scope != NULL_TREE && scope != global_namespace && TREE_CODE(scope) == NAMESPACE_DECL;
+         scope = CP_DECL_CONTEXT(scope)) {
+        if (DECL_NAMESPACE_STD_P(scope)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // library.cpp: the names, the library and the admitted list.
 enum class Library : std::uint8_t {
     none,
