@@ -3802,6 +3802,13 @@ crucible_neg_compile_test(neg_types_forward_declaration_marks_authority
   "annotation on a declaration of .* that is not its definition"
   "annotation on a declaration of .crucible::StorageGeneration. that is not its definition")
 
+# A template parameter of an undeclared type stops the compile on the error of
+# the compiler.  The quarantine plugin reads the parameter list of each class
+# template, and an internal error of the plugin fails the fixture.
+crucible_neg_compile_test(neg_types_broken_template_parameter
+  "has not been declared"
+  ".UndeclaredKind. has not been declared")
+
 # ─── Philox op_key DetSafe gate neg-compiles (2 fixtures) ───────────
 #
 # The raw per-op key derivation API is not public.  Production callers
