@@ -1,10 +1,12 @@
 // These writes still end or change the payload that the arm borrows, and the rule
 // does not see them: a write of a payload with no end in a function that the arm
 // calls, a write through a second reference parameter to the same sum, a write in
-// an arm that the caller gives as a parameter, and a write through a Ref that the
-// body of the arm makes.  A write through a pointer to the sum does not compile:
-// the arm captures the pointer by reference, and the store check of the borrow
-// match refuses an arm that reaches a pointer that it can write.
+// an arm that the caller gives as a parameter, a write through a Ref that the
+// body of the arm makes, a write through a pointer to the sum that the arm
+// captures by copy, and a receiver that a local pointer names.  A write through
+// a pointer that the arm captures by reference does not compile: the store
+// check of the borrow match refuses an arm that reaches a pointer that it can
+// write.
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
 
@@ -39,6 +41,30 @@ int ref_in_the_arm(Option<int>& held) {
 int calls(Option<int>& source) {
     auto const arm = [&source](int const& value) { source = none; return value; };
     return callee(source) + second_reference(source, source) + given_arm(source, arm) + ref_in_the_arm(source);
+}
+
+// A write through a pointer to the sum that the arm captures by copy, and a
+// receiver that a local pointer to the class of the sum names.  The store
+// check refuses only a pointer that the arm captures by reference, and the
+// rule reads no value of a local pointer.  Outside the base, the quarantine
+// rule refuses each raw pointer object.
+int pointer_by_copy(Option<int>& held) {
+    Option<int>* sum = &held;
+    return held.match([sum](int const& value) { *sum = none; return value; }, [] { return 0; });
+}
+
+struct Holder {
+    Option<int> held = Option<int>::some(3);
+
+    int through_self() {
+        Holder* self = this;
+        return self->held.match([this](int const& value) { held = none; return value; }, [] { return 0; });
+    }
+};
+
+int pointers(Option<int>& source) {
+    Holder holder;
+    return pointer_by_copy(source) + holder.through_self();
 }
 
 }  // namespace planted

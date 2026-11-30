@@ -109,7 +109,12 @@
 //     parameter to the sum, an arm that a function of a different unit or a
 //     parameter of the caller gives, a receiver behind a call, such as the
 //     operator-> of a Box, and a Ref that the body of the arm makes give no
-//     finding of this rule.  The control control-known-gaps of
+//     finding of this rule.  The paths read no value of a local pointer, so a
+//     receiver that a local pointer names, and a write through a local pointer
+//     that the arm captures by copy, give no finding either.  The store check
+//     of the borrow match refuses only a pointer that the arm captures by
+//     reference, and outside the base the quarantine rule refuses each raw
+//     pointer object.  The control control-known-gaps of
 //     utils/plants/borrow-match/ pins each of them.  An arm that ends the Box of
 //     a receiver behind its operator-> is a finding of the kind stale-borrow of
 //     the rule view-escape: the match reads a borrow of the Box after its end
