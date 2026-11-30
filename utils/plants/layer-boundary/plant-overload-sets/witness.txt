@@ -1,0 +1,22 @@
+# An overload set names each of its functions (the names of a higher root in
+# include.cpp).  The unit puts crucible::pick into the namespace foundation
+# with a using-declaration, and the base header Pick.h declares
+# foundation::pick beside it.  The call of pick in the template
+# pick_dependent stays open, so its callee is the set of the two functions,
+# whose first one is foundation::pick: the finding upward-name names
+# crucible::pick there (6).  The call in pick_long takes crucible::pick, the
+# same finding (8).  The plugin of main read only the first function of a set,
+# so it gave no line at 6.  The unit is the sentinel of Pick.h, which reads its
+# bodies.  In the mode error, each finding is an error.
+
+compile sets unit.cpp
+flag sets -fplugin-arg-crucible_quarantine-sentinel=include/foundation/Pick.h
+exit sets pass
+finding sets layer-boundary upward-name include/foundation/Pick.h:6:16 | crucible::pick from the root foundation
+finding sets layer-boundary upward-name include/foundation/Pick.h:8:37 | crucible::pick from the root foundation
+
+compile error unit.cpp mode=error out=no
+flag error -fplugin-arg-crucible_quarantine-sentinel=include/foundation/Pick.h
+exit error fail
+error error include/foundation/Pick.h:6 | quarantine: upward-name crucible::pick from the root foundation;
+error error include/foundation/Pick.h:8 | quarantine: upward-name crucible::pick from the root foundation;

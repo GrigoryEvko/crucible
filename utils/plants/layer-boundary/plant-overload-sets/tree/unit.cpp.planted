@@ -1,0 +1,7 @@
+namespace crucible {
+inline int pick(long value) { return static_cast<int>(value); }
+}  // namespace crucible
+namespace foundation {
+using ::crucible::pick;
+}  // namespace foundation
+#include <foundation/Pick.h>

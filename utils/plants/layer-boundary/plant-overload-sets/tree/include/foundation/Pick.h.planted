@@ -1,0 +1,9 @@
+#pragma once
+namespace foundation {
+inline int pick(int value) { return value; }
+template <class T>
+int pick_dependent(T value) {
+    return pick(value);
+}
+inline int pick_long() { return pick(5L); }
+}  // namespace foundation

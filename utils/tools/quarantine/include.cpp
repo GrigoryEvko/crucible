@@ -1007,8 +1007,10 @@ void report_door_units() {
 // reference that a base file spells to a declaration of a higher root is an
 // upward-name (the names of a higher root).  The plugin reads the place and
 // the source text of a reference only when one of the two rules can judge it.
-// Complexity: O(depth of the scopes) for a declaration of a project root, and
-// O(1) for each other.
+// An overload set names each of its functions: using-declarations can fill
+// one set from different namespaces, and a call that a template keeps open can
+// take each of them.  Complexity: O(depth of the scopes) for a declaration of a
+// project root, and O(1) for each other, for each function of a set.
 void note_project_reference(tree named, location_t location) {
     if (named == NULL_TREE || location <= BUILTINS_LOCATION) {
         return;
@@ -1018,7 +1020,10 @@ void note_project_reference(tree named, location_t location) {
         decl = BASELINK_FUNCTIONS(decl);
     }
     if (TREE_CODE(decl) == OVERLOAD) {
-        decl = OVL_FIRST(decl);
+        for (ovl_iterator function(decl, true); function; ++function) {
+            note_project_reference(*function, location);
+        }
+        return;
     }
     if (TYPE_P(decl)) {
         decl = TYPE_MAIN_DECL(TYPE_MAIN_VARIANT(decl));
