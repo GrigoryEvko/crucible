@@ -44,8 +44,9 @@
 //     array.with_masked(key, body)   the element at key & (count - 1) of a
 //                       MaskedArray (Array.h), given to the body in place, with
 //                       no LoanKey: the key is the position
-//     with_mut_windows<T>(block, key, windows, body)   some windows of a
-//                       KeyedBytes block, with its LoanKey (foundation/AlignedBytes.h)
+//     block.with_mut_windows<T>(windows, body)   some windows of a KeyedBytes
+//                       block in place, with no key: the block holds its own
+//                       key (foundation/AlignedBytes.h)
 //     sum.with_mut(arms...)   Option and Result (Choice.h) and OneOf (OneOf.h)
 //     array.with_element(index, body)   the element at an Index<N> of a
 //                       FixedArray or of a FixedHeapArray with no key, given

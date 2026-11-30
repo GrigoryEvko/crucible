@@ -1,8 +1,8 @@
 // Sentinel TU for fixy/CyclicBuffer.h.  The ring keeps the last N elements,
 // reads the most recent first, and its fill count saturates at N while the
 // cursor keeps counting every claim.  A ring of Unkeyed writes through its
-// value doors, and a keyed ring lends an element that a body writes only with
-// its key.
+// value doors, and a held ring lends an element that a body writes in place,
+// to a body that cannot reach the ring.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -24,13 +24,6 @@ using Ring = ::fixy::CyclicBuffer<std::uint64_t, 4>;
 template <class RingType>
 [[nodiscard]] std::uint64_t value_back(RingType const& ring, ::fixy::Index<4> back) noexcept {
     return ring.with_slot(ring.slot_back(back), [](std::uint64_t const& value) noexcept { return value; });
-}
-
-// The value of the element back places before the newest of a keyed ring, which
-// takes the key of the ring.
-template <class RingType, class Key>
-[[nodiscard]] std::uint64_t keyed_value_back(RingType const& ring, Key const& key, ::fixy::Index<4> back) noexcept {
-    return ring.with_slot(key, ring.slot_back(back), [](std::uint64_t const& value) noexcept { return value; });
 }
 
 [[nodiscard]] int starts_empty() {
@@ -242,14 +235,14 @@ struct Owned {
     return 0;
 }
 
-// A fresh claim of a keyed ring that is full ends the oldest element one time
+// A fresh claim of a held ring that is full ends the oldest element one time
 // and starts a value-initialized element in its slot.
 [[nodiscard]] int fresh_claim_starts_a_new_element_in_the_slot() {
-    auto [ring, key] = ::fixy::mint_keyed_owner(::fixy::cyclic_buffer_owner<Step, 2>);
-    ring.with_claim(key, [](Step& step) noexcept { step.value = 11; });
-    ring.with_claim(key, [](Step& step) noexcept { step.value = 12; });
+    auto ring = ::fixy::mint_keyed(::fixy::cyclic_buffer_owner<Step, 2>);
+    ring.with_claim([](Step& step) noexcept { step.value = 11; });
+    ring.with_claim([](Step& step) noexcept { step.value = 12; });
     const int ends_before = g_step_ends;
-    const std::uint64_t fresh = ring.with_fresh_claim(key, [](Step& step) noexcept {
+    const std::uint64_t fresh = ring.with_fresh_claim([](Step& step) noexcept {
         std::uint64_t const started = step.value;
         step.value = 13;
         return started;
@@ -257,53 +250,50 @@ struct Owned {
     if (g_step_ends != ends_before + 1) return 1;
     if (fresh != 7) return 2;
     auto const& read = ring;
-    if (read.with_slot(key, ring.slot_back(::fixy::index<0>()), value_of) != 13) return 3;
-    if (read.with_slot(key, ring.slot_back(::fixy::index<1>()), value_of) != 12 || ring.size() != 2) return 4;
+    if (read.with_slot(ring.slot_back(::fixy::index<0>()), value_of) != 13) return 3;
+    if (read.with_slot(ring.slot_back(::fixy::index<1>()), value_of) != 12 || ring.size() != 2) return 4;
     return 0;
 }
 
-// A fresh claim of a keyed ring of a trivially copyable element gives a
-// value-initialized element too, and such a ring copies.
+// A fresh claim of a held ring of a trivially copyable element gives a
+// value-initialized element too.
 [[nodiscard]] int fresh_claim_of_a_trivial_element() {
-    auto [ring, key] = ::fixy::mint_keyed_owner(::fixy::cyclic_buffer_owner<Level, 2>);
-    ring.with_claim(key, [](Level& level) noexcept { level.value = 11; });
-    ring.with_claim(key, [](Level& level) noexcept { level.value = 12; });
-    const std::uint64_t fresh = ring.with_fresh_claim(key, [](Level& level) noexcept {
+    auto ring = ::fixy::mint_keyed(::fixy::cyclic_buffer_owner<Level, 2>);
+    ring.with_claim([](Level& level) noexcept { level.value = 11; });
+    ring.with_claim([](Level& level) noexcept { level.value = 12; });
+    const std::uint64_t fresh = ring.with_fresh_claim([](Level& level) noexcept {
         std::uint64_t const started = level.value;
         level.value = 13;
         return started;
     });
     if (fresh != 0) return 1;
-    auto const copied = ring;
+    auto const& read = ring;
     const auto level_of = [](Level const& level) noexcept { return level.value; };
-    if (copied.with_slot(key, copied.slot_back(::fixy::index<0>()), level_of) != 13) return 2;
-    if (copied.with_slot(key, copied.slot_back(::fixy::index<1>()), level_of) != 12) return 3;
+    if (read.with_slot(read.slot_back(::fixy::index<0>()), level_of) != 13) return 2;
+    if (read.with_slot(read.slot_back(::fixy::index<1>()), level_of) != 12) return 3;
     return 0;
 }
 
-// A keyed ring takes its key at each door that writes.  The move form gives
-// the key back, and the borrow form keeps it with the caller.
-[[nodiscard]] int keyed_ring_writes_with_its_key() {
-    auto [ring, key] = ::fixy::mint_keyed_owner(::fixy::cyclic_buffer_owner<std::uint64_t, 4>);
-    auto back = ring.with_claim(std::move(key), [](std::uint64_t& slot) noexcept { slot = 41; });
-    ring.with_claim(back, [](std::uint64_t& slot) noexcept { slot = 42; });
-    ring.push(back, std::uint64_t{43});
-    auto swapped =
-        ring.with_slot(std::move(back), ring.slot_back(::fixy::index<0>()), [](std::uint64_t& slot) noexcept {
+// A held ring writes in place through its doors, which take no key: a claim,
+// a push, a slot door that gives the result of its body, and a pass that keeps
+// the element of the slot that it claims.
+[[nodiscard]] int held_ring_writes_in_place() {
+    auto ring = ::fixy::mint_keyed(::fixy::cyclic_buffer_owner<std::uint64_t, 4>);
+    ring.with_claim([](std::uint64_t& slot) noexcept { slot = 41; });
+    ring.with_claim([](std::uint64_t& slot) noexcept { slot = 42; });
+    ring.push(std::uint64_t{43});
+    std::uint64_t const old_value =
+        ring.with_slot(ring.slot_back(::fixy::index<0>()), [](std::uint64_t& slot) noexcept {
             std::uint64_t const held = slot;
             slot = 44;
             return held;
         });
-    std::uint64_t const old_value = swapped.at(::fixy::index<0>());
     if (old_value != 43) return 1;
-    auto& held_key = swapped.at(::fixy::index<1>());
-    if (keyed_value_back(ring, held_key, ::fixy::index<0>()) != 44) return 2;
-    if (keyed_value_back(ring, held_key, ::fixy::index<2>()) != 41) return 3;
-    // The pass of a keyed ring takes the key too, and it keeps the element of
-    // the slot that it claims.
-    ring.pass_slot(held_key);
-    if (ring.size() != 4 || keyed_value_back(ring, held_key, ::fixy::index<0>()) != 0) return 4;
-    if (keyed_value_back(ring, held_key, ::fixy::index<1>()) != 44) return 5;
+    if (value_back(ring, ::fixy::index<0>()) != 44) return 2;
+    if (value_back(ring, ::fixy::index<2>()) != 41) return 3;
+    ring.pass_slot();
+    if (ring.size() != 4 || value_back(ring, ::fixy::index<0>()) != 0) return 4;
+    if (value_back(ring, ::fixy::index<1>()) != 44) return 5;
     return 0;
 }
 
@@ -316,7 +306,7 @@ int main() {
     if (const int failed = update_changes_one_slot(); failed != 0) return 40 + failed;
     if (const int failed = const_ring_reads_the_same_slots(); failed != 0) return 50 + failed;
     if (const int failed = fresh_claim_starts_a_new_element_in_the_slot(); failed != 0) return 60 + failed;
-    if (const int failed = keyed_ring_writes_with_its_key(); failed != 0) return 70 + failed;
+    if (const int failed = held_ring_writes_in_place(); failed != 0) return 70 + failed;
     if (const int failed = push_new_of_each_kind_of_element(); failed != 0) return 80 + failed;
     if (const int failed = update_loses_a_nested_step(); failed != 0) return 90 + failed;
     if (const int failed = update_of_an_element_with_no_assignment(); failed != 0) return 100 + failed;

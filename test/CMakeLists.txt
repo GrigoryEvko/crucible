@@ -2177,7 +2177,7 @@ crucible_neg_compile_test(neg_transaction_log_non_power_of_two
   "Transaction.h:[0-9]+:[0-9]+: error: static assertion failed: N must be a power of 2"
   "the expression .\\(N & N - 1\\) == 0 \\[with N = 7\\]. evaluated to .false.")
 crucible_neg_compile_test(neg_transaction_log_zero_capacity
-  "Transaction.h:[0-9]+:[0-9]+: error: template constraint failure for .template<class T, long unsigned int N, class KeyBrand>  requires \\(IsBrand<KeyBrand>\\) && \\(N > 0"
+  "Transaction.h:[0-9]+:[0-9]+: error: template constraint failure for .template<class T, long unsigned int N, class HolderBrand>  requires \\(IsBrand<HolderBrand>\\) && \\(N > 0"
   "the expression .N > 0 \\[with N = 0\\]. evaluated to .false."
   "Transaction.h:[0-9]+:[0-9]+: error: static assertion failed: N must be at least 4"
   "Transaction.h:[0-9]+:[0-9]+: error: template constraint failure for .template<class T, long unsigned int N, class KeyBrand>  requires \\(IsBrand<KeyBrand>\\) && \\(\\(OwnedElement<T>\\) && \\(IndexCount<N>\\)"
@@ -2194,35 +2194,31 @@ crucible_neg_compile_test(neg_transaction_log_capacity_two
 # and a Ref under the Loaded tag, the tag of a loaded region, both fail at the
 # commit boundary.
 crucible_neg_compile_test(neg_transaction_region_raw_pointer
-  "neg_transaction_region_raw_pointer.cpp:34:21: error: no matching function for call to .crucible::TransactionLog<16, Owner>::commit"
-  "no known conversion for argument 3 from .crucible::RegionNode\\*. to .crucible::Transaction::ArenaRegion. \\{aka .fixy::Tagged<foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::tags::source::Arena>.\\}")
+  "neg_transaction_region_raw_pointer.cpp:34:47: error: cannot convert .crucible::RegionNode\\*. to .crucible::Transaction::ArenaRegion. \\{aka .fixy::Tagged<foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::tags::source::Arena>.\\}"
+  "initializing argument 3 of .foundation::core::Result<crucible::CommittedTx<N, HolderBrand>, crucible::TxRefusal> crucible::TransactionLog<N, Owner, HolderBrand>::commit")
 crucible_neg_compile_test(neg_transaction_region_loaded_cross_tag
-  "neg_transaction_region_loaded_cross_tag.cpp:43:21: error: no matching function for call to .crucible::TransactionLog<16, Owner>::commit"
-  "no known conversion for argument 3 from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Loaded>. to .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Arena>.")
+  "neg_transaction_region_loaded_cross_tag.cpp:43:47: error: cannot convert .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Loaded>. to .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Arena>."
+  "initializing argument 3 of .foundation::core::Result<crucible::CommittedTx<N, HolderBrand>, crucible::TxRefusal> crucible::TransactionLog<N, Owner, HolderBrand>::commit")
 # begin_tx takes the step of a transaction as a StepId, so a raw integer of
 # another kind cannot stand for the step.
 crucible_neg_compile_test(neg_transaction_begin_raw_step
-  "no matching function for call to .crucible::TransactionLog<16, Owner>::begin_tx\\(const Owner&, const uint64_t&\\)."
-  "no known conversion for argument 2 from .const uint64_t. .aka .const long unsigned int.. to .fixy::session::StepId.")
+  "error: cannot convert .const uint64_t. .aka .const long unsigned int.. to .fixy::session::StepId."
+  "initializing argument 2 of .crucible::TransactionLog<N, Owner, HolderBrand>::Draft crucible::TransactionLog<N, Owner, HolderBrand>::begin_tx\\(const Owner&, fixy::session::StepId\\)")
 # A draft does not move, so a move out of a reference gives no second draft
 # of one claim.
 crucible_neg_compile_test(neg_transaction_draft_moves_out_of_a_reference
-  "use of deleted function .crucible::TxDraft<N, KeyBrand>::TxDraft\\(crucible::TxDraft<N, KeyBrand>&&\\)"
+  "use of deleted function .crucible::TxDraft<N, Brand>::TxDraft\\(crucible::TxDraft<N, Brand>&&\\)"
   "a draft is the one writer of its transaction: it stays where begin_tx built it, and commit or abandon takes it by reference")
-# A CommittedTx of a keyed log holds the brand of its log, so a CommittedTx
+# A CommittedTx of a held log holds the brand of its log, so a CommittedTx
 # of a second log reaches no door of the first.
 crucible_neg_compile_test(neg_transaction_committed_of_another_log
-  "no matching function for call to .crucible::TransactionLog<4, Owner, foundation::core::<lambda\\(\\)> >::activate\\(.*, const Owner&, crucible::CommittedTx<4, foundation::core::<lambda\\(\\)> >\\)."
-  "no known conversion for argument 3 from .CommittedTx<\\[\\.\\.\\.\\],foundation::core::<lambda\\(\\)>>. to .CommittedTx<\\[\\.\\.\\.\\],foundation::core::<lambda\\(\\)>>.")
-
-# A keyed log lends a committed transaction only with its LoanKey, so the
-# keyless read door of a log of Unkeyed refuses it with its reason.
-crucible_neg_compile_test(neg_transaction_keyed_with_tx_without_key
-  "use of deleted function .void crucible::TransactionLog<N, Owner, KeyBrand>::with_tx\\(const Owner&, Committed, Body&&\\) const"
-  "a keyed TransactionLog lends a committed transaction only with its LoanKey: call with_tx\\(key, owner, committed, body\\)")
-crucible_neg_compile_test(neg_transaction_keyed_region_of_without_key
-  "use of deleted function .foundation::core::Result<.*> crucible::TransactionLog<N, Owner, KeyBrand>::region_of\\(const Owner&, Committed\\) const"
-  "a keyed TransactionLog reads the region of a transaction only with its LoanKey: call region_of\\(key, owner, committed\\)")
+  "error: cannot convert .CommittedTx<\\[\\.\\.\\.\\],foundation::core::<lambda\\(\\)>>. to .CommittedTx<\\[\\.\\.\\.\\],foundation::core::<lambda\\(\\)>>."
+  "initializing argument 2 of .foundation::core::Result<foundation::core::Option<crucible::CommittedTx<N, HolderBrand> >, crucible::TxRefusal> crucible::TransactionLog<N, Owner, HolderBrand>::activate\\(const Owner&, Committed\\)")
+# A held log holds its own key, and its read doors refuse a body that reaches
+# the log, so no code of the body claims the slot that it reads.
+crucible_neg_compile_test(neg_transaction_held_read_reaches_its_log
+  "use of deleted function .void crucible::TransactionLog<N, Owner, HolderBrand>::with_draft\\(const Owner&, const Draft&, Body&&\\) const"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
 
 # Transaction::step_id is fixy::Monotonic<uint64_t>.
 #   * neg_transaction_step_id_assign_from_raw: Monotonic has no assignment
@@ -2245,7 +2241,7 @@ crucible_neg_compile_test(neg_transaction_log_rollback_without_owner
   "neg_transaction_log_rollback_without_owner.cpp:[0-9]+:[0-9]+: error: no matching function for call to .crucible::TransactionLog<16, Owner>::rollback\\(\\)."
   "candidate expects 1 argument, 0 provided")
 crucible_neg_compile_test(neg_transaction_log_copyable_owner
-  "neg_transaction_log_copyable_owner.cpp:16:68: error: template constraint failure for .template<unsigned int N, class Owner, class KeyBrand>  requires \\(OwnerProof<Owner>\\) && \\(IsBrand<KeyBrand>\\) class crucible::TransactionLog."
+  "neg_transaction_log_copyable_owner.cpp:16:68: error: template constraint failure for .template<unsigned int N, class Owner, class HolderBrand>  requires \\(OwnerProof<Owner>\\) && \\(IsBrand<HolderBrand>\\) class crucible::TransactionLog."
   "the expression .!\\(is_copy_constructible_v<P>\\) \\[with P = CopyableOwner\\]. evaluated to .false.")
 crucible_neg_compile_test(neg_publish_stage_built_outside
   "is private within this context"

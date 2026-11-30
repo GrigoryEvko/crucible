@@ -14,7 +14,7 @@ struct ThrowingDefault {
 }  // namespace
 
 int main() {
-    auto minted = ::fixy::mint_keyed_owner(::fixy::cyclic_buffer_owner<ThrowingDefault, 4>);
-    static_cast<void>(minted);
+    auto ring = ::fixy::mint_keyed(::fixy::cyclic_buffer_owner<ThrowingDefault, 4>);
+    static_cast<void>(ring);
     return 0;
 }

@@ -304,17 +304,16 @@ void test_nested_windows_find_no_block() {
     CRUCIBLE_FATAL_INVARIANT(inner_runs == 0 && block.size() == 0 && back.size() == 256);
 }
 
-// A keyed block lends its windows with its LoanKey.  The key moves into the
-// door and comes back with the Result, also after a refused window, and the
-// borrow form keeps the key with the caller.  The static form lends one
-// ViewMut for each window as an argument.
+// A keyed block holds its own key and lends its windows in place, also after a
+// refused window.  The static form lends one ViewMut for each window as an
+// argument, and the read door lends the View of the const bytes.
 void test_keyed_windows() {
     auto const alloc = ::foundation::effects::testing::test().alloc;
-    auto [block, key] = ::foundation::core::mint_keyed_owner(
+    auto block = ::foundation::core::mint_keyed(
         ::foundation::keyed_bytes_owner, mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{256}, Alignment{64})));
     CRUCIBLE_FATAL_INVARIANT(block.size() == 256 && block.alignment() == 64);
     FixedList<ByteWindow, 2> const windows = make_windows(kFirst16, kAt64Of32);
-    auto [written, back] = with_mut_windows<float>(block, std::move(key), windows, [](auto& views) noexcept {
+    auto const written = block.with_mut_windows<float>(windows, [](auto& views) noexcept {
         std::size_t count = 0;
         std::move(views).drain([&count](auto view) noexcept {
             for (float& element : view) {
@@ -325,10 +324,9 @@ void test_keyed_windows() {
         return count;
     });
     CRUCIBLE_FATAL_INVARIANT(written.is_ok_and([](std::size_t const& count) noexcept { return count == 12; }));
-    auto [refused, again] =
-        with_mut_windows<float>(block, std::move(back), make_windows(kFirst16, kAt8Of16), [](auto&) noexcept {});
+    auto const refused = block.with_mut_windows<float>(make_windows(kFirst16, kAt8Of16), [](auto&) noexcept {});
     CRUCIBLE_FATAL_INVARIANT(refused.is_err());
-    auto const lent = with_mut_windows<float>(block, again, windows, [](auto& views) noexcept {
+    auto const lent = block.with_mut_windows<float>(windows, [](auto& views) noexcept {
         std::size_t count = 0;
         for (auto const& view : views) {
             for (float const element : view) {
@@ -342,13 +340,17 @@ void test_keyed_windows() {
     });
     CRUCIBLE_FATAL_INVARIANT(lent.is_ok_and([](std::size_t const& count) noexcept { return count == 12; }));
     ::foundation::core::FixedArray<ByteWindow, 2> const fixed{kFirst16, kAt64Of32};
-    auto const sizes = with_mut_windows<float>(
-        block, again, fixed, [](auto first, auto second) noexcept { return first.size() + second.size(); });
+    auto const sizes = block.with_mut_windows<float>(
+        fixed, [](auto first, auto second) noexcept { return first.size() + second.size(); });
     CRUCIBLE_FATAL_INVARIANT(sizes.is_ok_and([](std::size_t const& count) noexcept { return count == 12; }));
-    std::size_t nonzero_between = 0;
-    for (std::uint8_t const byte : block.view().window(16, 48).expect("the gap between the windows fits")) {
-        nonzero_between += byte != 0 ? 1u : 0u;
-    }
+    std::size_t const nonzero_between =
+        block.with_view([](::foundation::core::View<std::uint8_t const> bytes) noexcept {
+            std::size_t count = 0;
+            for (std::uint8_t const byte : bytes.window(16, 48).expect("the gap between the windows fits")) {
+                count += byte != 0 ? 1u : 0u;
+            }
+            return count;
+        });
     CRUCIBLE_FATAL_INVARIANT(nonzero_between == 0);
 }
 

@@ -2439,22 +2439,22 @@ foundation_neg_compile_test(neg_aligned_bytes_static_window_view_leaves_frame
 foundation_neg_compile_test(neg_aligned_bytes_static_windows_too_many
   "use of deleted function .void foundation::with_mut_windows"
   "with_mut_windows takes at most max_block_windows windows")
-# A keyed block (the loan key of foundation/core/Frame.h) lends its windows only
-# with its LoanKey, and the gate refuses a body that opens a second frame of
-# the windows with the key that it captures.  The maker of a keyed block takes
-# the block only by move.  A keyed block does not move and takes no
-# assignment, so a body of a frame of its windows does not end its bytes.
+# A keyed block holds its own key (the holder key of
+# foundation/core/KeyedMint.h), and the gate of its window doors refuses a body
+# that reaches the block: a body that moves the block or opens a second frame
+# of its windows.  The maker of a keyed block takes the block only by move.  A
+# keyed block takes no assignment, so no code ends its bytes under a frame.
 foundation_neg_compile_test(neg_core_keyed_bytes_moved_in_its_frame
-  "use of deleted function .foundation::KeyedBytes<Brand>::KeyedBytes\\(foundation::KeyedBytes<Brand>&&\\)"
-  "a KeyedBytes holds its block from its mint to its end: a move in a frame")
-foundation_neg_compile_test(neg_core_keyed_bytes_assigned
-  "use of deleted function .foundation::KeyedBytes<Brand>& foundation::KeyedBytes<Brand>::operator=\\(foundation::KeyedBytes<Brand>&&\\)"
-  "a KeyedBytes holds its block from its mint to its end: an assignment in a frame")
+  "use of deleted function .void foundation::KeyedBytes<Brand>::with_mut_windows\\(const foundation::core::FixedArray<foundation::ByteWindow, N>&, Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
 foundation_neg_compile_test(neg_core_keyed_windows_nested
-  "use of deleted function .void foundation::with_mut_windows\\(KeyedBytes<Brand>&, Key&&, const core::FixedArray<ByteWindow, N>&, Body&&\\)"
-  "a body of a keyed frame reaches a LoanKey of the brand of its block")
+  "use of deleted function .void foundation::KeyedBytes<Brand>::with_mut_windows\\(const foundation::core::FixedArray<foundation::ByteWindow, N>&, Body&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_keyed_bytes_assigned
+  "use of deleted function .foundation::KeyedBytes<.*>& foundation::KeyedBytes<.*>::operator=\\(foundation::KeyedBytes<.*>&&\\)."
+  "a holder does not move, so a body of a door finds no second holder of its storage")
 foundation_neg_compile_test(neg_core_keyed_bytes_owner_named_block
-  "no matching function for call to .mint_keyed_owner\\(const foundation::KeyedBytesOwner&, foundation::AlignedBytes&\\)."
+  "no matching function for call to .mint_keyed\\(const foundation::KeyedBytesOwner&, foundation::AlignedBytes&\\)."
   "keyed_bytes_owner takes the block into the keyed block: pass std::move\\(block\\)")
 # A tested window starts its elements with no check, so only the tests of the
 # static form make one: its constructor from a first byte and a count is

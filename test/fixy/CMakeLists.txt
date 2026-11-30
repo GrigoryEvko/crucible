@@ -2388,7 +2388,7 @@ fixy_test(test_cyclic_buffer)
 # power of two.  The ring also rejects a push of a const element, because
 # a push writes into the slot that it gets.
 fixy_neg_compile_test(neg_cyclic_buffer_capacity_not_a_power_of_two
-  "template constraint failure for .template<class T, long unsigned int N, class KeyBrand> +requires \\(IsBrand<KeyBrand>\\) && \\(N > 0"
+  "template constraint failure for .template<class T, long unsigned int N, class HolderBrand> +requires \\(IsBrand<HolderBrand>\\) && \\(N > 0"
   "== 0 && \\(DroppablePayload<T>\\)\\) class fixy::CyclicBuffer.")
 # The member of the door class of each fixy header above foundation/core/Frame.h
 # gives the key of the frame doors only to the owners of that header, so a unit
@@ -2402,79 +2402,67 @@ foreach(_frame_key_door owned_region:OwnedRegion cyclic_buffer:CyclicBuffer thre
     "static constexpr foundation::core::detail::FrameKey foundation::core::${_frame_key_class}FrameKeyDoor::key_\\(\\). is private within this context"
     "neg_${_frame_key_file}_frame_key_door_private\\.cpp:[0-9]+:[0-9]+: error")
 endforeach()
-# The doors of a CyclicBuffer lend one slot to a body, and a keyed ring opens
-# a door that writes only with its key.  A body that reaches the key, a helper
-# with no key and a body that gives its slot out do not compile, and the maker
-# of a keyed ring refuses an element that can throw at its start.
-fixy_neg_compile_test(neg_cyclic_buffer_nested_slot_door
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::with_claim\\(key_type&&, Body&&\\) &"
-  "a body of a keyed door of a CyclicBuffer reaches its LoanKey, so code in the body could open a second door that writes a slot")
-fixy_neg_compile_test(neg_cyclic_buffer_helper_has_no_key
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::with_slot\\(foundation::core::Index<Count>, Body&&\\) &"
-  "a keyed CyclicBuffer lends a slot that a body writes only with its LoanKey: call with_slot\\(key, slot, body\\)")
-fixy_neg_compile_test(neg_cyclic_buffer_pass_without_key
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::pass_slot\\(\\)"
-  "a keyed CyclicBuffer moves its claim cursor only with its LoanKey: call pass_slot\\(key\\)")
+# The doors of a CyclicBuffer lend one slot to a body, and a held ring holds
+# its own key.  A body that reaches the ring, through a capture, a helper or a
+# member of a captured object, and a body that gives its slot out do not
+# compile, a held ring does not copy or move, and the maker of a held ring
+# refuses an element that can throw at its start.
+foreach(_held_claim nested_slot_door helper_has_no_key)
+  fixy_neg_compile_test(neg_cyclic_buffer_${_held_claim}
+    "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_claim\\(Body&&\\) &"
+    "a body of a door of a keyed holder reaches the holder or an object that holds it")
+endforeach()
 fixy_neg_compile_test(neg_cyclic_buffer_body_gives_its_slot_out
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::with_claim\\(key_type&, Body&&\\) &"
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_claim\\(Body&&\\) &"
   "a later claim reuses each slot of a CyclicBuffer, so the result of a door holds no reference and no address")
 fixy_neg_compile_test(neg_cyclic_buffer_body_keeps_its_slot
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
-# A read of a keyed CyclicBuffer borrows the key as const and refuses a body that
-# reaches it, because a claim in the body would end the element that it reads.
-fixy_neg_compile_test(neg_cyclic_buffer_keyed_read_without_key
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::with_slot\\(foundation::core::Index<Count>, Body&&\\) const &"
-  "a keyed CyclicBuffer lends a slot that a body reads only with its LoanKey, because a claim in the body would end the element")
+# A read of a held ring refuses a body that reaches the ring, because a claim
+# in the body would end the element that it reads.
 foreach(_keyed_read captures_the_key reaches_the_key_by_a_member)
   fixy_neg_compile_test(neg_cyclic_buffer_keyed_read_${_keyed_read}
-    "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::with_slot\\(const key_type&, foundation::core::Index<Count>, Body&&\\) const &"
-    "a body of a keyed door of a CyclicBuffer reaches its LoanKey, so code in the body could open a second door that writes a slot")
+    "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_slot\\(foundation::core::Index<Count>, Body&&\\) const &"
+    "a body of a door of a keyed holder reaches the holder or an object that holds it")
 endforeach()
-# A move of a keyed CyclicBuffer whose elements it writes ends the element that a
-# body of a frame of the ring holds.
+# A move of a held ring would end the element that a body of a frame of the
+# ring holds, so a held ring does not move.
 fixy_neg_compile_test(neg_cyclic_buffer_keyed_move
-  "use of deleted function .fixy::CyclicBuffer<T, N, KeyBrand>::CyclicBuffer\\(fixy::CyclicBuffer<T, N, KeyBrand>&&\\)"
-  "a move of a keyed CyclicBuffer writes its elements, and a frame of the ring could be open: build the ring in its place")
+  "use of deleted function .constexpr fixy::CyclicBuffer<T, N, HolderBrand>::CyclicBuffer\\(fixy::CyclicBuffer<T, N, HolderBrand>&&\\)"
+  "a holder does not move, so a body of a door finds no second holder of its storage")
 # A claim ends or replaces the element of its slot, so a ring holds no element
 # that a holder cannot drop.
 fixy_neg_compile_test(neg_cyclic_buffer_of_a_linear_element
-  "template constraint failure for .template<class T, long unsigned int N, class KeyBrand> +requires \\(IsBrand<KeyBrand>\\) && \\(N > 0"
+  "template constraint failure for .template<class T, long unsigned int N, class HolderBrand> +requires \\(IsBrand<HolderBrand>\\) && \\(N > 0"
   "required for the satisfaction of .DroppablePayload<T>. \\[with T = test_cyclic_buffer_linear_element::Ticket\\]")
-# A CyclicBuffer with no key lends no slot that a body writes: a helper, a Ref
+# A CyclicBuffer with no brand lends no slot that a body writes: a helper, a Ref
 # and a push in the body ended the element that the body held.  Its value doors
-# refuse an element that does not copy or that can throw at a move, and a keyed
-# ring has none of them.  An update of an element with no nothrow assignment
-# runs no code of the element while its slot holds no element.
+# refuse an element that does not copy or that can throw at a move.  An update
+# of an element with no nothrow assignment runs no code of the element while
+# its slot holds no element.
 fixy_neg_compile_test(neg_cyclic_buffer_unkeyed_claim_beside_a_helper
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::with_claim\\(Body&&\\) &"
-  "a CyclicBuffer with no key lends no slot that a body writes, because another name of the ring could claim the same slot")
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_claim\\(Body&&\\) &"
+  "a CyclicBuffer with no brand lends no slot that a body writes, because another name of the ring could claim the same slot")
 fixy_neg_compile_test(neg_cyclic_buffer_unkeyed_fresh_claim_beside_a_ref
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::with_fresh_claim\\(Body&&\\) &"
-  "a CyclicBuffer with no key lends no slot that a body writes, because another name of the ring could claim the same slot")
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_fresh_claim\\(Body&&\\) &"
+  "a CyclicBuffer with no brand lends no slot that a body writes, because another name of the ring could claim the same slot")
 fixy_neg_compile_test(neg_cyclic_buffer_unkeyed_slot_beside_a_push
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::with_slot\\(foundation::core::Index<Count>, Body&&\\) &"
-  "a CyclicBuffer with no key lends no slot that a body writes, because another name of the ring could claim the same slot")
-fixy_neg_compile_test(neg_cyclic_buffer_keyed_update
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
-  "a keyed CyclicBuffer has no update door, because another name of it could write a slot while a body holds it")
-fixy_neg_compile_test(neg_cyclic_buffer_keyed_push_new
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::push_new\\(T&&\\) &"
-  "a keyed CyclicBuffer starts a new element only with its LoanKey: call with_fresh_claim\\(key, body\\)")
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_slot\\(foundation::core::Index<Count>, Body&&\\) &"
+  "a CyclicBuffer with no brand lends no slot that a body writes, because another name of the ring could claim the same slot")
 fixy_neg_compile_test(neg_cyclic_buffer_update_of_an_element_that_moves_only
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
   "update gives the body a copy of the element and moves the copy back, so the element copies and moves with no throw")
 fixy_neg_compile_test(neg_cyclic_buffer_update_ends_in_slot
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
   "update of an element with no nothrow assignment ends the element in its slot and starts the copy there")
 fixy_neg_compile_test(neg_cyclic_buffer_push_new_ends_in_slot
-  "use of deleted function .void fixy::CyclicBuffer<T, N, KeyBrand>::push_new\\(T&&\\) &"
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::push_new\\(T&&\\) &"
   "push_new of an element with no nothrow assignment ends the old element and starts the new one in its slot")
 fixy_neg_compile_test(neg_cyclic_buffer_keyed_copy_of_element_code
-  "use of deleted function .fixy::CyclicBuffer<T, N, KeyBrand>::CyclicBuffer\\(const fixy::CyclicBuffer<T, N, KeyBrand>&\\)"
-  "a copy of a keyed CyclicBuffer runs code of its elements, and a fresh claim of the ring could be open")
+  "use of deleted function .constexpr fixy::CyclicBuffer<T, N, HolderBrand>::CyclicBuffer\\(const fixy::CyclicBuffer<T, N, HolderBrand>&\\)"
+  "a holder keeps the one key of its owner: a copy would be a second key")
 fixy_neg_compile_test(neg_cyclic_buffer_owner_no_default
-  "no matching function for call to .mint_keyed_owner\\(const fixy::CyclicBufferOwner<.anonymous.::ThrowingDefault, 4>&\\)."
+  "no matching function for call to .mint_keyed\\(const fixy::CyclicBufferOwner<.anonymous.::ThrowingDefault, 4>&\\)."
   "the expression .is_nothrow_default_constructible_v<T> \\[with T = <unnamed>::ThrowingDefault\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_cyclic_buffer_push_of_a_const_element
   "template constraint failure for .template<class T, long unsigned int N, class KeyBrand>  requires \\(IsBrand<KeyBrand>\\) && \\(\\(OwnedElement<T>\\)"

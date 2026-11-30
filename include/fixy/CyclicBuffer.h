@@ -25,22 +25,20 @@
 // Doors
 //   The ring gives no reference to an element out.  A body borrows one
 //   element for the time of a call, and its result holds no borrow:
-//     with_slot(slot, body)        the element of a slot of a ring with no key,
-//                                  to read
-//     with_claim(key, body)        the slot of the next claim, with its old
-//                                  element, to write
-//     with_fresh_claim(key, body)  the slot of the next claim, with a new
-//                                  value-initialized element in it
-//     with_slot(key, slot, body)   the element of a slot, to write, or to read
-//                                  in a const ring
+//     with_slot(slot, body)        the element of a slot, to read, and in a
+//                                  held ring also to write
+//     with_claim(body)             of a held ring: the slot of the next claim,
+//                                  with its old element, to write
+//     with_fresh_claim(body)       of a held ring: the slot of the next claim,
+//                                  with a new value-initialized element in it
 //   A later claim reuses each slot, so a reference that left a door would name
 //   a later element.
 //
 // Value doors
-//   A ring of Unkeyed, the default, is the form of a member owner.  It lends
-//   no element that a body writes, because another name of the ring, such as
-//   a capture, a helper or a Ref, could claim the same slot and end the
-//   element while the body holds it.  It writes through value doors:
+//   A ring of Unkeyed, the default, is the plain ring.  It lends no element
+//   that a body writes, because another name of the ring, such as a capture,
+//   a helper or a Ref, could claim the same slot and end the element while the
+//   body holds it.  It writes through value doors:
 //     push(value)         the slot of the next claim becomes value
 //     push_new(value)     value takes the place of the element of the slot of
 //                         the next claim, also for an element with no
@@ -51,16 +49,19 @@
 //     pass_slot()         claims a slot and keeps its element
 //   No body of a caller runs while one of them writes the storage.
 //
-// Key
-//   A ring of a key brand, from mint_keyed_owner(cyclic_buffer_owner<T, N>)
-//   of foundation/core/KeyedMint.h, opens a door that writes only with its
-//   LoanKey (the loan key of foundation/core/Frame.h), by move or by a
-//   borrow, and it refuses a body that reaches that key.  So no code
-//   inside a body opens a second door of the ring that writes: not a nested
-//   door, not a helper, and not a Ref of the ring.  Its push and its pass
-//   write the claim cursor, so they take the key too.  A read of a keyed ring
-//   borrows the key as const and refuses a body that reaches the key, because
-//   a claim in the body would end the element that the body reads.
+// Holder
+//   A ring of a brand is a held ring: it is the holder of its own storage and
+//   of the one key of its frames (the holder key of
+//   foundation/core/KeyedMint.h), as a holder Keyed of foundation/core/Keyed.h
+//   is.  A local held ring comes from mint_keyed(cyclic_buffer_owner<T, N>),
+//   with the fresh brand of its call, and a member names a brand of its class.
+//   The key has the brand of a private member class, and no door takes a key.
+//   Each door that takes a body refuses a body that reaches the ring, also
+//   through a reference to const or a member of a captured object.  So no
+//   code inside a body opens a second door of the ring: not a nested door,
+//   not a helper, and not a Ref of the ring.  A held ring does not copy and
+//   does not move, so a body finds no second name of its storage.  It writes
+//   through push and pass_slot too, and no body is open while they write.
 
 #include <fixy/Core.h>
 #include <fixy/Cyclic.h>
@@ -115,24 +116,37 @@ template <class Body, class Element>
 concept CyclicBorrowGivingBody =
     std::is_invocable_v<Body&&, Element&> && !::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Element&>>;
 
-// A body of a keyed door of a ring that reaches the key of the ring: the
-// refused twin of the door binds to it.
+// A body of a door of a held ring that reaches the key of the ring, so the
+// ring or an object that holds it: the refused twin of the door binds to it.
 template <class Body, class Element, class KeyBrand>
 concept CyclicKeyReachingBody =
     std::is_nothrow_invocable_v<Body&&, Element&> && !::foundation::core::ReachesNoLoanKey<Body, KeyBrand>;
 
-// The body of a keyed fresh claim: an element that starts with no throw, and
-// a body of a keyed element door.
+// The body of a fresh claim of a held ring: an element that starts with no
+// throw, and a body of a keyed element door.
 template <class Body, class Element, class KeyBrand>
 concept CyclicFreshBody =
     std::is_nothrow_default_constructible_v<Element> && ::foundation::core::KeyedElementBody<Body, Element, KeyBrand>;
 
 // The ring (the definition below).  CyclicBufferFrameKeyDoor names it as a
 // friend, so this declaration stands before the door.  The definition of the
-// ring gives the default argument of its key brand.
-template <typename T, std::size_t N, ::foundation::brand::IsBrand KeyBrand>
+// ring gives the default argument of its brand.
+template <typename T, std::size_t N, ::foundation::brand::IsBrand HolderBrand>
     requires(N > 0 && (N & (N - 1)) == 0) && ::foundation::core::DroppablePayload<T>
 class CyclicBuffer;
+
+namespace detail {
+
+// True when a held ring takes the element: the element reaches no erased
+// object, as the element of a holder Keyed does not (the erased object of
+// foundation/core/Frame.h).  A plain ring asks nothing, so its element costs
+// no walk.
+template <bool IsHeld, class T>
+inline constexpr bool is_held_ring_element_ = true;
+template <class T>
+inline constexpr bool is_held_ring_element_<true, T> = ::foundation::core::ReachesNoErasedObject<T>;
+
+}  // namespace detail
 
 }  // namespace fixy
 
@@ -145,7 +159,7 @@ namespace foundation::core {
 // a door of the ring.  A home owner row of utils/rule-table.txt keeps this
 // definition in this header.
 class CyclicBufferFrameKeyDoor final : ::foundation::NoObject<CyclicBufferFrameKeyDoor> {
-    template <typename T, std::size_t N, ::foundation::brand::IsBrand KeyBrand>
+    template <typename T, std::size_t N, ::foundation::brand::IsBrand HolderBrand>
         requires(N > 0 && (N & (N - 1)) == 0) && ::foundation::core::DroppablePayload<T>
     friend class ::fixy::CyclicBuffer;
 
@@ -157,9 +171,12 @@ class CyclicBufferFrameKeyDoor final : ::foundation::NoObject<CyclicBufferFrameK
 
 namespace fixy {
 
-template <typename T, std::size_t N, ::foundation::brand::IsBrand KeyBrand = ::foundation::core::Unkeyed>
+// The brand parameter has the name HolderBrand, and not the name Brand of Keyed,
+// because its default Unkeyed is the plain ring and no erased identity.
+template <typename T, std::size_t N, ::foundation::brand::IsBrand HolderBrand = ::foundation::core::Unkeyed>
     requires(N > 0 && (N & (N - 1)) == 0) && ::foundation::core::DroppablePayload<T>
-class [[nodiscard]][[= ::foundation::core::loan_key_mark_when<::foundation::core::IsKeyBrand<KeyBrand>>]] CyclicBuffer {
+class [[nodiscard]][[= ::foundation::core::loan_key_mark_when<::foundation::core::IsKeyBrand<HolderBrand>>]]
+    CyclicBuffer {
 public:
     using value_type = T;
     using size_type = std::size_t;
@@ -169,8 +186,14 @@ public:
     static constexpr std::string_view wrapper_kind() noexcept { return "structural::CyclicBuffer"; }
 
 private:
-    static constexpr bool is_keyed_ = ::foundation::core::IsKeyBrand<KeyBrand>;
-    using key_type = ::foundation::core::LoanKey<KeyBrand>;
+    static constexpr bool is_held_ = ::foundation::core::IsKeyBrand<HolderBrand>;
+
+    static_assert(detail::is_held_ring_element_<is_held_, T>, CRUCIBLE_ERASED_ELEMENT_REFUSAL);
+
+    // The brand of the key of a held ring (the holder key of
+    // foundation/core/KeyedMint.h).  It is private, so no code outside the
+    // ring names the type of the key.
+    using key_brand = typename ::foundation::core::HolderKey<CyclicBuffer>::brand;
 
     // The slot of a masked cursor.  The mask of the cursor keeps it below N,
     // so the optimizer removes the check.
@@ -181,6 +204,11 @@ private:
     FixedArray<T, N> storage_{};
     Cyclic<std::size_t, N> cursor_{};
     BoundedMonotonic<std::size_t, N> count_ = mint_bounded_monotonic<std::size_t, N>(std::size_t{0});
+    // The one key of a held ring (the holder key), and nothing for a plain
+    // ring.  It is empty, so it takes no byte.  It does not copy and does not
+    // move, so a held ring does neither.
+    [[no_unique_address]] std::conditional_t<is_held_, ::foundation::core::HolderKey<CyclicBuffer>,
+                                             ::foundation::core::Unit> key_{};
 
     // The slot at a proven index, for a write.  The ring reaches its own
     // storage through the keyed run of a frame, because a FixedArray gives a
@@ -200,18 +228,19 @@ private:
         return slot;
     }
 
-    // Claims the slot of the next claim and starts a value-initialized element
-    // in it.  The claim ends the old element and starts the new one in the
-    // same storage, so a ring of elements that refuse an assignment, such as
-    // an element with a counter that only goes up, recycles its slots.  Value
-    // initialization zeroes an element with no user-provided default
-    // constructor first, so each padding byte of such an element is zero.
+    // Claims the slot of the next claim of a held ring and starts a
+    // value-initialized element in it.  The claim ends the old element and
+    // starts the new one in the same storage, so a ring of elements that refuse
+    // an assignment, such as an element with a counter that only goes up,
+    // recycles its slots.  Value initialization zeroes an element with no
+    // user-provided default constructor first, so each padding byte of such an
+    // element is zero.
     //
     // The end and the start of an element can be code that reaches the ring
-    // through a second name.  Each read of a keyed ring takes its key, which
-    // the door holds, apart from a copy of the ring.  Only a keyed ring of a
-    // trivially copyable element copies, and its new element then starts in a
-    // local object, whose bytes go into the slot.
+    // through a second name.  No body of a door of a held ring reaches the ring,
+    // and a held ring does not copy, so that code finds no open door of the
+    // ring.  An element that is trivially copyable starts in a local object,
+    // whose bytes go into the slot.
     [[nodiscard]] T& fresh_slot_() noexcept {
         T* const slot = __builtin_addressof(slot_at_(claim_slot_()));
         if constexpr (std::is_trivially_copyable_v<T>) {
@@ -224,47 +253,16 @@ private:
         }
     }
 
-    // Runs body on the element, and gives the key back: alone for a body that
-    // gives void, and after the result in a Record for each other body.  The
-    // door gives up its key here, so the helper takes it as an rvalue.
-    template <class Body>
-    [[nodiscard]] static constexpr auto give_key_back_(key_type&& key, T& element, Body&& body) noexcept
-        -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, T&>, key_type> {
-        using Given = std::invoke_result_t<Body&&, T&>;
-        if constexpr (std::is_void_v<Given>) {
-            static_cast<Body&&>(body)(element);
-            return std::move(key);
-        } else {
-            return ::foundation::core::detail::frame_return_t<Given, key_type>{static_cast<Body&&>(body)(element),
-                                                                               std::move(key)};
-        }
-    }
-
 public:
     constexpr CyclicBuffer() = default;
 
-    // A copy only reads the elements of the source.  A keyed ring copies and
-    // moves only when a copy and a move read the bytes of its elements and write
-    // none of them, as a keyed FixedArray moves: a body of a frame of the ring
-    // can reach the ring by a name, and a move out of it would end the element
-    // that the body holds.  The code of an element that a fresh claim ends could
-    // copy the ring by a name, and the copy would read the ended element.  The
-    // counter of the fill refuses each assignment of a ring.
-    constexpr CyclicBuffer(CyclicBuffer const&)
-        requires(!is_keyed_) || std::is_trivially_copyable_v<T>
-    = default;
-    CyclicBuffer(CyclicBuffer const&)
-        requires is_keyed_ && (!std::is_trivially_copyable_v<T>)
-    = delete("a copy of a keyed CyclicBuffer runs code of its elements, and a fresh claim of the ring could be open: "
-             "read the elements with with_slot(key, slot, body)");
-    constexpr CyclicBuffer(CyclicBuffer&&)
-        requires(!is_keyed_) || std::is_trivially_copyable_v<T>
-    = default;
-    CyclicBuffer(CyclicBuffer&&)
-        requires is_keyed_ && (!std::is_trivially_copyable_v<T>)
-    = delete(
-        "a move of a keyed CyclicBuffer writes its elements, and a frame of the ring could be open: build the ring "
-        "in its place");
+    // A plain ring copies and moves.  A copy only reads the elements of the
+    // source.  A held ring holds its key (the holder key), so its copy and its
+    // move are deleted: a body of a frame of the ring could reach a second
+    // name of it, and a move out of that name would end the element that the
+    // body holds.  The counter of the fill refuses each assignment of a ring.
+    constexpr CyclicBuffer(CyclicBuffer const&) = default;
+    constexpr CyclicBuffer(CyclicBuffer&&) = default;
     constexpr CyclicBuffer& operator=(CyclicBuffer const&) = default;
     constexpr CyclicBuffer& operator=(CyclicBuffer&&) = default;
     ~CyclicBuffer() = default;
@@ -284,26 +282,31 @@ public:
         return prove_slot_(cursor_.index_back(back.raw()));
     }
 
-    // ── The doors of a ring of Unkeyed (the value doors) ───────────────────
-
-    // The read of the element of a slot: body gets it as const, in place.
-    // Complexity: O(1), and the cost of body.
-    template <class Body>
-        requires(!is_keyed_) && CyclicBody<Body, T const>
-    [[= ::foundation::linear::borrow_match{}]] constexpr auto with_slot(Index<N> slot, Body&& body) const& noexcept {
-        return static_cast<Body&&>(body)(storage_.at(slot));
-    }
-
+    // The slot of the next claim becomes value.  Complexity: O(1).
     constexpr void push(T const& value) noexcept(std::is_nothrow_copy_assignable_v<T>)
-        requires(!is_keyed_) && std::is_copy_assignable_v<T>
+        requires std::is_copy_assignable_v<T>
     {
         slot_at_(claim_slot_()) = value;
     }
 
     constexpr void push(T&& value) noexcept(std::is_nothrow_move_assignable_v<T>)
-        requires(!is_keyed_) && std::is_move_assignable_v<T>
+        requires std::is_move_assignable_v<T>
     {
         slot_at_(claim_slot_()) = std::move(value);
+    }
+
+    // Claims the slot of the next claim and keeps its element, which then
+    // reads as the newest.  The call writes no element.
+    constexpr void pass_slot() noexcept { static_cast<void>(claim_slot_()); }
+
+    // ── The doors of a ring of Unkeyed (the value doors) ───────────────────
+
+    // The read of the element of a slot: body gets it as const, in place.
+    // Complexity: O(1), and the cost of body.
+    template <class Body>
+        requires(!is_held_) && CyclicBody<Body, T const>
+    [[= ::foundation::linear::borrow_match{}]] constexpr auto with_slot(Index<N> slot, Body&& body) const& noexcept {
+        return static_cast<Body&&>(body)(storage_.at(slot));
     }
 
     // Claims the slot of the next claim, and puts value in the place of its
@@ -314,7 +317,7 @@ public:
     // (PutBackElement).  So no code of an element, which could read the ring by
     // a second name, runs while the slot holds no element.  Complexity: O(1).
     constexpr void push_new(T&& value) & noexcept
-        requires(!is_keyed_) && ::foundation::core::PutBackElement<T>
+        requires(!is_held_) && ::foundation::core::PutBackElement<T>
     {
         T* const slot = __builtin_addressof(slot_at_(claim_slot_()));
         if constexpr (std::is_nothrow_move_assignable_v<T>) {
@@ -330,109 +333,72 @@ public:
     // reference of the door names the storage of the ring while body runs.
     // Complexity: O(1), and the cost of body, of one copy and of one move.
     template <class Body>
-        requires(!is_keyed_) && ::foundation::core::UpdatableElement<T> && CyclicBody<Body, T>
+        requires(!is_held_) && ::foundation::core::UpdatableElement<T> && CyclicBody<Body, T>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto update(Index<N> slot, Body&& body) & noexcept {
         return storage_.update(slot, static_cast<Body&&>(body));
     }
 
-    // Claims the slot of the next claim and keeps its element, which then
-    // reads as the newest.  The call writes no element.
-    constexpr void pass_slot() noexcept
-        requires(!is_keyed_)
-    {
-        static_cast<void>(claim_slot_());
-    }
+    // ── The doors of a held ring (the holder) ──────────────────────────────
 
-    // ── The doors of a ring of a key brand (the key) ───────────────────────
-
-    // The three doors that write, in the two forms of a keyed door: the key
-    // moves into the door and comes back, alone for a body that gives void
-    // and after the result in a Record for each other body, or the door
-    // borrows the key for the call and gives the result of body.  Complexity:
-    // O(1), and the cost of body.
+    // The claim door: body gets the element of the slot of the next claim in
+    // place, as T&, and the door gives the result of body.  Complexity: O(1),
+    // and the cost of body.
     template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedElementBody<Body, T, KeyBrand>
-    [[nodiscard]] constexpr ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, T&>, key_type>
-    with_claim(key_type&& key, Body&& body) & noexcept {
-        return give_key_back_(std::move(key), slot_at_(claim_slot_()), static_cast<Body&&>(body));
-    }
-    template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedElementBody<Body, T, KeyBrand>
-    constexpr auto with_claim(key_type& /*key*/, Body&& body) & noexcept {
+        requires is_held_ && ::foundation::core::KeyedElementBody<Body, T, key_brand>
+              && ::foundation::core::ReachesNoErasedObject<Body>
+    constexpr auto with_claim(Body&& body) & noexcept {
         return static_cast<Body&&>(body)(slot_at_(claim_slot_()));
     }
 
+    // The fresh claim door: body gets a new value-initialized element in the
+    // slot of the next claim, in place (fresh_slot_).  Complexity: O(1), and
+    // the cost of body.
     template <class Body>
-        requires is_keyed_ && CyclicFreshBody<Body, T, KeyBrand>
-    [[nodiscard]] ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, T&>, key_type>
-    with_fresh_claim(key_type&& key, Body&& body) & noexcept {
-        return give_key_back_(std::move(key), fresh_slot_(), static_cast<Body&&>(body));
-    }
-    template <class Body>
-        requires is_keyed_ && CyclicFreshBody<Body, T, KeyBrand>
-    auto with_fresh_claim(key_type& /*key*/, Body&& body) & noexcept {
+        requires is_held_ && CyclicFreshBody<Body, T, key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
+    auto with_fresh_claim(Body&& body) & noexcept {
         return static_cast<Body&&>(body)(fresh_slot_());
     }
 
+    // The slot door: body gets the element of a slot in place, as T&.
+    // Complexity: O(1), and the cost of body.
     template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedElementBody<Body, T, KeyBrand>
-    [[nodiscard]] constexpr ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, T&>, key_type>
-    with_slot(key_type&& key, Index<N> slot, Body&& body) & noexcept {
-        return give_key_back_(std::move(key), slot_at_(slot), static_cast<Body&&>(body));
-    }
-    template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedElementBody<Body, T, KeyBrand>
-    constexpr auto with_slot(key_type& /*key*/, Index<N> slot, Body&& body) & noexcept {
+        requires is_held_ && ::foundation::core::KeyedElementBody<Body, T, key_brand>
+              && ::foundation::core::ReachesNoErasedObject<Body>
+    constexpr auto with_slot(Index<N> slot, Body&& body) & noexcept {
         return static_cast<Body&&>(body)(slot_at_(slot));
     }
 
-    // The read of the element of a slot of a const ring: body gets it as
-    // const, in place.  The door borrows the key as const for the call.  Each
-    // writer of the ring takes the key too, so no code of the body, which
-    // reaches no key of the brand, claims a slot.  Complexity: O(1), and the
-    // cost of body.
+    // The read of the element of a slot of a const held ring: body gets it as
+    // const, in place.  No code of the body, which reaches no key of the ring,
+    // claims a slot.  Complexity: O(1), and the cost of body.
     template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedElementBody<Body, T const, KeyBrand>
-    constexpr auto with_slot(key_type const& /*key*/, Index<N> slot, Body&& body) const& noexcept {
+        requires is_held_ && ::foundation::core::KeyedElementBody<Body, T const, key_brand>
+              && ::foundation::core::ReachesNoErasedObject<Body>
+    constexpr auto with_slot(Index<N> slot, Body&& body) const& noexcept {
         return static_cast<Body&&>(body)(storage_.at(slot));
-    }
-
-    constexpr void push(key_type& /*key*/, T const& value) noexcept(std::is_nothrow_copy_assignable_v<T>)
-        requires is_keyed_ && std::is_copy_assignable_v<T>
-    {
-        slot_at_(claim_slot_()) = value;
-    }
-
-    // The pass of a keyed ring.  The pass writes the claim cursor, so it
-    // takes the key as each writer of a keyed ring does, although it writes
-    // no element.
-    constexpr void pass_slot(key_type& /*key*/) noexcept
-        requires is_keyed_
-    {
-        static_cast<void>(claim_slot_());
     }
 
     // A door of a ring of Unkeyed that lends an element that a body writes
     // binds to these overloads, so the refusal gives its reason (the value
     // doors).
     template <class Body>
-        requires(!is_keyed_) && std::is_invocable_v<Body&&, T&>
+        requires(!is_held_) && std::is_invocable_v<Body&&, T&>
     void with_claim(Body&& body) & = delete(
-        "a CyclicBuffer with no key lends no slot that a body writes, because another name of the ring could claim the "
-        "same slot: call push, push_new or update(slot, body), or make the ring with mint_keyed_owner and call "
-        "with_claim(key, body)");
+        "a CyclicBuffer with no brand lends no slot that a body writes, because another name of the ring could claim "
+        "the same slot: call push, push_new or update(slot, body), or make the ring with mint_keyed and call "
+        "with_claim(body)");
     template <class Body>
-        requires(!is_keyed_) && std::is_invocable_v<Body&&, T&>
+        requires(!is_held_) && std::is_invocable_v<Body&&, T&>
     void with_fresh_claim(Body&& body) & = delete(
-        "a CyclicBuffer with no key lends no slot that a body writes, because another name of the ring could claim the "
-        "same slot: call push, push_new or update(slot, body), or make the ring with mint_keyed_owner and call "
-        "with_fresh_claim(key, body)");
+        "a CyclicBuffer with no brand lends no slot that a body writes, because another name of the ring could claim "
+        "the same slot: call push, push_new or update(slot, body), or make the ring with mint_keyed and call "
+        "with_fresh_claim(body)");
     template <class Body>
-        requires(!is_keyed_) && CyclicWritingBody<Body, T>
+        requires(!is_held_) && CyclicWritingBody<Body, T>
     void with_slot(Index<N> slot, Body&& body) & = delete(
-        "a CyclicBuffer with no key lends no slot that a body writes, because another name of the ring could claim the "
-        "same slot: call push, push_new or update(slot, body), or make the ring with mint_keyed_owner and call "
-        "with_slot(key, slot, body)");
+        "a CyclicBuffer with no brand lends no slot that a body writes, because another name of the ring could claim "
+        "the same slot: call push, push_new or update(slot, body), or make the ring with mint_keyed and call "
+        "with_slot(slot, body)");
 
     // An update of an element that does not copy, or that can throw at a copy
     // or a move, binds to this overload.  An update of an element with no
@@ -440,136 +406,97 @@ public:
     // a push_new of an element that can throw at a move to the one after it.
     // So each refusal gives its reason.
     template <class Body>
-        requires(!is_keyed_) && (!::foundation::core::CopiedOutElement<T>) && std::is_invocable_v<Body&&, T&>
+        requires(!is_held_) && (!::foundation::core::CopiedOutElement<T>) && std::is_invocable_v<Body&&, T&>
     void update(Index<N> slot, Body&& body) & = delete(
         "update gives the body a copy of the element and moves the copy back, so the element copies and moves with no "
-        "throw: start a new element with push_new, or make the ring with mint_keyed_owner and call with_slot(key, "
-        "slot, body)");
+        "throw: start a new element with push_new, or make the ring with mint_keyed and call with_slot(slot, body)");
     template <class Body>
-        requires(!is_keyed_) && ::foundation::core::CopiedOutElement<T> && (!::foundation::core::PutBackElement<T>)
+        requires(!is_held_) && ::foundation::core::CopiedOutElement<T> && (!::foundation::core::PutBackElement<T>)
                  && std::is_invocable_v<Body&&, T&>
     void update(Index<N> slot, Body&& body) & = delete(
         "update of an element with no nothrow assignment ends the element in its slot and starts the copy there, so "
         "the move and the end of the element run no code: give the element a nothrow assignment, or make the ring with "
-        "mint_keyed_owner and call with_slot(key, slot, body)");
+        "mint_keyed and call with_slot(slot, body)");
     void push_new(T&& value) & noexcept
-        requires(!is_keyed_) && (!::foundation::core::PutBackElement<T>)
+        requires(!is_held_) && (!::foundation::core::PutBackElement<T>)
     = delete("push_new of an element with no nothrow assignment ends the old element and starts the new one in its "
              "slot, so the move and the end of the element run no code: give the element a nothrow assignment, or "
-             "make the ring with mint_keyed_owner and call with_fresh_claim(key, body)");
+             "make the ring with mint_keyed and call with_fresh_claim(body)");
 
-    // A door with no key on a keyed ring binds to these overloads, so the
-    // refusal gives its reason.
+    // A body of a door of a held ring that reaches the ring binds to these
+    // overloads, so the refusal gives its reason.
     template <class Body>
-        requires is_keyed_
-    void update(Index<N> slot, Body&& body) & = delete(
-        "a keyed CyclicBuffer has no update door, because another name of it could write a slot while a body holds it: "
-        "call with_slot(key, slot, body)");
-    void push_new(T&& value) & noexcept
-        requires is_keyed_
-    = delete("a keyed CyclicBuffer starts a new element only with its LoanKey: call with_fresh_claim(key, body)");
-    void pass_slot() noexcept
-        requires is_keyed_
-    = delete("a keyed CyclicBuffer moves its claim cursor only with its LoanKey: call pass_slot(key)");
-    void push(T const& value) noexcept
-        requires is_keyed_
-    = delete("a keyed CyclicBuffer writes a slot only with its LoanKey: call push(key, value)");
+        requires is_held_ && CyclicKeyReachingBody<Body, T, key_brand>
+    void with_claim(Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class Body>
-        requires is_keyed_ && std::is_invocable_v<Body&&, T&>
-    void with_claim(Body&& body) & = delete("a keyed CyclicBuffer lends a slot that a body writes only with its "
-                                            "LoanKey: call with_claim(std::move(key), body) or with_claim(key, body)");
+        requires is_held_ && std::is_nothrow_default_constructible_v<T> && CyclicKeyReachingBody<Body, T, key_brand>
+    void with_fresh_claim(Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class Body>
-        requires is_keyed_ && std::is_invocable_v<Body&&, T&>
-    void with_fresh_claim(Body&& body) & = delete("a keyed CyclicBuffer lends a slot that a body writes only with its "
-                                                  "LoanKey: call with_fresh_claim(std::move(key), body) or "
-                                                  "with_fresh_claim(key, body)");
+        requires is_held_ && CyclicKeyReachingBody<Body, T, key_brand>
+    void with_slot(Index<N> slot, Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class Body>
-        requires is_keyed_ && std::is_invocable_v<Body&&, T&>
-    void with_slot(Index<N> slot, Body&& body) & = delete("a keyed CyclicBuffer lends a slot that a body writes only "
-                                                          "with its LoanKey: call with_slot(key, slot, body)");
-    template <class Body>
-        requires is_keyed_ && std::is_invocable_v<Body&&, T const&>
-    void with_slot(Index<N> slot, Body&& body) const& = delete(
-        "a keyed CyclicBuffer lends a slot that a body reads only with its LoanKey, because a claim in the body would "
-        "end the element: call with_slot(key, slot, body)");
+        requires is_held_ && CyclicKeyReachingBody<Body, T const, key_brand>
+    void with_slot(Index<N> slot, Body&& body) const& = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
 
-    // A body that reaches the key of the ring binds to these overloads, so
-    // the refusal gives its reason.
+    // A body of a door of a held ring that reaches an erased object binds to
+    // these overloads.  The constraint of each names the gate of its door, so
+    // it binds only to a body that the other gates admit.
     template <class Body>
-        requires is_keyed_ && CyclicKeyReachingBody<Body, T, KeyBrand>
-    void with_claim(key_type&& key, Body&& body) & = delete(
-        "a body of a keyed door of a CyclicBuffer reaches its LoanKey, so code in the body could open a second door "
-        "that writes a slot: capture only what the body reads, and keep the key with the caller");
+        requires is_held_ && ::foundation::core::KeyedElementBody<Body, T, key_brand>
+                  && (!::foundation::core::ReachesNoErasedObject<Body>)
+    void with_claim(Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class Body>
-        requires is_keyed_ && CyclicKeyReachingBody<Body, T, KeyBrand>
-    void with_claim(key_type& key, Body&& body) & = delete(
-        "a body of a keyed door of a CyclicBuffer reaches its LoanKey, so code in the body could open a second door "
-        "that writes a slot: capture only what the body reads, and keep the key with the caller");
+        requires is_held_ && CyclicFreshBody<Body, T, key_brand> && (!::foundation::core::ReachesNoErasedObject<Body>)
+    void with_fresh_claim(Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class Body>
-        requires is_keyed_ && CyclicKeyReachingBody<Body, T, KeyBrand>
-    void with_slot(key_type&& key, Index<N> slot, Body&& body) & = delete(
-        "a body of a keyed door of a CyclicBuffer reaches its LoanKey, so code in the body could open a second door "
-        "that writes a slot: capture only what the body reads, and keep the key with the caller");
+        requires is_held_ && ::foundation::core::KeyedElementBody<Body, T, key_brand>
+                  && (!::foundation::core::ReachesNoErasedObject<Body>)
+    void with_slot(Index<N> slot, Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class Body>
-        requires is_keyed_ && CyclicKeyReachingBody<Body, T, KeyBrand>
-    void with_slot(key_type& key, Index<N> slot, Body&& body) & = delete(
-        "a body of a keyed door of a CyclicBuffer reaches its LoanKey, so code in the body could open a second door "
-        "that writes a slot: capture only what the body reads, and keep the key with the caller");
-    template <class Body>
-        requires is_keyed_ && CyclicKeyReachingBody<Body, T const, KeyBrand>
-    void with_slot(key_type const& key, Index<N> slot, Body&& body) const& = delete(
-        "a body of a keyed door of a CyclicBuffer reaches its LoanKey, so code in the body could open a second door "
-        "that writes a slot: capture only what the body reads, and keep the key with the caller");
+        requires is_held_ && ::foundation::core::KeyedElementBody<Body, T const, key_brand>
+                  && (!::foundation::core::ReachesNoErasedObject<Body>)
+    void with_slot(Index<N> slot, Body&& body) const& = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
 
     // A body that holds a linear value by value binds to these overloads, so
     // the refusal gives its reason.
     template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedLinearElementBody<Body, T const, KeyBrand>
-    void with_slot(key_type const& key, Index<N> slot, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <class Body>
-        requires(!is_keyed_) && CyclicLinearBody<Body, T const>
+        requires is_held_ && ::foundation::core::KeyedLinearElementBody<Body, T const, key_brand>
     void with_slot(Index<N> slot, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires(!is_keyed_) && CyclicLinearBody<Body, T>
+        requires(!is_held_) && CyclicLinearBody<Body, T const>
+    void with_slot(Index<N> slot, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires(!is_held_) && CyclicLinearBody<Body, T>
     void update(Index<N> slot, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A body that stores a borrow of its element outside the door binds to
     // these overloads, so the refusal gives its reason (CyclicStoringBody).
     template <class Body>
-        requires(!is_keyed_) && CyclicStoringBody<Body, T const>
+        requires(!is_held_) && CyclicStoringBody<Body, T const>
     void with_slot(Index<N> slot, Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
-        requires(!is_keyed_) && CyclicStoringBody<Body, T>
+        requires(!is_held_) && CyclicStoringBody<Body, T>
     void update(Index<N> slot, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedLinearElementBody<Body, T, KeyBrand>
-    void with_claim(key_type&& key, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+        requires is_held_ && ::foundation::core::KeyedLinearElementBody<Body, T, key_brand>
+    void with_claim(Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedLinearElementBody<Body, T, KeyBrand>
-    void with_claim(key_type& key, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+        requires is_held_ && ::foundation::core::KeyedLinearElementBody<Body, T, key_brand>
+    void with_fresh_claim(Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedLinearElementBody<Body, T, KeyBrand>
-    void with_fresh_claim(key_type&& key, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedLinearElementBody<Body, T, KeyBrand>
-    void with_fresh_claim(key_type& key, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedLinearElementBody<Body, T, KeyBrand>
-    void with_slot(key_type&& key, Index<N> slot, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <class Body>
-        requires is_keyed_ && ::foundation::core::KeyedLinearElementBody<Body, T, KeyBrand>
-    void with_slot(key_type& key, Index<N> slot, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+        requires is_held_ && ::foundation::core::KeyedLinearElementBody<Body, T, key_brand>
+    void with_slot(Index<N> slot, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A body whose result holds a borrow binds to these overloads, so the
     // refusal gives its reason.
     template <class Body>
-        requires(!is_keyed_) && CyclicBorrowGivingBody<Body, T>
+        requires(!is_held_) && CyclicBorrowGivingBody<Body, T>
     void update(Index<N> slot, Body&& body) & =
         delete("a later claim reuses each slot of a CyclicBuffer, so the result of a door holds no reference and no "
                "address: give a plain value");
     template <class Body>
-        requires is_keyed_ && CyclicBorrowGivingBody<Body, T>
-    void with_claim(key_type& key, Body&& body) & =
+        requires is_held_ && CyclicBorrowGivingBody<Body, T>
+    void with_claim(Body&& body) & =
         delete("a later claim reuses each slot of a CyclicBuffer, so the result of a door holds no reference and no "
                "address: give a plain value");
 
@@ -581,11 +508,11 @@ public:
         delete("a door of a temporary CyclicBuffer lends an element that the full expression ends");
 };
 
-// The maker of a keyed CyclicBuffer of N value-initialized elements, for the
-// mint of foundation/core/KeyedMint.h (the key): auto [ring, key] =
-// mint_keyed_owner(cyclic_buffer_owner<T, N>).  The maker takes the proof of
-// the brand of the mint, so it builds a ring only inside a mint.  Complexity:
-// O(N) for the value-initialization.
+// The maker of a held CyclicBuffer of N value-initialized elements, for the
+// mint of a holder of its own key of foundation/core/KeyedMint.h (the
+// holder): auto ring = mint_keyed(cyclic_buffer_owner<T, N>).  The maker takes
+// the proof of the brand of the mint, so it builds a ring only inside a mint.
+// Complexity: O(N) for the value-initialization.
 template <class T, std::size_t N>
     requires(N > 0 && (N & (N - 1)) == 0) && ::foundation::core::DroppablePayload<T>
 struct CyclicBufferOwner final {

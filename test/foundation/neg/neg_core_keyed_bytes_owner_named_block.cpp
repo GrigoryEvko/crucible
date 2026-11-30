@@ -12,7 +12,6 @@ int main() {
         ::foundation::effects::testing::test().alloc,
         ::foundation::alloc::mint_layout(::foundation::core::ByteCount{64}, ::foundation::alloc::Alignment{64})
             .expect("a layout"));
-    auto [keyed, key] = ::foundation::core::mint_keyed_owner(::foundation::keyed_bytes_owner, block);
-    static_cast<void>(key);
+    auto keyed = ::foundation::core::mint_keyed(::foundation::keyed_bytes_owner, block);
     return keyed.size() == 64 ? 0 : 1;
 }

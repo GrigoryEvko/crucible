@@ -56,7 +56,8 @@
 //   keyed
 //   UnwrittenBytes    nothing: write           none (fill and write take an    none         key_or_frame    agrees
 //                                              rvalue)
-//   KeyedBytes        view                     none (no move, no assignment)   none         flow_kind       agrees
+//   KeyedBytes        nothing: with_view and   none (no move, no assignment)   none         capture_gate    agrees
+//                     the window doors
 //   ChunkSource       the Ref of a record that none (no move, no assignment)   owns         storage_stays   agrees
 //                     start_chunk_meta or
 //                     start_slab_meta starts
@@ -456,16 +457,18 @@ static_assert(!GivesBorrowOut<Unwritten> && FillsAnRvalue<Unwritten> && !FillsAn
 static_assert(holds_row<Unwritten>(LendClass::lends_in_body, StorageMark::bare, LendStep::key_or_frame,
                                    LendRule::agrees));
 
-// A KeyedBytes gives a View of its block out with no key.  It does not move
-// and takes no assignment, and no door of it gives the block back.
-static_assert(GivesView<KeyedBlock> && !GivesCursor<KeyedBlock> && !GivesElement<KeyedBlock>
-              && !GivesMaskedElement<KeyedBlock>);
+// A KeyedBytes holds its own key and lends its bytes only in a body: with_view
+// and the window doors, whose gate refuses a body that reaches the block.  It
+// does not move and takes no assignment, and no door of it gives the block
+// back.
+static_assert(!GivesBorrowOut<KeyedBlock>);
 static_assert(is_keyed_owner<KeyedBlock> && !std::is_move_constructible_v<KeyedBlock>
               && !std::is_move_assignable_v<KeyedBlock>);
 template <class Owner>
 concept GivesBlockBack = requires(Owner& owner) { owner.reset(); };
 static_assert(GivesBlockBack<Bytes> && !GivesBlockBack<KeyedBlock>);
-static_assert(holds_row<KeyedBlock>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
+static_assert(holds_row<KeyedBlock>(LendClass::lends_in_body, StorageMark::bare, LendStep::capture_gate,
+                                    LendRule::agrees));
 
 // A ChunkSource of the namespace foundation::alloc gives the Ref of a record
 // that it starts.  It does not move, and no member of it ends a record or

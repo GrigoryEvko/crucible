@@ -431,55 +431,42 @@ void draft_goes_stale_on_a_log_of_unkeyed(::foundation::effects::Alloc alloc, co
     CRUCIBLE_TEST_ASSERT(kTest, log.active(owner).is_none());
 }
 
-// A keyed log takes its key at each door.  The draft holds the key, and the
-// commit gives it back after the CommittedTx.
-void keyed_log_passes_its_key(::foundation::effects::Alloc alloc, const SoloOwner& owner) {
+// A held log holds its own key, so no door takes a key, and the log of each
+// mint call has the fresh brand of that call.
+void held_log_takes_no_key(::foundation::effects::Alloc alloc, const SoloOwner& owner) {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 12});
     crucible::RegionNode* const region = region_of_step(alloc, arena, 1);
-    auto [log, key] = ::fixy::mint_keyed_owner(crucible::transaction_log_owner<4, SoloOwner>);
+    auto log = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner>);
+    auto second = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner>);
+    static_assert(!std::is_same_v<decltype(log), decltype(second)>, "two mint calls give two brands");
+    static_assert(!std::is_copy_constructible_v<decltype(log)> && !std::is_move_constructible_v<decltype(log)>);
 
-    auto draft = log.begin_tx(std::move(key), owner, ::fixy::session::StepId{1});
-    auto committed =
-        log.commit(owner, std::move(draft), arena_region(*region), region->content_hash, region->merkle_hash);
-    const auto first = committed.at(::fixy::index<0>());
-    auto& key_back = committed.at(::fixy::index<1>());
-    CRUCIBLE_TEST_ASSERT(kTest, log.activate(key_back, owner, first).expect("fresh").is_none());
-    CRUCIBLE_TEST_ASSERT(kTest, log.active(key_back, owner) == ::fixy::some(first));
+    const auto first = commit_step(log, owner, 1, region);
+    CRUCIBLE_TEST_ASSERT(kTest, log.activate(owner, first).expect("fresh").is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, log.active(owner) == ::fixy::some(first));
     const std::uint64_t step =
-        log.with_tx(key_back, owner, first, [](crucible::Transaction const& tx) noexcept { return tx.step_id.get(); })
+        log.with_tx(owner, first, [](crucible::Transaction const& tx) noexcept { return tx.step_id.get(); })
             .expect("fresh");
     CRUCIBLE_TEST_ASSERT(kTest, step == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, !log.rollback(key_back, owner));
+    CRUCIBLE_TEST_ASSERT(kTest, !log.rollback(owner));
+    CRUCIBLE_TEST_ASSERT(kTest, second.active(owner).is_none());
 }
 
-// Runs body with two keyed logs of one mint site that are alive at one time,
-// and their keys, which the body takes by value.  The template calls itself
-// one time, so its two instantiations run one call of the mint, and the two
-// logs have one brand.
+// Runs body with two held logs of one mint site that are alive at one time.
+// The template calls itself one time, so its two instantiations run one call
+// of the mint, and the two logs have one brand.
 template <class Body, class... First>
-void with_two_keyed_logs(Body& body, First&&... first) noexcept {
-    auto [log, key] = ::fixy::mint_keyed_owner(crucible::transaction_log_owner<4, SoloOwner>);
+void with_two_held_logs(Body& body, First&... first) noexcept {
+    auto log = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner>);
     if constexpr (sizeof...(First) == 0) {
-        with_two_keyed_logs(body, log, std::move(key));
+        with_two_held_logs(body, log);
     } else {
-        body(std::forward<First>(first)..., log, std::move(key));
+        body(first..., log);
     }
 }
 
-// The step of a transaction, for a read through with_tx of a keyed log.
+// The step of a transaction, for a read through with_tx of a held log.
 [[nodiscard]] uint64_t step_of_tx(crucible::Transaction const& tx) noexcept { return tx.step_id.get(); }
-
-// Begins and commits the transaction of one step in a keyed log, and puts the
-// key back.
-template <class LogType, class Key>
-[[nodiscard]] typename LogType::Committed commit_keyed_step(LogType& log, Key& key, const SoloOwner& owner,
-                                                            uint32_t step, crucible::RegionNode& region) {
-    auto draft = log.begin_tx(std::move(key), owner, ::fixy::session::StepId{step});
-    auto committed = log.commit(owner, std::move(draft), arena_region(region), region.content_hash, region.merkle_hash);
-    typename LogType::Committed const token = committed.at(::fixy::index<0>());
-    key = std::move(committed.at(::fixy::index<1>()));
-    return token;
-}
 
 // Two logs of one mint site share one brand, so the type of a token does not
 // tell the two logs apart, and the slot and the claim of a token of the first
@@ -487,24 +474,23 @@ template <class LogType, class Key>
 // the first as stale, at the read and at the activation.
 void token_of_a_second_log_of_one_site_is_stale(::foundation::effects::Alloc alloc, const SoloOwner& owner) {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 12});
-    auto body = [&](auto& first, auto first_key, auto& second, auto second_key) noexcept {
+    auto body = [&](auto& first, auto& second) noexcept {
         static_assert(std::is_same_v<decltype(first), decltype(second)>, "the two logs have one brand");
-        const auto of_first = commit_keyed_step(first, first_key, owner, 11, *region_of_step(alloc, arena, 11));
-        const auto of_second = commit_keyed_step(second, second_key, owner, 22, *region_of_step(alloc, arena, 22));
+        const auto of_first = commit_step(first, owner, 11, region_of_step(alloc, arena, 11));
+        const auto of_second = commit_step(second, owner, 22, region_of_step(alloc, arena, 22));
         CRUCIBLE_TEST_ASSERT(kTest, !(of_first == of_second));
-        const auto read = second.with_tx(second_key, owner, of_first,
-                                         [](crucible::Transaction const& tx) noexcept { return step_of_tx(tx); });
+        const auto read =
+            second.with_tx(owner, of_first, [](crucible::Transaction const& tx) noexcept { return step_of_tx(tx); });
         CRUCIBLE_TEST_ASSERT(kTest, read.err() == ::fixy::some(crucible::TxRefusal::stale));
-        CRUCIBLE_TEST_ASSERT(kTest, second.activate(second_key, owner, of_first).err()
-                                        == ::fixy::some(crucible::TxRefusal::stale));
-        CRUCIBLE_TEST_ASSERT(kTest, second.region_of(second_key, owner, of_first).err()
-                                        == ::fixy::some(crucible::TxRefusal::stale));
-        CRUCIBLE_TEST_ASSERT(kTest, second.region_of(second_key, owner, of_second).expect("fresh").is_some());
-        CRUCIBLE_TEST_ASSERT(kTest, second.active(second_key, owner).is_none());
-        CRUCIBLE_TEST_ASSERT(kTest, second.activate(second_key, owner, of_second).expect("fresh").is_none());
-        CRUCIBLE_TEST_ASSERT(kTest, first.activate(first_key, owner, of_first).expect("fresh").is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, second.activate(owner, of_first).err() == ::fixy::some(crucible::TxRefusal::stale));
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             second.region_of(owner, of_first).err() == ::fixy::some(crucible::TxRefusal::stale));
+        CRUCIBLE_TEST_ASSERT(kTest, second.region_of(owner, of_second).expect("fresh").is_some());
+        CRUCIBLE_TEST_ASSERT(kTest, second.active(owner).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, second.activate(owner, of_second).expect("fresh").is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, first.activate(owner, of_first).expect("fresh").is_none());
     };
-    with_two_keyed_logs(body);
+    with_two_held_logs(body);
 }
 
 // A log of Unkeyed has the one brand Unkeyed, so a loop over one site gives a
@@ -535,22 +521,20 @@ void token_of_an_earlier_turn_of_a_loop_is_stale(::foundation::effects::Alloc al
 // stale.
 void token_of_a_log_with_fewer_claims_is_stale(::foundation::effects::Alloc alloc, const SoloOwner& owner) {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 12});
-    auto body = [&](auto& first, auto first_key, auto& second, auto second_key) noexcept {
-        const auto of_first = commit_keyed_step(first, first_key, owner, 31, *region_of_step(alloc, arena, 31));
-        const auto first_of_second =
-            commit_keyed_step(second, second_key, owner, 41, *region_of_step(alloc, arena, 41));
-        static_cast<void>(commit_keyed_step(second, second_key, owner, 42, *region_of_step(alloc, arena, 42)));
-        const auto read = second.with_tx(second_key, owner, of_first,
-                                         [](crucible::Transaction const& tx) noexcept { return step_of_tx(tx); });
+    auto body = [&](auto& first, auto& second) noexcept {
+        const auto of_first = commit_step(first, owner, 31, region_of_step(alloc, arena, 31));
+        const auto first_of_second = commit_step(second, owner, 41, region_of_step(alloc, arena, 41));
+        static_cast<void>(commit_step(second, owner, 42, region_of_step(alloc, arena, 42)));
+        const auto read =
+            second.with_tx(owner, of_first, [](crucible::Transaction const& tx) noexcept { return step_of_tx(tx); });
         CRUCIBLE_TEST_ASSERT(kTest, read.err() == ::fixy::some(crucible::TxRefusal::stale));
         const uint64_t step = second
-                                  .with_tx(second_key, owner, first_of_second,
+                                  .with_tx(owner, first_of_second,
                                            [](crucible::Transaction const& tx) noexcept { return step_of_tx(tx); })
                                   .expect("fresh");
         CRUCIBLE_TEST_ASSERT(kTest, step == 41);
-        static_cast<void>(first_key);
     };
-    with_two_keyed_logs(body);
+    with_two_held_logs(body);
 }
 
 // Each log of Unkeyed has the one brand Unkeyed, as the log of each Vigil
@@ -582,13 +566,12 @@ void draft_of_a_second_log_ends_the_process(::foundation::effects::Alloc alloc, 
     ::fixy::check::expect_dies(
         kTest,
         [&owner, &region] noexcept {
-            auto body = [&](auto& first, auto first_key, auto& second, auto /*second_key*/) noexcept {
-                auto draft = first.begin_tx(std::move(first_key), owner, ::fixy::session::StepId{61});
-                auto committed = second.commit(owner, std::move(draft), arena_region(region), region.content_hash,
-                                               region.merkle_hash);
-                static_cast<void>(committed.at(::fixy::index<0>()));
+            auto body = [&](auto& first, auto& second) noexcept {
+                auto draft = first.begin_tx(owner, ::fixy::session::StepId{61});
+                static_cast<void>(second.commit(owner, std::move(draft), arena_region(region), region.content_hash,
+                                                region.merkle_hash));
             };
-            with_two_keyed_logs(body);
+            with_two_held_logs(body);
         },
         kMadeElsewhere);
     // Two live drafts name one slot and one claim, so the commit would give
@@ -596,38 +579,36 @@ void draft_of_a_second_log_ends_the_process(::foundation::effects::Alloc alloc, 
     ::fixy::check::expect_dies(
         kTest,
         [&owner, &region] noexcept {
-            auto body = [&](auto& first, auto first_key, auto& second, auto second_key) noexcept {
-                auto of_first = first.begin_tx(std::move(first_key), owner, ::fixy::session::StepId{71});
-                auto of_second = second.begin_tx(std::move(second_key), owner, ::fixy::session::StepId{72});
-                auto committed = second.commit(owner, std::move(of_first), arena_region(region), region.content_hash,
-                                               region.merkle_hash);
-                static_cast<void>(committed.at(::fixy::index<0>()));
-                first_key = second.abandon(owner, std::move(of_second));
+            auto body = [&](auto& first, auto& second) noexcept {
+                auto of_first = first.begin_tx(owner, ::fixy::session::StepId{71});
+                auto of_second = second.begin_tx(owner, ::fixy::session::StepId{72});
+                static_cast<void>(second.commit(owner, std::move(of_first), arena_region(region), region.content_hash,
+                                                region.merkle_hash));
+                second.abandon(owner, std::move(of_second));
             };
-            with_two_keyed_logs(body);
+            with_two_held_logs(body);
         },
         kMadeElsewhere);
     ::fixy::check::expect_dies(
         kTest,
         [&owner] noexcept {
-            auto body = [&](auto& first, auto first_key, auto& second, auto /*second_key*/) noexcept {
-                auto draft = first.begin_tx(std::move(first_key), owner, ::fixy::session::StepId{81});
-                first_key = second.abandon(owner, std::move(draft));
+            auto body = [&](auto& first, auto& second) noexcept {
+                auto draft = first.begin_tx(owner, ::fixy::session::StepId{81});
+                second.abandon(owner, std::move(draft));
             };
-            with_two_keyed_logs(body);
+            with_two_held_logs(body);
         },
         kMadeElsewhere);
     ::fixy::check::expect_dies(
         kTest,
         [&owner] noexcept {
-            auto body = [&](auto& first, auto first_key, auto& second, auto /*second_key*/) noexcept {
-                auto draft = first.begin_tx(std::move(first_key), owner, ::fixy::session::StepId{91});
-                const uint64_t step = second.with_draft(
-                    owner, draft, [](crucible::Transaction const& tx) noexcept { return step_of_tx(tx); });
-                static_cast<void>(step);
-                first_key = first.abandon(owner, std::move(draft));
+            auto body = [&](auto& first, auto& second) noexcept {
+                auto draft = first.begin_tx(owner, ::fixy::session::StepId{91});
+                static_cast<void>(second.with_draft(
+                    owner, draft, [](crucible::Transaction const& tx) noexcept { return step_of_tx(tx); }));
+                first.abandon(owner, std::move(draft));
             };
-            with_two_keyed_logs(body);
+            with_two_held_logs(body);
         },
         kMadeElsewhere);
     ::fixy::check::expect_dies(
@@ -642,48 +623,24 @@ void draft_of_a_second_log_ends_the_process(::foundation::effects::Alloc alloc, 
         kMadeElsewhere);
 }
 
-// A key of a second log of one mint site has the type of the key of the first
-// log, and it opens the doors of the first log.  While a draft of the first
-// log holds the first key, the claims of the second key wrap the ring of four
-// slots onto the slot of that draft.  The commit and the read of the draft
-// would then name the transaction of a later claim, so each one requires the
-// claim of the draft.  Each violation runs in a child process, which ends by
-// the abort of the fatal invariant.
-void claims_of_a_second_key_break_a_draft(::foundation::effects::Alloc alloc, const SoloOwner& owner) {
+// A held log takes no key, so a claim can run while a draft lives, as on a log
+// of Unkeyed.  A draft of step 1 stays open while four more claims wrap the
+// ring of four slots onto its slot, and the log refuses the read and the
+// commit of the draft as stale: they would name the transaction of a later
+// claim.
+void draft_goes_stale_on_a_held_log(::foundation::effects::Alloc alloc, const SoloOwner& owner) {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 12});
     crucible::RegionNode& region = *region_of_step(alloc, arena, 121);
-    constexpr ::fixy::TextView kReused{"fatal invariant failed: holds_claim_(draft)"};
-    ::fixy::check::expect_dies(
-        kTest,
-        [&owner, &region] noexcept {
-            auto body = [&](auto& first, auto first_key, auto& /*second*/, auto second_key) noexcept {
-                auto draft = first.begin_tx(std::move(first_key), owner, ::fixy::session::StepId{1});
-                for (uint32_t step = 100; step < 104; ++step)
-                    second_key = first.abandon(
-                        owner, first.begin_tx(std::move(second_key), owner, ::fixy::session::StepId{step}));
-                auto committed = first.commit(owner, std::move(draft), arena_region(region), region.content_hash,
-                                              region.merkle_hash);
-                static_cast<void>(committed.at(::fixy::index<0>()));
-            };
-            with_two_keyed_logs(body);
-        },
-        kReused);
-    ::fixy::check::expect_dies(
-        kTest,
-        [&owner] noexcept {
-            auto body = [&](auto& first, auto first_key, auto& /*second*/, auto second_key) noexcept {
-                auto draft = first.begin_tx(std::move(first_key), owner, ::fixy::session::StepId{1});
-                for (uint32_t step = 100; step < 104; ++step)
-                    second_key = first.abandon(
-                        owner, first.begin_tx(std::move(second_key), owner, ::fixy::session::StepId{step}));
-                const uint64_t step = first.with_draft(
-                    owner, draft, [](crucible::Transaction const& tx) noexcept { return step_of_tx(tx); });
-                static_cast<void>(step);
-                first_key = first.abandon(owner, std::move(draft));
-            };
-            with_two_keyed_logs(body);
-        },
-        kReused);
+    auto log = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner>);
+    auto draft = log.begin_tx(owner, ::fixy::session::StepId{1});
+    CRUCIBLE_TEST_ASSERT(kTest, log.with_draft(owner, draft, facts_of_tx).expect("fresh").step == 1);
+    for (uint32_t step = 100; step < 104; ++step)
+        log.abandon(owner, log.begin_tx(owner, ::fixy::session::StepId{step}));
+    CRUCIBLE_TEST_ASSERT(kTest, log.with_draft(owner, draft, facts_of_tx).is_err());
+    const auto refused =
+        log.commit(owner, std::move(draft), arena_region(region), region.content_hash, region.merkle_hash);
+    CRUCIBLE_TEST_ASSERT(kTest, refused.err() == ::fixy::some(crucible::TxRefusal::stale));
+    CRUCIBLE_TEST_ASSERT(kTest, log.active(owner).is_none());
 }
 
 // The stamps of a log are places of its own count, so two runs of one
@@ -826,13 +783,13 @@ void two_runs_of_one_computation_give_one_log(::foundation::effects::Alloc alloc
     fresh_claim_clears_the_region_of_its_slot(test.alloc, owner);
     committed_goes_stale_after_the_ring_wraps(test.alloc, owner);
     draft_goes_stale_on_a_log_of_unkeyed(test.alloc, owner);
-    keyed_log_passes_its_key(test.alloc, owner);
+    held_log_takes_no_key(test.alloc, owner);
     token_of_a_second_log_of_one_site_is_stale(test.alloc, owner);
     token_of_an_earlier_turn_of_a_loop_is_stale(test.alloc, owner);
     token_of_a_log_with_fewer_claims_is_stale(test.alloc, owner);
     token_of_a_second_log_of_unkeyed_is_stale(test.alloc, owner);
     draft_of_a_second_log_ends_the_process(test.alloc, owner);
-    claims_of_a_second_key_break_a_draft(test.alloc, owner);
+    draft_goes_stale_on_a_held_log(test.alloc, owner);
     two_runs_of_one_computation_give_one_log(test.alloc, owner);
 
     ::fixy::check::pass(kTest, "test_transaction: all tests passed\n");

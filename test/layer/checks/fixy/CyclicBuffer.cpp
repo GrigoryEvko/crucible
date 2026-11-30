@@ -112,24 +112,27 @@ struct ThrowingDefault {
 };
 struct CheckBrand {};
 template <typename Element>
-using KeyedRing = CyclicBuffer<Element, 8, CheckBrand>;
+using HeldRing = CyclicBuffer<Element, 8, CheckBrand>;
 template <typename Ring>
-concept HasFreshClaim = requires(Ring& ring, ::foundation::core::LoanKey<CheckBrand>& key) {
-    ring.with_fresh_claim(key, [](typename Ring::value_type&) noexcept {});
-};
-static_assert(HasFreshClaim<KeyedRing<int>>);
-static_assert(!HasFreshClaim<KeyedRing<ThrowingDefault>>);
+concept HasFreshClaim = requires(Ring& ring) { ring.with_fresh_claim([](typename Ring::value_type&) noexcept {}); };
+static_assert(HasFreshClaim<HeldRing<int>>);
+static_assert(!HasFreshClaim<HeldRing<ThrowingDefault>>);
 
-// A keyed ring moves only when a move reads its elements, and no ring has an
-// assignment.
+// A plain ring copies and moves, a held ring holds its key and does neither,
+// and no ring has an assignment.  The key of a held ring takes no byte.
 struct Owning {
     HeapArray<int> items{};
 };
-static_assert(std::is_trivially_move_constructible_v<KeyedRing<int>>);
-static_assert(std::is_move_constructible_v<CyclicBuffer<Owning, 8>>
-              && !std::is_move_constructible_v<KeyedRing<Owning>>);
+static_assert(std::is_move_constructible_v<CyclicBuffer<Owning, 8>> && std::is_trivially_move_constructible_v<CB8>);
+static_assert(!std::is_copy_constructible_v<HeldRing<int>> && !std::is_move_constructible_v<HeldRing<int>>);
 static_assert(!std::is_copy_assignable_v<CB8> && !std::is_move_assignable_v<CB8>);
-static_assert(!std::is_copy_assignable_v<KeyedRing<int>> && !std::is_move_assignable_v<KeyedRing<int>>);
+static_assert(!std::is_copy_assignable_v<HeldRing<int>> && !std::is_move_assignable_v<HeldRing<int>>);
+static_assert(sizeof(HeldRing<std::uint32_t>) == sizeof(CyclicBuffer<std::uint32_t, 8>));
+
+// The maker of a held ring makes a holder of its own key, and the mint of a
+// keyed owner refuses it: no key of a held ring leaves a mint.
+static_assert(::foundation::core::OwnHolderMake<CyclicBufferOwner<int, 8>, CheckBrand>);
+static_assert(!::foundation::core::KeyedOwnerMake<CyclicBufferOwner<int, 8>, CheckBrand>);
 
 // The ring gives no reference to an element out: each door lends one element
 // to a body for the time of the call.
@@ -139,27 +142,28 @@ static_assert(!GivesAReference<CB8>);
 
 // The rows of CyclicBuffer in the lend table of the base (the words of
 // foundation/core/LendTable.h, and the table in its check file).
-//                                  a ring of Unkeyed        a keyed ring
+//                                  a ring of Unkeyed        a held ring
 //   gives out                      nothing: with_slot and   nothing: with_slot,
 //                                  update lend one element  with_claim and
 //                                  to a body                with_fresh_claim
-//   doors that end, move or free   push, push_new and       the same doors, and
-//                                  pass_slot write a slot   each takes the key
-//                                  in place
+//   doors that end, move or free   push, push_new and       push and pass_slot
+//                                  pass_slot write a slot   write a slot in
+//                                  in place                 place, and no body
+//                                                           is open then
 //   mark                           none                     none
-//   step                           flow_kind                key_or_frame
+//   step                           flow_kind                capture_gate
 //   rule                           agrees                   agrees
 template <typename Ring>
 concept LendsASlotToBody =
     requires(Ring const& ring, Index<8> slot) { ring.with_slot(slot, [](int const&) noexcept {}); };
 template <typename Ring>
-concept PushesWithNoKey = requires(Ring& ring) { ring.push(0); };
+concept LendsAClaimToBody = requires(Ring& ring) { ring.with_claim([](int&) noexcept {}); };
 template <typename Ring>
-concept PushesWithItsKey = requires(Ring& ring, ::foundation::core::LoanKey<CheckBrand>& key) { ring.push(key, 0); };
-static_assert(!::foundation::core::GivesBorrowOut<CB8> && !::foundation::core::GivesBorrowOut<KeyedRing<int>>);
-static_assert(LendsASlotToBody<CB8> && !LendsASlotToBody<KeyedRing<int>>);
-static_assert(PushesWithNoKey<CB8> && !PushesWithNoKey<KeyedRing<int>>);
-static_assert(PushesWithItsKey<KeyedRing<int>> && !PushesWithItsKey<CB8>);
+concept PushesAValue = requires(Ring& ring) { ring.push(0); };
+static_assert(!::foundation::core::GivesBorrowOut<CB8> && !::foundation::core::GivesBorrowOut<HeldRing<int>>);
+static_assert(LendsASlotToBody<CB8> && LendsASlotToBody<HeldRing<int>>);
+static_assert(!LendsAClaimToBody<CB8> && LendsAClaimToBody<HeldRing<int>>);
+static_assert(PushesAValue<CB8> && PushesAValue<HeldRing<int>>);
 using ::foundation::core::holds_row;
 using ::foundation::core::LendClass;
 using ::foundation::core::LendRule;
@@ -167,10 +171,27 @@ using ::foundation::core::LendStep;
 using ::foundation::core::states_mark;
 using ::foundation::core::StorageMark;
 static_assert(holds_row<CB8>(LendClass::lends_in_body, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
-static_assert(holds_row<KeyedRing<int>>(LendClass::lends_in_body, StorageMark::bare, LendStep::key_or_frame,
-                                        LendRule::agrees));
+static_assert(holds_row<HeldRing<int>>(LendClass::lends_in_body, StorageMark::bare, LendStep::capture_gate,
+                                       LendRule::agrees));
 static_assert(!states_mark<CB8, ^^::foundation::core::loan_key_mark>
-              && states_mark<KeyedRing<int>, ^^::foundation::core::loan_key_mark>);
+              && states_mark<HeldRing<int>, ^^::foundation::core::loan_key_mark>);
+
+// A body of a door of a held ring that reaches the ring is refused, also as a
+// reference to const, and a body that reaches a second held ring of a second
+// class is admitted.
+template <typename Ring, typename Body>
+concept AdmitsClaimBody = requires(Ring& ring, Body body) { ring.with_claim(static_cast<Body&&>(body)); };
+struct OtherBrand {};
+using OtherRing = CyclicBuffer<int, 8, OtherBrand>;
+struct ReachesItsRing {
+    HeldRing<int> const& ring;
+    void operator()(int&) const noexcept {}
+};
+struct ReachesOtherRing {
+    OtherRing& ring;
+    void operator()(int&) const noexcept {}
+};
+static_assert(!AdmitsClaimBody<HeldRing<int>, ReachesItsRing> && AdmitsClaimBody<HeldRing<int>, ReachesOtherRing>);
 
 }  // namespace detail::cyclic_buffer_self_test
 

@@ -116,20 +116,8 @@ enum class TxRefusal : uint8_t {
     not_recording = 3,  // the transaction of the draft is not in the recording state
 };
 
-template <uint32_t N, OwnerProof Owner, ::foundation::brand::IsBrand KeyBrand>
+template <uint32_t N, OwnerProof Owner, ::foundation::brand::IsBrand HolderBrand>
 class TransactionLog;
-
-namespace detail {
-
-// The key that a draft holds: the LoanKey of a keyed log, and nothing for a
-// log of Unkeyed.
-struct NoTxKey final {};
-
-template <class KeyBrand>
-using tx_key_t =
-    std::conditional_t<::foundation::core::IsKeyBrand<KeyBrand>, ::foundation::core::LoanKey<KeyBrand>, NoTxKey>;
-
-}  // namespace detail
 
 // The body of a read of a transaction: it takes the transaction as const, and
 // it gives a value that holds no borrow.
@@ -137,19 +125,26 @@ template <class Body>
 concept TxReadBody =
     ::fixy::CyclicBody<Body, Transaction const> && !std::is_void_v<std::invoke_result_t<Body&&, Transaction const&>>;
 
+// The body of a read of a transaction of a held log: a read body that reaches
+// no key of the brand of the log and no erased object (the gate of the holder
+// key of foundation/core/KeyedMint.h).  So it reaches no door of the log.
+template <class Body, class KeyBrand>
+concept HeldTxReadBody = TxReadBody<Body> && ::foundation::core::ReachesNoLoanKey<Body, KeyBrand>
+                      && ::foundation::core::ReachesNoErasedObject<Body>;
+
 // A committed transaction of a log: the slot of the transaction, the place of
 // its claim and the Identity of its log.  It holds no reference, so it
 // outlives each later claim, and the log refuses it once a later claim reused
 // its slot.  Only the log builds one, so no code builds one from integers.
 //
-// The brand of a keyed log is in its type, so a CommittedTx of one log does
+// The brand of a held log is in its type, so a CommittedTx of one log does
 // not reach a log of a different brand.  But a brand names the mint site of a
 // log, and not one log: two runs of one site, such as two turns of a loop,
 // give two logs of one brand, and each log of Unkeyed has the one brand
 // Unkeyed.  The slot and the claim of a token then name a transaction of the
 // second log too.  So the token carries the Identity of its log, and each door
 // of the log compares it at run time with the claim.
-template <uint32_t N, class KeyBrand>
+template <uint32_t N, class Brand>
 class CommittedTx final {
 public:
     [[nodiscard]] friend constexpr bool operator==(CommittedTx const&, CommittedTx const&) noexcept = default;
@@ -170,15 +165,12 @@ private:
 // writes its transaction, and a draft ends only through the commit or the
 // abandon of its log, which take it by reference.  It does not move, so no
 // code makes a second draft of one claim.  begin_tx gives it as a prvalue.
-// A draft of a keyed log holds the key of the log, so no door that takes that
-// key opens while it lives.  A key of another log of the mint site has the
-// same type, and it opens the doors of this log, so its claims can reuse the
-// slot of the draft (the brand of a key of foundation/core/Frame.h).  A draft
-// carries the Identity of its log, for the reason of a CommittedTx, and each
-// door that takes a draft requires the Identity of its own log.  Each door
-// that writes or reads the transaction of a keyed draft also requires the
-// claim of the draft.
-template <uint32_t N, class KeyBrand>
+// A later claim can run while a draft lives, and N claims reuse the slot of the
+// draft, so the commit and the read of a draft compare its claim and refuse a
+// stale draft.  A draft carries the Identity of its log, for the reason of a
+// CommittedTx, and each door that takes a draft requires the Identity of its
+// own log.
+template <uint32_t N, class Brand>
 class [[nodiscard]][[= ::foundation::linear::linear{}]] TxDraft final {
 public:
     TxDraft(TxDraft const&) = delete("a draft is the one writer of its transaction");
@@ -192,17 +184,15 @@ private:
     template <uint32_t, OwnerProof, ::foundation::brand::IsBrand>
     friend class TransactionLog;
 
-    constexpr TxDraft(::fixy::Index<N> slot, uint64_t claim, ::foundation::core::Identity log,
-                      detail::tx_key_t<KeyBrand>&& key) noexcept
-        : slot_{slot}, claim_{claim}, log_{log}, key_{std::move(key)} {}
+    constexpr TxDraft(::fixy::Index<N> slot, uint64_t claim, ::foundation::core::Identity log) noexcept
+        : slot_{slot}, claim_{claim}, log_{log} {}
 
-    // The end of the draft: it gives its key out.  Only the log calls it.
-    [[nodiscard]] constexpr detail::tx_key_t<KeyBrand> end_() && noexcept { return std::move(key_); }
+    // The end of the draft.  Only the log calls it.
+    constexpr void end_() && noexcept {}
 
     ::fixy::Index<N> slot_;
     uint64_t claim_ = 0;
     ::foundation::core::Identity log_;
-    [[no_unique_address]] detail::tx_key_t<KeyBrand> key_;
 };
 
 // The log stamps each event of a transaction with the next place of its own
@@ -234,21 +224,19 @@ private:
 //   with_tx and region_of refuse a token of a different log as stale.  A draft
 //   is linear, and only the door of its own log makes one, so a draft of a
 //   different log at commit, abandon or with_draft ends the process.  That
-//   check and the claim check of a keyed draft hold in each build, because a
-//   precondition is only an assumption under the ignore semantic, and the log
-//   would write or read the transaction of another claim.
+//   check holds in each build, because a precondition is only an assumption
+//   under the ignore semantic, and the log would write or read the
+//   transaction of another claim.
 //
-// Key
-//   A log of a key brand comes from the mint of foundation/core/KeyedMint.h
-//   through the maker transaction_log_owner, with the LoanKey of the log.
-//   begin_tx takes the key by move, the draft holds it, and commit and abandon
-//   give it back.  Each other door that writes or reads a transaction borrows
-//   the key, so no door that takes the key of the draft opens while it lives.
-//   A key of another log of the mint site opens a door of this log too, so the
-//   commit and the read of a keyed draft compare the claim of the draft.  The
-//   doors with no key of a log of Unkeyed serve a member log, which has no key
-//   until the root doors of the owner-key series give one.  They wait for
-//   removal, and only the log of the Vigil uses them.
+// Holder
+//   A log of a brand is a held log: the holder of its own key (the holder key
+//   of foundation/core/KeyedMint.h), as a holder Keyed of
+//   foundation/core/Keyed.h is.  A local held log comes from
+//   mint_keyed(transaction_log_owner<N, Owner>), with the fresh brand of its
+//   call, and a member names a brand of its class.  No door takes a key, and
+//   the gate of each read door refuses a body that reaches the log, so no code
+//   of a body claims the slot that the body reads.  A log of Unkeyed, such as
+//   the log of a Vigil, has the same doors, and its read doors have no gate.
 //
 // Transfer fact.  The log states sendable{} (foundation/Transfer.h).  Each
 // member of the log takes the proof of its owner, and the proof stays on the
@@ -256,9 +244,11 @@ private:
 // uses on the thread of its owner while the caller waits has one user at a
 // time.  No field is bound to one thread: the log holds no claim and no cell
 // of a thread, and no reference into itself.
-template <uint32_t N, OwnerProof Owner, ::foundation::brand::IsBrand KeyBrand = ::foundation::core::Unkeyed>
+// The brand parameter has the name HolderBrand, and not the name Brand of Keyed,
+// because its default Unkeyed is the plain log and no erased identity.
+template <uint32_t N, OwnerProof Owner, ::foundation::brand::IsBrand HolderBrand = ::foundation::core::Unkeyed>
 class[[= ::foundation::transfer::sendable{}]]
-     [[= ::foundation::core::loan_key_mark_when<::foundation::core::IsKeyBrand<KeyBrand>>]] TransactionLog {
+     [[= ::foundation::core::loan_key_mark_when<::foundation::core::IsKeyBrand<HolderBrand>>]] TransactionLog {
     static_assert((N & (N - 1)) == 0, "N must be a power of 2");
     // A claim in a full ring keeps two slots: the slot of the active
     // transaction and the slot of the rollback target.  The ring must hold
@@ -269,38 +259,29 @@ class[[= ::foundation::transfer::sendable{}]]
                   "N must be at least 4: a claim keeps the slots of the active transaction and the rollback target, "
                   "and N is a power of 2");
 
-    static constexpr bool is_keyed_ = ::foundation::core::IsKeyBrand<KeyBrand>;
-    using key_type = ::foundation::core::LoanKey<KeyBrand>;
-    // The key that a door that writes gives to the ring: the key of a keyed
-    // log, or an empty value for a log of Unkeyed.
-    using write_key = detail::tx_key_t<KeyBrand>;
+    static constexpr bool is_held_ = ::foundation::core::IsKeyBrand<HolderBrand>;
+
+    // The brand of the key of a held log (the holder key of
+    // foundation/core/KeyedMint.h).  It is private, so no code outside the
+    // log names the type of the key.
+    using key_brand = typename ::foundation::core::HolderKey<TransactionLog>::brand;
 
 public:
     // The slots, the write cursor and the fill counter as one composition, so
     // the wrap masking and the saturating fill live in the type rather than
     // being open-coded at each use. The fill saturates at the capacity instead
     // of failing, and never moves backwards.  Only the log reaches its ring,
-    // and each door of the log that writes takes the key of a keyed log, so
-    // the ring takes no key of its own.
+    // and no body of a read door of a held log reaches the log, so the ring
+    // has no key of its own.
     using Ring = ::fixy::CyclicBuffer<Transaction, N>;
-    using Committed = CommittedTx<N, KeyBrand>;
-    using Draft = TxDraft<N, KeyBrand>;
+    using Committed = CommittedTx<N, HolderBrand>;
+    using Draft = TxDraft<N, HolderBrand>;
     using Slot = ::fixy::Index<N>;
     // The region of a committed transaction: a Ref of a region of the DAG,
     // which borrows the DAG and not the ring.
     using RegionRef = ::fixy::Ref<RegionNode const, DagArena>;
 
-    TransactionLog() noexcept
-        requires(!is_keyed_)
-    = default;
-
-    // The empty log of a key brand, with the proof of the mint of the brand
-    // that only the mint of foundation/core/KeyedMint.h makes.  The maker
-    // transaction_log_owner builds it, and the mint gives the key of the log
-    // beside it.
-    explicit TransactionLog(::foundation::core::MintedBrand<KeyBrand> /*proof*/) noexcept
-        requires is_keyed_
-    {}
+    TransactionLog() noexcept = default;
 
     TransactionLog(const TransactionLog&) = delete("TransactionLog holds the one active transaction of its ring");
     TransactionLog&
@@ -308,14 +289,9 @@ public:
     TransactionLog(TransactionLog&&) = delete("a draft and a CommittedTx name a slot of this log");
     TransactionLog& operator=(TransactionLog&&) = delete("a draft and a CommittedTx name a slot of this log");
 
-    // ── The doors with no key of a log of Unkeyed (the key) ────────────────
-
-    [[nodiscard, gnu::cold]] Draft begin_tx(Owner const& /*owner*/, ::fixy::session::StepId step) noexcept
-        requires(!is_keyed_)
-    {
-        detail::NoTxKey key{};
-        Slot const slot = claim_(key, step);
-        return Draft{slot, claim_of_(slot), identity_, std::move(key)};
+    [[nodiscard, gnu::cold]] Draft begin_tx(Owner const& /*owner*/, ::fixy::session::StepId step) noexcept {
+        Slot const slot = claim_(step);
+        return Draft{slot, claim_of_(slot), identity_};
     }
 
     // Commits the transaction of the draft.  A zero root is refused. Zero is
@@ -325,72 +301,54 @@ public:
     // becomes ambiguous. Refusing it here also catches the case where the
     // commit runs before the hash was recomputed.
     //
-    // A log of Unkeyed has no key, so a later begin_tx can run while a draft
-    // lives, and N claims reuse the slot of the draft.  So the commit compares
-    // the claim and the recording state, and refuses a stale draft.  A log of
-    // a key brand requires the claim in place of a refusal: a draft holds the
-    // key of its log, so only a key of another log of the mint site runs a
-    // claim while it lives.
+    // A later begin_tx can run while a draft lives, and N claims reuse the
+    // slot of the draft.  So the commit compares the claim and the recording
+    // state, and refuses a stale draft.
     [[nodiscard]] ::fixy::Result<Committed, TxRefusal> commit(Owner const& /*owner*/, Draft&& draft,
                                                               Transaction::ArenaRegion region, ContentHash content_hash,
-                                                              MerkleHash merkle_root) noexcept
-        requires(!is_keyed_)
-    {
+                                                              MerkleHash merkle_root) noexcept {
         require_own_draft_(draft);
         Committed const committed{draft.slot_, draft.claim_, draft.log_};
-        detail::NoTxKey key = std::move(draft).end_();
+        std::move(draft).end_();
         if (!names_live_(committed)) return ::fixy::err(TxRefusal::stale);
         if (!is_recording_(committed.slot_)) return ::fixy::err(TxRefusal::not_recording);
-        commit_(key, committed, region, content_hash, merkle_root);
+        commit_(committed, region, content_hash, merkle_root);
         return committed;
     }
 
     // Ends the draft with no commit.  The transaction stays in its slot in the
     // recording state, and a later claim reuses the slot.
-    void abandon(Owner const& /*owner*/, Draft&& draft) noexcept
-        requires(!is_keyed_)
-    {
+    void abandon(Owner const& /*owner*/, Draft&& draft) noexcept {
         require_own_draft_(draft);
-        static_cast<void>(std::move(draft).end_());
+        std::move(draft).end_();
     }
 
     // Makes a committed transaction the active one, and gives the transaction
     // that it displaces, the target of a rollback, or no value.
     [[nodiscard]] ::fixy::Result<::fixy::Option<Committed>, TxRefusal> activate(Owner const& /*owner*/,
-                                                                                Committed committed) noexcept
-        requires(!is_keyed_)
-    {
-        detail::NoTxKey key{};
-        return activate_(key, committed);
+                                                                                Committed committed) noexcept {
+        return activate_(committed);
     }
 
     // Restores the most recently displaced transaction and marks the current
     // one rolled back. Returns false when there is nothing to restore.
-    [[nodiscard]] bool rollback(Owner const& /*owner*/) noexcept
-        requires(!is_keyed_)
-    {
-        detail::NoTxKey key{};
-        return rollback_(key);
-    }
+    [[nodiscard]] bool rollback(Owner const& /*owner*/) noexcept { return rollback_(); }
 
     // The active transaction, or no value when no transaction is active.
-    [[nodiscard]] ::fixy::Option<Committed> active(Owner const& /*owner*/) const noexcept
-        requires(!is_keyed_)
-    {
+    [[nodiscard]] ::fixy::Option<Committed> active(Owner const& /*owner*/) const noexcept {
         return committed_of_(active_);
     }
 
     // The rollback target, or no value (the target).
-    [[nodiscard]] ::fixy::Option<Committed> previous(Owner const& /*owner*/) const noexcept
-        requires(!is_keyed_)
-    {
+    [[nodiscard]] ::fixy::Option<Committed> previous(Owner const& /*owner*/) const noexcept {
         return committed_of_(previous_slot_());
     }
 
     // Lends a committed transaction as const to body, or refuses a transaction
-    // whose slot a later claim reused.
+    // whose slot a later claim reused.  The body of a held log reaches no
+    // key of the log and no erased object (the holder).
     template <class Body>
-        requires(!is_keyed_) && TxReadBody<Body>
+        requires TxReadBody<Body> && ((!is_held_) || HeldTxReadBody<Body, key_brand>)
     [[nodiscard]] ::fixy::Result<std::invoke_result_t<Body&&, Transaction const&>, TxRefusal>
     with_tx(Owner const& /*owner*/, Committed committed, Body&& body) const noexcept {
         return with_tx_(committed, static_cast<Body&&>(body));
@@ -399,134 +357,42 @@ public:
     // Lends the transaction of a draft as const to body, or refuses a draft
     // whose slot a later claim reused, for the reason of the commit above.
     template <class Body>
-        requires(!is_keyed_) && TxReadBody<Body>
+        requires TxReadBody<Body> && ((!is_held_) || HeldTxReadBody<Body, key_brand>)
     [[nodiscard]] ::fixy::Result<std::invoke_result_t<Body&&, Transaction const&>, TxRefusal>
     with_draft(Owner const& /*owner*/, Draft const& draft, Body&& body) const noexcept {
         require_own_draft_(draft);
         return with_tx_(Committed{draft.slot_, draft.claim_, draft.log_}, static_cast<Body&&>(body));
     }
 
+    // A body of a read door of a held log that reaches the log, or that
+    // reaches an erased object, binds to these overloads, so the refusal gives
+    // its reason.
+    template <class Body>
+        requires is_held_ && TxReadBody<Body> && (!::foundation::core::ReachesNoLoanKey<Body, key_brand>)
+    void with_tx(Owner const& owner, Committed committed,
+                 Body&& body) const noexcept = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
+    template <class Body>
+        requires is_held_ && TxReadBody<Body> && ::foundation::core::ReachesNoLoanKey<Body, key_brand>
+                  && (!::foundation::core::ReachesNoErasedObject<Body>)
+    void with_tx(Owner const& owner, Committed committed,
+                 Body&& body) const noexcept = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
+    template <class Body>
+        requires is_held_ && TxReadBody<Body> && (!::foundation::core::ReachesNoLoanKey<Body, key_brand>)
+    void with_draft(Owner const& owner, Draft const& draft,
+                    Body&& body) const noexcept = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
+    template <class Body>
+        requires is_held_ && TxReadBody<Body> && ::foundation::core::ReachesNoLoanKey<Body, key_brand>
+                  && (!::foundation::core::ReachesNoErasedObject<Body>)
+    void with_draft(Owner const& owner, Draft const& draft,
+                    Body&& body) const noexcept = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
+
     // The region of a committed transaction, or a refusal of a token that
     // names a different log or a slot that a later claim reused (the regions,
     // the Identity).
     [[nodiscard]] ::fixy::Result<::fixy::Option<RegionRef>, TxRefusal> region_of(Owner const& /*owner*/,
-                                                                                 Committed committed) const noexcept
-        requires(!is_keyed_)
-    {
+                                                                                 Committed committed) const noexcept {
         return region_of_(committed);
     }
-
-    // ── The doors of a log of a key brand (the key) ────────────────────────
-
-    [[nodiscard, gnu::cold]] Draft begin_tx(key_type&& key, Owner const& /*owner*/,
-                                            ::fixy::session::StepId step) noexcept
-        requires is_keyed_
-    {
-        Slot const slot = claim_(key, step);
-        return Draft{slot, claim_of_(slot), identity_, std::move(key)};
-    }
-
-    // The commit of a keyed log, which gives the key back after the
-    // CommittedTx.
-    [[nodiscard]] ::fixy::Record<Committed, key_type> commit(Owner const& /*owner*/, Draft&& draft,
-                                                             Transaction::ArenaRegion region, ContentHash content_hash,
-                                                             MerkleHash merkle_root) noexcept
-        requires is_keyed_
-    {
-        require_own_draft_(draft);
-        require_claim_(draft);
-        Committed const committed{draft.slot_, draft.claim_, draft.log_};
-        key_type key = std::move(draft).end_();
-        commit_(key, committed, region, content_hash, merkle_root);
-        return {committed, std::move(key)};
-    }
-
-    [[nodiscard]] key_type abandon(Owner const& /*owner*/, Draft&& draft) noexcept
-        requires is_keyed_
-    {
-        require_own_draft_(draft);
-        return std::move(draft).end_();
-    }
-
-    [[nodiscard]] ::fixy::Result<::fixy::Option<Committed>, TxRefusal> activate(key_type& key, Owner const& /*owner*/,
-                                                                                Committed committed) noexcept
-        requires is_keyed_
-    {
-        return activate_(key, committed);
-    }
-
-    [[nodiscard]] bool rollback(key_type& key, Owner const& /*owner*/) noexcept
-        requires is_keyed_
-    {
-        return rollback_(key);
-    }
-
-    [[nodiscard]] ::fixy::Option<Committed> active(key_type& /*key*/, Owner const& /*owner*/) const noexcept
-        requires is_keyed_
-    {
-        return committed_of_(active_);
-    }
-
-    [[nodiscard]] ::fixy::Option<Committed> previous(key_type& /*key*/, Owner const& /*owner*/) const noexcept
-        requires is_keyed_
-    {
-        return committed_of_(previous_slot_());
-    }
-
-    template <class Body>
-        requires is_keyed_ && TxReadBody<Body> && ::foundation::core::ReachesNoLoanKey<Body, KeyBrand>
-    [[nodiscard]] ::fixy::Result<std::invoke_result_t<Body&&, Transaction const&>, TxRefusal>
-    with_tx(key_type& /*key*/, Owner const& /*owner*/, Committed committed, Body&& body) const noexcept {
-        return with_tx_(committed, static_cast<Body&&>(body));
-    }
-
-    [[nodiscard]] ::fixy::Result<::fixy::Option<RegionRef>, TxRefusal>
-    region_of(key_type& /*key*/, Owner const& /*owner*/, Committed committed) const noexcept
-        requires is_keyed_
-    {
-        return region_of_(committed);
-    }
-
-    // Lends the transaction of a draft as const to body.  The claim of the
-    // draft names the transaction of the slot, so the door refuses nothing.
-    template <class Body>
-        requires is_keyed_ && TxReadBody<Body> && ::foundation::core::ReachesNoLoanKey<Body, KeyBrand>
-    [[nodiscard]] auto with_draft(Owner const& /*owner*/, Draft const& draft, Body&& body) const noexcept {
-        require_own_draft_(draft);
-        require_claim_(draft);
-        return read_slot_(draft.slot_, static_cast<Body&&>(body));
-    }
-
-    // A door with no key of a keyed log binds to these overloads, so the
-    // refusal gives its reason.
-    Draft begin_tx(Owner const& owner, ::fixy::session::StepId step) noexcept
-        requires is_keyed_
-    = delete("a keyed TransactionLog claims a transaction only with its LoanKey: call begin_tx(std::move(key), owner, "
-             "step)");
-    bool rollback(Owner const& owner) noexcept
-        requires is_keyed_
-    = delete("a keyed TransactionLog rolls back only with its LoanKey: call rollback(key, owner)");
-    ::fixy::Result<::fixy::Option<Committed>, TxRefusal> activate(Owner const& owner, Committed committed) noexcept
-        requires is_keyed_
-    = delete("a keyed TransactionLog activates a transaction only with its LoanKey: call activate(key, owner, tx)");
-    ::fixy::Option<Committed> active(Owner const& owner) const noexcept
-        requires is_keyed_
-    = delete("a keyed TransactionLog reads its active transaction only with its LoanKey: call active(key, owner)");
-    ::fixy::Option<Committed> previous(Owner const& owner) const noexcept
-        requires is_keyed_
-    = delete("a keyed TransactionLog reads its rollback target only with its LoanKey: call previous(key, owner)");
-    template <class Body>
-        requires is_keyed_ && std::is_invocable_v<Body&&, Transaction const&>
-    void with_tx(Owner const& owner, Committed committed, Body&& body) const noexcept =
-        delete("a keyed TransactionLog lends a committed transaction only with its LoanKey: call with_tx(key, owner, "
-               "committed, body)");
-    ::fixy::Result<::fixy::Option<RegionRef>, TxRefusal> region_of(Owner const& owner,
-                                                                   Committed committed) const noexcept
-        requires is_keyed_
-    = delete("a keyed TransactionLog reads the region of a transaction only with its LoanKey: call region_of(key, "
-             "owner, committed)");
-
-    // ── The doors of each log ──────────────────────────────────────────────
 
     // Gives the region of each transaction in the ring to visit.  A rollback
     // can make each such transaction active again, so the owner keeps each of
@@ -563,15 +429,13 @@ private:
     // The write of the transaction of a slot, and the write of a fresh claim,
     // through the value doors of the ring.  Body changes a copy of the
     // transaction of the slot, or a new value-initialized transaction, whose
-    // padding bytes are zero.  Each takes the key of a keyed log, or the empty
-    // value of a log of Unkeyed, as the proof that the door that calls it holds
-    // the key.
+    // padding bytes are zero.
     template <class Body>
-    void write_slot_(write_key& /*key*/, Slot slot, Body&& body) noexcept {
+    void write_slot_(Slot slot, Body&& body) noexcept {
         ring_.update(slot, static_cast<Body&&>(body));
     }
     template <class Body>
-    void write_fresh_claim_(write_key& /*key*/, Body&& body) noexcept {
+    void write_fresh_claim_(Body&& body) noexcept {
         Transaction fresh{};
         static_cast<Body&&>(body)(fresh);
         ring_.push_new(std::move(fresh));
@@ -587,18 +451,8 @@ private:
         return read_slot_(slot, [](Transaction const& tx) noexcept { return tx.status == TxStatus::RECORDING; });
     }
 
-    // True when the transaction in the slot of the draft is the one of the
-    // claim of the draft.
-    [[nodiscard]] bool holds_claim_(Draft const& draft) const noexcept {
-        return claim_of_(draft.slot_) == draft.claim_;
-    }
-
     // Ends the process for a draft of a different log.
     void require_own_draft_(Draft const& draft) const noexcept { CRUCIBLE_FATAL_INVARIANT(draft.log_ == identity_); }
-
-    // Ends the process when a key of another log of the mint site ran a claim
-    // that reused the slot of the keyed draft.
-    void require_claim_(Draft const& draft) const noexcept { CRUCIBLE_FATAL_INVARIANT(holds_claim_(draft)); }
 
     // True when the token names a transaction of this log that no later claim
     // replaced: the Identity of this log and the claim of the transaction in
@@ -648,7 +502,7 @@ private:
     // rollback before an activation, can put the rollback target in any slot.
     // If a claim recycles that slot, a rollback restores an older
     // transaction.
-    [[nodiscard]] Slot claim_(write_key& key, ::fixy::session::StepId step) noexcept {
+    [[nodiscard]] Slot claim_(::fixy::session::StepId step) noexcept {
         uint64_t const step_id = step.raw();
         ::fixy::Option<Slot> const target = previous_slot_();
         // A pass that finds a kept slot as the oldest claims that slot, which
@@ -667,7 +521,7 @@ private:
         // and its Monotonic refuses an assignment.  The value initialization
         // also sets each padding byte to zero.
         uint64_t const stamp = next_stamp_();
-        write_fresh_claim_(key, [step_id, claim, stamp](Transaction& tx) noexcept {
+        write_fresh_claim_([step_id, claim, stamp](Transaction& tx) noexcept {
             tx.step_id.advance(step_id);
             tx.claim_order.advance(claim);
             tx.event_order.advance(stamp);
@@ -685,11 +539,11 @@ private:
     // Writes the commit of the transaction of a draft.  Only a draft reaches
     // this, and a draft names the transaction of its own claim in the
     // recording state.
-    void commit_(write_key& key, Committed committed, Transaction::ArenaRegion region, ContentHash content_hash,
+    void commit_(Committed committed, Transaction::ArenaRegion region, ContentHash content_hash,
                  MerkleHash merkle_root) noexcept {
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(merkle_root));
         uint64_t const stamp = next_stamp_();
-        write_slot_(key, committed.slot_, [content_hash, merkle_root, stamp](Transaction& tx) noexcept {
+        write_slot_(committed.slot_, [content_hash, merkle_root, stamp](Transaction& tx) noexcept {
             tx.content_hash = content_hash;
             tx.merkle_root = merkle_root;
             tx.status = TxStatus::COMMITTED;
@@ -710,8 +564,7 @@ private:
     // check, because a later claim reuses a slot after a count of claims
     // that no type of a CommittedTx can hold.  The compare of the Identity is
     // a run-time check, because a brand names a mint site and not one log.
-    [[nodiscard]] ::fixy::Result<::fixy::Option<Committed>, TxRefusal> activate_(write_key& key,
-                                                                                 Committed committed) noexcept {
+    [[nodiscard]] ::fixy::Result<::fixy::Option<Committed>, TxRefusal> activate_(Committed committed) noexcept {
         if (!names_live_(committed)) return ::fixy::err(TxRefusal::stale);
         bool const is_committed = read_slot_(
             committed.slot_, [](Transaction const& tx) noexcept { return tx.status == TxStatus::COMMITTED; });
@@ -722,14 +575,14 @@ private:
             displacements_.bump();
             uint64_t const displacement = displacements_.get();
             uint64_t const stamp = next_stamp_();
-            write_slot_(key, previous, [displacement, stamp](Transaction& tx) noexcept {
+            write_slot_(previous, [displacement, stamp](Transaction& tx) noexcept {
                 tx.status = TxStatus::SUPERSEDED;
                 tx.displacement_order.advance(displacement);
                 tx.event_order.advance(stamp);
             });
         }
         uint64_t const stamp = next_stamp_();
-        write_slot_(key, committed.slot_, [stamp](Transaction& tx) noexcept {
+        write_slot_(committed.slot_, [stamp](Transaction& tx) noexcept {
             tx.status = TxStatus::ACTIVE;
             tx.event_order.advance(stamp);
         });
@@ -749,19 +602,19 @@ private:
     }
 
     // The rollback of rollback.
-    [[nodiscard]] bool rollback_(write_key& key) noexcept {
+    [[nodiscard]] bool rollback_() noexcept {
         ::fixy::Option<Slot> const target = previous_slot_();
         if (target.is_none()) return false;
         for (Slot const& current : active_) {
             uint64_t const stamp = next_stamp_();
-            write_slot_(key, current, [stamp](Transaction& tx) noexcept {
+            write_slot_(current, [stamp](Transaction& tx) noexcept {
                 tx.status = TxStatus::ROLLED_BACK;
                 tx.event_order.advance(stamp);
             });
         }
         for (Slot const& restored : target) {
             uint64_t const stamp = next_stamp_();
-            write_slot_(key, restored, [stamp](Transaction& tx) noexcept {
+            write_slot_(restored, [stamp](Transaction& tx) noexcept {
                 tx.status = TxStatus::ACTIVE;
                 tx.event_order.advance(stamp);
             });
@@ -833,18 +686,23 @@ private:
     // mints of the process, so the log only compares it, and no stamp, no
     // order and no hash reads it.
     ::foundation::core::Identity identity_ = ::foundation::core::mint_identity();
+    // The one key of a held log (the holder key), and nothing for a log of
+    // Unkeyed.  It is empty, so it takes no byte.
+    [[no_unique_address]] std::conditional_t<is_held_, ::foundation::core::HolderKey<TransactionLog>,
+                                             ::foundation::core::Unit> key_{};
 };
 
-// The maker of a keyed TransactionLog of N slots, for the mint of
-// foundation/core/KeyedMint.h (the key):
-//   auto [log, key] = ::fixy::mint_keyed_owner(transaction_log_owner<16, Owner>);
-// The log does not move, so it comes back as a prvalue part of the Record.
+// The maker of a held TransactionLog of N slots, for the mint of a holder of
+// its own key of foundation/core/KeyedMint.h (the holder):
+//   auto log = ::fixy::mint_keyed(transaction_log_owner<16, Owner>);
+// The log does not move, so it comes back as a prvalue, the object that the
+// mint initializes.
 template <uint32_t N, OwnerProof Owner>
 struct TransactionLogOwner final {
     template <::foundation::core::IsKeyBrand Brand>
     [[nodiscard]] TransactionLog<N, Owner, Brand>
-    operator()(::foundation::core::MintedBrand<Brand> proof) const noexcept {
-        return TransactionLog<N, Owner, Brand>{proof};
+    operator()(::foundation::core::MintedBrand<Brand> /*proof*/) const noexcept {
+        return TransactionLog<N, Owner, Brand>{};
     }
 };
 

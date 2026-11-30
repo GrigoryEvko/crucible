@@ -69,8 +69,9 @@
 //                   and each pair at a fixed position, with no loop over a
 //                   run-time count, and it gives the same refusals in the
 //                   same order
-//   with_mut_windows<T>(keyed, key, windows, body)
-//                   the two doors over a KeyedBytes with its LoanKey
+//   keyed.with_mut_windows<T>(windows, body)
+//                   the two doors of a KeyedBytes, the holder of a block and
+//                   of its own key, with no key
 // The block moves into the frame of the door, so the caller holds no name for
 // its bytes while body runs.  Thus a body opens no second frame of the block,
 // the door takes no key, and two ViewMuts of two frames never share a byte.  A
@@ -563,8 +564,9 @@ lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
 
 }  // namespace detail
 
-// A block that opens the frames of its windows only with its LoanKey (the
-// definition below).
+// A block that holds its own key and opens the frames of its windows in place
+// (the definition below).  AlignedBytesFrameKeyDoor names it as a friend, so
+// this declaration stands before the door.
 template <class Brand>
     requires core::IsKeyBrand<Brand>
 class KeyedBytes;
@@ -593,10 +595,9 @@ concept KeyedWindowElement =
 
 }  // namespace detail
 
-// The frame doors of the windows of a block and of a keyed block (the
-// definitions below).  AlignedBytesFrameKeyDoor names them as friends, so
-// these declarations stand before the door, and the default argument of the
-// brand belongs to them.
+// The frame doors of the windows of a block (the definitions below).
+// AlignedBytesFrameKeyDoor names them as friends, so these declarations stand
+// before the door, and the default argument of the brand belongs to them.
 template <class T, class... Refused, std::size_t N, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
@@ -617,44 +618,6 @@ template <class T, class... Refused, std::size_t N, class Body,
 [[nodiscard]] detail::window_frame_return_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>,
                                             AlignedBytes>
 with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept;
-
-template <class T, class... Refused, std::size_t N, class Brand, class Body,
-          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0)
-         && detail::KeyedWindowElement<T, N> && detail::KeyedListedWindowBody<Body, T, Brand, Fresh, N>
-[[nodiscard]] core::Record<
-    core::Result<detail::window_frame_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>,
-    core::LoanKey<Brand>>
-with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>&& key, core::FixedList<ByteWindow, N> const& windows,
-                 Body&& body) noexcept;
-
-template <class T, class... Refused, std::size_t N, class Brand, class Body,
-          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0)
-         && detail::KeyedWindowElement<T, N> && detail::KeyedListedWindowBody<Body, T, Brand, Fresh, N>
-[[nodiscard]] core::Result<detail::window_frame_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
-with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>& key, core::FixedList<ByteWindow, N> const& windows,
-                 Body&& body) noexcept;
-
-template <class T, class... Refused, std::size_t N, class Brand, class Body,
-          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0)
-         && detail::KeyedWindowElement<T, N> && detail::KeyedFixedWindowBody<Body, T, Brand, Fresh, N>
-[[nodiscard]] core::Record<
-    core::Result<detail::window_frame_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>,
-                 WindowRefusal>,
-    core::LoanKey<Brand>>
-with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>&& key, core::FixedArray<ByteWindow, N> const& windows,
-                 Body&& body) noexcept;
-
-template <class T, class... Refused, std::size_t N, class Brand, class Body,
-          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0)
-         && detail::KeyedWindowElement<T, N> && detail::KeyedFixedWindowBody<Body, T, Brand, Fresh, N>
-[[nodiscard]] core::Result<
-    detail::window_frame_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>, WindowRefusal>
-with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>& key, core::FixedArray<ByteWindow, N> const& windows,
-                 Body&& body) noexcept;
 
 namespace core {
 
@@ -696,11 +659,12 @@ class TestedWindowDoor final : ::foundation::NoObject<TestedWindowDoor> {
 // frame doors (the doors of the owners above foundation/core/Frame.h).  Its
 // one member is private.  The invariant: a frame door of a block holds the
 // block by move in its frame, and lends its windows with the scope brand of its
-// call.  A keyed frame door takes the LoanKey of the brand of its keyed block
-// first, so no second frame of the windows of the block is open.  The six
-// frame doors of the windows are its friends.  Each door passes the key to the
-// lend of its windows, which builds each ViewMut.  A home owner row of
-// utils/rule-table.txt keeps this definition in this header.
+// call.  A KeyedBytes holds its block and its own key in place, and the gate
+// of its two window doors refuses a body that reaches it, so no second frame
+// of the windows of the block is open.  The two frame doors of the windows of
+// an AlignedBytes and the class KeyedBytes are its friends.  Each door passes
+// the key to the lend of its windows, which builds each ViewMut.  A home owner
+// row of utils/rule-table.txt keeps this definition in this header.
 class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameKeyDoor> {
     template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
@@ -722,36 +686,9 @@ class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameK
                                                Body&& body) noexcept
         -> detail::window_frame_return_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>,
                                          AlignedBytes>;
-    template <class T, class... Refused, std::size_t N, class Brand, class Body, ::foundation::brand::IsBrand Fresh>
-        requires(sizeof...(Refused) == 0) && ::foundation::detail::KeyedWindowElement<T, N>
-             && ::foundation::detail::KeyedListedWindowBody<Body, T, Brand, Fresh, N>
-    friend auto ::foundation::with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>&& key,
-                                               core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept
-        -> core::Record<
-            core::Result<detail::window_frame_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>,
-            core::LoanKey<Brand>>;
-    template <class T, class... Refused, std::size_t N, class Brand, class Body, ::foundation::brand::IsBrand Fresh>
-        requires(sizeof...(Refused) == 0) && ::foundation::detail::KeyedWindowElement<T, N>
-             && ::foundation::detail::KeyedListedWindowBody<Body, T, Brand, Fresh, N>
-    friend auto ::foundation::with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>& key,
-                                               core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept
-        -> core::Result<detail::window_frame_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>;
-    template <class T, class... Refused, std::size_t N, class Brand, class Body, ::foundation::brand::IsBrand Fresh>
-        requires(sizeof...(Refused) == 0) && ::foundation::detail::KeyedWindowElement<T, N>
-             && ::foundation::detail::KeyedFixedWindowBody<Body, T, Brand, Fresh, N>
-    friend auto ::foundation::with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>&& key,
-                                               core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept
-        -> core::Record<
-            core::Result<detail::window_frame_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>,
-                         WindowRefusal>,
-            core::LoanKey<Brand>>;
-    template <class T, class... Refused, std::size_t N, class Brand, class Body, ::foundation::brand::IsBrand Fresh>
-        requires(sizeof...(Refused) == 0) && ::foundation::detail::KeyedWindowElement<T, N>
-             && ::foundation::detail::KeyedFixedWindowBody<Body, T, Brand, Fresh, N>
-    friend auto ::foundation::with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>& key,
-                                               core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept
-        -> core::Result<detail::window_frame_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>,
-                        WindowRefusal>;
+    template <class Brand>
+        requires IsKeyBrand<Brand>
+    friend class ::foundation::KeyedBytes;
 
     // The key of the frame doors, for the windows of a block in a frame.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
@@ -1073,54 +1010,135 @@ void with_mut_windows(AlignedBytes&& block, Windows const& windows, Body&& body)
 
 // ── The keyed block ────────────────────────────────────────────────────────
 
-// A block that opens the frames of its windows only with its LoanKey (the
-// loan key of foundation/core/Frame.h).  It holds an AlignedBytes by value.  It
-// reads its bytes through view() const&, and it gives no View that writes
-// them, so a body of a frame of its windows writes the bytes only through the
-// ViewMuts of the frame.  It does not move and takes no assignment: a body of
-// a frame can reach it by a name, and a move out of that name could end the
-// bytes under the ViewMuts.
+// A block that holds its own key and opens the frames of its windows in place:
+// the holder of an AlignedBytes and of the one key of its frames (the holder
+// key of foundation/core/KeyedMint.h), as a holder Keyed of
+// foundation/core/Keyed.h is.  A local comes from mint_keyed(keyed_bytes_owner,
+// std::move(block)), with the fresh brand of its call.  The key has the brand
+// of a private member class, and no door takes a key.  Each door that takes a
+// body refuses a body that reaches the block, so no code in a body opens a
+// second frame of its windows.  It gives no View out of a call: with_view
+// lends the View of the const bytes to a body, and a body of a frame of its
+// windows writes the bytes only through the ViewMuts of the frame.  It does
+// not copy or move and takes no assignment, so no move out of a second name
+// ends the bytes under the ViewMuts.
 template <class Brand>
     requires core::IsKeyBrand<Brand>
 class [[nodiscard]][[= core::loan_key_mark{}]] KeyedBytes final {
+    // The brand of the key of the block (the holder key).  It is private, so
+    // no code outside the block names the type of the key.
+    using key_brand = typename core::HolderKey<KeyedBytes>::brand;
+
+    using run_type_ = core::View<std::uint8_t const>;
+
     AlignedBytes bytes_{};
+    // The one key of the block.  It is empty, so it takes no byte, and it
+    // does not copy or move, so the block does neither.
+    [[no_unique_address]] core::HolderKey<KeyedBytes> key_{};
 
 public:
     // The block of the bytes, with the proof of the mint of the brand that
     // only the mint of foundation/core/KeyedMint.h makes.
     KeyedBytes(core::MintedBrand<Brand> /*proof*/, AlignedBytes&& bytes) noexcept : bytes_{std::move(bytes)} {}
 
-    KeyedBytes(KeyedBytes const&) = delete("a KeyedBytes owns its block alone: a copy would give it back two times");
-    KeyedBytes&
-    operator=(KeyedBytes const&) = delete("a KeyedBytes owns its block alone: a copy would give it back two times");
-    KeyedBytes(KeyedBytes&&) = delete("a KeyedBytes holds its block from its mint to its end: a move in a frame of its "
-                                      "windows could end the bytes of the frame");
-    KeyedBytes& operator=(KeyedBytes&&) = delete("a KeyedBytes holds its block from its mint to its end: an assignment "
-                                                 "in a frame of its windows could end the bytes of the frame");
-    ~KeyedBytes() = default;
-
     // The count of bytes that the mint of the block asked for, and the
     // alignment of its first byte.
     [[nodiscard]] std::size_t size() const noexcept { return bytes_.size(); }
     [[nodiscard]] std::size_t alignment() const noexcept { return bytes_.alignment(); }
 
-    // The View of the const bytes.  It borrows this block.
-    [[nodiscard]] core::View<std::uint8_t const> view() const& noexcept { return bytes_.view(); }
-    void view() const&& = delete("a view of a temporary KeyedBytes points into a block that the full expression ends");
-
-    // The block for the keyed window doors.  The key of a frame keeps each
-    // caller outside the base out.
-    [[nodiscard]] friend AlignedBytes& keyed_block_of_(core::detail::FrameKey const& /*key*/,
-                                                       KeyedBytes& block) noexcept {
-        return block.bytes_;
+    // The read door: body gets the View of the const bytes for the time of the
+    // call, and the door gives the result of body, which holds no borrow.
+    // Complexity: O(1), and the cost of body.
+    template <class Body>
+        requires core::KeyedViewBody<Body, std::uint8_t, key_brand, run_type_> && core::ReachesNoErasedObject<Body>
+    auto with_view(Body&& body) const& noexcept {
+        return static_cast<Body&&>(body)(run_type_{bytes_.view()});
     }
+    template <class Body>
+        requires core::KeyedViewBody<Body, std::uint8_t, key_brand, run_type_> && (!core::ReachesNoErasedObject<Body>)
+    void with_view(Body&& body) const& = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
+    template <class Body>
+        requires std::is_nothrow_invocable_v<Body&&, run_type_> && (!core::ReachesNoLoanKey<Body, key_brand>)
+    void with_view(Body&& body) const& = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
+    template <class Body>
+    void with_view(Body&& body) const&& = delete("a read door of a temporary KeyedBytes lends bytes that the full "
+                                                 "expression ends");
+
+    // The frame door of some windows of the block (the windows).  It gives
+    // the views as with_mut_windows of an AlignedBytes does, and its tests and
+    // refusals are those of that door.  The block stays in place, and the body
+    // reaches no key of the block (the gate), so no code inside the frame
+    // opens a second frame of its windows.  Complexity: as with_mut_windows of
+    // an AlignedBytes.
+    template <class T, class... Refused, std::size_t N, class Body,
+              ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+        requires(sizeof...(Refused) == 0) && detail::KeyedWindowElement<T, N>
+             && detail::KeyedListedWindowBody<Body, T, key_brand, Fresh, N> && core::ReachesNoErasedObject<Body>
+    [[nodiscard]] core::Result<detail::window_frame_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>,
+                               WindowRefusal>
+    with_mut_windows(core::FixedList<ByteWindow, N> const& windows, Body&& body) & noexcept {
+        return detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), bytes_, windows,
+                                                      static_cast<Body&&>(body));
+    }
+
+    // The frame door of a static count of windows of the block: the door of
+    // the static count of an AlignedBytes, with the block in place.
+    template <class T, class... Refused, std::size_t N, class Body,
+              ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+        requires(sizeof...(Refused) == 0) && detail::KeyedWindowElement<T, N>
+             && detail::KeyedFixedWindowBody<Body, T, key_brand, Fresh, N> && core::ReachesNoErasedObject<Body>
+    [[nodiscard]] core::Result<
+        detail::window_frame_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>, WindowRefusal>
+    with_mut_windows(core::FixedArray<ByteWindow, N> const& windows, Body&& body) & noexcept {
+        return detail::lend_tested_windows_<T, Fresh, 0>(core::AlignedBytesFrameKeyDoor::key_(), bytes_.view(), windows,
+                                                         static_cast<Body&&>(body));
+    }
+
+    // A body of a frame of windows that reaches the block binds to these
+    // overloads, so the refusal gives its reason.
+    template <class T, class... Refused, std::size_t N, class Body,
+              ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+        requires(sizeof...(Refused) == 0)
+                 && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
+                 && (!core::ReachesNoLoanKey<Body, key_brand>)
+    void with_mut_windows(core::FixedList<ByteWindow, N> const& windows,
+                          Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
+    template <class T, class... Refused, std::size_t N, class Body,
+              ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+        requires(sizeof...(Refused) == 0)
+                 && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N> && (!core::ReachesNoLoanKey<Body, key_brand>)
+    void with_mut_windows(core::FixedArray<ByteWindow, N> const& windows,
+                          Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
+
+    // A body that reaches an erased object binds to these overloads.  The
+    // constraint of each names the gate of its door, so it binds only to a
+    // body that the other gates admit.
+    template <class T, class... Refused, std::size_t N, class Body,
+              ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+        requires(sizeof...(Refused) == 0) && detail::KeyedWindowElement<T, N>
+                 && detail::KeyedListedWindowBody<Body, T, key_brand, Fresh, N> && (!core::ReachesNoErasedObject<Body>)
+    void with_mut_windows(core::FixedList<ByteWindow, N> const& windows,
+                          Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
+    template <class T, class... Refused, std::size_t N, class Body,
+              ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+        requires(sizeof...(Refused) == 0) && detail::KeyedWindowElement<T, N>
+                 && detail::KeyedFixedWindowBody<Body, T, key_brand, Fresh, N> && (!core::ReachesNoErasedObject<Body>)
+    void with_mut_windows(core::FixedArray<ByteWindow, N> const& windows,
+                          Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
+
+    // A body that reaches no key of the block and holds a linear value by
+    // value binds to this overload, for the windows of a list and of a static
+    // count, so the refusal gives its reason.
+    template <class T, class... Refused, class Windows, class Body>
+        requires core::ReachesNoLoanKey<Body, key_brand> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+    void with_mut_windows(Windows const& windows, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 };
 
-// The maker of a keyed block of the bytes of a block, for the mint of
-// foundation/core/KeyedMint.h: auto [keyed, key] =
-// mint_keyed_owner(keyed_bytes_owner, std::move(block)).  The maker takes the
-// block by move: a named block would stay with the caller, and the keyed block
-// would share its bytes with a second name.  Complexity: O(1), a move of three
+// The maker of a keyed block of the bytes of a block, for the mint of a holder
+// of its own key of foundation/core/KeyedMint.h: auto keyed =
+// mint_keyed(keyed_bytes_owner, std::move(block)).  The maker takes the block
+// by move: a named block would stay with the caller, and the keyed block would
+// share its bytes with a second name.  Complexity: O(1), a move of three
 // words.
 struct KeyedBytesOwner final {
     template <core::IsKeyBrand Brand>
@@ -1134,99 +1152,5 @@ struct KeyedBytesOwner final {
 };
 
 inline constexpr KeyedBytesOwner keyed_bytes_owner{};
-
-// The keyed frame door of some windows of a keyed block (the windows, the
-// loan key).  It gives the views as with_mut_windows of an AlignedBytes does,
-// and its tests and refusals are those of that door.  The key moves into the
-// door, and the door gives it back with the Result, also after a refused
-// window.  The body reaches no key of the brand of the block (the gate), so
-// no code inside the frame opens a second frame of the windows of the block.
-// Complexity: as with_mut_windows of an AlignedBytes.
-template <class T, class... Refused, std::size_t N, class Brand, class Body, ::foundation::brand::IsBrand Fresh>
-    requires(sizeof...(Refused) == 0)
-         && detail::KeyedWindowElement<T, N> && detail::KeyedListedWindowBody<Body, T, Brand, Fresh, N>
-[[nodiscard]] core::Record<
-    core::Result<detail::window_frame_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>,
-    core::LoanKey<Brand>>
-with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>&& key, core::FixedList<ByteWindow, N> const& windows,
-                 Body&& body) noexcept {
-    return {detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(),
-                                                   keyed_block_of_(core::AlignedBytesFrameKeyDoor::key_(), block),
-                                                   windows, static_cast<Body&&>(body)),
-            std::move(key)};
-}
-
-// The same door with a borrow of the key for the call: the key stays with the
-// caller, and the door gives the Result.
-template <class T, class... Refused, std::size_t N, class Brand, class Body, ::foundation::brand::IsBrand Fresh>
-    requires(sizeof...(Refused) == 0)
-         && detail::KeyedWindowElement<T, N> && detail::KeyedListedWindowBody<Body, T, Brand, Fresh, N>
-[[nodiscard]] core::Result<detail::window_frame_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
-with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>& /*key*/, core::FixedList<ByteWindow, N> const& windows,
-                 Body&& body) noexcept {
-    return detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(),
-                                                  keyed_block_of_(core::AlignedBytesFrameKeyDoor::key_(), block),
-                                                  windows, static_cast<Body&&>(body));
-}
-
-// The keyed frame door of a static count of windows (the windows, the loan
-// key): the door of the static count of an AlignedBytes, with the key moved in
-// and given back.
-template <class T, class... Refused, std::size_t N, class Brand, class Body, ::foundation::brand::IsBrand Fresh>
-    requires(sizeof...(Refused) == 0)
-         && detail::KeyedWindowElement<T, N> && detail::KeyedFixedWindowBody<Body, T, Brand, Fresh, N>
-[[nodiscard]] core::Record<
-    core::Result<detail::window_frame_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>,
-                 WindowRefusal>,
-    core::LoanKey<Brand>>
-with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>&& key, core::FixedArray<ByteWindow, N> const& windows,
-                 Body&& body) noexcept {
-    return {
-        detail::lend_tested_windows_<T, Fresh, 0>(core::AlignedBytesFrameKeyDoor::key_(),
-                                                  keyed_block_of_(core::AlignedBytesFrameKeyDoor::key_(), block).view(),
-                                                  windows, static_cast<Body&&>(body)),
-        std::move(key)};
-}
-
-// The same door with a borrow of the key for the call.
-template <class T, class... Refused, std::size_t N, class Brand, class Body, ::foundation::brand::IsBrand Fresh>
-    requires(sizeof...(Refused) == 0)
-         && detail::KeyedWindowElement<T, N> && detail::KeyedFixedWindowBody<Body, T, Brand, Fresh, N>
-[[nodiscard]] core::Result<
-    detail::window_frame_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>, WindowRefusal>
-with_mut_windows(KeyedBytes<Brand>& block, core::LoanKey<Brand>& /*key*/,
-                 core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept {
-    return detail::lend_tested_windows_<T, Fresh, 0>(
-        core::AlignedBytesFrameKeyDoor::key_(), keyed_block_of_(core::AlignedBytesFrameKeyDoor::key_(), block).view(),
-        windows, static_cast<Body&&>(body));
-}
-
-// A body of a keyed frame of windows that reaches a key of the brand of the
-// block binds to these overloads, so the refusal gives its reason.
-template <class T, class... Refused, std::size_t N, class Brand, class Key, class Body,
-          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && std::is_same_v<std::remove_cvref_t<Key>, core::LoanKey<Brand>>
-             && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
-             && (!core::ReachesNoLoanKey<Body, Brand>)
-void with_mut_windows(KeyedBytes<Brand>& block, Key&& key, core::FixedList<ByteWindow, N> const& windows, Body&& body) =
-    delete("a body of a keyed frame reaches a LoanKey of the brand of its block, so code in the body could open a "
-           "second frame of the windows: capture only what the body reads, and keep the key with the caller");
-template <class T, class... Refused, std::size_t N, class Brand, class Key, class Body,
-          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && std::is_same_v<std::remove_cvref_t<Key>, core::LoanKey<Brand>>
-             && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N> && (!core::ReachesNoLoanKey<Body, Brand>)
-void with_mut_windows(KeyedBytes<Brand>& block, Key&& key, core::FixedArray<ByteWindow, N> const& windows,
-                      Body&& body) =
-    delete("a body of a keyed frame reaches a LoanKey of the brand of its block, so code in the body could open a "
-           "second frame of the windows: capture only what the body reads, and keep the key with the caller");
-
-// A body of a keyed frame of windows that reaches no key of the brand and
-// holds a linear value by value binds to this overload, so the refusal gives
-// its reason.
-template <class T, class... Refused, class Brand, class Key, class Windows, class Body>
-    requires std::is_same_v<std::remove_cvref_t<Key>, core::LoanKey<Brand>> && core::ReachesNoLoanKey<Body, Brand>
-              && (!::foundation::linear::HoldsNoLinearValue<Body>)
-void with_mut_windows(KeyedBytes<Brand>& block, Key&& key, Windows const& windows,
-                      Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace foundation
