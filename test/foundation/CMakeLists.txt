@@ -5144,29 +5144,17 @@ foundation_neg_compile_test(neg_core_fixed_array_nested_element_door
   "the payload that the arm borrows can end while the arm holds its reference")
 # An array with no key opens no frame, also when the second frame comes
 # through a closure, a helper or a Ref that no rule reads.
-foundation_neg_compile_test(neg_core_fixed_array_nested_frame_door
-  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
-  "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
-foundation_neg_compile_test(neg_core_fixed_array_frame_in_nested_closure
-  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
-  "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
-foundation_neg_compile_test(neg_core_fixed_array_frame_in_closure_with_parameter
-  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
-  "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
-foundation_neg_compile_test(neg_core_fixed_array_frame_through_helper
-  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
-  "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
-foundation_neg_compile_test(neg_core_fixed_array_frame_through_ref
-  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
-  "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
-foundation_neg_compile_test(neg_core_fixed_array_write_each_of_two_frames
-  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
-  "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
+foreach(_second_frame nested_frame_door frame_in_nested_closure frame_in_closure_with_parameter
+        frame_through_helper frame_through_ref write_each_of_two_frames)
+  foundation_neg_compile_test(neg_core_fixed_array_${_second_frame}
+    "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::with_mut\\(this Owner&, Body&&\\) .with Body = .*. Owner = foundation::core::FixedArray<"
+    "an array with no key opens no frame, because another name of the array could open a second frame")
+endforeach()
 # An array with no key lends no element that a body writes, unless two threads
 # can write the element at the same time.
 foundation_neg_compile_test(neg_core_fixed_array_element_in_nested_closure
-  "use of deleted function .void foundation::core::FixedArray<T, N>::with_element\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
-  "a FixedArray with no key lends no element that a body writes, because another name of the array could lend")
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::with_element\\(this Owner&, foundation::core::Index<[A-Za-z]+>, Body&&\\) .with Body = .*. Owner = foundation::core::FixedArray<"
+  "an array with no key lends no element that a body writes, because another name of the array could lend")
 # The proof of the mint of a holder is private (foundation/core/KeyedMint.h).
 foundation_neg_compile_test(neg_core_keyed_mint_proof_private
   "static constexpr foundation::core::MintedBrand<Brand> foundation::core::KeyedMintFrameKeyDoor::proof_\\(\\) \\[with Brand = NamedBrand\\]. is private within this context"
@@ -5177,18 +5165,18 @@ foundation_neg_compile_test(neg_core_fixed_array_set_linear
   "no matching function for call to .foundation::core::FixedArray<.anonymous.::End, 2>::set\\("
   "DroppablePayload")
 foundation_neg_compile_test(neg_core_fixed_array_set_on_const
-  "passing .const foundation::core::FixedArray<int, 4>. as .this. argument discards qualifiers"
+  "binding reference of type .foundation::core::FixedArray<int, 4>&. to .const foundation::core::FixedArray<int, 4>. discards qualifiers"
   "neg_core_fixed_array_set_on_const\\.cpp:[0-9]+:[0-9]+: error")
 # The update door gives its body a copy of the element: the element copies,
 # the result of the body holds no borrow of the copy, the body stores none of
 # it outside, and the body writes the array through no name.  An element with
 # no nothrow assignment puts its copy back with no code of its own.
 foundation_neg_compile_test(neg_core_fixed_array_update_move_only
-  "use of deleted function .void foundation::core::FixedArray<T, N>::update\\(foundation::core::Index<Count>, Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::update\\(this Owner&, foundation::core::Index<[A-Za-z]+>, Body&&\\) .with Body = .*. Owner = foundation::core::FixedArray<"
   "update gives the body a copy of the element and moves the copy back")
 foreach(_update_in_slot ends moves)
   foundation_neg_compile_test(neg_core_fixed_array_update_${_update_in_slot}_in_slot
-    "use of deleted function .void foundation::core::FixedArray<T, N>::update\\(foundation::core::Index<Count>, Body&&\\) &"
+    "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::update\\(this Owner&, foundation::core::Index<[A-Za-z]+>, Body&&\\) .with Body = .*. Owner = foundation::core::FixedArray<"
     "update of an element with no nothrow assignment ends the element in its slot and starts the copy there")
 endforeach()
 foundation_neg_compile_test(neg_core_fixed_array_update_gives_reference
@@ -6652,13 +6640,13 @@ foundation_neg_compile_test(neg_core_fixed_heap_array_two_mutable_views
   "conversion from .View<const int,\\[\\.\\.\\.\\]>. to non-scalar type .View<int,\\[\\.\\.\\.\\]>. requested"
   "neg_core_fixed_heap_array_two_mutable_views\\.cpp:12:")
 foundation_neg_compile_test(neg_core_fixed_heap_array_nested_frame_door
-  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align>::with_mut\\(Body&&\\) &"
-  "a FixedHeapArray with no key opens no frame, because another name of the array could open a second frame")
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::with_mut\\(this Owner&, Body&&\\) .with Body = .*. Owner = foundation::core::FixedHeapArray<"
+  "an array with no key opens no frame, because another name of the array could open a second frame")
 foundation_neg_compile_test(neg_core_fixed_heap_array_element_written_with_no_key
-  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align>::with_element\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
-  "a FixedHeapArray with no key lends no element that a body writes, because another name of the array could lend")
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::with_element\\(this Owner&, foundation::core::Index<[A-Za-z]+>, Body&&\\) .with Body = .*. Owner = foundation::core::FixedHeapArray<"
+  "an array with no key lends no element that a body writes, because another name of the array could lend")
 foundation_neg_compile_test(neg_core_fixed_heap_array_update_ends_in_slot
-  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align>::update\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::update\\(this Owner&, foundation::core::Index<[A-Za-z]+>, Body&&\\) .with Body = .*. Owner = foundation::core::FixedHeapArray<"
   "update of an element with no nothrow assignment ends the element in its slot and starts the copy there")
 # The statement names_data_bytes of a class of the base: the gate of an erased
 # object (ReachesNoErasedObject of foundation/core/Frame.h) does not trust it

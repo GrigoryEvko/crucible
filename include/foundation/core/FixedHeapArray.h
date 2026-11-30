@@ -134,7 +134,8 @@ class FixedHeapArrayFrameKeyDoor final : ::foundation::NoObject<FixedHeapArrayFr
 template <class T, std::size_t N, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
           && DroppablePayload<T>
-class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] FixedHeapArray final {
+class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] FixedHeapArray final
+    : public FixedRunDoors<FixedHeapArray<T, N, Align>, T, N> {
     HeapArray<T, Align> storage_;
 
     // The first element.  The mint gives storage of N elements, and the array
@@ -192,6 +193,13 @@ public:
         return FixedHeapArrayCountDoor::held_run_<N>(array.first_());
     }
 
+    // The element at a proven index for the base, with the key of a frame, as
+    // for a FixedArray.
+    [[nodiscard]] friend constexpr T& frame_element_(detail::FrameKey const& /*key*/, FixedHeapArray& array,
+                                                     Index<N> index) noexcept {
+        return array.first_()[index.raw()];
+    }
+
     // The loop `for (T const& element : array)`.
     [[nodiscard]] constexpr ViewCursor<T const> begin() const& noexcept { return view().begin(); }
     [[nodiscard]] constexpr ViewCursor<T const> end() const& noexcept { return view().end(); }
@@ -211,118 +219,11 @@ public:
     T const& at(Index<N>) const&& = delete("an element of a temporary FixedHeapArray dangles at the end of the full "
                                            "expression");
 
-    // The value doors of one element and of the run, as a FixedArray gives
-    // them (foundation/core/Array.h): no body runs while a door writes, so no
-    // door takes a key.  A window copy always inlines, so an append of a ring
-    // costs no call.  Complexity: O(1) for one element, O(N) for the run, and
-    // O(source.size()) for a window.
-    void set(Index<N> index, T const& value) & noexcept
-        requires std::is_nothrow_copy_assignable_v<T>
-    {
-        first_()[index.raw()] = value;
-    }
-    void set(Index<N> index, T&& value) & noexcept
-        requires std::is_nothrow_move_assignable_v<T>
-    {
-        first_()[index.raw()] = static_cast<T&&>(value);
-    }
-    [[nodiscard]] T exchange(Index<N> index, T value) & noexcept
-        requires std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T>
-    {
-        T held = static_cast<T&&>(first_()[index.raw()]);
-        first_()[index.raw()] = static_cast<T&&>(value);
-        return held;
-    }
-    template <class Body>
-        requires UpdatableElement<T> && std::is_invocable_v<Body, T&> && HoldsNoBorrow<detail::body_result_t<Body, T&>>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
-    [[= ::foundation::linear::borrow_match{}]] auto
-        update(Index<N> index, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
-        detail::UpdateFrame<T> frame{first_()[index.raw()]};
-        return frame.run(static_cast<Body&&>(body));
-    }
-    template <class Body>
-        requires CopiedOutElement<T> && (!PutBackElement<T>)
-                  && std::is_invocable_v<Body, T&> && ::foundation::linear::HoldsNoLinearValue<Body>
-    void update(Index<N> index, Body&& body) & = delete(
-        "update of an element with no nothrow assignment ends the element in its slot and starts the copy there, so "
-        "the move and the end of the element run no code: give the element a nothrow assignment, or hold the array "
-        "in a holder Keyed (foundation/core/Keyed.h) and call with_element(index, body)");
-    void fill(T const& value) & noexcept
-        requires RegionCopyElement<T>
-    {
-        ::foundation::core::fill(FixedHeapArrayCountDoor::held_run_<N>(first_()), value);
-    }
-    CRUCIBLE_INLINE void copy_from(View<T const, N> source) & noexcept
-        requires RegionCopyElement<T>
-    {
-        ::foundation::core::copy(FixedHeapArrayCountDoor::held_run_<N>(first_()), source);
-    }
-    [[nodiscard]] CRUCIBLE_INLINE Result<Unit, LengthMismatch> copy_window(std::size_t start,
-                                                                           View<T const> source) & noexcept
-        requires RegionCopyElement<T>
-    {
-        return detail::copy_into_window_(FixedHeapArrayCountDoor::held_run_<N>(first_()), start, source);
-    }
-
-    // The frame door of one element: body gets the element at a proven index
-    // in place, for the time of the call, and the door gives the result of
-    // body, which holds no borrow.  A const array gives a const element.  An
-    // array gives an element that body writes only when two threads can write
-    // it at the same time, as a FixedArray does.  Complexity: O(1), and the
-    // cost of body.
-    template <class Body>
-        requires ::foundation::transfer::Synchronized<T> && std::is_invocable_v<Body, T&>
-              && HoldsNoBorrow<detail::body_result_t<Body, T&>> && ::foundation::linear::HoldsNoLinearValue<Body>
-              && StoresNoBorrowOutside<Body>
-    [[= ::foundation::linear::borrow_match{}]] constexpr auto
-        with_element(Index<N> index, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
-        return static_cast<Body&&>(body)(first_()[index.raw()]);
-    }
-    template <class Body>
-        requires ::foundation::transfer::Synchronized<T> && LinearElementBody<Body, T>
-    void with_element(Index<N> index, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <class Body>
-        requires(!::foundation::transfer::Synchronized<T>)
-                 && std::is_invocable_v<Body, T&> && (!std::is_invocable_v<Body, T const&>)
-    void with_element(Index<N> index, Body&& body) & = delete(
-        "a FixedHeapArray with no key lends no element that a body writes, because another name of the array could "
-        "lend the same element: call set, exchange or update(index, body), or hold the array in a holder Keyed "
-        "(foundation/core/Keyed.h) and call with_element(index, body)");
-    template <class Body>
-        requires std::is_invocable_v<Body, T const&> && HoldsNoBorrow<detail::body_result_t<Body, T const&>>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
-    [[= ::foundation::linear::borrow_match{}]] constexpr auto
-        with_element(Index<N> index, Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, T const&>) {
-        return static_cast<Body&&>(body)(first_()[index.raw()]);
-    }
-    template <class Body>
-        requires LinearElementBody<Body, T const>
-    void with_element(Index<N> index, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <class Body>
-    void with_element(Index<N> index, Body&& body) && =
-        delete("a frame door of a temporary FixedHeapArray lends an element that the full expression frees");
-    template <class Body>
-    void with_element(Index<N> index, Body&& body) const&& =
-        delete("a frame door of a temporary FixedHeapArray lends an element that the full expression frees");
-
-    // An array opens no frame of its own, so each body binds to this overload,
-    // and the refusal gives its reason.
-    template <class Body>
-    void with_mut(Body&& body) & = delete(
-        "a FixedHeapArray with no key opens no frame, because another name of the array could open a second frame of "
-        "the same run: call fill, copy_from or copy_window, or hold the array in a holder Keyed "
-        "(foundation/core/Keyed.h) and call with_mut(body)");
-
-    template <class Body>
-    void with_mut(Body&& body) const& = delete("a const FixedHeapArray lends no writer of its elements: read them "
-                                               "through view(), or take a FixedHeapArray that is not const");
-    template <class Body>
-    void with_mut(Body&& body) && =
-        delete("a frame door of a temporary FixedHeapArray lends elements that the full expression frees");
-    template <class Body>
-    void with_mut(Body&& body) const&& =
-        delete("a frame door of a temporary FixedHeapArray lends elements that the full expression frees");
+    // The value doors set, exchange, update, fill, copy_from and copy_window,
+    // the element door with_element, and the refused frame door with_mut come
+    // from the base FixedRunDoors of foundation/core/Array.h, as for a
+    // FixedArray.  Each door reads the run through frame_run_ above, and one
+    // element through frame_element_.
 };
 
 // The one door of a FixedHeapArray: N copies of fill at the alignment Align,

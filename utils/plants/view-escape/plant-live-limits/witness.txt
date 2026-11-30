@@ -17,7 +17,7 @@ compile limits src/limits.cpp
 flag limits -freflection
 exit limits fail
 finding limits view-escape stale-borrow src/limits.cpp:48:30 | borrow of items in view after an assignment of items
-finding limits view-escape stale-borrow src/limits.cpp:55:12 | borrow of pair in view after a call of foundation::core::FixedArray::set with pair
+finding limits view-escape stale-borrow src/limits.cpp:55:12 | borrow of pair in view after a call of foundation::core::FixedRunDoors::set with pair
 finding limits view-escape stale-borrow src/limits.cpp:61:12 | borrow of two in view after a call of planted::Two::replace_second with two
 finding limits view-escape stale-borrow src/limits.cpp:69:12 | borrow of first in view after a call of planted::swap_owners with first
 finding limits view-escape stale-borrow src/limits.cpp:75:12 | borrow of list in view after a call of foundation::core::FixedList::exchange with list
@@ -29,7 +29,7 @@ finding limits view-escape stale-borrow src/limits.cpp:119:24 | borrow of items 
 finding limits view-escape stale-borrow src/limits.cpp:145:39 | borrow of items in an argument of the call after a call of planted::move_on_and_capture_a_count with items, which moves an owner of the borrow
 finding limits view-escape stale-borrow src/limits.cpp:165:33 | borrow of two.items in an argument of the call after a call of planted::lend_the_other_member with two, which lends the object to a closure under a unique borrow
 error limits src/limits.cpp:48 | this use reads a borrow of items in view after an assignment of items
-error limits src/limits.cpp:55 | this use reads a borrow of pair in view after a call of foundation::core::FixedArray::set with pair
+error limits src/limits.cpp:55 | this use reads a borrow of pair in view after a call of foundation::core::FixedRunDoors::set with pair
 error limits src/limits.cpp:61 | this use reads a borrow of two in view after a call of planted::Two::replace_second with two
 error limits src/limits.cpp:69 | this use reads a borrow of first in view after a call of planted::swap_owners with first
 error limits src/limits.cpp:75 | this use reads a borrow of list in view after a call of foundation::core::FixedList::exchange with list

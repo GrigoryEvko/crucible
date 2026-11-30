@@ -32,6 +32,12 @@ static_assert(sizeof(FixedArray<Record, 3>) == 3 * sizeof(Record));
 static_assert(std::is_trivially_copyable_v<FixedArray<std::uint64_t, 2>>);
 static_assert(std::is_trivially_destructible_v<FixedArray<Record, 3>>);
 static_assert(FixedArray<int, 7>::size() == 7);
+// The empty base of the doors keeps the bytes of an array of plain elements
+// its whole value: each bit is a value bit, and the walks of the base read
+// the array as plain.  An array of arrays keeps the size of its elements.
+static_assert(std::has_unique_object_representations_v<FixedArray<std::byte, 72>>);
+static_assert(BitValid<FixedArray<std::uint64_t, 4>> && DecodableFrom<FixedArray<std::byte, 8>, std::uint64_t>);
+static_assert(sizeof(FixedArray<FixedArray<std::uint64_t, 4>, 4>) == 16 * sizeof(std::uint64_t));
 
 // An array has the layout and the alignment of its elements, so a class
 // with a fixed layout can hold one, and an alignment specifier on an

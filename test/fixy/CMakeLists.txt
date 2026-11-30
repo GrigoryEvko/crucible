@@ -8169,8 +8169,8 @@ fixy_test(test_concurrent_parallel_pointwise test_concurrent_parallel_pointwise.
           parallel_pointwise_unit_multiply_add_float.cpp parallel_pointwise_unit_multiply_add_double.cpp)
 # Two frames of one array would give a parallel walk two brands over one run.
 fixy_neg_compile_test(neg_parallel_pointwise_of_two_frames_of_one_array
-  "use of deleted function .void foundation::core::FixedArray<T, N>::with_mut\\(Body&&\\) &"
-  "a FixedArray with no key opens no frame, because another name of the array could open a second frame")
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::with_mut\\(this Owner&, Body&&\\) .with Body = .*. Owner = foundation::core::FixedArray<"
+  "an array with no key opens no frame, because another name of the array could open a second frame")
 
 # The old name of a moved ViewMut names no run, so no door that trusts two
 # brands gets one run two times: the copy, write_each, the pointwise walk, and
