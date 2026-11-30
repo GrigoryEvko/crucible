@@ -1,0 +1,11 @@
+# A local whose initializer or assignment holds a constant that a fold of a
+# different local gave reads no original of that fold (the folds of
+# linear.cpp), so the token of each of the three functions has one consume.
+# The front end shares the node of the constant 2 between these uses.  A token
+# that a function moves two times is the finding double-consume (58).
+
+compile folds src/folds.cpp must-consume=on
+flag folds -freflection
+exit folds pass
+judge folds
+finding folds must-consume double-consume src/folds.cpp:58:9 | planted::moved_twice: token (planted::Token)

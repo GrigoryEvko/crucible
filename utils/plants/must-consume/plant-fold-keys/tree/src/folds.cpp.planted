@@ -1,0 +1,61 @@
+// The front end folds an initializer with a constant value to that constant,
+// and it shares the node of a small integer between each use of the value
+// (the folds of linear.cpp).  The first local of each function folds to the
+// constant 2, and the original of its fold consumes the token.  The next
+// locals hold the same constant by an initializer, an assignment, a sum of two
+// constants or a braced initializer.  The rule reads the original of the fold
+// only at the first local, so the token has one consume.  A token that a
+// function moves two times is the known second consume.
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+};
+
+// A door that ends its token and gives a constant.
+[[= ::foundation::linear::drop_door{}]] constexpr int count_of(Token token) noexcept {
+    static_cast<void>(token);
+    return 2;
+}
+
+void sink(Token token) noexcept;
+
+void counted_then_initialized() {
+    Token token{};
+    int const counted = count_of(static_cast<Token&&>(token));
+    int const plain = 2;
+    static_cast<void>(counted);
+    static_cast<void>(plain);
+}
+
+void counted_then_assigned() {
+    Token token{};
+    int const counted = count_of(static_cast<Token&&>(token));
+    int plain = 0;
+    plain = 2;
+    static_cast<void>(counted);
+    static_cast<void>(plain);
+}
+
+void counted_then_summed() {
+    Token token{};
+    int const counted = count_of(static_cast<Token&&>(token));
+    int const plain = 1 + 1;
+    int const braced{2};
+    static_cast<void>(counted);
+    static_cast<void>(plain);
+    static_cast<void>(braced);
+}
+
+void moved_twice() {
+    Token token{};
+    sink(static_cast<Token&&>(token));
+    sink(static_cast<Token&&>(token));
+}
+
+}  // namespace planted

@@ -99,7 +99,10 @@
 //     removes the consume from the tree.  The fifth patch of GCC
 //     (utils/toolchain/gcc/patches/0005-*.patch) gives the event
 //     PLUGIN_FOLDED_INITIALIZER with the initializer before the fold, and the
-//     rule reads that tree in place of the folded tree.  The front end also
+//     rule reads that tree in place of the folded tree.  The front end shares
+//     the node of a scalar constant between each use of its value, so a
+//     folded constant gives the original only for its own object, a local of
+//     the function (is_fold_of_function).  The front end also
 //     replaces a trivial assignment of an empty class with its source, and the
 //     event PLUGIN_EMPTY_CLASS_ASSIGNMENT gives the target of the assignment.
 //     A source with a side effect stays in the tree, and the rule finds the
@@ -824,6 +827,15 @@ struct FoldEntry {
 };
 
 std::unordered_map<tree, std::vector<FoldEntry>> folded_initializers;
+
+// True when a reader of the folds of FUNCTION takes ENTRY of the folded tree
+// NODE.  The front end shares the node of a constant between each use of its
+// value, so a constant takes only an entry whose object is a local of
+// FUNCTION, and no entry of a different initializer or function.
+bool is_fold_of_function(const FoldEntry& entry, tree node, tree function) {
+    return !CONSTANT_CLASS_P(node)
+        || (entry.object != NULL_TREE && VAR_P(entry.object) && DECL_CONTEXT(entry.object) == function);
+}
 
 struct EmptyAssignment {
     tree target = NULL_TREE;
@@ -1968,6 +1980,7 @@ constexpr int kLoopPasses = 6;
 // body and of the originals of its folds, and each statement that can own the
 // move of a dropped element.
 struct PresenceWalk {
+    tree function = NULL_TREE;
     hash_set<tree> visited;
     std::vector<tree> statements;
 };
@@ -1986,6 +1999,9 @@ tree walk_presence(tree* node_pointer, int* walk_subtrees, void* data) {
     auto found = folded_initializers.find(node);
     if (found != folded_initializers.end()) {
         for (const FoldEntry& entry : found->second) {
+            if (!is_fold_of_function(entry, node, walk.function)) {
+                continue;
+            }
             tree original = entry.original;
             cp_walk_tree(&original, walk_presence, data, &walk.visited);
         }
@@ -2236,6 +2252,7 @@ private:
             return;
         }
         PresenceWalk walk;
+        walk.function = function_;
         tree body = DECL_SAVED_TREE(function_);
         cp_walk_tree(&body, walk_presence, &walk, &walk.visited);
         for (const ElementFold& fold : folds) {
@@ -2777,7 +2794,8 @@ private:
 
     // The initializer before the fold of NODE, or NODE (the folds).  OBJECT is
     // the object that NODE initializes, or null.  An entry of that object comes
-    // first.
+    // first.  A constant is a node that each use of its value shares, so it
+    // takes only an entry of OBJECT.
     tree unfolded(tree node, tree object) const {
         if (node == NULL_TREE) {
             return node;
@@ -2786,12 +2804,15 @@ private:
         if (found == folded_initializers.end() || found->second.empty()) {
             return node;
         }
-        tree original = found->second.front().original;
+        tree original = CONSTANT_CLASS_P(node) ? node : found->second.front().original;
         for (const FoldEntry& entry : found->second) {
             if (object != NULL_TREE && entry.object == object) {
                 original = entry.original;
                 break;
             }
+        }
+        if (original == node) {
+            return node;
         }
         if (std::find(open_originals_.begin(), open_originals_.end(), original) != open_originals_.end()) {
             return node;
@@ -7115,9 +7136,10 @@ bool names_linear(tree original) {
         || unread_parts != first_unread;
 }
 
-// The callback of cp_walk_tree that finds a folded tree whose original names a
-// linear value, or the source of an empty assignment.
-tree find_linear_fold(tree* node, int* walk_subtrees, void*) {
+// The callback of cp_walk_tree that finds a folded tree of the function FUNCTION
+// (the data) whose original names a linear value, or the source of an empty
+// assignment.
+tree find_linear_fold(tree* node, int* walk_subtrees, void* function) {
     if (TYPE_P(*node)) {
         *walk_subtrees = 0;
         return NULL_TREE;
@@ -7125,7 +7147,7 @@ tree find_linear_fold(tree* node, int* walk_subtrees, void*) {
     auto const folded = folded_initializers.find(*node);
     if (folded != folded_initializers.end()) {
         for (const FoldEntry& entry : folded->second) {
-            if (names_linear(entry.original)) {
+            if (is_fold_of_function(entry, *node, static_cast<tree>(function)) && names_linear(entry.original)) {
                 return *node;
             }
         }
@@ -7150,7 +7172,7 @@ bool has_linear_folds(tree function) {
         }
     }
     tree body = DECL_SAVED_TREE(function);
-    return cp_walk_tree_without_duplicates(&body, find_linear_fold, nullptr) != NULL_TREE;
+    return cp_walk_tree_without_duplicates(&body, find_linear_fold, function) != NULL_TREE;
 }
 
 // Keeps the folds of the body of FUNCTION with its copy: the folded trees by
@@ -7180,7 +7202,9 @@ void keep_folds(tree function, BodyCopy& copy) {
         auto const folded = folded_initializers.find(node);
         if (folded != folded_initializers.end()) {
             for (const FoldEntry& entry : folded->second) {
-                folds.initializers[twin].push_back(FoldEntry{entry.object, copy_of(entry.original)});
+                if (is_fold_of_function(entry, node, function)) {
+                    folds.initializers[twin].push_back(FoldEntry{entry.object, copy_of(entry.original)});
+                }
             }
         }
         auto const source = empty_assignment_of_source.find(node);
