@@ -1,5 +1,5 @@
 // Uses that the walk reads.  Each walked name claims the name that the parser
-// gives for it (owner.cpp, THE FOLDED NAMES), so each use keeps the one
+// gives for it (owner.cpp, the folded names), so each use keeps the one
 // finding of the walk and gets no second finding.
 
 #include <array>

@@ -1,7 +1,7 @@
 // Reflections and splices of library entities.  A reflection of a namespace
 // names the namespace.  A splice of a library entity is a use of the entity,
 // also when the front end folds it and the source spells no name of it
-// (owner.cpp, THE FOLDED NAMES).
+// (owner.cpp, the folded names).
 
 #include <fixy/Find.h>
 

@@ -1,5 +1,5 @@
 # A member call that depends on a template parameter is a finding at the
-# member, from the event of the instantiation (owner.cpp, THE FOLDED NAMES):
+# member, from the event of the instantiation (owner.cpp, the folded names):
 # the function template on line 20 and the generic lambda on line 30.  The
 # instantiation of count_of with the class Counter of the tree on line 32 gives
 # no finding on line 25.

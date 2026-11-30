@@ -1,6 +1,6 @@
 // Names that the front end folds while it parses.  The walk of a body sees no
-// name in them, and the event of the parser gives each one (owner.cpp, THE
-// FOLDED NAMES).  Each name of a library entity has one finding.
+// name in them, and the event of the parser gives each one (owner.cpp, the
+// folded names).  Each name of a library entity has one finding.
 
 #include <array>
 #include <atomic>

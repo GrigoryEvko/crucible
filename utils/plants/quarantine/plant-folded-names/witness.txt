@@ -1,5 +1,5 @@
 # Each name of a library entity that the front end folds while it parses is a
-# finding, from the event of the parser (owner.cpp, THE FOLDED NAMES): a
+# finding, from the event of the parser (owner.cpp, the folded names): a
 # constant initializer, an alignof, a noexcept, a type trait, a
 # requires-expression, a static_assert, a template argument, an enumerator, a
 # case label, a bit-field width, an array bound, a noexcept specifier, a
