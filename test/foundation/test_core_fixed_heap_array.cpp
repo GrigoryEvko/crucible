@@ -53,37 +53,6 @@ void test_fill_and_reads() {
     CRUCIBLE_FATAL_INVARIANT(numbers.view().size() == 1000);
 }
 
-// The element door of a keyed array writes one element in place, and the frame
-// door writes the run in place: the run of the body lies at the elements of
-// the array.  The door of a const array reads.
-void test_doors_write_in_place() {
-    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    auto [words, key] = ::foundation::core::mint_keyed_owner(
-        ::foundation::core::fixed_heap_array_owner<std::uint64_t, 4>, alloc, std::uint64_t{1});
-    int const steps = words.with_element(key, index<2>(), [](std::uint64_t& word) noexcept {
-        word |= 16;
-        return 1;
-    });
-    auto const& read = words;
-    std::uint64_t const third = read.with_element(index<2>(), [](std::uint64_t const& word) noexcept { return word; });
-    CRUCIBLE_FATAL_INVARIANT(steps == 1 && third == 17);
-
-    ::foundation::core::View<std::uint64_t const, 4> const elements = words.view();
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a View from before the frame compares its address with the run of the frame")
-    bool const is_in_place = words.with_mut(key, [elements](auto run) noexcept {
-        static_assert(decltype(run)::extent == 4);
-        std::uint64_t next = 10;
-        for (std::uint64_t& word : run) {
-            word = next++;
-        }
-        return ::foundation::core::offset_of(elements, ::foundation::core::View<std::uint64_t const>{run.view()})
-            .is_some();
-    });
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-    CRUCIBLE_FATAL_INVARIANT(is_in_place);
-    CRUCIBLE_FATAL_INVARIANT(words.at(index<0>()) == 10 && words.at(index<3>()) == 13);
-}
-
 // The doors of a holder of a FixedHeapArray write in place: the element of the
 // element door and the run of the frame door lie at the elements that the read
 // door lends.  No View of a holder lives outside its read door, so the test
@@ -153,51 +122,6 @@ void test_value_doors() {
     CRUCIBLE_FATAL_INVARIANT(doubled == 48 && words.at(index<5>()) == 24 && words.at(index<4>()) == 8);
 }
 
-// The maker of a keyed heap array gives an array of the copies of a value and
-// the key of the brand of the mint.
-void test_keyed_maker() {
-    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    auto [words, key] = ::foundation::core::mint_keyed_owner(
-        ::foundation::core::fixed_heap_array_owner<std::uint64_t, 5>, alloc, std::uint64_t{3});
-    std::uint64_t const total = words.with_mut(key, [](auto run) noexcept {
-        std::uint64_t sum = 0;
-        for (std::uint64_t& word : run) {
-            sum += word;
-            word = sum;
-        }
-        return sum;
-    });
-    CRUCIBLE_FATAL_INVARIANT(total == 15 && words.at(index<0>()) == 3 && words.at(index<4>()) == 15);
-}
-
-// A keyed array opens its frames with the key of its brand: by move, and by a
-// borrow of the key.  The key comes from the mint of a keyed FixedArray, which
-// gives a key of the brand of its call site, and the heap array takes that
-// brand.  The writes are in place, and the key comes back from each door.
-void test_keyed_doors() {
-    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    auto [paired, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 1>);
-    using Brand = typename decltype(key)::brand_type;
-    FixedHeapArray<std::uint64_t, 4, alignof(std::uint64_t), Brand> words =
-        mint_fixed_heap_array<std::uint64_t, 4, alignof(std::uint64_t), Brand>(alloc, std::uint64_t{1});
-    key = words.with_mut(std::move(key), [](auto run) noexcept {
-        for (std::uint64_t& word : run) {
-            word = 5;
-        }
-    });
-    key = words.with_element(std::move(key), index<1>(), [](std::uint64_t& word) noexcept { word = 6; });
-    std::uint64_t const second = words.with_element(key, index<1>(), [](std::uint64_t& word) noexcept { return word; });
-    std::uint64_t const total = words.with_mut(key, [](auto run) noexcept {
-        std::uint64_t sum = 0;
-        for (std::uint64_t const& word : run) {
-            sum += word;
-        }
-        return sum;
-    });
-    CRUCIBLE_FATAL_INVARIANT(second == 6 && total == 21);
-    CRUCIBLE_FATAL_INVARIANT(words.at(index<0>()) == 5 && paired.at(index<0>()) == 0);
-}
-
 // The storage of the array has the alignment Align.
 void test_alignment() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
@@ -245,12 +169,9 @@ void test_large_ring() {
 
 int main() {
     test_fill_and_reads();
-    test_doors_write_in_place();
     test_holder_doors_write_in_place();
     test_element_door_with_no_key();
     test_value_doors();
-    test_keyed_maker();
-    test_keyed_doors();
     test_alignment();
     test_destruction_counts();
     test_large_ring();

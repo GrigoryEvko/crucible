@@ -1,19 +1,17 @@
-// The compile cost of the keyed frame door with_mut of a FixedArray, against a
-// raw loop on a C array of the same elements, and the cost of a nest of the
-// frame doors of keyed holders.  check_door_cost.py compiles this unit with
-// the flags of the Scan check of foundation/core/Scan.h, and gives
-// DOOR_COST_FORM the name of one of the writers below.  With DOOR_COST_COUNT
-// 32, the unit instantiates the writer for 32 seeds, so each door gets a body
-// of its own and a fresh brand of its own, as each instantiated call of a door
-// does.
+// The compile cost of the frame door with_mut of a holder Keyed of a
+// FixedArray, against a raw loop on a C array of the same elements, and the
+// cost of a nest of the frame doors of holders.  check_door_cost.py compiles
+// this unit with the flags of the Scan check of foundation/core/Scan.h, and
+// gives DOOR_COST_FORM the name of one of the writers below.  With
+// DOOR_COST_COUNT 32, the unit instantiates the writer for 32 seeds, so each
+// door gets a body of its own and a fresh brand of its own, as each
+// instantiated call of a door does.
 //
 //   RawWriter      a loop on a C array writes each element: the floor
-//   DoorWriter     the body of with_mut writes each element of its run
 //   RawSummer      the loop of RawWriter, which gives a small class
-//   DoorSummer     the body of DoorWriter, which gives the same class
 //   HolderWriter   the body of with_mut of a holder Keyed writes each element
 //   HolderSummer   the body of HolderWriter, which gives the class of the
-//                  summers
+//                  raw summer
 //   HolderNest     four frames of four holders, one in the body of the other,
 //                  and the innermost body writes each element
 //
@@ -37,11 +35,6 @@
 #include <cstdint>
 
 namespace door_cost {
-
-// The brand of the keyed array of the doors.
-struct WordsBrand final {};
-using Words = ::foundation::core::FixedArray<std::uint64_t, 16, WordsBrand>;
-using WordsKey = ::foundation::core::LoanKey<WordsBrand>;
 
 // The result of a summer: a plain value that leaves the frame.
 struct Sum final {
@@ -78,32 +71,6 @@ struct RawSummer final {
 };
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-template <std::uint64_t Seed>
-struct DoorWriter final {
-    static void write(Words& words, WordsKey& key) noexcept {
-        words.with_mut(key, [](auto run) noexcept {
-            for (std::uint64_t& word : run) {
-                word = Seed;
-            }
-        });
-    }
-};
-
-template <std::uint64_t Seed>
-struct DoorSummer final {
-    static Sum write(Words& words, WordsKey& key) noexcept {
-        return words.with_mut(key, [](auto run) noexcept {
-            Sum sum{};
-            for (std::uint64_t& word : run) {
-                word = Seed;
-                sum.written += word;
-                sum.count += 1;
-            }
-            return sum;
-        });
-    }
-};
 
 // The brands of the four holders of the nest.  Each holder is a class of its
 // own, so a body of the frame of one holder can open the frame of the next.

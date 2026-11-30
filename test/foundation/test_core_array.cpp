@@ -597,44 +597,6 @@ void test_erase_brand_keeps_the_run() {
     CRUCIBLE_TEST_ASSERT(kTest, second.read(index<0>()) == 5);
 }
 
-// get gives a Ref of the element below the count, and no value at or past
-// the count, for a View of each extent and for a FixedArray.
-void test_get_reads_below_the_count() {
-    auto [numbers, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 4>,
-                                                               FixedArray<int, 4>{4, 8, 15, 16});
-    auto const& fixed = numbers;
-    numbers.with_mut(key, [](auto run) noexcept {
-        View<int const> const elements = run.view();
-        CRUCIBLE_TEST_ASSERT(kTest, *elements.get(2).expect("the position is below the count") == 15);
-        CRUCIBLE_TEST_ASSERT(kTest, elements.get(4).is_none());
-        CRUCIBLE_TEST_ASSERT(kTest, elements.get(~std::size_t{0}).is_none());
-        auto first = run.get_mut(0).expect("the position is below the count");
-        *first = 5;
-    });
-    CRUCIBLE_TEST_ASSERT(kTest, numbers.at(index<0>()) == 5);
-
-    View<int const, 4> const fixed_view = fixed.view();
-    CRUCIBLE_TEST_ASSERT(kTest, *fixed_view.get(3).expect("the position is below the count") == 16);
-    CRUCIBLE_TEST_ASSERT(kTest, fixed_view.get(4).is_none());
-
-    numbers.with_mut(key, [](auto run) noexcept {
-        auto second = run.get_mut(1).expect("the position is below the count");
-        *second = 9;
-    });
-    CRUCIBLE_TEST_ASSERT(kTest, numbers.at(index<1>()) == 9);
-    CRUCIBLE_TEST_ASSERT(kTest, *fixed.get(1).expect("the position is below the count") == 9);
-    CRUCIBLE_TEST_ASSERT(kTest, fixed.get(4).is_none());
-
-    // A Ref from get reaches the element of the array.  Each call of get has
-    // a fresh brand, and same_object accepts two brands.
-    auto const third = numbers.get(2).expect("the position is below the count");
-    CRUCIBLE_TEST_ASSERT(
-        kTest, ::foundation::core::same_object(third, numbers.get(2).expect("the position is below the count")));
-
-    View<int const> const empty{};
-    CRUCIBLE_TEST_ASSERT(kTest, empty.get(0).is_none());
-}
-
 // get gives a Ref of the element below the count, and no value at or past the
 // count, for the View and the ViewMut of the frame of a holder, for the View
 // of its read door, and for a FixedArray.  The holder keeps the writes of each
@@ -754,7 +716,6 @@ int main() {
     test_fixed_array_view_fill_and_copy();
     test_prefix_up_to_is_total();
     test_erase_brand_keeps_the_run();
-    test_get_reads_below_the_count();
     test_get_reads_below_the_count_in_a_holder();
     test_fixed_array_of_a_type_with_no_default();
     test_fixed_array_view_of_a_static_is_constant();

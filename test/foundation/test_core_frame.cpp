@@ -89,92 +89,6 @@ struct Counted final {
     }
 };
 
-// A keyed FixedArray of initial values lends its run in place.  The body
-// writes the elements of the array itself, and a body that gives a value
-// gives it alone.  The door copies no element: the address of the first
-// element in the body is the address of the first element of the array.
-void test_fixed_array() {
-    auto [array, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 4>,
-                                                             FixedArray<int, 4>{1, 2, 3, 4});
-    array.with_mut(key, [](auto out) noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, out.size() == 4);
-        for (int& element : out) {
-            element *= 10;
-        }
-    });
-    CRUCIBLE_TEST_ASSERT(kTest, sum_of(array) == 100);
-    int const total = array.with_mut(key, [](auto out) noexcept { return sum_of(out); });
-    CRUCIBLE_TEST_ASSERT(kTest, total == 100 && sum_of(array) == 100);
-    View<int const, 4> const elements = array.view();
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a View from before the frame compares its address with the run of the frame")
-    bool const is_in_place = array.with_mut(
-        key, [elements](auto out) noexcept { return offset_of(elements, View<int const>{out.view()}).is_some(); });
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-    CRUCIBLE_TEST_ASSERT(kTest, is_in_place);
-}
-
-// A keyed FixedArray lends its run in place with its key.  The key moves into
-// the door and comes back, alone for a body that gives void and after the
-// result in a Record for a body that gives a value.  The borrow form keeps the
-// key with the caller.  The element door writes one element.  The door copies
-// no element, and a copy between the frames of two keyed arrays of two mints
-// takes the memcpy of the alias proof.
-void test_keyed_array() {
-    auto [array, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 4>);
-    key = array.with_mut(std::move(key), [](auto out) noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, out.size() == 4);
-        int next = 1;
-        for (int& element : out) {
-            element = next;
-            ++next;
-        }
-    });
-    CRUCIBLE_TEST_ASSERT(kTest, sum_of(array) == 10);
-    auto [total, back] = array.with_mut(std::move(key), [](auto out) noexcept { return sum_of(out); });
-    CRUCIBLE_TEST_ASSERT(kTest, total == 10);
-    int const lent_total = array.with_mut(back, [](auto out) noexcept { return sum_of(out); });
-    CRUCIBLE_TEST_ASSERT(kTest, lent_total == 10);
-    View<int const, 4> const elements = array.view();
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a View from before the frame compares its address with the run of the frame")
-    bool const is_in_place = array.with_mut(
-        back, [elements](auto out) noexcept { return offset_of(elements, View<int const>{out.view()}).is_some(); });
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-    CRUCIBLE_TEST_ASSERT(kTest, is_in_place);
-
-    back = array.with_element(std::move(back), ::foundation::core::index<2>(),
-                              [](int& element) noexcept { element = 30; });
-    int const third = array.with_element(back, ::foundation::core::index<2>(), [](int& element) noexcept {
-        element += 1;
-        return element;
-    });
-    CRUCIBLE_TEST_ASSERT(kTest, third == 31 && array.at(::foundation::core::index<2>()) == 31);
-
-    // A keyed array copies its elements out with no key, and it moves only as a
-    // read of its elements.  It takes no assignment, also from its own type.
-    auto const copied = array;
-    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(copied.view(), array.view()));
-    static_assert(!std::is_copy_assignable_v<decltype(array)> && !std::is_move_assignable_v<decltype(array)>);
-    static_assert(std::is_trivially_move_constructible_v<decltype(array)>);
-
-    // The maker copies the elements of a plain array.
-    auto [listed, listed_key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 3>,
-                                                                     ::foundation::core::FixedArray<int, 3>{7, 8, 9});
-    int const listed_sum = listed.with_mut(listed_key, [](auto out) noexcept { return sum_of(out); });
-    CRUCIBLE_TEST_ASSERT(kTest, listed_sum == 24);
-
-    auto [target, target_key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 4>);
-    auto& lent_key = target_key;
-    auto& lent_target = target;
-    array.with_mut(back, [&lent_target, &lent_key](auto source_view) noexcept {
-        lent_target.with_mut(lent_key, [&source_view](auto target_view) noexcept {
-            static_assert(
-                ::foundation::core::DisjointInput<decltype(source_view), typename decltype(target_view)::brand_type>);
-            ::foundation::core::copy(std::move(target_view), source_view).expect("the two runs have one count");
-        });
-    });
-    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(target.view(), array.view()));
-}
-
 // A holder of a FixedArray of initial values lends its run in place.  The body
 // writes the elements of the array itself, and a body that gives a value gives
 // it alone.  The door copies no element: the address of the first element in
@@ -1079,8 +993,6 @@ int main() {
         return sum_of(out);
     });
     CRUCIBLE_TEST_ASSERT(kTest, pair_total == 7 && calls == 1);
-    test_fixed_array();
-    test_keyed_array();
     test_fixed_array_holder();
     test_heap_array();
     test_masked_array();

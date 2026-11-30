@@ -596,11 +596,6 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe("fixed_array_at", "at of a FixedArray with an Index is the load of the raw subscript, with no bounds test"),
     Probe(
-        "fixed_array_with_element",
-        "with_element of a keyed FixedArray with an Index is the or of the raw subscript into its element, with no "
-        "bounds test and no call of the body: a key is empty",
-    ),
-    Probe(
         "heap_array_with_element",
         "with_element of a holder Keyed of a HeapArray adds one compare of the position with the count and one "
         "branch to the fatal exit to the or of the raw subscript, with no call of the arm: the door takes no key",
@@ -632,43 +627,12 @@ PROBES: tuple[Probe, ...] = (
         calls=("memmove",),
     ),
     Probe(
-        "keyed_array_frame_pop",
-        "a copy into two FixedArrays through their keyed frame doors, with a borrow of each key, is the two copies of "
-        "the raw form, with no copy of an element into a frame: a key is empty, and the doors lend the runs in place.  "
-        "At -O2 and -O3 the family side moves its three arguments into the registers of the call in two more movs",
-        calls=("memmove",),
-        longer=2,
-    ),
-    Probe(
         "keyed_holder_frame_pop",
         "a copy into two FixedArrays through the frame doors of their holders Keyed is the two copies of the raw "
         "form, with no copy of an element into a frame: no door takes a key, the key of a holder is an empty member, "
         "and the doors lend the runs in place.  At -O2 and -O3 the family side stores the pointers of its two source "
-        "views on the stack in two more movs, which the pair keyed_array_frame_pop of the class form does not have",
+        "views on the stack in two more movs",
         longer=2,
-    ),
-    Probe(
-        "keyed_frame_copy",
-        "a copy between the frames of two keyed arrays is the memcpy of the raw form: the two frames have two brands, "
-        "so the alias proof keeps the memcpy.  The test of a run that its view gave up folds away, because each frame "
-        "names an array",
-    ),
-    Probe(
-        "keyed_frame_write_each",
-        "write_each between the frames of two keyed arrays is the loop of the restrict pointers of the raw form: the "
-        "two brands keep the restrict loop.  The test of a run that its view gave up folds away, because each frame "
-        "names an array",
-    ),
-    Probe(
-        "keyed_frame_update_each",
-        "update_each between the frames of two keyed arrays is the loop of the plain pointers of the raw form: the door "
-        "gives write_each a View of its own output, so the loop reads the output at a position before it writes there",
-    ),
-    Probe(
-        "keyed_heap_array_frame_copy",
-        "a copy into a keyed FixedHeapArray through its keyed frame door with a borrow of the key is the load of the "
-        "pointer and the copy of the raw form: a key is empty, and the door lends the run in place",
-        calls=("memmove",),
     ),
     Probe(
         "keyed_holder_with_element",

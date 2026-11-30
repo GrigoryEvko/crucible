@@ -11,7 +11,6 @@
 #include <foundation/Linear.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
-#include <foundation/core/KeyedMint.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Strided.h>
 
@@ -386,16 +385,6 @@ void read_a_borrow_of_the_region() {
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
-// The keyed owner whose frame lends the run of the region.
-void read_the_keyed_owner_of_the_region() {
-    auto [array, array_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<Word, kCount>);
-    array.with_mut(array_key, [&owner = std::as_const(array)](auto lent) noexcept {
-        static_cast<void>(::fixy::with_region<Written>(std::move(lent), [&owner](auto region) noexcept {
-            return read_beside_the_shards(std::move(region), owner);
-        }));
-    });
-}
-
 // A strided view of every second element of the region.
 void read_a_strided_view_of_the_region() {
     HeapArray<Word> items = count_from(0);
@@ -442,7 +431,6 @@ void test_inputs_that_share_the_region() {
     ::fixy::check::expect_dies(kTest, read_the_owner_of_the_region, kSharedFirst);
     ::fixy::check::expect_dies(kTest, read_the_last_element_of_the_region, kSharedFirst);
     ::fixy::check::expect_dies(kTest, read_a_borrow_of_the_region, kSharedFirst);
-    ::fixy::check::expect_dies(kTest, read_the_keyed_owner_of_the_region, kSharedFirst);
     ::fixy::check::expect_dies(kTest, read_a_strided_view_of_the_region, kSharedFirst);
     CRUCIBLE_TEST_ASSERT(kTest, reads_nothing_through_the_old_name());
 }

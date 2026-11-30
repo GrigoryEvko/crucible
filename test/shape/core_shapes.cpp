@@ -395,18 +395,8 @@ struct ShapeRunBrand final {};
     return array.at(position);
 }
 
-// The brand of the keyed array of the element probe.
+// The brand of the holder of the element probes.
 struct ShapeElementBrand final {};
-
-// The or of a bit into one word of a keyed FixedArray through the element
-// door.  A key is an empty class with a trivial move, so it takes no register
-// as an argument.
-[[gnu::used]] void
-fixed_array_with_element(::foundation::core::FixedArray<std::uint64_t, 128, ShapeElementBrand>& words,
-                         ::foundation::core::LoanKey<ShapeElementBrand> key, fixy::Index<128> position,
-                         std::uint64_t bit) noexcept {
-    words.with_element(key, position, [bit](std::uint64_t& word) noexcept { word |= bit; });
-}
 
 // The or of a bit into one element of a HeapArray through the element door of
 // its holder Keyed, which is the one door that writes a plain element of a
@@ -458,32 +448,11 @@ struct ShapeBatch final {
     batch.halves.copy_from(halves);
 }
 
-// The brands of the keyed arrays of the probes, one for each array.
+// The brands of the holders of the probes, one for each holder.
 struct ShapeWordsBrand final {};
 struct ShapeHalvesBrand final {};
 struct ShapeSourceBrand final {};
 struct ShapeTargetBrand final {};
-
-struct KeyedShapeBatch final {
-    ::foundation::core::FixedArray<std::uint64_t, 64, ShapeWordsBrand> words{};
-    ::foundation::core::FixedArray<std::uint32_t, 64, ShapeHalvesBrand> halves{};
-};
-
-// The pop of a batch of keyed arrays, as the drain stage pops the ring: a copy
-// of a run into each array of the batch, each through its keyed frame door in
-// place, in the borrow form.  A key is an empty class with a trivial move, so
-// it takes no register as an argument, and the code is the two copies.
-[[gnu::used]] void keyed_array_frame_pop(KeyedShapeBatch& batch, ::foundation::core::LoanKey<ShapeWordsBrand> words_key,
-                                         ::foundation::core::LoanKey<ShapeHalvesBrand> halves_key,
-                                         fixy::View<std::uint64_t const, 64> words,
-                                         fixy::View<std::uint32_t const, 64> halves) noexcept {
-    batch.words.with_mut(words_key, [&batch, &halves_key, words, halves](auto word_run) noexcept {
-        batch.halves.with_mut(halves_key, [&word_run, words, halves](auto half_run) noexcept {
-            fixy::copy(std::move(word_run), words);
-            fixy::copy(std::move(half_run), halves);
-        });
-    });
-}
 
 // The batch of the probe below: each array stands in a holder Keyed with a
 // brand of its own, as the batch of the drain stage holds its arrays.
@@ -497,7 +466,7 @@ struct HeldShapeBatch final {
 // holder in place.  No door takes a key.  The outer body names the holder that
 // it opens next, and no body reaches the batch.  The code is the two copies.
 // At -O2 and -O3 the function also stores the pointers of its two source views
-// on the stack, which the probe of the class form above does not do.
+// on the stack.
 [[gnu::used]] void keyed_holder_frame_pop(HeldShapeBatch& batch, fixy::View<std::uint64_t const, 64> words,
                                           fixy::View<std::uint32_t const, 64> halves) noexcept {
     batch.words.with_mut([&half_holder = batch.halves, words, halves](auto word_run) noexcept {
@@ -508,72 +477,21 @@ struct HeldShapeBatch final {
     });
 }
 
-// A copy from the frame of one keyed array into the frame of another: the
-// two frames have two brands, so the copy is one memcpy (the alias proof of
-// foundation/core/Frame.h).
-[[gnu::used]] void keyed_frame_copy(::foundation::core::FixedArray<int, 64, ShapeSourceBrand>& source,
-                                    ::foundation::core::LoanKey<ShapeSourceBrand>& source_key,
-                                    ::foundation::core::FixedArray<int, 64, ShapeTargetBrand>& target,
-                                    ::foundation::core::LoanKey<ShapeTargetBrand>& target_key) noexcept {
-    source.with_mut(source_key, [&target, &target_key](auto source_run) noexcept {
-        target.with_mut(target_key, [&source_run](auto target_run) noexcept {
-            static_cast<void>(::foundation::core::copy(std::move(target_run), source_run).is_ok());
-        });
-    });
-}
-
 // An op that doubles its input, for write_each.
 struct ShapeTwice final {
     int operator()(int const& value) const noexcept { return value * 2; }
 };
-
-// write_each from the frame of one keyed array into the frame of another: the
-// two brands give the loop of restrict pointers.
-[[gnu::used]] void keyed_frame_write_each(::foundation::core::FixedArray<int, 64, ShapeSourceBrand>& source,
-                                          ::foundation::core::LoanKey<ShapeSourceBrand>& source_key,
-                                          ::foundation::core::FixedArray<int, 64, ShapeTargetBrand>& target,
-                                          ::foundation::core::LoanKey<ShapeTargetBrand>& target_key) noexcept {
-    source.with_mut(source_key, [&target, &target_key](auto source_run) noexcept {
-        target.with_mut(target_key, [&source_run](auto target_run) noexcept {
-            static_cast<void>(::foundation::core::write_each(std::move(target_run), ShapeTwice{}, source_run).is_ok());
-        });
-    });
-}
 
 // An op that adds its input to the element of the output, for update_each.
 struct ShapeAdd final {
     int operator()(int const& old, int const& value) const noexcept { return old + value; }
 };
 
-// update_each from the frame of one keyed array into the frame of another: the
-// door reads the output as its first input, so it takes the loop of plain
-// pointers, as write_each with a View of its own output does.
-[[gnu::used]] void keyed_frame_update_each(::foundation::core::FixedArray<int, 64, ShapeSourceBrand>& source,
-                                           ::foundation::core::LoanKey<ShapeSourceBrand>& source_key,
-                                           ::foundation::core::FixedArray<int, 64, ShapeTargetBrand>& target,
-                                           ::foundation::core::LoanKey<ShapeTargetBrand>& target_key) noexcept {
-    source.with_mut(source_key, [&target, &target_key](auto source_run) noexcept {
-        target.with_mut(target_key, [&source_run](auto target_run) noexcept {
-            static_cast<void>(::foundation::core::update_each(std::move(target_run), ShapeAdd{}, source_run).is_ok());
-        });
-    });
-}
-
-// The brand of the keyed heap array of the probe.
+// The brand of the holder of the heap array probe.
 struct ShapeHeapBrand final {};
 
-// A copy of a run into a keyed FixedHeapArray through its keyed frame door in
-// the borrow form, as the metadata log writes its ring.  The array holds a
-// pointer and a count, so the code loads the pointer and copies the run.  A
-// key is an empty class, so as an argument by value it takes no register.
-[[gnu::used]] void keyed_heap_array_frame_copy(
-    ::foundation::core::FixedHeapArray<std::uint64_t, 64, alignof(std::uint64_t), ShapeHeapBrand>& target,
-    ::foundation::core::LoanKey<ShapeHeapBrand> key, fixy::View<std::uint64_t const, 64> words) noexcept {
-    target.with_mut(key, [words](auto run) noexcept { fixy::copy(std::move(run), words); });
-}
-
-// The holder twins of the probes of the class form above: each array stands in
-// a holder Keyed with a brand of its own, and no door takes a key.
+// The probes of the holders: each array stands in a holder Keyed with a brand
+// of its own, and no door takes a key.
 
 // The or of a bit into one word of the FixedArray of a holder through its
 // element door.  The key of a holder is an empty member, so the door adds no
@@ -1745,14 +1663,16 @@ struct[[= fixy::derive_protocol{}]] ProtocolRecord final {
 // multiply.
 [[gnu::used]] std::uint64_t protocol_hash(ProtocolRecord const& value) noexcept { return fixy::hash(value).raw(); }
 
-// The brand of the image of the probe.
+// The brand of the holder of the image of the probe.
 struct ShapeImageBrand final {};
 
-// encode writes each part as its bytes into the run of the frame of out.  A
-// key is an empty class, so it takes no register as an argument.
-[[gnu::used]] void protocol_encode(ProtocolRecord const& value, fixy::FixedArray<std::byte, 16, ShapeImageBrand>& out,
-                                   ::foundation::core::LoanKey<ShapeImageBrand> key) noexcept {
-    out.with_mut(key, [&value](auto run) noexcept { fixy::encode(value, std::move(run)); });
+// encode writes each part as its bytes into the run of the frame of the holder
+// out.  The key of a holder is an empty member, so the door adds no load and no
+// argument.
+[[gnu::used]] void
+protocol_encode(ProtocolRecord const& value,
+                ::foundation::core::Keyed<fixy::FixedArray<std::byte, 16>, ShapeImageBrand>& out) noexcept {
+    out.with_mut([&value](auto run) noexcept { fixy::encode(value, std::move(run)); });
 }
 
 // decode reads each part, and it refuses an enumeration value that names no
@@ -2214,11 +2134,6 @@ struct RawCycle {
     return first[position];
 }
 
-[[gnu::used]] void fixed_array_with_element_raw(std::uint64_t* first, std::uint32_t position,
-                                                std::uint64_t bit) noexcept {
-    first[position] |= bit;
-}
-
 [[gnu::used]] void heap_array_with_element_raw(RawHeap& array, std::size_t position, std::uint32_t bit) noexcept {
     array.first[position] |= bit;
 }
@@ -2246,39 +2161,11 @@ struct RawShapeBatch final {
     std::memmove(batch.halves, halves, sizeof batch.halves);
 }
 
-// The pop of a batch of two arrays: the same two copies.
-[[gnu::used]] void keyed_array_frame_pop_raw(RawShapeBatch& batch, std::uint64_t const* words,
-                                             std::uint32_t const* halves) noexcept {
-    std::memmove(batch.words, words, sizeof batch.words);
-    std::memmove(batch.halves, halves, sizeof batch.halves);
-}
-
 // The pop of a batch of two holders: the same two copies.
 [[gnu::used]] void keyed_holder_frame_pop_raw(RawShapeBatch& batch, std::uint64_t const* words,
                                               std::uint32_t const* halves) noexcept {
     std::memmove(batch.words, words, sizeof batch.words);
     std::memmove(batch.halves, halves, sizeof batch.halves);
-}
-
-// A copy between two arrays that do not overlap: one memcpy.
-[[gnu::used]] void keyed_frame_copy_raw(int* target, int const* source) noexcept {
-    std::memcpy(target, source, 64 * sizeof(int));
-}
-
-// The loop of write_each over two runs that do not overlap, with restrict
-// pointers.
-[[gnu::used]] void keyed_frame_write_each_raw(int* __restrict target, int const* __restrict source) noexcept {
-    for (std::size_t position = 0; position != 64; ++position) {
-        target[position] = source[position] * 2;
-    }
-}
-
-// The loop of update_each: it reads the output at a position before it writes
-// there, through plain pointers.
-[[gnu::used]] void keyed_frame_update_each_raw(int* target, int const* source) noexcept {
-    for (std::size_t position = 0; position != 64; ++position) {
-        target[position] = target[position] + source[position];
-    }
 }
 
 // The pointer and the count of a heap array of words.
@@ -2287,35 +2174,35 @@ struct RawHeapWords final {
     std::size_t count;
 };
 
-// The copy into a keyed heap array before the key: the load of the pointer
-// and one copy.
-[[gnu::used]] void keyed_heap_array_frame_copy_raw(RawHeapWords& target, std::uint64_t const* words) noexcept {
-    std::memmove(target.first, words, 64 * sizeof(std::uint64_t));
-}
-
-// The raw twins of the holder probes: the same code as the raw twins of the
-// class form.
+// The raw twins of the holder probes.  The or of a bit at a position.
 [[gnu::used]] void keyed_holder_with_element_raw(std::uint64_t* first, std::uint32_t position,
                                                  std::uint64_t bit) noexcept {
     first[position] |= bit;
 }
 
+// A copy between two arrays that do not overlap: one memcpy.
 [[gnu::used]] void keyed_holder_frame_copy_raw(int* target, int const* source) noexcept {
     std::memcpy(target, source, 64 * sizeof(int));
 }
 
+// The loop of write_each over two runs that do not overlap, with restrict
+// pointers.
 [[gnu::used]] void keyed_holder_frame_write_each_raw(int* __restrict target, int const* __restrict source) noexcept {
     for (std::size_t position = 0; position != 64; ++position) {
         target[position] = source[position] * 2;
     }
 }
 
+// The loop of update_each: it reads the output at a position before it writes
+// there, through plain pointers.
 [[gnu::used]] void keyed_holder_frame_update_each_raw(int* target, int const* source) noexcept {
     for (std::size_t position = 0; position != 64; ++position) {
         target[position] = target[position] + source[position];
     }
 }
 
+// The copy into a heap array of a holder: the load of the pointer and one
+// copy.
 [[gnu::used]] void keyed_holder_heap_frame_copy_raw(RawHeapWords& target, std::uint64_t const* words) noexcept {
     std::memmove(target.first, words, 64 * sizeof(std::uint64_t));
 }

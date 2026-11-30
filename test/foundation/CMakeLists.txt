@@ -3781,9 +3781,6 @@ endif()
 foundation_neg_compile_test(neg_core_heap_array_frame_view_kept_past_its_frame
   "no matching function for call to .with_mut\\(std::remove_reference<foundation::core::HeapArray<int>&>::type"
   "StoresNoBorrowOutside")
-foundation_neg_compile_test(neg_core_fixed_array_frame_view_kept_past_its_frame
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(foundation::core::LoanKey<KeyBrand>&, Body&&\\) &"
-  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_heap_array_element_ref_kept_past_its_frame
   "no matching function for call to .foundation::core::HeapArray<.anonymous.::Node>::with_element"
   "StoresNoBorrowOutside")
@@ -4124,9 +4121,6 @@ foundation_neg_compile_test(neg_core_erased_address_in_thread_local_after_frame
 foundation_neg_compile_test(neg_core_erased_address_in_static_reaches_walked_map
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_table"
   "(neg_core_erased_address_in_static_reaches_walked_map\\.cpp:[0-9]+:[0-9]+: error|CallRef\\.h:[0-9]+:[0-9]+: error: storing the address of local variable .table. in .\\{anonymous\\}::kept_table\\.foundation::core::ErasedAddress::address_.)")
-foundation_neg_compile_test(neg_core_erased_address_in_static_opens_second_frame
-  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_holder"
-  "neg_core_erased_address_in_static_opens_second_frame.cpp:[0-9]+:[0-9]+: error")
 # The last regex also takes the line of -Wdangling-pointer of an optimized
 # build for the planted store, as in the fixture of the walked map.
 foundation_neg_compile_test(neg_core_erased_address_in_static_refills_its_box
@@ -5161,94 +5155,18 @@ foundation_neg_compile_test(neg_core_fixed_array_write_each_of_two_frames
 foundation_neg_compile_test(neg_core_fixed_array_element_in_nested_closure
   "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_element\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
   "a FixedArray with no key lends no element that a body writes, because another name of the array could lend")
-# The result of a body of the member frame door leaves the frame, so it holds
-# no borrow and names no brand of the frame.  The refused twin of the door
-# gives the reason.
-foundation_neg_compile_test(neg_core_fixed_array_with_mut_gives_view_mut
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(foundation::core::LoanKey<KeyBrand>&, Body&&\\) & .with Refused = \\{\\}"
-  "the result of a frame door leaves the frame, so it holds no reference and no address")
-foundation_neg_compile_test(neg_core_fixed_array_with_mut_gives_brand
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(foundation::core::LoanKey<KeyBrand>&, Body&&\\) & .with Refused = \\{\\}"
-  "and it names no brand of the frame: give a plain value")
-# A keyed FixedArray (the loan key of foundation/core/Frame.h) opens a frame
-# only with its LoanKey, and the gate of each keyed door refuses a body that
-# reaches a key of the brand of the owner.  Each fixture is one route of a
-# second frame of one owner: a nested door with the captured key, a helper
-# with no key, a closure that the body calls, a Ref of the array, a holder of
-# a Ref of the key, and the element door.
-foundation_neg_compile_test(neg_core_keyed_array_nested_door
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(foundation::core::LoanKey<KeyBrand>&&, Body&&\\) &"
-  "a body of a keyed frame reaches a LoanKey of the brand of its owner, so code in the body could open a second frame of the owner")
-foundation_neg_compile_test(neg_core_keyed_array_helper_has_no_key
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(Body&&\\) &"
-  "a keyed FixedArray opens a frame only with its LoanKey")
-foundation_neg_compile_test(neg_core_keyed_array_called_closure
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(foundation::core::LoanKey<KeyBrand>&&, Body&&\\) &"
-  "a body of a keyed frame reaches a LoanKey of the brand of its owner")
-foundation_neg_compile_test(neg_core_keyed_array_ref_alias
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(Body&&\\) &"
-  "a keyed FixedArray opens a frame only with its LoanKey")
-foundation_neg_compile_test(neg_core_keyed_array_body_can_throw
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(foundation::core::LoanKey<KeyBrand>&, Body&&\\) &"
-  "the body of a frame door takes the ViewMut and throws nothing")
-foundation_neg_compile_test(neg_core_loan_key_through_holder
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(foundation::core::LoanKey<KeyBrand>&&, Body&&\\) &"
-  "a body of a keyed frame reaches a LoanKey of the brand of its owner")
-foundation_neg_compile_test(neg_core_keyed_element_reaches_key
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_element\\(foundation::core::LoanKey<KeyBrand>&&, foundation::core::Index<Count>, Body&&\\) &"
-  "a body of a keyed element door reaches a LoanKey of the brand of its owner")
-foundation_neg_compile_test(neg_core_keyed_element_without_key
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_element\\(foundation::core::Index<Count>, Body&&\\) &"
-  "a keyed FixedArray lends an element that a body writes only with its LoanKey")
-# A loan key does not copy, so one key opens one frame at a time.
-foundation_neg_compile_test(neg_core_loan_key_copied
-  "use of deleted function .foundation::core::LoanKey<Brand>::LoanKey\\(const foundation::core::LoanKey<Brand>&\\)"
-  "a loan key opens one frame at a time: a copy would open a second frame of an owner")
-# The fixtures of mint_keyed_owner (foundation/core/KeyedMint.h): a brand that
-# the caller names, a maker whose owner carries no key brand, a maker with
-# state, a maker that holds a linear value, and the private proof of the door
-# of the mint.  The maker of a keyed FixedArray refuses an element with no
-# default constructor.
+# Two fixtures of mint_keyed_owner (foundation/core/KeyedMint.h): a brand that
+# the caller names, and a maker with state.
 foundation_neg_compile_test(neg_core_mint_keyed_owner_names_brand
   "no matching function for call to .mint_keyed_owner<.anonymous.::HeldBrand>\\(const foundation::core::FixedArrayOwner<int, 4>&\\)."
   "the expression .sizeof \\.\\.\\. \\(Refused \\.\\.\\.\\) == 0 \\[with Refused = .<unnamed>::HeldBrand.\\]. evaluated to .false.")
-foundation_neg_compile_test(neg_core_mint_keyed_owner_unkeyed_owner
-  "no matching function for call to .mint_keyed_owner\\(.anonymous.::UnkeyedArrayOwner\\)."
-  "the expression .is_keyed_owner_of_")
 foundation_neg_compile_test(neg_core_mint_keyed_owner_maker_with_state
   "no matching function for call to .mint_keyed_owner\\(.anonymous.::FilledArrayOwner\\)."
   "the expression .is_empty_v<Make> \\[with Make = <unnamed>::FilledArrayOwner\\]. evaluated to .false.")
-foundation_neg_compile_test(neg_core_mint_keyed_owner_linear_maker
-  "use of deleted function .void foundation::core::mint_keyed_owner\\(const Make&, Arguments&& ...\\) \\[with Refused = \\{\\}; Make = TokenArrayOwner; Arguments = \\{\\}\\]."
-  "the body holds a linear value by value, and the door calls it with no consume")
+# The proof of the mint of a holder is private (foundation/core/KeyedMint.h).
 foundation_neg_compile_test(neg_core_keyed_mint_proof_private
   "static constexpr foundation::core::MintedBrand<Brand> foundation::core::KeyedMintFrameKeyDoor::proof_\\(\\) \\[with Brand = NamedBrand\\]. is private within this context"
   "neg_core_keyed_mint_proof_private\\.cpp:[0-9]+:[0-9]+: error")
-foundation_neg_compile_test(neg_core_fixed_array_owner_no_default
-  "no matching function for call to .mint_keyed_owner\\(const foundation::core::FixedArrayOwner<.anonymous.::NoDefault, 4>&\\)."
-  "the expression .is_nothrow_default_constructible_v<T> \\[with T = <unnamed>::NoDefault\\]. evaluated to .false.")
-# A keyed array has no value door, no assignment, and no move that writes its
-# elements: a body of a frame of the array reaches the array by a name, and
-# each of them would write the elements under the ViewMut of the frame with no
-# key.
-foundation_neg_compile_test(neg_core_keyed_array_set
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::set\\(Arguments&& ...\\) &"
-  "a keyed FixedArray has no value door, because another name of it could write an element")
-foundation_neg_compile_test(neg_core_keyed_array_swap
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::swap\\(Arguments&& ...\\) &"
-  "a keyed FixedArray has no value door, because another name of it could write an element")
-foundation_neg_compile_test(neg_core_keyed_array_update
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::update\\(Arguments&& ...\\) &"
-  "a keyed FixedArray has no update door, because another name of it could write an element")
-foundation_neg_compile_test(neg_core_keyed_array_fill
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::fill\\(Arguments&& ...\\) &"
-  "a keyed FixedArray has no value door, because another name of it could write the run")
-foundation_neg_compile_test(neg_core_keyed_array_assigned
-  "use of deleted function .foundation::core::FixedArray<int, 4, foundation::core::<lambda\\(\\)> >& foundation::core::FixedArray<int, 4, foundation::core::<lambda\\(\\)> >::operator=\\("
-  "an assignment of a keyed array writes its elements with no LoanKey")
-foundation_neg_compile_test(neg_core_keyed_array_moved_elements
-  "use of deleted function .foundation::core::FixedArray<foundation::core::HeapArray<int>, 2, foundation::core::<lambda\\(\\)> >::FixedArray\\("
-  "a move of a keyed array writes its elements, and a frame of the array could be open")
 # The value doors of a FixedArray: set ends the old value, so it takes no
 # linear element, and a const array has no writer.
 foundation_neg_compile_test(neg_core_fixed_array_set_linear
@@ -5625,22 +5543,6 @@ foundation_neg_compile_test(neg_core_keeps_its_blocks_outside_the_base
 foundation_neg_compile_test(neg_core_two_names_door_outside_the_base
   "neg_core_two_names_door_outside_the_base\\.cpp:27:[0-9]+: error: this call gives one object to two parameters: argument 0 and a capture of argument 1 of .*write_beside name token"
   "the object is linear or a unique borrow")
-# An in-place frame door lends the elements to its body under a unique borrow,
-# so a View of the same array in the body reads under the writes: a read of the
-# View, the View given to a helper that reads, the View given to a function with
-# no body, and the element frame, which gives the element by a reference.
-foundation_neg_compile_test(neg_core_frame_reads_a_view_in_place
-  "neg_core_frame_reads_a_view_in_place\\.cpp:13:[0-9]+: error: this use reads a borrow of array in a closure argument after a call of .*FixedArray::with_mut with array, which lends the object to a closure under a unique borrow"
-  "take the borrow again after the change")
-foundation_neg_compile_test(neg_core_frame_gives_a_view_in_place_to_a_helper
-  "neg_core_frame_gives_a_view_in_place_to_a_helper\\.cpp:25:[0-9]+: error: this use reads a borrow of array in a closure argument after a call of .*FixedArray::with_mut with array, which lends the object to a closure under a unique borrow"
-  "take the borrow again after the change")
-foundation_neg_compile_test(neg_core_frame_gives_a_view_in_place_to_no_body
-  "neg_core_frame_gives_a_view_in_place_to_no_body\\.cpp:15:[0-9]+: error: this use reads a borrow of array in a closure argument after a call of .*FixedArray::with_mut with array, which lends the object to a closure under a unique borrow"
-  "take the borrow again after the change")
-foundation_neg_compile_test(neg_core_element_frame_reads_a_view
-  "neg_core_element_frame_reads_a_view\\.cpp:13:[0-9]+: error: this use reads a borrow of array in a closure argument after a call of .*FixedArray::with_element with array, which lends the object to a closure under a unique borrow"
-  "take the borrow again after the change")
 # A Sealed gives its object only as a const object, so no code appends to a
 # sealed list.  It does not move, a temporary gives no object, and an object
 # that a read writes and a linear object do not seal.  test/fixy has the test.
@@ -6754,21 +6656,6 @@ foundation_neg_compile_test(neg_core_fixed_heap_array_element_written_with_no_ke
 foundation_neg_compile_test(neg_core_fixed_heap_array_update_ends_in_slot
   "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align, KeyBrand>::update\\(foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
   "update of an element with no nothrow assignment ends the element in its slot and starts the copy there")
-# A keyed FixedHeapArray opens a frame only with the LoanKey of its brand, and
-# its gate refuses a body that reaches the key.  It has no value door, and its
-# maker takes the allocation capability.
-foundation_neg_compile_test(neg_core_keyed_heap_array_copy_window
-  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align, KeyBrand>::copy_window\\(Arguments&& ...\\) &"
-  "a keyed FixedHeapArray has no value door, because another name of it could write the run")
-foundation_neg_compile_test(neg_core_keyed_heap_owner_without_allocation
-  "no matching function for call to .mint_keyed_owner\\(const foundation::core::FixedHeapArrayOwner<int, 4, 4>&, foundation::effects::cap::IO, int\\)."
-  "CanMintFixedHeapArray")
-foundation_neg_compile_test(neg_core_keyed_heap_array_without_key
-  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align, KeyBrand>::with_mut\\(Body&&\\) &"
-  "a keyed FixedHeapArray opens a frame only with its LoanKey")
-foundation_neg_compile_test(neg_core_keyed_heap_array_reaches_key
-  "use of deleted function .void foundation::core::FixedHeapArray<T, N, Align, KeyBrand>::with_mut\\(foundation::core::LoanKey<(KeyBrand|Fresh)>&&, Body&&\\) &"
-  "a body of a keyed frame reaches a LoanKey of the brand of its owner")
 # The statement names_data_bytes of a class of the base: the gate of an erased
 # object (ReachesNoErasedObject of foundation/core/Frame.h) does not trust it
 # on a class outside the base, and not on a class with a public member
@@ -6981,18 +6868,10 @@ foundation_neg_compile_test(neg_core_ref_names_a_loan_key
 foundation_neg_compile_test(neg_core_keyed_erased_address_in_static_opens_second_frame
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_reach"
   "neg_core_keyed_erased_address_in_static_opens_second_frame.cpp:[0-9]+:[0-9]+: error")
-# The body of an element door or a frame door holds no linear value by value:
-# a by-move capture of a linear end, and a by-value capture of a struct that
-# holds one, each bind to the linear twin of the door.
-foundation_neg_compile_test(neg_core_element_door_linear_capture
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_element\\(foundation::core::LoanKey<KeyBrand>&, foundation::core::Index<[A-Za-z]+>, Body&&\\) &"
-  "the body holds a linear value by value, and the door calls it with no consume")
-foundation_neg_compile_test(neg_core_frame_door_linear_holder_capture
-  "use of deleted function .void foundation::core::FixedArray<T, N, KeyBrand>::with_mut\\(foundation::core::LoanKey<KeyBrand>&, Body&&\\) &"
-  "the body holds a linear value by value, and the door calls it with no consume")
-# Ref, Box, View, ViewMut and RefMut refuse a LoanKey of each brand as their
+# Box, View, ViewMut and RefMut refuse a LoanKey of each brand as their
 # element, so no body keeps a borrow of a key past the frame that lent it.
-foreach(loan_key_borrow ref box view view_mut ref_mut)
+# neg_core_ref_names_a_loan_key holds the same fact of a Ref.
+foreach(loan_key_borrow box view view_mut ref_mut)
   foundation_neg_compile_test(neg_core_${loan_key_borrow}_of_a_loan_key
     "static assertion failed: a [A-Za-z]+ of (a )?LoanKeys? would (keep a borrow of the keys?|carry the key) past the frame that lent"
     "neg_core_${loan_key_borrow}_of_a_loan_key\\.cpp")
