@@ -7,3 +7,4 @@ __attribute__((optimize("O3"))) double plain_level(double value) { return value;
 double floor_again(double value) { return value; }
 #pragma GCC pop_options
 [[gnu::optimize("no-unroll-loops")]] double other_option(double value) { return value; }
+[[gnu::optimize("cx-method=stdc,math-errno,excess-precision=standard")]] double floor_values(double value) { return value; }

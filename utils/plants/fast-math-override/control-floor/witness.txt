@@ -1,5 +1,7 @@
 # An optimize level, an option of the floor itself and an option outside the
 # fast-math family give no finding, and a comment and a string name no option.
+# The complex method, math-errno and excess precision of the floor give no
+# finding too.
 # The command line holds the floor of cmake/FpStrict.cmake.
 
 compile floor src/plain.cpp mode=error

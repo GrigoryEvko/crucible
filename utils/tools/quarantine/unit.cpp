@@ -21,7 +21,11 @@
 //     An optimize attribute and a GCC optimize pragma give a function options
 //     of its own (DECL_FUNCTION_SPECIFIC_OPTIMIZATION).  CLAUDE.md section V
 //     bans each option of the fast-math family and each option that cancels a
-//     flag of the floor of cmake/FpStrict.cmake.  A function of a file of the
+//     flag of the floor of cmake/FpStrict.cmake.  The rule reads each field
+//     that -ffast-math sets: the eight flags of the family, math-errno, excess
+//     precision and the complex method.  It reads -Ofast and -ffp-contract
+//     too.  A complex method of Fortran rules relaxes the C99 method of the
+//     floor, so it is a finding too.  A function of a file of the
 //     root gets a finding when its own options turn on such an option and the
 //     command line of the unit does not.  PLUGIN_FINISH_DECL gives each
 //     declaration of a function, and PLUGIN_FINISH_PARSE_FUNCTION each
@@ -59,9 +63,10 @@ Place main_file_place() {
 }
 
 // The names of the fast-math options that the options node turn on and the
-// options base do not: the fast-math family, and the cancel of each flag of
-// the floor of cmake/FpStrict.cmake.  The names are those of the
-// optimize attribute, in one order.
+// options base do not: each field that -ffast-math sets (set_fast_math_flags
+// of gcc/opts.cc), -Ofast, the complex method of Fortran rules, and the cancel
+// of each flag of the floor of cmake/FpStrict.cmake.  The names are those of
+// the optimize attribute, in one order.
 std::string fast_math_options(const cl_optimization& node, const cl_optimization& base) {
     std::string names;
     auto add = [&names](bool is_on, const char* name) {
@@ -82,6 +87,13 @@ std::string fast_math_options(const cl_optimization& node, const cl_optimization
     add(!node.x_flag_trapping_math && base.x_flag_trapping_math, "no-trapping-math");
     add(!node.x_flag_signaling_nans && base.x_flag_signaling_nans, "no-signaling-nans");
     add(!node.x_flag_rounding_math && base.x_flag_rounding_math, "no-rounding-math");
+    add(!node.x_flag_errno_math && base.x_flag_errno_math, "no-math-errno");
+    add(node.x_flag_excess_precision == EXCESS_PRECISION_FAST && base.x_flag_excess_precision != EXCESS_PRECISION_FAST,
+        "excess-precision=fast");
+    // The complex method is 0 for limited range, 1 for Fortran rules and 2 for
+    // the C99 rules of the floor (gcc/common.opt, fcx-method=).
+    add(node.x_flag_complex_method == 0 && base.x_flag_complex_method != 0, "cx-method=limited-range");
+    add(node.x_flag_complex_method == 1 && base.x_flag_complex_method > 1, "cx-method=fortran");
     return names;
 }
 

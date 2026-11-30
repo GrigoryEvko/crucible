@@ -13,3 +13,7 @@ PLANT_FAST double macro_attribute(double value) { return value; }
 [[gnu::optimize("fp-contract=fast")]] double contract_fast(double value) { return value; }
 [[gnu::optimize("no-signed-zeros")]] double declared_only(double value);
 double plain(double value) { return value; }
+[[gnu::optimize("cx-limited-range")]] double complex_range(double value) { return value; }
+[[gnu::optimize("cx-fortran-rules")]] double complex_fortran(double value) { return value; }
+[[gnu::optimize("no-math-errno")]] double math_errno(double value) { return value; }
+[[gnu::optimize("excess-precision=fast")]] double excess_precision(double value) { return value; }
