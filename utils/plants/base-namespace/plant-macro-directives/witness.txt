@@ -1,0 +1,10 @@
+# A using-directive of the global namespace before a header of the base gives
+# an unqualified call of a gate of the base the names of the directive.  The
+# file spells one directive, and a macro of the file spells a second one.  The
+# static assertions show that the gates find the names of the two.  Each
+# directive is a compile error in each mode, at the place of the expansion
+# for the macro.
+compile directives src/directives.cpp base-namespace=on errors=directives
+exit directives fail
+finding directives base-namespace using-directive src/directives.cpp:13:17 | evil
+finding directives base-namespace using-directive src/directives.cpp:17:1 | spelled

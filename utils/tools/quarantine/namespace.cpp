@@ -115,7 +115,9 @@ Names names;
 
 // A using-directive of the global namespace in a judged file, which the end
 // of the parse judges against the files of the base that the unit reads after
-// it (the kinds).
+// it (the kinds).  The location is the expansion point of the directive.  The
+// location of a token that a macro gives is a location of a macro map, and
+// such a location is above each ordinary location of the line maps.
 struct GlobalDirective {
     location_t location = UNKNOWN_LOCATION;
     std::string entity;
@@ -322,7 +324,9 @@ void on_using_form(void* gcc_data, void*) {
             if (in_base_namespace(scope)) {
                 record_site(Kind::base_namespace_using_directive, data->location, entity);
             } else if (scope == global_namespace && is_judged_at(data->location)) {
-                global_directives.push_back(GlobalDirective{data->location, std::move(entity)});
+                location_t point =
+                    linemap_resolve_location(line_table, data->location, LRK_MACRO_EXPANSION_POINT, nullptr);
+                global_directives.push_back(GlobalDirective{point, std::move(entity)});
             }
             return;
         }

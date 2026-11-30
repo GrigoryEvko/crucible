@@ -1,0 +1,22 @@
+// A using-directive of the global namespace before a header of the base
+// changes the lookup of the base, also when a macro spells it.
+
+namespace evil {
+constexpr int pick(long) { return 1; }
+}  // namespace evil
+
+namespace spelled {
+constexpr int choose(short) { return 2; }
+}  // namespace spelled
+
+// The directive that the file spells.
+using namespace evil;
+
+// The directive that a macro spells.
+#define OPEN_SPELLED using namespace spelled;
+OPEN_SPELLED
+
+#include <foundation/picks.h>
+
+static_assert(foundation::picks::PicksLong<long>);
+static_assert(foundation::picks::PicksShort<short>);

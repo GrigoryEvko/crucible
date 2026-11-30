@@ -1,0 +1,14 @@
+#pragma once
+
+namespace foundation::picks {
+
+// The unqualified calls of the gates look in the namespace of the gates, then
+// in each enclosing namespace up to the global namespace.  Each
+// using-directive of those scopes adds names to the lookup.
+template <class T>
+concept PicksLong = (pick(T{}) == 1);
+
+template <class T>
+concept PicksShort = (choose(T{}) == 2);
+
+}  // namespace foundation::picks

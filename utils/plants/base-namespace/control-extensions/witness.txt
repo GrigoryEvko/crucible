@@ -5,7 +5,7 @@
 # own type of the file, a friend that names a function of the base, a
 # using-directive in a namespace of the file before the header, and a
 # using-directive in a function body and of the global namespace after the
-# last include.  The rule specialization-home admits the specialization, and
+# last include, also one that a macro spells.  The rule specialization-home admits the specialization, and
 # its record open-extension stands at the home of the template.
 compile extensions src/extensions.cpp mode=error specialization-home=on base-namespace=on
 exit extensions pass

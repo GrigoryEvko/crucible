@@ -38,6 +38,11 @@ constexpr int foundation::core::niche<own::Slot>::width() { return 8; }
 
 using namespace foundation::core;
 
+// A using-directive of the global namespace after the last include, which a
+// macro spells.
+#define OPEN_OWN_NAMES using namespace ::own_names;
+OPEN_OWN_NAMES
+
 constexpr int read_slot() {
     using namespace ::own;
     return weigh(Slot{4});
@@ -46,3 +51,4 @@ constexpr int read_slot() {
 static_assert(foundation::core::niche<own::Slot>::has_niche);
 static_assert(foundation::core::niche<own::Slot>::width() == 8);
 static_assert(read_slot() == 4);
+static_assert(spare == 0);
