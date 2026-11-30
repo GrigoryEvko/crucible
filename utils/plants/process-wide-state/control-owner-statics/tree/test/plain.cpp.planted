@@ -42,4 +42,11 @@ struct Cached {
 
 Cached const g_cached{0, core::mint_box<int>(allocation(), 2)};
 
+// A const holder with a Ref member of a const Box, which reads the Box only.
+struct ConstBoxRefHolder {
+    core::Ref<core::Box<int> const, core::StaticStorageBrand> box;
+};
+
+ConstBoxRefHolder const g_const_box_ref{core::ref_of_static<g_constant>()};
+
 }  // namespace planted

@@ -44,4 +44,24 @@ void keep(Holder& held) noexcept {
     static_cast<void>(by_const_ref);
 }
 
+// A const object whose member still writes a holder.  The const of the object
+// does not reach the target of a Ref, of a pointer or of a reference member,
+// and a mutable member stays a writer.
+struct PointerHolder {
+    Holder* holder;
+};
+
+struct ReferenceHolder {
+    Holder& holder;
+};
+
+struct MutableHolder {
+    mutable Holder held{};
+};
+
+ConstRefHolder const g_const_by_ref{core::erase_brand(core::to(g_holder))};
+PointerHolder const g_const_by_pointer{&g_holder};
+ReferenceHolder const g_const_by_reference{g_holder};
+MutableHolder const g_const_mutable{};
+
 }  // namespace planted

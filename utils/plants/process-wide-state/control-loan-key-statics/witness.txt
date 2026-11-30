@@ -1,7 +1,10 @@
-# The control of the kind loan-key-static (declaration.cpp, THE LOAN-KEY
-# STATICS): a const holder, a static Ref of a const holder, a static of a class
+# The control of the kind loan-key-static (declaration.cpp, the loan-key
+# statics): a const holder, a static Ref of a const holder, a static of a class
 # with no keyed part, an unkeyed array, and a thread_local object of a class
-# with no keyed part.  The unit compiles, and it gives no line of the kind.
+# with no keyed part.  A const object whose members read a holder only gives
+# no line either: a reference member to a const holder, an Option of a Ref of
+# a const holder, and a mutable member that reaches no key beside a holder
+# that stays const.  The unit compiles, and it gives no line of the kind.
 compile report test/unkeyed.cpp
 flag report -freflection
 exit report pass

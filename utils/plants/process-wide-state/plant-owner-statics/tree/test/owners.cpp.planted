@@ -69,4 +69,12 @@ struct Cached {
 
 Cached const g_cached{core::mint_box<int>(allocation(), 7)};
 
+// A const holder with a Ref member that writes a Box: the const of the holder
+// does not reach the target of the Ref.
+struct BoxRefHolder {
+    core::Ref<core::Box<int>, core::StaticStorageBrand> box;
+};
+
+BoxRefHolder const g_box_by_ref{core::ref_of_static<g_box>()};
+
 }  // namespace planted

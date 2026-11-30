@@ -31,4 +31,24 @@ Plain g_plain{};
 core::FixedArray<int, 4> g_unkeyed{};
 thread_local Plain t_plain{};
 
+// A const object whose members read a holder only: a reference to a const
+// holder, an Option of a Ref of a const holder, and a mutable member that
+// reaches no key next to a holder that stays const.
+struct ConstReferenceHolder {
+    Holder const& holder;
+};
+
+struct ReadOnlyHolder {
+    core::Option<core::Ref<Holder const, core::StaticStorageBrand>> holder{};
+};
+
+struct CountedHolder {
+    mutable int reads = 0;
+    Holder held{};
+};
+
+ConstReferenceHolder const g_const_reference{g_constant};
+ReadOnlyHolder const g_const_read_only{};
+CountedHolder const g_counted{};
+
 }  // namespace planted

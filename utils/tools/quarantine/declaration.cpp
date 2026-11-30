@@ -221,7 +221,12 @@
 //     of a borrow of the base, a class that states refers, refers_unique or
 //     refers_deep of foundation/Transfer.h such as a Ref, is shallow: a const
 //     Ref still writes its target.  So the path goes on through such a part
-//     to its target, which keeps its own const.
+//     to its target, which keeps its own const.  A const object also writes
+//     each mutable data member, and the target of each pointer and reference
+//     member of a class outside the base, so the path goes on through them
+//     in a const part too (reaches_through_const).  A class of the base keeps
+//     its storage behind its own pointers, and a const part does not follow
+//     them.
 //
 // Owner statics (the rule process-wide-state)
 //     An owner of the base with an end is a class of the namespace foundation
@@ -231,10 +236,11 @@
 //     end or replace such an owner while a frame of the owner lends it.  So a
 //     variable with static or thread storage duration whose type reaches such
 //     an owner through a path that is not const is the kind loan-key-static
-//     too, in a file outside the base.  The walk is the walk of the keys.  A
-//     const part ends the path, unless a mutable data member of it reaches
-//     such an owner.  A holder of elements with no end, such as a FixedArray of
-//     int, frees nothing when the code replaces it, so it is no such owner.
+//     too, in a file outside the base.  The walk is the walk of the keys, so
+//     a const part reaches such an owner only through a part that a const
+//     object still writes.  A holder of elements with no end, such as a
+//     FixedArray of int, frees nothing when the code replaces it, so it is no
+//     such owner.
 //     An object that the marker CRUCIBLE_PROCESS_WIDE states in a file of the
 //     libraries is no line: the marker claims that no function that a body can
 //     call ends or replaces its owner while a frame lends it
@@ -2744,34 +2750,39 @@ ReachAnswers thread_bound_classes;
 ReachAnswers loan_key_classes;
 ReachAnswers base_owner_classes;
 
+// True for a class of the namespace foundation or fixy (the owner statics).
+bool is_base_namespace_class(tree type) {
+    static tree const foundation = get_identifier("foundation");
+    static tree const fixy = get_identifier("fixy");
+    tree const top = top_namespace(TYPE_MAIN_DECL(type));
+    return top != NULL_TREE && top != global_namespace && (DECL_NAME(top) == foundation || DECL_NAME(top) == fixy);
+}
+
 // True for an owner of the base with an end: a class of the namespace
 // foundation or fixy whose end runs code, such as the release of its
 // storage, the end of its elements or the release of a resource (the owner
 // statics).  A holder of elements with no end, such as a FixedArray of int,
 // keeps its storage in its own bytes, so a replace of it frees nothing.
-bool is_base_owner_with_end(tree type) {
-    static tree const foundation = get_identifier("foundation");
-    static tree const fixy = get_identifier("fixy");
-    if (!TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type)) {
-        return false;
-    }
-    tree const top = top_namespace(TYPE_MAIN_DECL(type));
-    return top != NULL_TREE && top != global_namespace && (DECL_NAME(top) == foundation || DECL_NAME(top) == fixy);
-}
+bool is_base_owner_with_end(tree type) { return TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type) && is_base_namespace_class(type); }
 
 bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth);
+bool has_shallow_const(tree type);
 
-// True when a const object of TYPE reaches an owner of the base with an end
-// through a mutable data member: a const path writes such a member, also in a
-// member, a base, an element or an owned type argument by value, which are
-// const too (the owner statics).  The walk of a mutable member is a part of
-// the walk WALK of the caller, at the depth of the caller, so a class that
-// reaches its own const form through such a member meets itself on the path
-// of WALK, and the walk ends.  VISITED holds each class that this walk of the
-// const parts read.  Complexity: linear in the classes and the members that
-// the type reaches by value, times the scan of VISITED, plus the owner walk of
-// each mutable member.
-bool holds_mutable_owner(tree type, ReachWalk& walk, std::vector<tree>& visited, int depth) {
+// True when a const object of TYPE reaches a class of the mark of KIND
+// through a part that the const object still writes (the loan-key statics,
+// the owner statics): a borrow of the base, a mutable data member, and the
+// target of a pointer or a reference member of a class outside the base.
+// Each other part by value is const too: a member, a base, an element and an
+// owned type argument.  A class of the base keeps its storage behind its own
+// pointers, and a const owner of the base lends no writer, so the walk does
+// not follow such a pointer.  The walk of a part that the object writes is a
+// part of the walk WALK of the caller, at the depth of the caller, so a class
+// that reaches its own const form meets itself on the path of WALK, and the
+// walk ends.  VISITED holds each class that this walk of the const parts read.
+// Complexity: linear in the classes and the members that the type reaches by
+// value, times the scan of VISITED, plus the walk of each part that the
+// object writes.
+bool reaches_through_const(tree type, StaticWalk kind, ReachWalk& walk, std::vector<tree>& visited, int depth) {
     type = type != NULL_TREE ? strip_array_types(type) : NULL_TREE;
     if (type == NULL_TREE || type == error_mark_node || !CLASS_TYPE_P(type)) {
         return false;
@@ -2780,25 +2791,32 @@ bool holds_mutable_owner(tree type, ReachWalk& walk, std::vector<tree>& visited,
         walk.reach_unread_part();
         return false;
     }
+    if (has_shallow_const(type)) {
+        return reaches_static_mark(type, kind, walk, depth);
+    }
     type = TYPE_MAIN_VARIANT(type);
     if (!COMPLETE_TYPE_P(type) || std::find(visited.begin(), visited.end(), type) != visited.end()) {
         return false;
     }
     visited.push_back(type);
+    bool const is_base_class = is_base_namespace_class(type);
     bool is_held = false;
     visit_owned_arguments(type, held_owner_arguments(type), [&](tree argument) {
-        is_held = is_held || holds_mutable_owner(argument, walk, visited, depth + 1);
+        is_held = is_held || reaches_through_const(argument, kind, walk, visited, depth + 1);
     });
     tree binfo = TYPE_BINFO(type);
     for (unsigned index = 0; !is_held && binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
-        is_held = holds_mutable_owner(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), walk, visited, depth + 1);
+        is_held = reaches_through_const(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), kind, walk, visited, depth + 1);
     }
     for (tree field = TYPE_FIELDS(type); !is_held && field != NULL_TREE; field = DECL_CHAIN(field)) {
         if (TREE_CODE(field) != FIELD_DECL || DECL_FIELD_IS_BASE(field)) {
             continue;
         }
-        is_held = DECL_MUTABLE_P(field) ? reaches_static_mark(TREE_TYPE(field), StaticWalk::owner, walk, depth + 1)
-                                        : holds_mutable_owner(TREE_TYPE(field), walk, visited, depth + 1);
+        tree const field_type = TREE_TYPE(field);
+        bool const is_written =
+            DECL_MUTABLE_P(field) || (!is_base_class && INDIRECT_TYPE_P(strip_array_types(field_type)));
+        is_held = is_written ? reaches_static_mark(field_type, kind, walk, depth + 1)
+                             : reaches_through_const(field_type, kind, walk, visited, depth + 1);
     }
     return is_held;
 }
@@ -2829,8 +2847,8 @@ bool has_shallow_const(tree type) {
 }
 
 // True when TYPE holds a class of the mark of KIND (the thread-bound statics,
-// the loan-key statics), in the walk WALK of holds_static_mark.  An incomplete
-// class is read in no part.
+// the loan-key statics, the owner statics), in the walk WALK of
+// holds_static_mark.  An incomplete class is read in no part.
 bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth) {
     static tree const thread_bound = get_identifier("thread_bound");
     static tree const transfer = get_identifier("transfer");
@@ -2844,15 +2862,14 @@ bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth)
         return false;
     }
     // A reference and an array reach their element in each walk, and a
-    // pointer reaches it in the walk of the keys.  A const part ends the path
-    // of the keys, unless its const is shallow: a const pointer and a const
-    // Ref still write their target.  In the walk of the owners, a const part
-    // reaches an owner only through a mutable data member, which the code can
-    // still replace (holds_mutable_owner).
+    // pointer reaches it in the walk of the keys.  The const of a pointer and
+    // of a Ref is shallow: a const one still writes its target.  Each other
+    // const part reaches a key or an owner only through a part that a const
+    // object still writes (reaches_through_const).
     for (int step = 0; type != NULL_TREE && type != error_mark_node && step < kTypeDepth; ++step) {
         if (is_key_walk && TYPE_READONLY(type) && !has_shallow_const(type)) {
             std::vector<tree> visited;
-            return kind == StaticWalk::owner && holds_mutable_owner(type, walk, visited, depth);
+            return reaches_through_const(type, kind, walk, visited, depth);
         }
         bool const is_reached = TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == ARRAY_TYPE
                              || (is_key_walk && TREE_CODE(type) == POINTER_TYPE);

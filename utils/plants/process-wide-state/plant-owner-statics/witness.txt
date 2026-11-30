@@ -5,9 +5,11 @@
 # replaces inside with_view (19), a thread_local Box (31), a static local Box
 # (34), a static local of a function template, through its instance (42), a
 # static data member that holds a HeapArray (53), a global of a class with a
-# Box member (60), a global Ref of a Box (63), and a const holder with a
-# mutable Box member (70).  The unit of src/ holds a Box with no marker
-# CRUCIBLE_PROCESS_WIDE, which also gives unmarked-static.
+# Box member (60), a global Ref of a Box (63), a const holder with a mutable
+# Box member (70), and a const holder with a Ref member of a Box (78): the
+# const of the holder does not reach the target of the Ref.  The unit of src/
+# holds a Box with no marker CRUCIBLE_PROCESS_WIDE, which also gives
+# unmarked-static.
 
 compile owners test/owners.cpp errors=owners
 flag owners -freflection
@@ -20,6 +22,7 @@ finding owners process-wide-state loan-key-static test/owners.cpp:53:40 | plante
 finding owners process-wide-state loan-key-static test/owners.cpp:60:8 | planted::g_holder
 finding owners process-wide-state loan-key-static test/owners.cpp:63:67 | planted::g_box_ref
 finding owners process-wide-state loan-key-static test/owners.cpp:70:14 | planted::g_cached
+finding owners process-wide-state loan-key-static test/owners.cpp:78:20 | planted::g_box_by_ref
 
 compile unmarked src/unmarked.cpp errors=unmarked
 flag unmarked -freflection
