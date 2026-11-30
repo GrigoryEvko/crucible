@@ -239,8 +239,10 @@ private:
     return *region.slots().get(slot.raw()).expect("the region holds the slot");
 }
 
-[[nodiscard]] BuiltRegion build_three_ops(uint32_t last_output) {
-    Rig rig;
+// The region of three ops in the work of the Rig of the caller.  The output of
+// op 2 is at last_output.  The region owns its arena, and the Rig stays with
+// the caller.
+[[nodiscard]] BuiltRegion build_three_ops(Rig& rig, uint32_t last_output) {
     rig.work.push_source(rig.log, 0, vector_at(kX));
     rig.work.push_unary(rig.log, 1, vector_at(kX), vector_at(kY));
     rig.work.push_unary(rig.log, 2, vector_at(kY), vector_at(last_output));
@@ -258,7 +260,8 @@ private:
 // so each View of the source is empty after it.  The target
 // holds the runs of the build, with the same hash.
 void test_moved_from_region_has_no_run() {
-    BuiltRegion region = build_three_ops(kZ);
+    Rig rig;
+    BuiltRegion region = build_three_ops(rig, kZ);
     const size_t ops = region.ops().size();
     const size_t slots = region.slots().size();
     const crucible::ContentHash hash = region.content_hash();
@@ -280,8 +283,10 @@ void test_moved_from_region_has_no_run() {
 }
 
 void test_reused_address_keeps_the_hash() {
-    const BuiltRegion fresh = build_three_ops(kZ);
-    const BuiltRegion reused = build_three_ops(kX);
+    Rig fresh_rig;
+    Rig reused_rig;
+    const BuiltRegion fresh = build_three_ops(fresh_rig, kZ);
+    const BuiltRegion reused = build_three_ops(reused_rig, kX);
     CRUCIBLE_TEST_ASSERT(
         kTest, fresh.content_hash() == reused.content_hash()
                    && "the content hash does not depend on the address that the allocator gives a new tensor");
@@ -294,7 +299,8 @@ void test_reused_address_keeps_the_hash() {
 // The output of op 2 at the address of the dead output of op 0 is a new
 // storage: it takes a slot of its own, and the slot of op 0 dies at op 1.
 void test_reused_address_gets_a_new_slot() {
-    const BuiltRegion reused = build_three_ops(kX);
+    Rig rig;
+    const BuiltRegion reused = build_three_ops(rig, kX);
     CRUCIBLE_TEST_ASSERT(kTest, reused.slots().size() == 3
                                     && "a new storage at the address of a dead one takes a slot of its own");
     const crucible::SlotId first = output_slot(reused, 0, 0);
@@ -409,7 +415,8 @@ void test_result_of_a_nest_is_internal() {
 // content hashes.  Each region keeps the numerics hash that its content hash
 // folds.
 void test_numerics_policy_moves_the_hash() {
-    const BuiltRegion ordered = build_three_ops(kZ);
+    Rig ordered_rig;
+    const BuiltRegion ordered = build_three_ops(ordered_rig, kZ);
     CRUCIBLE_TEST_ASSERT(kTest,
                          ordered.numerics()
                              == crucible::compute_numerics_hash(crucible::NumericsPolicy{}, crucible::EagerNumerics{}));
