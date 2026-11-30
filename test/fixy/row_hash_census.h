@@ -1006,9 +1006,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::RegionRefDoor,
      "a door of the Region family to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::ArrayRefDoor,
-     "a door of FixedArray and HeapArray to the body of get of a run and to the stage of enumerate(): static "
+     "a door of the read verbs of the owners to the body of get of a run and to the stage of enumerate(): static "
      "members only, never a value"},
-    {^^::foundation::core::ListRefDoor, "a door of FixedList to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::SegmentRefDoor,
      "a door of SegmentPrefix to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::BrandedRefDoor,

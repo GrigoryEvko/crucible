@@ -405,9 +405,9 @@ class ViewCursorDoor final : ::foundation::NoObject<ViewCursorDoor> {
 
 }  // namespace detail
 
-// The door of the owners of foundation/core/Array.h to the body of each get
-// of a run (RegionRefDoor below).  RegionRefDoor names it as a friend, and
-// Array.h defines it.
+// The door of the read verbs of the owners, the base RunReadVerbs of
+// foundation/core/Array.h, to the body of each get of a run (RegionRefDoor
+// below).  RegionRefDoor names it as a friend, and Array.h defines it.
 class ArrayRefDoor;
 
 // The door of the Region family to the door of a Ref (the doors of the owners
@@ -419,9 +419,9 @@ class ArrayRefDoor;
 // compares the position with the count first.
 // enumerate_stage_ builds the root stage of enumerate() over a whole View,
 // with the brand of the call of the verb.  View, ViewMut, and the stage and
-// the cursor of enumerate() are its friends.  The doors of Array.h and List.h
-// reach element_at_, and the door of Array.h reaches enumerate_stage_, for
-// their owners.  The door of SegmentList.h reaches lend_ for an element whose
+// the cursor of enumerate() are its friends.  The door of Array.h reaches
+// element_at_ and enumerate_stage_ for the read verbs of the owners of the
+// base RunReadVerbs.  The door of SegmentList.h reaches lend_ for an element whose
 // position the list compared with its count.  A home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class RegionRefDoor final : ::foundation::NoObject<RegionRefDoor> {
@@ -436,7 +436,6 @@ class RegionRefDoor final : ::foundation::NoObject<RegionRefDoor> {
     template <class Element, std::size_t Count, class Brand>
     friend class detail::EnumerateCursor;
     friend class ArrayRefDoor;
-    friend class ListRefDoor;
     friend class SegmentRefDoor;
 
     // The element of a run with its index, as a Ref of the brand.

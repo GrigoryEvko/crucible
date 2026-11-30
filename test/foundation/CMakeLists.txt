@@ -6587,8 +6587,8 @@ foundation_neg_compile_test(neg_core_fixed_list_clear_of_linear
   "no matching function for call to .foundation::core::FixedList<Token, 2>::clear\\(\\)."
   "required for the satisfaction of .DroppablePayload<T>. \\[with T = Token\\]")
 foundation_neg_compile_test(neg_core_fixed_list_view_of_temporary
-  "use of deleted function .void foundation::core::FixedList<T, N>::view\\(\\) && \\[with T = int; long unsigned int N = 4\\]."
-  "a view of a temporary FixedList points into an object that the full expression ends")
+  "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::view\\(this const Owner&&\\) .with Owner = foundation::core::FixedList<int, 4>."
+  "a view of a temporary owner points into elements that the full expression ends: name the owner first")
 
 # Region.h defines the body of get of a View, so a unit that includes only
 # Region.h cannot give it a body of its own.
@@ -7108,8 +7108,8 @@ foundation_neg_compile_test(neg_core_heap_array_get_const_brand_from_target_type
   "invalid .static_cast. from type .<unresolved overloaded function type>. to type .Pick."
   "foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(\\*\\)\\(const foundation::core::HeapArray<int, 4>&, long unsigned int\\) noexcept")
 foundation_neg_compile_test(neg_core_fixed_list_get_const_brand_from_target_type
-  "no matches converting function .get. to type .using Pick = class foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(class foundation::core::FixedList<int, 4>::\\*\\)\\(std::size_t\\) const & noexcept."
-  "typename foundation::brand::undeducible_brand<[A-Za-z_][A-Za-z0-9_]*>::type> > foundation::core::FixedList<T, N>::get\\(std::size_t\\) const &")
+  "invalid .static_cast. from type .<unresolved overloaded function type>. to type .Pick."
+  "foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(\\*\\)\\(const foundation::core::FixedList<int, 4>&, long unsigned int\\) noexcept")
 foundation_neg_compile_test(neg_core_zip_fixed_brand_from_target_type
   "no matches converting function .zip. to type .using Pick = using Pairs = class foundation::core::Walk<foundation::core::detail::ZipStage<foundation::core::detail::ViewStage<const int, 4>, foundation::core::detail::ViewStage<const int, 4>, \\{anonymous\\}::Held> >"
   "foundation::core::Walk<foundation::core::detail::ZipStage<Stage, Other, typename foundation::brand::undeducible_brand<[A-Za-z_][A-Za-z0-9_]*>::type> > foundation::core::Walk<Stage>::zip")

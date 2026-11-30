@@ -49,7 +49,9 @@
 //   reverse(), windows<W>() and chunks<W>()
 //                       the iteration verbs of the View of the elements.  No
 //                       type holds the count of a list, so it has no indices()
-//                       and no enumerate()
+//                       and no enumerate().  view(), the loop, get and the
+//                       iteration verbs come from the base RunReadVerbs of
+//                       foundation/core/Array.h
 //   with_mut(std::move(list), body)
 //                       the frame door: body gets the ViewMut of the elements,
 //                       and the door gives the list back
@@ -145,26 +147,6 @@ class FixedListSlotsDoor final : ::foundation::NoObject<FixedListSlotsDoor> {
     template <class T>
     [[nodiscard]] static constexpr View<T> live_slots_(T* first, std::size_t count) noexcept {
         return View<T>{first, count};
-    }
-};
-
-// The door of a FixedList to the body of each get of a run (RegionRefDoor of
-// foundation/core/Region.h).  Its member is private, and FixedList is its one
-// friend.  The invariant is the invariant of FixedListSlotsDoor: the first
-// count slots hold live elements and no other slot does.  So each element
-// below the count is live.  A home owner row of utils/rule-table.txt keeps
-// this definition in this header.
-class ListRefDoor final : ::foundation::NoObject<ListRefDoor> {
-    template <class T, std::size_t N>
-        requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && std::is_nothrow_move_constructible_v<T>
-    friend class FixedList;
-
-    // The element at position of the count live elements from the first slot,
-    // as an Option of a Ref of the brand, or no value at or past the count.
-    template <::foundation::brand::IsBrand Brand, class T>
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr auto element_at_(T* first, std::size_t count,
-                                                                    std::size_t position) noexcept {
-        return RegionRefDoor::element_at_<Brand>(first, count, position);
     }
 };
 
@@ -267,7 +249,8 @@ struct ListIndexOutside final {
 template <class T, std::size_t N>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && std::is_nothrow_move_constructible_v<T>
 class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
-     [[= ::foundation::lifetime::no_start_over_bytes{}]][[= equal_parts{}]] FixedList final {
+     [[= ::foundation::lifetime::no_start_over_bytes{}]][[= equal_parts{}]] FixedList final
+    : public RunReadVerbs<FixedList<T, N>, T, dynamic_extent, N, ReadVerbSet::all_verbs> {
     detail::ListSlots<T, N> slots_{};
     detail::IndexWord<N> count_ = 0;
 
@@ -275,6 +258,40 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     // because the union starts no element, so it forms no pointer into it.
     [[nodiscard]] constexpr T* first_() noexcept { return slots_.slot(0); }
     [[nodiscard]] constexpr T const* first_() const noexcept { return slots_.slot(0); }
+
+    // The read verbs view, the loop, get and the iteration verbs come from the
+    // base RunReadVerbs of foundation/core/Array.h, as the row of the lend
+    // table names them.  The View has no fixed extent, and N bounds the Width
+    // of windows and chunks.  The empty base stands first.
+    using Reads = RunReadVerbs<FixedList, T, dynamic_extent, N, ReadVerbSet::all_verbs>;
+    friend Reads;
+
+    // The View of the elements, which view() of the base gives.  A change of
+    // the list ends what it borrows.  The count is at most N, and the first
+    // count slots hold the elements, so the View comes through the door of the
+    // base layer, with no check and no test of a null pointer.  A constant
+    // evaluation of an empty list gives the empty View, because the union
+    // starts no element, and the evaluation forms no pointer into it.
+    [[nodiscard]] constexpr View<T const> read_run_() const noexcept {
+        if consteval {
+            if (count_ == 0) {
+                return View<T const>{};
+            }
+        }
+        return FixedListSlotsDoor::live_slots_(first_(), size());
+    }
+
+    // The first slot, which get() of the base reads with size().  A constant
+    // evaluation of an empty list gives no pointer, and get then reads no
+    // element, because the position is at or past the count.
+    [[nodiscard]] constexpr T const* read_first_() const noexcept {
+        if consteval {
+            if (count_ == 0) {
+                return nullptr;
+            }
+        }
+        return first_();
+    }
 
     // The door that ends the element in one slot: a take ends the element
     // that it moved out, and the end of the list ends each element that it
@@ -759,23 +776,6 @@ public:
         end_each_();
     }
 
-    // The View of the elements, for a read.  It borrows this list, and a
-    // change of the list ends what it borrows.  The count is at most N, and
-    // the first count slots hold the elements, so the View comes through the
-    // door of the base layer, with no check and no test of a null pointer.  A
-    // constant evaluation of an empty list gives the empty View, because the
-    // union starts no element, and the evaluation forms no pointer into it.
-    [[nodiscard]] constexpr View<T const> view() const& noexcept {
-        if consteval {
-            if (count_ == 0) {
-                return View<T const>{};
-            }
-        }
-        return FixedListSlotsDoor::live_slots_(first_(), size());
-    }
-    void view() && = delete("a view of a temporary FixedList points into an object that the full expression ends");
-    void view() const&& = delete("a view of a temporary FixedList points into an object that the full expression ends");
-
     // The run of the elements for the frame door with_mut: a View that writes
     // them.  The key of a frame keeps each caller outside the base out, so
     // only a frame door gives a View that writes the elements of a list.
@@ -796,56 +796,6 @@ public:
                                                     Lend&& lend) noexcept {
         return static_cast<Lend&&>(lend)(frame_run_(key, list));
     }
-
-    // The loop `for (T const& element : list)`.
-    [[nodiscard]] constexpr ViewCursor<T const> begin() const& noexcept { return view().begin(); }
-    [[nodiscard]] constexpr ViewCursor<T const> end() const& noexcept { return view().end(); }
-    void begin() && = delete("a cursor of a temporary FixedList points into an object that the full expression ends");
-    void end() && = delete("a cursor of a temporary FixedList points into an object that the full expression ends");
-    void
-    begin() const&& = delete("a cursor of a temporary FixedList points into an object that the full expression ends");
-    void
-    end() const&& = delete("a cursor of a temporary FixedList points into an object that the full expression ends");
-
-    // The element at position for a read, as an Option of a Ref with the fresh
-    // brand of the call, or no value at or past size(): one compare.  The pack
-    // refuses each explicit argument, and the result type holds the brand in
-    // undeducible_brand_t.
-    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-        requires(sizeof...(Refused) == 0)
-    [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
-    get(std::size_t position) const& noexcept {
-        if (position >= size()) {
-            return Option<Ref<T const, Fresh>>{none};
-        }
-        return ListRefDoor::element_at_<Fresh>(first_(), size(), position);
-    }
-    void get(std::size_t) && = delete("an element of a temporary FixedList dangles at the end of the full expression");
-    void
-    get(std::size_t) const&& = delete("an element of a temporary FixedList dangles at the end of the full expression");
-
-    // The iteration verbs of the View of the elements.
-    [[nodiscard]] constexpr auto reverse() const& noexcept { return view().reverse(); }
-    void
-    reverse() const&& = delete("a loop over a temporary FixedList points into an object that the full expression ends");
-
-    template <std::size_t Width>
-        requires ViewExtent<T, Width> && (Width != dynamic_extent) && (Width <= N)
-    [[nodiscard]] constexpr auto windows() const& noexcept {
-        return view().template windows<Width>();
-    }
-    template <std::size_t Width>
-    void
-    windows() const&& = delete("a loop over a temporary FixedList points into an object that the full expression ends");
-
-    template <std::size_t Width>
-        requires ViewExtent<T, Width> && (Width != dynamic_extent) && (Width <= N)
-    [[nodiscard]] constexpr auto chunks() const& noexcept {
-        return view().template chunks<Width>();
-    }
-    template <std::size_t Width>
-    void
-    chunks() const&& = delete("a loop over a temporary FixedList points into an object that the full expression ends");
 
     // Two lists are equal when they hold the same count of elements, and each
     // element equals the element at the same position of the other.  They
