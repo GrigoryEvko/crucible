@@ -4645,6 +4645,9 @@ crucible_neg_compile_test(neg_ckernel_mutable_view_unchecked
 crucible_neg_compile_test(neg_schema_table_entries_private
   "is private within this context"
   "crucible::SchemaTableOf<512>::entries_")
+crucible_neg_compile_test(neg_schema_table_name_of_temporary_entry
+  "use of deleted function .static void crucible::SchemaTableOf<Capacity>::name_of\\(const crucible::SchemaEntry&&\\)"
+  "the name of a temporary entry points into storage that the full expression frees: name the entry first")
 crucible_neg_compile_test(neg_ckernel_table_entries_private
   "is private within this context"
   "crucible::CKernelTable::entries_")

@@ -679,12 +679,15 @@ public:
     }
 
     // The name of an entry as a C text.  The table keeps one zero after the
-    // characters of each name, so the C text always exists.  Complexity:
-    // the length of the name.
-    [[nodiscard]] static InternedSchemaName name_of(SchemaEntry const& entry) noexcept {
+    // characters of each name, so the C text always exists.  The text
+    // borrows the name of the entry, so a temporary entry is refused.
+    // Complexity: the length of the name.
+    [[nodiscard]] static InternedSchemaName name_of(SchemaEntry const& entry CRUCIBLE_LIFETIMEBOUND) noexcept {
         return ::fixy::mint_tagged<::fixy::tags::source::Interned>(
             ::fixy::mint_c_text(entry.name.view()).expect("the table keeps one zero after each name"));
     }
+    static void name_of(SchemaEntry const&& entry) = delete(
+        "the name of a temporary entry points into storage that the full expression frees: name the entry first");
 
     [[nodiscard]] uint32_t count() const noexcept { return static_cast<uint32_t>(entries_.size()); }
 
@@ -873,11 +876,15 @@ private:
     }
 
     // The characters of the name that held keeps.  The stored name ends with
-    // its zero, which is no character of the name.
-    [[nodiscard]] static ::fixy::TextView stored_characters_of_(SchemaEntry const& held) noexcept {
+    // its zero, which is no character of the name.  The TextView borrows the
+    // name of the entry, so a temporary entry is refused.
+    [[nodiscard]] static ::fixy::TextView stored_characters_of_(SchemaEntry const& held
+                                                                CRUCIBLE_LIFETIMEBOUND) noexcept {
         const ::fixy::TextView stored = held.name.view();
         return stored.window(0, stored.size() - 1).expect("the table keeps one zero after each name");
     }
+    static void stored_characters_of_(SchemaEntry const&& held) = delete(
+        "the name of a temporary entry points into storage that the full expression frees: name the entry first");
 
     // A table with no room refuses an internal name.  A quiet return leaves
     // each later schema unregistered, and the fallback dispatch that results

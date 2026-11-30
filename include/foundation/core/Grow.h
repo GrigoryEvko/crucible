@@ -227,7 +227,8 @@ class GrowTextDoor final : ::foundation::NoObject<GrowTextDoor> {
 // them, so a borrow of them ends only at the end or at a move assignment of
 // the text.  The one door is freeze(std::move(text)) of a GrowText.
 class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapText final
-    : public OwnerCore<detail::owner::HeapTextState, HeapText> {
+    : public RunReadVerbs<HeapText, char, dynamic_extent, dynamic_extent, ReadVerbSet::view_and_loop>,
+      public OwnerCore<detail::owner::HeapTextState, HeapText> {
     using State = detail::owner::HeapTextState;
     using Core = OwnerCore<State, HeapText>;
 
@@ -235,6 +236,21 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapText 
     constexpr explicit HeapText(State const& state) noexcept : Core{state} {}
 
     friend constexpr auto freeze(GrowText&& text) noexcept -> HeapText;
+
+    // The read verbs view and the loop come from the base RunReadVerbs of
+    // foundation/core/Array.h, as the row of the lend table names them.  The
+    // empty base stands first, and the text stays a bare owner (BareOwner of
+    // foundation/core/Owner.h).
+    using Reads = RunReadVerbs<HeapText, char, dynamic_extent, dynamic_extent, ReadVerbSet::view_and_loop>;
+    friend Reads;
+
+    // The characters of the text, which view() of the base gives as a
+    // TextView.  No operation of the text ends what the TextView borrows.  The
+    // GrowText that gave the characters bounds the count at __PTRDIFF_MAX__, so
+    // the TextView comes through the door of the two texts, with no check.
+    [[nodiscard]] constexpr TextView read_run_() const noexcept {
+        return GrowTextDoor::text_(state_.first, state_.size);
+    }
 
 public:
     // The core of foundation/core/Owner.h gives the moves and the end of a
@@ -247,22 +263,6 @@ public:
     operator=(HeapText const&) = delete("a copy of a HeapText allocates, and no allocation capability shows at a copy");
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return state_.size; }
-
-    // The characters of the text.  The TextView borrows this text, and no
-    // operation of the text ends what it borrows.  The GrowText that gave
-    // the characters bounds the count at __PTRDIFF_MAX__, so the TextView
-    // comes through the door of the two texts, with no check.
-    [[nodiscard]] constexpr TextView view() const& noexcept { return GrowTextDoor::text_(state_.first, state_.size); }
-    TextView
-    view() const&& = delete("a view of a temporary HeapText points into storage that the full expression frees");
-
-    // The loop `for (char c : text)` reads each character that the text
-    // holds.
-    [[nodiscard]] constexpr ViewCursor<char const> begin() const& noexcept { return view().begin(); }
-    [[nodiscard]] constexpr ViewCursor<char const> end() const& noexcept { return view().end(); }
-    void
-    begin() const&& = delete("a cursor of a temporary HeapText points into storage that the full expression frees");
-    void end() const&& = delete("a cursor of a temporary HeapText points into storage that the full expression frees");
 
     // True when the two texts hold the same characters.  Complexity: one
     // compare for each character.

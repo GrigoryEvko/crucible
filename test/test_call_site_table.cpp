@@ -39,8 +39,13 @@ static_assert(!::fixy::RetagAllowed<source::Interned, source::External>);
 static_assert(!::fixy::RetagAllowed<source::Interned, source::FromInternal>);
 static_assert(!std::is_constructible_v<CallSiteTable::NonZeroHash, CallsiteHash>);
 
-// The name of an entry as a TextView.
-static ::fixy::TextView name_of(CallSiteTable::InternedName const& name) { return name.value().view(); }
+// The name of an entry as a TextView.  It borrows the name, so a temporary
+// name is refused.
+static ::fixy::TextView name_of(CallSiteTable::InternedName const& name CRUCIBLE_LIFETIMEBOUND) {
+    return name.value().view();
+}
+static void name_of(CallSiteTable::InternedName const&& name) =
+    delete("the characters of a temporary name end with the full expression: keep the name in a local first");
 
 // The names and the line number that a test expects of an entry.
 struct ExpectedEntry {
