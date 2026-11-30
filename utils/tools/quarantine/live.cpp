@@ -12,8 +12,11 @@
 //     of a reference give a loan with no route.  A call gives its result a loan of
 //     each argument that the result reaches into, and the loans that the argument
 //     holds.  So no list names the doors: the type of the result and the type of
-//     the parameter give the loan.  A closure holds a loan of each object that it
-//     captures by reference, and the loans of each captured value.
+//     the parameter give the loan.  An argument of a class that derives from the
+//     class of its parameter lends by its own class, because a mixin can cast
+//     *this to the derived class, and an empty base class reaches nothing.  A
+//     closure holds a loan of each object that it captures by reference, and the
+//     loans of each captured value.
 //
 // Places
 //     A place is a root and a path.  The root is a local, a parameter or the slot
@@ -1481,6 +1484,28 @@ private:
         return undeduced_auto_decl(function) || !holds_borrow(TREE_TYPE(TREE_TYPE(function)));
     }
 
+    // The class of the object that the pointer or the reference ARGUMENT names,
+    // when that class derives from the class HELD of its parameter, or HELD.  A
+    // function that takes a base class can cast it to the derived class, as a
+    // mixin casts *this, so its result can borrow each part of the object at the
+    // call.  An empty base class reaches nothing by its own type.
+    static tree object_class_at(tree argument, tree held) {
+        tree object = object_of(argument);
+        while (object != NULL_TREE && TREE_CODE(object) == COMPONENT_REF
+               && DECL_FIELD_IS_BASE(TREE_OPERAND(object, 1))) {
+            object = strip_value(TREE_OPERAND(object, 0));
+        }
+        tree type = object != NULL_TREE ? TREE_TYPE(object) : NULL_TREE;
+        if (type != NULL_TREE && is_indirect_type(type)) {
+            type = TREE_TYPE(type);
+        }
+        tree const derived = type != NULL_TREE && CLASS_TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
+        tree const base = held != NULL_TREE && CLASS_TYPE_P(held) ? TYPE_MAIN_VARIANT(held) : NULL_TREE;
+        bool const is_derived = derived != NULL_TREE && base != NULL_TREE && derived != base && COMPLETE_TYPE_P(derived)
+                             && COMPLETE_TYPE_P(base) && DERIVED_FROM_P(base, derived);
+        return is_derived ? cp_build_qualified_type(derived, cp_type_quals(held)) : held;
+    }
+
     std::vector<int> loans_of_call(tree call) {
         tree callee = cp_get_callee_fndecl_nofold(call);
         if (is_identity_call(callee)) {
@@ -1521,7 +1546,7 @@ private:
             return borrow_route(result, type).reach != Reach::none ? loans_of_value(value_of_argument(argument))
                                                                    : std::vector<int>{};
         }
-        tree held = TREE_TYPE(parameter);
+        tree held = object_class_at(argument, TREE_TYPE(parameter));
         const BorrowRoute& route = borrow_route(result, held);
         if (route.reach == Reach::none) {
             return {};

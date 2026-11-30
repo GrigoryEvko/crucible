@@ -1,0 +1,18 @@
+// A mixin of the base: an empty base class whose member casts *this to the
+// class that derives from it, and gives a View of the array of that class.
+#pragma once
+
+#include <foundation/core/Region.h>
+
+namespace foundation::core {
+
+template <class Owner>
+struct ViewOfWords {
+    [[nodiscard]] constexpr View<int const, 4> words_view() const& noexcept {
+        return static_cast<Owner const&>(*this).words.view();
+    }
+    void words_view() && = delete("the View of a temporary owner dangles");
+    void words_view() const&& = delete("the View of a temporary owner dangles");
+};
+
+}  // namespace foundation::core

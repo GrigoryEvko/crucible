@@ -7,7 +7,11 @@
 # base class too.  The walk of the borrow targets reads each base, so each one
 # is an error.  The unit members holds the same borrows as members, and gives
 # the same errors.  The walk of the borrowed parameters reads the same targets,
-# so walk_of is a missing-mark of the rule lifetime-twin in each unit.
+# so walk_of is a missing-mark of the rule lifetime-twin in each unit.  In the
+# unit mixins an empty base class of the base casts *this to the class and gives
+# a View of its array.  The call lends the class of the object at the call, so a
+# use of the View after the end of the scope of its object is a stale-borrow:
+# through the object (26) and through a reference to it (38).
 
 compile bases src/bases.cpp
 flag bases -freflection
@@ -44,3 +48,11 @@ error members src/members.cpp:57 | this function gives back a borrow of the para
 error members src/members.cpp:61 | this function gives back a borrow of the local items, and that object ends with the frame of the function
 error members src/members.cpp:66 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
 error members src/members.cpp:73 | this function stores a borrow of the local items into the parameter out, and the borrowed object ends with the frame of the function
+
+compile mixins src/mixins.cpp
+flag mixins -freflection
+exit mixins fail
+finding mixins view-escape stale-borrow src/mixins.cpp:26:29 | borrow of local in kept after the end of the scope of local
+finding mixins view-escape stale-borrow src/mixins.cpp:38:29 | borrow of local in kept after the end of the scope of local
+error mixins src/mixins.cpp:26 | this use reads a borrow of local in kept after the end of the scope of local
+error mixins src/mixins.cpp:38 | this use reads a borrow of local in kept after the end of the scope of local

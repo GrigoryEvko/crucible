@@ -3,8 +3,14 @@
 # read of a cursor, a cursor, a loop variable, a store of a cursor and a Record
 # of a borrow of a parameter by a marked reference.  The plant
 # plant-base-borrows refuses the same shapes of a local and of a parameter by
-# value.
+# value.  In the unit mixins an empty base class of the base casts *this to the
+# class and gives a View of its array, and each use reads the View while its
+# object lives.
 
 compile bases src/bases.cpp
 flag bases -freflection
 exit bases pass
+
+compile mixins src/mixins.cpp
+flag mixins -freflection
+exit mixins pass

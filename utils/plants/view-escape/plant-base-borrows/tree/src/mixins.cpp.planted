@@ -1,0 +1,41 @@
+// The class of this unit gets a View of its own array from a mixin of the base:
+// an empty base class whose member casts *this to the class.  The member takes
+// the empty base class, but the call lends the class of the object at the call.
+// So each use of the View after the end of its object is a finding of the kind
+// stale-borrow of the rule view-escape.
+#include <foundation/PlantedMixin.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Holder final : fc::ViewOfWords<Holder> {
+    fc::FixedArray<int, 4> words{};
+};
+
+[[nodiscard]] int read_after_scope() noexcept;
+int read_after_scope() noexcept {
+    Holder const outer{};
+    fc::View<int const, 4> kept = outer.words_view();
+    {
+        Holder const local{};
+        kept = local.words_view();
+    }
+    return static_cast<int>(kept.size());
+}
+
+[[nodiscard]] int read_through_reference() noexcept;
+int read_through_reference() noexcept {
+    Holder const outer{};
+    fc::View<int const, 4> kept = outer.words_view();
+    {
+        Holder const local{};
+        Holder const& named = local;
+        kept = named.words_view();
+    }
+    return static_cast<int>(kept.size());
+}
+
+}  // namespace planted

@@ -1,0 +1,32 @@
+// The class of this unit gets a View of its own array from a mixin of the base:
+// an empty base class whose member casts *this to the class.  Each use reads
+// the View while its object lives, and a View that a later call takes again
+// after the end of the first object reads the new object.  So no line names
+// the rule view-escape.
+#include <foundation/PlantedMixin.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Holder final : fc::ViewOfWords<Holder> {
+    fc::FixedArray<int, 4> words{};
+};
+
+[[nodiscard]] int read_in_scope() noexcept;
+int read_in_scope() noexcept {
+    Holder const outer{};
+    fc::View<int const, 4> kept = outer.words_view();
+    int total = 0;
+    {
+        Holder const local{};
+        kept = local.words_view();
+        total = static_cast<int>(kept.size());
+    }
+    kept = outer.words_view();
+    return total + static_cast<int>(kept.size());
+}
+
+}  // namespace planted
