@@ -171,10 +171,15 @@ namespace crucible_plugin {
 
 namespace {
 
-// The deepest walk of an expression.  A walk of a type reads each class one
-// time, and kTypeDepth of plugin.h only guards its stack.  A walk of a type
-// that reaches that bound fails closed.
-constexpr int kEscapeDepth = 32;
+// The deepest walk of an expression.  It only guards the stack, as kTypeDepth
+// of plugin.h guards the stack of a walk of a type, and each walk that reaches
+// its bound fails closed.  A walk of the origins that reaches it gives the
+// origin error_mark_node, an object behind the bound (is_beyond_bound).
+constexpr int kEscapeDepth = kTypeDepth;
+
+// True for the origin of an expression that lies deeper than kEscapeDepth: an
+// object that the walk cannot name, so it can end with the frame.
+bool is_beyond_bound(tree origin) { return origin == error_mark_node; }
 
 // The marks of the borrow of the borrow.
 struct EscapeNames {
@@ -636,6 +641,9 @@ public:
     // parameter by value, a parameter by an rvalue reference to a value that
     // holds no borrow, and a capture by value of a closure (the finding).
     bool ends_with_frame(tree decl) const {
+        if (is_beyond_bound(decl)) {
+            return true;
+        }
         if (TREE_CODE(decl) == PARM_DECL) {
             tree type = TREE_TYPE(decl);
             if (is_this_parameter(decl)) {
@@ -679,7 +687,11 @@ public:
     // The origins of the value of EXPRESSION.
     void add_origins(tree expression, std::vector<tree>& out, int depth) {
         expression = strip_conversions(expression);
-        if (expression == NULL_TREE || depth > kEscapeDepth) {
+        if (expression == NULL_TREE) {
+            return;
+        }
+        if (depth > kEscapeDepth || is_beyond_bound(expression)) {
+            out.push_back(error_mark_node);
             return;
         }
         switch (TREE_CODE(expression)) {
@@ -788,7 +800,11 @@ public:
     // The objects that the lvalue OBJECT names.
     void add_object(tree object, std::vector<tree>& out, int depth) {
         object = strip_conversions(object);
-        if (object == NULL_TREE || depth > kEscapeDepth) {
+        if (object == NULL_TREE) {
+            return;
+        }
+        if (depth > kEscapeDepth || is_beyond_bound(object)) {
+            out.push_back(error_mark_node);
             return;
         }
         switch (TREE_CODE(object)) {
@@ -959,6 +975,10 @@ public:
         std::vector<tree> found;
         add_origins(expression, found, depth);
         for (tree origin : found) {
+            if (is_beyond_bound(origin)) {
+                out.push_back(origin);
+                continue;
+            }
             tree type = origin != NULL_TREE ? TREE_TYPE(origin) : NULL_TREE;
             if (type != NULL_TREE && TREE_CODE(type) == REFERENCE_TYPE) {
                 type = TREE_TYPE(type);
@@ -1112,6 +1132,9 @@ struct ReturnWalk {
 
 // The text of an object of a finding.
 std::string object_text(tree decl) {
+    if (is_beyond_bound(decl)) {
+        return "an object behind the depth bound of the walk";
+    }
     if (DECL_NAME(decl) != NULL_TREE && VAR_P(decl) && is_capture_proxy(decl)) {
         return "the capture " + identifier_text(DECL_NAME(decl));
     }

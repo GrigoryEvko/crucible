@@ -1,0 +1,45 @@
+// Each return names a local through a chain of calls that give their argument
+// back.  The walk of the origins reads a chain of 16 calls in full, and it
+// stops at the bound of its stack in a chain of 4096 calls.  Each return is a
+// finding of the rule view-escape: the chain of 16 calls names the local, and
+// the chain of 4096 calls names an object behind the bound.
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+#define PLANTED_PASS_1(value) pass(value)
+#define PLANTED_PASS_4(value) PLANTED_PASS_1(PLANTED_PASS_1(PLANTED_PASS_1(PLANTED_PASS_1(value))))
+#define PLANTED_PASS_16(value) PLANTED_PASS_4(PLANTED_PASS_4(PLANTED_PASS_4(PLANTED_PASS_4(value))))
+#define PLANTED_PASS_64(value) PLANTED_PASS_16(PLANTED_PASS_16(PLANTED_PASS_16(PLANTED_PASS_16(value))))
+#define PLANTED_PASS_256(value) PLANTED_PASS_64(PLANTED_PASS_64(PLANTED_PASS_64(PLANTED_PASS_64(value))))
+#define PLANTED_PASS_1024(value) PLANTED_PASS_256(PLANTED_PASS_256(PLANTED_PASS_256(PLANTED_PASS_256(value))))
+#define PLANTED_PASS_4096(value) PLANTED_PASS_1024(PLANTED_PASS_1024(PLANTED_PASS_1024(PLANTED_PASS_1024(value))))
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<int, 4>;
+using Run = fc::View<int const>;
+
+// A call that gives its argument back.
+Run pass(Run run) noexcept;
+
+Run short_chain_of_calls() noexcept {
+    Items const items{};
+    return pass(pass(pass(items.view())));
+}
+
+// A local keeps the chain, so the return has a place outside the macros.
+Run long_chain_of_calls() noexcept {
+    Items const items{};
+    Run const run = PLANTED_PASS_16(items.view());
+    return run;
+}
+
+Run chain_past_the_bound() noexcept {
+    Items const items{};
+    Run const run = PLANTED_PASS_4096(items.view());
+    return run;
+}
+
+}  // namespace planted

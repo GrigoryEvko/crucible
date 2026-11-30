@@ -11,6 +11,11 @@
 # In the unit locals each local takes its origins from the local after it, and
 # the walk of the locals runs until no set grows.  The return of a chain of two
 # locals (21) and of five locals (36) names the local items.
+#
+# In the unit calls each call gives its argument back.  The walk of the origins
+# reads a chain of 3 calls (29) and of 16 calls (36) in full, and each names the
+# local items.  It stops at the bound of its stack in a chain of 4096 calls
+# (42), and it gives the object behind the bound, which can end with the frame.
 
 compile locals src/locals.cpp
 flag locals -freflection
@@ -19,6 +24,16 @@ finding locals view-escape escaped-borrow src/locals.cpp:21:12 | borrow of the l
 finding locals view-escape escaped-borrow src/locals.cpp:36:12 | borrow of the local items
 error locals src/locals.cpp:21 | this function gives back a borrow of the local items, and that object ends with the frame of the function
 error locals src/locals.cpp:36 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+
+compile calls src/calls.cpp
+flag calls -freflection
+exit calls fail
+finding calls view-escape escaped-borrow src/calls.cpp:29:41 | borrow of the local items
+finding calls view-escape escaped-borrow src/calls.cpp:36:12 | borrow of the local items
+finding calls view-escape escaped-borrow src/calls.cpp:42:12 | borrow of an object behind the depth bound of the walk
+error calls src/calls.cpp:29 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error calls src/calls.cpp:36 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error calls src/calls.cpp:42 | this function gives back a borrow of an object behind the depth bound of the walk, and that object ends with the frame of the function
 
 compile types src/types.cpp
 flag types -freflection
