@@ -76,10 +76,11 @@
 // of with_view or of with_mut, which test the Box one time and lend the
 // object as a reference with no test.
 //
-// A Box moves to another thread through a ring of cells as a BoxWord (the
+// A Box moves to another thread through a ring of cells as a BoxCell (the
 // word of a Box below).  release_to_word gives the object to a word of an
-// authority, and claim_box gives the object of the word to a new Box.  Only
-// a member of the authority builds the key of the two doors.
+// authority, seal gives the word to a cell that a ring copies, open gives
+// the cell back as a word, and claim_box gives the object of the word to a
+// new Box.  Only a member of the authority builds the key of the doors.
 //
 // A Hole<Size, Align> is the credit of the family: the heap storage of one
 // object with no object in it.  mint_hole<Size, Align>(alloc) takes the
@@ -529,11 +530,12 @@ concept BoxPayload = std::is_object_v<T> && !std::is_array_v<T> && !std::is_cons
 template <BoxPayload T>
 class Box;
 
-// The word of a Box (the definition below).  RefDoor names it as a friend for
-// borrow_unchecked(), so this declaration stands before the door.
+// The cell of a word of a Box (the definition below).  RefDoor names it as a
+// friend for borrow_unchecked(), and the word names it as a friend and as the
+// result of seal, so this declaration stands before the door.
 template <BoxPayload T, class Authority>
     requires std::is_class_v<Authority>
-class BoxWord;
+class BoxCell;
 
 // The payload of an Option as a Ref (the definition below).  RefDoor names it
 // as a friend, so this declaration stands before the door, and the default
@@ -603,9 +605,9 @@ template <RefTarget T, ::foundation::brand::IsBrand Brand>
 //   - to() gives the brand of a branded object or the fresh brand of its call.
 //   - as_ref and erase_brand give the payload of an Option and the object of a
 //     Ref, with the fresh brand of their call or with the erased brand.
-//   - borrow_unchecked of a BoxWord gives the object of the word to a member
+//   - borrow_unchecked of a BoxCell gives the object of the cell to a member
 //     of its authority, with the fresh brand of its call.  It is the hatch of
-//     the word, and an owner row of the rule owners names each file that
+//     the cell, and an owner row of the rule owners names each file that
 //     calls it.
 //   - ref_of_word_ takes the key of the word of a cell, and only a cell builds
 //     the key, from a word that to_word gave for a Ref of the brand.
@@ -630,7 +632,7 @@ class RefDoor final : ::foundation::NoObject<RefDoor> {
     friend constexpr auto ::foundation::core::erase_brand(Ref<T, Brand> ref) noexcept;
     template <BoxPayload T, class Authority>
         requires std::is_class_v<Authority>
-    friend class ::foundation::core::BoxWord;
+    friend class ::foundation::core::BoxCell;
     template <RefTarget T, ::foundation::brand::IsBrand Brand>
     friend constexpr auto ref_of_word_(atomic_word_key<Ref<T, Brand>> const& key, T* word) noexcept -> Ref<T, Brand>;
     template <auto& Object>
@@ -1241,10 +1243,10 @@ class Box;
 // A channel moves a Box from one thread to another through a ring of cells,
 // and a cell holds only a trivially copyable value, which a Box is not.  So
 // the producer gives the object of its Box to a BoxWord, and the Box then
-// holds no object.  The ring carries the word, and the consumer gives the
-// word to claim_box, which gives a new Box of the same object.
+// holds no object.  The word goes into a BoxCell, and the ring carries the
+// cell.  The consumer opens the cell as a word and gives the word to
+// claim_box, which gives a new Box of the same object.
 //
-// A ring cell copies a word as its address, so a word is trivially copyable.
 // The word names an authority in its type, and each door takes the key of
 // that authority.  box_word_key<Authority> has one friend, Authority, so only
 // a member of the authority builds a key, and only the authority claims the
@@ -1259,24 +1261,47 @@ class Box;
 // end it claims each word that it still holds, so the Box of the claim ends
 // the object.  A word that no claim takes leaks its object.
 //
-// An authority that holds a word for a long time, such as a table of handles,
-// reads the object through borrow, which takes the key and a body.  borrow
-// lends the object to the body for the time of the call, and the word keeps
-// the object.  The result of the body holds no borrow, and the body stores no
-// borrow outside the call (FrameGates of foundation/core/DoorGates.h).  So no
-// Ref of the object outlives the call, and no claim after the call can end
-// an object that a Ref still names.  The door carries the annotation
-// borrow_match, so the rule borrow-match refuses a body that moves or writes
-// the word that it borrows, such as a claim of the word.  The hatch
-// borrow_unchecked gives a Ref out of the call for a table whose own protocol
-// keeps the word live, and an owner row of the rule owners names each file
-// that calls it.
-// No path consumes the object of such a word, so only a Box of a payload that
-// is not linear gives a word (DroppableBoxPayload).
+// A ring cell copies its value, and a table of a foreign caller keeps it as
+// bits, so the cell of a word is trivially copyable.  seal moves the address
+// of a word into a cell and leaves the word empty.  open moves the address of
+// a cell back into a word and leaves the cell empty.  Each takes the key of
+// the authority.  An open of an empty cell, such as a second open of one
+// name, ends the process.
 //
-// The empty word holds no object.  A cell of a ring holds it before its
-// first write, and a claim or a borrow of it ends the process through
-// fatal().
+// A copy of a cell is a second name of the object that no type reads, so
+// open is the one door where two words of one object can come from.  So an
+// authority opens only a cell that it took out of its ring or its slot: the
+// cell of a pop, of the drain and of a push that a full ring refused, or the
+// cell that a withdraw took out of a slot.  The cell has no constructor from
+// an address, because a byte image of a cell is a cell too: only the key of
+// the open guards the object.
+//
+// An authority that holds a word reads the object through borrow, which
+// takes the key and a body.  borrow lends the object to the body for the time
+// of the call, and the word keeps the object.  The result of the body holds
+// no borrow, and the body stores no borrow outside the call (FrameGates of
+// foundation/core/DoorGates.h).  So no Ref of the object outlives the call,
+// and no claim after the call can end an object that a Ref still names.  The
+// door carries the annotation borrow_match, so the rule borrow-match refuses
+// a body that moves or writes the word that it borrows, such as a claim of
+// the word.
+//
+// A table that keeps the cell of an object in a slot for a long time, such as
+// the table of handles of the vessel, reads the object through the hatch
+// borrow_unchecked of the cell.  The hatch gives a Ref out of the call and
+// opens no word.  The table keeps the cell in its slot while a Ref of it
+// lives, and an owner row of the rule owners names each file that calls the
+// hatch.
+//
+// The end of an authority claims each word that it still holds, and the Box
+// of the claim ends the object with no consume.  So only a Box of a payload
+// that is not linear gives a word (DroppableBoxPayload).
+//
+// The empty word holds no object.  A claimed word and a sealed word are
+// empty, and a claim or a borrow of an empty word ends the process through
+// fatal().  The empty cell holds no object too.  A cell of a ring holds it
+// before its first write, an opened cell is empty, and an open or an
+// unchecked borrow of an empty cell ends the process.
 template <class Authority>
     requires std::is_class_v<Authority>
 class [[nodiscard]] box_word_key {
@@ -1332,19 +1357,19 @@ template <class Body, class T>
 concept BoxWordBody = BoxWordCallable<Body, T> && FrameGates<Body>;
 
 // The object of a Box, given to the words of one authority (the word of a
-// Box).  Only a Box builds a word that holds an object.  Only a Box takes the
-// object of a word, and only a member of the authority borrows it.  The type
-// is trivially copyable, so a ring cell holds it.  A word owns the object
-// behind its pointer, as the Box that made it did, so it moves between
-// threads as its payload does.  The authority names no object that the word
-// holds, and it can be a class that its own body names while it is
-// incomplete, so the mark names only the position of the payload
-// (foundation/Transfer.h, rule 6).
+// Box).  Only a Box and the open of a cell build a word that holds an object.
+// Only a Box takes the object of a word, and only a member of the authority
+// borrows it or seals it into a cell.  A word owns the object behind its
+// pointer, as the Box that made it did, so it moves between threads as its
+// payload does.  The authority names no object that the word holds, and it
+// can be a class that its own body names while it is incomplete, so the mark
+// names only the position of the payload (foundation/Transfer.h, rule 6).
 template <BoxPayload T, class Authority>
     requires std::is_class_v<Authority>
 class[[= ::foundation::transfer::by_arguments<0>{}]] BoxWord {
     template <BoxPayload U>
     friend class Box;
+    friend class BoxCell<T, Authority>;
 
     T* object_ = nullptr;
 
@@ -1393,23 +1418,89 @@ public:
         requires StoringBody<Body> && std::is_invocable_v<Body&&, T&>
     void borrow(box_word_key<Authority> const& key, Body&& body) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
-    // The hatch of the borrow: the object of the word as a Ref with the fresh
-    // brand of the call, for a member of the authority of the key.  The Ref
-    // outlives the call, and no type keeps the word live while the Ref lives.
-    // So a claim of the word ends the object that the Ref names, and no rule
-    // refuses a read after it.  The one caller is the handle table of the
-    // vessel (vessel/torch/vigil_handles.h).  The table lends the Vigil to
-    // each op of a recording, and the slot protocol keeps the word live while
-    // a Ref of it lives.  The rule owners refuses a call of the hatch outside
-    // the files of its owner row.  The empty word ends the process through
-    // fatal().  The pack refuses each explicit argument, so no caller names the
-    // brand.
+    // Moves the object of the word into a cell, for a member of the authority
+    // of the key, and the word is then empty (the word of a Box).  The empty
+    // word gives the empty cell.  Complexity: two stores of a pointer.
+    [[nodiscard]] constexpr BoxCell<T, Authority> seal(box_word_key<Authority> const& /*key*/) && noexcept {
+        BoxCell<T, Authority> cell{};
+        cell.object_ = object_;
+        object_ = nullptr;
+        return cell;
+    }
+
+    // A named word stays with the authority after the seal, so a claim of the
+    // name and a claim of the open of the cell would free the object two
+    // times.
+    void seal(box_word_key<Authority> const& key) const& = delete(
+        "seal takes the word that the authority gives up and leaves the word empty, so no claim of the name frees "
+        "the object again: pass std::move(word)");
+};
+
+// The cell of a word of a Box (the word of a Box): the address of the object
+// of a word, as a trivially copyable value that a ring cell or the bits of a
+// slot hold.  Only seal of a word writes an address into a cell, and only
+// open of a cell, with the key of the authority, gives the address back to a
+// word.  The cell has no constructor from an address.  A copy of a cell names
+// the same object, so the authority opens only a cell that it took out of
+// its ring or its slot (the word of a Box).  The mark names only the position
+// of the payload, as the mark of the word does (foundation/Transfer.h, rule
+// 6).
+template <BoxPayload T, class Authority>
+    requires std::is_class_v<Authority>
+class[[= ::foundation::transfer::by_arguments<0>{}]] BoxCell {
+    friend class BoxWord<T, Authority>;
+
+    T* object_ = nullptr;
+
+public:
+    // The empty cell.
+    constexpr BoxCell() noexcept = default;
+
+    // True for the empty cell.
+    [[nodiscard]] constexpr bool is_empty() const noexcept { return object_ == nullptr; }
+
+    // Moves the object of the cell into a word, for a member of the authority
+    // of the key, and the cell is then empty.  A copy of the cell still names
+    // the object, so the authority opens only a cell that it took out of its
+    // ring or its slot: the cell of a pop, of the drain and of a push that a
+    // full ring refused, or the cell that a withdraw took out of a slot.  No
+    // copy of such a cell stays where a second open can find it.  The empty
+    // cell, such as a cell that the authority opened before, ends the process
+    // through fatal().  Complexity: one test and two stores of a pointer.
+    [[nodiscard]] constexpr BoxWord<T, Authority> open(box_word_key<Authority> const& /*key*/) && noexcept {
+        if (object_ == nullptr) [[unlikely]] {
+            fatal("an open of the empty box cell: no seal gave a word to the cell, or the authority opened it before");
+        }
+        T* const object = object_;
+        object_ = nullptr;
+        return BoxWord<T, Authority>{object};
+    }
+
+    // A named cell stays with the authority after the open, so a second open
+    // of the name would give a second word of the object.
+    void open(box_word_key<Authority> const& key) const& = delete(
+        "open takes the cell that the authority gives up and leaves the cell empty, so no second open of the name "
+        "gives a second word: pass std::move(cell)");
+
+    // The hatch of the borrow: the object of the cell as a Ref with the fresh
+    // brand of the call, for a member of the authority of the key.  The hatch
+    // opens no word.  The Ref outlives the call, and no type keeps the cell in
+    // its slot while the Ref lives.  So an open and a claim of the cell end the
+    // object that the Ref names, and no rule refuses a read after them.  The
+    // one caller is the handle table of the vessel
+    // (vessel/torch/vigil_handles.h).  The table lends the Vigil to each op of
+    // a recording from the cell of its slot.  The slot protocol keeps the cell
+    // in the slot while a Ref of it lives, and the table opens only the cell
+    // that a withdraw took out of the slot.  The rule owners refuses a call of
+    // the hatch outside the files of its owner row.  The empty cell ends the
+    // process through fatal().  The pack refuses each explicit argument, so no
+    // caller names the brand.
     template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires(sizeof...(Refused) == 0)
     [[nodiscard]] constexpr Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>>
     borrow_unchecked(box_word_key<Authority> const& /*key*/) const noexcept {
         if (object_ == nullptr) [[unlikely]] {
-            fatal("a borrow of the empty box word: no Box gave an object to the word");
+            fatal("a borrow of the empty box cell: no seal gave a word to the cell");
         }
         return detail::RefDoor::lend<Fresh>(*object_);
     }
@@ -1417,7 +1508,7 @@ public:
     // The hatch takes the key of the authority, which only a member of the
     // authority builds.
     void borrow_unchecked() const = delete(
-        "the unchecked borrow of a box word takes the key of the authority of the word, which only a member of the "
+        "the unchecked borrow of a box cell takes the key of the authority of the cell, which only a member of the "
         "authority builds");
 };
 

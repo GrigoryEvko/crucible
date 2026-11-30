@@ -371,8 +371,8 @@ public:
 // A value of a channel: a value of a ring that moves to another thread
 // (foundation/Transfer.h), because a push on one thread gives it to a pop on
 // another thread.  The producer can end before the pop, so the value holds
-// no borrow: it is SendableOwned, and an owner such as the word of a Box
-// passes.
+// no borrow: it is SendableOwned, and an owner such as the cell of the word
+// of a Box passes.
 template <class T>
 concept ChannelValue = RingValue<T> && ::foundation::transfer::Sendable<T> && ::foundation::transfer::SendableOwned<T>;
 
@@ -1398,7 +1398,7 @@ public:
     // of a lanes channel gives the items in the order of the turn, and then
     // opens each lane again for a new stream (the drain of
     // fixy/concurrent/LaneRing.h), so its drop can hold state.  An owner of
-    // items that end only through a door, such as the words of a Box channel,
+    // items that end only through a door, such as the cells of a Box channel,
     // calls it at its own end.  The drain borrows its drop and calls it for
     // each item, so the drop holds no linear value (HoldsNoLinearValue of
     // foundation/Linear.h).  Each item is a temporary of the door, so a drop

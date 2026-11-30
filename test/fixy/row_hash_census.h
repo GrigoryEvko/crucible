@@ -1115,8 +1115,11 @@ inline constexpr StatedZero kZeros[] = {
      "the holder of the value of a loop: it holds its payload from its mint to its take, makes no claim about the "
      "payload, and is never a value in a kernel signature"},
     {^^::foundation::core::BoxWord,
-     "the object of a Box in a ring cell: one address that its authority claims, and never a value in a kernel "
-     "signature"},
+     "the object of a Box that one authority holds: one address that its authority claims, and never a value in a "
+     "kernel signature"},
+    {^^::foundation::core::BoxCell,
+     "the address of the object of a box word in a ring cell or in the bits of a slot: one address that its "
+     "authority opens, and never a value in a kernel signature"},
     {^^::foundation::core::box_word_key,
      "the proof that a member of the authority calls a door of a box word: it lives for one call, and holds nothing"},
     {^^::foundation::core::box_owner_key,

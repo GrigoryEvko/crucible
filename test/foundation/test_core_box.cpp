@@ -643,6 +643,20 @@ public:
         return ::foundation::core::claim_box(std::move(word), ::foundation::core::box_word_key<WordCourier>{});
     }
 
+    // The seal of a word that the caller gives up into a cell, and the open
+    // of a cell that the caller gives up into a word.  Each leaves the value
+    // of the caller empty.
+    template <class T>
+    [[nodiscard]] static ::foundation::core::BoxCell<T, WordCourier>
+    seal(::foundation::core::BoxWord<T, WordCourier>&& word) noexcept {
+        return std::move(word).seal(::foundation::core::box_word_key<WordCourier>{});
+    }
+    template <class T>
+    [[nodiscard]] static ::foundation::core::BoxWord<T, WordCourier>
+    open(::foundation::core::BoxCell<T, WordCourier>&& cell) noexcept {
+        return std::move(cell).open(::foundation::core::box_word_key<WordCourier>{});
+    }
+
     // The label of the object of a word that the courier holds, read through
     // a borrow, and the address of the object.
     [[nodiscard]] static int label_of(::foundation::core::BoxWord<CountedObject, WordCourier> word) noexcept {
@@ -691,14 +705,23 @@ void test_word_round_trip(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
 }
 
-// The claim of the empty word ends the process.  The release of an empty Box
-// ends it too.
+// The claim of the empty word ends the process, and so does the open of the
+// empty cell.  The seal of the empty word gives the empty cell.  The release
+// of an empty Box ends the process too.
 void test_word_of_no_object_aborts(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test, [] { static_cast<void>(WordCourier::receive(::foundation::core::BoxWord<int, WordCourier>{})); },
         "a claim of the empty box word");
-    ::foundation::core::BoxWord<int, WordCourier> const empty_word{};
+    ::fixy::check::expect_dies(
+        test,
+        [] {
+            static_cast<void>(WordCourier::receive(WordCourier::open(::foundation::core::BoxCell<int, WordCourier>{})));
+        },
+        "an open of the empty box cell");
+    ::foundation::core::BoxWord<int, WordCourier> empty_word{};
     CRUCIBLE_FATAL_INVARIANT(empty_word.is_empty());
+    ::foundation::core::BoxCell<int, WordCourier> const empty_cell = WordCourier::seal(std::move(empty_word));
+    CRUCIBLE_FATAL_INVARIANT(empty_cell.is_empty());
 
     Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 3);
     Box<int> target{std::move(source)};
@@ -706,6 +729,50 @@ void test_word_of_no_object_aborts(::fixy::TestRunnerCtx const& test) {
         test, [&source] { static_cast<void>(WordCourier::send(std::move(source))); },
         "a borrow of a Box that holds no object");
     CRUCIBLE_FATAL_INVARIANT(*target == 3);
+}
+
+// A word moves into a cell and back.  The seal leaves the word empty.  A copy
+// of the cell names the same object, and the open leaves the cell that it
+// takes empty, so the authority opens only a cell that it took out of its
+// ring or its slot.  The claim of the word of the open gives a Box of the
+// same object, and the object ends one time.
+void test_cell_round_trip() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
+    {
+        Box<CountedObject> sent = mint_box<CountedObject>(alloc, 13);
+        ::foundation::core::Address const address = address_in(sent);
+        ::foundation::core::BoxWord<CountedObject, WordCourier> word = WordCourier::send(std::move(sent));
+        ::foundation::core::BoxCell<CountedObject, WordCourier> cell = WordCourier::seal(std::move(word));
+        CRUCIBLE_FATAL_INVARIANT(word.is_empty() && !cell.is_empty());
+        ::foundation::core::BoxCell<CountedObject, WordCourier> const copy = cell;
+        ::foundation::core::BoxWord<CountedObject, WordCourier> opened = WordCourier::open(std::move(cell));
+        CRUCIBLE_FATAL_INVARIANT(cell.is_empty() && !copy.is_empty() && !opened.is_empty());
+        CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
+
+        Box<CountedObject> received = WordCourier::receive(std::move(opened));
+        CRUCIBLE_FATAL_INVARIANT(address_in(received) == address);
+        CRUCIBLE_FATAL_INVARIANT(received->label() == 13);
+        CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
+    }
+    CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
+}
+
+// An open takes the cell that the authority gives up and leaves it empty.  So
+// a second open of the same name ends the process with its own message, and
+// gives no second word of the object.
+void test_cell_second_open_aborts(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] {
+            ::foundation::core::BoxCell<int, WordCourier> cell =
+                WordCourier::seal(WordCourier::send(mint_box<int>(::foundation::effects::testing::test().alloc, 6)));
+            Box<int> const first = WordCourier::receive(WordCourier::open(std::move(cell)));
+            Box<int> const second = WordCourier::receive(WordCourier::open(std::move(cell)));
+            static_cast<void>(first);
+            static_cast<void>(second);
+        },
+        "an open of the empty box cell");
 }
 
 // A claim takes the word that the authority gives up and leaves it empty.  So
@@ -778,6 +845,8 @@ int main() {
     test_option_of_a_box_of_a_declared_type();
     test_word_round_trip(test);
     test_word_of_no_object_aborts(test);
+    test_cell_round_trip();
+    test_cell_second_open_aborts(test);
     test_word_second_claim_aborts(test);
     test_word_borrow(test);
     return 0;

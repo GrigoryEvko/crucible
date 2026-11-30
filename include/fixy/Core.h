@@ -165,6 +165,7 @@ using ::foundation::core::NoLendCount;
 
 using ::foundation::core::Box;
 using ::foundation::core::box_word_key;
+using ::foundation::core::BoxCell;
 using ::foundation::core::BoxWord;
 using ::foundation::core::ArenaBlockSize;
 using ::foundation::core::ArenaPosition;

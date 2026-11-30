@@ -31,15 +31,22 @@
 //   generation that the next Vigil starts from, also while that Vigil lives,
 //   or the retired generation.  It never holds a live generation, and no
 //   reader takes "live" from it: live is the one word that a reader of a
-//   handle trusts.  The owner is the bits of a
-//   BoxWord of the slot: the Vigil belongs to the foreign caller of the
+//   handle trusts.  The owner is the bits of a BoxWord of the slot, in the
+//   form of its BoxCell: the Vigil belongs to the foreign caller of the
 //   handle, and the rule process-wide-state refuses each static object whose
 //   type reaches a Vigil, because each thread reaches a static.  So the owner
 //   keeps no type, and the opt-out regions of the foreign ABI below turn it
-//   into a BoxWord and back.  The protocol of the slot, and no type, makes each
+//   into a BoxCell and back.  The protocol of the slot, and no type, makes each
 //   use of the owner safe (the threads, the orders and the end below).  The
 //   words are trivially destructible, so no Vigil ends at the exit of the
 //   process.  A Vigil that no C caller destroys stays, as before the table.
+//
+// The open of the cell
+//   A copy of the cell of a slot names the Vigil too, so the table opens only
+//   the cell that withdraw took out of the slot, and no copy of that cell
+//   stays in the slot (the end of a Vigil below).  The borrow of the Vigil
+//   reads a copy of the cell through the unchecked borrow of the cell, which
+//   opens no word.
 //
 // The threads
 //   The thread that holds a slot is the one thread that reads its Vigil
@@ -197,8 +204,8 @@ public:
     };
 
     // The owner of a Vigil on its way into a slot or out of one: the bits of
-    // a BoxWord of the slot, which hold no borrow.  A move leaves 0 in the
-    // source, and only claim_box ends an owner that holds a Vigil.
+    // the cell of a BoxWord of the slot, which hold no borrow.  A move leaves
+    // 0 in the source, and only claim_box ends an owner that holds a Vigil.
     class Owner {
     public:
         Owner(Owner&& other) noexcept : bits_{::fixy::exchange(other.bits_, std::uint64_t{0})} {}
@@ -223,31 +230,35 @@ public:
     ~VigilSlot() = default;
 
     // The owner of a new Vigil, for publish.  The Box gives its object to a
-    // BoxWord of the slot, and the owner keeps the bits of the word.
+    // BoxWord of the slot, the word goes into its cell, and the owner keeps
+    // the bits of the cell.
     [[nodiscard]] static Owner owner_of(::fixy::Box<Vigil>&& vigil) noexcept {
-        const ::fixy::BoxWord<Vigil, VigilSlot> word =
-            std::move(vigil).release_to_word(::fixy::box_word_key<VigilSlot>{});
+        const ::fixy::box_word_key<VigilSlot> key{};
+        const ::fixy::BoxCell<Vigil, VigilSlot> cell = std::move(vigil).release_to_word(key).seal(key);
         // The C caller owns the Vigil through its handle.  The slot keeps the
-        // word as bits that no type ties to the Vigil, and the protocol of the
+        // cell as bits that no type ties to the Vigil, and the protocol of the
         // slot (live, holder, generation and the end of a Vigil above) is the
         // one rule of each use of them.
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the C caller owns the Vigil, so a static slot keeps its BoxWord as bits")
-        return Owner{std::bit_cast<std::uint64_t>(word)};
+        return Owner{std::bit_cast<std::uint64_t>(cell)};
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
 
     // The Box of the Vigil of an owner, whose end ends the Vigil.  The owner
-    // came from owner_of or from withdraw, so its bits are the bits of a
-    // BoxWord of the slot, and no other owner holds them (the end above).
+    // came from owner_of or from withdraw, so its bits are the bits of the
+    // cell of a BoxWord of the slot, and no other owner holds them (the end
+    // above).
     [[nodiscard]] static ::fixy::Box<Vigil> claim(Owner&& owner) noexcept {
         const std::uint64_t bits = ::fixy::exchange(owner.bits_, std::uint64_t{0});
         // owner_of made the bits, and withdraw took them out of a slot after
-        // its store of 0 into live, so no other owner and no Ref of a borrow
-        // holds them (the end of a Vigil above).
+        // its store of 0 into live, so no other owner, no copy in a slot and
+        // no Ref of a borrow holds them (the end of a Vigil above).  So this
+        // open is the one open of the cell that gives the word to a claim.
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the bits of an owner are the bits of a BoxWord of the slot")
-        auto word = std::bit_cast<::fixy::BoxWord<Vigil, VigilSlot>>(bits);
+        auto cell = std::bit_cast<::fixy::BoxCell<Vigil, VigilSlot>>(bits);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        return ::fixy::claim_box(std::move(word), ::fixy::box_word_key<VigilSlot>{});
+        const ::fixy::box_word_key<VigilSlot> key{};
+        return ::fixy::claim_box(std::move(cell).open(key), key);
     }
 
     // The claim door of a live handle.  The proof for the calling thread when
@@ -378,16 +389,16 @@ private:
     // handle in live and holds the slot, or published the owner itself, so the
     // owner holds the Vigil, and no other thread ends it (the threads above).
     // The Ref leaves the call to each op of a recording, so the slot takes it
-    // through the unchecked borrow of the word, and the protocol of the slot
-    // keeps the word live while a Ref of it lives.
+    // through the unchecked borrow of the cell, which opens no word.  The
+    // protocol of the slot keeps the cell in the slot while a Ref of it lives.
     [[nodiscard]] CRUCIBLE_INLINE ::fixy::Ref<Vigil> vigil_() const noexcept {
-        // The caller holds a live slot, so the bits are the bits of the
-        // BoxWord that publish wrote, and only withdraw on this thread takes
-        // them back (the threads and the end of a Vigil above).
+        // The caller holds a live slot, so the bits are the bits of the cell
+        // that publish wrote, and only withdraw on this thread takes them back
+        // (the threads and the end of a Vigil above).
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the holder of a live slot borrows the Vigil of its owner bits")
-        const auto word = std::bit_cast<::fixy::BoxWord<Vigil, VigilSlot>>(owner_.load_acquire());
+        const auto cell = std::bit_cast<::fixy::BoxCell<Vigil, VigilSlot>>(owner_.load_acquire());
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        return ::fixy::erase_brand(word.borrow_unchecked(::fixy::box_word_key<VigilSlot>{}));
+        return ::fixy::erase_brand(cell.borrow_unchecked(::fixy::box_word_key<VigilSlot>{}));
     }
 
     // The word of the live Vigil, or 0.
@@ -399,7 +410,7 @@ private:
     // generation.  A slot that no Vigil took has the free generation of no
     // value.  Only the holder of the slot writes it.
     ::fixy::Atomic<std::uint32_t> generation_{FreeVigilGeneration{}.raw()};
-    // The bits of the BoxWord of the Vigil of the slot, or 0.
+    // The bits of the cell of the BoxWord of the Vigil of the slot, or 0.
     ::fixy::Atomic<std::uint64_t> owner_{std::uint64_t{0}};
 };
 

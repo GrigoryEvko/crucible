@@ -3,37 +3,40 @@
 // A channel of Box values, behind the permissions of PermissionedChannel, in
 // one of the forms of ChannelForm.  A cell of a ring holds only a trivially
 // copyable value, and a Box is no such value.  So the channel holds a
-// PermissionedChannel of the same form over the words of a Box (the word of
-// A Box of foundation/core/Ref.h), and the channel class is the authority of
-// those words.  Each end of this channel holds the end of the same role of
-// the inner channel.  The frame doors of fixy/concurrent/
+// PermissionedChannel of the same form over the cells of the words of a Box
+// (the word of a Box of foundation/core/Ref.h), and the channel class is the
+// authority of those words.  Each end of this channel holds the end of the
+// same role of the inner channel.  The frame doors of fixy/concurrent/
 // PermissionedChannel.h open the ends and give each body a handle of its end,
 // as they do for that channel.
 //
 // Owners
 //     Each producer handle belongs to its producer thread, and the consumer
 //     handle belongs to the consumer thread.  A push gives the object of its
-//     Box to a word.  The ring writes the word to its cell and then publishes
-//     the cell with a release store: the head of the SPSC ring of a wire, or
-//     the turn word of the cell of the MPSC ring of a merge.  A pop reads that
-//     store with an acquire load before it reads the cell.  So the consumer
-//     sees each write to the object that its producer made before the push,
-//     and the Box of the pop owns the object alone.
+//     Box to a word and seals the word into a cell.  The ring writes the cell
+//     and then publishes it with a release store: the head of the SPSC ring
+//     of a wire, or the turn word of the cell of the MPSC ring of a merge.  A
+//     pop reads that store with an acquire load before it reads the cell.  So
+//     the consumer sees each write to the object that its producer made before
+//     the push, and the Box of the pop owns the object alone.
 //
 // Words
 //     A word leaves the channel only as a Box.  A push that finds the ring
-//     full gives its Box back in the Option of its result, so no object is
-//     lost.  The ring gives each cell to one pop, so each word is claimed one
-//     time.  The end of the channel drains the ring and claims each word that
-//     it still holds, and the Box of each claim ends its object.  The drain
-//     takes the exclusive of each role, as the drain of PermissionedChannel
-//     tells, so a live handle ends the process there.  The end of a linear
-//     object drops it, so the channel takes only a payload that is not linear
-//     (DroppableBoxPayload of foundation/core/Ref.h).
+//     full opens its own cell, which the ring did not copy, and gives its Box
+//     back in the Option of its result, so no object is lost.  A push that the
+//     ring takes opens no cell: the copy in the ring names the object.  The
+//     ring gives each cell to one pop, and the pop opens that cell one time,
+//     so each word is claimed one time.  The end of the channel drains the
+//     ring and claims the word of each cell that it still holds, and the Box
+//     of each claim ends its object.  The drain takes the exclusive of each
+//     role, as the drain of PermissionedChannel tells, so a live handle ends
+//     the process there.  The end of a linear object drops it, so the channel
+//     takes only a payload that is not linear (DroppableBoxPayload of
+//     foundation/core/Ref.h).
 //
 // End of the stream
 //     The end of the last producer handle ends the last producer handle of
-//     the words, so it closes the channel as fixy/concurrent/ChannelEnd.h
+//     the cells, so it closes the channel as fixy/concurrent/ChannelEnd.h
 //     tells.  try_receive of the consumer then gives each Box that the ring
 //     still holds, and NoItem::Closed after the last one.
 
@@ -138,8 +141,8 @@ template <ChannelForm Form, ::foundation::core::DroppableBoxPayload T, std::size
           ::foundation::brand::IsFreshBrand Brand>
     requires ::foundation::transfer::Sendable<T> && ::foundation::transfer::SendableOwned<T>
 class PermissionedBoxChannel : public ::foundation::Pinned<PermissionedBoxChannel<Form, T, Capacity, UserTag, Brand>> {
-    using word_type = ::foundation::core::BoxWord<T, PermissionedBoxChannel>;
-    using cell_channel = PermissionedChannel<Form, word_type, Capacity, UserTag, Brand>;
+    using cell_type = ::foundation::core::BoxCell<T, PermissionedBoxChannel>;
+    using cell_channel = PermissionedChannel<Form, cell_type, Capacity, UserTag, Brand>;
     using disciplines = detail::box_channel_disciplines<Form>;
 
 public:
@@ -194,8 +197,8 @@ public:
         friend class PermissionedBoxChannel;
 
     public:
-        // A push touches the lines of the channel of the words and one cell of
-        // a word, and not the object of the Box.
+        // A push touches the lines of the channel of the cells and one cell,
+        // and not the object of the Box.
         static constexpr std::size_t per_call_working_set = cell_channel::ProducerEnd::per_call_working_set;
         using row_discipline = typename disciplines::producer;
         using row_payload = value_type;
@@ -231,23 +234,24 @@ public:
 
         // Gives the object of the Box to the ring.  The result is empty when
         // the ring took the object, and holds the same Box when the ring was
-        // full.
+        // full.  A full ring took no copy of the cell, so the open of the cell
+        // gives the one word of the object.
         [[nodiscard, gnu::hot]] ::foundation::core::Option<value_type> try_push(value_type&& box) noexcept {
-            word_type const word = seal_(std::move(box));
-            if (cells_.try_push(word)) [[likely]] {
+            cell_type cell = seal_(std::move(box));
+            if (cells_.try_push(cell)) [[likely]] {
                 return ::foundation::core::none;
             }
-            return ::foundation::core::Option<value_type>::some(open_(word));
+            return ::foundation::core::Option<value_type>::some(open_(std::move(cell)));
         }
 
         // Gives the object of the Box to the ring, with the wait of
-        // push_waiting of the channel of the words while the ring is full.
+        // push_waiting of the channel of the cells while the ring is full.
         // The word of the Box is sealed one time, so a wait moves no Box.
         template <WaitPolicy Policy, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy>
         void push_waiting(Ctx const& ctx, EventCount& room, value_type&& box) noexcept {
-            word_type const word = seal_(std::move(box));
-            ::fixy::concurrent::push_waiting<Policy>(ctx, cells_, room, word);
+            cell_type const cell = seal_(std::move(box));
+            ::fixy::concurrent::push_waiting<Policy>(ctx, cells_, room, cell);
         }
 
         [[nodiscard]] bool empty_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
@@ -273,21 +277,26 @@ public:
 
         // The bodies of the pops of detail::box_consumer_pops.  The pack holds
         // the tag of Nondet for a merge and no value for a wire, and each pop
-        // gives it to the pop of the channel of the words.
+        // gives it to the pop of the channel of the cells.  The ring gives
+        // each cell to one pop, and the pop opens it one time.
         template <typename... PopTag>
         [[nodiscard, gnu::always_inline]] ::foundation::core::Option<value_type> pop_(PopTag... tag) noexcept {
-            ::foundation::core::Option<word_type> const popped = cells_.try_pop(tag...);
+            ::foundation::core::Option<cell_type> const popped = cells_.try_pop(tag...);
             return popped.match(
-                [](word_type word) noexcept { return ::foundation::core::Option<value_type>::some(open_(word)); },
+                [](cell_type cell) noexcept {
+                    return ::foundation::core::Option<value_type>::some(open_(std::move(cell)));
+                },
                 []() noexcept { return ::foundation::core::Option<value_type>{::foundation::core::none}; });
         }
 
         template <typename... PopTag>
         [[nodiscard, gnu::always_inline]] ::foundation::core::Result<value_type, NoItem>
         receive_(PopTag... tag) noexcept {
-            ::foundation::core::Result<word_type, NoItem> const received = cells_.try_receive(tag...);
+            ::foundation::core::Result<cell_type, NoItem> const received = cells_.try_receive(tag...);
             return received.match(
-                [](word_type word) noexcept { return ::foundation::core::Result<value_type, NoItem>{open_(word)}; },
+                [](cell_type cell) noexcept {
+                    return ::foundation::core::Result<value_type, NoItem>{open_(std::move(cell))};
+                },
                 [](NoItem why) noexcept {
                     return ::foundation::core::Result<value_type, NoItem>{::foundation::core::err(why)};
                 });
@@ -325,20 +334,22 @@ public:
         }
         [[nodiscard]] static constexpr std::size_t capacity() noexcept { return Capacity; }
 
-        // The closed state of the channel of the words, with acquire order.
+        // The closed state of the channel of the cells, with acquire order.
         [[nodiscard]] bool is_closed() const noexcept { return cells_.is_closed(); }
 
         // The oldest Box, or NoItem::Closed after the last Box of a closed
         // channel, with the wait of receive_waiting of the channel of the
-        // words.
+        // cells.
         template <WaitPolicy Policy, class Ctx, typename... PopTag>
             requires CtxFitsWaitPolicy<Ctx, Policy>
         [[nodiscard]] ::foundation::core::Result<value_type, NoItem> receive_waiting(Ctx const& ctx, EventCount& events,
                                                                                      PopTag... tag) noexcept {
-            ::foundation::core::Result<word_type, NoItem> const received =
+            ::foundation::core::Result<cell_type, NoItem> const received =
                 cells_.template receive_waiting<Policy>(ctx, events, tag...);
             return received.match(
-                [](word_type word) noexcept { return ::foundation::core::Result<value_type, NoItem>{open_(word)}; },
+                [](cell_type cell) noexcept {
+                    return ::foundation::core::Result<value_type, NoItem>{open_(std::move(cell))};
+                },
                 [](NoItem why) noexcept {
                     return ::foundation::core::Result<value_type, NoItem>{::foundation::core::err(why)};
                 });
@@ -392,8 +403,8 @@ public:
     // them: the root leaves as the lease of the pool of the inner channel, and
     // only that lease comes back.  While the root is out, the pool lends no
     // share, so no Box lands.  The Box channel gives no recombined access,
-    // because a body with the ring of the words could pop a word and lose it,
-    // and a lost word leaks its object.  The withdraw is a claim door of the
+    // because a body with the ring of the cells could pop a cell and lose it,
+    // and a lost cell leaks its object.  The withdraw is a claim door of the
     // inner channel, and it takes the tag of Nondet, as that door does.
     [[nodiscard]] ::foundation::core::Option<typename cell_channel::producer_lease>
     try_withdraw_producer_root(::foundation::effects::cap::Nondet nondet) noexcept
@@ -428,21 +439,24 @@ public:
     [[nodiscard]] bool is_closed() const noexcept { return cells_.is_closed(); }
 
 private:
-    // The two doors of the words of this authority.  Only the members of this
-    // class build its key.
-    [[nodiscard]] static word_type seal_(value_type&& box) noexcept {
-        return std::move(box).release_to_word(::foundation::core::box_word_key<PermissionedBoxChannel>{});
+    // The two doors of the cells of this authority.  Only the members of this
+    // class build its key.  seal_ gives the object of a Box to a word and the
+    // word to a cell.  open_ opens a cell that the ring gave to one pop, or
+    // that a full ring did not copy, and claims its word.
+    [[nodiscard]] static cell_type seal_(value_type&& box) noexcept {
+        ::foundation::core::box_word_key<PermissionedBoxChannel> const key{};
+        return std::move(box).release_to_word(key).seal(key);
     }
 
-    [[nodiscard]] static value_type open_(word_type word) noexcept {
-        return ::foundation::core::claim_box(std::move(word),
-                                             ::foundation::core::box_word_key<PermissionedBoxChannel>{});
+    [[nodiscard]] static value_type open_(cell_type&& cell) noexcept {
+        ::foundation::core::box_word_key<PermissionedBoxChannel> const key{};
+        return ::foundation::core::claim_box(std::move(cell).open(key), key);
     }
 
-    // The drop of the drain at the end: the object of each word ends.  The
+    // The drop of the drain at the end: the object of each cell ends.  The
     // class is empty, as the drain of a merge asks.
     struct WordDrop final {
-        void operator()(word_type word) const noexcept { static_cast<void>(open_(word)); }
+        void operator()(cell_type cell) const noexcept { static_cast<void>(open_(std::move(cell))); }
     };
 
     cell_channel cells_;

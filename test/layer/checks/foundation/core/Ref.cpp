@@ -60,10 +60,10 @@ static_assert(!std::is_copy_constructible_v<detail::BoxKey>);
 static_assert(!std::is_copy_assignable_v<detail::BoxKey>);
 static_assert(!std::is_trivially_copyable_v<detail::BoxKey>);
 
-// The word of a Box is one pointer that a ring cell copies: trivially
-// copyable and trivially destructible.  Only a member of the authority
-// builds its key, and no byte copy builds one.  A word of one authority is
-// no word of another, and only a Box builds a word that holds an object.
+// The word of a Box is one pointer: trivially copyable and trivially
+// destructible.  Only a member of the authority builds its key, and no byte
+// copy builds one.  A word of one authority is no word of another, and only
+// a Box and the open of a cell build a word that holds an object.
 struct WordAuthority {};
 struct OtherAuthority {};
 static_assert(sizeof(BoxWord<int, WordAuthority>) == sizeof(void*));
@@ -113,15 +113,51 @@ static_assert(!std::is_constructible_v<Box<int>, BoxWord<int, WordAuthority>&, b
 static_assert(
     !std::is_constructible_v<Box<int>, BoxWord<int, WordAuthority> const&, box_word_key<WordAuthority> const&>);
 
-// The hatch of the borrow gives a Ref out of the call with the key of its own
-// authority, and no other key.  A call with no key is deleted.
-template <class Word, class Key>
-concept BorrowsUncheckedWith = requires(Word const& word, Key const& key) { word.borrow_unchecked(key); };
-template <class Word>
-concept BorrowsUncheckedWithNoKey = requires(Word const& word) { word.borrow_unchecked(); };
-static_assert(BorrowsUncheckedWith<BoxWord<int, WordAuthority>, box_word_key<WordAuthority>>);
-static_assert(!BorrowsUncheckedWith<BoxWord<int, WordAuthority>, box_word_key<OtherAuthority>>);
-static_assert(!BorrowsUncheckedWithNoKey<BoxWord<int, WordAuthority>>);
+// The cell of a word is one pointer that a ring cell copies: trivially
+// copyable and trivially destructible, as RingValue of
+// fixy/concurrent/RingValue.h asks.  No address and no word converts to a
+// cell, a cell of one authority is no cell of another, and no cell builds a
+// Box.  The cell moves between threads as the word does.
+static_assert(sizeof(BoxCell<int, WordAuthority>) == sizeof(void*));
+static_assert(std::is_trivially_copyable_v<BoxCell<int, WordAuthority>>);
+static_assert(std::is_trivially_destructible_v<BoxCell<int, WordAuthority>>);
+static_assert(std::is_nothrow_default_constructible_v<BoxCell<int, WordAuthority>>);
+static_assert(!std::is_constructible_v<BoxCell<int, WordAuthority>, int*>);
+static_assert(!std::is_constructible_v<BoxCell<int, WordAuthority>, BoxWord<int, WordAuthority>>);
+static_assert(!std::is_constructible_v<BoxWord<int, WordAuthority>, BoxCell<int, WordAuthority>>);
+static_assert(!std::is_same_v<BoxCell<int, WordAuthority>, BoxCell<int, OtherAuthority>>);
+static_assert(!std::is_constructible_v<Box<int>, BoxCell<int, WordAuthority>, box_word_key<WordAuthority> const&>);
+static_assert(::foundation::transfer::Sendable<BoxCell<int, WordAuthority>>
+              && ::foundation::transfer::SendableOwned<BoxCell<int, WordAuthority>>);
+
+// seal takes the word that the authority gives up, and open takes the cell
+// that the authority gives up, each with the key of its own authority.  A
+// named or const word seals no cell, and a named or const cell opens no
+// word, because the door leaves the value that it takes empty.
+template <class Value, class Key>
+concept SealsWith = requires(Value&& value, Key const& key) { static_cast<Value&&>(value).seal(key); };
+template <class Value, class Key>
+concept OpensWith = requires(Value&& value, Key const& key) { static_cast<Value&&>(value).open(key); };
+static_assert(SealsWith<BoxWord<int, WordAuthority>, box_word_key<WordAuthority>>);
+static_assert(!SealsWith<BoxWord<int, WordAuthority>&, box_word_key<WordAuthority>>);
+static_assert(!SealsWith<BoxWord<int, WordAuthority> const, box_word_key<WordAuthority>>);
+static_assert(!SealsWith<BoxWord<int, WordAuthority>, box_word_key<OtherAuthority>>);
+static_assert(OpensWith<BoxCell<int, WordAuthority>, box_word_key<WordAuthority>>);
+static_assert(!OpensWith<BoxCell<int, WordAuthority>&, box_word_key<WordAuthority>>);
+static_assert(!OpensWith<BoxCell<int, WordAuthority> const, box_word_key<WordAuthority>>);
+static_assert(!OpensWith<BoxCell<int, WordAuthority>, box_word_key<OtherAuthority>>);
+
+// The hatch of the borrow is a door of the cell, which a table keeps in a
+// slot, and no door of the word.  It gives a Ref out of the call with the key
+// of its own authority, and no other key.  A call with no key is deleted.
+template <class Value, class Key>
+concept BorrowsUncheckedWith = requires(Value const& value, Key const& key) { value.borrow_unchecked(key); };
+template <class Value>
+concept BorrowsUncheckedWithNoKey = requires(Value const& value) { value.borrow_unchecked(); };
+static_assert(BorrowsUncheckedWith<BoxCell<int, WordAuthority>, box_word_key<WordAuthority>>);
+static_assert(!BorrowsUncheckedWith<BoxCell<int, WordAuthority>, box_word_key<OtherAuthority>>);
+static_assert(!BorrowsUncheckedWithNoKey<BoxCell<int, WordAuthority>>);
+static_assert(!BorrowsUncheckedWith<BoxWord<int, WordAuthority>, box_word_key<WordAuthority>>);
 
 // The payload gate.
 static_assert(BoxPayload<int>);
@@ -707,7 +743,7 @@ inline constexpr TextView ref_names{
     "Ref to as_ref same_object downcast KindFamily KindTagged Box mint_box BumpArena make "
     "array copy_text Slot emplace clear FnRef CallRef Address address_of is_aligned "
     "AddressKey mint_address_key of_null hash lower_by Hole mint_hole BoxWord box_word_key "
-    "release_to_word claim_box is_empty borrow borrow_unchecked"};
+    "release_to_word claim_box is_empty borrow borrow_unchecked BoxCell seal open"};
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<int, CheckBrand>, DereferenceProtocol);
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<int const, CheckBrand>, DereferenceProtocol);
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<Abstract, CheckBrand>, DereferenceProtocol);
@@ -717,6 +753,7 @@ CRUCIBLE_CLOSED_SURFACE(ref_names, Address);
 CRUCIBLE_CLOSED_SURFACE(ref_names, AddressKey);
 CRUCIBLE_CLOSED_SURFACE(ref_names, Hole<8, 8>);
 CRUCIBLE_CLOSED_SURFACE(ref_names, BoxWord<int, WordAuthority>);
+CRUCIBLE_CLOSED_SURFACE(ref_names, BoxCell<int, WordAuthority>);
 
 }  // namespace detail::ref_checks
 
