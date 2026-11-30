@@ -215,6 +215,9 @@ constexpr std::size_t kNameBitWords = 16;
 
 struct Index {
     bool is_ready = false;
+    // True when a row of the class combine names the canonical combine_ids.
+    // With no such row, the family reads no site of the class combine.
+    bool has_combine_row = false;
     std::unordered_map<std::string, const HomeRow*> qualified;
     std::unordered_map<std::string, const HomeRow*> one_name;
     std::unordered_set<tree> last_names;
@@ -248,6 +251,7 @@ void build_index() {
     }
     index_of_rows.is_ready = true;
     for (const HomeRow& row : state.table.homes) {
+        index_of_rows.has_combine_row = index_of_rows.has_combine_row || row.home_class == HomeClass::combine;
         (row.is_one_name ? index_of_rows.one_name : index_of_rows.qualified).emplace(row.entity, &row);
         std::size_t last = row.entity.rfind("::");
         std::string name = last == std::string::npos ? row.entity : row.entity.substr(last + 2);
@@ -666,9 +670,10 @@ bool is_combine_name(tree name) {
 }
 
 // A declaration with a name that holds combine_ids and more.  An artificial
-// declaration and a declaration of a library file are no site.
+// declaration and a declaration of a library file are no site, and neither
+// is a declaration of a unit whose table has no row of the class combine.
 void read_derived_name(tree decl) {
-    if (decl == NULL_TREE || !DECL_P(decl) || DECL_IS_UNDECLARED_BUILTIN(decl)) {
+    if (!index_of_rows.has_combine_row || decl == NULL_TREE || !DECL_P(decl) || DECL_IS_UNDECLARED_BUILTIN(decl)) {
         return;
     }
     tree name = DECL_NAME(decl);
@@ -679,9 +684,10 @@ void read_derived_name(tree decl) {
 }
 
 // The definition of a function named combine_ids: a site of the row of the
-// canonical function at its home, and a second body in each other scope.
+// canonical function at its home, and a second body in each other scope.  A
+// unit whose table has no row of the class combine reads no such site.
 void read_combine_definition(tree function) {
-    if (!is_combine_name(DECL_NAME(function))) {
+    if (!index_of_rows.has_combine_row || !is_combine_name(DECL_NAME(function))) {
         return;
     }
     tree named = NULL_TREE;
@@ -794,9 +800,10 @@ tree visit_shape(tree* node_pointer, int* walk_subtrees, void* data) {
 
 // A function or a lambda of a scope file whose body has the shape of
 // combine_ids (the body of combine_ids).  A function named combine_ids is a
-// site of its name, and not of its body.
+// site of its name, and not of its body.  A unit whose table has no row of
+// the class combine reads no body.
 void read_body_shape(tree function) {
-    if (is_combine_name(DECL_NAME(function)) || DECL_SAVED_TREE(function) == NULL_TREE
+    if (!index_of_rows.has_combine_row || is_combine_name(DECL_NAME(function)) || DECL_SAVED_TREE(function) == NULL_TREE
         || !is_scope_file(file_at(DECL_SOURCE_LOCATION(function)))) {
         return;
     }

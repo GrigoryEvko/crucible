@@ -1,0 +1,6 @@
+# A compile whose rule table has no row of the class combine reads no site of
+# the class: a name that holds combine_ids, the exact name in a namespace, and
+# a body with the shape of combine_ids give no line.  The plant
+# plant-second-bodies holds the same shapes under a table with the row.
+compile names src/names.cpp mode=error
+exit names pass

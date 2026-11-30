@@ -1,0 +1,20 @@
+// The rule table of this control has no row of the class combine, so no
+// canonical combine_ids stands in the table.  A name that holds combine_ids,
+// the exact name, and a body with the shape of combine_ids are then no sites.
+
+namespace planted {
+
+inline int combine_ids_runtime(int value) { return value; }
+
+inline int combine_ids(int value) { return value + 1; }
+
+inline unsigned long long fmix64(unsigned long long value) { return value ^ (value >> 33); }
+
+inline unsigned long long mix_pair(unsigned long long seed, unsigned long long value) {
+    seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+    return fmix64(seed);
+}
+
+}  // namespace planted
+
+static_assert(sizeof(planted::mix_pair(1, 2)) == 8);
