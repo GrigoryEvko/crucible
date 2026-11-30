@@ -618,6 +618,15 @@ template <class... Inputs>
     return Reads<Inputs...>{inputs...};
 }
 
+// The Reads of reads() names each input, so a temporary input, which ends
+// with the full expression of a declaration, binds to this deleted twin.  The
+// twin takes an rvalue at each index of the inputs, which the kind missing-mark
+// of the rule lifetime-twin reads as the answer for the borrowed inputs.
+template <class First, class... Rest>
+    requires(!(std::is_lvalue_reference_v<First> && (std::is_lvalue_reference_v<Rest> && ...)))
+void reads(First&& first,
+           Rest&&... rest) = delete("a temporary input ends before the loop reads it: name the input first");
+
 // An input that reads() does not admit binds to this overload, so the refusal
 // gives its reason.
 template <class... Inputs>

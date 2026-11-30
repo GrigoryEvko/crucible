@@ -8022,6 +8022,13 @@ fixy_neg_compile_test(neg_spawn_reads_class_of_two_owners
 fixy_neg_compile_test(neg_spawn_reads_run_of_views
   "use of deleted function .void fixy::spawn::reads\\(const Inputs& \\.\\.\\.\\)"
   "it names no object past its own bytes")
+# A temporary input, first or after a named one, ends before the loop reads it.
+fixy_neg_compile_test(neg_spawn_reads_temporary_input
+  "use of deleted function .void fixy::spawn::reads\\(First&&, Rest&& \\.\\.\\.\\)"
+  "a temporary input ends before the loop reads it")
+fixy_neg_compile_test(neg_spawn_reads_temporary_second_input
+  "use of deleted function .void fixy::spawn::reads\\(First&&, Rest&& \\.\\.\\.\\)"
+  "a temporary input ends before the loop reads it")
 # The walk cannot read an element that is not empty and that shows no base and
 # no member, so it cannot tell if the element names an object past its own
 # bytes.  The walk engine stops the build and names the class.  The refused
