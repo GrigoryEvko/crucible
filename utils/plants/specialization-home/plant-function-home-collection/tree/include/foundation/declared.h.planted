@@ -1,0 +1,17 @@
+#pragma once
+
+namespace foundation::homes {
+
+// The first declaration of a function template.  A different header of the
+// base gives its definition.
+template <class T>
+constexpr bool admit(T const&);
+
+// An explicit specialization beside the first declaration.  The home of the
+// template is the file that defines it, so this site stands outside the home.
+template <>
+constexpr bool admit<int>(int const&) {
+    return true;
+}
+
+}  // namespace foundation::homes

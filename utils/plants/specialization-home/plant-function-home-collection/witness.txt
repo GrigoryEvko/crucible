@@ -1,0 +1,13 @@
+# One header declares a function template and specializes it, and a second
+# header defines the template and specializes it again.  The home of the
+# template is the file that defines it, so the specialization beside the
+# first declaration stands outside the home, and the second one is at home.
+# The location of a function template moves to its definition, and a
+# collection can run after the body of the template.  The two compiles differ
+# only in the parameters of the collection, and they give the same lines.
+compile default test/unit.cpp specialization-home=on errors=default
+exit default fail
+finding default specialization-home specialization include/foundation/declared.h:13:16 | foundation::homes::admit
+compile collect test/unit.cpp specialization-home=on findings=default errors=default
+flag collect --param ggc-min-expand=0 --param ggc-min-heapsize=0
+exit collect fail

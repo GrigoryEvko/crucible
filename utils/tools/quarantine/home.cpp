@@ -47,8 +47,12 @@
 //     true;`, is on no list, so the hooks PLUGIN_FINISH_DECL,
 //     PLUGIN_FINISH_PARSE_FUNCTION and PLUGIN_FINISH_TYPE read it where the
 //     unit parses it.  An explicit specialization of a function template is
-//     on no list that the walk reads, so the same hooks read it, also a
-//     declaration with no body.  GCC gives a declaration that a definition follows the
+//     on no list that the walk reads, so the same hooks keep it with the
+//     place of the event, also a declaration with no body.  The location of
+//     a function template moves to its definition, so the walk at the end
+//     judges each kept site against the home that the end of the parse
+//     gives, as each other reader of a home does, and no collection changes
+//     the answer.  GCC gives a declaration that a definition follows the
 //     location of the definition, so the walk reads the definition of a
 //     member that stands outside its class at its own place.
 //
@@ -421,6 +425,17 @@ bool is_function_template(tree template_decl) {
 // tree, and the map is not cleared (the collections of plugin.h).
 std::unordered_map<tree, std::vector<tree>> function_specializations;
 
+// Each site of an explicit specialization of a function template, with the
+// location of its event, in the sequence of the parse.  The location of a
+// function template moves to its definition, so the walk at the end judges
+// each site against the home of the template at the end of the parse
+// (judge_function_sites).  The roots of the map above keep each tree.
+struct FunctionSite {
+    tree specialization = NULL_TREE;
+    location_t location = UNKNOWN_LOCATION;
+};
+std::vector<FunctionSite> function_sites;
+
 // The home of a class template or a variable template: its row, or no home
 // (the templates with no row).  Complexity: O(depth of the scopes) on the
 // first request.
@@ -586,11 +601,11 @@ void read_member_specialization(tree decl) {
 // An explicit specialization of a function template, also of a member
 // function template of a class, such as `template <> bool admit<Fake>(Fake
 // const&);`: a site of the function template.  It is on no list that the walk
-// reads, so the hooks read it, also a declaration with no body and a deleted
+// reads, so the hooks keep it, also a declaration with no body and a deleted
 // one.  An explicit specialization of a member of an implicit instantiation is
 // a site of the class template (read_member_specialization).  Each site goes
-// to the rule specialization-home, also for a template of a row (the
-// templates with no row).
+// to the rule specialization-home at the end of the parse, also for a
+// template of a row (the templates with no row).
 void read_function_specialization(tree decl) {
     if (decl == NULL_TREE || TREE_CODE(decl) != FUNCTION_DECL || DECL_ARTIFICIAL(decl)
         || DECL_LANG_SPECIFIC(decl) == nullptr || !DECL_TEMPLATE_SPECIALIZATION(decl)
@@ -611,10 +626,20 @@ void read_function_specialization(tree decl) {
     if (std::find(kept.begin(), kept.end(), decl) == kept.end()) {
         kept.push_back(decl);
     }
-    if (!reads_template_sites(template_decl)) {
-        return;
+    function_sites.push_back(FunctionSite{decl, DECL_SOURCE_LOCATION(decl)});
+}
+
+// Each kept site of an explicit specialization of a function template, against
+// the home of its template at the end of the parse, in the sequence of the
+// parse.  Complexity: linear in the sites.
+void judge_function_sites() {
+    for (const FunctionSite& site : function_sites) {
+        tree template_decl = DECL_TI_TEMPLATE(site.specialization);
+        if (reads_template_sites(template_decl)) {
+            note_template_site(template_decl, DECL_TI_ARGS(site.specialization), site.location);
+        }
     }
-    note_template_site(template_decl, DECL_TI_ARGS(decl), DECL_SOURCE_LOCATION(decl));
+    function_sites.clear();
 }
 
 // ── The names of combine_ids ────────────────────────────────────────────
@@ -1923,6 +1948,7 @@ void walk_home() {
     build_index();
     walked.clear();
     walk_namespace(global_namespace, nullptr, NULL_TREE);
+    judge_function_sites();
 }
 
 void register_home(const char* plugin_name) {

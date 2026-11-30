@@ -1,0 +1,20 @@
+#pragma once
+
+#include <foundation/declared.h>
+
+namespace foundation::homes {
+
+// The definition of the function template, which is its home.  The parser
+// can collect garbage after the body of a function template.
+template <class T>
+constexpr bool admit(T const&) {
+    return false;
+}
+
+// An explicit specialization in the home of the template.
+template <>
+constexpr bool admit<long>(long const&) {
+    return true;
+}
+
+}  // namespace foundation::homes

@@ -1,0 +1,7 @@
+// A unit that reads the two headers of the function template.
+
+#include <foundation/defined.h>
+
+static_assert(foundation::homes::admit(1));
+static_assert(foundation::homes::admit(1L));
+static_assert(!foundation::homes::admit('a'));
