@@ -1,0 +1,64 @@
+// Overload resolution takes no defaulted move constructor that is deleted, so
+// the move of such a class copies it (the linear types of linear.cpp).  The
+// part Wrapped has an implicit move constructor that its member deletes, and
+// the part Declared defaults its move constructor, which its member deletes.
+// Each of the two parts moves by its copy constructor, so a holder of a token
+// and of such a part can move, and it is linear.  A part whose own declaration
+// deletes its move constructor takes that move, so a holder of it cannot move,
+// and it drops its token at the end of its scope.
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}, = ::foundation::lifetime::no_start_over_bytes{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+};
+
+// A class whose copy works and whose own declaration deletes its move.
+struct CopyOnly {
+    int count = 0;
+    CopyOnly() = default;
+    CopyOnly(const CopyOnly&) = default;
+    CopyOnly(CopyOnly&&) = delete;
+};
+
+// The implicit move constructor of Wrapped is deleted by its member.
+struct Wrapped {
+    CopyOnly inner;
+};
+
+// The defaulted move constructor of Declared is deleted by its member.
+struct Declared {
+    CopyOnly inner;
+    Declared() = default;
+    Declared(const Declared&) = default;
+    Declared(Declared&&) = default;
+};
+
+struct WrappedHolder {
+    Token token;
+    Wrapped wrapped;
+};
+
+struct DeclaredHolder {
+    Token token;
+    Declared declared;
+};
+
+// The move of a holder of CopyOnly takes its deleted move constructor.
+struct CopyOnlyHolder {
+    Token token;
+    CopyOnly copy_only;
+};
+
+void drop_wrapped() { WrappedHolder holder{}; }
+
+void drop_declared() { DeclaredHolder holder{}; }
+
+void drop_copy_only() { CopyOnlyHolder holder{}; }
+
+}  // namespace planted

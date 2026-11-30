@@ -1,0 +1,14 @@
+# Overload resolution takes no defaulted move constructor that is deleted, so
+# the move of such a part copies it (the linear types of linear.cpp).  So a
+# holder of a token and of a part whose implicit move a member deletes (42), or
+# whose defaulted move a member deletes (47), can move, and it is no pinned
+# holder.  The plugin of main read such a part as a part that cannot move, so
+# it gave the finding pinned-holder at 42 and 47.  A holder of a part whose own
+# declaration deletes its move cannot move, and it drops its token at the end
+# of its scope: the finding pinned-holder (53).
+
+compile holders src/holders.cpp linear-shapes=on
+flag holders -freflection
+exit holders pass
+judge holders
+finding holders linear-containment pinned-holder src/holders.cpp:53:8 | planted::CopyOnlyHolder

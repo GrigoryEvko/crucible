@@ -985,14 +985,19 @@ bool can_copy(tree type, int depth) {
 
 // True when a value of the complete class TYPE can move: its declared move
 // constructor is not deleted, or the implicit move constructor can move each
-// base and each member.  With no move constructor, a copy constructor of a
-// const reference moves it (can_copy), also one that the front end has not
-// declared yet.  A copy constructor of a reference that is not const takes no
-// rvalue.  The walk declares no implicit member, so it changes no tree, and
-// its answer does not depend on the place of the first question in the unit.
-// A class holds its bases and its members by value, so the walk meets no class
-// again on its path, and each part is complete when the class is.
-// Complexity: the walk visits each class one time.
+// base and each member.  Overload resolution takes no defaulted move
+// constructor that is deleted ([over.match.funcs], and joust of the front end
+// prefers each other candidate to it).  So with such a move constructor, also
+// an implicit one that a part deletes, or with no move constructor, a copy
+// constructor of a const reference moves it (can_copy), also one that the
+// front end has not declared yet.  A move constructor that the declaration of
+// the class deletes takes the move, so the class cannot move.  A copy
+// constructor of a reference that is not const takes no rvalue.  The walk
+// declares no implicit member, so it changes no tree, and its answer does not
+// depend on the place of the first question in the unit.  A class holds its
+// bases and its members by value, so the walk meets no class again on its
+// path, and each part is complete when the class is.  Complexity: the walk
+// visits each class one time.
 bool can_move(tree type, int depth) {
     type = TYPE_MAIN_VARIANT(element_type_of(type));
     if (!CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type) || depth > kTypeDepth) {
@@ -1007,8 +1012,8 @@ bool can_move(tree type, int depth) {
     for (ovl_iterator constructor(CLASSTYPE_CONSTRUCTORS(type)); constructor; ++constructor) {
         tree function = *constructor;
         if (TREE_CODE(function) == FUNCTION_DECL && move_fn_p(function)) {
+            is_decided = !(DECL_DELETED_FN(function) && DECL_DEFAULTED_FN(function));
             result = !DECL_DELETED_FN(function);
-            is_decided = true;
             break;
         }
     }
@@ -1025,7 +1030,7 @@ bool can_move(tree type, int depth) {
                 result = can_move(TREE_TYPE(field), depth + 1);
             }
         }
-        is_decided = true;
+        is_decided = result;
     }
     if (!is_decided) {
         result = can_copy(type, depth);

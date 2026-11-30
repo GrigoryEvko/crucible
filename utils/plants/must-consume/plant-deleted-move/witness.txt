@@ -1,0 +1,15 @@
+# Overload resolution takes no defaulted move constructor that is deleted, so
+# the move of such a part copies it (the linear types of linear.cpp).  So a
+# holder of a token and of a part whose implicit move a member deletes (56), or
+# whose defaulted move a member deletes (58), can move, and it is linear: each
+# one that leaves its scope with no consume gives the finding unconsumed.  The
+# plugin of main read such a part as a part that cannot move, so it tracked no
+# object of the two holders and gave no line.  A holder of a part whose own
+# declaration deletes its move cannot move, so it gives no line (60).
+
+compile holders src/holders.cpp must-consume=on
+flag holders -freflection
+exit holders pass
+judge holders
+finding holders must-consume unconsumed src/holders.cpp:56:37 | planted::drop_wrapped: holder (planted::WrappedHolder)
+finding holders must-consume unconsumed src/holders.cpp:58:39 | planted::drop_declared: holder (planted::DeclaredHolder)
