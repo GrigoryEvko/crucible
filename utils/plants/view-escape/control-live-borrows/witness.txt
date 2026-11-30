@@ -49,7 +49,9 @@
 # each use reads the borrow of its own pass before the assignment ends it.  In the
 # unit closure_pairs one closure captures an owner by reference and a View: a body
 # that only reads the two, and a body that ends the owner beside a View of a
-# different owner.
+# different owner.  In the unit kept_modes the wide reading of a body that names a
+# class which the unit never completes asks for the owners of the class, and a View
+# of an object of the class is read before the change of the object.
 
 compile live src/live.cpp
 flag live -freflection
@@ -126,3 +128,7 @@ exit passes pass
 compile closure_pairs src/closure_pairs.cpp
 flag closure_pairs -freflection
 exit closure_pairs pass
+
+compile kept_modes src/kept_modes.cpp
+flag kept_modes -freflection
+exit kept_modes pass

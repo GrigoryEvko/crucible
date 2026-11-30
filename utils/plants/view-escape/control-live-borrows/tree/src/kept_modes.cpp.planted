@@ -1,0 +1,25 @@
+// A body that names a class which the unit never completes waits for the end of
+// the unit, and its last reading is wide.  A call that takes a const reference to
+// the class asks for the owners of the class, and a View that a door of the class
+// gives is read before the change of the object.
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Never;
+
+void look(Never const& never) noexcept;
+fc::View<int const> view_of(Never const& never) noexcept;
+void change(Never& never) noexcept;
+
+unsigned long reads_before_the_change(Never& never) noexcept {
+    look(never);
+    auto const view = view_of(never);
+    unsigned long const size = view.size();
+    change(never);
+    return size;
+}
+
+}  // namespace planted

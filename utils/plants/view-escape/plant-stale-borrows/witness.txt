@@ -124,6 +124,11 @@
 # it, and its body ends the owner and then reads the View: a direct call (33) and a
 # call in a callee that runs the closure (39).  The twin with two parameters gives
 # the owner and the View as two arguments of one call (47).
+#
+# In the unit kept_modes a body names a class that the unit never completes, so its
+# last reading is wide.  A call that takes a const reference to the class asks for
+# the owners of the class, and a View that a door of the class gives is stale after
+# a change of the object (22).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -524,3 +529,9 @@ finding closure_pairs view-escape stale-borrow src/closure_pairs.cpp:47:24 | bor
 error closure_pairs src/closure_pairs.cpp:33 | this use reads a borrow of items in a closure argument after a call of a closure that captures items
 error closure_pairs src/closure_pairs.cpp:39 | this use reads a borrow of items in a closure argument after a call of a closure that captures items
 error closure_pairs src/closure_pairs.cpp:47 | this use reads a borrow of items in an argument of the call after a call of planted::end_and_read with items
+
+compile kept_modes src/kept_modes.cpp
+flag kept_modes -freflection
+exit kept_modes fail
+finding kept_modes view-escape stale-borrow src/kept_modes.cpp:22:12 | borrow of never in view after a call of planted::change with never, which reaches a function with no body in this unit
+error kept_modes src/kept_modes.cpp:22 | this use reads a borrow of never in view after a call of planted::change with never, which reaches a function with no body in this unit
