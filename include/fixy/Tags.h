@@ -21,7 +21,12 @@ struct FromUser {};
 struct FromDb {};
 struct FromConfig {};
 struct FromInternal {};
-struct External {};  // raw untrusted input (network, FFI)
+// Raw input from outside the process: the network, a file, a BPF map or the
+// C ABI.  The member type states that only a validator opens a value of this
+// tag (validate of fixy/Tagged.h).
+struct External {
+    using opened_only_by_validator = void;
+};
 struct ABIBoundary {};  // opaque value crossing a C ABI / FFI boundary
 struct Sanitized {};  // validated, safe to pass to sanitized-only APIs
 struct FormatVersion {};  // in-process format/version constant

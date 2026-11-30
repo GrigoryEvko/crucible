@@ -2029,7 +2029,7 @@ crucible_neg_compile_test(neg_call_site_filename_external_passback
   "in passing argument 1 of .void wants_external_only\\(const ExternalName&\\).")
 crucible_neg_compile_test(neg_call_site_interned_name_to_sanitized
   "no matching function for call to .fixy::Tagged<foundation::core::HeapText, fixy::tags::source::Interned>::retag<fixy::tags::source::Sanitized>\\(\\)."
-  "required for the satisfaction of .RetagAllowed<Tag, NewTag>. \\[with Tag = fixy::tags::source::Interned. NewTag = fixy::tags::source::Sanitized\\]")
+  "required for the satisfaction of .RetagAllowed<From, To>. \\[with From = fixy::tags::source::Interned; To = fixy::tags::source::Sanitized\\]")
 
 # IterationDetector::SignatureLen is the fixy BoundedMonotonic<uint32_t,
 # K = 5>.  Its constructor, reached only through mint_bounded_monotonic,
@@ -2142,8 +2142,9 @@ crucible_neg_compile_test(neg_schema_table_lookup_cross_tag
 #     did not check is refused at register_name, which has no overload for it.
 #   * neg_schema_register_abi_boundary_name: a C ABI name that the entry did
 #     not check is refused at register_schema_name.
-#   * neg_schema_register_retagged_name: product code that retags an External
+#   * neg_schema_register_retagged_name: product code that retags a FromUser
 #     name to Sanitized, with no check, is refused at register_schema_name.
+#     An External name takes no retag at all (neg_tagged_external_*).
 #   * neg_schema_sanitized_name_from_test: a test outside the friends of the
 #     Sanitized name cannot build one from a retag.
 crucible_neg_compile_test(neg_schema_register_external_name
@@ -2153,7 +2154,7 @@ crucible_neg_compile_test(neg_schema_register_abi_boundary_name
   "neg_schema_register_abi_boundary_name.cpp:24:42: error: no matching function for call to .register_schema_name"
   "required for the satisfaction of .SchemaNameSource<NameType>. \\[with NameType = fixy::Tagged<foundation::core::TextView, fixy::tags::source::ABIBoundary>\\]")
 crucible_neg_compile_test(neg_schema_register_retagged_name
-  "neg_schema_register_retagged_name.cpp:24:32: error: no matching function for call to .register_schema_name"
+  "neg_schema_register_retagged_name.cpp:25:32: error: no matching function for call to .register_schema_name"
   "required for the satisfaction of .SchemaNameSource<NameType>. \\[with NameType = fixy::Tagged<foundation::core::TextView, fixy::tags::source::Sanitized>\\]")
 crucible_neg_compile_test(neg_schema_sanitized_name_from_test
   "is private within this context"
@@ -2457,7 +2458,7 @@ crucible_neg_compile_test(neg_cdag_version_raw_uint32
   "neg_cdag_version_raw_uint32.cpp:20")
 crucible_neg_compile_test(neg_cdag_version_external_cross_tag
   "conversion from .Tagged<\\[...\\],fixy::tags::source::FormatVersion>. to non-scalar type .Tagged<\\[...\\],fixy::tags::source::External>. requested"
-  "neg_cdag_version_external_cross_tag.cpp:24")
+  "neg_cdag_version_external_cross_tag.cpp:25")
 
 # deserialize_region returns a Result of a LoadedRegionNode, a region
 # under the earned source::Loaded tag, reached on the Replayed to
@@ -2473,7 +2474,7 @@ crucible_neg_compile_test(neg_deserialize_region_raw_region_ptr
   "neg_deserialize_region_raw_region_ptr.cpp:24")
 crucible_neg_compile_test(neg_deserialize_region_cross_tag
   "conversion from .Tagged<\\[...\\],fixy::tags::source::Loaded>. to non-scalar type .Tagged<\\[...\\],fixy::tags::source::External>. requested"
-  "neg_deserialize_region_cross_tag.cpp:27")
+  "neg_deserialize_region_cross_tag.cpp:28")
 # The writer of an image holds the ViewMut of a frame, so its type names the
 # brand of the frame, and a body that returns it binds to the refused twin of
 # the frame door.
@@ -4456,7 +4457,7 @@ crucible_neg_compile_test(neg_validated_op_entry_not_sealed
 # ceiling past the ladder.
 crucible_neg_compile_test(neg_validated_entry_raw_retag
   "no matching function for call to .fixy::Tagged<foundation::core::Ref<const foundation::core::Sealed<crucible::TraceRing::Entry> >, fixy::tags::vessel_trust::FromPytorch>::retag<crucible::vessel_trust::Validated>\\(\\)."
-  "satisfaction of .RetagAllowed<Tag, NewTag>. \\[with Tag = fixy::tags::vessel_trust::FromPytorch; NewTag = crucible::vessel_trust::Validated\\]")
+  "satisfaction of .RetagAllowed<From, To>. \\[with From = fixy::tags::vessel_trust::FromPytorch; To = crucible::vessel_trust::Validated\\]")
 crucible_neg_compile_test(neg_validated_entry_key_outside_door
   ".constexpr crucible::detail::EntryLadderKey::EntryLadderKey\\(\\). is private within this context"
   "TraceRing.h:[0-9]+:[0-9]+: note: declared private here")

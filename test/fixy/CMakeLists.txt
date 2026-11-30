@@ -1813,8 +1813,8 @@ fixy_neg_compile_test(neg_tagged_reference_of_temporary
   "the tag names its object by reference, and a temporary object ends at the end of the full expression")
 fixy_neg_compile_test(neg_tagged_retag_not_admitted
   "constraints not satisfied"
-  "satisfaction of .RetagAllowed<Tag, NewTag>."
-  "Tag = fixy::tags::trust::Verified. NewTag = fixy::tags::trust::Unverified")
+  "satisfaction of .RetagAllowed<From, To>. \\[with From = fixy::tags::trust::Verified; To = fixy::tags::trust::Unverified\\]"
+  "satisfaction of .RetagOpens<Tag, NewTag>. \\[with Tag = fixy::tags::trust::Verified; NewTag = fixy::tags::trust::Unverified\\]")
 
 # An earned tag (a target of a discharge edge) is reached only by retag.
 # The factory, the empty-slot door and std::bit_cast each refuse it.
@@ -1858,11 +1858,11 @@ fixy_neg_compile_test(neg_tagged_keyed_default
   "no matching function for call to .fixy::Tagged<int, Checked>::Tagged\\(<brace-enclosed initializer list>\\)."
   "satisfaction of .MintableTag<Tag>. \\[with Tag = Checked\\]")
 fixy_neg_compile_test(neg_tagged_keyed_plain_retag
-  "no matching function for call to .fixy::Tagged<int, fixy::tags::source::External>::retag<Checked>\\(\\)."
-  "satisfaction of .RetagAllowed<Tag, NewTag>. \\[with Tag = fixy::tags::source::External; NewTag = Checked\\]")
+  "no matching function for call to .fixy::Tagged<int, fixy::tags::source::FromUser>::retag<Checked>\\(\\)."
+  "satisfaction of .RetagAllowed<From, To>. \\[with From = fixy::tags::source::FromUser; To = Checked\\]")
 fixy_neg_compile_test(neg_tagged_keyed_free_retag_no_key
   "no matching function for call to .retag<Checked>\\("
-  "satisfaction of .RetagAllowed<From, To>. \\[with From = fixy::tags::source::External; To = Checked\\]")
+  "satisfaction of .RetagAllowed<From, To>. \\[with From = fixy::tags::source::FromUser; To = Checked\\]")
 fixy_neg_compile_test(neg_tagged_keyed_key_outside_door
   ".constexpr Key::Key\\(\\). is private within this context"
   "neg_tagged_keyed_key_outside_door.cpp:[0-9]+:[0-9]+: note: declared private here")
@@ -1896,6 +1896,24 @@ fixy_neg_compile_test(neg_tagged_keyed_foreign_text
 fixy_neg_compile_test(neg_tagged_validate_no_edge
   "no matching function for call to .validate<PassThrough>\\(std::remove_reference<fixy::Tagged<int, fixy::tags::source::FromInternal>&>::type\\)."
   "satisfaction of .ValidatorEarnsFrom<V, From>. \\[with V = PassThrough; From = fixy::tags::source::FromInternal\\]")
+# source::External is a tag that only a validator opens: no read of the
+# payload, no compare and no retag out of the tag.  Each refusal names
+# validate.
+fixy_neg_compile_test(neg_tagged_external_value
+  "use of deleted function .const T& fixy::Tagged<T, Tag>::value\\(\\) const"
+  "Tagged_ValidatorOnly. a value from outside the process has no read before a check")
+fixy_neg_compile_test(neg_tagged_external_into
+  "use of deleted function .T fixy::Tagged<T, Tag>::into\\(\\) &&"
+  "Tagged_ValidatorOnly. a value from outside the process has no read before a check")
+fixy_neg_compile_test(neg_tagged_external_member_retag
+  "use of deleted function .fixy::Tagged<T, NewTag> fixy::Tagged<T, Tag>::retag\\(\\) &&"
+  "Tagged_ValidatorOnly. a value from outside the process takes no retag before a check")
+fixy_neg_compile_test(neg_tagged_external_free_retag
+  "use of deleted function .void fixy::retag\\(Tagged<T, From>&&\\)"
+  "Tagged_ValidatorOnly. a value from outside the process takes no retag before a check")
+fixy_neg_compile_test(neg_tagged_external_compare
+  "use of deleted function .bool fixy::operator==\\(const Tagged<int, tags::source::External>&, const Tagged<int, tags::source::External>&\\)"
+  "Tagged_ValidatorOnly. a compare reads the two values from outside the process before a check")
 fixy_neg_compile_test(neg_tagged_validate_throwing_check
   "no matching function for call to .validate<ThrowingCheck>\\(std::remove_reference<fixy::Tagged<int, fixy::tags::source::External>&>::type\\)."
   "satisfaction of .ValidatorOf<V, T, Context ...>. \\[with V = ThrowingCheck; T = int; Context = \\{\\}\\]")

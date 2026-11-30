@@ -365,7 +365,7 @@ int main() {
     static_assert(sizeof(refined) == sizeof(int) && alignof(decltype(refined)) == alignof(int));
     expect(refined.value() == 42, "a refined payload does not carry its value as the bare payload");
     const ::fixy::Tagged<int, tags::source::Sanitized> tagged =
-        ::fixy::mint_tagged<tags::source::External>(7).retag<tags::source::Sanitized>();
+        ::fixy::mint_tagged<tags::source::FromUser>(7).retag<tags::source::Sanitized>();
     static_assert(sizeof(tagged) == sizeof(int) && alignof(decltype(tagged)) == alignof(int));
     expect(tagged.value() == 7, "a tagged payload does not carry its value as the bare payload");
 

@@ -23,7 +23,8 @@ int main() {
     using ExternalRegion = ::fixy::Tagged<crucible::DagRef<crucible::RegionNode>, ::fixy::tags::source::External>;
 
     // Must fail: source::Loaded is not source::External.
+    // An External value gives no read, so the return reads only its type.
     ExternalRegion wrong = crucible::deserialize_region(::foundation::effects::testing::test().alloc, bytes, arena)
                                .expect("the fixture names the type of a loaded region");
-    return wrong.value()->content_hash ? 0 : 1;
+    return sizeof(wrong) != 0 ? 0 : 1;
 }

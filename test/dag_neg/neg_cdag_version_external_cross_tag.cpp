@@ -20,7 +20,8 @@
 int main() {
     using ExternalVersion = ::fixy::Tagged<std::uint32_t, ::fixy::tags::source::External>;
 
-    // Must fail: source::FormatVersion is not source::External.
+    // Must fail: source::FormatVersion is not source::External.  An External
+    // value gives no read, so the return reads only its type.
     ExternalVersion disk = crucible::CDAG_VERSION;
-    return static_cast<int>(disk.value());
+    return sizeof(disk) == sizeof(std::uint32_t) ? 0 : 1;
 }

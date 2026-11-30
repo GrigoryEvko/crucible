@@ -34,7 +34,7 @@ class UncheckedSchemaNameDoor final {
 public:
     [[nodiscard]] static SanitizedSchemaName plant(SchemaHash hash, ::fixy::TextView characters) noexcept {
         return SanitizedSchemaName{hash,
-                                   ::fixy::mint_tagged<::fixy::tags::source::External>(SchemaNameParts{characters})
+                                   ::fixy::mint_tagged<::fixy::tags::source::FromUser>(SchemaNameParts{characters})
                                        .retag<::fixy::tags::source::Sanitized>()};
     }
 };

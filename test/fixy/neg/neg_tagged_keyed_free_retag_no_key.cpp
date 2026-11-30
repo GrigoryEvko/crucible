@@ -14,7 +14,7 @@ namespace tags = ::fixy::tags;
 class Key;
 struct Checked {
     using retag_key = Key;
-    using earned_from = tags::source::External;
+    using earned_from = tags::source::FromUser;
 };
 class Key {
     Key() = default;
@@ -26,7 +26,7 @@ public:
 };
 
 int main() {
-    auto raw = ::fixy::mint_tagged<tags::source::External>(7);
+    auto raw = ::fixy::mint_tagged<tags::source::FromUser>(7);
     auto forged = ::fixy::retag<Checked>(std::move(raw));
     return forged.value();
 }

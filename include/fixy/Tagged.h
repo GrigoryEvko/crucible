@@ -50,7 +50,10 @@
 // A validator opens a value from a boundary: validate<V>(std::move(value))
 // gives the value that the check of V admits, under the tag that V earns.  The
 // check is the validator, and the door only moves the payload into it and the
-// result out of it.  So the value holds only what the check gives.
+// result out of it.  So the value holds only what the check gives.  A tag that
+// states it (ValidatorOnlyTag, source::External) has no other door: no read
+// of the payload, no compare and no retag out of the tag.  A careless reader
+// of bytes from outside thus gets a compile error that names the validator.
 //
 // The one catalog below also holds the path and architecture edges.
 // The tag namespaces live in fixy/Tags.h.
@@ -110,6 +113,10 @@ inline constexpr ::foundation::fail_closed::edge<trust::Assumed, trust::Verified
 // retag site names the holder of that responsibility.
 inline constexpr ::foundation::fail_closed::edge<trust::Unverified, trust::Assumed> unverified_to_assumed{};
 
+// The two edges out of External name the tags that a validator of a value
+// from outside earns.  External takes no retag (ValidatorOnlyTag), so only the
+// check of a validator crosses them (validate).
+//
 // Discharge: input sanitizer at the trust boundary accepted bytes.
 inline constexpr ::foundation::fail_closed::edge<source::External, source::Sanitized> external_to_sanitized{};
 // Discharge: end-to-end integrity check (xxHash64 trailer, etc.)
@@ -253,6 +260,20 @@ struct retag_policy {
     static constexpr bool allowed = RetagAllowed<From, To>;
 };
 
+// A tag that only a validator opens: the tag states it with the member type
+// opened_only_by_validator (source::External).  A Tagged of such a tag gives
+// no read of its payload (value(), into(), ==) and takes no retag out of the
+// tag, so validate is its one door.  The catalog keeps the edges out of such a
+// tag, because they name the tags that a validator of it earns.
+template <typename Tag>
+concept ValidatorOnlyTag = requires { typename Tag::opened_only_by_validator; };
+
+// True when retag moves a value from From to To: the catalog admits the edge,
+// and From is no tag that only a validator opens.  Identity moves each value,
+// because it opens nothing.
+template <typename From, typename To>
+concept RetagOpens = RetagAllowed<From, To> && (std::is_same_v<From, To> || !ValidatorOnlyTag<From>);
+
 // A tag is a class.  A tag that names a key is a keyed tag in full, so a
 // key with a public constructor makes no tag at all, and no mintable one.
 template <typename Tag>
@@ -346,8 +367,16 @@ void mint_tagged(std::remove_reference_t<T>&& value) =
 // Moves the value under a new tag along an admitted edge.  The member
 // form Tagged::retag<To>() forwards here.
 template <typename To, typename T, typename From>
-    requires RetagAllowed<From, To>
+    requires RetagOpens<From, To>
 [[nodiscard]] constexpr Tagged<T, To> retag(Tagged<T, From>&& tagged) noexcept(std::is_nothrow_move_constructible_v<T>);
+
+// A tag that only a validator opens takes no retag out of it.  The deleted
+// door gives the reason at the call.
+template <typename To, typename T, typename From>
+    requires ValidatorOnlyTag<From> && (!std::is_same_v<From, To>)
+void retag(Tagged<T, From>&& tagged) =
+    delete("[Tagged_ValidatorOnly] a value from outside the process takes no retag before a check: open it with "
+           "fixy::validate<V>(std::move(value)), where V is the validator of its format and earns the tag");
 
 // Moves the value under a keyed tag, from the tag that it is earned from.
 // The key cannot copy or move, so the caller writes it as a prvalue at the
@@ -455,7 +484,7 @@ private:
     friend constexpr Tagged<U, S> mint_tagged(std::remove_reference_t<U>& value) noexcept;
 
     template <typename To, typename U, typename From>
-        requires RetagAllowed<From, To>
+        requires RetagOpens<From, To>
     friend constexpr Tagged<U, To> retag(Tagged<U, From>&& tagged) noexcept(std::is_nothrow_move_constructible_v<U>);
 
     template <typename To, typename U>
@@ -507,18 +536,33 @@ public:
         return *this;
     }
 
-    [[nodiscard]] constexpr const T& value() const noexcept { return impl_.peek(); }
+    // A tag that only a validator opens gives no read of the payload: each
+    // read below has a deleted twin for it, which gives the reason at the call.
+    [[nodiscard]] constexpr const T& value() const noexcept
+        requires(!ValidatorOnlyTag<Tag>)
+    {
+        return impl_.peek();
+    }
+    const T& value() const
+        requires ValidatorOnlyTag<Tag>
+    = delete("[Tagged_ValidatorOnly] a value from outside the process has no read before a check: open it with "
+             "fixy::validate<V>(std::move(value)), where V is the validator of its format, and read what V gives");
 
     // Two values under one tag are equal when their values are equal by
     // equal of the Protocol family (foundation/core/Equatable.h).  A Tagged
     // of a pointer compares the addresses, so a record that holds one, such
     // as the data pointer of a tensor, derives its equality.  A Tagged under
-    // another tag has another type and no compare.
+    // another tag has another type and no compare.  A compare reads the two
+    // payloads, so a tag that only a validator opens has none.
     [[nodiscard]] friend constexpr bool operator==(Tagged const& left, Tagged const& right) noexcept
-        requires ::foundation::core::Equatable<T>
+        requires ::foundation::core::Equatable<T> && (!ValidatorOnlyTag<Tag>)
     {
         return ::foundation::core::equal(left.value(), right.value());
     }
+    friend bool operator==(Tagged const& left, Tagged const& right)
+        requires ValidatorOnlyTag<Tag>
+    = delete("[Tagged_ValidatorOnly] a compare reads the two values from outside the process before a check: open "
+             "each one with fixy::validate<V>(std::move(value)), and compare what V gives");
 
     // There is no value_mut().  The substrate admits mutation for an
     // empty grade, and this grade is empty, but a mutable reference
@@ -527,14 +571,25 @@ public:
     // value has earned.
 
     template <typename NewTag>
-        requires RetagAllowed<Tag, NewTag>
+        requires RetagOpens<Tag, NewTag>
     [[nodiscard]] constexpr Tagged<T, NewTag> retag() && noexcept(std::is_nothrow_move_constructible_v<T>) {
         return ::fixy::retag<NewTag>(std::move(*this));
     }
+    template <typename NewTag>
+        requires ValidatorOnlyTag<Tag> && (!std::is_same_v<Tag, NewTag>)
+    Tagged<T, NewTag> retag() && =
+        delete("[Tagged_ValidatorOnly] a value from outside the process takes no retag before a check: open it with "
+               "fixy::validate<V>(std::move(value)), where V is the validator of its format and earns the tag");
 
-    [[nodiscard]] constexpr T into() && noexcept(std::is_nothrow_move_constructible_v<T>) {
+    [[nodiscard]] constexpr T into() && noexcept(std::is_nothrow_move_constructible_v<T>)
+        requires(!ValidatorOnlyTag<Tag>)
+    {
         return std::move(impl_).consume();
     }
+    T into() &&
+        requires ValidatorOnlyTag<Tag>
+    = delete("[Tagged_ValidatorOnly] a value from outside the process has no read before a check: open it with "
+             "fixy::validate<V>(std::move(value)), where V is the validator of its format, and read what V gives");
 };
 
 template <typename Tag, typename T>
@@ -551,8 +606,7 @@ template <typename Tag, typename T>
 
 // The characters of a foreign text under the tag of its boundary.  The tag is
 // a BoundaryTag, so a foreign text never carries the tag of an internal
-// source, and its characters reach Sanitized only by the retag of a
-// sanitizer.
+// source, and its characters reach Sanitized only through a validator.
 template <typename Tag>
     requires BoundaryTag<Tag>
 [[nodiscard]] constexpr Tagged<::foundation::core::TextView, Tag>
@@ -560,11 +614,14 @@ mint_tagged(::foundation::core::ForeignText text) noexcept {
     return mint_tagged<Tag>(text.characters());
 }
 
+// The two retags take the payload out of the substrate, because into() is
+// deleted under a tag that only a validator opens: the identity retag of such
+// a tag and the keyed retag from it move the payload and read none of it.
 template <typename To, typename T, typename From>
-    requires RetagAllowed<From, To>
+    requires RetagOpens<From, To>
 [[nodiscard]] constexpr Tagged<T, To>
 retag(Tagged<T, From>&& tagged) noexcept(std::is_nothrow_move_constructible_v<T>) {
-    return Tagged<T, To>{std::move(tagged).into()};
+    return Tagged<T, To>{std::move(tagged.impl_).consume()};
 }
 
 template <typename To, typename T>
@@ -572,7 +629,7 @@ template <typename To, typename T>
 [[nodiscard]] constexpr Tagged<T, To>
 retag(Tagged<T, typename To::earned_from>&& tagged,
       [[maybe_unused]] typename To::retag_key key) noexcept(std::is_nothrow_move_constructible_v<T>) {
-    return Tagged<T, To>{std::move(tagged).into()};
+    return Tagged<T, To>{std::move(tagged.impl_).consume()};
 }
 
 // The two arms of a Result name its value type and its error type, which the

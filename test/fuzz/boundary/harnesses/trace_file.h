@@ -89,8 +89,15 @@ inline constexpr SchemaNameReserve kHarnessReserve{SchemaNameSearchOf<&find_harn
             for (std::uint32_t index = 0; index < trace_image.num_names(); ++index) {
                 const detail::TraceName name =
                     detail::take_trace_name_(rest).expect("the checked image holds each name of its count");
-                const SchemaNameParts parts{detail::trace_name_text_(name).value()};
-                if (kHarnessReserve.is_reserved_for_other_name(name.hash, parts)) return true;
+                // A name from outside opens only through its validator, which
+                // the check of the image ran on each name.
+                const auto sanitized = sanitize_schema_name(name.hash, detail::trace_name_text_(name));
+                const bool is_reserved_for_other = sanitized.match(
+                    [&name](SanitizedSchemaName const& checked_name) noexcept {
+                        return kHarnessReserve.is_reserved_for_other_name(name.hash, checked_name.parts());
+                    },
+                    [](SchemaNameError) noexcept { return false; });
+                if (is_reserved_for_other) return true;
             }
             return false;
         },
@@ -111,16 +118,24 @@ inline void claim_names_registered(::fixy::View<std::byte const> image) noexcept
             for (std::uint32_t index = 0; index < trace_image.num_names(); ++index) {
                 const detail::TraceName name =
                     detail::take_trace_name_(rest).expect("the checked image holds each name of its count");
-                const auto text = detail::trace_name_text_(name);
-                CRUCIBLE_FUZZ_CLAIM("trace_file", sanitize_schema_name(name.hash, text).is_ok());
-                // No loaded name takes a reserved hash with another name.
-                const SchemaNameParts parts{text.value()};
-                CRUCIBLE_FUZZ_CLAIM("trace_file", !kHarnessReserve.is_reserved_for_other_name(name.hash, parts));
-                const ::fixy::Option<InternedSchemaName> held = global_schema_table().lookup(name.hash);
-                const bool is_held_name = held.match(
-                    [&text](InternedSchemaName const& found) noexcept { return found.value().view() == text.value(); },
-                    [] noexcept { return false; });
-                CRUCIBLE_FUZZ_CLAIM("trace_file", is_held_name);
+                const auto sanitized = sanitize_schema_name(name.hash, detail::trace_name_text_(name));
+                CRUCIBLE_FUZZ_CLAIM("trace_file", sanitized.is_ok());
+                sanitized.match(
+                    [&name](SanitizedSchemaName const& checked_name) noexcept {
+                        // The name is one text, so its name part is the whole text.
+                        const SchemaNameParts parts = checked_name.parts();
+                        // No loaded name takes a reserved hash with another name.
+                        CRUCIBLE_FUZZ_CLAIM("trace_file",
+                                            !kHarnessReserve.is_reserved_for_other_name(name.hash, parts));
+                        const ::fixy::Option<InternedSchemaName> held = global_schema_table().lookup(name.hash);
+                        const bool is_held_name = held.match(
+                            [&parts](InternedSchemaName const& found) noexcept {
+                                return found.value().view() == parts.name();
+                            },
+                            [] noexcept { return false; });
+                        CRUCIBLE_FUZZ_CLAIM("trace_file", is_held_name);
+                    },
+                    [](SchemaNameError) noexcept {});
             }
         },
         [](TraceLoadError) noexcept {});

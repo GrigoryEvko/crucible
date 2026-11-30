@@ -271,11 +271,36 @@ concept IntoLvalue = requires(W& w) { w.into(); };
 template <typename W>
 concept IntoRvalue = requires(W&& w) { std::move(w).into(); };
 
-static_assert(!RetagsLvalue<Tagged<int, source::External>>);
-static_assert(!RetagsConstRvalue<Tagged<int, source::External>>);
-static_assert(RetagsRvalue<Tagged<int, source::External>>);
-static_assert(!IntoLvalue<Tagged<int, source::External>>);
-static_assert(IntoRvalue<Tagged<int, source::External>>);
+static_assert(!RetagsLvalue<Tagged<int, source::FromUser>>);
+static_assert(!RetagsConstRvalue<Tagged<int, source::FromUser>>);
+static_assert(RetagsRvalue<Tagged<int, source::FromUser>>);
+static_assert(!IntoLvalue<Tagged<int, source::FromUser>>);
+static_assert(IntoRvalue<Tagged<int, source::FromUser>>);
+
+// A tag that only a validator opens gives no read, no compare and no retag
+// out of the tag.  The identity retag moves the value and reads none of it.
+// validate is its one door.
+template <typename W>
+concept ReadsValue = requires(W const& w) { w.value(); };
+template <typename W>
+concept Compares = requires(W const& w) { w == w; };
+template <typename W>
+concept RetagsToItself = requires(W&& w) { std::move(w).template retag<typename W::tag_type>(); };
+template <typename W>
+concept FreeRetags = requires(W&& w) { ::fixy::retag<source::Sanitized>(std::move(w)); };
+static_assert(::fixy::ValidatorOnlyTag<source::External> && !::fixy::ValidatorOnlyTag<source::FromUser>
+              && !::fixy::ValidatorOnlyTag<trust::External>);
+static_assert(!ReadsValue<Tagged<int, source::External>> && !IntoRvalue<Tagged<int, source::External>>
+              && !Compares<Tagged<int, source::External>> && !RetagsRvalue<Tagged<int, source::External>>
+              && !FreeRetags<Tagged<int, source::External>>);
+static_assert(ReadsValue<Tagged<int, source::FromUser>> && Compares<Tagged<int, source::FromUser>>
+              && FreeRetags<Tagged<int, source::FromUser>>);
+static_assert(RetagsToItself<Tagged<int, source::External>>);
+static_assert(RetagAllowed<source::External, source::Sanitized>
+                  && !::fixy::RetagOpens<source::External, source::Sanitized>,
+              "the catalog keeps the edge, and only a validator crosses it");
+static_assert(std::is_copy_constructible_v<Tagged<int, source::External>>,
+              "a copy moves no byte to a reader, so a value from outside still copies");
 
 // There is no value_mut(): a mutable reference would let a Sanitized
 // tag wrap a value nobody sanitized.
@@ -286,9 +311,9 @@ static_assert(!ExposesValueMut<Tagged<int, source::Sanitized>>);
 // The mint and both retag doors are usable in a constant expression.
 constexpr int minted = mint_tagged<source::FromUser>(7).value();
 static_assert(minted == 7);
-constexpr int retagged_by_member = std::move(mint_tagged<source::External>(8)).retag<source::Sanitized>().value();
+constexpr int retagged_by_member = std::move(mint_tagged<source::FromUser>(8)).retag<source::Sanitized>().value();
 static_assert(retagged_by_member == 8);
-constexpr int retagged_by_free = ::fixy::retag<source::Sanitized>(mint_tagged<source::External>(9)).value();
+constexpr int retagged_by_free = ::fixy::retag<source::Sanitized>(mint_tagged<source::FromUser>(9)).value();
 static_assert(retagged_by_free == 9);
 constexpr int extracted = std::move(mint_tagged<source::FromUser>(10)).into();
 static_assert(extracted == 10);
@@ -377,24 +402,45 @@ static_assert(edges_in_family(^^::fixy::tags::trust) + edges_in_family(^^::fixy:
     return ^^void;
 }
 
+// A validator of the walk below: it admits each int and earns To.
+template <typename To>
+struct PassesEach {
+    using earned_tag = To;
+    [[nodiscard]] static constexpr int check(int value) noexcept { return value; }
+};
+
+// The value under To of a value under From, along the edge from From to To:
+// through the check of a validator when From is a tag that only a validator
+// opens, and through the member retag otherwise.
+template <typename To, typename From>
+[[nodiscard]] constexpr Tagged<int, To> cross(Tagged<int, From>&& from) {
+    if constexpr (::fixy::ValidatorOnlyTag<From>) {
+        return ::fixy::validate<PassesEach<To>>(std::move(from));
+    } else {
+        return std::move(from).template retag<To>();
+    }
+}
+
 // A value under Tag, built the only honest way: minted when the tag is
-// mintable, and otherwise retagged along an edge that enters it, from a
-// value reached the same way.  The catalog is a one-way ratchet, so the
-// walk back ends at a mintable tag.
+// mintable, and otherwise moved along an edge that enters it, from a value
+// reached the same way.  The catalog is a one-way ratchet, so the walk back
+// ends at a mintable tag.
 template <typename Tag>
 [[nodiscard]] constexpr Tagged<int, Tag> reach(int value) {
     if constexpr (::fixy::MintableTag<Tag>) {
         return mint_tagged<Tag>(value);
     } else {
         using Source = typename[:entering_source(^^Tag):];
-        return reach<Source>(value).template retag<Tag>();
+        return cross<Tag>(reach<Source>(value));
     }
 }
 
-// Every admitted edge retags a value, through the member door and
-// through the free door, and the inverse of every edge is refused by the
-// concept the doors consult.  The value under the source of an edge is
-// reached through reach(), because an earned source is not mintable.
+// Every admitted edge moves a value, and the inverse of every edge is
+// refused by the concept the doors consult.  An edge out of a tag that only
+// a validator opens moves the value through validate, and refuses each
+// retag.  Each other edge moves the value through the member door and
+// through the free door.  The value under the source of an edge is reached
+// through reach(), because an earned source is not mintable.
 [[nodiscard]] consteval bool every_edge_moves_a_value() noexcept {
     static constexpr auto members = std::define_static_array(
         std::meta::members_of(^^tags::admitted_retags, std::meta::access_context::unchecked()));
@@ -407,10 +453,16 @@ template <typename Tag>
             using To = typename[:ends.to:];
             static_assert(RetagAllowed<From, To>);
             static_assert(!RetagAllowed<To, From>);
-            Tagged<int, To> by_member = reach<From>(3).template retag<To>();
-            if (by_member.value() != 3) return false;
-            Tagged<int, To> by_free = ::fixy::retag<To>(reach<From>(4));
-            if (by_free.value() != 4) return false;
+            if constexpr (::fixy::ValidatorOnlyTag<From>) {
+                static_assert(!::fixy::RetagOpens<From, To>);
+                Tagged<int, To> by_validator = ::fixy::validate<PassesEach<To>>(reach<From>(5));
+                if (by_validator.value() != 5) return false;
+            } else {
+                Tagged<int, To> by_member = reach<From>(3).template retag<To>();
+                if (by_member.value() != 3) return false;
+                Tagged<int, To> by_free = ::fixy::retag<To>(reach<From>(4));
+                if (by_free.value() != 4) return false;
+            }
         }
     }
 #pragma GCC diagnostic pop
@@ -423,12 +475,28 @@ static_assert(every_edge_moves_a_value());
 
 void apply_sanitized(Tagged<Config, source::Sanitized> cfg) { CRUCIBLE_TEST_ASSERT(kTest, cfg.value().port == 8080); }
 
+// A validator of a config from outside: a port of at most 65535 passes.
+struct PortInRange {
+    using earned_tag = source::Sanitized;
+    [[nodiscard]] static constexpr ::fixy::Result<Config, OverLimit> check(Config config) noexcept {
+        if (config.port > 65535) return ::fixy::err(OverLimit::above_limit);
+        return config;
+    }
+};
+
 int check_retag_route() {
     Tagged<Config, source::External> raw = mint_tagged<source::External>(Config{8080});
     // Passing raw straight to apply_sanitized does not compile: the tags
-    // differ, so the retag below is the only route in.
-    auto sanitized = std::move(raw).retag<source::Sanitized>();
-    apply_sanitized(std::move(sanitized));
+    // differ, and External takes no retag, so the validator below is the only
+    // route in.
+    const bool is_applied = ::fixy::validate<PortInRange>(std::move(raw))
+                                .match(
+                                    [](Tagged<Config, source::Sanitized> sanitized) noexcept {
+                                        apply_sanitized(std::move(sanitized));
+                                        return true;
+                                    },
+                                    [](OverLimit) noexcept { return false; });
+    if (!is_applied) return 12;
 
     // Verified is earned: the factory refuses it, and the discharge edge
     // from Unverified is the one route in.
