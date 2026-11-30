@@ -8227,11 +8227,12 @@ fixy_neg_compile_test(neg_thread_run_joined_body_gives_an_owner_thread_value
   "no matching function for call to .run_joined"
   "the expression .\\(JoinedBody<Bodies, Ctx> && \\.\\.\\.\\) \\[with Bodies = \\{main::")
 # No door mints a key.  A frame body of a holder that starts a joined thread,
-# a dispatch or a pipeline whose body reaches the holder, by a reference, a Ref
-# or a member of a captured object, meets the gate of the frame.  A holder of static storage duration, which a body reaches with no
+# a dispatch or a pipeline whose body reaches the holder, by a reference, a
+# pointer, a Ref or a member of a captured object, meets the gate of the
+# frame.  A holder of static storage duration, which a body reaches with no
 # capture, meets the plugin.  So no door opens a second frame of a holder whose
 # frame is open (the holders of a body of fixy/os/ThreadTasks.h).
-foreach(holder_frame_route joined_borrow dispatch_borrow dispatch_ref dispatch_member stage_member)
+foreach(holder_frame_route joined_borrow joined_pointer dispatch_borrow dispatch_ref dispatch_member stage_member)
   fixy_neg_compile_test(neg_holder_frame_${holder_frame_route}
     "neg_holder_frame_${holder_frame_route}\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
     "a body of a door of a keyed holder reaches the holder or an object that holds it")
