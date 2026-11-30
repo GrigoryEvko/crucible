@@ -1,0 +1,30 @@
+#pragma once
+
+namespace foundation::traits {
+
+template <class T>
+struct Trait {
+    static constexpr bool admits = false;
+};
+
+// An explicit specialization of the base.  The base declares its members and
+// gives no body, so a unit that includes only this header can give a body.
+template <>
+struct Trait<int> {
+    static constexpr bool admit();
+    static const int count;
+    struct Inner;
+};
+
+// A partial specialization of the base, with the same gap.
+template <class T>
+struct Trait<T*> {
+    static constexpr bool admit();
+};
+
+// A plain class of the base, with the same gap.
+struct Box {
+    static constexpr bool admit();
+};
+
+}  // namespace foundation::traits

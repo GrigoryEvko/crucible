@@ -28,8 +28,10 @@
 //                       using-declaration.  A redeclaration of an entity of the
 //                       base and the definition of an entity that the base only
 //                       declares are sites too, and so is the definition of a
-//                       member of a class of the base outside the class.  Its
-//                       entity is the qualified name of what it declares
+//                       member of a class of the base outside the class.  An
+//                       explicit and a partial specialization of a class
+//                       template of the base are such classes.  Its entity is
+//                       the qualified name of what it declares
 //     using-directive   a using-directive of a namespace of the base, and a
 //                       using-directive of the global namespace when the unit
 //                       reads a file of the base after it.  An unqualified
@@ -38,7 +40,9 @@
 //                       entity is the namespace that it nominates
 //     An explicit or a partial specialization, and an explicit specialization
 //     of a member, is no site: the rules home and specialization-home judge it
-//     (home.cpp and specialization.cpp).  So a coherent specialization of a
+//     (home.cpp and specialization.cpp).  A member that a specialization of
+//     the base declares is a site when a judged file defines it, because no
+//     other rule reads that definition.  So a coherent specialization of a
 //     template with the open mark is the one extension of the base that a file
 //     outside the base can write.  An explicit instantiation is no site, and
 //     the rule proof-routes reads it.  A friend declaration is no site, because
@@ -181,6 +185,14 @@ bool is_template_class_instance(tree type) {
         && CLASSTYPE_USE_TEMPLATE(type) != 0;
 }
 
+// True when TYPE is an implicit or an explicit instantiation of a class
+// template.  Each member of such a class comes from its template.  An
+// explicit or a partial specialization is a class of its own, with members of
+// its own (the kinds).
+bool is_template_class_instantiation(tree type) {
+    return is_template_class_instance(type) && CLASSTYPE_TEMPLATE_INSTANTIATION(type);
+}
+
 // True when DECL is no site of its own (the kinds): an artificial
 // declaration, an instantiation, a specialization, a friend that an instance
 // injects, and a function that a friend declaration declares.
@@ -218,7 +230,8 @@ bool is_no_site(tree decl) {
 // The site of DECL at LOCATION, when DECL is a declaration of a namespace of
 // the base or a member of a class of the base (the kinds).  A member of a
 // class that a judged file defines is no site, because the class is the site,
-// and a member of an instance or of a specialization is no site either.  When
+// and a member of an instantiation is no site either.  A member of an explicit
+// or a partial specialization is a site as a member of a plain class.  When
 // LOCATION is no judged place and MAY_READ_PARSER holds, the place is the last
 // token that the parser read (the reads).
 void judge_declaration(tree decl, location_t location, bool may_read_parser) {
@@ -231,7 +244,7 @@ void judge_declaration(tree decl, location_t location, bool may_read_parser) {
         return;
     }
     if (class_scope != NULL_TREE) {
-        if (is_template_class_instance(class_scope) || TYPE_MAIN_DECL(class_scope) == NULL_TREE
+        if (is_template_class_instantiation(class_scope) || TYPE_MAIN_DECL(class_scope) == NULL_TREE
             || is_judged_at(DECL_SOURCE_LOCATION(TYPE_MAIN_DECL(class_scope)))) {
             return;
         }

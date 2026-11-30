@@ -1,0 +1,13 @@
+# A file outside the base defines a member function of a plain class of the
+# base, and the members of an explicit and a partial specialization of a
+# class template of the base: a member function, a static data member and a
+# member class.  The base declares each member and gives no body.  The static
+# assertions show that the bodies change the base.  Each definition is a
+# compile error in each mode, as a definition of a member of a plain class.
+compile members src/members.cpp base-namespace=on errors=members
+exit members fail
+finding members base-namespace declaration src/members.cpp:9:16 | foundation::traits::Box::admit
+finding members base-namespace declaration src/members.cpp:13:16 | foundation::traits::Trait::admit
+finding members base-namespace declaration src/members.cpp:14:11 | foundation::traits::Trait::count
+finding members base-namespace declaration src/members.cpp:15:40 | foundation::traits::Trait::Inner
+finding members base-namespace declaration src/members.cpp:21:16 | foundation::traits::Trait::admit

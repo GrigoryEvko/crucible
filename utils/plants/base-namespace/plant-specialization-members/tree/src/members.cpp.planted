@@ -1,0 +1,27 @@
+// A file outside the base defines the members of a class of the base that the
+// base declares and does not define.  The class is a plain class, an explicit
+// specialization or a partial specialization of a class template.  Each
+// definition is a finding.
+
+#include <foundation/traits.h>
+
+// A member function of a plain class of the base.
+constexpr bool foundation::traits::Box::admit() { return true; }
+
+// A member function, a static data member and a member class of an explicit
+// specialization of the base.
+constexpr bool foundation::traits::Trait<int>::admit() { return true; }
+const int foundation::traits::Trait<int>::count = 4;
+struct foundation::traits::Trait<int>::Inner {
+    int hidden = 0;
+};
+
+// A member function of a partial specialization of the base.
+template <class T>
+constexpr bool foundation::traits::Trait<T*>::admit() {
+    return true;
+}
+
+static_assert(foundation::traits::Box::admit());
+static_assert(foundation::traits::Trait<int>::admit());
+static_assert(foundation::traits::Trait<long*>::admit());

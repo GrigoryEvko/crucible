@@ -1,6 +1,7 @@
 // The extensions of the base that a file outside the base can write: a
 // coherent specialization of a template with the open mark for a type of
-// this file, an overload beside the own type of this file, a friend that
+// this file, with a member outside its class, an overload beside the own
+// type of this file, a friend that
 // names a function of the base, and a using-directive in a namespace of this
 // file, in a function body and after the last include.
 
@@ -28,7 +29,12 @@ constexpr int weigh(Slot slot) { return slot.raw; }
 template <>
 struct foundation::core::niche<own::Slot> {
     static constexpr bool has_niche = true;
+    static constexpr int width();
 };
+
+// A member of the specialization of this file, outside its class.  The
+// specialization is the site, and the rule specialization-home judges it.
+constexpr int foundation::core::niche<own::Slot>::width() { return 8; }
 
 using namespace foundation::core;
 
@@ -38,4 +44,5 @@ constexpr int read_slot() {
 }
 
 static_assert(foundation::core::niche<own::Slot>::has_niche);
+static_assert(foundation::core::niche<own::Slot>::width() == 8);
 static_assert(read_slot() == 4);
