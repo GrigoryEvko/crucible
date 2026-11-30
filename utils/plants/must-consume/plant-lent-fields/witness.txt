@@ -1,0 +1,18 @@
+# An assignment to a field of a lent object, with must-consume and
+# linear-shapes as each build of the tree runs them: must-consume holds the
+# assignment (the lent parameters of linear.cpp).  An assignment over a field
+# that a path consumed gives the field a value again and drops nothing, in the
+# object of a member function (31) and in a parameter by a reference (39).  An
+# assignment over a live field drops the value of the caller, the finding
+# assign-over-live (34, 42).  The rule drop-door reads no such assignment.  An
+# assignment over a live field of a local stays the finding untracked-assignment
+# of drop-door (46).  The plugin of main gave untracked-assignment at 31, 34, 39,
+# 42 and 46, also where no value drops, and no line of must-consume.
+
+compile fields src/fields.cpp must-consume=on linear-shapes=on
+flag fields -freflection
+exit fields pass
+judge fields
+finding fields must-consume assign-over-live src/fields.cpp:34:45 | planted::Holder::replace: this (planted::Holder*)
+finding fields must-consume assign-over-live src/fields.cpp:42:64 | planted::overwrite: holder (planted::Holder)
+finding fields drop-door untracked-assignment src/fields.cpp:46:26 | planted::overwrite_local: token (planted::Token)

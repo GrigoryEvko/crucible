@@ -337,10 +337,11 @@
 //     value back and leaves its replacement in the object.  A structured
 //     binding by reference of a lent object borrows it, so each of its
 //     bindings is a lent object until the end of its scope.  A lent object owes
-//     no consume at its end.  An assignment over a live lent object drops the
-//     value of the caller, so it gives the kind assign-over-live, and an
-//     assignment after a consume gives no line.  The rule drop-door reads no
-//     assignment over a lent parameter when this rule runs (the shapes).  A
+//     no consume at its end.  An assignment over a live lent object, or over
+//     a field of it that a path holds, drops the value of the caller, so it
+//     gives the kind assign-over-live, and an assignment after a consume gives
+//     no line.  The rule drop-door reads no assignment over a lent object or
+//     over a field of it with a slot when this rule runs (the shapes).  A
 //     capture by reference of a lent object hides each later consume (the
 //     captures).  The body of a door, which ends a value in its place, gives no
 //     line borrow-move-out (the doors).
@@ -3230,13 +3231,23 @@ private:
     // The lent parameters: an assignment to the field FIELD of the lent
     // object DECL gives the field a value again.  The object is live again
     // when each path consumed it, and each other consumed field stays
-    // consumed.  An object that the rule does not lend keeps its states,
-    // because the rule drop-door reads an assignment to a field.
-    void refill_lent_field(tree decl, tree field, FlowState& state) {
+    // consumed.  An assignment over a field that a path holds drops the value
+    // of the caller, as an assignment over the whole lent object does
+    // (assign_over).  The rule drop-door reads no such assignment when this
+    // rule runs (is_lent_object_target).  An object that the rule does not
+    // lend keeps its states, because the rule drop-door reads an assignment to
+    // its field.
+    void refill_lent_field(tree decl, tree field, FlowState& state, location_t location) {
         std::size_t whole = slot_of_.at(decl);
         std::size_t slot = slot_for(decl, field);
         if (!slots_[whole].is_lent || slot == kNoParent || !state.is_reachable) {
             return;
+        }
+        Status const status = is_used(state.get(whole)) ? state.get(whole) : state.get(slot);
+        if ((status == Status::live || status == Status::maybe) && !slots_[slot].was_assign_reported
+            && !slots_[whole].is_escaped) {
+            slots_[slot].was_assign_reported = true;
+            add_pending(Kind::linear_assign_over_live, location, entity_of(decl));
         }
         state.set(slot, Status::live);
         if (state.get(whole) == Status::consumed) {
@@ -4300,11 +4311,13 @@ private:
         }
         check_known_content(decl, field, callee, location, state);
         if (is_assignment) {
-            // The rule drop-door reads an assignment to a field (the shapes).
+            // An assignment to a field of a lent object refills it, and the
+            // rule drop-door reads an assignment to a field of each other
+            // object (the shapes).
             if (field == NULL_TREE) {
                 assign_over(decl, state, location);
             } else {
-                refill_lent_field(decl, field, state);
+                refill_lent_field(decl, field, state, location);
             }
         } else if (FUNCTION_RVALUE_QUALIFIED(type) || (callee != NULL_TREE && DECL_DESTRUCTOR_P(callee))) {
             consume(decl, field, state, location);
@@ -4443,7 +4456,7 @@ private:
             tree target_field = NULL_TREE;
             tree owner = strip_to_tracked(target, saw_target_rvalue, &target_field);
             if (owner != NULL_TREE && target_field != NULL_TREE) {
-                refill_lent_field(owner, target_field, state);
+                refill_lent_field(owner, target_field, state, location);
             }
         }
     }
@@ -6419,38 +6432,84 @@ void check_captures(tree constructor, const ShapeWalk& walk) {
     }
 }
 
-// True when TARGET names a parameter of FUNCTION that must-consume tracks as
-// a lent object: a reference that is not const to a linear class, and no
-// explicit object parameter (the lent parameters).
-bool is_lent_parameter_target(tree target, tree function) {
+// The class of the object that the parameter PARAMETER of FUNCTION lends, when
+// must-consume tracks it as a lent object (the lent parameters), or null: a
+// reference that is not const to a linear class, which is no object
+// parameter, or the implicit this of a plain member function whose object is
+// not const and linear (is_lent_this of the analysis).
+tree lent_class_of(tree parameter, tree function) {
+    tree type = TREE_TYPE(parameter);
+    if (type == NULL_TREE) {
+        return NULL_TREE;
+    }
+    bool const is_object_parameter = parameter == DECL_ARGUMENTS(function)
+                                  && (DECL_IOBJ_MEMBER_FUNCTION_P(function) || DECL_XOBJ_MEMBER_FUNCTION_P(function));
+    tree object = NULL_TREE;
+    if (is_object_parameter && DECL_IOBJ_MEMBER_FUNCTION_P(function)) {
+        bool const is_lent_this = !DECL_CONSTRUCTOR_P(function) && !DECL_DESTRUCTOR_P(function)
+                               && !LAMBDA_FUNCTION_P(function) && !FUNCTION_RVALUE_QUALIFIED(TREE_TYPE(function))
+                               && TREE_CODE(type) == POINTER_TYPE;
+        object = is_lent_this ? TREE_TYPE(type) : NULL_TREE;
+    } else if (!is_object_parameter && !DECL_ARTIFICIAL(parameter) && TYPE_REF_P(type) && !TYPE_REF_IS_RVALUE(type)) {
+        object = TREE_TYPE(type);
+    }
+    return object != NULL_TREE && !TYPE_READONLY(object) && is_linear_type(object) ? object : NULL_TREE;
+}
+
+// True when must-consume holds an assignment to TARGET in FUNCTION, which is no
+// door: TARGET names a lent object, or a field of one with a slot of its own
+// (the lent parameters, the fields).  The walk takes the field next to the
+// object, and a field of a class that is linear by its parts gets a slot, as
+// strip_to_tracked and add_field_slots of the analysis do.
+bool is_lent_object_target(tree target, tree function) {
+    tree field = NULL_TREE;
+    bool is_base_only = false;
     for (int depth = 0; target != NULL_TREE && depth < kTypeDepth; ++depth) {
         target = tree_strip_any_location_wrapper(target);
         tree_code code = TREE_CODE(target);
+        if (code == COMPONENT_REF) {
+            tree member = TREE_OPERAND(target, 1);
+            if (TREE_CODE(member) != FIELD_DECL) {
+                return false;
+            }
+            if (!DECL_FIELD_IS_BASE(member)) {
+                field = member;
+                is_base_only = false;
+            } else if (field == NULL_TREE) {
+                is_base_only = true;
+            }
+            target = TREE_OPERAND(target, 0);
+            continue;
+        }
         if (code != ADDR_EXPR && code != NOP_EXPR && code != CONVERT_EXPR && code != INDIRECT_REF) {
             break;
         }
         target = TREE_OPERAND(target, 0);
     }
-    if (target == NULL_TREE || TREE_CODE(target) != PARM_DECL) {
+    if (target == NULL_TREE || TREE_CODE(target) != PARM_DECL || is_base_only) {
         return false;
     }
-    if (target == DECL_ARGUMENTS(function) && DECL_XOBJ_MEMBER_FUNCTION_P(function)) {
-        return false;
+    tree object = lent_class_of(target, function);
+    if (object == NULL_TREE || field == NULL_TREE) {
+        return object != NULL_TREE;
     }
-    tree type = TREE_TYPE(target);
-    return type != NULL_TREE && TYPE_REF_P(type) && !TYPE_REF_IS_RVALUE(type) && !TYPE_READONLY(TREE_TYPE(type))
-        && is_linear_type(TREE_TYPE(type));
+    object = TYPE_MAIN_VARIANT(object);
+    std::vector<tree> fields;
+    return CLASS_TYPE_P(object) && linearity_of(object) == Linearity::derived
+        && collect_linear_fields(object, fields, 0) && std::find(fields.begin(), fields.end(), field) != fields.end();
 }
 
 // The rule drop-door at an assignment: an assignment over a linear object
 // that is no tracked object of must-consume drops its old value.  A lent
-// parameter is such a tracked object when must-consume runs in the unit.
-// FORM tells whether TARGET is the object or its address (is_frame_object).
+// object and a field of one with a slot are such tracked objects when
+// must-consume runs in the unit, and must-consume gives the line of a drop
+// there (assign-over-live).  FORM tells whether TARGET is the object or its
+// address (is_frame_object).
 void check_assignment_target(tree target, ObjectForm form, location_t location, const ShapeWalk& walk) {
     if (walk.is_exempt_from_drops || target == NULL_TREE || is_frame_object(target, form)) {
         return;
     }
-    if (linear_mode.checks_must_consume && is_lent_parameter_target(target, walk.function)) {
+    if (linear_mode.checks_must_consume && is_lent_object_target(target, walk.function)) {
         return;
     }
     tree type = TREE_TYPE(target);

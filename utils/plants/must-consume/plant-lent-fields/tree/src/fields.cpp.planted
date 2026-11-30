@@ -1,0 +1,50 @@
+// An assignment to a field of a lent object: must-consume tracks the lent
+// object and each of its linear fields, so must-consume holds the assignment
+// (the lent parameters of linear.cpp).  The object is a parameter by a
+// reference, or the object of a plain member function.  An assignment over a
+// field that a path consumed gives the field a value again and drops nothing.
+// An assignment over a live field drops the value of the caller, the finding
+// assign-over-live.  The rule drop-door reads no such assignment when
+// must-consume runs.  An assignment over a live field of a local stays a line
+// of drop-door, because must-consume reads no field of a local that it does
+// not lend.
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}, = ::foundation::lifetime::no_start_over_bytes{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+};
+
+void sink(Token token) noexcept;
+
+struct Holder {
+    Token token;
+    int count = 0;
+
+    void reset() noexcept {
+        sink(static_cast<Token&&>(token));
+        token = Token{};
+    }
+
+    void replace() noexcept { token = Token{}; }
+};
+
+void refill(Holder& holder) noexcept {
+    sink(static_cast<Token&&>(holder.token));
+    holder.token = Token{};
+}
+
+void overwrite(Holder& holder) noexcept { holder.token = Token{}; }
+
+void overwrite_local() noexcept {
+    Holder holder{};
+    holder.token = Token{};
+    sink(static_cast<Token&&>(holder.token));
+}
+
+}  // namespace planted
