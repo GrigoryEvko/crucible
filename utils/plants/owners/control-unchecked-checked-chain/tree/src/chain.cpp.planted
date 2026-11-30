@@ -1,0 +1,48 @@
+// A quarantined unit with a reviewed function that counts the private members
+// of a class under the unchecked access context, and gives its caller a public
+// member of a second class, which a walk under the checked access context
+// found, through a chain of eleven local variables.
+#include <meta>
+
+namespace planted {
+
+class Proof {
+    int count = 0;
+};
+
+struct Point {
+    int x = 0;
+};
+
+consteval std::meta::info public_member_through_assignments() {
+    auto hidden = std::meta::nonstatic_data_members_of(^^Proof, std::meta::access_context::unchecked()).size();
+    auto members = std::meta::nonstatic_data_members_of(^^Point, std::meta::access_context::current());
+    std::meta::info link0{};
+    std::meta::info link1{};
+    std::meta::info link2{};
+    std::meta::info link3{};
+    std::meta::info link4{};
+    std::meta::info link5{};
+    std::meta::info link6{};
+    std::meta::info link7{};
+    std::meta::info link8{};
+    std::meta::info link9{};
+    std::meta::info link10{};
+    link0 = members[hidden - 1];
+    link1 = link0;
+    link2 = link1;
+    link3 = link2;
+    link4 = link3;
+    link5 = link4;
+    link6 = link5;
+    link7 = link6;
+    link8 = link7;
+    link9 = link8;
+    link10 = link9;
+    return link10;
+}
+
+constexpr std::meta::info public_found = public_member_through_assignments();
+static_assert(std::meta::identifier_of(public_found) == "x");
+
+}  // namespace planted

@@ -1,0 +1,4 @@
+# The ledger of the control.  The row admits the reviewed count.
+format 1
+rule owners
+src/chain.cpp | unchecked-use | admit | planted::public_member_through_assignments(): std::meta::access_context::unchecked | the reviewed count of the control

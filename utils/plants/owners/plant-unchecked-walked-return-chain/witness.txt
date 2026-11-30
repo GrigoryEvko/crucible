@@ -1,0 +1,23 @@
+# Three functions walk the private members of a class under the unchecked
+# access context, and give the caller a member that the walk found through a
+# chain of eleven local variables.  The taint of the walked return grows to
+# its fixed point, and each round reads the variables in the order of the
+# source, so each chain is a walked return in each order of its declarations.
+# The constants after the functions show that each chain gives the member.
+
+compile chain src/chain.cpp stage=c
+flag chain -freflection
+exit chain pass
+judge chain
+finding chain owners walked-return src/chain.cpp:14:27 | planted::private_member_through_initializers(): walked return
+finding chain quarantine std-object src/chain.cpp:15:10 | std::vector
+finding chain owners unchecked-use src/chain.cpp:15:93 | planted::private_member_through_initializers(): std::meta::access_context::unchecked
+finding chain quarantine std-entity src/chain.cpp:16:38 | std::vector::operator[]
+finding chain owners walked-return src/chain.cpp:30:27 | planted::private_member_through_assignments(): walked return
+finding chain quarantine std-object src/chain.cpp:31:10 | std::vector
+finding chain owners unchecked-use src/chain.cpp:31:93 | planted::private_member_through_assignments(): std::meta::access_context::unchecked
+finding chain quarantine std-entity src/chain.cpp:43:22 | std::vector::operator[]
+finding chain owners walked-return src/chain.cpp:57:27 | planted::private_member_through_reverse_declarations(): walked return
+finding chain quarantine std-object src/chain.cpp:58:10 | std::vector
+finding chain owners unchecked-use src/chain.cpp:58:93 | planted::private_member_through_reverse_declarations(): std::meta::access_context::unchecked
+finding chain quarantine std-entity src/chain.cpp:70:22 | std::vector::operator[]

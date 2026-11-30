@@ -1,0 +1,91 @@
+// A quarantined unit with three functions that walk the private members of a
+// class under the unchecked access context and give their caller one of them
+// through a chain of eleven local variables: a chain of initializers, a chain
+// of assignments to variables in the order of their declarations, and the same
+// chain to variables in the opposite order of their declarations.
+#include <meta>
+
+namespace planted {
+
+class Proof {
+    int count = 0;
+};
+
+consteval std::meta::info private_member_through_initializers() {
+    auto members = std::meta::nonstatic_data_members_of(^^Proof, std::meta::access_context::unchecked());
+    std::meta::info link0 = members[0];
+    std::meta::info link1 = link0;
+    std::meta::info link2 = link1;
+    std::meta::info link3 = link2;
+    std::meta::info link4 = link3;
+    std::meta::info link5 = link4;
+    std::meta::info link6 = link5;
+    std::meta::info link7 = link6;
+    std::meta::info link8 = link7;
+    std::meta::info link9 = link8;
+    std::meta::info link10 = link9;
+    return link10;
+}
+
+consteval std::meta::info private_member_through_assignments() {
+    auto members = std::meta::nonstatic_data_members_of(^^Proof, std::meta::access_context::unchecked());
+    std::meta::info link0{};
+    std::meta::info link1{};
+    std::meta::info link2{};
+    std::meta::info link3{};
+    std::meta::info link4{};
+    std::meta::info link5{};
+    std::meta::info link6{};
+    std::meta::info link7{};
+    std::meta::info link8{};
+    std::meta::info link9{};
+    std::meta::info link10{};
+    link0 = members[0];
+    link1 = link0;
+    link2 = link1;
+    link3 = link2;
+    link4 = link3;
+    link5 = link4;
+    link6 = link5;
+    link7 = link6;
+    link8 = link7;
+    link9 = link8;
+    link10 = link9;
+    return link10;
+}
+
+consteval std::meta::info private_member_through_reverse_declarations() {
+    auto members = std::meta::nonstatic_data_members_of(^^Proof, std::meta::access_context::unchecked());
+    std::meta::info link10{};
+    std::meta::info link9{};
+    std::meta::info link8{};
+    std::meta::info link7{};
+    std::meta::info link6{};
+    std::meta::info link5{};
+    std::meta::info link4{};
+    std::meta::info link3{};
+    std::meta::info link2{};
+    std::meta::info link1{};
+    std::meta::info link0{};
+    link0 = members[0];
+    link1 = link0;
+    link2 = link1;
+    link3 = link2;
+    link4 = link3;
+    link5 = link4;
+    link6 = link5;
+    link7 = link6;
+    link8 = link7;
+    link9 = link8;
+    link10 = link9;
+    return link10;
+}
+
+constexpr std::meta::info initializer_found = private_member_through_initializers();
+constexpr std::meta::info assignment_found = private_member_through_assignments();
+constexpr std::meta::info reverse_found = private_member_through_reverse_declarations();
+static_assert(std::meta::identifier_of(initializer_found) == "count");
+static_assert(std::meta::identifier_of(assignment_found) == "count");
+static_assert(std::meta::identifier_of(reverse_found) == "count");
+
+}  // namespace planted

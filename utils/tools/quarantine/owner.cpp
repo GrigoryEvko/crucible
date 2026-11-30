@@ -1160,8 +1160,9 @@ constexpr const char* kMemberWalks[] = {"members_of", "nonstatic_data_members_of
 constexpr const char* kCheckedContexts[] = {"current", "unprivileged"};
 constexpr const char* kElementAccessors[] = {"operator[]", "operator*", "operator->", "front", "back",
                                              "at",         "begin",     "cbegin",     "data"};
-// The rounds of the taint of the local variables of one function, and the
-// depth of a folded constant that the walked return reads.
+// The depth of a chain that a read follows: the wrappers of the declaration of
+// an event, the classes that hold a declaration, the local variables that
+// give an access context, and a folded constant that the walked return reads.
 constexpr int kTraceDepth = 8;
 // First test
 //     PLUGIN_NAME_USE gives an event for each name that the parser looks up,
@@ -3446,8 +3447,30 @@ bool is_one_of(const std::string& name, const char* const* names, std::size_t co
 
 // The values that the body of one function gives to each of its local
 // variables: an initializer, an assignment, and the range of a range for or
-// of an expansion statement.
-using Bindings = std::unordered_map<tree, std::vector<tree>>;
+// of an expansion statement.  The variables stand in the order of their first
+// value in the walk of the body, which is the order of the source, so no read
+// of the list depends on an address.  The map gives the place of a variable
+// in the list, and no code reads the map in its own order.
+struct Bindings {
+    std::vector<std::pair<tree, std::vector<tree>>> variables;
+    std::unordered_map<tree, std::size_t> places;
+
+    // Adds VALUE to the values of VARIABLE.  Complexity: O(1) amortized.
+    void add(tree variable, tree value) {
+        auto [found, is_new] = places.emplace(variable, variables.size());
+        if (is_new) {
+            variables.emplace_back(variable, std::vector<tree>{});
+        }
+        variables[found->second].second.push_back(value);
+    }
+
+    // The values of VARIABLE, or null for a variable that the body gives no
+    // value.  Complexity: O(1).
+    const std::vector<tree>* values_of(tree variable) const {
+        auto found = places.find(variable);
+        return found != places.end() ? &variables[found->second].second : nullptr;
+    }
+};
 
 struct Taint {
     Bindings bindings;
@@ -3477,11 +3500,11 @@ bool is_checked_context(tree context, const Taint& taint, int depth) {
     if (!VAR_P(context)) {
         return false;
     }
-    auto found = taint.bindings.find(context);
-    if (found == taint.bindings.end() || found->second.empty()) {
+    const std::vector<tree>* values = taint.bindings.values_of(context);
+    if (values == nullptr || values->empty()) {
         return false;
     }
-    for (tree value : found->second) {
+    for (tree value : *values) {
         if (!is_checked_context(value, taint, depth + 1)) {
             return false;
         }
@@ -3620,7 +3643,7 @@ tree scan_body(tree* node_pointer, int* walk_subtrees, void* data) {
         case DECL_EXPR: {
             tree decl = DECL_EXPR_DECL(node);
             if (is_local_variable(decl, scan.function) && DECL_INITIAL(decl) != NULL_TREE) {
-                scan.taint->bindings[decl].push_back(DECL_INITIAL(decl));
+                scan.taint->bindings.add(decl, DECL_INITIAL(decl));
             }
             return NULL_TREE;
         }
@@ -3628,18 +3651,18 @@ tree scan_body(tree* node_pointer, int* walk_subtrees, void* data) {
         case MODIFY_EXPR: {
             tree target = stripped_value(TREE_OPERAND(node, 0));
             if (is_local_variable(target, scan.function)) {
-                scan.taint->bindings[target].push_back(TREE_OPERAND(node, 1));
+                scan.taint->bindings.add(target, TREE_OPERAND(node, 1));
             }
             return NULL_TREE;
         }
         case RANGE_FOR_STMT:
             if (is_local_variable(RANGE_FOR_DECL(node), scan.function)) {
-                scan.taint->bindings[RANGE_FOR_DECL(node)].push_back(RANGE_FOR_EXPR(node));
+                scan.taint->bindings.add(RANGE_FOR_DECL(node), RANGE_FOR_EXPR(node));
             }
             return NULL_TREE;
         case TEMPLATE_FOR_STMT:
             if (is_local_variable(TEMPLATE_FOR_DECL(node), scan.function)) {
-                scan.taint->bindings[TEMPLATE_FOR_DECL(node)].push_back(TEMPLATE_FOR_EXPR(node));
+                scan.taint->bindings.add(TEMPLATE_FOR_DECL(node), TEMPLATE_FOR_EXPR(node));
             }
             return NULL_TREE;
         case COMPONENT_REF:
@@ -3667,7 +3690,8 @@ bool is_marked_unchecked(tree function) {
 // unchecked through a member of a dependent object, which no event gives, so
 // a pattern whose chain has a mark of a walk (check_named_node) is scanned,
 // and the scan decides.  Complexity: O(nodes of the body) for the scan, and
-// O(rounds * bindings) for the taint, kTraceDepth rounds at most.
+// O(rounds * values) for the taint, with at most one round more than the
+// local variables.
 void check_walked_return(tree function, bool is_pattern) {
     if (name_rules.unchecked_row == nullptr || function == NULL_TREE || DECL_SAVED_TREE(function) == NULL_TREE) {
         return;
@@ -3690,9 +3714,13 @@ void check_walked_return(tree function, bool is_pattern) {
     if (!is_unchecked && !scan.uses_unchecked) {
         return;
     }
-    for (int round = 0; round < kTraceDepth; ++round) {
-        bool is_grown = false;
-        for (const auto& [variable, values] : taint.bindings) {
+    // The taint grows to its fixed point, with no bound of rounds.  One round
+    // reads the variables in the order of the source, so it carries the taint
+    // along a chain of assignments in that order.  Each round but the last
+    // taints one variable more, so the loop ends.
+    for (bool is_grown = true; is_grown;) {
+        is_grown = false;
+        for (const auto& [variable, values] : taint.bindings.variables) {
             if (taint.tainted.count(variable) != 0) {
                 continue;
             }
@@ -3703,9 +3731,6 @@ void check_walked_return(tree function, bool is_pattern) {
                     break;
                 }
             }
-        }
-        if (!is_grown) {
-            break;
         }
     }
     for (tree value : returns) {

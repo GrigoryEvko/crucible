@@ -1,0 +1,15 @@
+# A reviewed function counts the private members of a class under the
+# unchecked access context, and its ledger row admits that use.  It gives its
+# caller a public member of a second class, which a walk under the checked
+# access context found, through a chain of eleven local variables.  The taint
+# grows to its fixed point, and no variable of the chain holds a member of an
+# open walk, so the function is no walked return.
+
+compile chain src/chain.cpp stage=c
+flag chain -freflection
+exit chain pass
+judge chain
+finding chain owners unchecked-use src/chain.cpp:18:92 | planted::public_member_through_assignments(): std::meta::access_context::unchecked
+finding chain quarantine std-entity src/chain.cpp:18:109 | std::vector::size
+finding chain quarantine std-object src/chain.cpp:19:10 | std::vector
+finding chain quarantine std-entity src/chain.cpp:31:31 | std::vector::operator[]
