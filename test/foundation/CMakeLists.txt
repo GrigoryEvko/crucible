@@ -6820,7 +6820,7 @@ foundation_neg_compile_test(neg_core_keyed_brand_is_no_key_brand
   "static assertion failed: the brand of a keyed holder is a named class or the fresh brand of mint_keyed, and no dispatch brand"
   "Keyed\\.h:[0-9]+:[0-9]+: error")
 foundation_neg_compile_test(neg_core_keyed_key_brand_private
-  "TableBrand>::key_brand. is private within this context"
+  "TableBrand>::key_brand = struct foundation::core::HolderKey<.*>::brand. is private within this context"
   "neg_core_keyed_key_brand_private\\.cpp:[0-9]+:[0-9]+: error")
 foundation_neg_compile_test(neg_core_keyed_key_private
   "TableBrand>::key_. is private within this context"
@@ -6846,11 +6846,11 @@ foundation_neg_compile_test(neg_core_keyed_element_is_erased_address
 # A holder does not move and takes no assignment, get of a temporary holder
 # gives no Ref, and a const holder opens no frame.
 foundation_neg_compile_test(neg_core_keyed_moved
-  "use of deleted function .foundation::core::Keyed<Owner, Brand>::Keyed\\(foundation::core::Keyed<Owner, Brand>&&\\)"
-  "a keyed holder does not move, so a body of a door finds no second holder of its storage")
+  "use of deleted function .foundation::core::Keyed<.*>::Keyed\\(foundation::core::Keyed<.*>&&\\)."
+  "a holder does not move, so a body of a door finds no second holder of its storage")
 foundation_neg_compile_test(neg_core_keyed_assigned
-  "use of deleted function .foundation::core::Keyed<Owner, Brand>& foundation::core::Keyed<Owner, Brand>::operator=\\(foundation::core::Keyed<Owner, Brand>&&\\)"
-  "a keyed holder does not move, so a body of a door finds no second holder of its storage")
+  "use of deleted function .foundation::core::Keyed<.*>& foundation::core::Keyed<.*>::operator=\\(foundation::core::Keyed<.*>&&\\)."
+  "a holder does not move, so a body of a door finds no second holder of its storage")
 foundation_neg_compile_test(neg_core_keyed_read_door_of_temporary
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) &&"
   "a read door of a temporary keyed holder lends elements that the full expression ends")
@@ -6903,8 +6903,8 @@ foundation_neg_compile_test(neg_core_mint_keyed_linear_maker
   "use of deleted function .void foundation::core::mint_keyed\\(const Make&, Arguments&& ...\\) \\[with Refused = \\{\\}; Make = TokenArrayOwner; Arguments = \\{\\}\\]."
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_mint_keyed_moved
-  "use of deleted function .foundation::core::Keyed<Owner, Brand>::Keyed\\(foundation::core::Keyed<Owner, Brand>&&\\) \\[with Owner = foundation::core::FixedArray<int, 4, foundation::core::Unkeyed>; Brand = foundation::core::<lambda\\(\\)>\\]."
-  "a keyed holder does not move, so a body of a door finds no second holder of its storage")
+  "use of deleted function .foundation::core::Keyed<foundation::core::FixedArray<int, 4, foundation::core::Unkeyed>, foundation::core::<lambda\\(\\)> >::Keyed\\(foundation::core::Keyed<foundation::core::FixedArray<int, 4, foundation::core::Unkeyed>, foundation::core::<lambda\\(\\)> >&&\\)."
+  "a holder does not move, so a body of a door finds no second holder of its storage")
 # Recursion shape of a local holder.  A function template calls itself from a
 # body of a door of its holder and gives the holder to the inner call, which
 # would open a second frame of it.  The gate of the key refuses each nested

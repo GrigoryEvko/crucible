@@ -1192,6 +1192,9 @@ inline constexpr StatedZero kZeros[] = {
      "what an owner holds"},
     {^^::foundation::core::MintedBrand,
      "the proof that the mint of a keyed owner of one brand runs: it is empty and is only an argument of a maker"},
+    {^^::foundation::core::HolderKey,
+     "the one key of a holder, a private member of the holder: it is empty, holds no value and makes no claim about "
+     "what the owner holds"},
     {^^::foundation::core::loan_key_mark,
      "the annotation of a loan key and of a keyed owner: it is empty and is never a value in a signature"},
     {^^::foundation::core::no_loan_key_mark,

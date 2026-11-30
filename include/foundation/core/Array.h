@@ -555,6 +555,22 @@ using array_storage_t = std::conditional_t<IsKeyBrand<KeyBrand>, KeyedArrayStora
 template <class Body, class T, class Brand>
 concept KeyedFrameGates = ReachesNoLoanKey<Body, Brand> && ReachesNoLoanKey<T, Brand> && FrameGates<Body>;
 
+// The call of a body of the read door of a holder, such as Keyed of
+// foundation/core/Keyed.h: it takes the View of the const elements with no throw, and its result is void, or a
+// value that holds no borrow and fits a Record.  So no View and no reference
+// of the run leaves the door.
+template <class Body, class Run>
+concept KeyedViewCallable = std::is_nothrow_invocable_v<Body&&, Run>
+                         && (std::is_void_v<detail::body_result_t<Body&&, Run>>
+                             || (HoldsNoBorrow<detail::body_result_t<Body&&, Run>>
+                                 && RecordElement<std::remove_cv_t<detail::body_result_t<Body&&, Run>>>));
+
+// The body of the read door of a holder: a call of KeyedViewCallable that
+// passes the gates of a keyed frame body.  It reaches no key of the brand,
+// holds no linear value by value and stores no borrow outside the door.
+template <class Body, class T, class Brand, class Run>
+concept KeyedViewBody = KeyedFrameGates<Body, T, Brand> && KeyedViewCallable<Body, Run>;
+
 // The body of a keyed frame door of an owner whose elements are T and whose
 // brand is Brand: a frame callable that passes the gates.  The refused twin of
 // a keyed door states KeyedFrameGates alone, as each refused twin does

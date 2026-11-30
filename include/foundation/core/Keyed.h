@@ -47,8 +47,10 @@
 //   the holder before the door, and captures the value.
 //
 // Key brand
-//   The key has the brand of a private member class of the holder.  No code
-//   outside the holder names that class.  So no root door, no mint and no
+//   The key has the brand of the private member class of HolderKey<Keyed>.
+//   The one friend of HolderKey<Keyed> is the holder, which names that class
+//   through its private alias key_brand.  No code outside the holder names
+//   that class.  So no root door, no mint and no
 //   parameter outside the holder has the type of the key.  The gate cannot
 //   tell one holder of a class from a second holder of the same class, so it
 //   refuses a body that reaches either.  Two holders with two brands, or with
@@ -274,23 +276,6 @@ concept KeyedElementArms =
     && ReachesNoLoanKey<OnNone, Brand> && ReachesNoLoanKey<T, Brand> && ::foundation::linear::HoldsNoLinearValue<OnSome>
     && ::foundation::linear::HoldsNoLinearValue<OnNone> && ArmsStoreNoBorrowOutside<OnSome, OnNone>;
 
-// The call of a body of the read door of a holder: it takes the View of the
-// const elements with no throw, and its result is void, or a value that holds
-// no borrow and fits a Record.  So no View and no reference of the run leaves
-// the door.
-template <class Body, class Run>
-concept KeyedViewCallable = std::is_nothrow_invocable_v<Body&&, Run>
-                         && (std::is_void_v<detail::body_result_t<Body&&, Run>>
-                             || (HoldsNoBorrow<detail::body_result_t<Body&&, Run>>
-                                 && RecordElement<std::remove_cv_t<detail::body_result_t<Body&&, Run>>>));
-
-// The body of the read door of a holder: a call of KeyedViewCallable that
-// passes the gates of a keyed frame body (KeyedFrameGates of
-// foundation/core/Array.h).  It reaches no key of the brand, holds no linear
-// value by value and stores no borrow outside the door.
-template <class Body, class T, class Brand, class Run>
-concept KeyedViewBody = KeyedFrameGates<Body, T, Brand> && KeyedViewCallable<Body, Run>;
-
 // The holder of an owner and of the one key of its frames (the head of this
 // header).  The declaration of the template stands in foundation/core/Array.h,
 // because the heap arrays name the holder as a friend.
@@ -316,15 +301,17 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= loan_key_m
     static_assert(DroppablePayload<T>, "a keyed holder ends the elements of its owner, so an element is droppable");
     static_assert(ReachesNoErasedObject<T>, CRUCIBLE_ERASED_ELEMENT_REFUSAL);
 
-    // The brand of the key of this holder.  It is private, so no code outside
-    // the holder names the type of the key.
-    struct key_brand final {};
+    // The brand of the key of this holder (the holder key of
+    // foundation/core/KeyedMint.h).  It is private, so no code outside the
+    // holder names the type of the key.
+    using key_brand = typename HolderKey<Keyed>::brand;
 
     Owner owner_{};
     // The one key of owner_.  It is empty, so it takes no byte.  No member
     // gives it out, and no door takes a key, so its one reader is the walk of
-    // the gate.
-    [[no_unique_address]] LoanKey<key_brand> key_{KeyedMintFrameKeyDoor::key_()};
+    // the gate.  It does not copy and does not move, so the holder does
+    // neither.
+    [[no_unique_address]] HolderKey<Keyed> key_{};
 
 public:
     using owner_type = Owner;
@@ -353,14 +340,6 @@ public:
         requires HeldOwnerMake<Make, Arguments...> && std::same_as<held_owner_t<Make, Arguments...>, Owner>
     constexpr explicit Keyed(Make const& make, Arguments&&... arguments) noexcept
         : owner_(make(KeyedMintFrameKeyDoor::proof_<Unkeyed>(), static_cast<Arguments&&>(arguments)...)) {}
-
-    Keyed(Keyed const&) = delete("a keyed holder owns its owner and its one key alone: a copy would be a second key");
-    Keyed& operator=(Keyed const&) =
-        delete("a keyed holder owns its owner and its one key alone: a copy would be a second key");
-    Keyed(Keyed&&) = delete("a keyed holder does not move, so a body of a door finds no second holder of its storage: "
-                            "build it in its place, and give the storage of a heap array away with take()");
-    Keyed& operator=(Keyed&&) = delete("a keyed holder does not move, so a body of a door finds no second holder of "
-                                       "its storage: give a heap array new storage with replace(std::move(fresh))");
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return owner_.size(); }
 
