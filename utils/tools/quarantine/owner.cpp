@@ -2173,10 +2173,18 @@ void note_published_alias(tree type, location_t location);
 //     the first candidate that no row admits gives the finding, such as
 //     std::move of three arguments.  An evaluated set whose first function is
 //     a function of the tree is no parsed name, because the overload
-//     resolution can select that function, so a constant that the front end
-//     folds from such a set gives no finding for a function of the library
-//     after it.  A dependent name gives no event at parse
-//     time.  The walk of the pattern reads a dependent qualified name, and the
+//     resolution can select that function.  When such a set holds a function
+//     of a library, it is a selectable name.  PLUGIN_FOLDED_INITIALIZER gives
+//     an initializer before the fold: a variable, a constexpr constructor
+//     call, an element of a braced list and an element of an array.  The call
+//     of a selectable name that the fold drops names the function that the
+//     overload resolution selected, and a function of the library gets the
+//     check of a named function at the place of the name.  A constant that
+//     folds with no such event gives no finding for a function of the library
+//     after a function of the tree: a static_assert condition, a template
+//     argument, an array bound, a case label, an enumerator, a bit-field
+//     width, a noexcept-specifier and an alignas operand.  A dependent name
+//     gives no event at parse time.  The walk of the pattern reads a dependent qualified name, and the
 //     instantiation gives a dependent member.  A name that only
 //     argument-dependent lookup finds gives no event either (the control
 //     control-known-gaps of the plugin witness).  A using-enum-declaration in a function body or in
@@ -2266,6 +2274,9 @@ struct FoldedNames {
     // claims the parsed name (note_walked_decl).  Each identifier is a root to
     // the end of the parse.
     std::unordered_set<tree> mixed_identifiers;
+    // The location of each selectable name (note_parsed_name) by its place and
+    // identifier (name_key).  A location is a key that no collection reuses.
+    std::unordered_map<std::string, location_t> selectable;
 };
 
 FoldedNames folded_names;
@@ -2528,12 +2539,20 @@ tree folded_decl_of(tree functions) {
 // walk reads, so there a set with a function of a library is a parsed name
 // (folded_decl_of).  In an evaluated operand, the overload resolution can
 // select a function of the tree, so the first function of the set decides.
+// A set whose first function is a function of the tree, with a function of a
+// library after it, is a selectable name, and a fold of an initializer gives
+// the function that its call selects (check_dropped_call).
 [[gnu::noinline]] void note_parsed_name(tree node, location_t location, bool is_member = false,
                                         bool is_spelled = true) {
     tree functions = BASELINK_P(node) ? BASELINK_FUNCTIONS(node) : node;
     bool is_unevaluated = cp_unevaluated_operand > 0;
-    tree decl = is_unevaluated || functions == NULL_TREE || TREE_CODE(functions) != OVERLOAD ? folded_decl_of(functions)
-                                                                                             : OVL_FIRST(functions);
+    bool const is_evaluated_set = !is_unevaluated && functions != NULL_TREE && TREE_CODE(functions) == OVERLOAD;
+    tree decl = is_evaluated_set ? OVL_FIRST(functions) : folded_decl_of(functions);
+    tree const library_decl = is_evaluated_set && !is_library_decl(decl) ? folded_decl_of(functions) : NULL_TREE;
+    bool const is_selectable = library_decl != NULL_TREE && is_library_decl(library_decl);
+    if (is_selectable) {
+        decl = library_decl;
+    }
     if (decl == NULL_TREE || !DECL_P(decl) || TREE_CODE(decl) == NAMESPACE_DECL || TREE_CODE(decl) == CONST_DECL
         || (is_member && TREE_CODE(decl) == FIELD_DECL) || !is_library_decl(decl)) {
         return;
@@ -2551,8 +2570,14 @@ tree folded_decl_of(tree functions) {
     // declaration only at the last name, so the event there is the use.  A
     // tentative parse gives one event more than one time, and the place keys
     // one use.
-    if ((is_spelled && !spells_identifier_at(location, identifier, is_member))
-        || !folded_names.parsed_keys.insert(name_key(place, identifier)).second) {
+    if (is_spelled && !spells_identifier_at(location, identifier, is_member)) {
+        return;
+    }
+    if (is_selectable) {
+        folded_names.selectable.emplace(name_key(place, identifier), location);
+        return;
+    }
+    if (!folded_names.parsed_keys.insert(name_key(place, identifier)).second) {
         return;
     }
     ParsedName parsed;
@@ -2576,6 +2601,74 @@ tree folded_decl_of(tree functions) {
         }
     }
     folded_names.parsed.push_back(std::move(parsed));
+}
+
+// Adds each node of the tree that a fold keeps to the set DATA
+// (on_folded_initializer_names).
+tree add_kept_node(tree* node, int* walk_subtrees, void* data) {
+    static_cast<hash_set<tree>*>(data)->add(*node);
+    if (TYPE_P(*node)) {
+        *walk_subtrees = 0;
+    }
+    return NULL_TREE;
+}
+
+// A call of the original of an initializer that the fold drops.  When a
+// selectable name of its callee stands in the call before the open
+// parenthesis, the callee is the function that the overload resolution
+// selected for that name.  A callee of a library then gets the check of a
+// named function at the place of the name.  DATA holds the nodes that the
+// fold keeps, which the walk of the body reads.
+tree check_dropped_call(tree* node, int* walk_subtrees, void* data) {
+    auto& kept = *static_cast<hash_set<tree>*>(data);
+    if (TYPE_P(*node) || kept.contains(*node)) {
+        *walk_subtrees = 0;
+        return NULL_TREE;
+    }
+    if (TREE_CODE(*node) != CALL_EXPR && TREE_CODE(*node) != AGGR_INIT_EXPR) {
+        return NULL_TREE;
+    }
+    tree const callee = cp_get_callee_fndecl_nofold(*node);
+    tree const identifier = identifier_of(callee);
+    location_t const call = EXPR_LOCATION(*node);
+    if (identifier == NULL_TREE || call == UNKNOWN_LOCATION || !is_library_decl(callee)) {
+        return NULL_TREE;
+    }
+    Place const start = place_of(get_start(call), Scope::quarantine);
+    Place const caret = place_of(call, Scope::quarantine);
+    if (!counts_folded_name(start) || caret.file != start.file || caret.line != start.line) {
+        return NULL_TREE;
+    }
+    std::string const prefix = start.file->relative + ':' + std::to_string(start.line) + ':';
+    std::string const suffix = std::string(" ") + IDENTIFIER_POINTER(identifier);
+    for (int column = start.column; column <= caret.column; ++column) {
+        auto const found = folded_names.selectable.find(prefix + std::to_string(column) + suffix);
+        if (found != folded_names.selectable.end()) {
+            check_function_use(callee, found->second);
+            return NULL_TREE;
+        }
+    }
+    return NULL_TREE;
+}
+
+// PLUGIN_FOLDED_INITIALIZER: an initializer before the front end folds it.
+// The fold drops each call of a constant, so the walk of the body does not
+// read it, and the call of a selectable name gets its check here
+// (check_dropped_call).  Complexity: linear in the nodes of the original and
+// of the folded tree, in a unit with a selectable name only.
+void on_folded_initializer_names(void* gcc_data, void*) {
+    const auto* data = static_cast<const plugin_folded_initializer_data*>(gcc_data);
+    if (folded_names.selectable.empty() || data == nullptr || data->original == NULL_TREE
+        || data->original == error_mark_node) {
+        return;
+    }
+    hash_set<tree> kept;
+    tree folded = data->folded;
+    if (folded != NULL_TREE && folded != error_mark_node) {
+        cp_walk_tree_without_duplicates(&folded, add_kept_node, &kept);
+    }
+    tree original = data->original;
+    cp_walk_tree_without_duplicates(&original, check_dropped_call, &kept);
 }
 
 // The finding of a folded name, as the walk judges a use of its declaration.
@@ -4159,6 +4252,7 @@ void judge_folded_names() {
     folded_names.declared = {};
     folded_names.type_names = {};
     folded_names.mixed_identifiers = {};
+    folded_names.selectable = {};
 }
 
 // The front end calls the callback of a direct event with the facts of the
@@ -4186,6 +4280,7 @@ void register_owner(const char* plugin_name) {
     register_callback(plugin_name, PLUGIN_FINISH_DECL, on_finish_decl_names, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_TYPE, on_finish_type_names, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_PARSE_FUNCTION, on_finish_parse_function_folded, nullptr);
+    register_callback(plugin_name, PLUGIN_FOLDED_INITIALIZER, on_folded_initializer_names, nullptr);
     for (const OwnerRow& row : state.table.owners) {
         name_rules.has_rows = name_rules.has_rows || reads_spelled_names(row.kind);
     }

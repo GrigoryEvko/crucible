@@ -1,0 +1,24 @@
+// Constant initializers name a function with no qualifier, and its lookup set
+// joins two namespaces: a function of the tree, and a function of the library
+// that a using-declaration brings into a second namespace.  The set of the
+// tree stands first.  The front end folds each call into a constant.
+#include <utility>
+
+namespace library_names {
+using std::cmp_less;
+}  // namespace library_names
+
+namespace own_names {
+constexpr bool cmp_less(int left, int middle, int right) { return left < middle && middle < right; }
+}  // namespace own_names
+
+using namespace library_names;
+using namespace own_names;
+
+constexpr bool is_less = cmp_less(1, 2L);
+
+struct Pair {
+    bool first = false;
+    bool second = false;
+};
+constexpr Pair pair{cmp_less(3, 4L), cmp_less(5, 6, 7)};

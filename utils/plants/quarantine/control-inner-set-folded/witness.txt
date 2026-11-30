@@ -5,7 +5,9 @@
 # candidate, so the set is admitted on line 19.  The evaluated call of
 # resolved.cpp on line 20 selects the function template of the tree, and the
 # walk reads that call, so its parsed name is claimed.  The using-declaration
-# on line 9 is a use of its own.
+# on line 9 is a use of its own.  The constant initializer of selected_own.cpp
+# on line 19 selects the function of the tree, and the fold of the call
+# gives no finding.
 
 compile own own_sets.cpp
 exit own pass
@@ -16,3 +18,7 @@ exit admitted pass
 compile resolved resolved.cpp
 exit resolved pass
 finding resolved quarantine std-entity resolved.cpp:9:12 | std::cmp_less
+
+compile selected selected_own.cpp
+exit selected pass
+finding selected quarantine std-entity selected_own.cpp:9:12 | std::cmp_less

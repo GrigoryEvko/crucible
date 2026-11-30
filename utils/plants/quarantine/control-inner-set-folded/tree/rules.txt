@@ -24,3 +24,4 @@ admit std::unreachable until Report | a hint to the optimizer
 quarantine own_sets.cpp
 quarantine admitted.cpp
 quarantine resolved.cpp
+quarantine selected_own.cpp

@@ -6,7 +6,11 @@
 # using-directives decides which set stands first.  An overload set in an
 # unevaluated operand fails closed, so each unit has the finding of the
 # library function on line 19, in each order.  The using-declaration on line 8
-# is a use of its own.
+# is a use of its own.  In evaluated_first.cpp the set of the tree stands first
+# in evaluated operands, and the front end folds each call of a constant
+# initializer.  The call on line 18 and the first element on line 24 select
+# std::cmp_less, so each one has the finding of the library function.  The
+# second element on line 24 selects the function of the tree.
 
 compile inner inner_first.cpp
 exit inner pass
@@ -23,3 +27,12 @@ finding library quarantine std-entity library_first.cpp:19:39 | std::cmp_less
 
 compile library_error library_first.cpp mode=error out=no errors=library
 exit library_error fail
+
+compile evaluated evaluated_first.cpp
+exit evaluated pass
+finding evaluated quarantine std-entity evaluated_first.cpp:8:12 | std::cmp_less
+finding evaluated quarantine std-entity evaluated_first.cpp:18:26 | std::cmp_less
+finding evaluated quarantine std-entity evaluated_first.cpp:24:21 | std::cmp_less
+
+compile evaluated_error evaluated_first.cpp mode=error out=no errors=evaluated
+exit evaluated_error fail
