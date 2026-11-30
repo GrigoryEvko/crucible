@@ -47,9 +47,11 @@
 //     shape of test/fixy/test_forgeable_proofs.cpp: it is no union and no
 //     aggregate, it declares a constructor, and each public constructor that
 //     is not deleted, not a copy and not a move takes a proof type.  The
-//     implicit default constructor counts.  A public constructor template
-//     takes a proof type when a parameter of its pattern names one.  A
-//     specialization that is not complete has the shape of its pattern.  A
+//     implicit default constructor counts.  The walk does not declare it: it
+//     is closed when a base or a member with no initializer of its own is a
+//     reference or a proof type (closes_lazy_default).  A public constructor
+//     template takes a proof type when a parameter of its pattern names one.
+//     A specialization that is not complete has the shape of its pattern.  A
 //     type holds a proof type when it is one, or through a pointer, a
 //     reference, an array or a template argument.
 //     A route builds a proof with no call to its door.  Each route is a kind:
@@ -500,6 +502,29 @@ bool is_gated_constructor(tree constructor, int depth) {
     return false;
 }
 
+// True when the implicit default constructor of the complete class SOURCE,
+// which the compiler has not declared yet, is closed: a base or a member with
+// no initializer of its own is a reference or a proof type, so no code
+// outside a door can build it.  The walk declares nothing.  The declaration
+// of the constructor tests the constraints of the constructors of each
+// subobject, and such a test can instantiate a function that the unit never
+// calls, at a place where its types are not complete yet.  A subobject of a
+// class that is no proof type and has no default constructor makes no value
+// of SOURCE either, and the walk takes it as open.  Complexity: O(fields) for
+// each class, with the bound kGateDepth on the depth.
+bool closes_lazy_default(tree source, int depth) {
+    for (tree field = TYPE_FIELDS(source); field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) != FIELD_DECL || (!DECL_FIELD_IS_BASE(field) && DECL_INITIAL(field) != NULL_TREE)) {
+            continue;
+        }
+        tree type = strip_array_types(TREE_TYPE(field));
+        if (TYPE_REF_P(type) || (CLASS_TYPE_P(type) && is_proof_class(type, depth + 1))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The proof shape of the proof routes, with no test of the namespace.
 // Complexity: O(constructors * parameters) for each class.
 bool has_proof_shape(tree type, int depth) {
@@ -509,12 +534,14 @@ bool has_proof_shape(tree type, int depth) {
     }
     // A class has a copy constructor and a move constructor, which the
     // compiler can declare only on a use.  The implicit default constructor
-    // is public, so the test must know whether it is deleted: declare it, as
-    // a reflection query of members_of does.
+    // is public, so it is open unless a subobject closes it.
     bool declares_constructor =
         COMPLETE_TYPE_P(source) && (CLASSTYPE_LAZY_COPY_CTOR(source) || CLASSTYPE_LAZY_MOVE_CTOR(source));
     if (source == type && COMPLETE_TYPE_P(source) && CLASSTYPE_LAZY_DEFAULT_CTOR(source)) {
-        lazily_declare_fn(sfk_constructor, source);
+        if (!closes_lazy_default(source, depth)) {
+            return false;
+        }
+        declares_constructor = true;
     }
     // A constructor template is gated when a parameter of its pattern names
     // a proof type, as the erasure constructor of a Permission takes a key.

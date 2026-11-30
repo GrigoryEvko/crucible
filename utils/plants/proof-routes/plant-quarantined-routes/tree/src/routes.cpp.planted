@@ -19,3 +19,22 @@ template <> struct Steal<&Door::secret> {};
 template <> class Opener<char> {};
 
 }  // namespace forge
+
+// A class of the base with no constructor that the code declares, which holds
+// the proof type by value or holds a reference.  No code outside a door can
+// build it, so it has the proof shape, and a cast to a pointer to it is a route.
+namespace fixy {
+
+class Grant {
+    forge::Door door_;
+};
+
+class Bound {
+    int& target_;
+};
+
+Grant* grant_from(void* raw) { return static_cast<Grant*>(raw); }
+
+Bound* bound_from(void* raw) { return static_cast<Bound*>(raw); }
+
+}  // namespace fixy

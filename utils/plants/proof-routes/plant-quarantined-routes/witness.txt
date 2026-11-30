@@ -2,8 +2,11 @@
 # call to its door: a union, a static_cast and a reinterpret_cast to a pointer
 # to Door, an explicit specialization of a function template, an explicit
 # specialization with a pointer to a private member of Door, and a
-# specialization of a template that Door befriends.  No ledger row admits
-# one, so the rule gives an error for each finding.
+# specialization of a template that Door befriends.  A class of the base with
+# no constructor that the code declares, which holds Door by value (36) or a
+# reference (38), has the proof shape, and a cast to a pointer to it is a
+# route too.  No ledger row admits one, so the rule gives an error for each
+# finding.
 
 compile routes src/routes.cpp stage=c
 exit routes pass
@@ -18,3 +21,9 @@ finding routes quarantine raw-pointer-object src/routes.cpp:11:23 | raw
 finding routes quarantine raw-pointer-object src/routes.cpp:13:27 | raw
 finding routes quarantine raw-pointer-object src/routes.cpp:15:29 | (unnamed)
 finding routes quarantine raw-pointer-object src/routes.cpp:11:7 | cast_from
+finding routes proof-routes pointer-cast src/routes.cpp:36:39 | pointer-cast: fixy::Grant
+finding routes proof-routes pointer-cast src/routes.cpp:38:39 | pointer-cast: fixy::Bound
+finding routes quarantine raw-pointer-object src/routes.cpp:36:25 | raw
+finding routes quarantine raw-pointer-object src/routes.cpp:36:8 | grant_from
+finding routes quarantine raw-pointer-object src/routes.cpp:38:25 | raw
+finding routes quarantine raw-pointer-object src/routes.cpp:38:8 | bound_from

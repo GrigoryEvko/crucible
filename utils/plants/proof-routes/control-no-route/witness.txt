@@ -11,6 +11,22 @@ finding clean quarantine raw-pointer-object src/clean.cpp:14:36 | raw
 finding clean quarantine raw-pointer-object src/clean.cpp:12:7 | widen
 finding clean quarantine raw-pointer-object src/clean.cpp:14:23 | rebind
 
+# The unit lazy has two classes of the base with no constructor that the code
+# declares, and a member whose default constructor has a constraint.  A cast to
+# a pointer to each class asks for its proof shape, and the walk declares no
+# constructor of the class.  So no constraint runs: the unit gets no instance of
+# a function that it does not call (14), and it compiles while a type of a
+# constraint is not complete yet (45).  Each class is open, and the quarantine
+# rule gives its findings for the raw pointers.
+
+compile lazy src/lazy.cpp stage=c
+exit lazy pass
+judge lazy
+finding lazy quarantine raw-pointer-object src/lazy.cpp:19:8 | item
+finding lazy quarantine raw-pointer-object src/lazy.cpp:41:7 | raw_storage
+finding lazy quarantine raw-pointer-object src/lazy.cpp:44:11 | holder
+finding lazy quarantine raw-pointer-object src/lazy.cpp:45:11 | late
+
 compile sentinel src/clean.cpp sentinel=include/forge/Door.h stage=c
 exit sentinel pass
 judge sentinel

@@ -1,0 +1,55 @@
+// A class of the base with no constructor that the code declares, whose member
+// has a default constructor with a constraint.  A cast to a pointer to the
+// class asks for its proof shape.  The walk declares no constructor, so it
+// tests no constraint: it makes no instance of a function that the unit does
+// not call, and it reads no type before the unit completes it.  The unit
+// compiles with no plugin, and so it does with the plugin.
+namespace planted {
+
+enum class Mode : unsigned char { one = 1 };
+
+// Only a walk of an instance gives the line of the cast into Mode.
+template <class T, class E = Mode>
+constexpr bool fits() {
+    return static_cast<E>(sizeof(T)) == E::one;
+}
+
+template <class T>
+struct Cell {
+    T* item = nullptr;
+    Cell() requires(fits<T>()) {}
+};
+
+struct Late;
+
+}  // namespace planted
+
+namespace fixy {
+
+class Holder {
+    planted::Cell<char> cell_;
+    int value_ = 0;
+};
+
+class LateHolder {
+    planted::Cell<planted::Late> cell_;
+    int value_ = 0;
+};
+
+}  // namespace fixy
+
+void* raw_storage() noexcept;
+
+int read_holders() noexcept {
+    auto* holder = static_cast<fixy::Holder*>(raw_storage());
+    auto* late = static_cast<fixy::LateHolder*>(raw_storage());
+    return (holder != nullptr ? 1 : 0) + (late != nullptr ? 1 : 0);
+}
+
+namespace planted {
+
+struct Late {
+    int value = 0;
+};
+
+}  // namespace planted
