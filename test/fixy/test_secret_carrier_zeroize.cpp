@@ -125,7 +125,9 @@ struct DeclassifyOnSendKind {
 struct CTPayloadKind {
     using Carrier = ::fixy::session::CTPayload<AuthTag>;
     static constexpr ::fixy::TextView name{"CTPayload"};
-    [[nodiscard]] static Carrier make() noexcept { return Carrier{pattern<AuthTag>()}; }
+    [[nodiscard]] static Carrier make() noexcept {
+        return Carrier{[]() noexcept { return pattern<AuthTag>(); }};
+    }
 };
 
 // The move and the end of each carrier run the zeroize, so none of the three

@@ -81,8 +81,8 @@ void check_one_payload(Tally& tally, FlippedByte const flip) noexcept {
         [] noexcept {});
     make_secret(left);
     make_secret(right);
-    ::fixy::session::CTPayload<AuthTag> const lhs{left};
-    ::fixy::session::CTPayload<AuthTag> const rhs{right};
+    ::fixy::session::CTPayload<AuthTag> const lhs{[&left]() noexcept { return left; }};
+    ::fixy::session::CTPayload<AuthTag> const rhs{[&right]() noexcept { return right; }};
     tally.count(make_public(::fixy::session::eq(lhs, rhs)) == flip.is_none() ? held : failed, "session CTPayload eq");
 }
 

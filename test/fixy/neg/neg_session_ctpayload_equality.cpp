@@ -19,7 +19,7 @@ struct UnadmittedPolicy : ::fixy::tags::secret_policy::secret_policy_base {};
 }  // namespace
 
 int main() {
-    sess::CTPayload<AuthTag> first{AuthTag{}};
-    sess::CTPayload<AuthTag> second{AuthTag{}};
+    sess::CTPayload<AuthTag> first{[]() noexcept { return AuthTag{}; }};
+    sess::CTPayload<AuthTag> second{[]() noexcept { return AuthTag{}; }};
     return first == second ? 0 : 1;
 }

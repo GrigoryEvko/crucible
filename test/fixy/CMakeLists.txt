@@ -5073,6 +5073,15 @@ fixy_neg_compile_test(neg_session_payload_constant_time_bare
 fixy_neg_compile_test(neg_session_ctpayload_equality
   "use of deleted function .bool fixy::session::CTPayload<T>::operator==\\(const fixy::session::CTPayload<T>&\\) const"
   "a CTPayload compares only through fixy::session::eq")
+# The bytes of a constant-time carrier are private to fixy::session::eq,
+# and the carrier builds its value in its place from a call, so no caller
+# copies the bytes past the zeroize and no parameter holds a copy.
+fixy_neg_compile_test(neg_session_ctpayload_bytes_outside_eq
+  "neg_session_ctpayload_bytes_outside_eq\\.cpp:20:[0-9]+: error: .foundation::core::View<const std::byte, sizeof \\(T\\)> fixy::session::CTPayload<T>::bytes\\(\\) const &.*is private within this context"
+  "fixy/session/Classified\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_session_ctpayload_value_by_copy
+  "neg_session_ctpayload_value_by_copy\\.cpp:19:[0-9]+: error: use of deleted function .fixy::session::CTPayload<T>::CTPayload\\(const T&\\)"
+  "build the value of a CTPayload in its place from a call")
 fixy_neg_compile_test(neg_session_declassify_unadmitted_policy
   "template constraint failure for .template<class T, class Policy>  requires  PayloadDeclassification<Policy> class fixy::session::DeclassifyOnSend"
   "required for the satisfaction of .AdmittedDeclassification<Policy>. .with Policy = <unnamed>::UnadmittedPolicy")

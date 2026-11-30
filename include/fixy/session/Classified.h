@@ -35,6 +35,7 @@
 #include <fixy/ConstantTime.h>
 #include <fixy/Secret.h>
 #include <fixy/session/Registry.h>
+#include <foundation/Linear.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Zeroize.h>
@@ -93,19 +94,51 @@ private:
     Secret<T> secret_;
 };
 
+template <class T>
+    requires(ConstantTimeValue<T> && std::is_trivially_copyable_v<T>)
+class CTPayload;
+
+template <class T>
+[[nodiscard]] bool eq(const CTPayload<T>& lhs, const CTPayload<T>& rhs) noexcept;
+
 // A constant-time value on a channel.  There is no == and no element
 // access: an element read invites a branch on the content, which the
 // carrier exists to prevent.  The only comparison is eq below, whose
-// time depends only on the size of T.  A constant-time value is a key or a
-// tag, so the carrier zeroizes it as Secret does: a move zeroizes the
-// source, and the end zeroizes the value.  A self-move keeps the value.
+// time depends only on the size of T, and the bytes of the value are
+// private to it.  A constant-time value is a key or a tag, so the carrier
+// zeroizes it as Secret does: a move zeroizes the source, and the end
+// zeroizes the value.  A self-move keeps the value.
 template <class T>
     requires(ConstantTimeValue<T> && std::is_trivially_copyable_v<T>)
 class [[nodiscard]] CTPayload {
 public:
     using value_type = T;
 
-    constexpr explicit CTPayload(T value) noexcept : value_{value} {}
+    // The value is built in its place in the carrier, from the prvalue of a
+    // call with no argument that does not throw, as the door of a call of
+    // Secret builds its payload.  So no parameter holds a copy of the value
+    // that nothing clears.
+    template <class Make>
+        requires std::is_nothrow_invocable_v<Make&&> && std::same_as<std::invoke_result_t<Make&&>, T>
+              && ::foundation::linear::HoldsNoLinearValue<Make>
+    constexpr explicit CTPayload(Make&& make) noexcept : value_(static_cast<Make&&>(make)()) {}
+
+    // A call that holds a linear value by value would end that value in
+    // this constructor with no consume.  The deleted twin gives the reason.
+    // The parse kit reads no macro in the reason of a deleted constructor, so
+    // the reason is the text of CRUCIBLE_LINEAR_BODY_REFUSAL.
+    template <class Make>
+        requires std::is_nothrow_invocable_v<Make&&> && std::same_as<std::invoke_result_t<Make&&>, T>
+                  && (!::foundation::linear::HoldsNoLinearValue<Make>)
+    explicit CTPayload(Make&& make) =
+        delete("the body holds a linear value by value, and the door calls it with no consume: keep the linear value "
+               "a local of the caller, and let the body capture it by reference or take it as a parameter");
+
+    // A value by copy leaves a copy of a key or a tag in a parameter that
+    // nothing clears.  The deleted form gives the reason.
+    CTPayload(T const&) = delete(
+        "build the value of a CTPayload in its place from a call, as CTPayload<T>{[]() noexcept { return "
+        "value; }}: a value by copy leaves a copy of a key or a tag that nothing clears");
 
     CTPayload(const CTPayload&) = delete("CTPayload holds a constant-time value. A copy is a second copy of it");
     CTPayload&
@@ -127,15 +160,6 @@ public:
     bool operator==(const CTPayload&) const =
         delete("a CTPayload compares only through fixy::session::eq, whose time does not depend on the content");
 
-    // The object representation, for the constant-time comparison.  This
-    // is the only read that does not consume the carrier.  Each byte of T
-    // is a value byte (ByteImageable), so no padding byte reaches the
-    // comparison.  The View borrows the carrier.
-    [[nodiscard]] ::foundation::core::View<std::byte const, sizeof(T)> bytes() const& noexcept {
-        return ::foundation::core::bytes(value_);
-    }
-    void bytes() const&& = delete("the bytes of a temporary CTPayload dangle at the end of the full expression");
-
     // The value leaves the carrier under an admitted policy that releases
     // the payload, at a named site.
     template <PayloadDeclassification Policy>
@@ -144,6 +168,18 @@ public:
     }
 
 private:
+    // The object representation, for the constant-time comparison of eq.
+    // It is private, so no caller copies the bytes of the value past its
+    // zeroize, and no comparison that exits early reads them.  Each byte of
+    // T is a value byte (ByteImageable), so no padding byte reaches the
+    // comparison.  The View borrows the carrier.
+    [[nodiscard]] ::foundation::core::View<std::byte const, sizeof(T)> bytes() const& noexcept {
+        return ::foundation::core::bytes(value_);
+    }
+
+    template <class U>
+    friend bool eq(const CTPayload<U>& lhs, const CTPayload<U>& rhs) noexcept;
+
     T value_;
 };
 
