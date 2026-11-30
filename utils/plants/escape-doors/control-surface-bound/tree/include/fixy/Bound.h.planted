@@ -1,0 +1,21 @@
+#pragma once
+
+#include <Chain.h>
+
+namespace control {
+
+// A surface of more than 64 classes with no door: one public base with 70
+// public bases.
+class Wide : public library::FanOf<70> {
+public:
+    Wide() noexcept = default;
+};
+
+// A chain of public bases whose last class is 64 links away, at the bound of
+// the surface, with no door.
+class Deep : public library::Chain<63> {
+public:
+    Deep() noexcept = default;
+};
+
+}  // namespace control

@@ -1,0 +1,35 @@
+#pragma once
+
+namespace library {
+
+// A door: a public function that gives a raw reference to a member.
+class Door {
+public:
+    int& grab() noexcept { return value_; }
+
+private:
+    int value_ = 0;
+};
+
+// The leaves of a fan.  Only the last leaf holds the door.
+template <int Index>
+struct Leaf {};
+
+template <>
+struct Leaf<69> : Door {};
+
+// A class with one public base for each index.
+template <int... Index>
+struct Fan : Leaf<Index>... {};
+
+template <int Count>
+using FanOf = Fan<__integer_pack(Count)...>;
+
+// A chain of public bases, with the door at its end.
+template <int Links>
+struct Chain : Chain<Links - 1> {};
+
+template <>
+struct Chain<0> : Door {};
+
+}  // namespace library

@@ -142,7 +142,8 @@
 //                        rule reads each other door at its own declaration
 //       unread-surface   a public base, or the scope of a public
 //                        using-declaration, whose members the rule cannot
-//                        read, such as a template parameter
+//                        read, such as a template parameter, and a public
+//                        base of a class kSurfaceDepth links away
 //     A dependent base or scope is read through the pattern of its template
 //     and of each specialization of it (member_classes).  The entity of a
 //     member of the class itself is its qualified name.  The entity of a
@@ -2114,26 +2115,30 @@ void check_surface(tree class_type) {
             },
             0);
     }
-    // Each class is read one time, and each base edge on the path is public.
-    // The check of a class of a base file reports the doors and the unread
-    // bases beyond it, and also its data members when it guards its storage.
-    // Past such a class, the walk then reads only the data members of a
-    // record, for a class that guards its storage.
+    // Each class is read one time, at its fewest links from CLASS_TYPE, and
+    // each base edge on the path is public.  The check of a class of a base
+    // file reports the doors and the unread bases beyond it, and also its data
+    // members when it guards its storage.  Past such a class, the walk then
+    // reads only the data members of a record, for a class that guards its
+    // storage.  A public base of a class kSurfaceDepth links away is unread.
+    // Complexity: linear in the classes of the surface and their base edges.
     struct Pending {
         tree type;
         bool is_past_base_class;
+        int depth;  // the links from CLASS_TYPE
     };
-    std::vector<Pending> pending{{class_type, false}};
+    std::vector<Pending> pending{{class_type, false, 0}};
     std::unordered_set<tree> read{class_type};
-    for (std::size_t next = 0; next < pending.size() && next < static_cast<std::size_t>(kSurfaceDepth); ++next) {
+    for (std::size_t next = 0; next < pending.size(); ++next) {
         tree binfo = TYPE_BINFO(pending[next].type);
         bool is_past_base_class = pending[next].is_past_base_class;
+        int const depth = pending[next].depth;
         for (unsigned index = 0; binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
             if (BINFO_BASE_ACCESS(binfo, index) != access_public_node) {
                 continue;
             }
             tree base = BINFO_TYPE(BINFO_BASE_BINFO(binfo, index));
-            std::vector<tree> bases = member_classes(base, 0);
+            std::vector<tree> bases = depth < kSurfaceDepth ? member_classes(base, 0) : std::vector<tree>{};
             if (bases.empty() && !is_past_base_class) {
                 record_property(Kind::unread_surface, place, owner + " : " + type_text(base));
             }
@@ -2144,7 +2149,7 @@ void check_surface(tree class_type) {
                 bool is_base_class = in_base_file(TYPE_MAIN_DECL(holder));
                 bool is_guarded_base = is_base_class && guards_storage(holder);
                 if (!is_guarded_base && (is_guarded || !(is_past_base_class || is_base_class))) {
-                    pending.push_back({holder, is_past_base_class || is_base_class});
+                    pending.push_back({holder, is_past_base_class || is_base_class, depth + 1});
                 }
                 for (tree member = TYPE_FIELDS(holder); !is_base_class && !is_past_base_class && member != NULL_TREE;
                      member = DECL_CHAIN(member)) {

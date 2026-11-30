@@ -1,0 +1,4 @@
+# The rule table of the control of the bound of the surface: include/fixy/ is
+# base code, and bound.cpp is quarantined.
+layer low 0 include/fixy/
+quarantine bound.cpp

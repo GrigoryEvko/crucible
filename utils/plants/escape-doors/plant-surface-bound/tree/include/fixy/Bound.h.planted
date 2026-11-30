@@ -1,0 +1,27 @@
+#pragma once
+
+#include <Chain.h>
+
+namespace plant {
+
+// A door of a public base outside the base files, one link away.
+class Near : public library::Door {
+public:
+    Near() noexcept = default;
+};
+
+// A surface of more than 64 classes: one public base with 70 public bases,
+// and a door behind the last of them.
+class Wide : public library::FanOf<70> {
+public:
+    Wide() noexcept = default;
+};
+
+// A chain of public bases that is longer than the bound of the surface, with
+// a door at its end.
+class Deep : public library::Chain<70> {
+public:
+    Deep() noexcept = default;
+};
+
+}  // namespace plant

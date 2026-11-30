@@ -1,0 +1,24 @@
+# The surface walk reads each class of the surface one time, at its fewest
+# links from the class, and kSurfaceDepth bounds the links.  A door of a
+# public base outside the base headers is a finding one link away (Near), and
+# also behind the last of 70 public bases of one base (Wide): the surface has
+# more than 64 classes, and the walk reads each one.  A chain of 70 public
+# bases is longer than the bound (Deep), so the public base of the class 64
+# links away is the kind unread-surface.  The include of the outside header
+# and the names of its classes are findings of the rule quarantine.  In the
+# mode error each finding is an error.
+compile report bound.cpp
+flag report -I ../outside -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Bound.h
+exit report pass
+finding report quarantine layer-header include/fixy/Bound.h:3:0 | <Chain.h> in the layer low
+finding report quarantine base-std-entity include/fixy/Bound.h:8:7 | library::Door
+finding report escape-doors bare-door include/fixy/Bound.h:8:7 | plant::Near via library::Door::grab()
+finding report quarantine base-std-entity include/fixy/Bound.h:15:7 | library::Fan
+finding report escape-doors bare-door include/fixy/Bound.h:15:7 | plant::Wide via library::Door::grab()
+finding report quarantine base-std-entity include/fixy/Bound.h:15:30 | library::FanOf
+finding report quarantine base-std-entity include/fixy/Bound.h:22:7 | library::Chain
+finding report escape-doors unread-surface include/fixy/Bound.h:22:7 | plant::Deep : library::Chain<6>
+
+compile error bound.cpp mode=error findings=report errors=report
+flag error -I ../outside -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Bound.h
+exit error fail

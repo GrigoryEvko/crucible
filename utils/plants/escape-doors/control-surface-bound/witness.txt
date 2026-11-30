@@ -1,0 +1,12 @@
+# A surface of more than 64 classes with no door (Wide), and a chain of
+# public bases whose last class is 64 links away, at the bound of the surface,
+# with no door (Deep), give no finding of the rule escape-doors.  The include
+# of the outside header and the names of its classes are findings of the rule
+# quarantine only.
+compile report bound.cpp
+flag report -I ../outside -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Bound.h
+exit report pass
+finding report quarantine layer-header include/fixy/Bound.h:3:0 | <Chain.h> in the layer low
+finding report quarantine base-std-entity include/fixy/Bound.h:9:7 | library::Fan
+finding report quarantine base-std-entity include/fixy/Bound.h:9:30 | library::FanOf
+finding report quarantine base-std-entity include/fixy/Bound.h:16:7 | library::Chain

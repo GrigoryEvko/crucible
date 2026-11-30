@@ -1,0 +1,23 @@
+#pragma once
+
+namespace library {
+
+// The leaves of a fan, with no door and no data member.
+template <int Index>
+struct Leaf {};
+
+// A class with one public base for each index.
+template <int... Index>
+struct Fan : Leaf<Index>... {};
+
+template <int Count>
+using FanOf = Fan<__integer_pack(Count)...>;
+
+// A chain of public bases, with no door and no data member.
+template <int Links>
+struct Chain : Chain<Links - 1> {};
+
+template <>
+struct Chain<0> {};
+
+}  // namespace library
