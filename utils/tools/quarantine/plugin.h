@@ -3140,7 +3140,12 @@ struct BodyReader {
 bool read_or_keep_body(tree function, const BodyReader& reader);
 
 // True in a check or a reading that the end of the unit runs again.  A check
-// that records a fact in a table of its own records none then.
+// that records a fact in a table of its own records none then.  The count of
+// the unread parts rises at each part that the run cannot read, so the answer
+// can change from false to true in the middle of a run, and it is final only
+// after the last question of the run.  So a caller asks at the end of its run,
+// after each question: read_body of escape.cpp after the walk of the
+// parameters, and read_body of live.cpp after read_live.
 inline bool is_run_again() { return unread_parts != 0 && !state.is_unit_parsed; }
 
 // The macro assert of a system header outside the root.  A file under the
