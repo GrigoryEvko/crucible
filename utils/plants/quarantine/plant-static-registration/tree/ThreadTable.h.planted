@@ -1,0 +1,16 @@
+#pragma once
+
+// A guarded thread_local static in a header: the first thread destructor
+// registration of the unit.  The front end builds the address of its callee
+// here, one time.
+
+struct ThreadTable {
+    ThreadTable() noexcept : count(1) {}
+    ~ThreadTable() {}
+    int count;
+};
+
+inline ThreadTable& thread_table() {
+    thread_local ThreadTable table;
+    return table;
+}

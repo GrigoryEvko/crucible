@@ -21,5 +21,7 @@ admit std::source_location until Report | the place of a call
 admit std::unreachable until Report | a hint to the optimizer
 
 quarantine Table.h
+quarantine ThreadTable.h
 quarantine registered.cpp
 quarantine unregistered.cpp
+quarantine thread_local.cpp

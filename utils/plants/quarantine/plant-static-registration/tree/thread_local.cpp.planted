@@ -1,0 +1,11 @@
+// One thread_local object of the library outside an opt-out region.  The
+// thread initializer of the unit holds its initializer, so the call of
+// make_key in it is a finding at the line of the object.  ThreadTable.h holds
+// the first thread destructor registration of the unit, and it gets no
+// finding.
+#include "ThreadTable.h"
+#include <Registrar.h>
+
+int read_thread_table() { return thread_table().count; }
+
+thread_local ::outside::Registrar thread_registrar(3, ::outside::make_key(3));

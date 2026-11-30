@@ -28,3 +28,15 @@ finding unregistered quarantine std-entity unregistered.cpp:9:1 | outside::make_
 compile unregistered-error unregistered.cpp mode=error out=no errors=unregistered
 flag unregistered-error -isystem ../outside
 exit unregistered-error fail
+
+# A thread_local object of the library outside a region: the thread
+# initializer of the unit holds its initializer, so the call of make_key is a
+# finding at its own column of the line of the object (11:74), and
+# ThreadTable.h gets none.  A walk that does not read the thread initializer
+# gives the call at a different column.
+
+compile thread thread_local.cpp
+flag thread -isystem ../outside
+exit thread pass
+finding thread quarantine std-object thread_local.cpp:11:35 | outside::Registrar
+finding thread quarantine std-entity thread_local.cpp:11:74 | outside::make_key

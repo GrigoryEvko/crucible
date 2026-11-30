@@ -2756,7 +2756,9 @@ void check_expression_rules(tree node, BodyWalk& walk) {
 // artificial.  The front end builds the address of the callee one time for
 // the unit, and each registration takes the place of that first use, such as
 // a guarded static of a header.  So a walk gives the nodes of the call the
-// place of the object.
+// place of the object.  No plant pins the name __cxa_thread_atexit: the
+// registration of a thread_local object of a library class gives no line of
+// its own.
 tree registered_object(tree call) {
     if (TREE_CODE(call) != CALL_EXPR || call_expr_nargs(call) != 3) {
         return NULL_TREE;
@@ -2964,7 +2966,10 @@ void walk_root_of(tree* root, location_t location, bool is_pattern, tree functio
 // The function that the front end makes for the dynamic initializers of the
 // variables of a namespace, of the static data members and of each
 // thread_local.  Its body holds each initializer with the location that the
-// source gives it.
+// source gives it.  The test compares the names that GCC gives the two
+// functions.  The plant plant-static-registration of the rule quarantine pins
+// the two names, and the name __cxa_atexit of registered_object: a change of
+// one of them in GCC moves a line of the plant.
 bool is_static_initializer(tree function) {
     tree name = DECL_NAME(function);
     if (!DECL_ARTIFICIAL(function) || name == NULL_TREE) {
