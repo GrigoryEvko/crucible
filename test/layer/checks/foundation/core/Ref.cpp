@@ -183,6 +183,79 @@ static_assert(niche<Ref<int, CheckBrand>>::is_empty_never_built.is_in_base());
 static_assert(detail::CheckedStatement<Ref<Abstract, CheckBrand>>
               && detail::CheckedStatement<Ref<OverAligned const, CheckBrand>>);
 
+// The brand changes no part of a Ref (second_brand_changes_no_part of
+// foundation/core/TypeWalk.h).  A Ref of each kind of brand has one list of
+// public members, each with one name, one kind and one count of parameters,
+// and one count of held parts: its data members, as the kept parts of
+// foundation/core/TypeParts.h read them.  The kinds are a named brand, the key
+// brand of the engine, a fresh brand and a scope brand.
+[[nodiscard]] consteval std::size_t member_count(std::meta::info type) {
+    std::size_t count = 0;
+    static_cast<void>(::foundation::reflect::find_member(type, std::meta::access_context::unprivileged(),
+                                                         [&count](std::meta::info) consteval {
+                                                             ++count;
+                                                             return false;
+                                                         }));
+    return count;
+}
+[[nodiscard]] consteval std::meta::info member_at(std::meta::info type, std::size_t index) {
+    std::size_t place = 0;
+    return ::foundation::reflect::find_member(type, std::meta::access_context::unprivileged(),
+                                              [&place, index](std::meta::info) consteval { return place++ == index; });
+}
+[[nodiscard]] consteval std::size_t parameter_count(std::meta::info function) {
+    std::size_t count = 0;
+    static_cast<void>(::foundation::reflect::find_parameter(function, [&count](std::meta::info) consteval {
+        ++count;
+        return false;
+    }));
+    return count;
+}
+[[nodiscard]] consteval bool has_one_shape(std::meta::info first, std::meta::info second) {
+    if (std::meta::has_identifier(first) != std::meta::has_identifier(second)) return false;
+    if (std::meta::has_identifier(first)
+        && !::foundation::reflect::has_identifier_named(second, std::meta::identifier_of(first))) {
+        return false;
+    }
+    bool const is_function = std::meta::is_function(first);
+    if (is_function != std::meta::is_function(second) || std::meta::is_type(first) != std::meta::is_type(second)) {
+        return false;
+    }
+    if (std::meta::is_nonstatic_data_member(first) != std::meta::is_nonstatic_data_member(second)
+        || std::meta::is_function_template(first) != std::meta::is_function_template(second)) {
+        return false;
+    }
+    if (!is_function) return true;
+    return std::meta::is_constructor(first) == std::meta::is_constructor(second)
+        && std::meta::is_special_member_function(first) == std::meta::is_special_member_function(second)
+        && std::meta::is_static_member(first) == std::meta::is_static_member(second)
+        && std::meta::is_deleted(first) == std::meta::is_deleted(second)
+        && std::meta::is_const(first) == std::meta::is_const(second)
+        && parameter_count(first) == parameter_count(second);
+}
+[[nodiscard]] consteval bool has_one_member_list(std::meta::info first, std::meta::info second) {
+    std::size_t const held = std::meta::extract<detail::TypeParts const&>(detail::kept_held_parts_of(first)).size;
+    if (std::meta::extract<detail::TypeParts const&>(detail::kept_held_parts_of(second)).size != held) return false;
+    std::size_t const count = member_count(first);
+    if (member_count(second) != count) return false;
+    for (std::size_t index = 0; index < count; ++index) {
+        if (!has_one_shape(member_at(first, index), member_at(second, index))) return false;
+    }
+    return true;
+}
+template <class Target>
+[[nodiscard]] consteval bool has_one_member_list_for_each_brand() {
+    using Fresh = CRUCIBLE_FRESH_BRAND;
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    std::meta::info const named = ^^Ref<Target, CheckBrand>;
+    return has_one_member_list(named, ^^Ref<Target, detail::KeptVerdictBrand>)
+        && has_one_member_list(named, ^^Ref<Target, Fresh>) && has_one_member_list(named, ^^Ref<Target, Scope>);
+}
+static_assert(has_one_member_list_for_each_brand<int>() && has_one_member_list_for_each_brand<int const>());
+static_assert(has_one_member_list_for_each_brand<Abstract>());
+static_assert(::foundation::reflect::carries_annotation(^^Ref<int, CheckBrand>,
+                                                        ^^detail::second_brand_changes_no_part));
+
 // The widening adds a const and keeps the brand.  It removes no const, it
 // changes no brand, and it takes no Ref of a different target.
 static_assert(std::is_nothrow_convertible_v<Ref<int, CheckBrand>, Ref<int const, CheckBrand>>);

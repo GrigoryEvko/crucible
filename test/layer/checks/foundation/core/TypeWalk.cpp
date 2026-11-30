@@ -9,6 +9,7 @@
 #include <foundation/core/Branded.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DataAddress.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Link.h>
 #include <foundation/core/List.h>
@@ -838,6 +839,103 @@ static_assert(first_scope_disagreement() == ^^EachVerdictAgrees,
 }
 static_assert(first_lost_scope_verdict() == 0);
 
+// The key of one brand.  The statement walks of foundation/core/Choice.h keep
+// their verdict under the key class, and walk_statement reads the full type.
+// The two give one verdict for each type of the statement checks of Ref.cpp,
+// DataAddress.cpp and this file, and for each kind of brand: a named brand, the
+// brand of static storage, an epoch brand, a fresh brand and a scope brand.
+struct Abstract {
+    virtual ~Abstract() = default;
+    virtual void act() = 0;
+};
+struct alignas(64) OverAligned {
+    int value = 0;
+};
+enum class CheckDevice : unsigned char {
+    host,
+};
+
+// True when the kept walks of the type and the walks of the full type agree.
+[[nodiscard]] consteval bool keeps_walks_of(std::meta::info type) {
+    StatementWalks const kept = walks_of(type);
+    StatementWalks const full = walk_statement(type);
+    return kept.doors == full.doors && kept.members == full.members;
+}
+
+// The first type of the corpus whose kept walks and full walks disagree, or
+// EachVerdictAgrees.
+[[nodiscard]] consteval std::meta::info first_statement_disagreement(std::meta::info types) {
+    std::meta::info const listed = std::meta::dealias(types);
+    std::size_t const count = template_argument_count(listed);
+    for (std::size_t index = 0; index < count; ++index) {
+        std::meta::info const type = std::meta::dealias(template_argument_at(listed, index));
+        if (!keeps_walks_of(type)) return type;
+    }
+    return ^^EachVerdictAgrees;
+}
+
+using StatementCorpus =
+    BrandCorpus<Ref<int, CheckBrand>, Ref<int const, CheckBrand>, Ref<Needle, SecondBrand>,
+                Ref<Needle const, SecondBrand>, Ref<Abstract, CheckBrand>, Ref<OverAligned const, CheckBrand>,
+                Ref<int const, StaticStorageBrand>, Ref<int, EpochOf<MemberTag>>,
+                Ref<Ref<int, CheckBrand> const, Unkeyed>, RunAddress, DataAddress<CheckDevice>, Holds<int, CheckBrand>>;
+static_assert(first_statement_disagreement(^^StatementCorpus) == ^^EachVerdictAgrees,
+              std::meta::display_string_of(first_statement_disagreement(^^StatementCorpus)));
+
+// The same compare for a fresh brand and a scope brand, which are local to the
+// function, as a brand of a call site is.
+[[nodiscard]] consteval std::meta::info first_fresh_statement_disagreement() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    using Fresh = CRUCIBLE_FRESH_BRAND;
+    return first_statement_disagreement(^^BrandCorpus<Ref<int, Fresh>, Ref<int const, Fresh>, Ref<Needle const, Scope>,
+                                                      Ref<int, Scope>, Ref<Abstract, Fresh>>);
+}
+static_assert(first_fresh_statement_disagreement() == ^^EachVerdictAgrees,
+              std::meta::display_string_of(first_fresh_statement_disagreement()));
+
+// The verdicts of the corpus, so a compare of two forms that both lost a
+// verdict fails too: a Ref of each brand passes the two walks.
+static_assert(walk_statement(^^Ref<int const, CheckBrand>).doors == WalkVerdict::admitted);
+static_assert(walk_statement(^^Ref<int, CheckBrand>).members == WalkVerdict::admitted);
+
+// The key class of a Ref names KeptVerdictBrand in place of its brand, and
+// each Ref of one target has one key class.  Each other type is its own key: a
+// class with no mark, a marked class of another shape, a marked class outside
+// the base (below), a type that is no class and a class with no arguments.
+template <class Target, class Brand, class Third>
+struct[[= second_brand_changes_no_part{}]] ThreeArguments final {};
+template <class Target, class Brand>
+struct[[= second_brand_changes_no_part{}]] TwoArguments final {};
+template <class Target, auto Value>
+struct[[= second_brand_changes_no_part{}]] ValueArgument final {};
+[[nodiscard]] consteval bool keys_each_brand_of_a_ref() {
+    using Fresh = CRUCIBLE_FRESH_BRAND;
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    std::meta::info const key = std::meta::dealias(^^Ref<int const, KeptVerdictBrand>);
+    return brand_free_type_(std::meta::dealias(^^Ref<int const, Fresh>)) == key
+        && brand_free_type_(std::meta::dealias(^^Ref<int const, Scope>)) == key
+        && brand_free_type_(std::meta::dealias(^^Ref<int const, CheckBrand>)) == key && brand_free_type_(key) == key;
+}
+static_assert(keys_each_brand_of_a_ref());
+template <class Type>
+inline constexpr bool is_own_key = brand_free_type_(std::meta::dealias(^^Type)) == std::meta::dealias(^^Type);
+static_assert(is_own_key<Holds<int, CheckBrand>> && is_own_key<ThreeArguments<int, CheckBrand, int>>);
+static_assert(is_own_key<ValueArgument<int, 4>> && is_own_key<int> && is_own_key<CheckBrand>);
+static_assert(is_own_key<Option<Ref<int, CheckBrand>>> && is_own_key<ViewMut<int, CheckBrand>>);
+static_assert(!is_own_key<TwoArguments<int, CheckBrand>> && !is_own_key<Ref<int, CheckBrand>>);
+
 }  // namespace detail::type_walk_checks
 
 }  // namespace foundation::core
+
+// A class outside the base that states the mark of the key of one brand is its
+// own key, so the engine trusts the mark only in the base.
+namespace type_walk_outside_checks {
+
+struct OutsideBrand final {};
+template <class Target, class Brand>
+struct[[= ::foundation::core::detail::second_brand_changes_no_part{}]] MarkedOutside final {};
+static_assert(::foundation::core::detail::brand_free_type_(^^MarkedOutside<int, OutsideBrand>)
+              == ^^MarkedOutside<int, OutsideBrand>);
+
+}  // namespace type_walk_outside_checks

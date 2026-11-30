@@ -852,8 +852,10 @@ enum class WalkVerdict : unsigned char {
 };
 
 // The answers of the two walks of the statement of one type.  One walk of
-// the member list gives the two, because each list of members costs a query
-// of about one million instructions, once for each Ref brand.
+// the member list gives the two, because each list of members costs a query.
+// The walks of a Ref of an int, with the walks of the Ref that its widening
+// constructor takes, cost about 19 M compile instructions.  A unit keeps them
+// one time for each key class (statement_walks_v).
 struct StatementWalks final {
     WalkVerdict doors = WalkVerdict::refused;
     WalkVerdict members = WalkVerdict::refused;
@@ -949,9 +951,21 @@ consteval StatementWalks walk_statement(std::meta::info type) {
     };
 }
 
-// The two walks of the statement of T, one time for each type.
+// The two walks of the statement of a type, from its key class
+// (brand_free_type_ of foundation/core/TypeWalk.h).
+consteval StatementWalks kept_statement_walks_(std::meta::info type);
+
+// The two walks of the statement of T, one time for each key class.  The walks
+// read no brand.  So a Ref of each fresh brand of get() takes the walks of one
+// key class, and a unit runs them one time for each target type of a Ref.
 template <class T>
-inline constexpr StatementWalks statement_walks_v = walk_statement(^^T);
+inline constexpr StatementWalks statement_walks_v = kept_statement_walks_(^^T);
+
+consteval StatementWalks kept_statement_walks_(std::meta::info type) {
+    std::meta::info const key = brand_free_type_(type);
+    if (key == type) return walk_statement(type);
+    return std::meta::extract<StatementWalks>(std::meta::substitute(^^statement_walks_v, {key}));
+}
 
 // The answers of the two walks of the type, from the one instance of
 // statement_walks_v of the type.

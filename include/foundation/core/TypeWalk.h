@@ -21,6 +21,9 @@
 //                            in each unit (the kept answer)
 //   is_clear_root_           the answer for the root of a gate, from the kept
 //                            answers (the closure rule)
+//   brand_free_type_         the class whose kept verdict serves each brand of
+//                            a class whose brand changes no part (the key of
+//                            one brand)
 //   NamesBrand               the predicate "the type names the brand"
 //   NamesScopeBrand          the predicate "the type is a scope brand or names
 //                            one"
@@ -77,6 +80,17 @@
 //   reflection makes the test class with one substitute, about 1.7 M, one time
 //   for each call and region (KeptTests).  No walk reads a kept answer in the
 //   middle of its work, so no kept answer waits on itself.
+//
+// Key of one brand
+//   Each call site of a mint with a fresh brand makes a class of its own, such
+//   as the Ref<T const, Fresh> of get() of a View, so a kept answer keyed by
+//   that class hits at no second call.  The brand of a Ref changes no part of
+//   it: the class states second_brand_changes_no_part.  So a verdict that reads
+//   no brand is the same for each brand, and brand_free_type_ gives one class
+//   for them all, with the brand KeptVerdictBrand.  The niche statement of
+//   foundation/core/Choice.h keeps its two walks under that class.  A predicate
+//   that reads a brand, such as NamesBrand and the gate of a frame result,
+//   keeps the full type.
 //
 // Closure rule
 //   The class of a closure is unique to its lambda, so a kept answer of it
@@ -527,6 +541,36 @@ template <class Predicate, class... Given>
 [[nodiscard]] consteval bool is_clear_named_root_(std::meta::info root, WalkRegion region) {
     KeptTests tests = KeptTests::named<Predicate, Given...>();
     return ::foundation::core::detail::is_clear_root_(Predicate{std::meta::dealias(^^Given)...}, root, region, tests);
+}
+
+// The mark of a class template of the base with two type arguments, whose
+// second one is a brand that changes no part of the class (the key of one
+// brand), such as Ref<T, Brand> of foundation/core/Ref.h.  No base, no
+// member, no constraint of a member and no member type of a specialization
+// reads the brand other than as a name, and no specialization of the template
+// is for one brand.  So each fact of the parts of a specialization holds for
+// each brand.  The engine trusts the mark only in the base, and the check file
+// of each marked class pins one member list for each kind of brand.
+struct second_brand_changes_no_part final {};
+
+// The brand of the key class of a verdict that serves each brand (the key of
+// one brand).  No door gives a value of it.
+struct KeptVerdictBrand final {};
+
+// The class whose kept verdict serves the type, for a verdict that reads no
+// brand (the key of one brand): a specialization of a class template of the
+// base with the mark second_brand_changes_no_part, with KeptVerdictBrand in
+// place of its second type argument.  Each other type is its own key, also a
+// marked class of another shape.  The type is bare.
+[[nodiscard]] consteval std::meta::info brand_free_type_(std::meta::info type) {
+    if (!std::meta::is_class_type(type) || !std::meta::has_template_arguments(type)) return type;
+    if (!::foundation::reflect::carries_annotation(type, ^^second_brand_changes_no_part)
+        || !::foundation::reflect::is_class_of_the_base_(type)) {
+        return type;
+    }
+    std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
+    if (arguments.size() != 2 || !std::meta::is_type(arguments[0]) || !std::meta::is_type(arguments[1])) return type;
+    return std::meta::substitute(std::meta::template_of(type), {arguments[0], ^^KeptVerdictBrand});
 }
 
 // True when the class states brand as its member brand_type: a carrier of
