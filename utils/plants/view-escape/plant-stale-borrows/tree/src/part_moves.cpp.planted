@@ -1,0 +1,50 @@
+// A part that std::get lends and a member of the same std::pair can name one
+// object, because the walk does not map an index to a field.  So a move of the
+// member takes the borrow of the part along, and a move of the part takes the
+// borrow of the member along.  The borrow goes to the new owner, and the end of
+// its scope ends the borrow (23, 33).  While the new owner lives, the borrow lives
+// too.  An assignment of the pair ends a borrow of its part (47).
+#include <foundation/core/Array.h>
+
+#include <tuple>
+#include <utility>
+
+namespace planted {
+
+using Items = ::foundation::core::HeapArray<int>;
+using Pair = std::pair<Items, Items>;
+
+unsigned long move_of_the_member() noexcept {
+    Pair pair{};
+    auto const view = std::get<0>(pair).view();
+    {
+        Items const moved = std::move(pair.first);
+    }
+    return view.size();
+}
+
+unsigned long move_of_the_part() noexcept {
+    Pair pair{};
+    auto const view = pair.first.view();
+    {
+        Items& part = std::get<0>(pair);
+        Items const moved = std::move(part);
+    }
+    return view.size();
+}
+
+unsigned long new_owner_lives() noexcept {
+    Pair pair{};
+    auto const view = std::get<0>(pair).view();
+    Items const moved = std::move(pair.first);
+    return view.size() + moved.size();
+}
+
+unsigned long assignment_of_the_pair() noexcept {
+    Pair pair{};
+    auto const view = std::get<0>(pair).view();
+    pair = Pair{};
+    return view.size();
+}
+
+}  // namespace planted

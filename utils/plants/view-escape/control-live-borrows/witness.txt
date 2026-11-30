@@ -42,7 +42,10 @@
 # the move.  In the unit holders a door of an owner in a Box lends its run to a
 # closure that ends a different Box, and the Box ends after the door.  In the unit
 # takes a View of the array that take() moves out lives while the result lives.  A
-# holder Keyed lends its View only in a body, so the unit holds no holder.
+# holder Keyed lends its View only in a body, so the unit holds no holder.  In the
+# unit part_moves a move of a member of a std::pair takes its borrow along to the new
+# owner, which lives on, and a move of a member of a different pair leaves a borrow
+# of a part alone.
 
 compile live src/live.cpp
 flag live -freflection
@@ -107,3 +110,7 @@ exit holders pass
 compile takes src/takes.cpp
 flag takes -freflection
 exit takes pass
+
+compile part_moves src/part_moves.cpp
+flag part_moves -freflection
+exit part_moves pass

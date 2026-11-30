@@ -32,7 +32,9 @@
 //     of a door of a part, and its name as an argument, is the part at that
 //     index, a step with the index.  Two parts of different indices are two
 //     objects.  A part overlaps an element of no index and each field of its
-//     object, because the walk does not map an index to a field.  A sum type, such
+//     object, because the walk does not map an index to a field.  So a move of
+//     one of them gives the loans of the other one to the new owner too, and the
+//     loans also stay on their place (fail closed).  A sum type, such
 //     as a std::variant or a OneOf, has no row: its alternatives share storage.  A
 //     door with no row gives a loan of its whole object.
 //
@@ -328,9 +330,12 @@ public:
         return false;
     }
 
-    // The place TO with the steps of PLACE below FROM.
+    // The place TO with the steps of PLACE below the depth of FROM.  The caller
+    // knows holds(FROM, PLACE), so the step of PLACE at that depth names the object
+    // of FROM: FROM itself, or a part that matches it.  Complexity: linear in the
+    // depth of PLACE.
     int rebase(int place, int from, int to) {
-        if (place == from) {
+        if (place == from || nodes_[place].depth == nodes_[from].depth) {
             return to;
         }
         Node const node = nodes_[place];
@@ -1947,6 +1952,9 @@ private:
     // linear value, and a sum such as an Option, stay usable after the move of the
     // payload (states_linear of linear.cpp).
     // With RESULT, only an owner inside the object goes into the value of RESULT at TO.
+    // A loan whose place only matches FROM, as a part matches a member of the same
+    // object, can name a different object (the parts).  So the local keeps that loan
+    // on its place, and it holds the loan at TO beside it (fail closed).
     void transfer_loans(int from, int to, tree type, tree result = NULL_TREE) {
         if (!state_.is_reachable || from == kNoPlace) {
             return;
@@ -1960,6 +1968,7 @@ private:
         bool const is_linear_object =
             object != NULL_TREE && CLASS_TYPE_P(object) && moved_class == object && states_linear(object);
         std::map<int, int> moved;
+        std::map<int, int> matched;
         std::size_t const count = loans_.size();
         for (std::size_t index = 0; index < count; ++index) {
             int const loan = static_cast<int>(index);
@@ -1984,18 +1993,26 @@ private:
                 made.place = to == kNoPlace ? kNoPlace : places_.rebase(made.place, from, to);
             }
             made.is_moved = true;
-            moved.emplace(loan, add_derived_loan(std::move(made), loan));
+            bool const is_on_path = places_.ancestor(loans_[index].place, places_.depth(from)) == from;
+            (is_on_path ? moved : matched).emplace(loan, add_derived_loan(std::move(made), loan));
         }
-        if (moved.empty()) {
+        if (moved.empty() && matched.empty()) {
             return;
         }
         for (auto& [local, loans] : state_.loans) {
+            std::vector<int> added;
             for (int& loan : loans) {
-                auto found = moved.find(loan);
+                int const original = loan;
+                auto const found = moved.find(original);
                 if (found != moved.end()) {
                     loan = found->second;
                 }
+                auto const beside = matched.find(original);
+                if (beside != matched.end()) {
+                    added.push_back(beside->second);
+                }
             }
+            add_indices(loans, added);
         }
     }
 

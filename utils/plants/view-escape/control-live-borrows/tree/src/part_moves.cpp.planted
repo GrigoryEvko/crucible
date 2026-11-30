@@ -1,0 +1,31 @@
+// A move of a member of a std::pair takes the borrow of the member along to the
+// new owner, and the borrow lives while the new owner lives.  A borrow of a
+// different pair stays where it is.
+#include <foundation/core/Array.h>
+
+#include <tuple>
+#include <utility>
+
+namespace planted {
+
+using Items = ::foundation::core::HeapArray<int>;
+using Pair = std::pair<Items, Items>;
+
+unsigned long new_owner_lives() noexcept {
+    Pair pair{};
+    auto const view = pair.first.view();
+    Items const moved = std::move(pair.first);
+    return view.size() + moved.size();
+}
+
+unsigned long part_of_a_different_pair() noexcept {
+    Pair pair{};
+    Pair other{};
+    auto const view = std::get<0>(other).view();
+    {
+        Items const moved = std::move(pair.first);
+    }
+    return view.size();
+}
+
+}  // namespace planted

@@ -109,6 +109,11 @@
 # a Ref of the object from to() is stale after the move (28).  The move changes the
 # address of each member too: a View of an inline FixedArray member (48), a View that
 # a door of the class gives from that member (60), and a Ref of the member (71).
+#
+# In the unit part_moves a part that std::get lends and a member of the same
+# std::pair can name one object.  A move of the member takes the borrow of the part
+# along to the new owner (23), and a move of the part takes the borrow of the member
+# along (33).  An assignment of the pair ends a borrow of its part (47).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -481,3 +486,13 @@ finding takes view-escape stale-borrow src/takes.cpp:31:13 | borrow of holder in
 finding takes view-escape stale-borrow src/takes.cpp:38:13 | borrow of holder in before after the end of the scope of a temporary
 error takes src/takes.cpp:31 | this use reads a borrow of holder in before after the end of the scope of given
 error takes src/takes.cpp:38 | this use reads a borrow of holder in before after the end of the scope of a temporary
+
+compile part_moves src/part_moves.cpp
+flag part_moves -freflection
+exit part_moves fail
+finding part_moves view-escape stale-borrow src/part_moves.cpp:23:12 | borrow of pair in view after the end of the scope of moved
+finding part_moves view-escape stale-borrow src/part_moves.cpp:33:12 | borrow of pair.first in view after the end of the scope of moved
+finding part_moves view-escape stale-borrow src/part_moves.cpp:47:12 | borrow of pair in view after an assignment of pair
+error part_moves src/part_moves.cpp:23 | this use reads a borrow of pair in view after the end of the scope of moved
+error part_moves src/part_moves.cpp:33 | this use reads a borrow of pair.first in view after the end of the scope of moved
+error part_moves src/part_moves.cpp:47 | this use reads a borrow of pair in view after an assignment of pair
