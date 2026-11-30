@@ -1,0 +1,11 @@
+# The key of the trusted mints comes only from its door, which takes no
+# parameter, so argument-dependent lookup never finds the door, and each call
+# spells its name.  A product file that no row of the door names makes a key
+# with the qualifier of the door, and after a using-directive of the layer.
+# Each call is a use of the kind door-use.  The named caller gives no use.
+
+compile rogue src/rogue.cpp stage=c
+exit rogue pass
+judge rogue
+finding rogue owners door-use src/rogue.cpp:10:79 | planted::forged_lane(): fixy::mint_trusted_refinement_key
+finding rogue owners door-use src/rogue.cpp:14:37 | planted::forged_through_lookup(): fixy::mint_trusted_refinement_key

@@ -195,9 +195,9 @@ that the axis does not apply to the row.
 | `mint_recipe_spec` | `include/fixy/Bands.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_refined` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 26 |
 | `mint_refined_constant` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 2 |
-| `mint_refined_trusted` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 9 |
+| `mint_refined_trusted` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 11 |
 | `mint_sealed_refined` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 2 |
-| `mint_sealed_refined_trusted` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 0 ⚠ |
+| `mint_sealed_refined_trusted` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_secret` | `include/fixy/Secret.h` | Y | Y | Y | Y | token | · | HS14: 20 |
 | `mint_secret_from_call` | `include/fixy/Secret.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_sequence_source` | `include/fixy/Stale.h` | Y | Y | Y | Y | ctx | Y | HS14: 5 |
@@ -206,6 +206,7 @@ that the axis does not apply to the row.
 | `mint_tagged(T0_1)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 29 |
 | `mint_tagged(foundation::core::ForeignText)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 29 |
 | `mint_tagged(std::remove_reference_t<T0_1>&)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 29 |
+| `mint_trusted_refinement_key` | `include/fixy/Refined.h` | Y | Y | Y | · | token | · | HS14: 11 |
 | `mint_version_source` | `include/fixy/EpochVersioned.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_view` | `include/fixy/ScopedView.h` | Y | Y | Y | Y | token | · | HS14: 10 |
 | `mint_wide_monotonic` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 4 |
@@ -437,4 +438,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 85 | 48 | 29 | 8 | 0 | 7 |
-| substrate (`include/foundation/`, `include/fixy/`) | 193 | 72 | 117 | 4 | 0 | 2 |
+| substrate (`include/foundation/`, `include/fixy/`) | 194 | 72 | 118 | 4 | 0 | 1 |

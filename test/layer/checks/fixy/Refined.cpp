@@ -123,9 +123,9 @@ static_assert(std::is_constructible_v<SealedRefined<positive, int>, Refined<posi
 // The mints run in a constant expression, and the checked one runs the
 // predicate there.
 static_assert(mint_refined<positive>(42).value() == 42);
-static_assert(mint_refined_trusted<positive>(-1).value() == -1);
+static_assert(mint_refined_trusted<positive>(mint_trusted_refinement_key(), -1).value() == -1);
 static_assert(mint_sealed_refined<positive>(42).value() == 42);
-static_assert(mint_sealed_refined_trusted<positive>(-1).value() == -1);
+static_assert(mint_sealed_refined_trusted<positive>(mint_trusted_refinement_key(), -1).value() == -1);
 
 static_assert(std::is_same_v<typename AlignedTo<64, void*>::predicate_type, std::remove_cv_t<decltype(aligned<64>)>>);
 static_assert(
@@ -173,8 +173,10 @@ namespace detail::refined_algebra_self_test {
 using PositiveCapped = Refined<all_of<positive, bounded_above<100>>, int>;
 using AlignedNonNullPtr = Refined<all_of<non_null, aligned<64>>, void*>;
 
-[[maybe_unused]] constexpr auto pc1_witness = mint_refined_trusted<all_of<positive, bounded_above<100>>, int>(42);
-[[maybe_unused]] constexpr auto pc2_witness = mint_refined_trusted<all_of<positive, bounded_above<100>>, int>(1);
+[[maybe_unused]] constexpr auto pc1_witness =
+    mint_refined_trusted<all_of<positive, bounded_above<100>>, int>(mint_trusted_refinement_key(), 42);
+[[maybe_unused]] constexpr auto pc2_witness =
+    mint_refined_trusted<all_of<positive, bounded_above<100>>, int>(mint_trusted_refinement_key(), 1);
 
 // The checked mint in a constant expression runs the predicate there,
 // and the alias trampoline admits the boundary where Lo equals Hi.

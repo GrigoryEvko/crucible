@@ -22,7 +22,9 @@
 // private, and the two friend mints are the only callers:
 // mint_refined runs the predicate, mint_refined_trusted does not. A
 // search for the trusted spelling therefore finds every site that
-// asks the type system to take an invariant on faith.
+// asks the type system to take an invariant on faith.  A trusted mint
+// also takes a key that only mint_trusted_refinement_key gives, so a call
+// that argument-dependent lookup resolves still spells that door.
 //
 // This header holds the refinement and the sealed refinement.
 // fixy/Predicates.h holds the predicates and their combinators.
@@ -132,13 +134,41 @@ template <auto Pred, typename T>
     requires PredicateInvocableOn<Pred, T>
 [[nodiscard]] constexpr Refined<Pred, T> mint_refined(T value) noexcept(std::is_nothrow_move_constructible_v<T>);
 
+class TrustedRefinementKey;
+
+[[nodiscard]] constexpr TrustedRefinementKey mint_trusted_refinement_key() noexcept;
+
+// The key of the two trusted mints.  Only mint_trusted_refinement_key makes
+// one, and the door-use row of that mint names each file that may call it.
+// The mint takes no parameter, so argument-dependent lookup never finds it,
+// and each call spells its name.  A caller cannot copy or move a key, so a
+// call of a trusted mint takes the key that a call of the door gives in the
+// same expression.  The key is empty, and a trusted mint inlines, so the key
+// costs no instruction.
+class [[nodiscard]] TrustedRefinementKey final {
+    friend constexpr TrustedRefinementKey mint_trusted_refinement_key() noexcept;
+
+    // The constructors are user-provided, so no bit copy and no lifetime start
+    // over bytes builds a key.  The copy constructor is private, so a key that
+    // a caller keeps in a variable passes to no trusted mint.
+    constexpr TrustedRefinementKey() noexcept {}
+    constexpr TrustedRefinementKey(TrustedRefinementKey const&) noexcept {}
+
+public:
+    TrustedRefinementKey& operator=(TrustedRefinementKey const&) =
+        delete("a key of a trusted mint serves one call: pass mint_trusted_refinement_key() in the call of the mint");
+};
+
+// The one door of the key of the two trusted mints.
+[[nodiscard]] constexpr TrustedRefinementKey mint_trusted_refinement_key() noexcept { return TrustedRefinementKey{}; }
+
 // No invocability requirement here: this path bypasses the predicate
 // entirely, so even a predicate that cannot be called on T is
 // admissible and the caller owns the invariant.
 template <auto Pred, typename T>
     requires std::move_constructible<T>
 [[nodiscard]] constexpr Refined<Pred, T>
-mint_refined_trusted(T value) noexcept(std::is_nothrow_move_constructible_v<T>);
+mint_refined_trusted(TrustedRefinementKey, T value) noexcept(std::is_nothrow_move_constructible_v<T>);
 
 template <auto Pred, typename T>
     requires PredicateInvocableOn<Pred, T>
@@ -148,7 +178,7 @@ mint_sealed_refined(T value) noexcept(std::is_nothrow_move_constructible_v<T>);
 template <auto Pred, typename T>
     requires std::move_constructible<T>
 [[nodiscard]] constexpr SealedRefined<Pred, T>
-mint_sealed_refined_trusted(T value) noexcept(std::is_nothrow_move_constructible_v<T>);
+mint_sealed_refined_trusted(TrustedRefinementKey, T value) noexcept(std::is_nothrow_move_constructible_v<T>);
 
 // The annotation refuses the checked lifetime start over bytes, and the
 // user-provided assignments below keep the class from being trivially
@@ -222,7 +252,8 @@ private:
 
     template <auto P, typename U>
         requires std::move_constructible<U>
-    friend constexpr Refined<P, U> mint_refined_trusted(U value) noexcept(std::is_nothrow_move_constructible_v<U>);
+    friend constexpr Refined<P, U> mint_refined_trusted(TrustedRefinementKey,
+                                                        U value) noexcept(std::is_nothrow_move_constructible_v<U>);
 
     template <auto P, typename U>
         requires PredicateInvocableOn<P, U>
@@ -231,7 +262,7 @@ private:
     template <auto P, typename U>
         requires std::move_constructible<U>
     friend constexpr SealedRefined<P, U>
-    mint_sealed_refined_trusted(U value) noexcept(std::is_nothrow_move_constructible_v<U>);
+    mint_sealed_refined_trusted(TrustedRefinementKey, U value) noexcept(std::is_nothrow_move_constructible_v<U>);
 
 public:
     // Sealing an ordinary refinement needs no check: the source's own
@@ -342,7 +373,7 @@ template <auto Pred, typename T>
 template <auto Pred, typename T>
     requires std::move_constructible<T>
 [[nodiscard]] constexpr Refined<Pred, T>
-mint_refined_trusted(T value) noexcept(std::is_nothrow_move_constructible_v<T>) {
+mint_refined_trusted(TrustedRefinementKey, T value) noexcept(std::is_nothrow_move_constructible_v<T>) {
     return Refined<Pred, T>{typename Refined<Pred, T>::trusted_door_{}, std::move(value)};
 }
 
@@ -356,7 +387,7 @@ mint_sealed_refined(T value) noexcept(std::is_nothrow_move_constructible_v<T>) {
 template <auto Pred, typename T>
     requires std::move_constructible<T>
 [[nodiscard]] constexpr SealedRefined<Pred, T>
-mint_sealed_refined_trusted(T value) noexcept(std::is_nothrow_move_constructible_v<T>) {
+mint_sealed_refined_trusted(TrustedRefinementKey, T value) noexcept(std::is_nothrow_move_constructible_v<T>) {
     return SealedRefined<Pred, T>{typename SealedRefined<Pred, T>::trusted_door_{}, std::move(value)};
 }
 

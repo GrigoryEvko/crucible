@@ -1,0 +1,19 @@
+// A product file that no row of the door of the key names.  It makes a key
+// with the qualifier of the door, and with a using-directive of the layer.  A
+// call of the trusted mint that argument-dependent lookup finds through the
+// key still spells the door.
+#include <crucible/TensorMeta.h>
+#include <fixy/Refined.h>
+
+namespace planted {
+
+long forged_lane() noexcept { return ::fixy::mint_refined_trusted<16>(::fixy::mint_trusted_refinement_key(), 99L); }
+
+long forged_through_lookup() noexcept {
+    using namespace ::fixy;
+    return mint_refined_trusted<16>(mint_trusted_refinement_key(), 98L);
+}
+
+long named_lane() noexcept { return ::crucible::planted::lane_of(7L); }
+
+}  // namespace planted

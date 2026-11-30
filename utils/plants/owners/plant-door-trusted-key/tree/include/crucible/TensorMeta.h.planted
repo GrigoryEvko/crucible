@@ -1,0 +1,12 @@
+// A named caller of the door of the key: the row of the door names this file.
+#pragma once
+
+#include <fixy/Refined.h>
+
+namespace crucible::planted {
+
+inline long lane_of(long held) noexcept {
+    return ::fixy::mint_refined_trusted<16>(::fixy::mint_trusted_refinement_key(), held);
+}
+
+}  // namespace crucible::planted

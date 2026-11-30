@@ -23,7 +23,7 @@ static_assert(fixy::PredicateImplies<fixy::in_range<5, 9>, fixy::bounded_above<9
 template <auto P, auto Q, class T>
     requires fixy::PredicateImplies<P, Q>
 [[nodiscard]] constexpr fixy::Refined<Q, T> weaken(fixy::Refined<P, T>&& refined) noexcept {
-    return fixy::mint_refined_trusted<Q>(std::move(refined).into());
+    return fixy::mint_refined_trusted<Q>(fixy::mint_trusted_refinement_key(), std::move(refined).into());
 }
 
 }  // namespace

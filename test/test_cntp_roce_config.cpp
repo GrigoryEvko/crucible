@@ -118,7 +118,8 @@ void test_config_minting_and_validation() {
     // A value that entered through the trusted door skips the predicate.
     // The validation reads the predicate again and refuses it.
     cntp::RoceConfig forged{.interface = iface};
-    forged.roce_dscp = ::fixy::mint_refined_trusted<cntp::roce_dscp_bits>(std::uint8_t{64});
+    forged.roce_dscp =
+        ::fixy::mint_refined_trusted<cntp::roce_dscp_bits>(::fixy::mint_trusted_refinement_key(), std::uint8_t{64});
     CRUCIBLE_TEST_ASSERT(kTest, error_of(cntp::validate_roce_config(::fixy::mint_tagged<src::RoceConfig>(forged)))
                                     == cntp::RoceError::InvalidDscp);
 

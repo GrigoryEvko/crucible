@@ -19,8 +19,9 @@ namespace ffc = ::foundation::fail_closed;
 
 // A weakening constrained on the relation, the shape a caller writes.
 template <auto P, auto Q, class T>
-concept Weakens = fixy::PredicateImplies<P, Q>
-               && requires(fixy::Refined<P, T> refined) { fixy::mint_refined_trusted<Q>(std::move(refined).into()); };
+concept Weakens = fixy::PredicateImplies<P, Q> && requires(fixy::Refined<P, T> refined) {
+    fixy::mint_refined_trusted<Q>(fixy::mint_trusted_refinement_key(), std::move(refined).into());
+};
 
 // ── Attack 1: a rule outside the namespace ───────────────────────────
 //
@@ -178,8 +179,8 @@ static_assert(fixy::session::is_subtype_sync_v<
     fixy::Refined<fixy::in_range<5, 9>, int> narrow = fixy::mint_refined<fixy::in_range<5, 9>>(int{vol});
     static_assert(Weakens<fixy::in_range<5, 9>, fixy::bounded_above<20>, int>);
     static_assert(!Weakens<fixy::non_negative, fixy::positive, int>);
-    fixy::Refined<fixy::bounded_above<20>, int> wide =
-        fixy::mint_refined_trusted<fixy::bounded_above<20>>(std::move(narrow).into());
+    fixy::Refined<fixy::bounded_above<20>, int> wide = fixy::mint_refined_trusted<fixy::bounded_above<20>>(
+        fixy::mint_trusted_refinement_key(), std::move(narrow).into());
     if (wide.value() != 6) return 1;
     int volatile zero = 0;
     if (fixy::positive(int{zero})) return 2;

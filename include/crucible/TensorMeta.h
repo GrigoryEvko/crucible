@@ -126,7 +126,8 @@ public:
         // TensorDim, and no byte door makes a block.  So the mint does not
         // check the bound again.
         [[nodiscard]] constexpr operator TensorDim() const noexcept {
-            return ::fixy::mint_refined_trusted<::fixy::bounded_above<kMaxTensorDimExtent>>(*lane_);
+            return ::fixy::mint_refined_trusted<::fixy::bounded_above<kMaxTensorDimExtent>>(
+                ::fixy::mint_trusted_refinement_key(), *lane_);
         }
 
     private:

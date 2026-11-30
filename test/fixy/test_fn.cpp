@@ -622,18 +622,20 @@ static_assert(mint_fn<int, refined_by_positive>(::fixy::mint_refined_constant<::
         ::fixy::check::expect_dies(
             test,
             [refused] noexcept {
-                (void)mint_fn<int, refined_by_positive>(::fixy::mint_refined_trusted<::fixy::positive>(refused));
+                (void)mint_fn<int, refined_by_positive>(
+                    ::fixy::mint_refined_trusted<::fixy::positive>(::fixy::mint_trusted_refinement_key(), refused));
             },
             kFalseProof);
         ::fixy::check::expect_dies(
             test,
             [refused] noexcept {
-                (void)::fixy::mint_fn_for<positive_count>(::fixy::mint_refined_trusted<::fixy::positive>(refused));
+                (void)::fixy::mint_fn_for<positive_count>(
+                    ::fixy::mint_refined_trusted<::fixy::positive>(::fixy::mint_trusted_refinement_key(), refused));
             },
             kFalseProof);
     } else {
-        auto const unchecked =
-            mint_fn<int, refined_by_positive>(::fixy::mint_refined_trusted<::fixy::positive>(refused));
+        auto const unchecked = mint_fn<int, refined_by_positive>(
+            ::fixy::mint_refined_trusted<::fixy::positive>(::fixy::mint_trusted_refinement_key(), refused));
         if (unchecked.value() != refused) return 22;
     }
     return 0;

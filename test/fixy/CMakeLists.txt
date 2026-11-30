@@ -1667,6 +1667,25 @@ fixy_neg_compile_test(neg_refined_bounded_inverted
   "static assertion failed: Bounded<Lo, Hi, T>: range is empty \\(Lo > Hi\\)"
   "In instantiation of .struct fixy::detail::bounded_alias<10, 5, int>.")
 
+# The two trusted mints take a key that only mint_trusted_refinement_key
+# makes.  A key that a caller builds, a key that a caller keeps past one call,
+# and a trusted mint with no key do not compile.
+fixy_neg_compile_test(neg_refined_trusted_key_outside_door
+  "constexpr fixy::TrustedRefinementKey::TrustedRefinementKey\\(\\). is private within this context"
+  "neg_refined_trusted_key_outside_door\\.cpp:8:[0-9]+: error:")
+fixy_neg_compile_test(neg_refined_trusted_key_kept
+  "constexpr fixy::TrustedRefinementKey::TrustedRefinementKey\\(const fixy::TrustedRefinementKey&\\). is private within this context"
+  "neg_refined_trusted_key_kept\\.cpp:9:[0-9]+: error:")
+fixy_neg_compile_test(neg_refined_trusted_no_key
+  "no matching function for call to .mint_refined_trusted<fixy::positive>\\(int\\)."
+  "candidate expects 2 arguments, 1 provided")
+fixy_neg_compile_test(neg_refined_sealed_trusted_no_key
+  "no matching function for call to .mint_sealed_refined_trusted<fixy::positive>\\(int\\)."
+  "candidate expects 2 arguments, 1 provided")
+fixy_neg_compile_test(neg_refined_sealed_trusted_not_a_key
+  "no matching function for call to .mint_sealed_refined_trusted<fixy::positive>\\(int, int\\)."
+  "cannot convert .0. \\(type .int.\\) to type .fixy::TrustedRefinementKey.")
+
 # The implication relation is transitive, and a chain uses admitted
 # steps only.  An edge declared outside admitted_implications does not
 # extend a chain, and a chain runs one way.

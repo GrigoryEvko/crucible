@@ -5,6 +5,7 @@
 #include <fixy/Refined.h>
 
 int main() {
-    fixy::Bounded<10, 5, int> refused = fixy::mint_refined_trusted<fixy::in_range<10, 5>>(7);
+    fixy::Bounded<10, 5, int> refused =
+        fixy::mint_refined_trusted<fixy::in_range<10, 5>>(fixy::mint_trusted_refinement_key(), 7);
     return refused.value();
 }

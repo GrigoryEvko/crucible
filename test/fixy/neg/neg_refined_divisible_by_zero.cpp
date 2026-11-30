@@ -5,6 +5,7 @@
 #include <fixy/Refined.h>
 
 int main() {
-    fixy::DivisibleByN<0, int> refused = fixy::mint_refined_trusted<fixy::divisible_by<0>>(0);
+    fixy::DivisibleByN<0, int> refused =
+        fixy::mint_refined_trusted<fixy::divisible_by<0>>(fixy::mint_trusted_refinement_key(), 0);
     return refused.value();
 }
