@@ -344,6 +344,11 @@ std::string identifier_text(tree identifier) {
     return identifier != NULL_TREE ? std::string(IDENTIFIER_POINTER(identifier)) : std::string{};
 }
 
+// The name of DECL with no scope.  Each conversion operator gives the one
+// text "operator (conversion)", so an entity does not tell two conversion
+// operators of one class apart, and a ledger row of one of them admits each
+// of them.  A conversion function of a library class is no finding of the
+// quarantine rule (expression.cpp), so no admit row names one.
 std::string simple_name(tree decl) {
     tree name = DECL_NAME(decl);
     if (TREE_CODE(decl) == NAMESPACE_DECL) {
@@ -363,7 +368,8 @@ std::string simple_name(tree decl) {
 
 // The qualified name of a declaration, without template arguments and
 // without inline namespaces: std::__cxx11::basic_string<char> gives
-// std::basic_string.
+// std::basic_string.  The walk stops after 32 parts with no mark, so a name
+// of more scopes loses its outer scopes.
 std::string qualified_name(tree decl) {
     std::vector<std::string> parts;
     tree current = decl;
