@@ -4124,15 +4124,21 @@ foundation_neg_compile_test(neg_core_erased_address_in_static_after_frame
 foundation_neg_compile_test(neg_core_erased_address_in_thread_local_after_frame
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_address"
   "neg_core_erased_address_in_thread_local_after_frame.cpp:[0-9]+:[0-9]+: error")
+# In an optimized build, GCC inlines the assignment of the erased address and
+# reads the same store: -Wdangling-pointer names the address of the local in
+# the static at the class ErasedAddress.  So the last regex also takes that
+# line of the planted store.
 foundation_neg_compile_test(neg_core_erased_address_in_static_reaches_walked_map
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_table"
-  "neg_core_erased_address_in_static_reaches_walked_map.cpp:[0-9]+:[0-9]+: error")
+  "(neg_core_erased_address_in_static_reaches_walked_map\\.cpp:[0-9]+:[0-9]+: error|CallRef\\.h:[0-9]+:[0-9]+: error: storing the address of local variable .table. in .\\{anonymous\\}::kept_table\\.foundation::core::ErasedAddress::address_.)")
 foundation_neg_compile_test(neg_core_erased_address_in_static_opens_second_frame
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_holder"
   "neg_core_erased_address_in_static_opens_second_frame.cpp:[0-9]+:[0-9]+: error")
+# The last regex also takes the line of -Wdangling-pointer of an optimized
+# build for the planted store, as in the fixture of the walked map.
 foundation_neg_compile_test(neg_core_erased_address_in_static_refills_its_box
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_box"
-  "neg_core_erased_address_in_static_refills_its_box.cpp:[0-9]+:[0-9]+: error")
+  "(neg_core_erased_address_in_static_refills_its_box\\.cpp:[0-9]+:[0-9]+: error|CallRef\\.h:[0-9]+:[0-9]+: error: storing the address of local variable .box. in .\\{anonymous\\}::kept_box\\.foundation::core::ErasedAddress::address_.)")
 foundation_neg_compile_test(neg_core_erased_address_in_function_static
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::read_first_seen\\(\\)::kept_first"
   "neg_core_erased_address_in_function_static.cpp:[0-9]+:[0-9]+: error")
@@ -5523,8 +5529,12 @@ target_link_libraries(test_core_oracle PRIVATE fixy)
 foundation_neg_compile_test(neg_core_oracle_check_with_temporary_site
   "use of deleted function .void foundation::core::require_oracle\\(Holds&&, OracleKind, Site&&\\)"
   "a check of an oracle takes no Site that its call builds")
+# A build with the test oracles reads the primary template OracleCellOf<T,
+# IsChecked>, and each other build reads its partial specialization
+# OracleCellOf<T, false>.  The two forms delete the same overload, so the regex
+# takes the two spellings.
 foundation_neg_compile_test(neg_core_oracle_cell_check_with_temporary_site
-  "use of deleted function .void foundation::core::detail::OracleCellOf<T, IsChecked>::require\\(Holds&&, foundation::core::OracleKind, foundation::core::Site&&\\) const"
+  "use of deleted function .void foundation::core::detail::OracleCellOf<T, (IsChecked|false)>::require\\(Holds&&, foundation::core::OracleKind, foundation::core::Site&&\\) const"
   "a check of an oracle takes no Site that its call builds")
 
 # The count of the lends of an owner: the lends nest, and a word of one byte
