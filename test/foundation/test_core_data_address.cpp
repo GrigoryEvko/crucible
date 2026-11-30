@@ -6,6 +6,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Region.h>
 
@@ -48,10 +49,8 @@ using HostData = DataAddress<TestDevice>;
 // the result of body.
 template <class Body>
 auto with_line(Body body) noexcept {
-    alignas(64) auto minted =
-        ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<unsigned char, 64>);
-    auto& [line, line_key] = minted;
-    return line.with_mut(line_key, body);
+    alignas(64) auto line = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<unsigned char, 64>);
+    return line.with_mut(body);
 }
 
 // The address of the byte at an offset, for each offset up to the count.

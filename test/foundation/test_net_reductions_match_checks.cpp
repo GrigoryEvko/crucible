@@ -22,6 +22,7 @@
 #include <foundation/algebra/net/Net.h>
 #include <foundation/algebra/net/Rules.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/core/Scan.h>
 #include <foundation/core/Sort.h>
@@ -172,11 +173,10 @@ template <std::size_t Count, core::ScanKind Kind>
     auto matcher = matcher_of<Count, steps>(graph);
     auto const leaves = symbols_of_leaves<Count>();
     constexpr auto empty_node = static_cast<std::uint32_t>(Count + steps);
-    auto [scratch, scratch_key] = core::mint_keyed_owner(core::fixed_array_owner<Symbol, steps>);
-    auto [out, out_key] = core::mint_keyed_owner(core::fixed_array_owner<Symbol, Count>);
-    bool const is_evaluated = scratch.with_mut(scratch_key, [&out, &out_key, &plan, &leaves, &matcher,
-                                                             empty_node](auto values) noexcept {
-        return out.with_mut(out_key, [&values, &plan, &leaves, &matcher, empty_node](auto written) noexcept {
+    auto scratch = core::mint_keyed(core::fixed_array_owner<Symbol, steps>);
+    auto out = core::mint_keyed(core::fixed_array_owner<Symbol, Count>);
+    bool const is_evaluated = scratch.with_mut([&out, &plan, &leaves, &matcher, empty_node](auto values) noexcept {
+        return out.with_mut([&values, &plan, &leaves, &matcher, empty_node](auto written) noexcept {
             return core::evaluate_scan_plan(
                        core::View<core::TreeStep const>{plan.steps.view()},
                        core::View<core::PlanNode const>{plan.outputs.view()}, core::View<Symbol const>{leaves.view()},
@@ -187,7 +187,8 @@ template <std::size_t Count, core::ScanKind Kind>
     });
     bool is_each_output = is_evaluated;
     std::uint32_t position = 0;
-    for (Symbol const& symbol : out) {
+    for (core::Index<Count> const index : out.indices()) {
+        Symbol const symbol = out.read(index);
         is_each_output = is_each_output && symbol.node == source_of(graph, port_of(empty_node + 1 + position, 0));
         ++position;
     }
@@ -255,20 +256,22 @@ template <std::size_t Count, std::size_t Grain, core::ScanKind Kind>
         sums.set(slot_index(sums, grain), element);
     }
     sums.set(slot_index(sums, grains - 1), Symbol{no_add});
-    auto [carries, carries_key] = core::mint_keyed_owner(core::fixed_array_owner<Symbol, grains>);
-    bool const is_scanned = carries.with_mut(carries_key, [&sums, &combine, empty_node](auto out) noexcept {
+    auto carries = core::mint_keyed(core::fixed_array_owner<Symbol, grains>);
+    bool const is_scanned = carries.with_mut([&sums, &combine, empty_node](auto out) noexcept {
         return core::scan_exclusive(core::View<Symbol const>{sums.view()}, std::move(out), Symbol{empty_node}, combine)
             .is_ok();
     });
-    core::FixedArray<Symbol, Count> const out =
-        core::build_fixed_array<Symbol, Count>([run, &carries, &combine, empty_node](auto written) noexcept {
-            core::View<Symbol const> const carried{carries.view()};
+    core::FixedArray<Symbol, Count> const out = carries.with_view([run, &combine,
+                                                                   empty_node](auto carried_run) noexcept {
+        return core::build_fixed_array<Symbol, Count>([run, carried_run, &combine, empty_node](auto written) noexcept {
+            core::View<Symbol const> const carried{carried_run};
             if constexpr (Kind == core::ScanKind::Inclusive) {
                 core::scan_inclusive_grains<Grain>(run, 0, carried, std::move(written), combine);
             } else {
                 core::scan_exclusive_grains<Grain>(run, 0, carried, std::move(written), Symbol{empty_node}, combine);
             }
         });
+    });
     bool is_each_output = is_scanned;
     std::uint32_t position = 0;
     for (Symbol const& symbol : out) {
@@ -521,11 +524,11 @@ sort_by_net(core::FixedArray<Ticket, Count> const& tickets) noexcept {
 template <std::size_t Count, bool IsCrossed>
 [[nodiscard]] constexpr bool does_sort_follow(core::FixedArray<Ticket, Count> const& tickets) noexcept {
     auto const from_net = sort_by_net<Count, IsCrossed>(tickets);
-    auto [sorted, sorted_key] = core::mint_keyed_owner(core::fixed_array_owner<Ticket, Count>, tickets);
-    sorted.with_mut(sorted_key, [](auto elements) noexcept { core::sort_by_network(std::move(elements), ByKey{}); });
+    auto sorted = core::mint_keyed(core::fixed_array_owner<Ticket, Count>, tickets);
+    sorted.with_mut([](auto elements) noexcept { core::sort_by_network(std::move(elements), ByKey{}); });
     std::size_t position = 0;
-    for (Ticket const& ticket : sorted) {
-        if (!(ticket == slot_at(from_net, position))) return false;
+    for (core::Index<Count> const index : sorted.indices()) {
+        if (!(sorted.read(index) == slot_at(from_net, position))) return false;
         ++position;
     }
     return true;
@@ -596,21 +599,21 @@ template <class T, std::size_t Count, class Less>
 template <class T, std::size_t Count, class Less>
 [[nodiscard]] constexpr core::FixedArray<T, Count> sort_by_either_arm(core::FixedArray<T, Count> elements,
                                                                       Less less) noexcept {
-    auto [sorted, sorted_key] = core::mint_keyed_owner(core::fixed_array_owner<T, Count>);
-    sorted.with_mut(sorted_key, [&elements](auto run) noexcept {
+    auto sorted = core::mint_keyed(core::fixed_array_owner<T, Count>);
+    sorted.with_mut([&elements](auto run) noexcept {
         for (auto const index : elements.indices()) {
             auto element = run.get_mut(index.raw()).expect("an index of the elements is inside the run");
             *element = elements.at(index);
         }
     });
-    auto [scratch, scratch_key] = core::mint_keyed_owner(core::fixed_array_owner<T, Count>);
-    bool const is_sorted = sorted.with_mut(sorted_key, [&scratch, &scratch_key, &less](auto run) noexcept {
-        return scratch.with_mut(scratch_key, [&run, &less](auto spare) noexcept {
+    auto scratch = core::mint_keyed(core::fixed_array_owner<T, Count>);
+    bool const is_sorted = sorted.with_mut([&scratch, &less](auto run) noexcept {
+        return scratch.with_mut([&run, &less](auto spare) noexcept {
             return core::sort_stably(std::move(run), std::move(spare), less).is_ok();
         });
     });
     if (!is_sorted) core::fatal("the scratch of the sort has the count of the run");
-    elements.copy_from(sorted.view());
+    sorted.with_view([&elements](auto run) noexcept { elements.copy_from(run); });
     return elements;
 }
 

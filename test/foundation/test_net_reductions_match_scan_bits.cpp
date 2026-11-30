@@ -9,6 +9,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Scan.h>
 #include <foundation/core/Sort.h>
 #include <foundation/effects/Effect.h>
@@ -93,17 +94,19 @@ template <class T, core::ScanKind Kind>
             T const element = slot_at(heads, grain);
             sums.set(slot_index(sums, grain), element);
         }
-        auto [carries, carries_key] = core::mint_keyed_owner(core::fixed_array_owner<T, 5>);
-        bool is_written = carries.with_mut(carries_key, [&sums](auto out) noexcept {
+        auto carries = core::mint_keyed(core::fixed_array_owner<T, 5>);
+        bool is_written = carries.with_mut([&sums](auto out) noexcept {
             return core::scan_exclusive_sums(core::View<T const>{sums.view()}, std::move(out)).is_ok();
         });
-        core::FixedArray<T, 37> const scanned = core::build_fixed_array<T, 37>([run, &carries](auto out) noexcept {
-            core::View<T const> const carried{carries.view()};
-            if constexpr (Kind == core::ScanKind::Inclusive) {
-                core::scan_inclusive_sum_grains<8>(run, 0, carried, std::move(out));
-            } else {
-                core::scan_exclusive_sum_grains<8>(run, 0, carried, std::move(out));
-            }
+        core::FixedArray<T, 37> const scanned = carries.with_view([run](auto carried_run) noexcept {
+            return core::build_fixed_array<T, 37>([run, carried_run](auto out) noexcept {
+                core::View<T const> const carried{carried_run};
+                if constexpr (Kind == core::ScanKind::Inclusive) {
+                    core::scan_inclusive_sum_grains<8>(run, 0, carried, std::move(out));
+                } else {
+                    core::scan_exclusive_sum_grains<8>(run, 0, carried, std::move(out));
+                }
+            });
         });
         std::size_t position = 0;
         for (T const sum : scanned) {

@@ -138,23 +138,35 @@ void naive_sort(::foundation::core::ViewMut<float, Brand, Extent> values) noexce
     return true;
 }
 
+// True when two holders of floats hold elements of the same bits, through the
+// read door of each.  The two arguments can swap with no change of meaning.
+template <class Left, class Right>
+[[nodiscard]] bool have_same_bits(Left const& left, Right const& right) noexcept {
+    return left.with_view([&right](auto left_run) noexcept {
+        return right.with_view([left_run](auto right_run) noexcept {
+            return same_bits(View<float const>{left_run}, View<float const>{right_run});
+        });
+    });
+}
+
 // The network of N gives the bits of the naive sort, for floats of each
 // class.
 template <std::size_t N>
 void check_network_on_floats(::crucible::test::PhiloxStream& stream) noexcept {
     for (int trial = 0; trial < 64; ++trial) {
-        auto [values, values_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<float, N>);
-        values.with_mut(values_key, [&stream](auto run) noexcept {
+        auto values = ::fixy::mint_keyed(::fixy::fixed_array_owner<float, N>);
+        values.with_mut([&stream](auto run) noexcept {
             for (float& value : run) {
                 value = draw_special_float(stream);
             }
         });
-        auto [expected, expected_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<float, N>);
-        expected.with_mut(expected_key,
-                          [drawn = values.view()](auto run) noexcept { ::fixy::copy(std::move(run), drawn); });
-        expected.with_mut(expected_key, [](auto run) noexcept { naive_sort(std::move(run)); });
-        values.with_mut(values_key, [](auto out) noexcept { ::foundation::core::sort_by_network(std::move(out)); });
-        CRUCIBLE_TEST_ASSERT(kTest, same_bits(View<float const>{values.view()}, View<float const>{expected.view()}));
+        auto expected = ::fixy::mint_keyed(::fixy::fixed_array_owner<float, N>);
+        values.with_view([&expected](auto drawn) noexcept {
+            expected.with_mut([drawn](auto run) noexcept { ::fixy::copy(std::move(run), drawn); });
+        });
+        expected.with_mut([](auto run) noexcept { naive_sort(std::move(run)); });
+        values.with_mut([](auto out) noexcept { ::foundation::core::sort_by_network(std::move(out)); });
+        CRUCIBLE_TEST_ASSERT(kTest, have_same_bits(values, expected));
     }
 }
 
@@ -828,20 +840,21 @@ void test_sort_runs_stay_inside_their_buffers() {
 template <std::size_t N>
 void check_network_patterns(::crucible::test::PhiloxStream& stream) noexcept {
     for (RunPattern const pattern : kRunPatterns) {
-        auto [values, values_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<float, N>);
-        values.with_mut(values_key, [&stream, pattern](auto run) noexcept {
+        auto values = ::fixy::mint_keyed(::fixy::fixed_array_owner<float, N>);
+        values.with_mut([&stream, pattern](auto run) noexcept {
             std::uint32_t position = 0;
             for (float& value : run) {
                 value = pattern_float(pattern, position, static_cast<std::uint32_t>(N), stream);
                 ++position;
             }
         });
-        auto [expected, expected_key] = ::fixy::mint_keyed_owner(::fixy::fixed_array_owner<float, N>);
-        expected.with_mut(expected_key,
-                          [drawn = values.view()](auto run) noexcept { ::fixy::copy(std::move(run), drawn); });
-        expected.with_mut(expected_key, [](auto run) noexcept { naive_sort(std::move(run)); });
-        values.with_mut(values_key, [](auto out) noexcept { ::foundation::core::sort_by_network(std::move(out)); });
-        CRUCIBLE_TEST_ASSERT(kTest, same_bits(View<float const>{values.view()}, View<float const>{expected.view()}));
+        auto expected = ::fixy::mint_keyed(::fixy::fixed_array_owner<float, N>);
+        values.with_view([&expected](auto drawn) noexcept {
+            expected.with_mut([drawn](auto run) noexcept { ::fixy::copy(std::move(run), drawn); });
+        });
+        expected.with_mut([](auto run) noexcept { naive_sort(std::move(run)); });
+        values.with_mut([](auto out) noexcept { ::foundation::core::sort_by_network(std::move(out)); });
+        CRUCIBLE_TEST_ASSERT(kTest, have_same_bits(values, expected));
     }
 }
 

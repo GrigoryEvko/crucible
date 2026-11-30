@@ -4,6 +4,7 @@
 // over the proven indexes of the same array, which is the model.
 
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -53,9 +54,9 @@ void test_reverse_reads_from_the_last_element() {
         --expected;
     }
     CRUCIBLE_TEST_ASSERT(kTest, expected == 0);
-    auto [numbers, numbers_key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 3>,
-                                                                       FixedArray<int, 3>{1, 2, 3});
-    numbers.with_mut(numbers_key, [](auto run) noexcept {
+    auto numbers =
+        ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 3>, FixedArray<int, 3>{1, 2, 3});
+    numbers.with_mut([](auto run) noexcept {
         std::size_t position = run.size();
         for (int const value : run.view().reverse()) {
             --position;
@@ -64,7 +65,9 @@ void test_reverse_reads_from_the_last_element() {
         }
     });
     FixedArray<int, 3> const expected_numbers{10, 20, 30};
-    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(numbers.view(), expected_numbers.view()));
+    bool const is_equal = numbers.with_view(
+        [&expected_numbers](auto run) noexcept { return ::foundation::core::equal(run, expected_numbers.view()); });
+    CRUCIBLE_TEST_ASSERT(kTest, is_equal);
 }
 
 void test_windows_and_chunks_of_an_array() {

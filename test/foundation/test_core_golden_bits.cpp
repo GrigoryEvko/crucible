@@ -401,15 +401,15 @@ struct KeyLess {
 // sort_by_network of N drawn words, and the digest of the sorted words.
 template <std::size_t N>
 [[nodiscard]] std::uint64_t fold_network_sort(std::uint64_t digest, PhiloxStream& stream) noexcept {
-    auto [values, values_key] =
-        ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<std::uint64_t, N>);
-    values.with_mut(values_key, [&stream](auto cells) noexcept {
+    auto values = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::uint64_t, N>);
+    values.with_mut([&stream](auto cells) noexcept {
         for (std::uint64_t& value : cells) {
             value = stream.below(64);
         }
     });
-    values.with_mut(values_key, [](auto out) noexcept { ::foundation::core::sort_by_network(std::move(out)); });
-    return fold_outputs(digest, View<std::uint64_t const>{values.view()});
+    values.with_mut([](auto out) noexcept { ::foundation::core::sort_by_network(std::move(out)); });
+    return values.with_view(
+        [digest](auto run) noexcept { return fold_outputs(digest, View<std::uint64_t const>{run}); });
 }
 
 [[nodiscard]] std::uint64_t digest_network_sorts(std::uint64_t seed) noexcept {

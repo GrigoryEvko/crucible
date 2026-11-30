@@ -24,6 +24,7 @@
 
 #include <foundation/algebra/net/Net.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/core/Scan.h>
@@ -379,18 +380,17 @@ inline constexpr std::size_t scan_steps_of = core::count_scan_plan_steps(Count, 
 
 template <std::size_t Count, core::ScanKind Kind>
 [[nodiscard]] consteval CombinePlan<Count, scan_steps_of<Count, Kind>, Count> scan_combine_plan() noexcept {
-    auto [steps, steps_key] =
-        core::mint_keyed_owner(core::fixed_array_owner<core::TreeStep, scan_steps_of<Count, Kind>>);
-    auto [outputs, outputs_key] = core::mint_keyed_owner(core::fixed_array_owner<core::PlanNode, Count>);
-    bool const is_written = steps.with_mut(steps_key, [&outputs, &outputs_key](auto step_run) noexcept {
-        return outputs.with_mut(outputs_key, [&step_run](auto output_run) noexcept {
+    auto steps = core::mint_keyed(core::fixed_array_owner<core::TreeStep, scan_steps_of<Count, Kind>>);
+    auto outputs = core::mint_keyed(core::fixed_array_owner<core::PlanNode, Count>);
+    bool const is_written = steps.with_mut([&outputs](auto step_run) noexcept {
+        return outputs.with_mut([&step_run](auto output_run) noexcept {
             return core::write_scan_plan(Kind, std::move(step_run), std::move(output_run)).is_ok();
         });
     });
     if (!is_written) core::fatal("the counts of the scan plan agree");
     CombinePlan<Count, scan_steps_of<Count, Kind>, Count> plan{};
-    plan.steps.copy_from(steps.view());
-    plan.outputs.copy_from(outputs.view());
+    steps.with_view([&plan](auto run) noexcept { plan.steps.copy_from(run); });
+    outputs.with_view([&plan](auto run) noexcept { plan.outputs.copy_from(run); });
     return plan;
 }
 

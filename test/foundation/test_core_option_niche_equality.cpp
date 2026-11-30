@@ -25,7 +25,7 @@
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
-#include <foundation/core/KeyedMint.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/PackedWord.h>
 #include <foundation/core/Region.h>
 
@@ -73,9 +73,8 @@ static_assert(!EqualsByBytes<::foundation::core::TextView>);
 // Runs body on the run of a line of 64 bytes, and gives the result of body.
 template <class Body>
 auto with_line(Body body) noexcept {
-    auto minted = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<unsigned char, 64>);
-    auto& [line, line_key] = minted;
-    return line.with_mut(line_key, body);
+    auto line = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<unsigned char, 64>);
+    return line.with_mut(body);
 }
 
 // True when the two objects of one size hold the same bytes: two Options, two

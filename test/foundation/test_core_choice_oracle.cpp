@@ -15,6 +15,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/OneOf.h>
@@ -166,12 +167,11 @@ struct Lane {
 
 void run_option_sequence(std::uint64_t seed) {
     ::crucible::test::PhiloxStream stream{seed};
-    auto [slots, slots_key] =
-        ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<Maybe, kSlots>);
+    auto slots = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<Maybe, kSlots>);
     Lane<MaybeOracle> lane{};
     for (int step = 0; step < kSteps; ++step) {
         Draw const draw = draw_step(stream, 9);
-        slots.with_mut(slots_key, [&lane, draw](auto run) noexcept {
+        slots.with_mut([&lane, draw](auto run) noexcept {
             View<Maybe const, kSlots> const sums = run.view();
             auto writer = run.get_mut(slot_at(draw.target).raw()).expect("the slot is below the count");
             Maybe& target = *writer;
@@ -241,19 +241,19 @@ void run_option_sequence(std::uint64_t seed) {
                     break;
             }
         });
-        lane.expect_agree(slots);
+        slots.with_view([&lane](auto sums) noexcept { lane.expect_agree(sums); });
     }
 }
 
 void run_result_sequence(std::uint64_t seed) {
     ::crucible::test::PhiloxStream stream{seed};
-    auto [slots, slots_key] = ::foundation::core::mint_keyed_owner(
-        ::foundation::core::fixed_array_owner<Outcome, kSlots>,
-        FixedArray<Outcome, kSlots>{Outcome{0u}, Outcome{0u}, Outcome{0u}, Outcome{0u}});
+    auto slots =
+        ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<Outcome, kSlots>,
+                                       FixedArray<Outcome, kSlots>{Outcome{0u}, Outcome{0u}, Outcome{0u}, Outcome{0u}});
     Lane<OutcomeOracle> lane{};
     for (int step = 0; step < kSteps; ++step) {
         Draw const draw = draw_step(stream, 7);
-        slots.with_mut(slots_key, [&lane, draw](auto run) noexcept {
+        slots.with_mut([&lane, draw](auto run) noexcept {
             View<Outcome const, kSlots> const sums = run.view();
             auto writer = run.get_mut(slot_at(draw.target).raw()).expect("the slot is below the count");
             Outcome& target = *writer;
@@ -303,19 +303,19 @@ void run_result_sequence(std::uint64_t seed) {
                 }
             }
         });
-        lane.expect_agree(slots);
+        slots.with_view([&lane](auto sums) noexcept { lane.expect_agree(sums); });
     }
 }
 
 void run_one_of_sequence(std::uint64_t seed) {
     ::crucible::test::PhiloxStream stream{seed};
-    auto [slots, slots_key] = ::foundation::core::mint_keyed_owner(
-        ::foundation::core::fixed_array_owner<Reading, kSlots>,
-        FixedArray<Reading, kSlots>{Reading{0u}, Reading{0u}, Reading{0u}, Reading{0u}});
+    auto slots =
+        ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<Reading, kSlots>,
+                                       FixedArray<Reading, kSlots>{Reading{0u}, Reading{0u}, Reading{0u}, Reading{0u}});
     Lane<ReadingOracle> lane{};
     for (int step = 0; step < kSteps; ++step) {
         Draw const draw = draw_step(stream, 6);
-        slots.with_mut(slots_key, [&lane, draw](auto run) noexcept {
+        slots.with_mut([&lane, draw](auto run) noexcept {
             View<Reading const, kSlots> const sums = run.view();
             auto writer = run.get_mut(slot_at(draw.target).raw()).expect("the slot is below the count");
             Reading& target = *writer;
@@ -361,7 +361,7 @@ void run_one_of_sequence(std::uint64_t seed) {
                 }
             }
         });
-        lane.expect_agree(slots);
+        slots.with_view([&lane](auto sums) noexcept { lane.expect_agree(sums); });
     }
 }
 

@@ -3,6 +3,7 @@
 // loop over the proven indexes of the same array, which is the model.
 
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -66,9 +67,9 @@ void test_float_fold_runs_left_to_right() {
 // read.  get_mut writes each element of a window, and write_each writes each
 // element from the element of a source at the same position.
 void test_writer_writes_what_the_walk_reads() {
-    auto [values, values_key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 5>,
-                                                                     FixedArray<int, 5>{1, 2, 3, 4, 5});
-    values.with_mut(values_key, [](auto run) noexcept {
+    auto values = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 5>,
+                                                 FixedArray<int, 5>{1, 2, 3, 4, 5});
+    values.with_mut([](auto run) noexcept {
         auto middle = ::foundation::core::take_window(std::move(run), 1, 3).expect("three elements fit");
         for (std::size_t position = 0; position < middle.size(); ++position) {
             auto value = middle.get_mut(position).expect("the position is inside the window");
@@ -76,12 +77,14 @@ void test_writer_writes_what_the_walk_reads() {
         }
     });
     FixedArray<int, 5> const expected{1, 20, 30, 40, 5};
-    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(values.view(), expected.view()));
-    int const middle_sum = values.view()
-                               .walk()
-                               .skip(ElementCount{1})
-                               .limit(ElementCount{3})
-                               .fold(0, [](int sum, int const& value) noexcept { return sum + value; });
+    bool const is_equal =
+        values.with_view([&expected](auto run) noexcept { return ::foundation::core::equal(run, expected.view()); });
+    CRUCIBLE_TEST_ASSERT(kTest, is_equal);
+    int const middle_sum = values.with_view([](auto run) noexcept {
+        return run.walk().skip(ElementCount{1}).limit(ElementCount{3}).fold(0, [](int sum, int const& value) noexcept {
+            return sum + value;
+        });
+    });
     CRUCIBLE_TEST_ASSERT(kTest, middle_sum == 90);
     FixedArray<int, 3> const source{7, 8, 9};
     auto const [is_written, target] = ::foundation::core::build_fixed_array<int, 3>([&source](auto run) noexcept {

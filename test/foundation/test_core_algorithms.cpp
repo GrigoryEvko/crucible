@@ -9,6 +9,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/effects/Effect.h>
 
 #include "philox_stream.h"
@@ -232,46 +233,49 @@ void test_is_window_of_agrees_with_offsets() {
 // the answers of the std algorithms.
 void test_view_scans_agree_with_std() {
     ::crucible::test::PhiloxStream stream{0x5CA45CA40000D004u};
-    auto [run, run_key] =
-        ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<std::uint32_t, 64>);
+    auto run = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::uint32_t, 64>);
     auto const is_small = [](std::uint32_t value) noexcept { return value < 2; };
     for (int trial = 0; trial < 2048; ++trial) {
-        run.with_mut(run_key, [&stream](auto elements) noexcept {
+        run.with_mut([&stream](auto elements) noexcept {
             for (std::uint32_t& value : elements) {
                 value = static_cast<std::uint32_t>(stream.below(8));
             }
         });
         std::size_t const size = stream.below(65);
-        auto const window = run.view().window(0, size).expect("the size is at most 64");
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the std algorithms are the model of the scans")
-        std::uint32_t model[64];
-        std::size_t position = 0;
-        for (std::uint32_t const value : run) {
-            model[position] = value;
-            ++position;
-        }
-        std::uint32_t const* const model_first = model;
-        std::uint32_t const* const model_end = model_first + size;
-        std::uint32_t const* const model_three = std::find(model_first, model_end, 3u);
-        std::uint32_t const* const model_small = std::find_if(model_first, model_end, is_small);
-        auto const model_count = static_cast<std::size_t>(std::count_if(model_first, model_end, is_small));
-        bool const is_three_found = model_three != model_end;
-        bool const is_small_found = model_small != model_end;
-        auto const three_position = static_cast<std::size_t>(model_three - model_first);
-        auto const small_position = static_cast<std::size_t>(model_small - model_first);
-        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        auto const found_three = ::foundation::core::find(window, 3u);
-        CRUCIBLE_TEST_ASSERT(kTest, found_three.is_some() == is_three_found);
-        for (std::size_t const found : found_three) {
-            CRUCIBLE_TEST_ASSERT(kTest, found == three_position);
-        }
-        auto const found_small = ::foundation::core::find_if(window, is_small);
-        CRUCIBLE_TEST_ASSERT(kTest, found_small.is_some() == is_small_found);
-        for (std::size_t const found : found_small) {
-            CRUCIBLE_TEST_ASSERT(kTest, found == small_position);
-        }
-        CRUCIBLE_TEST_ASSERT(kTest, window.walk().filter(is_small).count() == model_count);
-        CRUCIBLE_TEST_ASSERT(kTest, window.walk().any_of(is_small) == is_small_found);
+        // The read door of the run lends the elements to the check of a trial.
+        run.with_view([&is_small, size](auto elements) noexcept {
+            auto const window = ::foundation::core::View<std::uint32_t const>{elements}.window(0, size).expect(
+                "the size is at most 64");
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the std algorithms are the model of the scans")
+            std::uint32_t model[64];
+            std::size_t position = 0;
+            for (std::uint32_t const value : elements) {
+                model[position] = value;
+                ++position;
+            }
+            std::uint32_t const* const model_first = model;
+            std::uint32_t const* const model_end = model_first + size;
+            std::uint32_t const* const model_three = std::find(model_first, model_end, 3u);
+            std::uint32_t const* const model_small = std::find_if(model_first, model_end, is_small);
+            auto const model_count = static_cast<std::size_t>(std::count_if(model_first, model_end, is_small));
+            bool const is_three_found = model_three != model_end;
+            bool const is_small_found = model_small != model_end;
+            auto const three_position = static_cast<std::size_t>(model_three - model_first);
+            auto const small_position = static_cast<std::size_t>(model_small - model_first);
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            auto const found_three = ::foundation::core::find(window, 3u);
+            CRUCIBLE_TEST_ASSERT(kTest, found_three.is_some() == is_three_found);
+            for (std::size_t const found : found_three) {
+                CRUCIBLE_TEST_ASSERT(kTest, found == three_position);
+            }
+            auto const found_small = ::foundation::core::find_if(window, is_small);
+            CRUCIBLE_TEST_ASSERT(kTest, found_small.is_some() == is_small_found);
+            for (std::size_t const found : found_small) {
+                CRUCIBLE_TEST_ASSERT(kTest, found == small_position);
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, window.walk().filter(is_small).count() == model_count);
+            CRUCIBLE_TEST_ASSERT(kTest, window.walk().any_of(is_small) == is_small_found);
+        });
     }
 }
 

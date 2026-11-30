@@ -12,6 +12,7 @@
 #include <fixy/check/Check.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/List.h>
@@ -298,10 +299,10 @@ template <class Run, class Expected>
 // ViewMut of a FixedArray has the fixed extent of the array, and it holds one
 // pointer.
 void test_brands_and_shape() {
-    auto [outer, outer_key] =
-        ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 2>, FixedArray<int, 2>{1, 2});
+    auto outer =
+        ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 2>, FixedArray<int, 2>{1, 2});
     HeapArray<int> inner = ::foundation::core::mint_heap_array(allocation(), 2, 3);
-    outer.with_mut(outer_key, [&inner](auto outer_view) noexcept {
+    outer.with_mut([&inner](auto outer_view) noexcept {
         inner = with_mut(std::move(inner), [&outer_view](auto inner_view) noexcept {
             using Outer = std::remove_cvref_t<decltype(outer_view)>;
             using Inner = std::remove_cvref_t<decltype(inner_view)>;
@@ -1026,9 +1027,8 @@ int main() {
     // base.
     int calls = 0;
     auto count_call = [&calls]() noexcept { ++calls; };
-    auto [pair, pair_key] =
-        ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 2>, FixedArray<int, 2>{3, 4});
-    int const pair_total = pair.with_mut(pair_key, [&count_call](auto out) noexcept {
+    auto pair = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 2>, FixedArray<int, 2>{3, 4});
+    int const pair_total = pair.with_mut([&count_call](auto out) noexcept {
         count_call();
         return sum_of(out);
     });

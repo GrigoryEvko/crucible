@@ -3,6 +3,7 @@
 
 #include <foundation/Quarantine.h>
 #include <foundation/core/FixedHeapArray.h>
+#include <foundation/core/Keyed.h>
 
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
@@ -183,15 +184,16 @@ void test_destruction_counts() {
     CRUCIBLE_FATAL_INVARIANT(live_copies == 0);
 }
 
-// A ring of a million records, the shape of the metadata log: a write of a
-// masked slot through the frame door, and a read of it through at().
+// A ring of a million records in a keyed holder, the shape of the metadata
+// log: a write of a masked slot through the frame door, and a read of it
+// through read().
 void test_large_ring() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     constexpr std::size_t kCount = std::size_t{1} << 20;
-    auto [ring, key] = ::foundation::core::mint_keyed_owner(
-        ::foundation::core::fixed_heap_array_owner<std::uint64_t, kCount>, alloc, std::uint64_t{0});
+    auto ring = ::foundation::core::mint_keyed(::foundation::core::fixed_heap_array_owner<std::uint64_t, kCount>, alloc,
+                                               std::uint64_t{0});
     std::uint64_t const slot = (kCount + 5) & (kCount - 1);
-    ring.with_mut(key, [slot](auto run) noexcept {
+    ring.with_mut([slot](auto run) noexcept {
         take_window(std::move(run), slot, 1)
             .match(
                 [](auto one) noexcept {
@@ -201,7 +203,8 @@ void test_large_ring() {
                 },
                 [] noexcept { ::foundation::core::fatal("a masked slot is below the count"); });
     });
-    CRUCIBLE_FATAL_INVARIANT(ring.at(::foundation::core::Index<kCount>::check(5).expect("5 is below the count")) == 9);
+    CRUCIBLE_FATAL_INVARIANT(ring.read(::foundation::core::Index<kCount>::check(5).expect("5 is below the count"))
+                             == 9);
 }
 
 }  // namespace

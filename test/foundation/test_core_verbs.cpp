@@ -5,6 +5,7 @@
 // for inputs of a stream with a fixed seed.
 
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -232,9 +233,9 @@ struct Token final {
 };
 
 void test_swap_of_a_fixed_run() {
-    auto [values, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 4>,
-                                                              FixedArray<int, 4>{1, 2, 3, 4});
-    values.with_mut(key, [](auto run) noexcept {
+    auto values =
+        ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 4>, FixedArray<int, 4>{1, 2, 3, 4});
+    values.with_mut([](auto run) noexcept {
         swap_at(run, index<0>(), index<3>());
         // One index two times keeps the element.
         swap_at(run, index<1>(), index<1>());
@@ -243,7 +244,9 @@ void test_swap_of_a_fixed_run() {
         swap_at(run, third, index<1>());
     });
     FixedArray<int, 4> const reversed{4, 3, 2, 1};
-    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(values.view(), reversed.view()));
+    bool const is_reversed =
+        values.with_view([&reversed](auto run) noexcept { return ::foundation::core::equal(run, reversed.view()); });
+    CRUCIBLE_TEST_ASSERT(kTest, is_reversed);
 
     // An element that only moves keeps its value at one index two times, and
     // the swap makes no move of an element into itself.
@@ -324,9 +327,9 @@ void test_swap_of_a_fixed_run_agrees_with_the_index_model() {
     for (int trial = 0; trial < trial_count / 8; ++trial) {
         Run model;
         fill_with_stream(model, stream);
-        auto [subject, key] =
-            ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<std::uint32_t, run_size>, model);
-        subject.with_mut(key, [&model, &stream](auto run) noexcept {
+        auto subject =
+            ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::uint32_t, run_size>, model);
+        subject.with_mut([&model, &stream](auto run) noexcept {
             for (int step = 0; step < steps_in_a_trial; ++step) {
                 Index<run_size> const first = Index<run_size>::check(stream.below(run_size)).expect("below the size");
                 Index<run_size> const second = Index<run_size>::check(stream.below(run_size)).expect("below the size");
@@ -336,7 +339,9 @@ void test_swap_of_a_fixed_run_agrees_with_the_index_model() {
                 model.set(second, held);
             }
         });
-        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(subject.view(), model.view()));
+        bool const is_modelled =
+            subject.with_view([&model](auto run) noexcept { return ::foundation::core::equal(run, model.view()); });
+        CRUCIBLE_TEST_ASSERT(kTest, is_modelled);
     }
 }
 
@@ -427,14 +432,16 @@ void test_copy_within_of_a_run() {
 
     // A run of a fixed extent takes the same door: the rest of a buffer
     // moves to its front.
-    auto [buffer, key] = ::foundation::core::mint_keyed_owner(::foundation::core::fixed_array_owner<int, 6>,
-                                                              FixedArray<int, 6>{9, 9, 9, 9, 5, 6});
-    buffer.with_mut(key, [](auto run) noexcept {
+    auto buffer = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 6>,
+                                                 FixedArray<int, 6>{9, 9, 9, 9, 5, 6});
+    buffer.with_mut([](auto run) noexcept {
         copy_within(run, read_from(4), ElementCount{2}, write_at(0)).expect("the two windows fit");
         CRUCIBLE_TEST_ASSERT(kTest, copy_within(run, read_from(4), ElementCount{3}, write_at(0)).is_err());
     });
     FixedArray<int, 6> const moved{5, 6, 9, 9, 5, 6};
-    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(buffer.view(), moved.view()));
+    bool const is_moved =
+        buffer.with_view([&moved](auto run) noexcept { return ::foundation::core::equal(run, moved.view()); });
+    CRUCIBLE_TEST_ASSERT(kTest, is_moved);
 }
 
 // The property: after some copies inside a run, the run holds the elements of
