@@ -1,0 +1,20 @@
+# A OneOf holds a value of each type of its pack.  Each return names an object
+# that ends with the frame: a OneOf of a View of a local, with a short pack (24)
+# and with a long pack (29), and the run of an owner in a local OneOf, with a
+# short pack (38) and with a long pack (43).  The walk of the targets and the
+# walk of the parts read each type of a pack, so each one is an error.  The
+# members of a OneOf name its alternatives only at a depth that grows with the
+# pack, and a sum of an owner keeps the owner in bytes, so only the short pack
+# of a View gives its line through the members.
+
+compile packs src/packs.cpp
+flag packs -freflection
+exit packs fail
+finding packs view-escape escaped-borrow src/packs.cpp:24:42 | borrow of the local items
+finding packs view-escape escaped-borrow src/packs.cpp:29:65 | borrow of the local items
+finding packs view-escape escaped-borrow src/packs.cpp:38:25 | borrow of the local one
+finding packs view-escape escaped-borrow src/packs.cpp:43:25 | borrow of the local one
+error packs src/packs.cpp:24 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error packs src/packs.cpp:29 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error packs src/packs.cpp:38 | this function gives back a borrow of the local one, and that object ends with the frame of the function
+error packs src/packs.cpp:43 | this function gives back a borrow of the local one, and that object ends with the frame of the function

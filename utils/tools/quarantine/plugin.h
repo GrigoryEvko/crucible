@@ -3413,6 +3413,32 @@ void visit_owned_arguments(tree type, OwnedPositions owned, Visit visit) {
         }
     }
 }
+
+// Calls VISIT with each type argument of the class TYPE, also each type of a
+// pack.  A pack is a type node of its own (TYPE_ARGUMENT_PACK), and it is no
+// class, so a walk that reads it as one type reads none of its types.
+// Complexity: linear in the template arguments.
+template <typename Visit>
+void visit_type_arguments(tree type, Visit visit) {
+    tree info = CLASSTYPE_TEMPLATE_INFO(type);
+    tree arguments = info != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(TI_ARGS(info)) : NULL_TREE;
+    for (int index = 0; arguments != NULL_TREE && index < TREE_VEC_LENGTH(arguments); ++index) {
+        tree argument = TREE_VEC_ELT(arguments, index);
+        if (argument == NULL_TREE) {
+            continue;
+        }
+        if (TYPE_P(argument) && TREE_CODE(argument) != TYPE_ARGUMENT_PACK) {
+            visit(argument);
+        } else if (TREE_CODE(argument) == TYPE_ARGUMENT_PACK) {
+            tree pack = ARGUMENT_PACK_ARGS(argument);
+            for (int item = 0; item < TREE_VEC_LENGTH(pack); ++item) {
+                if (TREE_VEC_ELT(pack, item) != NULL_TREE && TYPE_P(TREE_VEC_ELT(pack, item))) {
+                    visit(TREE_VEC_ELT(pack, item));
+                }
+            }
+        }
+    }
+}
 bool function_carries_base_annotation(tree function, tree name, tree space);
 bool is_std_move_cast(tree function);
 bool is_std_as_const(tree function);

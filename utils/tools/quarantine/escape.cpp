@@ -409,8 +409,6 @@ void add_borrow_targets(tree type, std::vector<tree>& out, int depth) {
         out.push_back(NULL_TREE);
         return;
     }
-    tree info = CLASSTYPE_TEMPLATE_INFO(type);
-    tree arguments = info != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(TI_ARGS(info)) : NULL_TREE;
     bool const is_borrow = carries_mark(type, escape_names.refers) || carries_mark(type, escape_names.refers_unique)
                         || carries_mark(type, escape_names.refers_deep);
     if (is_borrow) {
@@ -420,12 +418,7 @@ void add_borrow_targets(tree type, std::vector<tree>& out, int depth) {
         }
         return;
     }
-    for (int index = 0; arguments != NULL_TREE && index < TREE_VEC_LENGTH(arguments); ++index) {
-        tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument != NULL_TREE && TYPE_P(argument)) {
-            add_borrow_targets(argument, out, depth + 1);
-        }
-    }
+    visit_type_arguments(type, [&](tree argument) { add_borrow_targets(argument, out, depth + 1); });
     // The field of a base is artificial, so the walk reads each base through the
     // binfo of the class, as a cursor on a common core holds its borrow there.
     tree binfo = TYPE_BINFO(type);
@@ -467,14 +460,13 @@ bool reaches_part(tree whole, tree part, int depth, OutsideRuns runs) {
         return false;
     }
     tree const outside_core = runs == OutsideRuns::read ? outside_run_core(whole) : NULL_TREE;
-    tree info = CLASSTYPE_TEMPLATE_INFO(whole);
-    tree arguments =
-        info != NULL_TREE && outside_core == NULL_TREE ? INNERMOST_TEMPLATE_ARGS(TI_ARGS(info)) : NULL_TREE;
-    for (int index = 0; arguments != NULL_TREE && index < TREE_VEC_LENGTH(arguments); ++index) {
-        tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument != NULL_TREE && TYPE_P(argument) && reaches_part(argument, part, depth + 1, runs)) {
-            return true;
-        }
+    bool is_held = false;
+    if (outside_core == NULL_TREE) {
+        visit_type_arguments(
+            whole, [&](tree argument) { is_held = is_held || reaches_part(argument, part, depth + 1, runs); });
+    }
+    if (is_held) {
+        return true;
     }
     tree binfo = TYPE_BINFO(whole);
     for (unsigned index = 0; binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
@@ -1427,19 +1419,12 @@ ReachAnswers unstatic_borrow_classes;
 // as a template argument (the statics).
 bool names_static_brand(tree type) {
     static tree const brand = get_identifier("StaticStorageBrand");
-    tree info = CLASSTYPE_TEMPLATE_INFO(type);
-    tree arguments = info != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(TI_ARGS(info)) : NULL_TREE;
-    for (int index = 0; arguments != NULL_TREE && index < TREE_VEC_LENGTH(arguments); ++index) {
-        tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument == NULL_TREE || !TYPE_P(argument) || !CLASS_TYPE_P(argument)) {
-            continue;
-        }
-        tree main = TYPE_MAIN_VARIANT(argument);
-        if (TYPE_IDENTIFIER(main) == brand && is_of_base_namespace(main)) {
-            return true;
-        }
-    }
-    return false;
+    bool is_named = false;
+    visit_type_arguments(type, [&](tree argument) {
+        tree main = CLASS_TYPE_P(argument) ? TYPE_MAIN_VARIANT(argument) : NULL_TREE;
+        is_named = is_named || (main != NULL_TREE && TYPE_IDENTIFIER(main) == brand && is_of_base_namespace(main));
+    });
+    return is_named;
 }
 
 // True when TYPE holds a borrow type of the base whose template arguments

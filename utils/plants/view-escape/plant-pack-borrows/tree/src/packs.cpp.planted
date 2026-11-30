@@ -1,0 +1,46 @@
+// A class template with a pack of type arguments, such as a OneOf, holds a
+// borrow or an owner of each type of its pack.  Each return of a borrow of a
+// local through such a class is a finding of the rule view-escape.  The short
+// OneOf of a View names the local through the members of the OneOf too.
+#include <foundation/core/List.h>
+#include <foundation/core/OneOf.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<int, 4>;
+using Run = fc::View<int const>;
+
+template <class... Alternatives>
+fc::OneOf<Alternatives...> one_of(Run run) noexcept {
+    return fc::OneOf<Alternatives...>{run};
+}
+
+// The OneOf holds the View as its last alternative.
+fc::OneOf<char, Run> short_one_of_a_local() noexcept {
+    Items const items{};
+    return one_of<char, Run>(items.view());
+}
+
+fc::OneOf<char, short, long, unsigned, Run> long_one_of_a_local() noexcept {
+    Items const items{};
+    return one_of<char, short, long, unsigned, Run>(items.view());
+}
+
+// A door that reads the run of an owner in a OneOf.
+Run first_run(fc::OneOf<char, Items> const& one) noexcept;
+Run first_run(fc::OneOf<char, short, long, unsigned, Items> const& one) noexcept;
+
+Run run_of_a_short_local_one_of() noexcept {
+    fc::OneOf<char, Items> const one{Items{}};
+    return first_run(one);
+}
+
+Run run_of_a_long_local_one_of() noexcept {
+    fc::OneOf<char, short, long, unsigned, Items> const one{Items{}};
+    return first_run(one);
+}
+
+}  // namespace planted

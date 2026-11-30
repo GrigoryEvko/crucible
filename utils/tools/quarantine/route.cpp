@@ -215,29 +215,6 @@ bool visit_owner_arguments(tree type, Visit visit) {
     return true;
 }
 
-// Calls VISIT with each type argument of the class TYPE, also in a pack.
-template <typename Visit>
-void visit_type_arguments(tree type, Visit visit) {
-    tree info = CLASSTYPE_TEMPLATE_INFO(type);
-    tree arguments = info != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(TI_ARGS(info)) : NULL_TREE;
-    for (int index = 0; arguments != NULL_TREE && index < TREE_VEC_LENGTH(arguments); ++index) {
-        tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument == NULL_TREE) {
-            continue;
-        }
-        if (TYPE_P(argument) && TREE_CODE(argument) != TYPE_ARGUMENT_PACK) {
-            visit(argument);
-        } else if (TREE_CODE(argument) == TYPE_ARGUMENT_PACK) {
-            tree pack = ARGUMENT_PACK_ARGS(argument);
-            for (int item = 0; item < TREE_VEC_LENGTH(pack); ++item) {
-                if (TREE_VEC_ELT(pack, item) != NULL_TREE && TYPE_P(TREE_VEC_ELT(pack, item))) {
-                    visit(TREE_VEC_ELT(pack, item));
-                }
-            }
-        }
-    }
-}
-
 template <typename Visit>
 void visit_fields(tree type, Visit visit) {
     for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {

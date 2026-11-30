@@ -1,0 +1,48 @@
+// No object of static storage holds a borrow that can name an object that
+// ends, and no return names an object that ends with the frame, and no line
+// names the rule view-escape.  A borrow class whose pack names the brand of
+// static storage names an object of static storage, as a Ref of that brand
+// does (37 and 38).  A OneOf of a View of a parameter by a marked reference
+// names an object of the caller (43).
+#include <foundation/Platform.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/List.h>
+#include <foundation/core/OneOf.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+template <class Target, class... Tags>
+class[[= ::foundation::transfer::refers{}]] Tagged {
+public:
+    explicit constexpr Tagged(Target& target) noexcept : target_{target} {}
+
+private:
+    Target& target_;
+};
+
+template <class Target, class Tag>
+class[[= ::foundation::transfer::refers{}]] Single {
+public:
+    explicit constexpr Single(Target& target) noexcept : target_{target} {}
+
+private:
+    Target& target_;
+};
+
+constexpr int kValue = 7;
+constinit Single<int const, fc::StaticStorageBrand> single{kValue};
+constinit Tagged<int const, fc::StaticStorageBrand> tagged{kValue};
+
+using Items = fc::FixedList<int, 4>;
+using Run = fc::View<int const>;
+
+fc::OneOf<char, short, long, unsigned, Run> one_of_a_reference(Items const& items CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return fc::OneOf<char, short, long, unsigned, Run>{items.view()};
+}
+fc::OneOf<char, short, long, unsigned, Run> one_of_a_reference(Items&&) = delete("the twin");
+
+}  // namespace planted

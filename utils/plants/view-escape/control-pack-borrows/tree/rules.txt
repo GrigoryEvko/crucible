@@ -1,0 +1,9 @@
+# The rule table of the control control-pack-borrows of the rule view-escape.
+# The unit of src/ is quarantined.  The headers of the repository are outside
+# the root of the plant, so the table admits the names of the base that the
+# planted code uses.
+
+admit foundation::core | the owners, the OneOf, the Ref and the View whose borrows the planted code holds
+admit foundation::transfer | the mark refers of the planted borrow classes
+
+quarantine src/
