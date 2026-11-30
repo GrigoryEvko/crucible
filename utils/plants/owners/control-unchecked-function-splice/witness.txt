@@ -1,0 +1,18 @@
+# A function finds the function current by a walk of the public members of
+# the access class, and a second function calls it through a splice.  The
+# splice of a function other than unchecked is no use, and the walk under the
+# checked context is no walked return.
+
+compile splice src/splice.cpp stage=c
+flag splice -freflection
+exit splice pass
+judge splice
+finding splice quarantine std-entity src/splice.cpp:16:99 | __gnu_cxx::__normal_iterator
+finding splice quarantine std-entity src/splice.cpp:16:99 | __gnu_cxx::__normal_iterator::operator*
+finding splice quarantine std-entity src/splice.cpp:16:99 | __gnu_cxx::__normal_iterator::operator++
+finding splice quarantine std-entity src/splice.cpp:16:99 | __gnu_cxx::operator==
+finding splice quarantine std-entity src/splice.cpp:16:99 | std::vector
+finding splice quarantine std-entity src/splice.cpp:16:99 | std::vector::begin
+finding splice quarantine std-entity src/splice.cpp:16:99 | std::vector::end
+finding splice quarantine std-entity src/splice.cpp:17:86 | std::operator==
+finding splice quarantine std-entity src/splice.cpp:25:85 | std::vector::operator[]

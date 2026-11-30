@@ -1741,11 +1741,17 @@ inline bool is_unchecked_user(tree function) {
                                : name_rules.unchecked_users_without_slot.count(uid) != 0;
 }
 
+// True when DECL is the unchecked function of the row of the kind
+// unchecked-use.  A declaration with a different name costs one compare.
+bool is_unchecked_function(tree decl) {
+    return decl != NULL_TREE && name_rules.unchecked_row != nullptr && DECL_NAME(decl) != NULL_TREE
+        && DECL_NAME(decl) == name_rules.unchecked_name && qualified_name(decl) == name_rules.unchecked_row->entity;
+}
+
 // The mark of the walked return for a declaration that the body of the current
 // function names: the unchecked function.
 void note_walk_marks(tree decl) {
-    if (DECL_NAME(decl) == name_rules.unchecked_name && name_rules.unchecked_row != nullptr
-        && current_function_decl != NULL_TREE && qualified_name(decl) == name_rules.unchecked_row->entity) {
+    if (current_function_decl != NULL_TREE && is_unchecked_function(decl)) {
         mark_unchecked(current_function_decl);
     }
 }
@@ -1902,8 +1908,7 @@ Held named_head(tree decl) {
 unsigned char verdict_of(tree decl) {
     build_name_rules();
     tree name = DECL_NAME(decl);
-    if (name != NULL_TREE && name == name_rules.unchecked_name && name_rules.unchecked_row != nullptr
-        && qualified_name(decl) == name_rules.unchecked_row->entity) {
+    if (is_unchecked_function(decl)) {
         return kVerdictUnchecked;
     }
     // named_head gives a row only for an alias, for a declaration with the
@@ -3237,8 +3242,7 @@ void judge_accessed_member(tree member, tree object_type, location_t location) {
         return;
     }
     note_walk_marks(member);
-    if (name_rules.unchecked_row != nullptr && DECL_NAME(member) == name_rules.unchecked_name
-        && qualified_name(member) == name_rules.unchecked_row->entity) {
+    if (is_unchecked_function(member)) {
         record_named(Kind::unchecked_use, name_rules.unchecked_row, name_rules.unchecked_row->entity, location,
                      current_function_decl, is_late_event());
         return;
@@ -3336,8 +3340,11 @@ void note_reflection_name(const plugin_reflection_data& data) {
 }
 
 // A reflection and a splice: the names of the folded names, a reflection of
-// the access class or of a namespace that holds it, and a splice that
-// designates a member of an object.
+// the access class or of a namespace that holds it, a splice that designates a
+// member of an object, and a splice of the unchecked function.  A walk of the
+// public members of the access class finds the unchecked function, and a
+// reflection of the class can come from type_of or parent_of with no
+// reflect-expression of the class, so the splice is a use of its own.
 void on_reflection(void* gcc_data, void*) {
     const auto* data = static_cast<const plugin_reflection_data*>(gcc_data);
     if (data == nullptr) {
@@ -3356,6 +3363,11 @@ void on_reflection(void* gcc_data, void*) {
         if (is_object_member(data->entity)) {
             record_named(Kind::member_splice, name_rules.unchecked_row, kSpliceShape, data->location,
                          current_function_decl, is_late);
+        }
+        if (tree spliced = named_decl(data->entity); is_unchecked_function(spliced)) {
+            note_walk_marks(spliced);
+            record_named(Kind::unchecked_use, name_rules.unchecked_row, name_rules.unchecked_row->entity,
+                         data->location, current_function_decl, is_late);
         }
         return;
     }

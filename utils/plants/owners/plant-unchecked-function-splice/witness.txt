@@ -1,0 +1,22 @@
+# A function finds the unchecked function by a walk of the public members of
+# the access class, which parent_of gives with no reflect-expression of the
+# class.  A second function calls the found function through a splice, walks
+# the private members of a class under the context that it gives, and gives
+# its caller one of them.  The splice is a use of the unchecked function, and
+# the second function is a walked return.
+
+compile splice src/splice.cpp stage=c
+flag splice -freflection
+exit splice pass
+judge splice
+finding splice quarantine std-entity src/splice.cpp:17:99 | __gnu_cxx::__normal_iterator
+finding splice quarantine std-entity src/splice.cpp:17:99 | __gnu_cxx::__normal_iterator::operator*
+finding splice quarantine std-entity src/splice.cpp:17:99 | __gnu_cxx::__normal_iterator::operator++
+finding splice quarantine std-entity src/splice.cpp:17:99 | __gnu_cxx::operator==
+finding splice quarantine std-entity src/splice.cpp:17:99 | std::vector
+finding splice quarantine std-entity src/splice.cpp:17:99 | std::vector::begin
+finding splice quarantine std-entity src/splice.cpp:17:99 | std::vector::end
+finding splice quarantine std-entity src/splice.cpp:18:86 | std::operator==
+finding splice owners walked-return src/splice.cpp:25:27 | planted::private_member_through_splice(): walked return
+finding splice owners unchecked-use src/splice.cpp:26:80 | planted::private_member_through_splice(): std::meta::access_context::unchecked
+finding splice quarantine std-entity src/splice.cpp:26:87 | std::vector::operator[]

@@ -1,0 +1,32 @@
+// A quarantined unit that finds the unchecked function by a walk of the public
+// members of the access class, with no reflect-expression of the class, and
+// calls it through a splice.  No name of the unit names unchecked.  A
+// constant shows that the walk under the spliced context gives a private
+// member.
+#include <meta>
+
+namespace planted {
+
+class Proof {
+    int count = 0;
+};
+
+consteval std::meta::info unchecked_function() {
+    auto context = std::meta::access_context::current();
+    for (std::meta::info member :
+         std::meta::members_of(std::meta::parent_of(^^std::meta::access_context::current), context)) {
+        if (std::meta::has_identifier(member) && std::meta::identifier_of(member) == "unchecked") {
+            return member;
+        }
+    }
+    return std::meta::info{};
+}
+
+consteval std::meta::info private_member_through_splice() {
+    return std::meta::nonstatic_data_members_of(^^Proof, [:unchecked_function():]())[0];
+}
+
+constexpr std::meta::info splice_found = private_member_through_splice();
+static_assert(std::meta::identifier_of(splice_found) == "count");
+
+}  // namespace planted

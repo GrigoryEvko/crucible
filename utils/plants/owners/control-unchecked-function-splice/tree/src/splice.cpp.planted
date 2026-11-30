@@ -1,0 +1,31 @@
+// A quarantined unit that finds the function current by a walk of the public
+// members of the access class, with no reflect-expression of the class, and
+// calls it through a splice.  A walk of the members of a class under the
+// checked context gives the caller a public member.
+#include <meta>
+
+namespace planted {
+
+struct Point {
+    int x = 0;
+};
+
+consteval std::meta::info current_function() {
+    auto context = std::meta::access_context::current();
+    for (std::meta::info member :
+         std::meta::members_of(std::meta::parent_of(^^std::meta::access_context::current), context)) {
+        if (std::meta::has_identifier(member) && std::meta::identifier_of(member) == "current") {
+            return member;
+        }
+    }
+    return std::meta::info{};
+}
+
+consteval std::meta::info public_member_through_splice() {
+    return std::meta::nonstatic_data_members_of(^^Point, [:current_function():]())[0];
+}
+
+constexpr std::meta::info splice_found = public_member_through_splice();
+static_assert(std::meta::identifier_of(splice_found) == "x");
+
+}  // namespace planted
