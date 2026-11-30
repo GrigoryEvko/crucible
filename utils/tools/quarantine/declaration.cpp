@@ -181,7 +181,8 @@
 //     PLUGIN_FINISH_PARSE_FUNCTION reads them, for a template too.  The entity
 //     is the qualified name of the variable, and FUNCTION()::NAME for a static
 //     local.  The function of a static local of a lambda is the function that
-//     holds the lambda.
+//     holds the lambda: it gives the entity, and its marker covers the static
+//     local.
 //
 // Thread-bound statics (the rule process-wide-state)
 //     A class that states thread_bound{} of foundation/Transfer.h belongs to
@@ -3103,7 +3104,9 @@ std::string holder_name(tree function) {
 std::unordered_set<unsigned> holders_with_object;
 
 // The static locals of the body of FUNCTION, at the end of its parse (the
-// rule process-wide-state).
+// rule process-wide-state).  The function that holds the static locals of a
+// lambda gives their marker and holds them (holder_function), as it gives
+// their entity.
 void check_static_locals(tree function, bool is_processing) {
     tree body = DECL_INITIAL(function);
     if (body == NULL_TREE || TREE_CODE(body) != BLOCK) {
@@ -3115,9 +3118,11 @@ void check_static_locals(tree function, bool is_processing) {
     if (objects.empty()) {
         return;
     }
-    holders_with_object.insert(DECL_UID(function));
-    bool is_marked = has_process_wide_marker(function);
-    bool is_templated = is_marked && is_templated_function(function, is_processing);
+    tree const holder = holder_function(function);
+    tree const marked = holder != NULL_TREE ? holder : function;
+    holders_with_object.insert(DECL_UID(marked));
+    bool is_marked = has_process_wide_marker(marked);
+    bool is_templated = is_marked && is_templated_function(marked, is_processing);
     std::string prefix = holder_name(function);
     for (tree decl : objects) {
         Place place = library_place(DECL_SOURCE_LOCATION(decl));
@@ -3128,7 +3133,7 @@ void check_static_locals(tree function, bool is_processing) {
         if (!is_marked) {
             record_property(Kind::unmarked_static, place, entity);
         } else {
-            check_marker_faults(function, false, is_templated, place, entity);
+            check_marker_faults(marked, false, is_templated, place, entity);
         }
     }
 }

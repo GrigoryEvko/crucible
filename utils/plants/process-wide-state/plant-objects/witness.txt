@@ -4,8 +4,10 @@
 # template, a static data member and its out-of-class definition, and a
 # variable that one unit declares through a macro.  A marker in a template,
 # a marker with internal linkage, a marker on a function that is not inline
-# and a marker that holds no object are findings too.  In the mode error each
-# finding is an error.
+# and a marker that holds no object are findings too.  The marker of a
+# function covers the static local of its lambda, so a marker on a function
+# that is not inline gives its finding at that static local too.  In the mode
+# error each finding is an error.
 compile report src/wide.cpp
 flag report -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Wide.h
 exit report pass
@@ -17,6 +19,7 @@ finding report process-wide-state unmarked-static include/fixy/Wide.h:42:20 | pl
 finding report process-wide-state marker-in-template include/fixy/Wide.h:47:20 | plant::Holder::marked_record()::instance
 finding report process-wide-state marker-in-template include/fixy/Wide.h:61:20 | plant::Plain::marked_member_template()::instance
 finding report process-wide-state marker-not-inline src/wide.cpp:8:16 | plant::not_inline_function()::instance
+finding report process-wide-state marker-not-inline src/wide.cpp:15:20 | plant::not_inline_lambda_holder()::in_lambda
 finding report process-wide-state unmarked-static include/fixy/Wide.h:76:1 | plant::macro_counter
 finding report process-wide-state marker-without-object include/fixy/Wide.h:73:40 | plant::marked_constant
 finding report process-wide-state marker-without-object include/fixy/Wide.h:72:34 | plant::nothing_held()
@@ -41,6 +44,7 @@ error error include/fixy/Wide.h:42 | quarantine: unmarked-static plant::Holder::
 error error include/fixy/Wide.h:47 | quarantine: marker-in-template plant::Holder::marked_record()::instance;
 error error include/fixy/Wide.h:61 | quarantine: marker-in-template plant::Plain::marked_member_template()::instance;
 error error src/wide.cpp:8 | quarantine: marker-not-inline plant::not_inline_function()::instance;
+error error src/wide.cpp:15 | quarantine: marker-not-inline plant::not_inline_lambda_holder()::in_lambda;
 error error include/fixy/Wide.h:76 | quarantine: unmarked-static plant::macro_counter;
 error error include/fixy/Wide.h:73 | quarantine: marker-without-object plant::marked_constant;
 error error include/fixy/Wide.h:72 | quarantine: marker-without-object plant::nothing_held();

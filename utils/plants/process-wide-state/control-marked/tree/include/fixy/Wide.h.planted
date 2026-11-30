@@ -23,6 +23,13 @@ CRUCIBLE_PROCESS_WIDE inline int marked_function() {
     return ++instance + automatic;
 }
 
+CRUCIBLE_PROCESS_WIDE inline int marked_lambda_holder() {
+    return [] {
+        static int in_lambda = 0;
+        return ++in_lambda;
+    }();
+}
+
 struct Plain {
     CRUCIBLE_PROCESS_WIDE static inline int marked_member = 0;
     static constexpr int member_constant = 0;

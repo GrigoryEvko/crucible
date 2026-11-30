@@ -1,3 +1,5 @@
 #include <fixy/Wide.h>
 
-int use_control() { return control::marked_function() + control::Plain::local_holder(); }
+int use_control() {
+    return control::marked_function() + control::marked_lambda_holder() + control::Plain::local_holder();
+}

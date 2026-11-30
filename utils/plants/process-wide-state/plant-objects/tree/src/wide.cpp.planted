@@ -9,6 +9,14 @@ CRUCIBLE_PROCESS_WIDE int not_inline_function() {
     return ++instance;
 }
 
+// The marker of the function covers the static local of its lambda.
+CRUCIBLE_PROCESS_WIDE int not_inline_lambda_holder() {
+    return [] {
+        static int in_lambda = 0;
+        return ++in_lambda;
+    }();
+}
+
 }  // namespace plant
 
 int use_plant() { return plant::unmarked_template_function<int>() + plant::Holder<int>::unmarked_record(); }
