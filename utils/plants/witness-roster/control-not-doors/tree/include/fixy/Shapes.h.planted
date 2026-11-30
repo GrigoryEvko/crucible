@@ -50,4 +50,16 @@ class Rostered {
     friend Rostered mint_rostered();
 };
 
+// A static function that returns a Result of a nested class, and one that
+// returns a Result of a pointer to the class.
+template <class T, class E>
+class Result {};
+struct NestedOutcome {
+    struct Inner {};
+    static Result<NestedOutcome::Inner, int> make() noexcept;
+};
+struct PointerOutcome {
+    static Result<PointerOutcome*, int> make() noexcept;
+};
+
 }  // namespace control

@@ -12,7 +12,7 @@ Rule
       unrostered-witness   a class with a door shape and no witness row
     The door shapes are a mint_ friend, a passkey class and a constructor
     that takes a passkey first.  A static factory that returns
-    `expected<CLASS, ...>` is a door shape too.  A named friend function and
+    `Result<CLASS, ...>` or `expected<CLASS, ...>` is a door shape too.  A named friend function and
     a friend type are door shapes only with a closed constructor.  The rule
     reads the lines in the scope of its row of utils/registry.txt.
 

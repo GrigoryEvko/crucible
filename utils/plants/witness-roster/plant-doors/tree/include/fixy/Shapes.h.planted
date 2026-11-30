@@ -109,4 +109,15 @@ class SelectedArm {
 #endif
 PLANT_DOOR_CLASS(MacroDoor)
 
+// A static factory that returns a Result of the class, and one that returns
+// the Result inside a different template.
+template <class T, class E>
+class Result {};
+struct ResultFactory {
+    static Result<ResultFactory, int> open(int) noexcept;
+};
+struct WrappedResultFactory {
+    static Option<Result<WrappedResultFactory, int>> open() noexcept;
+};
+
 }  // namespace plant

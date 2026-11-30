@@ -4,9 +4,10 @@
 # passkey constructor, a static factory that returns expected of the class,
 # also inside a different template, a type friend and a named friend function
 # with a private constructor, a nested class, a class template, a local class,
-# a class in an arm that the unit selects and a class that a macro writes.  In
-# the mode error each finding is an error, and the module of the rule judges
-# each line.
+# a class in an arm that the unit selects, a class that a macro writes, and a
+# static factory that returns a Result of the class, also inside a different
+# template.  In the mode error each finding is an error, and the module of the
+# rule judges each line.
 compile report doors.cpp
 flag report -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Shapes.h
 exit report pass
@@ -27,6 +28,8 @@ finding report witness-roster unrostered-witness include/fixy/Shapes.h:90:7 | pl
 finding report witness-roster unrostered-witness include/fixy/Shapes.h:98:11 | plant::Local
 finding report witness-roster unrostered-witness include/fixy/Shapes.h:106:7 | plant::SelectedArm
 finding report witness-roster unrostered-witness include/fixy/Shapes.h:110:1 | plant::MacroDoor
+finding report witness-roster unrostered-witness include/fixy/Shapes.h:116:8 | plant::ResultFactory
+finding report witness-roster unrostered-witness include/fixy/Shapes.h:119:8 | plant::WrappedResultFactory
 judge report
 compile error doors.cpp mode=error findings=report errors=report
 flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Shapes.h

@@ -312,8 +312,8 @@
 //       - the first parameter of a constructor has a passkey type, which is
 //         not the class: lowercase letters and underscores that end with
 //         _key, or letters and underscores that end with Key
-//       - a static member function returns expected<CLASS, ...>, also as a
-//         template argument of its return type
+//       - a static member function returns Result<CLASS, ...> or
+//         expected<CLASS, ...>, also as a template argument of its return type
 //     A weak shape makes a door only with a closed constructor: a private or
 //     protected constructor that the code declares, which is no copy, no move
 //     and not deleted.  The weak shapes:
@@ -2264,11 +2264,12 @@ std::string spelled_type_name(tree type) {
     return {};
 }
 
-// True when TYPE holds expected<OWNER, ...>: the type itself, the type that a
-// pointer, a reference or an array holds, or a template argument of a class.
-// The first argument of expected names OWNER, or a class with its NAME, and it
-// is no pointer and no reference.  Complexity: O(nodes of the type).
-bool holds_expected_of(tree type, tree owner, const std::string& name, int depth) {
+// True when TYPE holds Result<OWNER, ...> or expected<OWNER, ...>: the type
+// itself, the type that a pointer, a reference or an array holds, or a template
+// argument of a class.  The first argument names OWNER, or a class with its
+// NAME, and it is no pointer and no reference.  Complexity: O(nodes of the
+// type).
+bool holds_result_of(tree type, tree owner, const std::string& name, int depth) {
     if (type == NULL_TREE || depth > kTypeDepth) {
         return false;
     }
@@ -2276,7 +2277,7 @@ bool holds_expected_of(tree type, tree owner, const std::string& name, int depth
         case POINTER_TYPE:
         case REFERENCE_TYPE:
         case ARRAY_TYPE:
-            return holds_expected_of(TREE_TYPE(type), owner, name, depth + 1);
+            return holds_result_of(TREE_TYPE(type), owner, name, depth + 1);
         case RECORD_TYPE:
         case UNION_TYPE:
             break;
@@ -2290,7 +2291,8 @@ bool holds_expected_of(tree type, tree owner, const std::string& name, int depth
     }
     tree arguments = INNERMOST_TEMPLATE_ARGS(TI_ARGS(info));
     int count = arguments != NULL_TREE ? TREE_VEC_LENGTH(arguments) : 0;
-    if (count > 0 && identifier_text(DECL_NAME(TI_TEMPLATE(info))) == "expected") {
+    std::string const template_name = identifier_text(DECL_NAME(TI_TEMPLATE(info)));
+    if (count > 0 && (template_name == "Result" || template_name == "expected")) {
         tree first = TREE_VEC_ELT(arguments, 0);
         if (first != NULL_TREE && TYPE_P(first) && !INDIRECT_TYPE_P(first)
             && (TYPE_MAIN_VARIANT(first) == owner || spelled_type_name(first) == name)) {
@@ -2299,7 +2301,7 @@ bool holds_expected_of(tree type, tree owner, const std::string& name, int depth
     }
     for (int index = 0; index < count; ++index) {
         tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument != NULL_TREE && TYPE_P(argument) && holds_expected_of(argument, owner, name, depth + 1)) {
+        if (argument != NULL_TREE && TYPE_P(argument) && holds_result_of(argument, owner, name, depth + 1)) {
             return true;
         }
     }
@@ -2350,7 +2352,7 @@ DoorShapes door_shapes(tree main_type, const std::string& name) {
         if (DECL_CONSTRUCTOR_P(function)) {
             read_constructor(function, member, name, shapes);
         } else if (DECL_STATIC_FUNCTION_P(function) && !DECL_ARTIFICIAL(function)
-                   && holds_expected_of(TREE_TYPE(TREE_TYPE(function)), main_type, name, 0)) {
+                   && holds_result_of(TREE_TYPE(TREE_TYPE(function)), main_type, name, 0)) {
             shapes.is_strong = true;
         }
     }
