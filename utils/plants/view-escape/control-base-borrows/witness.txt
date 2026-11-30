@@ -1,0 +1,10 @@
+# Each class holds its borrow in a base class.  No return and no store names an
+# object that ends with the frame, and no line names the rule view-escape: a
+# read of a cursor, a cursor, a loop variable, a store of a cursor and a Record
+# of a borrow of a parameter by a marked reference.  The plant
+# plant-base-borrows refuses the same shapes of a local and of a parameter by
+# value.
+
+compile bases src/bases.cpp
+flag bases -freflection
+exit bases pass

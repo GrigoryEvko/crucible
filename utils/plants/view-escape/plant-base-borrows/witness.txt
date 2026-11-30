@@ -1,0 +1,46 @@
+# Each class of the unit bases holds its borrow in a base class, as a cursor
+# on a common core does.  Each return names an object that ends with the frame:
+# a read of a cursor of a parameter by value (63) and of a local (69), a cursor
+# of a parameter by value (72), a walk of a local (76), and the loop variable
+# of a walk of a parameter by value (81).  A store of a cursor of a local (88)
+# is a stored-borrow.  A Record of a View of a local (99) holds the View in a
+# base class too.  The walk of the borrow targets reads each base, so each one
+# is an error.  The unit members holds the same borrows as members, and gives
+# the same errors.  The walk of the borrowed parameters reads the same targets,
+# so walk_of is a missing-mark of the rule lifetime-twin in each unit.
+
+compile bases src/bases.cpp
+flag bases -freflection
+exit bases fail
+finding bases view-escape escaped-borrow src/bases.cpp:63:13 | borrow of the parameter items
+finding bases view-escape escaped-borrow src/bases.cpp:69:13 | borrow of the local items
+finding bases view-escape escaped-borrow src/bases.cpp:72:82 | borrow of the parameter items
+finding bases view-escape escaped-borrow src/bases.cpp:76:25 | borrow of the local items
+finding bases view-escape escaped-borrow src/bases.cpp:81:16 | borrow of the parameter items
+finding bases view-escape stored-borrow src/bases.cpp:88:32 | borrow of the local items into the parameter out
+finding bases view-escape escaped-borrow src/bases.cpp:99:34 | borrow of the local items
+finding bases lifetime-twin missing-mark src/bases.cpp:59:27 | planted::walk_of() parameter 1
+error bases src/bases.cpp:63 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
+error bases src/bases.cpp:69 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error bases src/bases.cpp:72 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
+error bases src/bases.cpp:76 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error bases src/bases.cpp:81 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
+error bases src/bases.cpp:88 | this function stores a borrow of the local items into the parameter out, and the borrowed object ends with the frame of the function
+error bases src/bases.cpp:99 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+
+compile members src/members.cpp
+flag members -freflection
+exit members fail
+finding members view-escape escaped-borrow src/members.cpp:48:13 | borrow of the parameter items
+finding members view-escape escaped-borrow src/members.cpp:54:13 | borrow of the local items
+finding members view-escape escaped-borrow src/members.cpp:57:82 | borrow of the parameter items
+finding members view-escape escaped-borrow src/members.cpp:61:25 | borrow of the local items
+finding members view-escape escaped-borrow src/members.cpp:66:16 | borrow of the parameter items
+finding members view-escape stored-borrow src/members.cpp:73:32 | borrow of the local items into the parameter out
+finding members lifetime-twin missing-mark src/members.cpp:44:27 | planted::walk_of() parameter 1
+error members src/members.cpp:48 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
+error members src/members.cpp:54 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error members src/members.cpp:57 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
+error members src/members.cpp:61 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error members src/members.cpp:66 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
+error members src/members.cpp:73 | this function stores a borrow of the local items into the parameter out, and the borrowed object ends with the frame of the function

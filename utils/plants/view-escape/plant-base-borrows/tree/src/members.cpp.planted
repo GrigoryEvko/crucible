@@ -1,0 +1,76 @@
+// Each class of this unit holds its borrow in its own members.  The unit
+// bases holds the same borrows in base classes.  Each return of such a class
+// or of a read of it, and each store of it, names an object that ends with the
+// frame, so each one is a finding of the rule view-escape.
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<int, 4>;
+using Run = fc::View<int const>;
+
+class Cursor {
+public:
+    Cursor(Run run, int at) noexcept : run_{run}, at_{at} {}
+
+    [[nodiscard]] Run operator*() const noexcept { return run_; }
+
+    Cursor& operator++() noexcept {
+        ++at_;
+        return *this;
+    }
+
+    [[nodiscard]] bool operator==(Cursor const& other) const noexcept { return at_ == other.at_; }
+
+private:
+    Run run_;
+    int at_ = 0;
+};
+
+class Walk {
+public:
+    explicit Walk(Run run) noexcept : run_{run} {}
+
+    [[nodiscard]] Cursor begin() const noexcept { return Cursor{run_, 0}; }
+    [[nodiscard]] Cursor end() const noexcept { return Cursor{run_, 1}; }
+
+private:
+    Run run_;
+};
+
+Walk walk_of(Items const& items) noexcept { return Walk{items.view()}; }
+
+Run read_of_a_parameter(Items items) noexcept {
+    auto const cursor = walk_of(items).begin();
+    return *cursor;
+}
+
+Run read_of_a_local() noexcept {
+    Items const items{};
+    Cursor const cursor = walk_of(items).begin();
+    return *cursor;
+}
+
+Cursor cursor_of_a_parameter(Items items) noexcept { return walk_of(items).begin(); }
+
+Walk walk_of_a_local() noexcept {
+    Items const items{};
+    return walk_of(items);
+}
+
+Run loop_variable_of_a_parameter(Items items, Run other) noexcept {
+    for (Run const run : walk_of(items)) {
+        return run;
+    }
+    return other;
+}
+
+void keep_a_cursor(Cursor& out) noexcept {
+    Items const items{};
+    out = walk_of(items).begin();
+}
+
+}  // namespace planted

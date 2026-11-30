@@ -385,9 +385,10 @@ constexpr int kNameDepth = 6;
 // Adds the types that a borrow of TYPE names: the element of a reference or a
 // pointer, the target of a class with a refers mark (borrow_target of
 // plugin.cpp), and the targets of each part of a class that holds a borrow, such
-// as an Option of a Ref.  A class with an open answer can name each type in a
-// wide reading, which the target null stands for.  Complexity: linear in the
-// parts of the type, to the depth kNameDepth.
+// as an Option of a Ref: a type argument, a base and a member.  A class with an
+// open answer can name each type in a wide reading, which the target null
+// stands for.  Complexity: linear in the parts of the type, to the depth
+// kNameDepth.
 void add_borrow_targets(tree type, std::vector<tree>& out, int depth) {
     if (type == NULL_TREE || type == error_mark_node || depth > kNameDepth) {
         return;
@@ -424,6 +425,12 @@ void add_borrow_targets(tree type, std::vector<tree>& out, int depth) {
         if (argument != NULL_TREE && TYPE_P(argument)) {
             add_borrow_targets(argument, out, depth + 1);
         }
+    }
+    // The field of a base is artificial, so the walk reads each base through the
+    // binfo of the class, as a cursor on a common core holds its borrow there.
+    tree binfo = TYPE_BINFO(type);
+    for (unsigned index = 0; binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
+        add_borrow_targets(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), out, depth + 1);
     }
     for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
         if (TREE_CODE(field) == FIELD_DECL && !DECL_ARTIFICIAL(field)) {

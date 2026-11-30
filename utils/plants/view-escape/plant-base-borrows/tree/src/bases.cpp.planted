@@ -1,0 +1,102 @@
+// Each class of this unit holds its borrow in a base class, as a cursor on a
+// common core does.  Each return of such a class or of a read of it, and each
+// store of it, names an object that ends with the frame, so each one is a
+// finding of the rule view-escape.  The unit members holds the same borrows
+// as members, and gives the same findings.
+#include <foundation/core/List.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<int, 4>;
+using Run = fc::View<int const>;
+
+// The state of a cursor: the run and the position in it.
+class CursorState {
+public:
+    CursorState(Run run, int at) noexcept : run_{run}, at_{at} {}
+
+protected:
+    Run run_;
+    int at_ = 0;
+};
+
+class Cursor : public CursorState {
+public:
+    Cursor(Run run, int at) noexcept : CursorState{run, at} {}
+
+    [[nodiscard]] Run operator*() const noexcept { return run_; }
+
+    Cursor& operator++() noexcept {
+        ++at_;
+        return *this;
+    }
+
+    [[nodiscard]] bool operator==(Cursor const& other) const noexcept { return at_ == other.at_; }
+};
+
+// The state of a walk: the run that it walks.
+class WalkState {
+public:
+    explicit WalkState(Run run) noexcept : run_{run} {}
+
+protected:
+    Run run_;
+};
+
+class Walk : public WalkState {
+public:
+    explicit Walk(Run run) noexcept : WalkState{run} {}
+
+    [[nodiscard]] Cursor begin() const noexcept { return Cursor{run_, 0}; }
+    [[nodiscard]] Cursor end() const noexcept { return Cursor{run_, 1}; }
+};
+
+Walk walk_of(Items const& items) noexcept { return Walk{items.view()}; }
+
+Run read_of_a_parameter(Items items) noexcept {
+    auto const cursor = walk_of(items).begin();
+    return *cursor;
+}
+
+Run read_of_a_local() noexcept {
+    Items const items{};
+    Cursor const cursor = walk_of(items).begin();
+    return *cursor;
+}
+
+Cursor cursor_of_a_parameter(Items items) noexcept { return walk_of(items).begin(); }
+
+Walk walk_of_a_local() noexcept {
+    Items const items{};
+    return walk_of(items);
+}
+
+Run loop_variable_of_a_parameter(Items items, Run other) noexcept {
+    for (Run const run : walk_of(items)) {
+        return run;
+    }
+    return other;
+}
+
+void keep_a_cursor(Cursor& out) noexcept {
+    Items const items{};
+    out = walk_of(items).begin();
+}
+
+// A Record holds each part in a base class.
+template <class Part>
+fc::Record<int, Part> pair_with(Part part) noexcept {
+    return fc::Record<int, Part>{1, part};
+}
+
+auto pair_of_a_local() noexcept {
+    Items const items{};
+    return pair_with(items.view());
+}
+
+}  // namespace planted

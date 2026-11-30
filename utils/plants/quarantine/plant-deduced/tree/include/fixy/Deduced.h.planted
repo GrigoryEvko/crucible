@@ -8,9 +8,14 @@
 
 namespace fixy::deduced_test {
 
+// The value comes by value and goes in by a call, so the escape walk, which
+// reads the pointers in the base of a std::vector as borrows, names no
+// temporary and no parameter by reference as an origin of the result.
 template <class T>
-std::vector<T> make_list(T const& value) {
-    return std::vector<T>{value};
+std::vector<T> make_list(T value) {
+    std::vector<T> list{};
+    list.push_back(value);
+    return list;
 }
 
 }  // namespace fixy::deduced_test
