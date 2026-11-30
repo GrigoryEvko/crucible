@@ -1,0 +1,11 @@
+# A set that holds a door at a site of its row is no use.  A lookup set of two
+# namespaces of the tree, and a member access of a set of a class of the tree,
+# hold no door, so they are no use either.
+
+compile admitted src/admitted.cpp stage=c
+exit admitted pass
+judge admitted
+
+compile own src/own_sets.cpp stage=c
+exit own pass
+judge own

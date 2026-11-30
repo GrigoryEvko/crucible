@@ -1,0 +1,18 @@
+// A product file that the row of the trusted door names.  Its call of the door
+// has a lookup set of two namespaces, and the function of the tree stands
+// first in the set.
+#include <fixy/Refined.h>
+
+namespace own_names {
+
+template <int Bound, class T>
+constexpr T trust_lane(T value, int extra) noexcept {
+    return value + extra;
+}
+
+}  // namespace own_names
+
+using namespace fixy;
+using namespace own_names;
+
+long named_lane() noexcept { return trust_lane<16>(99L); }

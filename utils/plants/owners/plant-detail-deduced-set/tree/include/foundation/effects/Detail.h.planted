@@ -1,0 +1,27 @@
+// A base header with a detail stage whose static member make_ stands after a
+// member of a public base of the same name in its set, and a public function
+// that gives a stage.
+#pragma once
+
+namespace foundation::effects {
+
+struct Maker {
+    static constexpr int make_(long value) noexcept { return static_cast<int>(value); }
+};
+
+}  // namespace foundation::effects
+
+namespace foundation::effects::detail {
+
+struct Stage : ::foundation::effects::Maker {
+    static constexpr int make_() noexcept { return 1; }
+    using Maker::make_;
+};
+
+}  // namespace foundation::effects::detail
+
+namespace foundation::effects {
+
+[[nodiscard]] constexpr detail::Stage stage() noexcept { return detail::Stage{}; }
+
+}  // namespace foundation::effects

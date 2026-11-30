@@ -1,0 +1,19 @@
+// A base header with the owner of the init door.  The owner brings a member of
+// a base with the name of its door into its own set, after its door, and a
+// public function gives an owner.
+#pragma once
+
+namespace foundation::effects::host {
+
+struct Base {
+    static constexpr int open_context(long value) noexcept { return static_cast<int>(value); }
+};
+
+struct InitOwner final : Base {
+    static constexpr int open_context() noexcept { return 1; }
+    using Base::open_context;
+};
+
+constexpr InitOwner owner() noexcept { return InitOwner{}; }
+
+}  // namespace foundation::effects::host

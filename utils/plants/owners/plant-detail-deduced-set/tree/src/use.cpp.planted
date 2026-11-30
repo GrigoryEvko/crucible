@@ -1,0 +1,15 @@
+// A quarantined unit that takes a stage of the layer from a public function,
+// with no name of the detail namespace, and calls its static member make_
+// through an alias.  The set of make_ holds the member of the public base
+// first, and the member of the stage after it.
+#include <foundation/effects/Detail.h>
+
+namespace planted {
+
+int make_stage() {
+    auto made = ::foundation::effects::stage();
+    using Made = decltype(made);
+    return Made::make_();
+}
+
+}  // namespace planted

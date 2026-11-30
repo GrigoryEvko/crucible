@@ -1,0 +1,13 @@
+# The rule table of this control.  The headers of include/foundation/ and of
+# include/fixy/ are base files, and each other file is quarantined.  The owner
+# rows name the trusted door of a refinement, with a product file that may name
+# it, and the owner of the init door.
+
+layer floor 0 include/foundation/
+layer high 1 include/fixy/
+
+quarantine src/
+quarantine include/crucible/
+
+owner owners door-use fixy::trust_lane include/fixy/Refined.h src/admitted.cpp | the trusted door of the control
+owner owners door-use foundation::effects::host::InitOwner | the init door of the control

@@ -1,0 +1,31 @@
+// A product file with a lookup set of two namespaces of the tree, and a member
+// access of a set of a class of the tree that holds a member of the base of
+// the owner of the init door.  No set holds a door.
+#include <foundation/effects/Effect.h>
+
+namespace first_names {
+constexpr long trust_lane(long value, int extra) noexcept { return value + extra; }
+}  // namespace first_names
+
+namespace second_names {
+constexpr long trust_lane(int value, long extra) noexcept { return value + extra; }
+}  // namespace second_names
+
+using namespace first_names;
+using namespace second_names;
+
+namespace planted {
+
+struct Plain : ::foundation::effects::host::Base {
+    static constexpr int open_context(int value, int extra) noexcept { return value + extra; }
+    using Base::open_context;
+};
+
+long own_lane() noexcept { return trust_lane(99L, 1); }
+
+int plain_start() {
+    Plain const plain{};
+    return plain.open_context(3L);
+}
+
+}  // namespace planted

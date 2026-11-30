@@ -1,0 +1,16 @@
+# Two names of a door stand behind a different function of one set.  A call
+# of the trusted door with no qualifier has a lookup set of two namespaces,
+# and the function of the tree stands first.  A member access of the init door
+# through an object has the set of the owner, and the member of its base
+# stands first.  Each function of a set is a use, so each one gives the line of
+# its door.
+
+compile function src/function_set.cpp stage=c
+exit function pass
+judge function
+finding function owners door-use src/function_set.cpp:18:38 | forged_lane(): fixy::trust_lane
+
+compile member src/member_set.cpp stage=c
+exit member pass
+judge member
+finding member owners door-use src/member_set.cpp:11:18 | planted::start(): foundation::effects::host::InitOwner

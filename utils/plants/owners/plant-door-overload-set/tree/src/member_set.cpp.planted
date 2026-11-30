@@ -1,0 +1,14 @@
+// A product file that takes the owner of the init door from a public function,
+// with no name of the owner, and calls its door through the object.  The set
+// of the member holds the member of the base first, and the door of the owner
+// after it.
+#include <foundation/effects/Effect.h>
+
+namespace planted {
+
+int start() {
+    auto const owner = ::foundation::effects::host::owner();
+    return owner.open_context();
+}
+
+}  // namespace planted

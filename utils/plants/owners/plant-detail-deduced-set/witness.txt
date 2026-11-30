@@ -1,0 +1,10 @@
+# A function outside the layer calls the static member make_ of a detail
+# stage through an alias, with no name of the detail namespace.  The set of
+# make_ holds the member of a public base first, and the member of the stage
+# after it.  Each function of the set is a use, so the member of the stage
+# gives the deduced use.
+
+compile use src/use.cpp stage=c
+exit use pass
+judge use
+finding use owners detail-use src/use.cpp:12:18 | planted::make_stage(): deduced foundation::effects::detail

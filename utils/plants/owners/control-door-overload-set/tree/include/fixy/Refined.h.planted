@@ -1,0 +1,12 @@
+// A base header with a trusted door of a refinement.  The door runs no
+// predicate.
+#pragma once
+
+namespace fixy {
+
+template <int Bound, class T>
+constexpr T trust_lane(T value) noexcept {
+    return value;
+}
+
+}  // namespace fixy

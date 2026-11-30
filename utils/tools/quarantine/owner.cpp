@@ -1402,6 +1402,42 @@ tree named_decl(tree node) {
     return node != NULL_TREE && DECL_P(node) ? node : NULL_TREE;
 }
 
+// The overload set or the declaration that an event names: the functions of a
+// BASELINK and the template of a template-id, or NODE itself.
+tree event_set_of(tree node) {
+    for (int depth = 0; node != NULL_TREE && depth < kTraceDepth; ++depth) {
+        if (BASELINK_P(node)) {
+            node = BASELINK_FUNCTIONS(node);
+        } else if (TREE_CODE(node) == TEMPLATE_ID_EXPR) {
+            node = TREE_OPERAND(node, 0);
+        } else {
+            break;
+        }
+    }
+    return node;
+}
+
+// Each declaration that an event names: each function of an overload set,
+// through each inner set of a lookup set (lkp_iterator), and else
+// named_decl.  A set can join a function of a row with a function of the same
+// name of a different namespace or class, and the overload resolution after
+// the event can select each one.  Complexity: O(functions of the set).
+template <typename Visit>
+void for_each_named_decl(tree node, Visit&& visit) {
+    tree functions = event_set_of(node);
+    if (functions != NULL_TREE && TREE_CODE(functions) == OVERLOAD) {
+        for (lkp_iterator candidate(functions); candidate; ++candidate) {
+            if (DECL_P(*candidate)) {
+                visit(*candidate);
+            }
+        }
+        return;
+    }
+    if (tree decl = named_decl(node)) {
+        visit(decl);
+    }
+}
+
 // The declaration that an alias names: the class of a type alias, or the
 // namespace of a namespace alias.  Null when DECL is no alias.
 tree aliased_decl(tree decl) {
@@ -2031,20 +2067,14 @@ inline void judge_decl_event(tree decl, location_t location) {
 void judge_deduced_name(tree node, location_t location);
 void note_published_alias(tree type, location_t location);
 
-// An event of an overload set: the first test of its first function in the
-// usual shapes, a member function and a function, and named_decl for each
-// other node that is no declaration.  A member function also gives its
-// deduced use (the deduced uses).
+// An event of an overload set: the first test of each function of the set
+// (for_each_named_decl).  A member function also gives its deduced use (the
+// deduced uses).  Complexity: O(functions of the set).
 [[gnu::noinline]] void judge_overload_event(tree node, location_t location) {
     if (BASELINK_P(node) && name_rules.has_detail_rows) {
         judge_deduced_name(node, location);
     }
-    tree functions = BASELINK_P(node) ? BASELINK_FUNCTIONS(node) : node;
-    tree first = functions != NULL_TREE && TREE_CODE(functions) == OVERLOAD ? OVL_FIRST(functions) : functions;
-    tree decl = first != NULL_TREE && DECL_P(first) ? first : named_decl(node);
-    if (decl != NULL_TREE) {
-        judge_decl_event(decl, location);
-    }
+    for_each_named_decl(node, [location](tree decl) { judge_decl_event(decl, location); });
 }
 
 // True when LOCATION is an ordinary location of a file outside the root.  The
@@ -3161,15 +3191,13 @@ void judge_deduced_member(const Held& held, tree member, tree object_type, locat
     }
 }
 
-// A qualified name of a member function that names its class through a class
-// of a detail row, such as Stage::make() (the deduced uses).  NODE is the
-// BASELINK of the event, and its access class is the class that the name
-// names.  A function whose scopes have no head name leaves after one read of
-// the list of the member verdicts.
-[[gnu::noinline]] void judge_deduced_name(tree node, location_t location) {
-    tree member = named_decl(node);
-    if (member == NULL_TREE
-        || (DECL_UID(member) < kVerdictSlots && first_test.member_verdicts[DECL_UID(member)] == kVerdictFree)) {
+// One member function MEMBER of the set of a qualified name that names its
+// class through a class of a detail row, such as Stage::make() (the deduced
+// uses).  NODE is the BASELINK of the event, and its access class is the class
+// that the name names.  A function whose scopes have no head name leaves after
+// one read of the list of the member verdicts.
+void judge_deduced_function(tree node, tree member, location_t location) {
+    if (DECL_UID(member) < kVerdictSlots && first_test.member_verdicts[DECL_UID(member)] == kVerdictFree) {
         return;
     }
     if (!may_be_held(member)) {
@@ -3191,21 +3219,20 @@ void judge_deduced_member(const Held& held, tree member, tree object_type, locat
     }
 }
 
-// The member of a class member access: a member of a class of a head of a door
-// kind, the unchecked function through an object, a member that a splice
-// designates, and a member of a class of a detail row (the deduced uses).  A
-// member of a class whose scopes have no head name costs a walk of its scopes,
-// and the list of the member verdicts keeps that verdict for each later
-// access.
-[[gnu::noinline]] void judge_member_access(tree node, tree object_type, location_t location, bool is_splice) {
-    build_name_rules();
-    if (is_splice && name_rules.unchecked_row != nullptr) {
-        record_named(Kind::member_splice, name_rules.unchecked_row, kSpliceShape, location, current_function_decl,
-                     is_late_event());
-    }
-    tree member = named_decl(node);
-    if (member == NULL_TREE
-        || (DECL_UID(member) < kVerdictSlots && first_test.member_verdicts[DECL_UID(member)] == kVerdictFree)) {
+// Each member function of the set of a qualified name (judge_deduced_function,
+// for_each_named_decl).  NODE is the BASELINK of the event.  Complexity:
+// O(functions of the set).
+[[gnu::noinline]] void judge_deduced_name(tree node, location_t location) {
+    for_each_named_decl(node, [node, location](tree member) { judge_deduced_function(node, member, location); });
+}
+
+// One member MEMBER of a class member access: a member of a class of a head of
+// a door kind, the unchecked function through an object, and a member of a
+// class of a detail row (the deduced uses).  A member of a class whose scopes
+// have no head name costs a walk of its scopes, and the list of the member
+// verdicts keeps that verdict for each later access.
+void judge_accessed_member(tree member, tree object_type, location_t location) {
+    if (DECL_UID(member) < kVerdictSlots && first_test.member_verdicts[DECL_UID(member)] == kVerdictFree) {
         return;
     }
     note_walk_marks(member);
@@ -3239,6 +3266,19 @@ void judge_deduced_member(const Held& held, tree member, tree object_type, locat
     } else if (held.row->kind == Kind::detail_use) {
         judge_deduced_member(held, member, object_type, location);
     }
+}
+
+// The member of a class member access: a member that a splice designates, and
+// each member of the set of the access (judge_accessed_member,
+// for_each_named_decl).  Complexity: O(functions of the set).
+[[gnu::noinline]] void judge_member_access(tree node, tree object_type, location_t location, bool is_splice) {
+    build_name_rules();
+    if (is_splice && name_rules.unchecked_row != nullptr) {
+        record_named(Kind::member_splice, name_rules.unchecked_row, kSpliceShape, location, current_function_decl,
+                     is_late_event());
+    }
+    for_each_named_decl(node,
+                        [object_type, location](tree member) { judge_accessed_member(member, object_type, location); });
 }
 
 // The callback of each event of PLUGIN_MEMBER_ACCESS.  The front end calls it
