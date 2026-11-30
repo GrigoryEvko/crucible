@@ -1278,8 +1278,11 @@ bool spells_enum_cast_at(location_t location) {
 
 // True when the source spells an empty brace at the caret of LOCATION: the
 // name of a type and {} as in E{}, or {} itself.  A line that the file cache
-// cannot read gives false, so the brace counts as a cast.  Complexity: linear
-// in the length of the line.
+// cannot read gives false, so the brace counts as a cast.  The function reads
+// only the line of the caret, so an empty brace with a comment inside it or a
+// line break in it counts as a cast too, and the check fails closed.  The
+// pinned clang-format writes E{} on one line.  Complexity: linear in the
+// length of the line.
 bool spells_empty_brace_at(location_t location) {
     location_t caret =
         linemap_resolve_location(line_table, get_pure_location(line_table, location), LRK_SPELLING_LOCATION, nullptr);
@@ -1538,7 +1541,12 @@ void check_instance_enum_casts(tree function) {
 // fold keeps the cast and its location.  The event also gives the initializer
 // of a variable of a function, which the walk of its body reads too, so a
 // cast to a derived class counts at the place of the object in the two walks
-// (walk_initializers).
+// (walk_initializers).  The hook learns of a cast from the new entries of the
+// findings.  Two instances of one variable template give one cast place, so
+// add_finding keeps one entry, and the second variable gets no mark.  When its
+// value is a bare 0, check_zero_init then gives it a second line at its own
+// place, which names an empty brace, on code that has a finding at the cast
+// already.  No check holds its findings while the parser folds an initializer.
 void on_folded_enum_cast(void* gcc_data, void*) {
     auto* data = static_cast<plugin_folded_initializer_data*>(gcc_data);
     if (data == nullptr || data->original == NULL_TREE || !is_quarantined(data->location)) {
