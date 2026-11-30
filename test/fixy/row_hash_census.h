@@ -1389,6 +1389,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::FixedRunDoors,
      "the base of the value doors and the element door of a FixedArray and a FixedHeapArray: it is empty, and "
      "only an owner holds it, as its base"},
+    {^^::foundation::core::RunReadVerbs,
+     "the base of the read verbs of an owner of a run: it is empty, and only an owner holds it, as its base"},
     {^^::foundation::core::FixedHeapArrayOwner,
      "the maker of the FixedHeapArray of a holder: it is empty and is only an argument of mint_keyed and of the "
      "constructor of a holder Keyed"},

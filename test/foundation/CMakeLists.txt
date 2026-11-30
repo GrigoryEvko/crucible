@@ -5087,11 +5087,11 @@ foundation_neg_compile_test(neg_core_view_windows_past_extent
   "no matching function for call to .foundation::core::View<int, 4>::windows<5>\\(\\)."
   "constexpr auto foundation::core::View<T, Extent>::windows\\(\\) const \\[with long unsigned int Width = Width; T = int; long unsigned int Extent = 4\\].")
 foundation_neg_compile_test(neg_core_fixed_array_reverse_of_temporary
-  "use of deleted function .void foundation::core::FixedArray<T, N>::reverse\\(\\) const && \\[with T = int; long unsigned int N = 4\\]."
-  "a loop over a temporary FixedArray points into an object that the full expression ends")
+  "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::reverse\\(this const Owner&&\\) requires .* .with Owner = foundation::core::FixedArray<int, 4>."
+  "a loop over a temporary owner points into elements that the full expression ends: name the owner first")
 foundation_neg_compile_test(neg_core_fixed_array_chunks_of_temporary
-  "use of deleted function .void foundation::core::FixedArray<T, N>::chunks\\(\\) const && \\[with long unsigned int Width = 2; T = int; long unsigned int N = 4\\]."
-  "a loop over a temporary FixedArray points into an object that the full expression ends")
+  "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::chunks\\(this const Owner&&\\) .with long unsigned int Width = 2. Owner = foundation::core::FixedArray<int, 4>."
+  "a loop over a temporary owner points into elements that the full expression ends: name the owner first")
 
 foundation_neg_compile_test(neg_core_index_zero_count
   "template constraint failure for .template<long unsigned int Count>  requires  IndexCount<Count> class foundation::core::Index."
@@ -5145,8 +5145,8 @@ foundation_neg_compile_test(neg_core_fixed_array_list_past_bound
   "FixedArray\\(\\) requires  is_nothrow_default_constructible_v<T> \\[with T = int; long unsigned int N = 257\\]."
   "candidate expects 0 arguments, 257 provided")
 foundation_neg_compile_test(neg_core_fixed_array_view_of_temporary
-  "use of deleted function .void foundation::core::FixedArray<T, N>::view\\(\\) && \\[with T = int; long unsigned int N = 4\\]."
-  "a view of a temporary FixedArray points into an object that the full expression ends")
+  "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::view\\(this const Owner&&\\) .with Owner = foundation::core::FixedArray<int, 4>."
+  "a view of a temporary owner points into elements that the full expression ends: name the owner first")
 foundation_neg_compile_test(neg_core_fixed_array_subscript
   "no match for .operator\\[\\]. \\(operand types are .const foundation::core::FixedArray<int, 4>. and .std::size_t."
   "In function .int unchecked_read\\(const foundation::core::FixedArray<int, 4>&, std::size_t\\).")
@@ -6596,8 +6596,8 @@ foundation_neg_compile_test(neg_core_view_get_forged_body
   "redefinition of .static constexpr auto foundation::core::RegionRefDoor::element_at_\\(T\\*, std::size_t, std::size_t\\)."
   "previously declared here")
 foundation_neg_compile_test(neg_core_fixed_array_get_of_temporary
-  "use of deleted function .void foundation::core::FixedArray<T, N>::get\\(std::size_t\\) && \\[with T = int; long unsigned int N = 4; std::size_t = long unsigned int\\]."
-  "an element of a temporary FixedArray dangles at the end of the full expression")
+  "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::get\\(this const Owner&&, std::size_t\\) requires .* .with Owner = foundation::core::FixedArray<int, 4>."
+  "an element of a temporary owner dangles at the end of the full expression: name the owner first")
 foundation_neg_compile_test(neg_core_heap_array_without_allocation_marker
   "no matching function for call to .mint_heap_array\\(foundation::effects::cap::IO, int, int\\)."
   "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
@@ -7102,8 +7102,8 @@ foundation_neg_compile_test(neg_heap_scope_not_friend
 # type holds the brand in undeducible_brand_t, so the fresh default applies,
 # and a type that names a held brand matches no function.
 foundation_neg_compile_test(neg_core_fixed_array_get_const_brand_from_target_type
-  "no matches converting function .get. to type .using Pick = class foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(class foundation::core::FixedArray<int, 4>::\\*\\)\\(std::size_t\\) const & noexcept."
-  "typename foundation::brand::undeducible_brand<[A-Za-z_][A-Za-z0-9_]*>::type> > foundation::core::FixedArray<T, N>::get\\(std::size_t\\) const &")
+  "invalid .static_cast. from type .<unresolved overloaded function type>. to type .Pick."
+  "foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(\\*\\)\\(const foundation::core::FixedArray<int, 4>&, long unsigned int\\) noexcept")
 foundation_neg_compile_test(neg_core_heap_array_get_const_brand_from_target_type
   "no matches converting function .get. to type .using Pick = class foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(class foundation::core::HeapArray<int, 4>::\\*\\)\\(std::size_t\\) const & noexcept."
   "typename foundation::brand::undeducible_brand<[A-Za-z_][A-Za-z0-9_]*>::type> > foundation::core::HeapArray<T, Align>::get\\(std::size_t\\) const &")
@@ -7188,8 +7188,8 @@ foundation_neg_compile_test(neg_core_zip_different_fixed_extents
   "\\[with Other = foundation::core::detail::ViewStage<const int, 5>; Stage = foundation::core::detail::ViewStage<const int, 4>\\]"
   "two walks of different fixed extents have different counts, so the longer walk has elements with no pair")
 foundation_neg_compile_test(neg_core_fixed_array_enumerate_of_temporary
-  "use of deleted function .void foundation::core::FixedArray<T, N>::enumerate\\(\\) const && \\[with T = int; long unsigned int N = 4\\]."
-  "a loop over a temporary FixedArray points into an object that the full expression ends")
+  "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::enumerate\\(this const Owner&&\\) requires .* .with Owner = foundation::core::FixedArray<int, 4>."
+  "a loop over a temporary owner points into elements that the full expression ends: name the owner first")
 
 # ── The door directory of the base floor: foundation/os ───────────────
 #

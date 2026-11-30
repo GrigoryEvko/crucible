@@ -26,6 +26,9 @@
 //                       check: the type of the index proves the bound
 //   indices()           each Index<N>, in order
 //   enumerate()         each element with its Index<N>, in order
+// Each read comes from a base of doors below: view(), the loop, get(),
+// enumerate() and the iteration verbs from RunReadVerbs, and at() from
+// FixedRunDoors.  So each read verb has one definition.
 //
 // A FixedArray has no operator[], no data() and no pointer to its
 // elements, so no read takes an index that no check proved.  An index from
@@ -283,19 +286,37 @@ class HeapArray;
 template <class Owner, class Brand>
 class Keyed;
 
-// The door of a FixedArray and a HeapArray to the body of each get of a run
-// and to the root stage of enumerate() (RegionRefDoor of
-// foundation/core/Region.h).  Its members are private, and the two arrays are
-// its friends.  The invariant: a FixedArray holds N live elements from its
-// first element, and a HeapArray holds the count of its state from the first
-// element of its state, so get() names the first element and the count of
-// live elements.  enumerate() of a FixedArray gives the View of its N
-// elements and the fresh brand of its call.  A home owner row of
+// The read verbs that an owner takes from its base RunReadVerbs (the definition
+// below), as the row of the owner in the lend table of
+// foundation/core/LendTable.h names them.  Each set holds the verbs of the set
+// before it.
+enum class ReadVerbSet : std::uint8_t {
+    // view() alone.
+    view_alone,
+    // view(), and begin() and end() of the loop.
+    view_and_loop,
+    // view(), the loop, get(position), and the iteration verbs reverse(),
+    // windows<W>() and chunks<W>().  An owner of a fixed count also takes
+    // enumerate().
+    all_verbs,
+};
+
+// The read verbs of an owner of a run (the definition below).  ArrayRefDoor
+// names it as a friend, so this declaration stands before the door.
+template <class Owner, class T, std::size_t Extent, std::size_t Bound, ReadVerbSet Verbs>
+class RunReadVerbs;
+
+// The door of the read verbs of an owner to the body of each get of a run and
+// to the root stage of enumerate() (RegionRefDoor of
+// foundation/core/Region.h).  Its members are private.  The base RunReadVerbs is
+// its friend, and so is a HeapArray.  The invariant: the View that view() of an
+// owner gives holds live elements only, so get() names the first element and
+// the count of that View.  enumerate() gives the View of the N elements of an
+// owner of a fixed count and the fresh brand of its call.  A home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class ArrayRefDoor final : ::foundation::NoObject<ArrayRefDoor> {
-    template <class T, std::size_t N>
-        requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N>
-    friend class FixedArray;
+    template <class Owner, class T, std::size_t Extent, std::size_t Bound, ReadVerbSet Verbs>
+    friend class RunReadVerbs;
     template <class T, std::size_t Align>
         requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
     friend class HeapArray;
@@ -808,11 +829,128 @@ concept KeyedElementBody = std::is_nothrow_invocable_v<Body&&, T&>
 template <class Body, class T, class Brand>
 concept KeyedLinearElementBody = LinearElementBody<Body, T> && ReachesNoLoanKey<Body, Brand>;
 
-// The value doors and the element door of an owner of exactly N elements of
-// T: a FixedArray, whose elements are inline, and a FixedHeapArray
-// (foundation/core/FixedHeapArray.h), whose elements are in one heap block.
-// Each of the two takes the doors as its public base, so one definition
-// serves the two.  The base is empty and each code can build it, so the owner
+// The read verbs of an owner of a run of elements of T: each verb has one
+// definition here, and each owner takes the verbs as its public base.  Extent
+// is the extent of the View of the run, and Bound is the largest count of
+// elements that the owner can hold, dynamic_extent for no bound.  Verbs is the
+// set that the row of the owner in the lend table names (ReadVerbSet).  The
+// owner gives its run through its private member read_run_(), and it names
+// this base as a friend.  Each verb reads that run with no call of view(), so
+// the verbs of an owner type compile one function fewer.  An owner with get
+// also gives its first live element through its private member read_first_(),
+// and get reads it with size() and builds no View, so a unit that only calls
+// get compiles no View class for the owner.  view() gives the type of that
+// run, a View or a TextView, by deduction.  The type of the run
+// is no argument of the base: a walk of the parts of a class reads each
+// template argument of a base, and a View there reads as a borrow.
+// The base is empty and each code can build it, so the owner keeps its size,
+// and a plain owner stays plain (is_free_empty_class_at of
+// foundation/core/Scalar.h).  It stands first in the base list of the owner.
+//
+// Each verb takes the owner through its explicit object parameter, so no verb
+// casts this.  The parameter carries CRUCIBLE_LIFETIMEBOUND, and the deleted
+// twin of each verb refuses a temporary owner and a const temporary owner,
+// because each borrow of a temporary dangles at the end of the full
+// expression.  The kind missing-twin of the rule lifetime-twin holds each twin.
+//   view()              the View of the const elements.  It borrows the owner
+//   begin(), end()      the loop `for (T const& element : owner)`
+//   get(position)       the element at position as an Option of a Ref with the
+//                       fresh brand of the call, or no value at or past the
+//                       count: one compare.  The pack refuses each explicit
+//                       argument, and the result type holds the brand in
+//                       undeducible_brand_t
+//   enumerate()         each element with its Index, in order, for an owner of
+//                       a fixed count.  Each Ref of one call has the fresh
+//                       brand of that call
+//   reverse(), windows<Width>(), chunks<Width>()
+//                       the iteration verbs of the View.  A Width past the
+//                       bound of the owner is refused at compile time
+// The element at a proven index of an owner of a fixed count is at(index) of
+// FixedRunDoors below.  Complexity: O(1) for each verb.
+template <class Owner, class T, std::size_t Extent, std::size_t Bound, ReadVerbSet Verbs>
+class RunReadVerbs {
+public:
+    [[nodiscard]] constexpr auto view(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept {
+        return self.read_run_();
+    }
+    void view(this Owner const&& self) =
+        delete("a view of a temporary owner points into elements that the full expression ends: name the owner first");
+
+    [[nodiscard]] constexpr ViewCursor<T const> begin(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept
+        requires(Verbs >= ReadVerbSet::view_and_loop)
+    {
+        return self.read_run_().begin();
+    }
+    [[nodiscard]] constexpr ViewCursor<T const> end(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept
+        requires(Verbs >= ReadVerbSet::view_and_loop)
+    {
+        return self.read_run_().end();
+    }
+    void begin(this Owner const&& self)
+        requires(Verbs >= ReadVerbSet::view_and_loop)
+    = delete("a cursor of a temporary owner points into elements that the full expression ends: name the owner first");
+    void end(this Owner const&& self)
+        requires(Verbs >= ReadVerbSet::view_and_loop)
+    = delete("a cursor of a temporary owner points into elements that the full expression ends: name the owner first");
+
+    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
+        requires(sizeof...(Refused) == 0) && (Verbs == ReadVerbSet::all_verbs)
+    [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
+    get(this Owner const& self CRUCIBLE_LIFETIMEBOUND, std::size_t position) noexcept {
+        return ArrayRefDoor::element_at_<Fresh>(self.read_first_(), self.size(), position);
+    }
+    void get(this Owner const&& self, std::size_t position)
+        requires(Verbs == ReadVerbSet::all_verbs)
+    = delete("an element of a temporary owner dangles at the end of the full expression: name the owner first");
+
+    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
+        requires(sizeof...(Refused) == 0) && (Verbs == ReadVerbSet::all_verbs) && (Extent != dynamic_extent)
+    [[nodiscard]] constexpr auto enumerate(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept {
+        using Stage = detail::EnumerateStage<T const, Extent, Fresh, Extent>;
+        return Walk<Stage>{ArrayRefDoor::enumerate_stage_<Fresh>(self.read_run_())};
+    }
+    void enumerate(this Owner const&& self)
+        requires(Verbs == ReadVerbSet::all_verbs) && (Extent != dynamic_extent)
+    = delete("a loop over a temporary owner points into elements that the full expression ends: name the owner first");
+
+    [[nodiscard]] constexpr auto reverse(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept
+        requires(Verbs == ReadVerbSet::all_verbs)
+    {
+        return self.read_run_().reverse();
+    }
+    void reverse(this Owner const&& self)
+        requires(Verbs == ReadVerbSet::all_verbs)
+    = delete("a loop over a temporary owner points into elements that the full expression ends: name the owner first");
+
+    template <std::size_t Width>
+        requires(Verbs == ReadVerbSet::all_verbs) && ViewExtent<T, Width> && (Width != dynamic_extent)
+             && (Width <= Bound)
+    [[nodiscard]] constexpr auto windows(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept {
+        return self.read_run_().template windows<Width>();
+    }
+    template <std::size_t Width>
+        requires(Verbs == ReadVerbSet::all_verbs)
+    void windows(this Owner const&& self) = delete(
+        "a loop over a temporary owner points into elements that the full expression ends: name the owner first");
+
+    template <std::size_t Width>
+        requires(Verbs == ReadVerbSet::all_verbs) && ViewExtent<T, Width> && (Width != dynamic_extent)
+             && (Width <= Bound)
+    [[nodiscard]] constexpr auto chunks(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept {
+        return self.read_run_().template chunks<Width>();
+    }
+    template <std::size_t Width>
+        requires(Verbs == ReadVerbSet::all_verbs)
+    void chunks(this Owner const&& self) = delete(
+        "a loop over a temporary owner points into elements that the full expression ends: name the owner first");
+};
+
+// The read at a proven index, the value doors and the element door of an
+// owner of exactly N elements of T: a FixedArray, whose elements are inline,
+// and a FixedHeapArray (foundation/core/FixedHeapArray.h), whose elements are
+// in one heap block.  Each of the two takes the doors as its public base, so
+// one definition serves the two.  at(index) indexes the first element of the
+// View that view() of the owner gives.  The base is empty and each code can build it, so the owner
 // keeps its size, and a plain owner stays plain (is_free_empty_class_at of
 // foundation/core/Scalar.h).  Each door takes the owner through its explicit
 // object parameter, so no door casts this.  A door reads the owner through its
@@ -836,6 +974,18 @@ class FixedRunDoors {
     }
 
 public:
+    // The element at a proven index, for a read.  index<I>() converts to an
+    // Index<N> when I < N, so a constant index needs no check either.  The
+    // deleted twin refuses a temporary owner and a const temporary owner.
+    // The read indexes the first element, as View::at does, with no call of
+    // that member template, which each owner type would compile again.
+    // Complexity: O(1).
+    [[nodiscard]] constexpr T const& at(this Owner const& self CRUCIBLE_LIFETIMEBOUND, Index<N> index) noexcept {
+        return first_of_(detail::BaseLayerRead{}, self.view())[index.raw()];
+    }
+    void at(this Owner const&& self, Index<N> index) =
+        delete("an element of a temporary owner dangles at the end of the full expression: name the owner first");
+
     // The value doors of one element: the element at a proven index becomes
     // value.  Each door takes the value as an argument, so no code of the
     // caller runs while it writes.  set ends the old value, so the element is
@@ -996,14 +1146,33 @@ public:
 
 template <class T, std::size_t N>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N>
-// The empty base of the doors stands first.  GCC 16 gives
+// The two empty bases of the doors stand first.  GCC 16 gives
 // std::has_unique_object_representations false for a class whose empty base
 // comes after a base that holds bytes, and the doors of the byte image of a
 // FixedArray of bytes read that trait.
-class[[= equal_parts{}]] FixedArray final : public FixedRunDoors<FixedArray<T, N>, T, N>,
+class[[= equal_parts{}]] FixedArray final : public RunReadVerbs<FixedArray<T, N>, T, N, N, ReadVerbSet::all_verbs>,
+                                            public FixedRunDoors<FixedArray<T, N>, T, N>,
                                             private detail::ArrayStorage<T, N> {
     using Storage = detail::ArrayStorage<T, N>;
     using Storage::elements_;
+
+    // The read verbs view, the loop, get, enumerate and the iteration verbs
+    // come from the base RunReadVerbs, and at from the base FixedRunDoors.
+    using Reads = RunReadVerbs<FixedArray, T, N, N, ReadVerbSet::all_verbs>;
+    friend Reads;
+
+    // The View of the const elements, which view() of the base gives.  The
+    // array holds its N elements in a C array, so the View comes through the
+    // typed door of a C array, with no check and no test of a null pointer.  A
+    // write takes a value door, or a door of a holder Keyed, so no two Views of
+    // one array write the same elements.  Each call names N: GCC 16 deduces the
+    // bound of an array of 2^34 - 1 bytes as the largest size_t.
+    [[nodiscard]] constexpr View<T const, N> read_run_() const noexcept {
+        return detail::view_of_array_<T const, N>(elements_);
+    }
+
+    // The first of the N elements, which get() of the base reads.
+    [[nodiscard]] constexpr T const* read_first_() const noexcept { return &elements_[0]; }
 
 public:
     using element_type = T;
@@ -1017,19 +1186,6 @@ public:
     using Storage::Storage;
 
     [[nodiscard]] static constexpr std::size_t size() noexcept { return N; }
-
-    // The View of the const elements.  It borrows this array.  The array
-    // holds its N elements in a C array, so the View comes through the typed
-    // door of a C array, with no check and no test of a null pointer.  A write
-    // takes a value door, or a door of a holder Keyed, so no two Views of one
-    // array write the same elements.  Each call names N: GCC 16 deduces
-    // the bound of an array of 2^34 - 1 bytes as the largest size_t.
-    [[nodiscard]] constexpr View<T const, N> view() const& noexcept {
-        return detail::view_of_array_<T const, N>(elements_);
-    }
-    void view() && = delete("a view of a temporary FixedArray points into an object that the full expression ends");
-    void
-    view() const&& = delete("a view of a temporary FixedArray points into an object that the full expression ends");
 
     // The run of the elements for a frame door of the base, such as the frame
     // door of a holder Keyed: a View that writes them.  The key of a frame
@@ -1047,24 +1203,6 @@ public:
                                                      Index<N> index) noexcept {
         return array.elements_[index.raw()];
     }
-
-    // The loop `for (T const& element : array)`.  A loop over a temporary
-    // binds it to a reference first, and a cursor of an rvalue is refused.
-    [[nodiscard]] constexpr ViewCursor<T const> begin() const& noexcept { return view().begin(); }
-    [[nodiscard]] constexpr ViewCursor<T const> end() const& noexcept { return view().end(); }
-    void begin() && = delete("a cursor of a temporary FixedArray points into an object that the full expression ends");
-    void end() && = delete("a cursor of a temporary FixedArray points into an object that the full expression ends");
-    void
-    begin() const&& = delete("a cursor of a temporary FixedArray points into an object that the full expression ends");
-    void
-    end() const&& = delete("a cursor of a temporary FixedArray points into an object that the full expression ends");
-
-    // The element at a proven index, for a read.  index<I>() converts to an
-    // Index<N> when I < N, so a constant index needs no check either.
-    [[nodiscard]] constexpr T const& at(Index<N> index) const& noexcept { return elements_[index.raw()]; }
-    T& at(Index<N>) && = delete("an element of a temporary FixedArray dangles at the end of the full expression");
-    T const&
-        at(Index<N>) const&& = delete("an element of a temporary FixedArray dangles at the end of the full expression");
 
     // The value doors set, exchange, update, fill, copy_from and copy_window,
     // the element door with_element, and the refused frame door with_mut come
@@ -1155,60 +1293,9 @@ public:
     void build_at(Index<N> index, Fn&& fn, Args&&... args) && =
         delete("a temporary FixedArray ends at the end of the full expression, so a write of it has no reader");
 
-    // The element at a position that no type proves, as an Option of a
-    // Ref with the fresh brand of the call, or no value at or past N: one
-    // compare.  The pack refuses each explicit argument, and the result
-    // type holds the brand in undeducible_brand_t.
-    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-        requires(sizeof...(Refused) == 0)
-    [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
-    get(std::size_t position) const& noexcept {
-        return ArrayRefDoor::element_at_<Fresh>(&elements_[0], N, position);
-    }
-    void get(std::size_t) && = delete("an element of a temporary FixedArray dangles at the end of the full expression");
-    void
-    get(std::size_t) const&& = delete("an element of a temporary FixedArray dangles at the end of the full expression");
-
     // Each index of the array, in order: the loop
     // `for (Index<N> index : array.indices())`.
     [[nodiscard]] static constexpr IndexRange<N> indices() noexcept { return IndexRange<N>{}; }
-
-    // The iteration verbs of the View of the elements: each element with
-    // its index, each element from the last, each run of Width consecutive
-    // elements, and each run of Width elements with the rest.  The loop of a
-    // temporary array is refused, because its elements would dangle.
-    // Each Ref of one call of enumerate() has the fresh brand of that call,
-    // and the pack refuses each explicit argument.
-    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-        requires(sizeof...(Refused) == 0)
-    [[nodiscard]] constexpr auto enumerate() const& noexcept {
-        using Stage = detail::EnumerateStage<T const, N, Fresh, N>;
-        return Walk<Stage>{ArrayRefDoor::enumerate_stage_<Fresh>(view())};
-    }
-    void enumerate() const&& =
-        delete("a loop over a temporary FixedArray points into an object that the full expression ends");
-
-    [[nodiscard]] constexpr auto reverse() const& noexcept { return view().reverse(); }
-    void reverse() const&& =
-        delete("a loop over a temporary FixedArray points into an object that the full expression ends");
-
-    template <std::size_t Width>
-        requires ViewExtent<T, Width> && (Width <= N)
-    [[nodiscard]] constexpr auto windows() const& noexcept {
-        return view().template windows<Width>();
-    }
-    template <std::size_t Width>
-    void windows() const&& =
-        delete("a loop over a temporary FixedArray points into an object that the full expression ends");
-
-    template <std::size_t Width>
-        requires ViewExtent<T, Width> && (Width <= N)
-    [[nodiscard]] constexpr auto chunks() const& noexcept {
-        return view().template chunks<Width>();
-    }
-    template <std::size_t Width>
-    void
-    chunks() const&& = delete("a loop over a temporary FixedArray points into an object that the full expression ends");
 
     // Two arrays are equal when each element equals the element at the same
     // position of the other array, and they order as the first pair of

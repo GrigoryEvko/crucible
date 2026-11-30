@@ -3141,7 +3141,7 @@ crucible_neg_compile_test(neg_congestion_telemetry_raw_fd_harvest
   "no matching function for call to .harvest_socket\\(fixy::TestRunnerCtx&, int\\)."
   "cannot convert .3. \\(type .int.\\) to type .crucible::cntp::SocketFd.")
 crucible_neg_compile_test(neg_congestion_telemetry_raw_state_aggregate
-  "could not convert .samples.foundation::core::FixedArray<crucible::topology::CongestionSample, 1>::view\\(\\)."
+  "could not convert .foundation::core::RunReadVerbs<foundation::core::FixedArray<crucible::topology::CongestionSample, 1>, .*>::view\\(samples\\)."
   "to .View<const fixy::Tagged<crucible::topology::CongestionSample, fixy::tags::source::TcpInfo>,")
 crucible_neg_compile_test(neg_congestion_telemetry_worker_fg_record
   "no matching function for call to .crucible::topology::CongestionTelemetryWorker<1, 1>::record_link\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >&"

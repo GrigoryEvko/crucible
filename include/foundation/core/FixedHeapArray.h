@@ -211,18 +211,10 @@ public:
     void end() const&& = delete("a cursor of a temporary FixedHeapArray points into storage that the full expression "
                                 "frees");
 
-    // The element at a proven index, for a read.  index<I>() converts to an
-    // Index<N> when I < N.
-    [[nodiscard]] constexpr T const& at(Index<N> index) const& noexcept { return first_()[index.raw()]; }
-    T const& at(Index<N>) && = delete("an element of a temporary FixedHeapArray dangles at the end of the full "
-                                      "expression");
-    T const& at(Index<N>) const&& = delete("an element of a temporary FixedHeapArray dangles at the end of the full "
-                                           "expression");
-
-    // The value doors set, exchange, update, fill, copy_from and copy_window,
-    // the element door with_element, and the refused frame door with_mut come
-    // from the base FixedRunDoors of foundation/core/Array.h, as for a
-    // FixedArray.  Each door reads the run through frame_run_ above, and one
+    // The read at(index), the value doors set, exchange, update, fill,
+    // copy_from and copy_window, the element door with_element, and the
+    // refused frame door with_mut come from the base FixedRunDoors of
+    // foundation/core/Array.h, as for a FixedArray.  Each door reads the run through frame_run_ above, and one
     // element through frame_element_.
 };
 
