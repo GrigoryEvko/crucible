@@ -2761,6 +2761,11 @@ private:
                 read_argument(argument_at(call, index), parameter_type,
                               index == 0 && TREE_CODE(type) == METHOD_TYPE && FUNCTION_RVALUE_QUALIFIED(type)));
         }
+        // A door of a part gives a reference to one part of its object, also when it
+        // takes the object by an rvalue reference, so the call moves nothing (the parts).
+        if (!arguments.empty() && arguments[0].is_rvalue && part_index_of(callee) >= 0) {
+            arguments[0].is_rvalue = false;
+        }
         int built = kNoPlace;
         if (is_constructor && count >= 1) {
             built = TREE_CODE(call) == AGGR_INIT_EXPR ? (slot != NULL_TREE ? place_of_lvalue(slot) : kNoPlace)

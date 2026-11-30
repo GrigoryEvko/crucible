@@ -1,0 +1,32 @@
+// std::get of a std::pair by an rvalue reference gives an rvalue reference to one
+// part, and it moves nothing.  A move out of that reference moves the part, so it
+// takes the borrow of the member of the same pair along to the new owner, and the
+// end of the scope of the new owner ends the borrow (22).  An assignment of the
+// pair ends a borrow of its member too (29).
+#include <foundation/core/Array.h>
+
+#include <tuple>
+#include <utility>
+
+namespace planted {
+
+using Items = ::foundation::core::HeapArray<int>;
+using Pair = std::pair<Items, Items>;
+
+unsigned long move_through_an_rvalue_door() noexcept {
+    Pair pair{};
+    auto const view = pair.first.view();
+    {
+        Items const moved = std::get<0>(std::move(pair));
+    }
+    return view.size();
+}
+
+unsigned long assignment_of_the_pair() noexcept {
+    Pair pair{};
+    auto const view = pair.first.view();
+    pair = Pair{};
+    return view.size();
+}
+
+}  // namespace planted

@@ -134,6 +134,11 @@
 # and states no refers_by_number{} is a line of the kind number-borrow: an instance
 # of a template whose targets a body that waits for the end of the unit asks for
 # first (17), and a class that the unit only declares (13).
+#
+# In the unit door_moves std::get of a std::pair by an rvalue reference moves
+# nothing, and a move out of its result takes the borrow of the member along to
+# the new owner, whose end ends the borrow (22).  An assignment of the pair ends a
+# borrow of its member too (29).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -556,3 +561,11 @@ finding declared_numbers view-escape number-borrow src/declared_numbers.cpp:13:4
 finding declared_numbers view-escape stale-borrow src/declared_numbers.cpp:25:12 | borrow of items in view after an assignment of items
 error declared_numbers src/declared_numbers.cpp:13 | this borrow class names no object by a pointer: planted::BareRef
 error declared_numbers src/declared_numbers.cpp:25 | this use reads a borrow of items in view after an assignment of items
+
+compile door_moves src/door_moves.cpp
+flag door_moves -freflection
+exit door_moves fail
+finding door_moves view-escape stale-borrow src/door_moves.cpp:22:12 | borrow of pair.first in view after the end of the scope of moved
+finding door_moves view-escape stale-borrow src/door_moves.cpp:29:12 | borrow of pair.first in view after an assignment of pair
+error door_moves src/door_moves.cpp:22 | this use reads a borrow of pair.first in view after the end of the scope of moved
+error door_moves src/door_moves.cpp:29 | this use reads a borrow of pair.first in view after an assignment of pair

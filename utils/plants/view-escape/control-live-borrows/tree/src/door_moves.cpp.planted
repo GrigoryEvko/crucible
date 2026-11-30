@@ -1,0 +1,21 @@
+// std::get of a std::pair by an rvalue reference gives an rvalue reference to one
+// part, and it moves nothing.  The new owner of the moved part lives while the
+// borrow of the member is in use.
+#include <foundation/core/Array.h>
+
+#include <tuple>
+#include <utility>
+
+namespace planted {
+
+using Items = ::foundation::core::HeapArray<int>;
+using Pair = std::pair<Items, Items>;
+
+unsigned long new_owner_lives() noexcept {
+    Pair pair{};
+    auto const view = pair.first.view();
+    Items const moved = std::get<0>(std::move(pair));
+    return view.size() + moved.size();
+}
+
+}  // namespace planted

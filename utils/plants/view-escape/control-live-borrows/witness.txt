@@ -54,7 +54,9 @@
 # of an object of the class is read before the change of the object.  In the unit
 # declared_numbers a borrow class that the unit only declares holds a View, and an
 # instance of a template refers to a resource by its number, which a body that waits
-# for the end of the unit asks for first.
+# for the end of the unit asks for first.  In the unit door_moves std::get of a
+# std::pair by an rvalue reference moves nothing, and the new owner of the moved
+# part lives while the borrow of the member is in use.
 
 compile live src/live.cpp
 flag live -freflection
@@ -139,3 +141,7 @@ exit kept_modes pass
 compile declared_numbers src/declared_numbers.cpp
 flag declared_numbers -freflection
 exit declared_numbers pass
+
+compile door_moves src/door_moves.cpp
+flag door_moves -freflection
+exit door_moves pass
