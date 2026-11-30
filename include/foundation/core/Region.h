@@ -1373,9 +1373,9 @@ public:
 //   its parent.  So two parts of one split prove no difference to a door of
 //   a kernel: a copy between them takes the memmove, and write_each takes the
 //   loop that the compiler guards with an alias check.  Each path is correct
-//   for two runs that do not overlap.  A fresh brand for each part would let
-//   the doors take the restrict path, and it is a later step.  The split of
-//   a named ViewMut and of a const one do not compile.
+//   for two runs that do not overlap.  A measure found no call site that
+//   gains from a brand for each part.  The split of a named ViewMut and of
+//   a const one do not compile.
 //
 // A const reference to a ViewMut is a shared borrow that keeps the brand of
 // the frame.  It reads the run, and it does not write it.  A door of a kernel
