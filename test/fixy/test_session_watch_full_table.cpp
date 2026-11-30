@@ -5,6 +5,10 @@
 // end: the mint of a test channel and the rewind of a channel end the
 // process when the table has no free record, and they start no channel that
 // the watch does not see.  Each such case runs in a child process.
+//
+// The count of the records that a claim took stops at the capacity of the
+// table, so a claim on a full table gives no record, also when the count
+// is at the last value of its word.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -99,11 +103,44 @@ void rewind_of_a_channel_on_a_full_table_is_refused(::fixy::TestRunnerCtx const&
     pass(test, "  rewind_of_a_channel_on_a_full_table_is_refused: PASSED\n");
 }
 
+// Releases each record that the list keeps.
+void release_each_record(Records const& records) noexcept {
+    for (watch::endpoint_id const endpoint : records) {
+        watch::release(endpoint);
+    }
+}
+
+// The count of the claimed records stops at the capacity.  A test door puts
+// the count at the last value of its word while each record is live.  The
+// next two claims give no record.  A count that wraps would give the second
+// claim record 1, which a session holds, and walks of the table would stop
+// after record 1.  The registry of the watch is the door: no public door
+// writes the count.
+void claim_count_does_not_wrap(::fixy::TestRunnerCtx const& test) {
+    Records records{};
+    fill_the_table(records);
+    watch::detail::g_registry.next_unused.store_release(~std::uint32_t{0});
+    ::foundation::core::Site const site{};
+    bool const is_first_refused =
+        watch::claim<kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet)
+        == watch::endpoint_id::none;
+    bool const is_second_refused =
+        watch::claim<kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet)
+        == watch::endpoint_id::none;
+    std::uint32_t const live = watch::live_count();
+    release_each_record(records);
+    CRUCIBLE_TEST_ASSERT(test, records.size() == watch::endpoint_capacity && "the table did not fill");
+    CRUCIBLE_TEST_ASSERT(test, is_first_refused && is_second_refused && "a claim on a full table took a record");
+    CRUCIBLE_TEST_ASSERT(test, live == watch::endpoint_capacity && "a walk of the table missed live records");
+    pass(test, "  claim_count_does_not_wrap: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     const ::fixy::TestRunnerCtx test{::foundation::effects::testing::test()};
     test_channel_on_a_full_table_is_refused(test);
     rewind_of_a_channel_on_a_full_table_is_refused(test);
+    claim_count_does_not_wrap(test);
     return 0;
 }

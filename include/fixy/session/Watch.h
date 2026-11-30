@@ -254,7 +254,8 @@ struct registry {
     // The free list of released records: a one-based index packed with a
     // tag that changes at each push and pop, which removes the ABA case.
     ::foundation::core::Atomic<std::uint64_t> free_head{};
-    // The records never claimed start here, zero-based.
+    // The records never claimed start here, zero-based.  The count stops at
+    // endpoint_capacity (take_unused).
     ::foundation::core::Atomic<std::uint32_t> next_unused{};
     // Set by the first mint of the hooks.
     ::foundation::core::Atomic<std::uint32_t> hooks_installed{};
@@ -305,7 +306,8 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local bool tls_held_overflowed = f
 }
 
 // The count of the records that a claim ever took: a bound of each walk
-// of the table.
+// of the table.  A claim stops the count at the capacity (take_unused), and
+// the bound also clamps a count that a test door put above it.
 [[nodiscard]] inline std::uint32_t claimed_bound() noexcept {
     const std::uint32_t claimed = g_registry.next_unused.load_acquire();
     return claimed < endpoint_capacity ? claimed : endpoint_capacity;
@@ -375,6 +377,20 @@ CRUCIBLE_PROCESS_WIDE [[gnu::cold, gnu::noinline]] inline std::uint64_t claim_th
         const std::uint64_t replacement = pack(next, generation_of(head) + 1);
         if (g_registry.free_head.cas_acq_rel(head, replacement).is_ok()) return top;
     }
+}
+
+/// Takes the next record that no claim took, one-based, or gives zero when
+/// the claims took each record of the table.  The count stops at the
+/// capacity, so it never wraps, and a claim never takes a record that a
+/// session holds.  Complexity: O(1), and one more compare-and-swap for each
+/// claim that takes a record at the same time.
+[[nodiscard]] inline std::uint32_t take_unused() noexcept {
+    std::uint32_t taken = g_registry.next_unused.load_acquire();
+    while (taken < endpoint_capacity) {
+        if (g_registry.next_unused.cas_weak_acq_rel(taken, taken + 1).is_ok()) return taken + 1;
+        taken = g_registry.next_unused.load_acquire();
+    }
+    return 0;
 }
 
 /// Pushes a record, one-based, onto the free list.
@@ -661,11 +677,8 @@ namespace detail {
     ::foundation::core::Ref<::foundation::core::TextView const, ::foundation::core::StaticStorageBrand> protocol,
     ::foundation::core::Site site, priority order, holder_on_claim holder) noexcept {
     std::uint32_t index = pop_free();
-    if (index == 0) {
-        const std::uint32_t fresh = g_registry.next_unused.fetch_add_acq_rel(1);
-        if (fresh >= endpoint_capacity) return endpoint_id::none;
-        index = fresh + 1;
-    }
+    if (index == 0) index = take_unused();
+    if (index == 0) return endpoint_id::none;
     endpoint_record& record = record_at_(index);
     // The claimant is the only writer of a record's generation, so a load
     // and a store suffice.  A concurrent trace only reads it.
