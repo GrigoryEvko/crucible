@@ -1,0 +1,4 @@
+# The ledger of the control.  The row admits the call with the qualifier.
+format 1
+rule owners
+src/adl.cpp | door-use | admit | planted::named_lane(): fixy::trust_lane | the named call of the control

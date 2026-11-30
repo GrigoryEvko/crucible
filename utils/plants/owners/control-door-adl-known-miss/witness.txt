@@ -1,0 +1,12 @@
+# A product file calls a door of a door-use row with no qualifier, and only
+# argument-dependent lookup finds the door, through a class of the layer.  A
+# name that only argument-dependent lookup finds gives no event of the parser,
+# and a kind of a spelled name reads only the events, so the call on line 9 is
+# a known miss.  The call with the qualifier on line 11 is a use, and the
+# ledger row admits it, so the module gives no error.  A key parameter on the
+# door, which only its named callers can make, closes the route in C++.
+
+compile adl src/adl.cpp stage=c
+exit adl pass
+judge adl
+finding adl owners door-use src/adl.cpp:11:45 | planted::named_lane(): fixy::trust_lane

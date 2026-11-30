@@ -80,7 +80,12 @@
 //     it parses, such as an operand of sizeof or a condition of a
 //     static_assert outside a template, holds no call that runs.  The rule
 //     quarantine reads such a name from the event of the parser (the folded
-//     names).
+//     names).  A name that only argument-dependent lookup finds gives no event
+//     of the parser, so a kind of a spelled name, such as door-use and
+//     detail-use, does not read a call of it (the controls
+//     control-door-adl-known-miss and control-detail-layer-and-adl).  A key
+//     parameter on a door, which only its named callers can make, closes that
+//     route in C++.
 
 #include "plugin.h"
 

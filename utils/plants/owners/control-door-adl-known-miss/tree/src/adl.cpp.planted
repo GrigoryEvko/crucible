@@ -1,0 +1,13 @@
+// A product file that calls the trusted door with no qualifier.  Only
+// argument-dependent lookup finds the door, through the class of the layer,
+// and no event of the parser gives such a name, so the call is a known miss.
+// A call with the qualifier of the door is a use.
+#include <fixy/Refined.h>
+
+namespace planted {
+
+long forged_lane() noexcept { return trust_lane<16>(::fixy::Lane{3}).value; }
+
+long named_lane() noexcept { return ::fixy::trust_lane<16>(::fixy::Lane{4}).value; }
+
+}  // namespace planted

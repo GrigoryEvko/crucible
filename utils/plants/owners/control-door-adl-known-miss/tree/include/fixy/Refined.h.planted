@@ -1,0 +1,17 @@
+// A base header with a trusted door of a refinement, as the trusted mints of
+// fixy/Refined.h take a value of any type, and a class of the layer.  The door
+// runs no predicate.
+#pragma once
+
+namespace fixy {
+
+struct Lane {
+    long value = 0;
+};
+
+template <int Bound, class T>
+constexpr T trust_lane(T value) noexcept {
+    return value;
+}
+
+}  // namespace fixy
