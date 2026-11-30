@@ -6,7 +6,9 @@ Probe
     door_cost_with_mut.cpp of this directory gives four writers: a raw loop
     on a C array of 16 words, the keyed frame door with_mut of a keyed
     FixedArray<uint64_t, 16> with the same loop in its body, and the same two
-    forms with a body that gives a small class (DOORS).  Each call of a door
+    forms with a body that gives a small class (DOORS).  The frame door of a
+    holder Keyed of the same array, with the same two bodies, is a door of
+    DOORS too.  Each call of a door
     instantiates a body of its own and a ViewMut class of a fresh brand, so a
     cost of the door for each call is a cost of each unit that calls it.  The
     raw loop is the floor, and no door of an owner changes it.  The probe also
@@ -87,7 +89,7 @@ PROBE_NAME = "door_cost_with_mut.cpp"
 # The instantiations of a form in the counted unit (the count).
 CALLS = 32
 # Each door form and the raw loop form of its body (the probe).
-DOORS = {"DoorWriter": "RawWriter", "DoorSummer": "RawSummer"}
+DOORS = {"DoorWriter": "RawWriter", "DoorSummer": "RawSummer", "HolderWriter": "RawWriter", "HolderSummer": "RawSummer"}
 # Each nest form and the form of one frame of its holder (the nest).
 NESTS = {"HolderNest": "HolderWriter"}
 # The frames of a nest (the nest).
@@ -107,20 +109,26 @@ CEILING_RATIO = 1.14
 # The loop on the FixedArray against the raw loop, in the asan kind, on main df8fb4e97: 0.0972 G against
 # 0.0074 G for the writer, and 0.1132 G against 0.0230 G for the summer.  The doors of an array with no key
 # measured 0.1014 G and 0.1215 G there.  The keyed doors measure 0.1035 G and 0.1230 G.
-ARRAY_LOOP_RATIO = {"DoorWriter": 13.14, "DoorSummer": 4.92}
+# The body of a door of a holder runs the same loop on the same array, so it has the ratio of the keyed door.
+ARRAY_LOOP_RATIO = {"DoorWriter": 13.14, "DoorSummer": 4.92, "HolderWriter": 13.14, "HolderSummer": 4.92}
 # The margin of an absolute ceiling over its measure.
 MARGIN = 1.10
 # The measure of one call of each door, in G, with the store check of the body of a frame door
 # (StoresNoBorrowOutside of foundation/core/CaptureStore.h), on main fae4f7ff7 with the commits of that check.
 # An optimized build has one measure for each target level of its last -march word, because the level changes
-# the cost: release, bench, verify and vessel (native), release-v4, release-v3, release-v2 and release-v1.
+# the cost: release, bench, verify and vessel (native), release-v4, release-v3, release-v2 and release-v1.  The
+# doors of a holder are the measures on main be89a7c84, the higher one of two compiles where a run gave two.  The
+# keyed doors measured 0.0000 G to 0.0002 G less than the doors of a holder in the same run of each kind.
 MEASURED_CALLS = {
-    "tsan": {"DoorWriter": 0.0282, "DoorSummer": 0.0336},
-    "optimized native": {"DoorWriter": 0.0303, "DoorSummer": 0.0379},
-    "optimized x86-64-v4": {"DoorWriter": 0.0303, "DoorSummer": 0.0379},
-    "optimized x86-64-v3": {"DoorWriter": 0.0311, "DoorSummer": 0.0387},
-    "optimized x86-64-v2": {"DoorWriter": 0.0341, "DoorSummer": 0.0418},
-    "optimized x86-64": {"DoorWriter": 0.0341, "DoorSummer": 0.0418},
+    "tsan": {"DoorWriter": 0.0282, "DoorSummer": 0.0336, "HolderWriter": 0.0306, "HolderSummer": 0.0368},
+    "optimized native": {"DoorWriter": 0.0303, "DoorSummer": 0.0379, "HolderWriter": 0.0327, "HolderSummer": 0.0412},
+    "optimized x86-64-v4": {"DoorWriter": 0.0303, "DoorSummer": 0.0379, "HolderWriter": 0.0327,
+                            "HolderSummer": 0.0413},
+    "optimized x86-64-v3": {"DoorWriter": 0.0311, "DoorSummer": 0.0387, "HolderWriter": 0.0335,
+                            "HolderSummer": 0.0420},
+    "optimized x86-64-v2": {"DoorWriter": 0.0341, "DoorSummer": 0.0418, "HolderWriter": 0.0366,
+                            "HolderSummer": 0.0452},
+    "optimized x86-64": {"DoorWriter": 0.0341, "DoorSummer": 0.0418, "HolderWriter": 0.0365, "HolderSummer": 0.0452},
 }
 ABSOLUTE_CEILINGS = {kind: {door: MARGIN * value for door, value in doors.items()}
                      for kind, doors in MEASURED_CALLS.items()}

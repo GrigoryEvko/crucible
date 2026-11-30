@@ -12,6 +12,8 @@
 //   RawSummer      the loop of RawWriter, which gives a small class
 //   DoorSummer     the body of DoorWriter, which gives the same class
 //   HolderWriter   the body of with_mut of a holder Keyed writes each element
+//   HolderSummer   the body of HolderWriter, which gives the class of the
+//                  summers
 //   HolderNest     four frames of four holders, one in the body of the other,
 //                  and the innermost body writes each element
 //
@@ -122,6 +124,21 @@ struct HolderWriter final {
             for (std::uint64_t& word : run) {
                 word = Seed;
             }
+        });
+    }
+};
+
+template <std::uint64_t Seed>
+struct HolderSummer final {
+    static Sum write(FirstHolder& first) noexcept {
+        return first.with_mut([](auto run) noexcept {
+            Sum sum{};
+            for (std::uint64_t& word : run) {
+                word = Seed;
+                sum.written += word;
+                sum.count += 1;
+            }
+            return sum;
         });
     }
 };
