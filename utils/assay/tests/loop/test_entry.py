@@ -460,4 +460,5 @@ def main(argv: list[str]) -> int:
             usage_cases,
             heavy_step_cases,
         ),
+        is_lock_test=True,
     )

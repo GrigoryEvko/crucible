@@ -1107,4 +1107,5 @@ def main(argv: list[str]) -> int:
             start_cases,
             load_cases,
         ),
+        is_lock_test=True,
     )

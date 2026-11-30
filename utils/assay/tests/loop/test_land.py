@@ -4582,4 +4582,5 @@ def main(argv: list[str]) -> int:
             heavy_lock_cases,
             process_cases,
         ),
+        is_lock_test=True,
     )

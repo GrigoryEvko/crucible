@@ -13,7 +13,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from assay.core import jobserver, proc, testing
+from assay.core import git, jobserver, proc, testing
 from assay.core import meter as cost_meter
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
@@ -224,10 +224,73 @@ def forked_cases(expect: testing.Expect) -> None:
     )
 
 
+def lock_test_cases(expect: testing.Expect) -> None:
+    """Check that a lock test runs no case when its temporary directory is inside a git work tree."""
+    with tempfile.TemporaryDirectory(prefix="testing-lock-") as work_text:
+        work = Path(work_text)
+        repository = work / "repository"
+        repository.mkdir()
+        git.init(repository)
+        inside = repository / "tmp"
+        inside.mkdir()
+        outside = work / "outside"
+        outside.mkdir()
+        expect(
+            "a directory of a work tree is inside a repository, and a planted directory with no repository is not",
+            not testing.is_outside_repository(inside) and testing.is_outside_repository(outside),
+        )
+        ran: list[bool] = []
+
+        def marks(_: testing.Expect) -> None:
+            """A planted group that marks its run."""
+            ran.append(True)
+
+        out = io.StringIO()
+        err = io.StringIO()
+        with (
+            testing.environment_variable("TMPDIR", str(inside)),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            tempfile.tempdir = None
+            try:
+                status = testing.run("tests.planted", [], [marks], is_lock_test=True)
+            finally:
+                tempfile.tempdir = None
+        expect(
+            "a lock test with a temporary directory inside a work tree runs no group, names the cause and gives "
+            "FINDINGS",
+            status == ExitCode.FINDINGS and not ran and "inside a git work tree" in err.getvalue(),
+        )
+        with (
+            testing.environment_variable("TMPDIR", str(outside)),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            tempfile.tempdir = None
+            try:
+                status = testing.run("tests.planted", [], [marks], is_lock_test=True)
+            finally:
+                tempfile.tempdir = None
+        expect(
+            "a lock test with a temporary directory outside each repository runs its groups",
+            status == ExitCode.OK and ran == [True],
+        )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
     return testing.run(
         __name__.removeprefix("assay."),
         argv,
-        (run_cases, output_cases, compiler_cases, environment_cases, program_cases, wait_cases, forked_cases),
+        (
+            run_cases,
+            output_cases,
+            compiler_cases,
+            environment_cases,
+            program_cases,
+            wait_cases,
+            forked_cases,
+            lock_test_cases,
+        ),
     )

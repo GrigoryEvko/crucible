@@ -37,6 +37,16 @@ The status
     argument writes the usage to the standard error and returns
     ExitCode.USAGE.
 
+The temporary directory of a lock case
+    A case of the heavy lock or of the gate plants a lock root in a
+    temporary directory.  assay.loop.heavy finds the lock files of a root in
+    the main work tree of its git repository.  A temporary directory inside
+    a git work tree then gives the lock files of that repository: the case
+    takes the real locks of the host, and it can wait for its own test run.
+    A module of such cases calls run() with is_lock_test, and run() then
+    runs no case when is_outside_repository() is false for the temporary
+    directory.  It writes the cause and returns ExitCode.FINDINGS.
+
 The output of a case
     captured() runs one action of a case.  It gives the result of the action
     and the text that the action writes.  The text holds the writes to the
@@ -80,6 +90,7 @@ import contextlib
 import io
 import os
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -185,6 +196,20 @@ def captured[Result](action: Callable[[], Result]) -> tuple[Result, str]:
         return action(), printed.getvalue()
 
 
+def is_outside_repository(directory: Path) -> bool:
+    """Tell if no git work tree holds a directory (the temporary directory of a lock case).
+
+    The function runs one git command, which searches the directory and each of its parents for a repository.
+    """
+    from assay.core import git
+
+    try:
+        git.common_dir(directory)
+    except git.GitError:
+        return True
+    return False
+
+
 def run_group(group: Group) -> int:
     """Run one group of cases in this process, and return the number of its cases that do not hold (the cases)."""
     failures = 0
@@ -234,7 +259,7 @@ def forked_failures(groups: Sequence[Group], makeflags: str) -> int:
     return failures
 
 
-def run(module: str, argv: Sequence[str], groups: Sequence[Group]) -> ExitCode:
+def run(module: str, argv: Sequence[str], groups: Sequence[Group], *, is_lock_test: bool = False) -> ExitCode:
     """Run each group of cases of one test module (the cases), and return its status (the status).
 
     The groups run at the same time on the jobs of the test run when the launcher gives a jobserver (the groups at the
@@ -244,10 +269,21 @@ def run(module: str, argv: Sequence[str], groups: Sequence[Group]) -> ExitCode:
         module: The dotted name of the test module in the package assay, such as tests.core.test_rows
         argv: The words after the name of the module on the command line
         groups: The groups of cases, in the sequence of the run
+        is_lock_test: True for a module whose cases plant lock roots in temporary directories (the temporary
+            directory of a lock case)
     """
     if argv:
         check_report.write_line(f"usage: guard selftest {module}", is_error=True)
         return ExitCode.USAGE
+    temporary = Path(tempfile.gettempdir())
+    if is_lock_test and not is_outside_repository(temporary):
+        check_report.write_line(
+            f"{module}: the temporary directory {temporary} is inside a git work tree, so a lock case would take the "
+            f"locks of that repository and could wait for its own test run.  Run the test with TMPDIR outside each "
+            f"repository.",
+            is_error=True,
+        )
+        return ExitCode.FINDINGS
     makeflags = os.environ.get(cost_meter.TEST_JOBSERVER_ENV, "")
     if makeflags and len(groups) > 1 and threading.active_count() == 1:
         failures = forked_failures(groups, makeflags)

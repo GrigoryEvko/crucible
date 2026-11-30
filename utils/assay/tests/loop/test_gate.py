@@ -3111,4 +3111,5 @@ def main(argv: list[str]) -> int:
             live_run_cases,
             cited_run_cases,
         ),
+        is_lock_test=True,
     )
