@@ -101,9 +101,11 @@ int layer_rank(int layer) { return state.table.layers[static_cast<std::size_t>(l
 // #pragma once stopped it, so the unit entered the target before.  The plugin
 // looks for the file as libcpp does: beside the includer for a quoted name,
 // and then in each directory of the search chain of the directive, in order.
-// An #include_next starts after the directory of the chain that holds the
-// includer.  Returns null when no directory holds the name, which the rules
-// treat as a header outside the root.  Complexity: O(directories of the chain).
+// An #include_next starts at the directory after the one where libcpp found
+// the includer, which the include callback reads, also for an includer in a
+// subdirectory of that directory.  Returns null when no directory holds the
+// name, which the rules treat as a header outside the root.  Complexity:
+// O(directories of the chain).
 const FileEntry* resolve_skipped_include(const PendingInclude& pending) {
     const std::string& includer = pending.place.file->real;
     std::string includer_directory = includer.substr(0, includer.rfind('/'));
@@ -114,13 +116,8 @@ const FileEntry* resolve_skipped_include(const PendingInclude& pending) {
         }
     }
     cpp_dir* first = get_added_cpp_dirs(pending.is_angle ? INC_BRACKET : INC_QUOTE);
-    if (pending.is_next && !includer.empty()) {
-        for (cpp_dir* directory = first; directory != nullptr; directory = directory->next) {
-            if (real_path(directory->name) == includer_directory) {
-                first = directory->next;
-                break;
-            }
-        }
+    if (pending.is_next && pending.has_next_directory) {
+        first = pending.next_directory;
     }
     for (cpp_dir* directory = first; directory != nullptr; directory = directory->next) {
         std::string candidate = real_path((std::string(directory->name) + "/" + pending.spelled).c_str());
@@ -324,10 +321,33 @@ bool is_door_unit() {
     return state.is_door_unit;
 }
 
+// True when DIRECTIVE, the name of a directive that the include callback gives,
+// is #include_next.
+bool is_include_next(const unsigned char* directive) {
+    return directive != nullptr && std::strcmp(reinterpret_cast<const char*>(directive), "include_next") == 0;
+}
+
+// Gives INCLUDE the directory where an #include_next of the file in progress
+// starts: the directory after the one where libcpp found that file
+// (search_path_head of libcpp).  libcpp gives a file that it found by an
+// absolute path, and the main file, a directory with no name, and an
+// #include_next there searches as an #include does.
+void read_next_directory(cpp_reader* reader, PendingInclude& include) {
+    cpp_buffer* buffer = cpp_get_buffer(reader);
+    _cpp_file* file = buffer != nullptr ? cpp_get_file(buffer) : nullptr;
+    cpp_dir* directory = file != nullptr ? _cpp_get_file_dir(file) : nullptr;
+    if (directory == nullptr || directory->name == nullptr || directory->name[0] == '\0') {
+        return;
+    }
+    include.has_next_directory = true;
+    include.next_directory = directory->next;
+}
+
 // A directive of a header of the C library in a door unit.  The door admission
 // resolves it only when it builds the closure of a door header, so a door
 // unit pays one copy of the name here, and a different unit pays nothing.
-void note_library_include(location_t location, const char* name, bool is_angle, const unsigned char* directive) {
+void note_library_include(cpp_reader* reader, location_t location, const char* name, bool is_angle,
+                          const unsigned char* directive) {
     if (name == nullptr || !is_door_unit()) {
         return;
     }
@@ -345,8 +365,10 @@ void note_library_include(location_t location, const char* name, bool is_angle, 
     include.directive.place.file = &includer;
     include.directive.spelled = name;
     include.directive.is_angle = is_angle;
-    include.directive.is_next =
-        directive != nullptr && std::strcmp(reinterpret_cast<const char*>(directive), "include_next") == 0;
+    include.directive.is_next = is_include_next(directive);
+    if (include.directive.is_next) {
+        read_next_directory(reader, include.directive);
+    }
     state.library_includes[&includer].push_back(std::move(include));
     ++state.library_include_count;
 }
@@ -364,15 +386,17 @@ void on_include(cpp_reader* reader, location_t location, const unsigned char* di
     state.admitted_header_pending = header != state.admitted_headers.end() ? header->second : nullptr;
     Place place = place_of(location, Scope::quarantine);
     if (place.file == nullptr || name == nullptr) {
-        note_library_include(location, name, is_angle != 0, directive);
+        note_library_include(reader, location, name, is_angle != 0, directive);
         return;
     }
     state.pending.is_set = true;
     state.pending.place = place;
     state.pending.spelled = name;
     state.pending.is_angle = is_angle != 0;
-    state.pending.is_next =
-        directive != nullptr && std::strcmp(reinterpret_cast<const char*>(directive), "include_next") == 0;
+    state.pending.is_next = is_include_next(directive);
+    if (state.pending.is_next) {
+        read_next_directory(reader, state.pending);
+    }
 }
 
 // The macro callback of libcpp: one expansion of a macro, after libcpp read

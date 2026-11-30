@@ -1,0 +1,23 @@
+# An #include_next starts at the directory of the search chain after the one
+# where libcpp found the includer (the target of a directive that entered no
+# file, in include.cpp).  The header Next.h of the layer floor stands in the
+# subdirectory foundation/sub of the chain directory include/, and it names
+# <fixy/Target.h> two times with #include_next.  The chain after include/ holds
+# the file only in extra/, which the compile adds and the table quarantines.
+# The first directive enters extra/fixy/Target.h (2), and #pragma once stops the
+# second one (3), so the plugin resolves its target.  Each one is an
+# upward-include of the quarantined header.  The plugin of main found no chain
+# directory with the path of the subdirectory, started at the head of the
+# chain, and gave the target include/fixy/Target.h of the layer wrappers at 3.
+
+compile next unit.cpp
+flag next -I extra
+exit next pass
+finding next quarantine upward-include include/foundation/sub/Next.h:2:0 | extra/fixy/Target.h (no layer) from the layer floor
+finding next quarantine upward-include include/foundation/sub/Next.h:3:0 | extra/fixy/Target.h (no layer) from the layer floor
+
+compile error unit.cpp mode=error out=no
+flag error -I extra
+exit error fail
+error error include/foundation/sub/Next.h:2 | quarantine: upward-include extra/fixy/Target.h (no layer) from the layer floor;
+error error include/foundation/sub/Next.h:3 | quarantine: upward-include extra/fixy/Target.h (no layer) from the layer floor;

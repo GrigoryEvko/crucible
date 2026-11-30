@@ -1,0 +1,10 @@
+# The rule table of this plant.  The header of include/foundation/ is a file of
+# the layer floor, the header of include/fixy/ is a file of the layer wrappers,
+# and the directory extra/, which the compile adds to the search chain after
+# include/, is quarantined.
+
+layer floor 0 include/foundation/
+layer wrappers 1 include/fixy/
+
+quarantine extra/
+quarantine unit.cpp

@@ -2509,6 +2509,12 @@ struct PendingInclude {
     std::string spelled;  // the name inside the delimiters
     bool is_angle = false;
     bool is_next = false;  // an #include_next directive
+    // The directory of the search chain after the one where libcpp found the
+    // includer, where an #include_next starts (search_path_head of libcpp), and
+    // whether libcpp found the includer in a directory of a chain at all.  The
+    // directory is null when the chain has no directory after it.
+    cpp_dir* next_directory = nullptr;
+    bool has_next_directory = false;
 };
 
 // An #include directive of a header of the C library in a door unit, and its
