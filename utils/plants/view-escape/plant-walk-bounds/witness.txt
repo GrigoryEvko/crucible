@@ -7,6 +7,18 @@
 # one in a mutable member at the depth 2 (77) and 40 (78).  Each object that is
 # not const is a line of the kind unmarked-static of the rule
 # process-wide-state, which reads each object of static storage.
+#
+# In the unit locals each local takes its origins from the local after it, and
+# the walk of the locals runs until no set grows.  The return of a chain of two
+# locals (21) and of five locals (36) names the local items.
+
+compile locals src/locals.cpp
+flag locals -freflection
+exit locals fail
+finding locals view-escape escaped-borrow src/locals.cpp:21:12 | borrow of the local items
+finding locals view-escape escaped-borrow src/locals.cpp:36:12 | borrow of the local items
+error locals src/locals.cpp:21 | this function gives back a borrow of the local items, and that object ends with the frame of the function
+error locals src/locals.cpp:36 | this function gives back a borrow of the local items, and that object ends with the frame of the function
 
 compile types src/types.cpp
 flag types -freflection

@@ -665,15 +665,15 @@ public:
 
     // Records the origins of each local that holds a borrow, and the object of
     // each local reference.  A local can take its origins from a later local,
-    // so the walk runs until no set grows, at most three times.
+    // so the walk runs until no set grows.  A set only grows, and its origins
+    // are objects of the body, so each round but the last adds an origin.
+    // Complexity: one walk of the body for each link of the longest chain of
+    // locals, at most one more than the pairs of a local and an origin.
     void record_locals(tree body) {
-        for (int round = 0; round < 3; ++round) {
+        do {
             is_grown_ = false;
             cp_walk_tree_without_duplicates(&body, record_node, this);
-            if (!is_grown_) {
-                return;
-            }
-        }
+        } while (is_grown_);
     }
 
     // The origins of the value of EXPRESSION.

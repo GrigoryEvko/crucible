@@ -1,0 +1,39 @@
+// Each local takes its origins from the local after it, so the walk of the
+// locals needs one round for each link of the chain.  Each return names a
+// local that ends with the frame through the chain, and each one is a finding
+// of the rule view-escape.
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<int, 4>;
+using Run = fc::View<int const>;
+
+Run short_chain_of_locals() noexcept {
+    Items const items{};
+    Run first{};
+    Run second{};
+    first = second;
+    second = items.view();
+    return first;
+}
+
+Run long_chain_of_locals() noexcept {
+    Items const items{};
+    Run first{};
+    Run second{};
+    Run third{};
+    Run fourth{};
+    Run fifth{};
+    first = second;
+    second = third;
+    third = fourth;
+    fourth = fifth;
+    fifth = items.view();
+    return first;
+}
+
+}  // namespace planted
