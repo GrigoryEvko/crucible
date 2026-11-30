@@ -1,0 +1,18 @@
+# A folded name whose lookup set joins two namespaces.  The set of
+# own_sets.cpp holds only functions of the tree, so its noexcept operand is no
+# use of the library.  The set of admitted.cpp holds std::move behind the inner
+# set of the tree, in an evaluated operand, and the row of std::move admits a
+# candidate, so the set is admitted on line 19.  The evaluated call of
+# resolved.cpp on line 20 selects the function template of the tree, and the
+# walk reads that call, so its parsed name is claimed.  The using-declaration
+# on line 9 is a use of its own.
+
+compile own own_sets.cpp
+exit own pass
+
+compile admitted admitted.cpp
+exit admitted pass
+
+compile resolved resolved.cpp
+exit resolved pass
+finding resolved quarantine std-entity resolved.cpp:9:12 | std::cmp_less

@@ -1,0 +1,25 @@
+# A noexcept operand names a function with no qualifier, and the front end
+# folds the operand while it parses, so only the event of the parser reads
+# the name (owner.cpp, the folded names).  The lookup set of the name joins two
+# namespaces: two functions of the tree, and std::cmp_less, which a
+# using-declaration brings into a second namespace.  The order of the two
+# using-directives decides which set stands first.  An overload set in an
+# unevaluated operand fails closed, so each unit has the finding of the
+# library function on line 19, in each order.  The using-declaration on line 8
+# is a use of its own.
+
+compile inner inner_first.cpp
+exit inner pass
+finding inner quarantine std-entity inner_first.cpp:8:12 | std::cmp_less
+finding inner quarantine std-entity inner_first.cpp:19:39 | std::cmp_less
+
+compile inner_error inner_first.cpp mode=error out=no errors=inner
+exit inner_error fail
+
+compile library library_first.cpp
+exit library pass
+finding library quarantine std-entity library_first.cpp:8:12 | std::cmp_less
+finding library quarantine std-entity library_first.cpp:19:39 | std::cmp_less
+
+compile library_error library_first.cpp mode=error out=no errors=library
+exit library_error fail

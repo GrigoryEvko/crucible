@@ -1,0 +1,19 @@
+// A folded name whose lookup set joins two namespaces: two functions of the
+// tree, and a function of the library that a using-declaration brings into a
+// second namespace.  The set of the tree stands first, as an inner set of the
+// lookup set.
+#include <utility>
+
+namespace library_names {
+using std::cmp_less;
+}  // namespace library_names
+
+namespace own_names {
+constexpr bool cmp_less(int left, long right) { return left < right; }
+constexpr bool cmp_less(long left, int right) { return left < right; }
+}  // namespace own_names
+
+using namespace library_names;
+using namespace own_names;
+
+constexpr bool is_noexcept = noexcept(cmp_less(1, 2));

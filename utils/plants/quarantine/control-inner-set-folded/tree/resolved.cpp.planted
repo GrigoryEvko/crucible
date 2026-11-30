@@ -1,0 +1,20 @@
+// An evaluated call names a function with no qualifier, and its lookup set
+// joins two namespaces: a function template of the tree, and std::cmp_less,
+// which a using-declaration brings into a second namespace.  The explicit
+// template argument is a value, so the call selects the function of the tree,
+// and the walk reads that call.
+#include <utility>
+
+namespace library_names {
+using std::cmp_less;
+}  // namespace library_names
+
+namespace own_names {
+template <int Margin>
+bool cmp_less(int left, long right);
+}  // namespace own_names
+
+using namespace own_names;
+using namespace library_names;
+
+bool is_less(int left, long right) { return cmp_less<3>(left, right); }

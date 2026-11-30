@@ -1,0 +1,16 @@
+// A folded name whose lookup set joins two namespaces of the tree, each with
+// two functions.  No candidate is a function of the library.
+namespace first_names {
+constexpr bool is_near(int left, long right) { return left == right; }
+constexpr bool is_near(long left, int right) { return left == right; }
+}  // namespace first_names
+
+namespace second_names {
+constexpr bool is_near(short left, long right) { return left == right; }
+constexpr bool is_near(long left, short right) { return left == right; }
+}  // namespace second_names
+
+using namespace first_names;
+using namespace second_names;
+
+constexpr bool is_noexcept = noexcept(is_near(1, 2L));

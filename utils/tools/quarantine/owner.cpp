@@ -2116,11 +2116,16 @@ void note_published_alias(tree type, location_t location);
 //     own.  Each other parsed name that no walked name claims is a folded
 //     name.  The walk's own judgment of its declaration gives its finding: the
 //     admit rows, the constants of an enumeration and the C library.  An
-//     overload set has no argument count.  In an evaluated operand, a
+//     overload set has no argument count, and each function of each inner
+//     set of a lookup set is a candidate.  In an evaluated operand, a
 //     candidate that a row admits admits the set, because the front end folds
 //     std::move(value) to a cast before the walk.  In an unevaluated operand,
 //     the first candidate that no row admits gives the finding, such as
-//     std::move of three arguments.  A dependent name gives no event at parse
+//     std::move of three arguments.  An evaluated set whose first function is
+//     a function of the tree is no parsed name, because the overload
+//     resolution can select that function, so a constant that the front end
+//     folds from such a set gives no finding for a function of the library
+//     after it.  A dependent name gives no event at parse
 //     time.  The walk of the pattern reads a dependent qualified name, and the
 //     instantiation gives a dependent member.  A name that only
 //     argument-dependent lookup finds gives no event either (the control
@@ -2205,6 +2210,12 @@ struct FoldedNames {
     // TYPE_UID is never used again, and each identifier is a root to the end
     // of the parse, so the map stays valid after a collection of the parse.
     std::unordered_map<unsigned, std::vector<tree>> type_names;
+    // The identifier of each parsed name whose set holds a function of the
+    // tree beside a function of a library.  The walk reads an evaluated call
+    // of such a set where it selects a function of the tree, and that call
+    // claims the parsed name (note_walked_decl).  Each identifier is a root to
+    // the end of the parse.
+    std::unordered_set<tree> mixed_identifiers;
 };
 
 FoldedNames folded_names;
@@ -2439,21 +2450,45 @@ tree identifier_of(tree decl) {
     return name != NULL_TREE && TREE_CODE(name) == IDENTIFIER_NODE ? name : NULL_TREE;
 }
 
+// The declaration of the folded names that FUNCTIONS names: FUNCTIONS itself,
+// or for an overload set its first function of a library, and else its first
+// function.  A lookup set of two namespaces holds the set of each one as an
+// inner set, so a function of the library can stand after a function of the
+// tree.  lkp_iterator gives each function of each inner set.  Complexity:
+// O(functions of the set).
+tree folded_decl_of(tree functions) {
+    if (functions == NULL_TREE || TREE_CODE(functions) != OVERLOAD) {
+        return functions;
+    }
+    for (lkp_iterator candidate(functions); candidate; ++candidate) {
+        if (is_library_decl(*candidate)) {
+            return *candidate;
+        }
+    }
+    return OVL_FIRST(functions);
+}
+
 // The parsed name of NODE at LOCATION, when NODE names a library declaration
 // in a counted file (the folded names).  A namespace and an enumerator name
 // no finding, and neither does a data member that IS_MEMBER marks, the member
 // of a class member access.  A splice spells no name, so a name that is not
 // IS_SPELLED takes no test of the spelling.  A first test of the library
-// verdict by DECL_UID leaves for a declaration of the tree.
+// verdict by DECL_UID leaves for a declaration of the tree.  Each function of
+// an overload set is a candidate.  An unevaluated operand has no call that the
+// walk reads, so there a set with a function of a library is a parsed name
+// (folded_decl_of).  In an evaluated operand, the overload resolution can
+// select a function of the tree, so the first function of the set decides.
 [[gnu::noinline]] void note_parsed_name(tree node, location_t location, bool is_member = false,
                                         bool is_spelled = true) {
     tree functions = BASELINK_P(node) ? BASELINK_FUNCTIONS(node) : node;
-    tree first = functions != NULL_TREE && TREE_CODE(functions) == OVERLOAD ? OVL_FIRST(functions) : functions;
-    if (first == NULL_TREE || !DECL_P(first) || TREE_CODE(first) == NAMESPACE_DECL || TREE_CODE(first) == CONST_DECL
-        || (is_member && TREE_CODE(first) == FIELD_DECL) || !is_library_decl(first)) {
+    bool is_unevaluated = cp_unevaluated_operand > 0;
+    tree decl = is_unevaluated || functions == NULL_TREE || TREE_CODE(functions) != OVERLOAD ? folded_decl_of(functions)
+                                                                                             : OVL_FIRST(functions);
+    if (decl == NULL_TREE || !DECL_P(decl) || TREE_CODE(decl) == NAMESPACE_DECL || TREE_CODE(decl) == CONST_DECL
+        || (is_member && TREE_CODE(decl) == FIELD_DECL) || !is_library_decl(decl)) {
         return;
     }
-    tree identifier = identifier_of(first);
+    tree identifier = identifier_of(decl);
     if (identifier == NULL_TREE || !may_count_at(location)) {
         return;
     }
@@ -2475,14 +2510,19 @@ tree identifier_of(tree decl) {
     parsed.line = place.line;
     parsed.column = place.column;
     parsed.identifier = identifier;
-    parsed.class_identifier = class_identifier_of(first);
+    parsed.class_identifier = class_identifier_of(decl);
     parsed.location = location;
-    parsed.decl = first;
-    parsed.is_unevaluated = cp_unevaluated_operand > 0;
+    parsed.decl = decl;
+    parsed.is_unevaluated = is_unevaluated;
     parsed.is_member = is_member;
-    if (functions != first) {
-        for (ovl_iterator candidate(functions, true); candidate; ++candidate) {
+    if (TREE_CODE(functions) == OVERLOAD) {
+        bool is_mixed = false;
+        for (lkp_iterator candidate(functions); candidate; ++candidate) {
             parsed.candidates.push_back(*candidate);
+            is_mixed = is_mixed || !is_library_decl(*candidate);
+        }
+        if (is_mixed) {
+            folded_names.mixed_identifiers.insert(identifier);
         }
     }
     folded_names.parsed.push_back(std::move(parsed));
@@ -3896,19 +3936,31 @@ void walk_owner() {
 }
 
 // A library declaration, an overload set or a BASELINK that a walk reads at
-// LOCATION: the walked names of the folded names.
+// LOCATION: the walked names of the folded names.  A declaration of the tree
+// is a walked name too when a parsed name of a set with its identifier holds a
+// function of a library (FoldedNames::mixed_identifiers): the walk read the
+// call that the overload resolution gave to the function of the tree.  A unit
+// with no such set pays one test of an empty set for each declaration of the
+// tree.
 void note_walked_decl(tree named, location_t location) {
     tree functions = named != NULL_TREE && BASELINK_P(named) ? BASELINK_FUNCTIONS(named) : named;
-    tree first = functions != NULL_TREE && TREE_CODE(functions) == OVERLOAD ? OVL_FIRST(functions) : functions;
-    if (!is_library_decl(first) || !may_count_at(location)) {
+    tree decl = folded_decl_of(functions);
+    bool is_library = is_library_decl(decl);
+    tree mixed = !is_library && !folded_names.mixed_identifiers.empty() ? identifier_of(decl) : NULL_TREE;
+    bool is_mixed = mixed != NULL_TREE && folded_names.mixed_identifiers.count(mixed) != 0;
+    if ((!is_library && !is_mixed) || !may_count_at(location)) {
         return;
     }
     Place place = place_of(location, Scope::quarantine);
     if (!counts_folded_name(place)) {
         return;
     }
+    if (is_mixed) {
+        add_walked(place, location, mixed, Claim::nearest);
+        return;
+    }
     for_each_held_name(
-        first, [&place, location](tree identifier) { add_walked(place, location, identifier, Claim::nearest); });
+        decl, [&place, location](tree identifier) { add_walked(place, location, identifier, Claim::nearest); });
 }
 
 // The library names that TYPE spells, at LOCATION: a declared type when
@@ -3948,6 +4000,7 @@ void judge_folded_names() {
     folded_names.walked = {};
     folded_names.declared = {};
     folded_names.type_names = {};
+    folded_names.mixed_identifiers = {};
 }
 
 // The front end calls the callback of a direct event with the facts of the
