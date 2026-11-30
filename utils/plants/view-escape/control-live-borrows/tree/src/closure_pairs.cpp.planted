@@ -1,0 +1,36 @@
+// One closure captures an owner by reference and a View, and no call of it reads
+// dead storage: a body that only reads the owner and the View, and a body that
+// ends the owner beside a View of a different owner.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+template <class Body>
+unsigned long run_body(Body const& body) noexcept {
+    return body();
+}
+
+unsigned long body_only_reads() noexcept {
+    Items items{};
+    auto const view = items.view();
+    auto const run = [&items, view]() noexcept { return view.size() + items.size(); };
+    return run();
+}
+
+unsigned long view_of_a_different_owner() noexcept {
+    Items items{};
+    Items other{};
+    auto const view = other.view();
+    return run_body([&items, view]() noexcept {
+        items = Items{};
+        return view.size();
+    });
+}
+
+}  // namespace planted

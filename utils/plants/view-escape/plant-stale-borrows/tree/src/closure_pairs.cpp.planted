@@ -1,0 +1,50 @@
+// One closure captures an owner by reference and a View of it.  Its body ends
+// the owner and then reads the View, so a call of the closure reads dead storage:
+// a direct call (33) and a call in a callee that runs the closure (39), as an
+// arm of a match runs.  The twin with two parameters gives the owner and the View
+// as two arguments of one call (47).
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+template <class Body>
+unsigned long run_body(Body const& body) noexcept {
+    return body();
+}
+
+unsigned long end_and_read(Items& items, View view) noexcept {
+    items = Items{};
+    return view.size();
+}
+
+unsigned long direct_call() noexcept {
+    Items items{};
+    auto const view = items.view();
+    auto const run = [&items, view]() noexcept {
+        items = Items{};
+        return view.size();
+    };
+    return run();
+}
+
+unsigned long call_in_a_callee() noexcept {
+    Items items{};
+    auto const view = items.view();
+    return run_body([&items, view]() noexcept {
+        items = Items{};
+        return view.size();
+    });
+}
+
+unsigned long two_parameters() noexcept {
+    Items items{};
+    return end_and_read(items, items.view());
+}
+
+}  // namespace planted

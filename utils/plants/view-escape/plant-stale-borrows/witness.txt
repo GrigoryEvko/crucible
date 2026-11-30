@@ -119,6 +119,11 @@
 # borrow of the pass before, which the assignment at the end of the pass ends.  The
 # local reads dead storage in the next pass, when the use comes before the site of
 # the new borrow (20) and after it (34).
+#
+# In the unit closure_pairs one closure captures an owner by reference and a View of
+# it, and its body ends the owner and then reads the View: a direct call (33) and a
+# call in a callee that runs the closure (39).  The twin with two parameters gives
+# the owner and the View as two arguments of one call (47).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -509,3 +514,13 @@ finding passes view-escape stale-borrow src/passes.cpp:20:18 | borrow of items i
 finding passes view-escape stale-borrow src/passes.cpp:34:18 | borrow of items in before after an assignment of items
 error passes src/passes.cpp:20 | this use reads a borrow of items in before after an assignment of items
 error passes src/passes.cpp:34 | this use reads a borrow of items in before after an assignment of items
+
+compile closure_pairs src/closure_pairs.cpp
+flag closure_pairs -freflection
+exit closure_pairs fail
+finding closure_pairs view-escape stale-borrow src/closure_pairs.cpp:33:15 | borrow of items in a closure argument after a call of a closure that captures items
+finding closure_pairs view-escape stale-borrow src/closure_pairs.cpp:39:20 | borrow of items in a closure argument after a call of a closure that captures items
+finding closure_pairs view-escape stale-borrow src/closure_pairs.cpp:47:24 | borrow of items in an argument of the call after a call of planted::end_and_read with items
+error closure_pairs src/closure_pairs.cpp:33 | this use reads a borrow of items in a closure argument after a call of a closure that captures items
+error closure_pairs src/closure_pairs.cpp:39 | this use reads a borrow of items in a closure argument after a call of a closure that captures items
+error closure_pairs src/closure_pairs.cpp:47 | this use reads a borrow of items in an argument of the call after a call of planted::end_and_read with items

@@ -76,7 +76,9 @@
 //     not const, by a move, or by a closure that captures it so.  The callee can end
 //     the object through the second argument and then read the borrow, so the call is
 //     a use of the borrow after that end.  The effects of the body judge the end, as
-//     they judge a later use.
+//     they judge a later use.  One closure that captures the object by a reference
+//     that is not const and holds a borrow of it is both arguments, because its body
+//     can end the object through the capture and then read the borrow.
 //
 // Borrows through a capture
 //     A closure argument also holds each loan that its captures hold: the loans of a
@@ -2915,10 +2917,12 @@ private:
     }
 
     // A call that gets a borrow in one argument, and a different argument that can
-    // end the borrowed object (the ends beside a borrow).  Complexity: the square of
-    // the bindings of the call.
+    // end the borrowed object (the ends beside a borrow).  One closure that captures
+    // the object and holds a borrow of it is both arguments: its body can end the
+    // object through the capture and then read the borrow.  Complexity: the square
+    // of the bindings of the call.
     void check_ends_beside(tree callee, const std::vector<Argument>& arguments) {
-        if (!reads_uses_ || !state_.is_reachable || arguments.size() < 2) {
+        if (!reads_uses_ || !state_.is_reachable || arguments.empty()) {
             return;
         }
         std::vector<std::vector<Binding>> bindings(arguments.size());
@@ -2928,6 +2932,7 @@ private:
         for (std::size_t lender = 0; lender < arguments.size(); ++lender) {
             for (std::size_t writer = 0; writer < arguments.size(); ++writer) {
                 if (lender == writer) {
+                    check_own_captures(arguments[lender], callee);
                     continue;
                 }
                 for (const Binding& borrow : bindings[lender]) {
@@ -2940,6 +2945,38 @@ private:
                 }
                 check_borrows_through(arguments[lender], lender, bindings[writer], arguments[writer], writer, callee);
                 check_holders(arguments[lender], arguments[writer], writer, callee);
+            }
+        }
+    }
+
+    // The closure CLOSURE captures an object by a unique reference and holds a borrow
+    // of it that no capture gives, as a copy of a View.  Its body can end the object
+    // through the capture and then read the borrow.  Only an end of the object by the
+    // body judges the use, as for the twin with two parameters, because the body
+    // that lends or moves the object is the body that reads the borrow.  Complexity:
+    // the square of the loans of the closure.
+    void check_own_captures(const Argument& closure, tree callee) {
+        if (!closure.is_closure) {
+            return;
+        }
+        unsigned const own = closure_id_of(closure);
+        for (int held : closure.loans) {
+            if (loans_[held].place == kNoPlace || loans_[held].source == LoanSource::capture) {
+                continue;
+            }
+            for (int writer : closure.loans) {
+                const Loan& capture = loans_[writer];
+                if (capture.source != LoanSource::capture || capture.closure != own || capture.place == kNoPlace
+                    || !capture.is_unique || !places_.overlaps(loans_[held].place, capture.place)) {
+                    continue;
+                }
+                End end = make_end(EndKind::call, capture.place);
+                end.callee = callee;
+                end.is_closure = true;
+                end.taking = taking_of_capture(capture.closure, capture.field);
+                if (ends_loan(loans_[held], capture.place, end, places_.type(capture.place))) {
+                    record_use(holder_of(closure, held), held, {add_end(end)});
+                }
             }
         }
     }
