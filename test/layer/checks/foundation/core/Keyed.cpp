@@ -528,6 +528,28 @@ static_assert(noexcept(mint_keyed(fixed_array_owner<int, 4>)));
 }
 static_assert(mints_and_writes());
 
+// The frame door of a holder gives the result of its body: void for a body
+// that gives void, and the value of a body that gives a value.  No key comes
+// back, because no door of a holder takes a key.
+static_assert(std::is_same_v<decltype(std::declval<Line&>().with_mut(WritesRun{})), void>);
+static_assert(std::is_same_v<decltype(std::declval<Line&>().with_mut(CountsRun{})), std::size_t>);
+static_assert(std::is_same_v<decltype(std::declval<HeapLine&>().with_mut(CountsRun{})), std::size_t>);
+
+// A value read of a minted holder gives the element below the count and no
+// value at the count, and a frame writes through the RefMut of get_mut, in a
+// constant evaluation too.
+[[nodiscard]] consteval int reads_below_the_count() {
+    auto holder = mint_keyed(fixed_array_owner<int, 3>, FixedArray<int, 3>{5, 6, 7});
+    int total = holder.read(std::size_t{2}).expect("2 is below 3");
+    holder.with_mut([](auto run) noexcept {
+        auto element = run.get_mut(0).expect("0 is below 3");
+        *element = 1;
+    });
+    total += holder.read(index<0>());
+    return holder.read(std::size_t{3}).is_none() ? total : -1;
+}
+static_assert(reads_below_the_count() == 8);
+
 }  // namespace detail::keyed_checks
 
 }  // namespace foundation::core
