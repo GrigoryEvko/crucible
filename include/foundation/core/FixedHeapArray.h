@@ -24,6 +24,8 @@
 //   for (x : array)     each element, in order, as T const&
 //   at(index)           the element at an Index<N> or at index<I>(), with no
 //                       check: the type of the index proves the bound
+// Each read comes from a base of doors of foundation/core/Array.h: view() and
+// the loop from RunReadVerbs, and at() from FixedRunDoors.
 //
 // Writes
 //   array.set(index, value), array.exchange(index, value),
@@ -133,9 +135,10 @@ class FixedHeapArrayFrameKeyDoor final : ::foundation::NoObject<FixedHeapArrayFr
 
 template <class T, std::size_t N, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
-          && DroppablePayload<T>
+              && DroppablePayload<T>
 class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] FixedHeapArray final
-    : public FixedRunDoors<FixedHeapArray<T, N, Align>, T, N> {
+    : public RunReadVerbs<FixedHeapArray<T, N, Align>, T, N, N, ReadVerbSet::view_and_loop>,
+      public FixedRunDoors<FixedHeapArray<T, N, Align>, T, N> {
     HeapArray<T, Align> storage_;
 
     // The first element.  The mint gives storage of N elements, and the array
@@ -145,6 +148,19 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] FixedHeapArra
     }
     [[nodiscard]] constexpr T const* first_() const noexcept {
         return first_of_(detail::BaseLayerRead{}, storage_.view());
+    }
+
+    // The read verbs view and the loop come from the base RunReadVerbs, as the
+    // row of the lend table names them, and at from the base FixedRunDoors.
+    // The two empty bases stand first.
+    using Reads = RunReadVerbs<FixedHeapArray, T, N, N, ReadVerbSet::view_and_loop>;
+    friend Reads;
+
+    // The View of the const elements, which view() of the base gives.  A
+    // write takes with_element for one element, or a door of a holder Keyed
+    // for the run, so no two Views of one array write the same elements.
+    [[nodiscard]] constexpr View<T const, N> read_run_() const noexcept {
+        return FixedHeapArrayCountDoor::held_run_<N>(first_());
     }
 
 public:
@@ -176,16 +192,6 @@ public:
 
     [[nodiscard]] static constexpr std::size_t size() noexcept { return N; }
 
-    // The View of the const elements.  It borrows this array.  A write takes
-    // with_element for one element, or with_mut for the run, so no two Views
-    // of one array write the same elements.
-    [[nodiscard]] constexpr View<T const, N> view() const& noexcept {
-        return FixedHeapArrayCountDoor::held_run_<N>(first_());
-    }
-    void view() && = delete("a view of a temporary FixedHeapArray points into storage that the full expression frees");
-    void
-    view() const&& = delete("a view of a temporary FixedHeapArray points into storage that the full expression frees");
-
     // The run of the elements for the base, with the key of a frame, as for
     // a FixedArray.
     [[nodiscard]] friend constexpr View<T, N> frame_run_(detail::FrameKey const& /*key*/,
@@ -199,17 +205,6 @@ public:
                                                      Index<N> index) noexcept {
         return array.first_()[index.raw()];
     }
-
-    // The loop `for (T const& element : array)`.
-    [[nodiscard]] constexpr ViewCursor<T const> begin() const& noexcept { return view().begin(); }
-    [[nodiscard]] constexpr ViewCursor<T const> end() const& noexcept { return view().end(); }
-    void begin() && = delete("a cursor of a temporary FixedHeapArray points into storage that the full expression "
-                             "frees");
-    void end() && = delete("a cursor of a temporary FixedHeapArray points into storage that the full expression frees");
-    void begin() const&& = delete("a cursor of a temporary FixedHeapArray points into storage that the full "
-                                  "expression frees");
-    void end() const&& = delete("a cursor of a temporary FixedHeapArray points into storage that the full expression "
-                                "frees");
 
     // The read at(index), the value doors set, exchange, update, fill,
     // copy_from and copy_window, the element door with_element, and the
