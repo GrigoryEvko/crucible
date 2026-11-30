@@ -2355,11 +2355,29 @@ template <class T, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::transfer::by_arguments{}]] MaskedArray final
-    : public OwnerCore<detail::owner::MaskedArrayState<T, Align>, MaskedArray<T, Align>> {
+    : public RunReadVerbs<MaskedArray<T, Align>, T, dynamic_extent, dynamic_extent, ReadVerbSet::view_alone>,
+      public OwnerCore<detail::owner::MaskedArrayState<T, Align>, MaskedArray<T, Align>> {
     using State = detail::owner::MaskedArrayState<T, Align>;
     using Core = OwnerCore<State, MaskedArray>;
     // The key of the run, for the frame door frame_run_, a friend.
     using Core::run_key_;
+
+    // The read verb view comes from the base RunReadVerbs, as the row of the
+    // lend table names it: a MaskedArray gives no cursor and no get, and its
+    // own read at_masked(key) below reads one element.  The empty base stands
+    // first, and the array stays a bare owner (BareOwner of
+    // foundation/core/Owner.h).
+    using Reads = RunReadVerbs<MaskedArray, T, dynamic_extent, dynamic_extent, ReadVerbSet::view_alone>;
+    friend Reads;
+
+    // The View of the const elements, which view() of the base gives.  The
+    // mint bounds the count and gives storage for each count, so the View
+    // comes through the key of an owner on the core, with no check.  A write
+    // takes with_masked for one element, or the frame door with_mut for the
+    // run.
+    [[nodiscard]] constexpr View<T const> read_run_() const noexcept {
+        return View<T const>{this->run_key_(), this->state_.first, this->state_.count};
+    }
 
     // The first element.  A default or moved-from array holds no storage.
     // The use-after-move guard refuses a use of a moved-from local that it
@@ -2447,17 +2465,6 @@ public:
         delete("a MaskedArray owns its storage alone: a copy would free the storage two times");
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return this->state_.count; }
-
-    // The View of the const elements.  It borrows this array.  The mint bounds
-    // the count and gives storage for each count, so the View comes through
-    // the key of an owner on the core, with no check.  A write takes
-    // with_masked for one element, or the frame door with_mut for the run.
-    [[nodiscard]] constexpr View<T const> view() const& noexcept {
-        return View<T const>{this->run_key_(), this->state_.first, this->state_.count};
-    }
-    void view() && = delete("a view of a temporary MaskedArray points into storage that the full expression frees");
-    void
-    view() const&& = delete("a view of a temporary MaskedArray points into storage that the full expression frees");
 
     // The run of the elements for the frame door with_mut, with the key of a
     // frame, as for a HeapArray.
