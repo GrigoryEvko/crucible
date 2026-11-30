@@ -154,7 +154,9 @@
 //     of its branches, and a loop gets two passes, with the states of each break
 //     and each continue.  A new pass over the site of a loan gives the new value a
 //     loan of its own, so a local that keeps the borrow of the pass before keeps
-//     its ends.  A loan ends when it ends on one path.  A local reads as
+//     its ends.  A copy of a name is a use of it, so a chain of copies across the
+//     passes gives its finding at the first copy in the second pass.  A loan ends
+//     when it ends on one path.  A local reads as
 //     moved, an owner as given back, and an owner as taken out of its object, when
 //     that is so on each path.
 //
@@ -234,6 +236,10 @@
 //     such a member through a door of its class stays past the move.  A borrow of an
 //     erased type, as a void pointer, meets the bytes only through a run of one-byte
 //     elements.
+//     The walk has no arm for a goto.  A label takes the state of the text before
+//     it, and a backward goto gets no second pass, so a use after a jump back can
+//     read an end that the walk does not see (fail open).  The base and the
+//     product hold no goto.
 //     A loan that a call through a writing reference shares with its result also
 //     stays on the object (share_with_result), because the walk does not see whether
 //     the body moved the member out or made a new owner.  So a later change of the
@@ -541,13 +547,13 @@ struct StaleUse {
     Taking lender;  // the parameter that gets the lent object
 };
 
-// What one reading of a body gives.
 // A call whose two arguments name one object (the two names).
 struct TwoNames {
     location_t location = UNKNOWN_LOCATION;
     std::string entity;
 };
 
+// What one reading of a body gives.
 struct Reading {
     std::unordered_map<std::uint64_t, Effect> effects;
     std::vector<StaleUse> uses;
@@ -3177,11 +3183,6 @@ private:
         }
     }
 
-    // The object that ARGUMENT names itself, not through a loan: the object of a
-    // reference or of a pointer, or the source of a move into a parameter by value.
-    // A linear class and a unique borrow class have no copy, so a parameter by value
-    // gets a named object of such a class by a move.  kNoPlace for a closure and for
-    // an argument that names no such object.
     // The part that a call of a door of a part at NODE gives, with the type of the
     // part, or kNoPlace (the parts).
     int door_part(tree node) {
@@ -3196,6 +3197,11 @@ private:
                           : kNoPlace;
     }
 
+    // The object that ARGUMENT names itself, not through a loan: the object of a
+    // reference or of a pointer, or the source of a move into a parameter by value.
+    // A linear class and a unique borrow class have no copy, so a parameter by value
+    // gets a named object of such a class by a move.  kNoPlace for a closure and for
+    // an argument that names no such object.
     int named_place(const Argument& argument) {
         if (argument.parameter == NULL_TREE || argument.is_closure) {
             return kNoPlace;
