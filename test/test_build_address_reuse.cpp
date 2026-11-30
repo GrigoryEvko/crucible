@@ -148,7 +148,7 @@ struct Work {
     // The region of the work.  The bodies of the frame and of the epoch capture
     // the log by a const reference, and not the thread.
     template <class Stopped>
-    [[nodiscard]] BuiltRegion build(Stopped& stopped, MetaLog const& meta_log) const {
+    [[nodiscard]] BuiltRegion build(Stopped& stopped, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND) const {
         crucible::NumericsHash const numerics = stopped.numerics();
         return stopped.with_trace_build_state(
             [this, &meta_log, numerics](BackgroundThread::TraceBuildState& state) noexcept {
@@ -166,6 +166,8 @@ struct Work {
                 return std::move(region).expect("the epoch built the region");
             });
     }
+    template <class Stopped>
+    BuiltRegion build(Stopped&, MetaLog&&) const = delete("a temporary log ends before the region");
 };
 
 // The offsets of the three addresses of the tensors.

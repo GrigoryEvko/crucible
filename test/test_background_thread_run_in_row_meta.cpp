@@ -92,7 +92,7 @@ struct Work {
     // The region of the work, which the handle of a thread that runs no
     // pipeline builds from the log.
     template <class Stopped>
-    [[nodiscard]] BuiltRegion build_region(Stopped& stopped, MetaLog const& log) const {
+    [[nodiscard]] BuiltRegion build_region(Stopped& stopped, MetaLog const& log CRUCIBLE_LIFETIMEBOUND) const {
         crucible::NumericsHash const numerics = stopped.numerics();
         const auto build_in_frame = [this, &log, numerics](BuildState& state) noexcept {
             const auto test = ::foundation::effects::testing::test();
@@ -107,6 +107,8 @@ struct Work {
         };
         return stopped.with_trace_build_state(build_in_frame);
     }
+    template <class Stopped>
+    BuiltRegion build_region(Stopped&, MetaLog&&) const = delete("a temporary log ends before the region");
 
     // The first count elements of one array of the work.
     template <class T>

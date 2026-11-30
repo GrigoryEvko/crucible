@@ -135,7 +135,8 @@ private:
 // Builds a region of one op with no tensor and two scalar arguments, so each
 // value gives a region of its own content.
 template <class Stopped>
-[[nodiscard]] BuiltRegion build_region(Stopped& stopped, crucible::MetaLog const& log, int64_t value) {
+[[nodiscard]] BuiltRegion build_region(Stopped& stopped, crucible::MetaLog const& log CRUCIBLE_LIFETIMEBOUND,
+                                       int64_t value) {
     crucible::NumericsHash const numerics = stopped.numerics();
     const auto build_in_frame = [&log, numerics, value](BackgroundThread::TraceBuildState& state) noexcept {
         ::fixy::FixedArray<crucible::TraceRing::Entry, 1> trace{};
@@ -165,6 +166,8 @@ template <class Stopped>
     };
     return stopped.with_trace_build_state(build_in_frame);
 }
+template <class Stopped>
+BuiltRegion build_region(Stopped&, crucible::MetaLog&&, int64_t) = delete("a temporary log ends before the region");
 
 // Publishes the region in a job, through either handle of the thread.
 template <class Handle>
