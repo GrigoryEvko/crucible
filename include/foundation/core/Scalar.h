@@ -59,8 +59,9 @@
 // data members and the elements of their arrays.  The walk refuses each
 // part whose bytes are not its whole value: a pointer, a member pointer, a
 // reference, a union, a bit-field, an empty class and a class whose values
-// only its own constructors make (detail::is_plain_at).  So decode makes no
-// token, no key and no address.  A part of To with no bool, no enumeration
+// only its own constructors make (detail::is_plain_at).  An empty base holds
+// no byte, and the walk skips it when each code can build it, such as a base
+// of doors.  So decode makes no token, no key and no address.  A part of To with no bool, no enumeration
 // and no niche gets no check, so a decode into such a type is the bit copy
 // alone, and bit_cast is that copy for a To with no checked part.  The
 // source has no padding bit: float and double are sources, and long double
@@ -280,21 +281,44 @@ constexpr void visit_bases_([[maybe_unused]] T const& object, [[maybe_unused]] V
 // A class that nests deeper than this is refused, not walked.
 inline constexpr int max_plain_depth = 64;
 
+// True when each code can build the empty class: it carries no annotation
+// no_start_over_bytes and no mark closed_tag, its default constructor is
+// trivial and public, and each of its bases is such a class.  Such a class
+// holds no state and no token, such as a base of doors.  A key, a proof and a
+// seal fail the test, because only a door or a constructor of their own
+// builds them.  So a copy of bytes that builds a class with such a base
+// builds nothing that a door alone gives.  Linear in the bases that the walk
+// reaches.
+[[nodiscard]] consteval bool is_free_empty_class_at(std::meta::info type) {
+    if (!std::meta::annotations_of_with_type(type, ^^::foundation::lifetime::no_start_over_bytes).empty()
+        || !std::meta::annotations_of_with_type(type, ^^::foundation::core::closed_tag).empty()
+        || !std::meta::is_trivially_default_constructible_type(type)) {
+        return false;
+    }
+    for (std::size_t index = 0; index < base_count(type); ++index) {
+        if (!is_free_empty_class_at(base_type_at(type, index))) return false;
+    }
+    return true;
+}
+
 // True when the bytes of a value of the type are the whole value: each leaf
 // is an integer, a floating value, a bool or an enumeration, in an array or
 // a class at each depth.  The walk refuses a pointer, a member pointer and
 // a reference, whose bits are an address.  It refuses a union, whose active
 // member the bytes do not tell, and a named bit-field, which has no byte
 // offset.  It refuses an empty class, whose value is its type alone, such
-// as a token or a key.  It refuses a class that carries the annotation
-// no_start_over_bytes (foundation/ByteSeal.h), whose values only its own
-// constructors make, and a class that carries the mark closed_tag
-// (Choice.h), whose bytes hold the tag of a sum.  It refuses a class whose
-// state the walk cannot read: not empty, with no reflected base and no
-// reflected member, such as a class that holds only an unnamed bit-field.
-// A closure is a class whose captures are its members (the sixth GCC patch,
-// foundation/reflect/TypeComponents.h).  Linear in the number of subobject
-// declarations that the walk reaches.
+// as a token or a key, as the whole type and as a member.  An empty base
+// holds no byte of its class (is_empty_base_at of Equatable.h).  The walk
+// skips an empty base that each code can build (is_free_empty_class_at),
+// such as a base of doors, and it refuses each other empty base.  It refuses
+// a class that carries the annotation no_start_over_bytes
+// (foundation/ByteSeal.h), whose values only its own constructors make, and
+// a class that carries the mark closed_tag (Choice.h), whose bytes hold the
+// tag of a sum.  It refuses a class whose state the walk cannot read: not
+// empty, with no reflected base and no reflected member, such as a class
+// that holds only an unnamed bit-field.  A closure is a class whose captures
+// are its members (the sixth GCC patch, foundation/reflect/TypeComponents.h).
+// Linear in the number of subobject declarations that the walk reaches.
 [[nodiscard]] consteval bool is_plain_at(std::meta::info spelled, int depth) {
     if (depth > max_plain_depth) return false;
     std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
@@ -311,7 +335,12 @@ inline constexpr int max_plain_depth = 64;
     std::size_t const members = member_count(type);
     if (bases == 0 && members == 0) return false;
     for (std::size_t index = 0; index < bases; ++index) {
-        if (!is_plain_at(base_type_at(type, index), depth + 1)) return false;
+        std::meta::info const base = base_type_at(type, index);
+        if (is_empty_base_at(type, index)) {
+            if (!is_free_empty_class_at(base)) return false;
+            continue;
+        }
+        if (!is_plain_at(base, depth + 1)) return false;
     }
     for (std::size_t index = 0; index < members; ++index) {
         if (member_is_bit_field_at(type, index) || !is_plain_at(member_type_at(type, index), depth + 1)) return false;
@@ -332,26 +361,30 @@ inline constexpr int max_plain_depth = 64;
 // double have no padding bit, although std::has_unique_object_representations
 // is false for them: -0 and +0 compare equal.  long double has 80 value bits
 // in 16 bytes on x86_64.  A class has no padding bit when its bases and its
-// members have none and fill its whole size.  The caller makes sure that the
-// type is plain, so no part is empty and none is a bit-field.  Linear in the
-// number of subobject declarations that the walk reaches.
+// members have none and fill it, read by their places: an empty base holds
+// no byte (is_empty_base_at of Equatable.h), each other part starts where the
+// part before it ends, and the last one ends at the size of the class.  A sum
+// of sizes would count one byte for each empty base.  The caller makes sure
+// that the type is plain, so no member is empty and none is a bit-field.
+// Linear in the number of subobject declarations that the walk reaches.
 [[nodiscard]] consteval bool has_no_padding_bit_at(std::meta::info spelled) {
     std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
     if (std::meta::is_array_type(type)) return has_no_padding_bit_at(std::meta::remove_all_extents(type));
     if (type == ^^float || type == ^^double) return true;
     if (!std::meta::is_class_type(type)) return std::meta::has_unique_object_representations(type);
-    std::size_t covered = 0;
+    std::size_t end = 0;
     for (std::size_t index = 0; index < base_count(type); ++index) {
+        if (is_empty_base_at(type, index)) continue;
         std::meta::info const part = base_type_at(type, index);
-        if (!has_no_padding_bit_at(part)) return false;
-        covered += std::meta::size_of(part);
+        if (base_offset_at(type, index) != end || !has_no_padding_bit_at(part)) return false;
+        end += std::meta::size_of(part);
     }
     for (std::size_t index = 0; index < member_count(type); ++index) {
         std::meta::info const part = member_type_at(type, index);
-        if (!has_no_padding_bit_at(part)) return false;
-        covered += std::meta::size_of(part);
+        if (member_offset_at(type, index) != end || !has_no_padding_bit_at(part)) return false;
+        end += std::meta::size_of(part);
     }
-    return covered == std::meta::size_of(type);
+    return end == std::meta::size_of(type);
 }
 
 // True when a value of the type can hold a byte that names no value: the

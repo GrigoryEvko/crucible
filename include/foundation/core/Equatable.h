@@ -176,6 +176,16 @@ namespace detail {
         std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())[index]);
 }
 
+// True when the base at index of the class is an empty class.  An empty base
+// holds no byte of the value of the class.  The compiler gives it no storage
+// of its own: it shares the place of a different part, or it takes one byte
+// that holds no value.  The walks of the bytes of a class skip it, and they
+// read each other part by its offset, so such a byte shows as a gap between
+// two parts.  Complexity: one query of the bases.
+[[nodiscard]] consteval bool is_empty_base_at(std::meta::info type, std::size_t index) {
+    return std::meta::is_empty_type(base_type_at(type, index));
+}
+
 // True when the member at index carries an annotation of the type mark.
 [[nodiscard]] consteval bool member_carries_at(std::meta::info type, std::size_t index, std::meta::info mark) {
     return !std::meta::annotations_of_with_type(
@@ -330,11 +340,12 @@ enum class CompareKind : std::uint8_t {
 // equality of all of its parts.  That equality is a member operator== that
 // is defaulted, the parts of a class with derive_protocol and no own ==, or
 // the own == of a class of the base with the mark equal_bytes.  An empty
-// class part takes no byte when it has no address of its own, and each other
-// part counts its size, so a class with padding, or with an empty part that
-// holds a byte, is no such type.  A float is no such type, a union is none,
-// and a bit-field refuses its class.  Linear in the number of parts that the
-// walk reaches.
+// base and an empty member hold no byte of the value (is_empty_base_at).  Each
+// other part holds the bytes from its offset, and the parts must fill the
+// class from its first byte to its size with no gap.  So a class with
+// padding, or with an empty part that takes a byte, is no such type.  A float
+// is no such type, a union is none, and a bit-field refuses its class.  Linear
+// in the number of parts that the walk reaches.
 [[nodiscard]] consteval bool equals_by_bytes_at(std::meta::info spelled, int depth) {
     if (depth > max_protocol_depth) return false;
     std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
@@ -348,23 +359,23 @@ enum class CompareKind : std::uint8_t {
         derives_protocol_at(type) && !std::meta::extract<bool>(std::meta::substitute(^^HasOwnEquality, {type}));
     bool const is_marked = carries_mark_at(type, ^^equal_bytes) && ::foundation::reflect::is_class_of_the_base_(type);
     if (!is_derived && !is_marked && !has_defaulted_member_equality_at(type)) return false;
-    std::size_t covered = 0;
+    std::size_t end = 0;
     std::size_t const bases = base_count(type);
     for (std::size_t index = 0; index < bases; ++index) {
+        if (is_empty_base_at(type, index)) continue;
         std::meta::info const base = base_type_at(type, index);
-        if (std::meta::is_empty_type(base)) continue;
-        if (!equals_by_bytes_at(base, depth + 1)) return false;
-        covered += std::meta::size_of(base);
+        if (base_offset_at(type, index) != end || !equals_by_bytes_at(base, depth + 1)) return false;
+        end += std::meta::size_of(base);
     }
     std::size_t const members = member_count(type);
     for (std::size_t index = 0; index < members; ++index) {
         if (member_is_bit_field_at(type, index)) return false;
         std::meta::info const part = member_type_at(type, index);
         if (std::meta::is_class_type(part) && std::meta::is_empty_type(part)) continue;
-        if (!equals_by_bytes_at(part, depth + 1)) return false;
-        covered += std::meta::size_of(part);
+        if (member_offset_at(type, index) != end || !equals_by_bytes_at(part, depth + 1)) return false;
+        end += std::meta::size_of(part);
     }
-    return covered == std::meta::size_of(type);
+    return end == std::meta::size_of(type);
 }
 
 // True for plain char and wchar_t, whose sign changes with the target.

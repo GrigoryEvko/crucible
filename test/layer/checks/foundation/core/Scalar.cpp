@@ -245,6 +245,52 @@ static_assert(!DecodableFrom<Annotated, std::uint32_t> && !DecodableFrom<HoldsSe
 static_assert(!DecodableFrom<HoldsOnlyAnUnnamedBitField, std::uint32_t>);
 static_assert(DecodableFrom<CapturesWord, std::uint32_t> && DecodableFrom<std::uint32_t, CapturesWord>);
 
+// An empty base holds no byte of its class.  A base of doors, which each code
+// can build, keeps its class plain, and the members fill the class.
+struct Doors {
+    constexpr void touch() const noexcept {}
+
+    [[nodiscard]] constexpr bool operator==(Doors const&) const noexcept = default;
+};
+struct WordsWithDoors : Doors {
+    std::uint64_t low = 0;
+    std::uint64_t high = 0;
+
+    [[nodiscard]] constexpr bool operator==(WordsWithDoors const&) const noexcept = default;
+};
+static_assert(sizeof(WordsWithDoors) == 16);
+static_assert(DecodableFrom<WordsWithDoors, Words> && DecodableFrom<Words, WordsWithDoors>);
+static_assert(BitValid<WordsWithDoors> && FieldWalkable<WordsWithDoors> && EqualsByBytes<WordsWithDoors>);
+static_assert(decode<WordsWithDoors>(Words{3, 4}).value_or(WordsWithDoors{}).high == 4);
+// A member whose own base is the same empty class cannot share the place of
+// the base of its class, so it starts at the offset 4, and the class holds
+// four bytes of padding.  The class is plain, and it is no source of a decode.
+struct WordWithDoors : Doors {
+    std::uint32_t word = 0;
+};
+struct PaddedByBase : Doors {
+    WordWithDoors inner{};
+
+    [[nodiscard]] constexpr bool operator==(PaddedByBase const&) const noexcept = default;
+};
+static_assert(sizeof(PaddedByBase) == 8);
+static_assert(DecodableFrom<PaddedByBase, std::uint64_t> && !DecodableFrom<std::uint64_t, PaddedByBase>);
+static_assert(!EqualsByBytes<PaddedByBase>);
+// An empty base that only a door or a constructor of its own builds is a key
+// or a seal, so a copy of bytes would build it: its class is not plain.
+class KeyBase {
+    constexpr KeyBase() noexcept = default;
+    friend struct WordWithKey;
+};
+struct WordWithKey : KeyBase {
+    std::uint32_t word = 0;
+};
+struct WordWithSealBase : ::foundation::lifetime::byte_seal {
+    std::uint32_t word = 0;
+};
+static_assert(!DecodableFrom<WordWithKey, std::uint32_t> && !BitValid<WordWithKey>);
+static_assert(!BitValid<WordWithSealBase> && !DecodableFrom<std::uint32_t, WordWithKey>);
+
 // The byte order of the two hosts is little-endian, so the first byte of a
 // word is its low byte.
 static_assert(decode<bool>(std::uint8_t{1}).value_or(false) && !decode<bool>(std::uint8_t{0}).value_or(true));

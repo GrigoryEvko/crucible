@@ -4645,6 +4645,16 @@ foundation_neg_compile_test(neg_core_decode_pointer_member
 foundation_neg_compile_test(neg_core_decode_union
   "no matching function for call to .decode<PhaseOrByte>\\(uint8_t\\)."
   "the expression .is_plain_at\\(.*\\(\\^\\^ To, 0\\) \\[with To = PhaseOrByte\\]. evaluated to .false.")
+# An empty base holds no byte of its class.  A member that cannot share the
+# place of the empty base starts past it, so the class holds padding, and it is
+# no source of bit_cast.  An empty base that only its own class builds is a
+# key, so decode refuses its class.
+foundation_neg_compile_test(neg_core_bit_cast_from_padding_of_a_base
+  "no matching function for call to .bit_cast<uint64_t>\\(PaddedByBase\\)."
+  "the expression .has_no_padding_bit_at\\(.*\\(\\^\\^ From\\) \\[with From = PaddedByBase\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_decode_into_a_class_with_a_key_base
+  "no matching function for call to .decode<WordWithKey>\\(uint32_t\\)."
+  "the expression .is_plain_at\\(.*\\(\\^\\^ To, 0\\) \\[with To = WordWithKey\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_decode_size_mismatch
   "no matching function for call to .decode<uint32_t>\\(uint16_t\\)."
   "the expression .sizeof \\(To\\) == sizeof \\(From\\) \\[with To = unsigned int; From = short unsigned int\\]. evaluated to .false.")
