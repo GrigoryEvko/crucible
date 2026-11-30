@@ -1,0 +1,8 @@
+# Doors of a base header that give a body to each other give no line of the
+# kind ungated-body when no door of the cycle calls the body, also after two
+# rounds of the passes, or when each door states the gate (the family door
+# gate of gate.cpp, the cycles).
+
+compile passes src/passes.cpp must-consume=on sentinel=include/fixy/Passes.h
+flag passes -freflection
+exit passes pass

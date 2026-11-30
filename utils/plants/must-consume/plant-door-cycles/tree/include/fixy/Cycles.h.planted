@@ -1,0 +1,78 @@
+// Doors of a base header that give a body to each other (the family door gate
+// of gate.cpp).  A gated door calls the body after it passes it, and the door
+// with no gate gives its body to the gated door.  So the door with no gate
+// uses the body of its caller, and the line does not depend on the order of
+// the definitions.  The doors run no code: the plant only parses them.
+#pragma once
+
+#include <foundation/Linear.h>
+
+namespace plant {
+
+// The gated door first, and the door with no gate after it.
+template <class Body>
+void ungated_after(Body&& body) noexcept;
+
+template <class Body>
+    requires ::foundation::linear::HoldsNoLinearValue<Body>
+void gated_first(Body&& body) noexcept {
+    ::plant::ungated_after(body);
+    body();
+}
+
+template <class Body>
+void ungated_after(Body&& body) noexcept {
+    ::plant::gated_first(body);
+}
+
+// The door with no gate first, and the gated door after it.
+template <class Body>
+    requires ::foundation::linear::HoldsNoLinearValue<Body>
+void gated_after(Body&& body) noexcept;
+
+template <class Body>
+void ungated_first(Body&& body) noexcept {
+    ::plant::gated_after(body);
+}
+
+template <class Body>
+    requires ::foundation::linear::HoldsNoLinearValue<Body>
+void gated_after(Body&& body) noexcept {
+    ::plant::ungated_first(body);
+    body();
+}
+
+// Two doors that swap two bodies at each pass.  Each parameter of each door is
+// a body only after more than one round of the passes, in each order.
+template <class First, class Second>
+void swap_after(First&& first, Second&& second) noexcept;
+
+template <class First, class Second>
+    requires ::foundation::linear::HoldsNoLinearValue<First> && ::foundation::linear::HoldsNoLinearValue<Second>
+void swap_gated_first(First&& first, Second&& second) noexcept {
+    ::plant::swap_after(first, second);
+    second();
+}
+
+template <class First, class Second>
+void swap_after(First&& first, Second&& second) noexcept {
+    ::plant::swap_gated_first(second, first);
+}
+
+template <class First, class Second>
+    requires ::foundation::linear::HoldsNoLinearValue<First> && ::foundation::linear::HoldsNoLinearValue<Second>
+void swap_gated_after(First&& first, Second&& second) noexcept;
+
+template <class First, class Second>
+void swap_first(First&& first, Second&& second) noexcept {
+    ::plant::swap_gated_after(second, first);
+}
+
+template <class First, class Second>
+    requires ::foundation::linear::HoldsNoLinearValue<First> && ::foundation::linear::HoldsNoLinearValue<Second>
+void swap_gated_after(First&& first, Second&& second) noexcept {
+    ::plant::swap_first(first, second);
+    second();
+}
+
+}  // namespace plant

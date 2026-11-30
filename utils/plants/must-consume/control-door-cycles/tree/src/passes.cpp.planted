@@ -1,0 +1,5 @@
+// The unit of the control: the argument sentinel makes it the sentinel unit of
+// the header.
+#include <fixy/Passes.h>
+
+int main() { return 0; }

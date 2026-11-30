@@ -1,0 +1,20 @@
+# Two doors of a base header that give a body to each other give the same lines
+# of the kind ungated-body in each order of their definitions (the family door
+# gate of gate.cpp, the cycles).  The door with no gate after the gated door
+# (24) and before it (34) passes its body to the gated door, which calls it.
+# Each parameter of the doors that swap two bodies is a body only after more
+# than one round of the passes, in each order (58, 67).  The ledger keys the
+# kind on the header, and this tree holds no ledger, so each line is a compile
+# error in the enforce mode error.
+
+compile cycles src/cycles.cpp must-consume=on sentinel=include/fixy/Cycles.h
+flag cycles -freflection
+exit cycles fail
+finding cycles must-consume ungated-body include/fixy/Cycles.h:24:6 | plant::ungated_after: body
+finding cycles must-consume ungated-body include/fixy/Cycles.h:34:6 | plant::ungated_first: body
+finding cycles must-consume ungated-body include/fixy/Cycles.h:58:6 | plant::swap_after: first, second
+finding cycles must-consume ungated-body include/fixy/Cycles.h:67:6 | plant::swap_first: first, second
+error cycles include/fixy/Cycles.h:24 | quarantine: ungated-body plant::ungated_after: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Cycles.h, whose enforce mode is error
+error cycles include/fixy/Cycles.h:34 | quarantine: ungated-body plant::ungated_first: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Cycles.h, whose enforce mode is error
+error cycles include/fixy/Cycles.h:58 | quarantine: ungated-body plant::swap_after: first, second; the ledger of the rule must-consume counts no line of this kind in include/fixy/Cycles.h, whose enforce mode is error
+error cycles include/fixy/Cycles.h:67 | quarantine: ungated-body plant::swap_first: first, second; the ledger of the rule must-consume counts no line of this kind in include/fixy/Cycles.h, whose enforce mode is error

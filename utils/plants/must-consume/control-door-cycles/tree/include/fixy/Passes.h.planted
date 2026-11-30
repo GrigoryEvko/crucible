@@ -1,0 +1,58 @@
+// Doors of a base header that give a body to each other and give no line of
+// the kind ungated-body (the family door gate of gate.cpp), in each order of
+// their definitions.  No door of the first two pairs calls the body, so no pass
+// reaches a call.  Each door of the last pair states the gate.  The doors run
+// no code: the control only parses them.
+#pragma once
+
+#include <foundation/Linear.h>
+
+namespace plant {
+
+// Two doors that only pass the body, the first order.
+template <class Body>
+void pass_after(Body&& body) noexcept;
+
+template <class Body>
+void pass_first(Body&& body) noexcept {
+    ::plant::pass_after(body);
+}
+
+template <class Body>
+void pass_after(Body&& body) noexcept {
+    ::plant::pass_first(body);
+}
+
+// Two doors that only swap two bodies, the second order.
+template <class First, class Second>
+void swap_pass_after(First&& first, Second&& second) noexcept;
+
+template <class First, class Second>
+void swap_pass_first(First&& first, Second&& second) noexcept {
+    ::plant::swap_pass_after(second, first);
+}
+
+template <class First, class Second>
+void swap_pass_after(First&& first, Second&& second) noexcept {
+    ::plant::swap_pass_first(second, first);
+}
+
+// Two gated doors that call the body and give it to each other.
+template <class Body>
+    requires ::foundation::linear::HoldsNoLinearValue<Body>
+void gated_pass_after(Body&& body) noexcept;
+
+template <class Body>
+    requires ::foundation::linear::HoldsNoLinearValue<Body>
+void gated_pass_first(Body&& body) noexcept {
+    ::plant::gated_pass_after(body);
+    body();
+}
+
+template <class Body>
+    requires ::foundation::linear::HoldsNoLinearValue<Body>
+void gated_pass_after(Body&& body) noexcept {
+    ::plant::gated_pass_first(body);
+}
+
+}  // namespace plant

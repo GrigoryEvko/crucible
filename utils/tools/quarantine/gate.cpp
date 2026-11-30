@@ -58,6 +58,15 @@
 //     either.  An explicit template argument const Body can bind a temporary
 //     to it, and the rule does not read that route.
 //
+// Cycles
+//     Two doors that pass a body to each other form a cycle, and the answer of
+//     each door depends on the answer of the other.  So the family reads the
+//     passes to a fixed point.  Each round reads each door of the question
+//     again, and a door whose walk is open gives its answer of the round
+//     before.  The answers settle after a round in which no answer grew.  The
+//     answers start empty, so a cycle in which no door calls the body gives no
+//     body, and the lines do not depend on the order of the definitions.
+//
 // Gate
 //     The constraints of the door, or of a class template that holds it, hold
 //     the gate when a conjunction reaches HoldsNoLinearValue with an argument
@@ -100,11 +109,23 @@ bool is_active = false;
 // in the order of the parse (on_finish_parse_function).
 std::vector<tree> parsed_doors;
 
-// The bodies of each function that the passes read, and the functions whose
-// walk is open, so a cycle of passes ends.  The maps live for one walk at
-// the end of the unit, after the last collection of the front end.
-std::unordered_map<tree, std::unordered_set<tree>> called_bodies;
+// The bodies of one function that the passes read, and whether a round settled
+// them (the cycles).
+struct CalledBodies {
+    std::unordered_set<tree> parameters;
+    bool is_settled = false;
+};
+
+// The bodies of each function that the passes read, the functions whose walk
+// is open, and the functions that the walks of the round read.  The round notes
+// whether a walk read the answer of an open walk and whether an answer grew.
+// The maps live for one walk at the end of the unit, after the last collection
+// of the front end.
+std::unordered_map<tree, CalledBodies> called_bodies;
 std::unordered_set<tree> open_walks;
+std::unordered_set<tree> round_walks;
+bool reads_open_walk = false;
+bool has_grown = false;
 
 bool is_named(tree identifier, const char* expected) {
     return identifier != NULL_TREE && TREE_CODE(identifier) == IDENTIFIER_NODE
@@ -374,23 +395,51 @@ tree walk_body_node(tree* node, int* /*walk_subtrees*/, void* data) {
     return NULL_TREE;
 }
 
-// The parameters of FUNCTION that its body calls or passes to a caller (the
-// bodies).  Complexity: one walk of each function that a pass reaches.
+// The parameters of FUNCTION that its body calls or passes to a caller, as
+// the round knows them (the bodies, the cycles).  A settled answer, and an
+// answer that the round read before, stay.  A function whose walk is open
+// gives its answer of the round before, and the round notes the read.
+// Complexity: one walk of each function that the round reaches.
 const std::unordered_set<tree>& bodies_of(tree function) {
-    static const std::unordered_set<tree> none;
-    auto found = called_bodies.find(function);
-    if (found != called_bodies.end()) {
-        return found->second;
+    CalledBodies& known = called_bodies[function];
+    if (known.is_settled || round_walks.count(function) != 0) {
+        reads_open_walk = reads_open_walk || open_walks.count(function) != 0;
+        return known.parameters;
     }
-    if (!open_walks.insert(function).second) {
-        return none;
-    }
+    round_walks.insert(function);
+    open_walks.insert(function);
     std::unordered_set<tree> bodies;
     hash_set<tree> visited;
     BodyWalk walk{function, &bodies, &visited};
     walk_tree_of(DECL_SAVED_TREE(function), &walk);
     open_walks.erase(function);
-    return called_bodies.emplace(function, std::move(bodies)).first->second;
+    for (tree parameter : bodies) {
+        has_grown = known.parameters.insert(parameter).second || has_grown;
+    }
+    return known.parameters;
+}
+
+// The settled bodies of FUNCTION (the cycles).  Each round walks again each
+// function that the question reaches and that has no settled answer.  The
+// passes only add bodies, so the answers grow from the empty answer to the
+// least fixed point.  The rounds stop when no walk read an open walk, or when
+// no answer grew, and each answer of the last round is then settled.
+// Complexity: one walk of each function that the question reaches in each
+// round, and a cycle has at most one round for each body that it adds.
+const std::unordered_set<tree>& settled_bodies(tree function) {
+    bool is_stable = false;
+    while (!is_stable) {
+        round_walks.clear();
+        reads_open_walk = false;
+        has_grown = false;
+        bodies_of(function);
+        is_stable = !reads_open_walk || !has_grown;
+    }
+    for (tree walked : round_walks) {
+        called_bodies[walked].is_settled = true;
+    }
+    round_walks.clear();
+    return called_bodies[function].parameters;
 }
 
 // True when NODE, a template argument or a type, names the template type
@@ -729,7 +778,7 @@ void check_door(tree template_decl) {
         return;
     }
     int level = static_cast<int>(TMPL_PARMS_DEPTH(DECL_TEMPLATE_PARMS(template_decl)));
-    const std::unordered_set<tree>& called = bodies_of(function);
+    const std::unordered_set<tree>& called = settled_bodies(function);
     std::string ungated;
     for (tree parameter = FUNCTION_FIRST_USER_PARM(function); parameter != NULL_TREE;
          parameter = DECL_CHAIN(parameter)) {
@@ -786,6 +835,7 @@ void finish_door_gates() {
     parsed_doors.clear();
     called_bodies.clear();
     open_walks.clear();
+    round_walks.clear();
 }
 
 void register_door_gate(const char* plugin_name) {
