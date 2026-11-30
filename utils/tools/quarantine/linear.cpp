@@ -1698,10 +1698,12 @@ tree walk_parameter_returns(tree* node_pointer, int* walk_subtrees, void* data) 
 // The index of the parameter by an lvalue reference that each return of
 // FUNCTION gives back, or kNoParameter (the reference helpers).  The function
 // gives an lvalue reference.  An instance of a template whose body the front
-// end has not made yet reads the body of its pattern, whose parameters stand
-// in the same places.  A function with no body in the unit, or with a body
-// later in the unit, gives kNoParameter, and the walk then reads no move
-// through it.  Complexity: linear in the body, one time for each function.
+// end has not made yet reads the body of its pattern.  A pack of the pattern
+// is one parameter, so a parameter after the pack stands later in the
+// instance by the length of the pack, less one.  A function with no body in
+// the unit, or with a body later in the unit, gives kNoParameter, and the walk
+// then reads no move through it.  Complexity: linear in the body and in the
+// parameters, one time for each function.
 int forwarded_parameter_index(tree function) {
     if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL) {
         return kNoParameter;
@@ -1729,13 +1731,30 @@ int forwarded_parameter_index(tree function) {
     int index = kNoParameter;
     tree returned = walk.saw_return ? walk.parameter : NULL_TREE;
     if (returned != NULL_TREE && TYPE_REF_P(TREE_TYPE(returned)) && !TYPE_REF_IS_RVALUE(TREE_TYPE(returned))) {
+        // A pack of the pattern is one parameter, and the instance has one
+        // parameter for each of its elements.  The types of the instance give
+        // the length of one pack.  With more than one pack, the walk names no
+        // argument.
         int position = 0;
-        for (tree parameter = DECL_ARGUMENTS(source); parameter != NULL_TREE;
-             parameter = DECL_CHAIN(parameter), ++position) {
+        int patterns = 0;
+        int packs = 0;
+        int packs_before = 0;
+        for (tree parameter = DECL_ARGUMENTS(source); parameter != NULL_TREE; parameter = DECL_CHAIN(parameter)) {
+            ++patterns;
+            packs += DECL_PACK_P(parameter) ? 1 : 0;
             if (parameter == returned) {
                 index = position;
-                break;
+                packs_before = packs;
             }
+            ++position;
+        }
+        int instances = 0;
+        for (tree types = TYPE_ARG_TYPES(TREE_TYPE(function)); types != NULL_TREE && types != void_list_node;
+             types = TREE_CHAIN(types)) {
+            ++instances;
+        }
+        if (index != kNoParameter && packs_before > 0) {
+            index = packs == 1 ? index + instances - patterns : kNoParameter;
         }
     }
     forwarded_parameters.emplace(static_cast<int>(DECL_UID(function)), index);

@@ -1,0 +1,12 @@
+# A move through a reference helper consumes the argument that the helper
+# gives back, also when a pack of the class stands before that parameter and
+# the instance has no body at the call (the reference helpers of linear.cpp).
+# So each token of picked_after_pack has one consume.  A helper that gives
+# back its second parameter consumes the second argument, and the first one
+# stays unconsumed (46).
+
+compile pack src/pack.cpp must-consume=on
+flag pack -freflection
+exit pack pass
+judge pack
+finding pack must-consume unconsumed src/pack.cpp:46:11 | planted::picked_second: kept (planted::Token)

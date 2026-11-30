@@ -1,0 +1,51 @@
+// A move through a reference helper consumes the argument that the helper
+// gives back (the reference helpers of linear.cpp).  The helper pick of a
+// class template gives back its parameter after a pack of the class.  The
+// instance has no body at the call, so the rule reads the pattern, where the
+// pack is one parameter.  The argument that the instance gives back stands
+// after each element of the pack.  A helper with no pack that gives back its
+// second parameter is the known shape.
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+};
+
+void take(Token&& token) noexcept;
+
+template <class... Skipped>
+struct Picker {
+    template <class Kept>
+    Kept& pick(Skipped&... skipped, Kept& kept) noexcept {
+        (static_cast<void>(skipped), ...);
+        return kept;
+    }
+};
+
+Token& second_of(Token& first, Token& second) noexcept {
+    static_cast<void>(first);
+    return second;
+}
+
+void picked_after_pack() {
+    Token first{};
+    Token second{};
+    Token kept{};
+    Picker<Token, Token> picker{};
+    take(static_cast<Token&&>(picker.pick(first, second, kept)));
+    take(static_cast<Token&&>(first));
+    take(static_cast<Token&&>(second));
+}
+
+void picked_second() {
+    Token kept{};
+    Token moved{};
+    take(static_cast<Token&&>(second_of(kept, moved)));
+}
+
+}  // namespace planted
