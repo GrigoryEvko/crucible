@@ -1,0 +1,18 @@
+// A planted grant file whose only code is a macro body.  The macro body
+// issues munlock, which the alias does not grant, and the alias grants
+// madvise, which no code issues.
+#pragma once
+
+#include <fixy/atoms/Syscall.h>
+
+#include <sys/mman.h>
+
+#define CRUCIBLE_PLANT_UNLOCK(address) ::munlock(address, 1)
+
+namespace crucible::warden {
+
+namespace sc = ::fixy::atom::syscall;
+
+using hardening_syscall_atoms = sc::grant_list<sc::per<sc::SyscallId::madvise>>;
+
+}  // namespace crucible::warden

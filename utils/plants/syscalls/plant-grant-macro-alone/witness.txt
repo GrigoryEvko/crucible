@@ -1,0 +1,14 @@
+# The only code of the grant file is a macro body, which the unit expands.
+# The unit reads the grant file through the macro body, so it compares the
+# sets: the macro body issues munlock, which the alias does not grant, and the
+# alias grants madvise, which no code issues.  The call of munlock is also a
+# finding of the rule quarantine where the unit expands the macro.
+
+compile uses src/uses.cpp rules=utils/rule-table.txt stage=c
+exit uses pass
+judge uses
+finding uses quarantine c-library-call include/crucible/warden/Hardening.h:10:49 | munlock
+finding uses quarantine c-library-call src/uses.cpp:5:39 | munlock
+finding uses syscalls not-granted include/crucible/warden/Hardening.h:10:49 | munlock
+finding uses syscalls not-issued include/crucible/warden/Hardening.h:16:7 | madvise
+finding uses syscalls compared include/crucible/warden/Hardening.h:16:7 | 1 issued, 1 granted

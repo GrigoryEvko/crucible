@@ -1,0 +1,5 @@
+// A unit that expands the macro of the grant file.  The grant file has no
+// body, so the expansion is the only code of the grant file in the unit.
+#include <crucible/warden/Hardening.h>
+
+int unlock_region() noexcept { return CRUCIBLE_PLANT_UNLOCK(nullptr); }

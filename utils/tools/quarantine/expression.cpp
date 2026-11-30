@@ -273,8 +273,10 @@
 //     macro body of the grant file spells, in each file that expands the
 //     macro.  The unit keeps the facts of a grant file from the point where
 //     the preprocessor enters the file (PLUGIN_INCLUDE_FILE), so the facts of
-//     a macro body do not depend on the order of the walks of the unit.  In a
-//     unit that reads the grant file, that code issues these
+//     a macro body do not depend on the order of the walks of the unit.  A
+//     unit reads the grant file when it walks a body of the grant file or
+//     expands a macro body of it.  In a unit that reads the grant file, that
+//     code issues these
 //     system calls, each one an enumerator NAME of the enumeration:
 //       * a call or the address of the function NAME of the global namespace
 //         of a library header
@@ -1989,7 +1991,7 @@ struct BodyFacts {
 // parse.  Each reader of the facts runs in the parse (the collections of
 // plugin.h).
 struct GrantUnit {
-    bool is_seen = false;
+    bool is_seen = false;  // the unit walked a body or expanded a macro body of the grant file
     BodyFacts facts;
 };
 
@@ -2123,9 +2125,10 @@ const GrantRow* grant_row_at(location_t location) {
 
 // The facts of an expression NODE of a body outside a grant file, when a macro
 // body of a grant file spells it at LOCATION (the grants).  The grant file
-// issues such a call in each file that expands its macro.  A macro body is in
-// no helper NAME_sys.  A location that no macro expansion gives costs one
-// test.
+// issues such a call in each file that expands its macro, and the unit reads
+// the grant file, also when it walks no body of the grant file.  A macro body
+// is in no helper NAME_sys.  A location that no macro expansion gives costs
+// one test.
 void collect_macro_facts(tree node, location_t location) {
     if (!linemap_location_from_macro_expansion_p(line_table, location)) {
         return;
@@ -2134,8 +2137,10 @@ void collect_macro_facts(tree node, location_t location) {
     if (grant == nullptr) {
         return;
     }
+    GrantUnit& unit = grant_units[grant];
+    unit.is_seen = true;
     FactsWalk walk;
-    walk.facts = &grant_units[grant].facts;
+    walk.facts = &unit.facts;
     walk.last = location;
     int walk_subtrees = 1;
     if (TREE_CODE(node) == CALL_EXPR) {
