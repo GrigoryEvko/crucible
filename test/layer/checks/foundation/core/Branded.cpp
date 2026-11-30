@@ -2,6 +2,8 @@
 
 #include <foundation/core/Branded.h>
 
+#include <foundation/core/Keyed.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -57,8 +59,8 @@ static_assert(names_brand(^^CheckBrand const&, ^^CheckBrand));
 
 // A scope in a constant evaluation: index, at, indices and enumerate.
 [[nodiscard]] consteval int scope_reads() noexcept {
-    auto [values, values_key] = mint_keyed_owner(fixed_array_owner<int, 5>, FixedArray<int, 5>{10, 20, 30, 40, 50});
-    return values.with_mut(values_key, [](auto run) noexcept {
+    auto values = mint_keyed(fixed_array_owner<int, 5>, FixedArray<int, 5>{10, 20, 30, 40, 50});
+    return values.with_mut([](auto run) noexcept {
         View<int const> const elements = run.view().window(1, 3).expect("three elements fit");
         return mint_branded_scope(elements, [&run](auto view) noexcept {
             int total = 0;

@@ -2,6 +2,8 @@
 
 #include <foundation/core/Reduce.h>
 
+#include <foundation/core/Keyed.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -155,14 +157,14 @@ static_assert(segments_take_their_trees());
     auto const leaves = leaves_of<6>();
     FixedArray<std::size_t, 3> const decreasing{0, 4, 2};
     FixedArray<std::size_t, 3> const past_end{0, 4, 7};
-    auto [results, results_key] = mint_keyed_owner(fixed_array_owner<std::uint64_t, 2>);
-    bool const is_first_refused = results.with_mut(results_key, [&leaves, &decreasing](auto out) noexcept {
+    auto results = mint_keyed(fixed_array_owner<std::uint64_t, 2>);
+    bool const is_first_refused = results.with_mut([&leaves, &decreasing](auto out) noexcept {
         return reduce_segments_by_tree(View<std::uint64_t const>{leaves.view()},
                                        View<std::size_t const>{decreasing.view()}, std::move(out), std::uint64_t{0},
                                        Mix{})
             .is_err();
     });
-    bool const is_second_refused = results.with_mut(results_key, [&leaves, &past_end](auto out) noexcept {
+    bool const is_second_refused = results.with_mut([&leaves, &past_end](auto out) noexcept {
         return reduce_segments_by_tree(View<std::uint64_t const>{leaves.view()},
                                        View<std::size_t const>{past_end.view()}, std::move(out), std::uint64_t{0},
                                        Mix{})

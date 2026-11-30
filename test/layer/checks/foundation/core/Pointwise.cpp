@@ -3,6 +3,7 @@
 #include <foundation/core/Pointwise.h>
 
 #include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Scalar.h>
 
 #include <cstddef>
@@ -97,21 +98,22 @@ static_assert(transpose_source_(16, 4, 2, false, 4) == 8 && transpose_source_(16
 // The walk in a constant evaluation: the stated row-major order, with the op
 // on lanes of one live element.  The second input is the output in place.
 [[nodiscard]] consteval bool walks_in_constant_evaluation() noexcept {
-    auto [values, values_key] = mint_keyed_owner(fixed_array_owner<int, 6>, FixedArray<int, 6>{1, 2, 3, 4, 5, 6});
+    auto values = mint_keyed(fixed_array_owner<int, 6>, FixedArray<int, 6>{1, 2, 3, 4, 5, 6});
     FixedArray<int, 6> const addends{10, 20, 30, 40, 50, 60};
     FixedArray<std::size_t, 2> const sizes{2, 3};
     FixedArray<std::size_t, 2> const strides{3, 1};
     FixedArray<std::size_t, 2> const columns{1, 2};
     StridedView<int const, 2> const source =
         mint_strided_view(addends.view(), sizes.view(), columns.view(), 0).expect("the matrix fits");
-    bool const is_written = values.with_mut(values_key, [&sizes, &strides, &source](auto run) noexcept {
+    bool const is_written = values.with_mut([&sizes, &strides, &source](auto run) noexcept {
         auto out = mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0).expect("a dense matrix");
         StridedView<int const, 2> const in_place = out.view();
         return write_pointwise(out, Add{}, in_place, source).is_ok();
     });
     // The source reads the addends in column-major order.
     FixedArray<int, 6> const expected{11, 32, 53, 24, 45, 66};
-    return is_written && ::foundation::core::equal(values.view(), expected.view());
+    return is_written
+        && values.with_view([&expected](auto run) noexcept { return ::foundation::core::equal(run, expected.view()); });
 }
 static_assert(walks_in_constant_evaluation());
 
