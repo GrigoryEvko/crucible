@@ -161,15 +161,20 @@ enum class KeyDirection : std::uint8_t {
 namespace detail {
 
 // The key of an element: the data member that project names, or the result
-// of project.
+// of project.  A data member is a part of the element, so a temporary element
+// binds to the deleted form below.
 template <class Project, class T>
-[[nodiscard]] CRUCIBLE_INLINE constexpr decltype(auto) project_key_(Project const& project, T const& element) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE constexpr decltype(auto) project_key_(Project const& project,
+                                                                    T const& element CRUCIBLE_LIFETIMEBOUND) noexcept {
     if constexpr (std::is_member_object_pointer_v<Project>) {
         return (element.*project);
     } else {
         return project(element);
     }
 }
+template <class Project, class T>
+void project_key_(Project const& project, T const&& element) =
+    delete("the key names a part of the element, and a temporary element ends with the full expression");
 
 template <class Project, class T>
 using projected_key_t =

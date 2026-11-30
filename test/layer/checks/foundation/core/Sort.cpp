@@ -318,6 +318,15 @@ constexpr FixedArray<float, 4> sorted_floats{-1.0f, 0.0f, 2.0f, positive_nan};
 static_assert(find_equivalent(sorted_floats.view(), positive_nan).expect("the NaN is in the run") == 3);
 static_assert(find_equivalent(sorted_floats.view(), -0.0f).is_none());
 
+// The key of a data member is a part of the element, so the key of a
+// temporary element is refused, and the key of a named element is not.
+template <class Element>
+concept CanProjectKeyOf = requires(Element&& element) {
+    ::foundation::core::detail::project_key_(&Record::key, static_cast<Element&&>(element));
+};
+static_assert(CanProjectKeyOf<Record&> && CanProjectKeyOf<Record const&>);
+static_assert(!CanProjectKeyOf<Record> && !CanProjectKeyOf<Record const>);
+
 }  // namespace detail::sort_checks
 
 }  // namespace foundation::core
