@@ -1,0 +1,39 @@
+// A borrow class that holds a number and states refers{}, but no
+// refers_by_number{}, names no object, so no end can reach its loans.  The class
+// is an instance of a template, and the first body that asks for its targets names
+// the class Later before its definition, so that body waits for the end of the
+// unit.  The class is a finding (17), also when the reading of a body that waits
+// asks first.  A use after an assignment of the owner of a View is a finding too
+// (32).
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+template <class Resource>
+class [[= ::foundation::transfer::refers{}]] BareRef final {
+    int number_ = -1;
+};
+
+struct Socket final {};
+struct Later;
+
+BareRef<Socket> ref_of(Later const& later) noexcept;
+
+unsigned long kept_body(Later const& later) noexcept {
+    BareRef<Socket> const ref = ref_of(later);
+    static_cast<void>(ref);
+    fc::HeapArray<int> items{};
+    auto const view = items.view();
+    items = fc::HeapArray<int>{};
+    return view.size();
+}
+
+struct Later {
+    int value = 0;
+};
+
+}  // namespace planted

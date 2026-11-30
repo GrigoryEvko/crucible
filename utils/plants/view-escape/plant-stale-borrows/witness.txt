@@ -129,6 +129,11 @@
 # last reading is wide.  A call that takes a const reference to the class asks for
 # the owners of the class, and a View that a door of the class gives is stale after
 # a change of the object (22).
+#
+# In the units kept_numbers and declared_numbers a borrow class that holds a number
+# and states no refers_by_number{} is a line of the kind number-borrow: an instance
+# of a template whose targets a body that waits for the end of the unit asks for
+# first (17), and a class that the unit only declares (13).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -535,3 +540,19 @@ flag kept_modes -freflection
 exit kept_modes fail
 finding kept_modes view-escape stale-borrow src/kept_modes.cpp:22:12 | borrow of never in view after a call of planted::change with never, which reaches a function with no body in this unit
 error kept_modes src/kept_modes.cpp:22 | this use reads a borrow of never in view after a call of planted::change with never, which reaches a function with no body in this unit
+
+compile kept_numbers src/kept_numbers.cpp
+flag kept_numbers -freflection
+exit kept_numbers fail
+finding kept_numbers view-escape number-borrow src/kept_numbers.cpp:17:46 | planted::BareRef<planted::Socket>
+finding kept_numbers view-escape stale-borrow src/kept_numbers.cpp:32:12 | borrow of items in view after an assignment of items
+error kept_numbers src/kept_numbers.cpp:17 | this borrow class names no object by a pointer: planted::BareRef<planted::Socket>
+error kept_numbers src/kept_numbers.cpp:32 | this use reads a borrow of items in view after an assignment of items
+
+compile declared_numbers src/declared_numbers.cpp
+flag declared_numbers -freflection
+exit declared_numbers fail
+finding declared_numbers view-escape number-borrow src/declared_numbers.cpp:13:46 | planted::BareRef
+finding declared_numbers view-escape stale-borrow src/declared_numbers.cpp:25:12 | borrow of items in view after an assignment of items
+error declared_numbers src/declared_numbers.cpp:13 | this borrow class names no object by a pointer: planted::BareRef
+error declared_numbers src/declared_numbers.cpp:25 | this use reads a borrow of items in view after an assignment of items

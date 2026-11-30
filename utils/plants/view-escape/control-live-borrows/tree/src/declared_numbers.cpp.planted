@@ -1,0 +1,33 @@
+// Borrow classes that name an object: a class that the unit only declares and that
+// holds a View, and an instance of a template that refers to a resource by its
+// number, which a body that waits for the end of the unit asks for first.
+#include <foundation/Transfer.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+class [[= ::foundation::transfer::refers{}]] ViewRef final {
+    ::foundation::core::View<int const> view_{};
+};
+
+template <class Resource>
+class [[= ::foundation::transfer::refers{}]] [[= ::foundation::transfer::refers_by_number{}]] NumberRef final {
+    int number_ = -1;
+};
+
+struct Socket final {};
+struct Later;
+
+NumberRef<Socket> ref_of(Later const& later) noexcept;
+
+int kept_body(Later const& later) noexcept {
+    NumberRef<Socket> const ref = ref_of(later);
+    static_cast<void>(ref);
+    return 0;
+}
+
+struct Later {
+    int value = 0;
+};
+
+}  // namespace planted

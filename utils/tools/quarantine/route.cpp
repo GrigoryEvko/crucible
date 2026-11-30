@@ -32,6 +32,9 @@
 //     the owner, and behind the owner.  A borrow class with no target, such as one
 //     that holds a number and states no refers_by_number{}, is a finding of the
 //     kind number-borrow of the rule view-escape, because no end can reach its loans.
+//     The check reads the closed answer of the targets of each class that the
+//     source defines with a borrow mark (live.cpp, the numbers), and of each class
+//     whose targets a body asks for, as an instance of a template.
 //
 // Static texts
 //     A class of the base that states refers_static{} of foundation/Transfer.h, such
@@ -309,11 +312,7 @@ void add_targets(tree type, TypeSet& set, Visits& visits) {
 // loans.  A class that refers to a resource by a number states it with
 // refers_by_number{}, and each other such class is a finding of the kind
 // number-borrow (the numbers).
-void check_number_borrow(tree type, const TypeSet& targets) {
-    type = element_class(type);
-    if (!targets.empty() || type == NULL_TREE || !CLASS_TYPE_P(type) || !is_borrow_class(type)) {
-        return;
-    }
+void add_number_borrow(tree type) {
     tree const decl = TYPE_MAIN_DECL(type);
     Place place = place_of(decl != NULL_TREE ? DECL_SOURCE_LOCATION(decl) : UNKNOWN_LOCATION, Scope::quarantine);
     if (place.file != nullptr) {
@@ -321,12 +320,20 @@ void check_number_borrow(tree type, const TypeSet& targets) {
     }
 }
 
+// The targets of TYPE.  A closed answer is the same in each reading, so its
+// finding of the kind number-borrow goes to the unit through check_or_wait, also
+// when the reading that asks first waits or is wide (the numbers).
 const TypeSet& targets_of(tree type) {
     return target_answers.get(TYPE_UID(type), [type] {
         TypeSet set;
         Visits visits;
+        unsigned const unread = unread_parts;
         add_targets(type, set, visits);
-        check_number_borrow(type, set);
+        tree const object = element_class(type);
+        if (unread_parts == unread && set.empty() && object != NULL_TREE && CLASS_TYPE_P(object)
+            && is_borrow_class(object)) {
+            check_or_wait(CheckSubject{object, NULL_TREE}, [object] { add_number_borrow(object); });
+        }
         return set;
     });
 }

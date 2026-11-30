@@ -69,6 +69,12 @@
 //     a plain move stay with the source.  A generic function that forwards a T&&
 //     moves the value, so the loans follow it, and the call ends them only by its
 //     body, as for each other owner.
+//     Each class that the source defines with a borrow mark gets the answer of its
+//     targets at its definition, so a borrow class with no target is a finding of
+//     the kind number-borrow also when no call names it (route.cpp, the numbers).
+//     An instance of a class template gets the answer only when a body asks for
+//     it, and a class whose targets meet a class that the unit never completes
+//     gets no closed answer.  Such a class gives no finding of the kind (fail open).
 //
 // Ends beside a borrow
 //     One argument of a call can give a borrow, as a View or the capture of a
@@ -3881,6 +3887,19 @@ void on_pre_genericize(void* gcc_data, void*) {
     read_or_keep_body(function, BodyReader{&read_body, &read_body_wide, nullptr});
 }
 
+// PLUGIN_FINISH_TYPE: each class that the source defines and that states a borrow
+// mark gets the answer of its targets, so the check of the kind number-borrow
+// reads it also when no call names the class (the numbers).  A pattern of a
+// template has no answer, and an instance of it gets no such event.
+void on_finish_type(void* gcc_data, void*) {
+    tree type = static_cast<tree>(gcc_data);
+    if (type == NULL_TREE || type == error_mark_node || !TYPE_P(type) || !CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type)
+        || seen_error() || !is_borrow_class(type) || uses_template_parms(type)) {
+        return;
+    }
+    static_cast<void>(types_named_by(type));
+}
+
 // ── The judgment ────────────────────────────────────────────────────────
 
 // What the calls of a taking can end: the classes that a body ends, the classes
@@ -4094,6 +4113,7 @@ void report_two_names(const Finding& finding) {
 
 void register_live_borrows(const char* plugin_name) {
     register_callback(plugin_name, PLUGIN_PRE_GENERICIZE, on_pre_genericize, nullptr);
+    register_callback(plugin_name, PLUGIN_FINISH_TYPE, on_finish_type, nullptr);
 }
 
 }  // namespace crucible_plugin

@@ -1,0 +1,28 @@
+// A borrow class that holds a number and states refers{}, but no
+// refers_by_number{}, names no object, so no end can reach its loans.  The unit
+// declares the class and uses it in no call, and the class is a finding (13).  A
+// use after an assignment of the owner of a View is a finding too (25).
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+class [[= ::foundation::transfer::refers{}]] BareRef final {
+    int number_ = -1;
+};
+
+struct Holder {
+    fc::View<int const> view{};
+};
+
+unsigned long use_after_an_assignment() noexcept {
+    fc::HeapArray<int> items{};
+    auto const view = items.view();
+    items = fc::HeapArray<int>{};
+    return view.size();
+}
+
+}  // namespace planted
