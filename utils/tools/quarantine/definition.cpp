@@ -28,7 +28,13 @@
 //                   that matches more than one, or a constrained partial
 //                   specialization whose constraints are not those of the
 //                   class template that names the friend, is a finding,
-//                   because the rule cannot tell which one it names.  A friend template with no primary
+//                   because the rule cannot tell which one it names.  So is
+//                   a friend specialization that the unit does not
+//                   instantiate, when its template has a partial
+//                   specialization: the selection runs the satisfaction of
+//                   the constraints, which can instantiate a template, and
+//                   the rule reads only the selection of an instantiation.
+//                   A friend template with no primary
 //                   definition, whose partial and explicit specializations
 //                   the header defines, is no finding, because a friend
 //                   cannot name a partial specialization.  It gives the
@@ -664,21 +670,28 @@ tree dependent_partial(tree general, tree arguments, tree owner) {
     return found != NULL_TREE ? found : general;
 }
 
-// The partial specialization of the template general that the overload
-// resolution of the language selects for the class TYPE, the template general
-// when none matches, or error_mark_node when two match.
+// The partial specialization of the template general that the language
+// selected for the class TYPE, the template general when none matches, or
+// error_mark_node when the rule cannot tell.  The instantiation of a class
+// keeps its selection in TI_PARTIAL_INFO, and the rule reads that record.  A
+// class that the unit does not instantiate has no selection.  A selection
+// runs a deduction and the satisfaction of the constraints, and the two can
+// instantiate a template, which no walk does (the collections of plugin.h).
+// So such a class names its template when the template has no partial
+// specialization, and the rule cannot tell for each other template.
 tree selected_partial(tree type, tree general) {
-    tree selected = most_specialized_partial_spec(type, tf_none);
-    if (selected == error_mark_node) {
-        return error_mark_node;
+    tree info = CLASSTYPE_TEMPLATE_INFO(type);
+    if (!PRIMARY_TEMPLATE_P(TI_TEMPLATE(info))) {
+        return general;
     }
+    if (!COMPLETE_TYPE_P(type)) {
+        return DECL_TEMPLATE_SPECIALIZATIONS(general) == NULL_TREE ? general : error_mark_node;
+    }
+    tree selected = TI_PARTIAL_INFO(info);
     if (selected == NULL_TREE) {
         return general;
     }
-    if (TREE_CODE(selected) == TEMPLATE_INFO) {
-        return TI_TEMPLATE(selected);
-    }
-    return TREE_CODE(selected) == TREE_LIST ? TREE_VALUE(selected) : error_mark_node;
+    return TREE_CODE(selected) == TEMPLATE_INFO ? TI_TEMPLATE(selected) : error_mark_node;
 }
 
 // The declaration that a friend class TYPE names (the kinds).  An explicit
@@ -728,7 +741,8 @@ void judge_friends(tree type, location_t class_place) {
             if (named == error_mark_node) {
                 record_site(Kind::definition_friend, class_place,
                             "a friend specialization of " + type_text(value)
-                                + " that matches a constrained partial specialization, or more than one");
+                                + " that matches a constrained partial specialization or more than one, or that "
+                                  "the unit does not instantiate");
             } else {
                 judge_friend(named, class_place);
             }

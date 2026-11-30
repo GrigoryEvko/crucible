@@ -1,0 +1,13 @@
+# A class of the header names two friend specializations that the rule can
+# read with no instantiation.  The unit instantiates the first one, so the
+# rule reads the partial specialization that the instantiation selected.  The
+# template of the second one has no partial specialization, so the friend
+# names the template.  The header defines each class that the two name, so
+# neither is a finding.
+compile selected test/sentinel.cpp sentinel=include/foundation/selected.h definition-home=on base-namespace=on
+exit selected pass
+judge selected
+finding selected definition-home defined include/foundation/selected.h:8:8 | foundation::selected::Gate
+finding selected definition-home defined include/foundation/selected.h:19:8 | foundation::selected::Plain
+finding selected definition-home defined include/foundation/selected.h:27:7 | foundation::selected::Owner
+finding selected definition-home header include/foundation/selected.h:1:1 | include/foundation/selected.h

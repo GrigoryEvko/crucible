@@ -1,0 +1,37 @@
+#pragma once
+
+namespace foundation::selected {
+
+// A class template with a constrained partial specialization.  The header
+// defines the two.
+template <class T>
+struct Gate {
+    int seen = 0;
+};
+template <class T>
+    requires(sizeof(T) <= 8)
+struct Gate<T*> {
+    int seen = 1;
+};
+
+// A class template with no partial specialization.
+template <class T>
+struct Plain {
+    int seen = 0;
+};
+
+// The header instantiates Gate<int*>, so the unit keeps the partial
+// specialization that the instantiation selected.
+inline constexpr int gate_seen = Gate<int*>{}.seen;
+
+class Owner {
+    // A friend specialization that the unit instantiates.  It names the
+    // partial specialization that the instantiation selected.
+    friend struct Gate<int*>;
+    // A friend specialization of a template with no partial specialization,
+    // which the unit does not instantiate.  It names the template.
+    friend struct Plain<long>;
+    int hidden = 0;
+};
+
+}  // namespace foundation::selected

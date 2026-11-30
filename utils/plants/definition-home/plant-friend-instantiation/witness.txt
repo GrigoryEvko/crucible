@@ -1,0 +1,18 @@
+# A class of the header names a friend specialization of a class template
+# with a constrained partial specialization, and no code of the unit
+# instantiates the specialization.  The constraint reads a class template
+# whose instantiation is an error.  The compile with no plugin passes.  The
+# rule selects no partial specialization for the friend, because a selection
+# runs the satisfaction of the constraint, and the walk instantiates nothing.
+# So the friend is a finding, and the unit gives no error of the compiler.
+compile plain test/sentinel.cpp plugin=no
+exit plain pass
+compile friends test/sentinel.cpp sentinel=include/foundation/friends.h definition-home=on base-namespace=on
+exit friends pass
+judge friends
+finding friends definition-home defined include/foundation/friends.h:8:8 | foundation::friends::Probe
+finding friends home open-read include/foundation/friends.h:20:24 | foundation::friends::Probe
+finding friends definition-home defined include/foundation/friends.h:16:8 | foundation::friends::Gate
+finding friends definition-home friend include/foundation/friends.h:28:7 | a friend specialization of foundation::friends::Gate<int*> that matches a constrained partial specialization or more than one, or that the unit does not instantiate
+finding friends definition-home defined include/foundation/friends.h:28:7 | foundation::friends::Owner
+finding friends definition-home header include/foundation/friends.h:1:1 | include/foundation/friends.h

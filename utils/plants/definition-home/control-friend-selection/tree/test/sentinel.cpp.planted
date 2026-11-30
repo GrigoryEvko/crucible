@@ -1,0 +1,5 @@
+// The sentinel unit of include/foundation/selected.h.
+
+#include <foundation/selected.h>
+
+static_assert(foundation::selected::gate_seen == 1);

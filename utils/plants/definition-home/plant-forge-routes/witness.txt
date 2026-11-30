@@ -14,7 +14,7 @@ finding gates definition-home undefined include/foundation/gates.h:10:16 | found
 finding gates definition-home friend include/foundation/gates.h:12:8 | foundation::other::Spy defined in include/foundation/other.h
 finding gates definition-home friend include/foundation/gates.h:12:8 | foundation::gates::Shadow with no definition in the unit
 finding gates definition-home undefined include/foundation/gates.h:15:19 | foundation::gates::Box::peek
-finding gates definition-home friend include/foundation/gates.h:39:7 | a friend specialization of foundation::gates::Picked<T0_0*> that matches a constrained partial specialization, or more than one
+finding gates definition-home friend include/foundation/gates.h:39:7 | a friend specialization of foundation::gates::Picked<T0_0*> that matches a constrained partial specialization or more than one, or that the unit does not instantiate
 finding gates definition-home friend include/foundation/gates.h:45:7 | foundation::gates::Picked<char> with no definition in the unit
 finding gates definition-home elsewhere include/foundation/gates.h:55:12 | foundation::other::Spy::look, a member of the class foundation::other::Spy defined in include/foundation/other.h
 finding gates definition-home elsewhere include/foundation/gates.h:56:32 | foundation::other::Spy::Inner, a member of the class foundation::other::Spy defined in include/foundation/other.h

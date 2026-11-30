@@ -1,0 +1,33 @@
+#pragma once
+
+namespace foundation::friends {
+
+// A class template whose instantiation is an error.  No code of the unit
+// instantiates it.
+template <class T>
+struct Probe {
+    static_assert(sizeof(T) == 0, "an instantiation of the probe");
+    static constexpr bool value = true;
+};
+
+// A class template with a partial specialization whose constraint reads the
+// probe.  The primary has a definition in the header.
+template <class T>
+struct Gate {
+    int seen = 0;
+};
+template <class T>
+    requires Probe<T>::value
+struct Gate<T*> {
+    int seen = 0;
+};
+
+// A friend specialization with arguments that are not dependent.  No code of
+// the unit instantiates the specialization, so the unit selects no partial
+// specialization for it.
+class Owner {
+    friend struct Gate<int*>;
+    int hidden = 0;
+};
+
+}  // namespace foundation::friends
