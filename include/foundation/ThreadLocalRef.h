@@ -57,6 +57,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/core/SipHash.h>
 #include <foundation/core/StableIdentity.h>
+#include <foundation/core/TypeParts.h>
 #include <foundation/reflect/Hash.h>
 #include <foundation/reflect/TypeComponents.h>
 
@@ -78,18 +79,22 @@ namespace detail {
 
 // True when no subobject of the type is a pointer to a member, so the value
 // T{} of a trivially default constructible type is zero bytes (the values).
-// The bases and the members come from member_components_of, the one read of
-// the members of a class.  A complete type reads its members, and so does each
-// of its by-value subobjects.  Complexity: linear in the subobject
+// The bases and the members come from the kept held parts of
+// foundation/core/TypeParts.h, so a unit reads each class one time.  The held
+// parts hold no member of a leaf type, such as an integer or an enumeration,
+// whose value T{} is zero bytes.  A complete type reads its members, and so
+// does each of its by-value subobjects.  Complexity: linear in the subobject
 // declarations that the walk reaches.
 [[nodiscard]] consteval bool is_default_value_zero_bytes(std::meta::info spelled) {
+    namespace core = ::foundation::core::detail;
     const std::meta::info type = ::foundation::reflect::bare_type(spelled);
     if (std::meta::is_member_pointer_type(type)) return false;
     if (std::meta::is_array_type(type)) return is_default_value_zero_bytes(std::meta::remove_all_extents(type));
     if (!std::meta::is_class_type(type) && !std::meta::is_union_type(type)) return true;
-    for (const ::foundation::reflect::TypeNode part : ::foundation::reflect::member_components_of(
-             ::foundation::reflect::TypeNode{.type = type, .may_read_members = true, .is_held_by_value = true})) {
-        if (!is_default_value_zero_bytes(part.type)) return false;
+    const core::TypeParts& parts = std::meta::extract<const core::TypeParts&>(core::kept_held_parts_of(type));
+    const core::PartRun run = parts.run();
+    for (std::size_t index = 0; index < parts.size; ++index) {
+        if (!is_default_value_zero_bytes(run[index].type)) return false;
     }
     return true;
 }
