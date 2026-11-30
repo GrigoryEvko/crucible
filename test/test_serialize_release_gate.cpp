@@ -60,7 +60,7 @@ template <class Brand, std::size_t Extent>
             in_meta.layout = crucible::Layout::Strided;
             crucible::TraceEntry::set_inputs(frame, crucible::hold_op(ops_run, 0),
                                              ::fixy::check::run_of(kTest, alloc, frame, in_meta),
-                                             ::fixy::check::run_of(kTest, alloc, frame, crucible::OpIndex{0}),
+                                             ::fixy::check::run_of(kTest, alloc, frame, crucible::OpIndex{}),
                                              ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{}));
             return crucible::make_region(alloc, frame, ops_run).weaken();
         });

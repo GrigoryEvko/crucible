@@ -833,9 +833,19 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         }
         TraceEntry::set_scalar_args(frame, op, scalar_args_run);
 
+        // The producer of an input is an op of the region that runs before
+        // this op, or no op: the build gives each input the op that wrote its
+        // storage before this op, and a region numbers its ops from zero.  So
+        // the load refuses an index at or past the position of this op.  A
+        // reader that follows such an index reads an op that runs later, or
+        // an op past the region.
         DagFrameRun<OpIndex, Fresh> producers_run = frame.template array<OpIndex>(a, num_inputs, OpIndex{});
         for (OpIndex& producer : producers_run.view()) {
-            producer = OpIndex{r.r<uint32_t>()};
+            const OpIndex stored = OpIndex{r.r<uint32_t>()};
+            if (stored.is_valid() && stored.raw() >= position) [[unlikely]] {
+                return ::fixy::err(r.reason_or(LoadError::producer_out_of_order));
+            }
+            producer = stored;
         }
 
         DagFrameRun<SlotId, Fresh> input_slot_ids_run = frame.template array<SlotId>(a, num_inputs, SlotId{});

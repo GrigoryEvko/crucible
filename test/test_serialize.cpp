@@ -150,10 +150,28 @@ template <class MakePlan>
     });
 }
 
-// The load of the image of a region of one op with schema on its inputs
-// inputs.  The writer writes each hash and each count as the op holds it, so
-// the image can hold an op that no entry of the ring gives.  The load gives
+// The load of the image of the region that reader names.  The writer writes
+// each hash, each count and each producer as the ops hold them, and the
+// content hash of a region folds its ops.  So the image holds the hash and the
+// checksum of its ops, as the image of a hostile writer does.  The load gives
 // the region, or the reason of its refusal.
+[[nodiscard]] static ::fixy::Result<::fixy::Unit, crucible::LoadError>
+reload_region(::foundation::effects::Alloc alloc, crucible::DagRef<crucible::RegionNode const> const& reader) {
+    auto [n, buf] =
+        ::fixy::with_mut(::fixy::mint_heap_array(alloc, size_t{1} << 20, std::byte{0}), [&reader](auto run) noexcept {
+            return crucible::serialize_region(::fixy::to(*reader), std::move(run));
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, n > 0 && "the writer writes the image of the region");
+    ::fixy::BumpArena<DagArena> load_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
+    using Loaded = ::fixy::Result<::fixy::Unit, crucible::LoadError>;
+    return crucible::deserialize_region(alloc, buf.view().window(0, n).expect("the writer writes inside its image"),
+                                        load_arena)
+        .match([](auto /*region*/) noexcept { return Loaded{::fixy::Unit{}}; },
+               [](crucible::LoadError reason) noexcept { return Loaded{::fixy::err(reason)}; });
+}
+
+// The load of the image of a region of one op with schema on its inputs
+// inputs.  The image can hold an op that no entry of the ring gives.
 [[nodiscard]] static ::fixy::Result<::fixy::Unit, crucible::LoadError>
 load_one_op(::foundation::effects::Alloc alloc, crucible::SchemaHash schema, ::fixy::ElementCount inputs) {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
@@ -170,17 +188,31 @@ load_one_op(::foundation::effects::Alloc alloc, crucible::SchemaHash schema, ::f
                                               ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{}));
             return crucible::make_region(alloc, frame, ops_run).weaken();
         });
-    auto [n, buf] =
-        ::fixy::with_mut(::fixy::mint_heap_array(alloc, size_t{1} << 20, std::byte{0}), [&reader](auto run) noexcept {
-            return crucible::serialize_region(::fixy::to(*reader), std::move(run));
+    return reload_region(alloc, reader);
+}
+
+// The load of the image of a region of two ops, each with one input.  The
+// producer of the input of each op is the element of producers at the
+// position of the op.
+[[nodiscard]] static ::fixy::Result<::fixy::Unit, crucible::LoadError>
+load_two_ops(::foundation::effects::Alloc alloc, ::fixy::FixedArray<crucible::OpIndex, 2> const& producers) {
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
+    const crucible::DagRef<crucible::RegionNode const> reader =
+        ::foundation::core::with_arena_frame(arena, [alloc, &producers](auto& frame) noexcept {
+            auto ops_run = crucible::make_op_run(alloc, frame, 2);
+            for (const ::fixy::Index<2> position : producers.indices()) {
+                const auto op = crucible::hold_op(ops_run, position.raw());
+                op->schema_hash = crucible::SchemaHash{0x5C4E3A + position.raw()};
+                crucible::TraceEntry::set_inputs(frame, op, ::fixy::check::run_of(kTest, alloc, frame, make_meta(4, 8)),
+                                                 ::fixy::check::run_of(kTest, alloc, frame, producers.at(position)),
+                                                 ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{}));
+                crucible::TraceEntry::set_outputs(frame, op,
+                                                  ::fixy::check::run_of(kTest, alloc, frame, make_meta(4, 8)),
+                                                  ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{}));
+            }
+            return crucible::make_region(alloc, frame, ops_run).weaken();
         });
-    CRUCIBLE_TEST_ASSERT(kTest, n > 0 && "the writer writes the image of one op");
-    ::fixy::BumpArena<DagArena> load_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
-    using Loaded = ::fixy::Result<::fixy::Unit, crucible::LoadError>;
-    return crucible::deserialize_region(alloc, buf.view().window(0, n).expect("the writer writes inside its image"),
-                                        load_arena)
-        .match([](auto /*region*/) noexcept { return Loaded{::fixy::Unit{}}; },
-               [](crucible::LoadError reason) noexcept { return Loaded{::fixy::err(reason)}; });
+    return reload_region(alloc, reader);
 }
 
 // A region holds only ops that the ring recorded, so the load of a region
@@ -197,6 +229,27 @@ static void check_op_past_the_ring_is_refused() {
                                     == ::fixy::some(crucible::LoadError::field_out_of_range));
     CRUCIBLE_TEST_ASSERT(kTest, load_one_op(alloc, kSchema, ::fixy::ElementCount{crucible::kMaxOpInputs + 1u}).err()
                                     == ::fixy::some(crucible::LoadError::count_above_limit));
+}
+
+// The producer of an input is an op of the region that runs before its op,
+// or no op.  The load refuses a producer that is a later op, the op itself,
+// or an op past the region, also when the image holds the hash and the
+// checksum of its ops.  The old load took each of the three images.  An input
+// of the second op that the first op produced loads.
+static void check_producer_out_of_order_is_refused() {
+    const ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
+    const crucible::OpIndex none{};
+    const ::fixy::FixedArray<crucible::OpIndex, 2> in_order{none, crucible::OpIndex{0}};
+    const ::fixy::FixedArray<crucible::OpIndex, 2> later_op{crucible::OpIndex{1}, none};
+    const ::fixy::FixedArray<crucible::OpIndex, 2> same_op{none, crucible::OpIndex{1}};
+    const ::fixy::FixedArray<crucible::OpIndex, 2> past_region{none, crucible::OpIndex{7}};
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, in_order).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, later_op).err()
+                                    == ::fixy::some(crucible::LoadError::producer_out_of_order));
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, same_op).err()
+                                    == ::fixy::some(crucible::LoadError::producer_out_of_order));
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, past_region).err()
+                                    == ::fixy::some(crucible::LoadError::producer_out_of_order));
 }
 
 // A copy of image in new storage, with the byte at at set to value.
@@ -277,6 +330,7 @@ static void check_descriptor_images_agree() {
     ::fixy::BumpArena<DagArena> dag_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
     check_descriptor_images_agree();
     check_op_past_the_ring_is_refused();
+    check_producer_out_of_order_is_refused();
 
     // One frame on the arena builds the ops, their arrays and the region.
     const crucible::DagRef<crucible::RegionNode> region =

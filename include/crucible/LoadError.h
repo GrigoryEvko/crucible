@@ -71,6 +71,10 @@ enum class LoadError : std::uint8_t {
     // slots.  The ops name a slot by its position, and the build of a region
     // gives each slot its position as its id.
     slot_out_of_place,
+    // An op names a producer of an input that is the op itself or a later op.
+    // The build of a region gives each input an op that runs before its op, or
+    // no op.
+    producer_out_of_order,
 };
 
 // The text of a reason, for a report to a person.  Each reason has its own
@@ -120,6 +124,8 @@ enum class LoadError : std::uint8_t {
             return ::fixy::TextView{"the region image does not end with the checksum of the bytes before it"};
         case LoadError::slot_out_of_place:
             return ::fixy::TextView{"a slot of the memory plan has an id that is not its position in the slots"};
+        case LoadError::producer_out_of_order:
+            return ::fixy::TextView{"an op names the producer of an input at or after its own position"};
         default:
             ::fixy::unreachable();
     }
