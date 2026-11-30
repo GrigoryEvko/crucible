@@ -2,7 +2,7 @@
 # parks in a global and another thread takes out (static_route.cpp).  No door
 # of foundation/Transfer.h sees the move.  The kind thread-bound-static
 # refuses the global of the thread_bound type and the global of a class that
-# holds one, in each mode (declaration.cpp, THE THREAD-BOUND STATICS).  This
+# holds one, in each mode (declaration.cpp, the thread-bound statics).  This
 # unit was the known gap of the route in the control control-known-gaps of
 # must-consume.  Each global holds a linear sum too, so the kind option-static
 # of must-consume refuses each one in each mode (linear.cpp, the sum holders).
