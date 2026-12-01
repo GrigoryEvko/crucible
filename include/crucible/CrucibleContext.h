@@ -179,8 +179,7 @@ concept CompiledBody =
 // The result of a body of the scope: the result of body, or Unit for a body that
 // gives void.
 template <class Body>
-using CompiledResult = std::conditional_t<std::is_void_v<std::invoke_result_t<Body&&, CompiledScope&>>, ::fixy::Unit,
-                                          std::remove_cv_t<std::invoke_result_t<Body&&, CompiledScope&>>>;
+using CompiledResult = ::foundation::core::body_value_t<std::invoke_result_t<Body&&, CompiledScope&>>;
 
 // The answer of with_compiled: no value while the context records, or the result
 // of body.

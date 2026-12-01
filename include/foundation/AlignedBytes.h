@@ -510,15 +510,11 @@ inline constexpr std::size_t max_block_windows = 8;
 
 namespace detail {
 
-// The value of a Result of with_mut_windows: Unit for a body that gives
-// void, and the result of the body for each other body.
-template <class Given>
-using window_frame_value_t = std::conditional_t<std::is_void_v<Given>, core::Unit, std::remove_cv_t<Given>>;
-
 // What a door of windows that holds its owner gives back: the Result of the
-// body or the refusal, and the owner.
+// value of the body (body_value_t of foundation/core/Choice.h) or the
+// refusal, and the owner.
 template <class Given, class Owner>
-using window_frame_return_t = core::Record<core::Result<window_frame_value_t<Given>, WindowRefusal>, Owner>;
+using window_frame_return_t = core::Record<core::Result<core::body_value_t<Given>, WindowRefusal>, Owner>;
 
 // True when the two windows share a byte.  A window of no byte shares none.
 // Each window is inside its block, so no end wraps.
@@ -558,7 +554,7 @@ template <class T>
 class TestedWindow;
 
 template <class T, class Fresh, std::size_t N, class Body>
-[[nodiscard]] core::Result<window_frame_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
+[[nodiscard]] core::Result<core::body_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
 lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
                      core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept;
 
@@ -634,9 +630,8 @@ class TestedWindowDoor final : ::foundation::NoObject<TestedWindowDoor> {
     template <class T>
     friend class ::foundation::detail::TestedWindow;
     template <class T, class Fresh, std::size_t N, class Body>
-    friend core::Result<
-        ::foundation::detail::window_frame_value_t<::foundation::detail::listed_body_result_t<Body, T, Fresh, N>>,
-        WindowRefusal>
+    friend core::Result<::foundation::core::body_value_t<::foundation::detail::listed_body_result_t<Body, T, Fresh, N>>,
+                        WindowRefusal>
     foundation::detail::lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
                                              core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept;
 
@@ -704,7 +699,7 @@ namespace detail {
 // only they hold.  Complexity: O(W) for the windows and O(W^2) for the check
 // of overlap, and the cost of the body.
 template <class T, class Fresh, std::size_t N, class Body>
-[[nodiscard]] core::Result<window_frame_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
+[[nodiscard]] core::Result<core::body_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
 lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
                      core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept {
     using Views = core::FixedList<core::ViewMut<T, Fresh>, N>;
@@ -925,7 +920,7 @@ template <class T, ::foundation::brand::IsBrand Fresh, std::size_t Position, std
 [[nodiscard]] CRUCIBLE_INLINE auto
 lend_tested_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
                      core::FixedArray<ByteWindow, N> const& windows, Body&& body, Tested... tested) noexcept
-    -> core::Result<window_frame_value_t<window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>, WindowRefusal> {
+    -> core::Result<core::body_value_t<window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>, WindowRefusal> {
     if constexpr (Position < N) {
         TestedWindow<T> next{};
         WindowRefusal refusal = WindowRefusal::overlap;
@@ -1074,8 +1069,7 @@ public:
               ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && detail::KeyedWindowElement<T, N>
              && detail::KeyedListedWindowBody<Body, T, key_brand, Fresh, N> && core::ReachesNoErasedObject<Body>
-    [[nodiscard]] core::Result<detail::window_frame_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>,
-                               WindowRefusal>
+    [[nodiscard]] core::Result<core::body_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
     with_mut_windows(core::FixedList<ByteWindow, N> const& windows, Body&& body) & noexcept {
         return detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), bytes_, windows,
                                                       static_cast<Body&&>(body));
@@ -1087,8 +1081,8 @@ public:
               ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && detail::KeyedWindowElement<T, N>
              && detail::KeyedFixedWindowBody<Body, T, key_brand, Fresh, N> && core::ReachesNoErasedObject<Body>
-    [[nodiscard]] core::Result<
-        detail::window_frame_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>, WindowRefusal>
+    [[nodiscard]] core::Result<core::body_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>,
+                               WindowRefusal>
     with_mut_windows(core::FixedArray<ByteWindow, N> const& windows, Body&& body) & noexcept {
         return detail::lend_tested_windows_<T, Fresh, 0>(core::AlignedBytesFrameKeyDoor::key_(), bytes_.view(), windows,
                                                          static_cast<Body&&>(body));

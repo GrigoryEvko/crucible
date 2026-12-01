@@ -189,11 +189,6 @@ using ProofRef = ::foundation::core::Ref<Proof const, Brand>;
 template <class Body, class Proof, class Brand>
 using frame_result_t = std::invoke_result_t<Body&&, ProofRef<Proof, Brand>>;
 
-// The value that a frame gives: the result of the body, or Unit for a body
-// that gives void.
-template <class Given>
-using frame_value_t = std::conditional_t<std::is_void_v<Given>, ::foundation::core::Unit, std::remove_cv_t<Given>>;
-
 // A body of a frame: it takes the borrow of the proof, it does not throw, it
 // holds no linear value by value (HoldsNoLinearValue of foundation/Linear.h),
 // and it stores no borrow outside the frame (StoresNoBorrowOutside of
@@ -215,14 +210,14 @@ concept SchedLinearFrameBody =
 template <class Body, class Proof, class Brand>
 concept SchedFrameLeaves =
     SchedFrameBody<Body, Proof, Brand> && ::foundation::core::FrameResult<frame_result_t<Body, Proof, Brand>, Brand>
-    && ::foundation::core::ChoicePayload<frame_value_t<frame_result_t<Body, Proof, Brand>>>;
+    && ::foundation::core::ChoicePayload<::foundation::core::body_value_t<frame_result_t<Body, Proof, Brand>>>;
 
 // Gives the borrow of the proof to body, and gives the value of the frame.
 // The frame door of SchedProofDoor makes the borrow with the brand of the
 // frame.
 template <class Brand, class Proof, class Body>
-[[nodiscard]] frame_value_t<frame_result_t<Body, Proof, Brand>> run_frame_(ProofRef<Proof, Brand> const lent,
-                                                                           Body&& body) noexcept {
+[[nodiscard]] ::foundation::core::body_value_t<frame_result_t<Body, Proof, Brand>>
+run_frame_(ProofRef<Proof, Brand> const lent, Body&& body) noexcept {
     if constexpr (std::is_void_v<frame_result_t<Body, Proof, Brand>>) {
         static_cast<Body&&>(body)(lent);
         return ::foundation::core::Unit{};
@@ -303,7 +298,7 @@ using PolicyProof = sf::SchedClass<Policy, ProofUnit, RuntimeNs, DeadlineNs, Per
 
 // The value of a frame whose body takes the borrow of Proof.
 template <class Body, class Proof, class Brand>
-using frame_value_of_t = detail::frame_value_t<detail::frame_result_t<Body, Proof, Brand>>;
+using frame_value_of_t = ::foundation::core::body_value_t<detail::frame_result_t<Body, Proof, Brand>>;
 
 // Deadline admission requires runtime < deadline <= period. The SchedClass
 // proof asserts that ordering, so a budget that violates it is a compile

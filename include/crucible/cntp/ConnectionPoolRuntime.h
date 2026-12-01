@@ -239,7 +239,7 @@ class ConnectionPool : public ::foundation::Pinned<ConnectionPool<T, MaxRemotes,
     // The value that with_lease gives for a body: the result of the body, or
     // Unit for a body that gives void.
     template <class Body>
-    using lease_value_t = ::fixy::spin::locked_value_t<std::invoke_result_t<Body&&, Connection<T> const&>>;
+    using lease_value_t = ::foundation::core::body_value_t<std::invoke_result_t<Body&&, Connection<T> const&>>;
 
 public:
     template <class Ctx>

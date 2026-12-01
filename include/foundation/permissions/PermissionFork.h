@@ -229,10 +229,10 @@ template <typename Body, typename Tag, typename Brand, typename Ctx>
 using lent_result_t = std::invoke_result_t<std::decay_t<Body>&, WriteView<Tag, Brand> const&, Ctx const&>;
 
 // The value of a body in the result of a fork: what the body gives, or Unit
-// for a body that gives nothing (the value of a body).
+// for a body that gives nothing (the value of a body, body_value_t of
+// foundation/core/Choice.h).
 template <typename Body, typename Tag, typename Brand, typename Ctx>
-using fork_value_t = std::conditional_t<std::is_void_v<lent_result_t<Body, Tag, Brand, Ctx>>, ::foundation::core::Unit,
-                                        lent_result_t<Body, Tag, Brand, Ctx>>;
+using fork_value_t = ::foundation::core::body_value_t<lent_result_t<Body, Tag, Brand, Ctx>>;
 
 // A type that a body of a borrow can give (the value of a body): void, or a
 // part of a Record that holds no borrow and that an Option takes by

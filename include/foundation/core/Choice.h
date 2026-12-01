@@ -1100,6 +1100,13 @@ struct Unit final {
     [[nodiscard]] friend constexpr bool operator==(Unit, Unit) noexcept = default;
 };
 
+// The value of the result Given of a body: Unit for a body that gives void,
+// and Given with no const and no volatile for each other body.  A door that
+// gives the value of its body in an Option, a Result or a Record names this
+// type, so a body that gives void has a value there too.
+template <class Given>
+using body_value_t = std::conditional_t<std::is_void_v<Given>, Unit, std::remove_cv_t<Given>>;
+
 // An error: a scoped enum, a class of at most 16 bytes of the shape
 // TrivialCopyShape, or a linear class.  A plain integer is refused, because
 // its meaning is not in its type.  A copyable class that owns memory is

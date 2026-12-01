@@ -435,10 +435,10 @@ template <typename Ctx, typename Body>
 using raw_joined_result_t_ = typename joined_call_result_<Ctx, Body>::type;
 
 // The value of a body in the result of run_joined: what the body gives, or
-// Unit for a body that gives nothing (the results).
+// Unit for a body that gives nothing (the results, body_value_t of
+// foundation/core/Choice.h).
 template <typename Ctx, typename Body>
-using joined_result_t_ = std::conditional_t<std::is_void_v<raw_joined_result_t_<Ctx, Body>>, ::foundation::core::Unit,
-                                            raw_joined_result_t_<Ctx, Body>>;
+using joined_result_t_ = ::foundation::core::body_value_t<raw_joined_result_t_<Ctx, Body>>;
 
 // True when the value of a body can cross to the thread of the caller and
 // sit in the result of run_joined (the results).
@@ -720,10 +720,10 @@ void run_joined(Ctx const& /*ctx*/, ThreadOptions const& /*options*/, Bodies&&..
 
 namespace detail {
 
-// The value of a continuation: what it gives, or Unit when it gives nothing.
+// The value of a continuation: what it gives, or Unit when it gives nothing
+// (body_value_t of foundation/core/Choice.h).
 template <typename Continuation>
-using beside_result_t_ = std::conditional_t<std::is_void_v<std::invoke_result_t<Continuation>>,
-                                            ::foundation::core::Unit, std::invoke_result_t<Continuation>>;
+using beside_result_t_ = ::foundation::core::body_value_t<std::invoke_result_t<Continuation>>;
 
 }  // namespace detail
 

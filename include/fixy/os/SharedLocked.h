@@ -109,10 +109,10 @@ public:
     // cost of body.
     template <typename Ctx, class Body>
         requires ::foundation::permissions::PoolCtx<Tag, Ctx> && spin::LockedBody<Body, T const>
-    [[nodiscard]] ::foundation::core::Option<spin::locked_value_t<std::invoke_result_t<Body&&, T const&>>>
+    [[nodiscard]] ::foundation::core::Option<::foundation::core::body_value_t<std::invoke_result_t<Body&&, T const&>>>
     with_read(Ctx const& ctx, Body&& body) noexcept {
         using Given = std::invoke_result_t<Body&&, T const&>;
-        using Value = spin::locked_value_t<Given>;
+        using Value = ::foundation::core::body_value_t<Given>;
         // The share lives until the end of this call, after body.
         auto const share = pool_.lend(ctx);
         if (share.is_none()) {
@@ -133,10 +133,10 @@ public:
     // body.  Complexity: one compare-exchange, O(1), and the cost of body.
     template <typename Ctx, class Body>
         requires ::foundation::permissions::PoolCtx<Tag, Ctx> && spin::LockedBody<Body, T>
-    [[nodiscard]] ::foundation::core::Option<spin::locked_value_t<std::invoke_result_t<Body&&, T&>>>
+    [[nodiscard]] ::foundation::core::Option<::foundation::core::body_value_t<std::invoke_result_t<Body&&, T&>>>
     with_write(Ctx const& ctx, Body&& body) noexcept {
         using Given = std::invoke_result_t<Body&&, T&>;
-        using Value = spin::locked_value_t<Given>;
+        using Value = ::foundation::core::body_value_t<Given>;
         CRUCIBLE_TRY(lease, pool_.try_upgrade(ctx));
         if constexpr (std::is_void_v<Given>) {
             static_cast<Body&&>(body)(data_);

@@ -466,11 +466,6 @@ concept LockedStoringBody = std::is_invocable_v<Body&&, Data&> && ::foundation::
                          && (std::is_void_v<std::invoke_result_t<Body&&, Data&>>
                              || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Data&>>);
 
-// The value of try_with for a body that gives Given: Given, or Unit for a
-// body that gives void.
-template <class Given>
-using locked_value_t = std::conditional_t<std::is_void_v<Given>, ::foundation::core::Unit, Given>;
-
 namespace detail {
 
 // The class that a tag of a Locked names in start_or_end_owner, or no class.
@@ -629,13 +624,15 @@ public:
     // does not run.  Complexity: O(1), and the cost of body.
     template <typename Ctx, class Body>
         requires CtxMayAcquire<Ctx, Strategy> && LockedBody<Body, T>
-    [[nodiscard]] constexpr ::foundation::core::Option<locked_value_t<std::invoke_result_t<Body&&, T&>>>
+    [[nodiscard]] constexpr ::foundation::core::Option<
+        ::foundation::core::body_value_t<std::invoke_result_t<Body&&, T&>>>
     try_with(Ctx const& /*ctx*/, Body&& body) & noexcept {
         return try_lend_(substrate_, data_, static_cast<Body&&>(body));
     }
     template <typename Ctx, class Body>
         requires CtxMayAcquire<Ctx, Strategy> && LockedBody<Body, T const>
-    [[nodiscard]] constexpr ::foundation::core::Option<locked_value_t<std::invoke_result_t<Body&&, T const&>>>
+    [[nodiscard]] constexpr ::foundation::core::Option<
+        ::foundation::core::body_value_t<std::invoke_result_t<Body&&, T const&>>>
     try_with(Ctx const& /*ctx*/, Body&& body) const& noexcept {
         return try_lend_(substrate_, data_, static_cast<Body&&>(body));
     }
@@ -686,10 +683,11 @@ private:
     // The try of try_with: the guard of the lock when the try takes it, and
     // the value of body.
     template <class Data, class Body>
-    [[nodiscard]] static constexpr ::foundation::core::Option<locked_value_t<std::invoke_result_t<Body&&, Data&>>>
+    [[nodiscard]] static constexpr ::foundation::core::Option<
+        ::foundation::core::body_value_t<std::invoke_result_t<Body&&, Data&>>>
     try_lend_(substrate_t& lock, Data& data, Body&& body) noexcept {
         using Given = std::invoke_result_t<Body&&, Data&>;
-        using Value = locked_value_t<Given>;
+        using Value = ::foundation::core::body_value_t<Given>;
         if (!lock.try_lock()) {
             return ::foundation::core::Option<Value>{::foundation::core::none};
         }

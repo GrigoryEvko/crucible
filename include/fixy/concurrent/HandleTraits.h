@@ -582,11 +582,6 @@ concept ConsumerPoleOf = std::same_as<Pole, typename Channel::ConsumerEnd> || Fr
 
 namespace detail {
 
-// The value of a frame door that can open no end: the result of the body, or
-// Unit for a body that gives void.
-template <class Given>
-using handle_frame_value_t = std::conditional_t<std::is_void_v<Given>, ::foundation::core::Unit, Given>;
-
 // The end of a body that no door called (HandleLendFrameBody).  A body that
 // holds a linear value ends at end_unrun_body, so each such value ends at its
 // own end.  Each other body ends with no work.
@@ -618,7 +613,8 @@ struct lend_result_<true, Body, Value> {
 };
 
 template <class Body, class Given>
-using lend_result_t = typename lend_result_<LendGivesBodyBack<Body>, Body, handle_frame_value_t<Given>>::type;
+using lend_result_t =
+    typename lend_result_<LendGivesBodyBack<Body>, Body, ::foundation::core::body_value_t<Given>>::type;
 
 // The result of a lend door that lent no end: the body back, or none after
 // the end of the body in the door (end_unlent_body_).
@@ -638,7 +634,7 @@ template <class Body, class Given, class Value>
     if constexpr (LendGivesBodyBack<Body>) {
         return lend_result_t<Body, Given>{static_cast<Value&&>(value)};
     } else {
-        return ::foundation::core::Option<handle_frame_value_t<Given>>::some(static_cast<Value&&>(value));
+        return ::foundation::core::Option<::foundation::core::body_value_t<Given>>::some(static_cast<Value&&>(value));
     }
 }
 
