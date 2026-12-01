@@ -1,0 +1,24 @@
+// The generic helper of src/shapes.cpp with its second pair of classes.  After
+// the error of a first instance, the compile reads no second instance of a
+// template, so each instance of the helper stands in a unit of its own.
+namespace planted {
+
+struct Counted {
+    int calls = 0;
+};
+
+struct Named {
+    int name = 0;
+};
+
+// The base class Counted is not at the offset 0.
+struct Shifted : Named, Counted {
+    int value = 0;
+};
+
+// A generic helper: the cast has its two classes only in an instance.
+template <class Derived, class Base> Derived& down(Base& base) { return static_cast<Derived&>(base); }
+
+int use_helper(Counted& base) { return down<Shifted, Counted>(base).value; }
+
+}  // namespace planted

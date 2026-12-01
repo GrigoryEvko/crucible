@@ -7,15 +7,19 @@
 #   37        a base class at an offset
 #   39        a functional cast, which -Wold-style-cast does not refuse
 #   41        a pointer that the code passes on to a function
-#   44        a generic helper.  Its two instances give two lines at one
-#             place, one for each pair of classes
+#   44        a generic helper, with the instance of one pair of classes
+# The unit src/helper.cpp holds the same helper with the instance of the other
+# pair of classes (22).  After the error of a first instance, the compile
+# reads no second instance of a template, so each instance stands in a unit of
+# its own, and each one gives its line.
 # The front end makes two conversions with no location for one cast of a
-# constant, and the two give one line.  No ledger row admits a line, so the
-# rule gives an error for each one.  The rule quarantine gives its line for
-# the parameter of the pointer to a member function.
+# constant, and the two give one line.  Each line is an error of the compile
+# in each mode.  The rule quarantine gives its line for the parameter of the
+# pointer to a member function.
 
 compile member src/member.cpp stage=c
-exit member pass
+exit member fail
+missing member object
 judge member
 finding member quarantine raw-function-pointer src/member.cpp:29:39 | method
 finding member proof-routes downcast src/member.cpp:31:92 | downcast: planted::Counted -> planted::Holder
@@ -24,4 +28,16 @@ finding member proof-routes downcast src/member.cpp:37:76 | downcast: planted::C
 finding member proof-routes downcast src/member.cpp:39:66 | downcast: planted::Counted -> planted::Holder
 finding member proof-routes downcast src/member.cpp:41:77 | downcast: planted::Counted -> planted::Holder
 finding member proof-routes downcast src/member.cpp:44:46 | downcast: planted::Counted -> planted::Holder
-finding member proof-routes downcast src/member.cpp:44:46 | downcast: planted::Counted -> planted::Shifted
+error member src/member.cpp:31 | quarantine: downcast downcast: planted::Counted -> planted::Holder;
+error member src/member.cpp:34 | quarantine: downcast downcast: planted::Counted -> planted::Holder;
+error member src/member.cpp:37 | quarantine: downcast downcast: planted::Counted -> planted::Shifted;
+error member src/member.cpp:39 | quarantine: downcast downcast: planted::Counted -> planted::Holder;
+error member src/member.cpp:41 | quarantine: downcast downcast: planted::Counted -> planted::Holder;
+error member src/member.cpp:44 | quarantine: downcast downcast: planted::Counted -> planted::Holder;
+
+compile helper src/helper.cpp stage=c
+exit helper fail
+missing helper object
+judge helper
+finding helper proof-routes downcast src/helper.cpp:22:46 | downcast: planted::Counted -> planted::Shifted
+error helper src/helper.cpp:22 | quarantine: downcast downcast: planted::Counted -> planted::Shifted;

@@ -123,6 +123,7 @@
 //                       reference to a class from a pointer or a reference to
 //                       one of its base classes: a static_cast, a
 //                       reinterpret_cast, a cast of C or a functional cast.
+//                       Each finding is an error in each mode.
 //                       The target class holds a proof type or not.  A capture
 //                       gate of the base reads the type of each capture, and
 //                       the tree has no virtual function.  So a reference to a

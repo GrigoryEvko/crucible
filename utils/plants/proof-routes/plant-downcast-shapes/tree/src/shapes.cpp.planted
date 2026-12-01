@@ -117,7 +117,7 @@ int read_reference_member(Counted& base) {
 // A generic helper: the cast has its two classes only in an instance.
 template <class Derived, class Base> Derived& down(Base& base) { return static_cast<Derived&>(base); }
 
-int use_helper(Counted& base) { return down<Holder, Counted>(base).value + down<Shifted, Counted>(base).value; }
+int use_helper(Counted& base) { return down<Holder, Counted>(base).value; }
 
 // Two instances with the same two classes give one line.
 template <class Derived, int Tag> int read_tagged(Counted& base) {

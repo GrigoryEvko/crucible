@@ -1,28 +1,38 @@
-# Each cast to a reference of src/casts.cpp can build a forge::Door, or a
-# class that holds one, with no call to its door: a cast of a base to a
-# derived class that holds a Door (28), a reinterpret_cast of the object of an
-# int (30), and a reinterpret_cast of a pointer object through a reference to
-# it (32).  Outside a template, the front end gives the conversion of a cast
-# to a reference no location, and the plugin of main read a conversion only
-# at its own location, so it gave no line for the three.  The cast of a base
-# to a pointer of a derived class keeps its one line (34).  A cast that a
-# variable of a block keeps has its line at the variable (41): the walk of a
-# block reads the initializer of each variable before its statements, and a
-# line at the nearest expression then stood at the statement before the
-# variable (40).  The three casts of a base to a derived class (28, 34, 41)
-# also give a line of the kind downcast each.  No ledger row admits one, so
-# the rule gives an error for each finding.
+# Each cast to a reference of src/casts.cpp can build a forge::Door with no
+# call to its door: a reinterpret_cast of the object of an int (11), and a
+# reinterpret_cast of a pointer object through a reference to it (13).
+# Outside a template, the front end gives the conversion of a cast to a
+# reference no location, and the plugin of main read a conversion only at its
+# own location, so it gave no line for them.  The unit compiles, and its lines
+# are lines of the ledger of the rule.
+#
+# Each cast of src/downcasts.cpp makes a class that holds a Door from a base
+# class: a cast to a reference (25), a cast to a pointer, which keeps its one
+# line (27), and a cast that a variable of a block keeps, with its line at the
+# variable (34).  The walk of a block reads the initializer of each variable
+# before its statements, and a line at the nearest expression then stood at
+# the statement before the variable (33).  Each of the three casts gives a
+# line of the kind pointer-cast and a line of the kind downcast.  Each line of
+# the kind downcast is an error of the compile in each mode.
 
 compile casts src/casts.cpp stage=c
 exit casts pass
 judge casts
-finding casts proof-routes downcast src/casts.cpp:28:84 | downcast: forge::Base -> forge::Derived<forge::Door>
-finding casts proof-routes downcast src/casts.cpp:34:43 | downcast: forge::Base -> forge::Shifted<forge::Door>
-finding casts proof-routes downcast src/casts.cpp:41:20 | downcast: forge::Base -> forge::Derived<forge::Door>
-finding casts proof-routes pointer-cast src/casts.cpp:41:20 | pointer-cast: forge::Door
-finding casts proof-routes pointer-cast src/casts.cpp:28:84 | pointer-cast: forge::Door
-finding casts proof-routes pointer-cast src/casts.cpp:30:74 | pointer-cast: forge::Door
-finding casts proof-routes pointer-cast src/casts.cpp:32:90 | pointer-cast: forge::Door
-finding casts proof-routes pointer-cast src/casts.cpp:34:43 | pointer-cast: forge::Door
-finding casts quarantine raw-pointer-object src/casts.cpp:30:28 | value
-finding casts quarantine raw-pointer-object src/casts.cpp:34:28 | base
+finding casts proof-routes pointer-cast src/casts.cpp:11:74 | pointer-cast: forge::Door
+finding casts proof-routes pointer-cast src/casts.cpp:13:90 | pointer-cast: forge::Door
+finding casts quarantine raw-pointer-object src/casts.cpp:11:28 | value
+
+compile downcasts src/downcasts.cpp stage=c
+exit downcasts fail
+missing downcasts object
+judge downcasts
+finding downcasts proof-routes downcast src/downcasts.cpp:25:84 | downcast: forge::Base -> forge::Derived<forge::Door>
+finding downcasts proof-routes downcast src/downcasts.cpp:27:43 | downcast: forge::Base -> forge::Shifted<forge::Door>
+finding downcasts proof-routes downcast src/downcasts.cpp:34:20 | downcast: forge::Base -> forge::Derived<forge::Door>
+finding downcasts proof-routes pointer-cast src/downcasts.cpp:34:20 | pointer-cast: forge::Door
+finding downcasts proof-routes pointer-cast src/downcasts.cpp:25:84 | pointer-cast: forge::Door
+finding downcasts proof-routes pointer-cast src/downcasts.cpp:27:43 | pointer-cast: forge::Door
+finding downcasts quarantine raw-pointer-object src/downcasts.cpp:27:28 | base
+error downcasts src/downcasts.cpp:25 | quarantine: downcast downcast: forge::Base -> forge::Derived<forge::Door>;
+error downcasts src/downcasts.cpp:27 | quarantine: downcast downcast: forge::Base -> forge::Shifted<forge::Door>;
+error downcasts src/downcasts.cpp:34 | quarantine: downcast downcast: forge::Base -> forge::Derived<forge::Door>;

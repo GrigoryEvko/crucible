@@ -1,0 +1,38 @@
+#include <forge/Door.h>
+
+// Each cast of this unit makes a class that holds a forge::Door from a base
+// class, with no call to the door, and each one is an error of the compile in
+// each mode: a cast to a reference, a cast to a pointer, and a cast that a
+// variable keeps.  The cast to a pointer is the control: it keeps its line.
+namespace forge {
+
+struct Base {
+    int base = 0;
+};
+
+struct Other {
+    int other = 0;
+};
+
+template <class P> struct Derived : Base {
+    int count() const { return 2; }
+};
+
+template <class P> struct Shifted : Other, Base {
+    int count() const { return 3; }
+};
+
+int downcast_reference(Base& base) { return static_cast<Derived<Door>&>(base).count(); }
+
+int downcast_pointer(Base* base) { return static_cast<Shifted<Door>*>(base)->count(); }
+
+// A variable of a block keeps the cast.  The walk of a block reads the
+// initializer of each variable before its statements, so the line stands at
+// the variable and not at the end of the block.
+int kept_reference(Base& base) {
+    int const before = base.base;
+    Derived<Door>& kept = static_cast<Derived<Door>&>(base);
+    return kept.count() + before;
+}
+
+}  // namespace forge

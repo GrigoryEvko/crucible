@@ -120,8 +120,9 @@ Derived diagnostics
     kind of BASE_NAMESPACE_ERRORS of the rule base-namespace, a finding of a
     kind of SCOPE_ERRORS of the rule brand-escape, a finding of a kind of
     SUM_ERRORS of the rule must-consume, a finding of a kind of
-    STATIC_ERRORS of the rule process-wide-state, and a finding of a kind of
-    FRESH_ERRORS of the rule fresh-brand give an error.
+    STATIC_ERRORS of the rule process-wide-state, a finding of a kind of
+    FRESH_ERRORS of the rule fresh-brand, and a finding of a kind of
+    ROUTE_ERRORS of the rule proof-routes give an error.
     The message of the error of each other finding holds
     "quarantine: KIND ENTITY" with a semicolon after the entity.  A finding of the rule
     contract-specifier gives the error of the contract rule, a finding of the
@@ -361,6 +362,10 @@ FRESH_ERRORS = {
     "named-brand": "no parameter pack stands before a fresh brand, so an explicit template argument names a brand that "
     "the caller holds: {entity}",
 }
+# The rule proof-routes, and its kind that is an error in each mode: the cast of a base class to a derived class
+# (utils/tools/quarantine/expression.cpp).  Its other kinds are lines of a ledger.
+PROOF_ROUTES_RULE = "proof-routes"
+ROUTE_ERRORS = frozenset(("downcast",))
 # The error of the plugin after a refused rule table.
 FAILED_PLUGIN = "failed to initialize plugin"
 # The error of the rows grammar for a carriage return.  assay.core.rows and rows.h of the plugin give this text.
@@ -855,8 +860,8 @@ def is_each_mode(finding: plugin_sections.Finding) -> bool:
     """Return True for a finding that gives an error in each mode: a finding of a rule of EACH_MODE_RULES, a kind of
     SPECIALIZATION_ERRORS of the rule specialization-home, a kind of BASE_NAMESPACE_ERRORS of the rule
     base-namespace, a kind of SCOPE_ERRORS of the rule brand-escape, a kind of SUM_ERRORS of the rule must-consume,
-    a kind of STATIC_ERRORS of the rule process-wide-state, or a kind of FRESH_ERRORS of the rule fresh-brand (the
-    derived diagnostics)."""
+    a kind of STATIC_ERRORS of the rule process-wide-state, a kind of FRESH_ERRORS of the rule fresh-brand, or a
+    kind of ROUTE_ERRORS of the rule proof-routes (the derived diagnostics)."""
     return (
         finding.rule in EACH_MODE_RULES
         or (finding.rule == SPECIALIZATION_RULE and finding.kind in SPECIALIZATION_ERRORS)
@@ -865,6 +870,7 @@ def is_each_mode(finding: plugin_sections.Finding) -> bool:
         or (finding.rule == MUST_CONSUME_RULE and finding.kind in SUM_ERRORS)
         or (finding.rule == PROCESS_WIDE_RULE and finding.kind in STATIC_ERRORS)
         or (finding.rule == FRESH_BRAND_RULE and finding.kind in FRESH_ERRORS)
+        or (finding.rule == PROOF_ROUTES_RULE and finding.kind in ROUTE_ERRORS)
     )
 
 

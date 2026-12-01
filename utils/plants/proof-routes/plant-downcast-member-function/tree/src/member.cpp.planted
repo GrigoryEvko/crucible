@@ -44,6 +44,6 @@ template <class Derived> int read_through(Counted& base) {
     return (base.*static_cast<ReadOfCounted>(&Derived::read))();
 }
 
-int read_both(Counted& first, Counted& second) { return read_through<Holder>(first) + read_through<Shifted>(second); }
+int read_holder(Counted& base) { return read_through<Holder>(base); }
 
 }  // namespace planted

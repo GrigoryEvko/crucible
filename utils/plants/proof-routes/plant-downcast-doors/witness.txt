@@ -12,23 +12,27 @@
 #   root    a class with a reference to the object with the holder as a plain
 #           member, behind a reference to its base class (52), and a joined
 #           body in the body of the door that casts the reference (66)
-# Each compile turns the family linear on, as each build of the tree does.  No
-# ledger row admits a line, so the rule gives an error for each one.  The rule
-# quarantine gives its line for the function that the invariant macro of the
-# base calls.
+# Each compile turns the family linear on, as each build of the tree does.
+# Each line is an error of the compile in each mode.  The rule quarantine gives
+# its line for the function that the invariant macro of the base calls.
 
 compile holder src/holder.cpp must-consume=on
 flag holder -freflection
-exit holder pass
+exit holder fail
 judge holder
 finding holder proof-routes downcast src/holder.cpp:38:25 | downcast: planted::Counted -> planted::HeldTables
 finding holder proof-routes downcast src/holder.cpp:48:25 | downcast: planted::Counted -> planted::HeldTables
 finding holder proof-routes downcast src/holder.cpp:72:28 | downcast: planted::Counted -> planted::ShiftedTables
+error holder src/holder.cpp:38 | quarantine: downcast downcast: planted::Counted -> planted::HeldTables;
+error holder src/holder.cpp:48 | quarantine: downcast downcast: planted::Counted -> planted::HeldTables;
+error holder src/holder.cpp:72 | quarantine: downcast downcast: planted::Counted -> planted::ShiftedTables;
 
 compile root src/root.cpp must-consume=on
 flag root -freflection
-exit root pass
+exit root fail
 judge root
 finding root proof-routes downcast src/root.cpp:52:20 | downcast: planted::Counted -> planted::TableRing
 finding root proof-routes downcast src/root.cpp:66:21 | downcast: planted::Counted -> planted::Tables
 finding root quarantine std-entity src/root.cpp:69:9 | foundation::detail::fail_invariant
+error root src/root.cpp:52 | quarantine: downcast downcast: planted::Counted -> planted::TableRing;
+error root src/root.cpp:66 | quarantine: downcast downcast: planted::Counted -> planted::Tables;

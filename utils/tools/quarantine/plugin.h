@@ -2111,8 +2111,9 @@ inline Rule rule_of(Kind kind) {
 // linear.cpp), a bit copy into the tag of a sum (the closed tags of
 // library.cpp), and each finding of the rule view-escape: a return or a store
 // of a borrow of an object that ends with the frame (escape.cpp), and a use of
-// a stale borrow (live.cpp).  No enforce mode changes such a finding, and an
-// opt-out region covers it.
+// a stale borrow (live.cpp), and the kind downcast of the rule proof-routes, a
+// cast from a base class to a derived class outside the base (expression.cpp).
+// No enforce mode changes such a finding, and an opt-out region covers it.
 inline bool is_each_mode_kind(Kind kind) {
     switch (kind) {
         case Kind::forged_tag:
@@ -2147,6 +2148,7 @@ inline bool is_each_mode_kind(Kind kind) {
         case Kind::stale_borrow:
         case Kind::two_names:
         case Kind::number_borrow:
+        case Kind::route_downcast:
             return true;
         default:
             return false;

@@ -13,10 +13,11 @@
 #   49        the generic helper of line 47.  Its two instances give one
 #             line, at the place of the second call: the two members have
 #             one type and one offset in the base class
-# No ledger row admits a line, so the rule gives an error for each one.
+# Each line is an error of the compile in each mode.
 
 compile member_data src/member_data.cpp stage=c
-exit member_data pass
+exit member_data fail
+missing member_data object
 judge member_data
 finding member_data proof-routes downcast src/member_data.cpp:32:44 | downcast: planted::Counted -> int at byte 4
 finding member_data proof-routes downcast src/member_data.cpp:34:39 | downcast: planted::Counted -> long int at byte 8
@@ -26,3 +27,11 @@ finding member_data proof-routes downcast src/member_data.cpp:40:46 | downcast: 
 finding member_data proof-routes downcast src/member_data.cpp:42:49 | downcast: planted::Counted -> int at byte 4
 finding member_data proof-routes downcast src/member_data.cpp:45:15 | downcast: planted::Counted -> int at byte 4
 finding member_data proof-routes downcast src/member_data.cpp:49:116 | downcast: planted::Counted -> int at byte 4
+error member_data src/member_data.cpp:32 | quarantine: downcast downcast: planted::Counted -> int at byte 4;
+error member_data src/member_data.cpp:34 | quarantine: downcast downcast: planted::Counted -> long int at byte 8;
+error member_data src/member_data.cpp:36 | quarantine: downcast downcast: planted::Counted -> int at byte 4;
+error member_data src/member_data.cpp:38 | quarantine: downcast downcast: planted::Counted -> int at byte 4;
+error member_data src/member_data.cpp:40 | quarantine: downcast downcast: planted::Empty -> int at byte 0;
+error member_data src/member_data.cpp:42 | quarantine: downcast downcast: planted::Counted -> int at byte 4;
+error member_data src/member_data.cpp:45 | quarantine: downcast downcast: planted::Counted -> int at byte 4;
+error member_data src/member_data.cpp:49 | quarantine: downcast downcast: planted::Counted -> int at byte 4;

@@ -1,0 +1,27 @@
+// The generic helper of src/member.cpp with its second pair of classes.  After
+// the error of a first instance, the compile reads no second instance of a
+// template, so each instance of the helper stands in a unit of its own.
+namespace planted {
+
+struct Named {
+    int name = 0;
+};
+
+struct Counted {
+    int calls = 0;
+};
+
+struct Shifted : Named, Counted {
+    int value = 0;
+    int read() { return value; }
+};
+
+using ReadOfCounted = int (Counted::*)();
+
+template <class Derived> int read_through(Counted& base) {
+    return (base.*static_cast<ReadOfCounted>(&Derived::read))();
+}
+
+int read_shifted(Counted& base) { return read_through<Shifted>(base); }
+
+}  // namespace planted
