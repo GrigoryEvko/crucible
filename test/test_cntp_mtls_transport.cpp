@@ -155,7 +155,10 @@ void test_policy_and_peer_admission() {
 
     auto config = cntp::mint_mtls_config(std::move(ca), std::move(cert), std::move(key), policy);
     static_assert(std::same_as<std::remove_cvref_t<decltype(config)>, cntp::DeclaredMtlsConfig>);
-    static_assert(std::same_as<cntp::DeclaredMtlsConfig::tag_type, ::fixy::tags::source::Mtls>);
+    static_assert(std::same_as<cntp::DeclaredMtlsConfig::tag_type, cntp::declared::Mtls>);
+    static_assert(::fixy::KeyedTag<cntp::declared::Mtls>);
+    static_assert(!std::is_default_constructible_v<cntp::MtlsPeerIdentity>,
+                  "a peer names the fingerprint that its handshake checked");
 
     CRUCIBLE_TEST_ASSERT(kTest, cntp::validate_mtls_config(config).is_ok());
 

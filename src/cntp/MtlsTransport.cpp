@@ -93,7 +93,7 @@ admit_mtls_peer_from_handshake(DeclaredMtlsConfig const& config, MtlsDnsName pee
     if (has_fingerprint(pin) && !same_fingerprint(pin, peer_fingerprint.value())) {
         return ::fixy::err(MtlsError::CertificatePinMismatch);
     }
-    return ::fixy::mint_tagged<::fixy::tags::source::Mtls>(MtlsPeerIdentity{
+    return detail::MtlsDoor::declare_(MtlsPeerIdentity{
         .dns_name = peer_dns,
         .certificate_sha256 = peer_fingerprint,
         .cipher = chosen_cipher,

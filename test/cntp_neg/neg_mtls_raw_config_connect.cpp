@@ -1,6 +1,6 @@
 #include <crucible/cntp/MtlsTransport.h>
 
-// connect_mtls requires a DeclaredMtlsConfig tagged with source::Mtls.  A
+// connect_mtls requires a DeclaredMtlsConfig under the keyed tag of mTLS.  A
 // raw config cannot drive the transport identity of a federation peer.
 // Every other argument comes from its door, so the tag is the only refusal.
 
@@ -18,7 +18,9 @@ int main() {
     };
     SocketFd fd{};
     auto dns = MtlsDnsName::from("peer.example.org").expect("the name is a DNS name");
-    auto fp = ::fixy::mint_tagged<::fixy::tags::source::Mtls>(MtlsSha256Fingerprint{});
+    MtlsSha256Fingerprint pin{};
+    pin.bytes.fill(std::byte{0x55});
+    auto fp = admit_certificate_fingerprint(pin).expect("the fingerprint has a byte that is not zero");
     auto result = connect_mtls(fd, raw, dns, fp);
     (void)result;
     return 0;

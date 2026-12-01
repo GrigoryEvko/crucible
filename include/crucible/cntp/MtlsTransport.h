@@ -198,7 +198,43 @@ struct MtlsSha256Fingerprint {
 
 using MtlsCertificate = ::fixy::Linear<MtlsCertificateBytes>;
 using MtlsPrivateKey = ::fixy::Secret<MtlsPrivateKeyBytes>;
-using MtlsCertificateFingerprint = ::fixy::Tagged<MtlsSha256Fingerprint, ::fixy::tags::source::Mtls>;
+namespace detail {
+
+class MtlsDoor;
+
+// The key of the tag of a checked fingerprint, config or peer.  It has no
+// public constructor, no copy and no move, and its one friend is the door of
+// the three mints of the family.  So only that door writes it, as a prvalue
+// at the keyed retag.
+class MtlsKey {
+    constexpr MtlsKey() noexcept = default;
+    friend class MtlsDoor;
+
+public:
+    MtlsKey(MtlsKey const&) = delete("only the door of the mints of mTLS writes the key, at the retag");
+    MtlsKey(MtlsKey&&) = delete("only the door of the mints of mTLS writes the key, at the retag");
+    MtlsKey& operator=(MtlsKey const&) = delete("a key holds no value to assign");
+    MtlsKey& operator=(MtlsKey&&) = delete("a key holds no value to assign");
+    ~MtlsKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a fingerprint, a config and a peer that a mint of this header
+// checked: a keyed tag (fixy/Tagged.h), earned from the source tag of mTLS.
+// The three payload types differ, so one tag serves the three.  Only the door
+// of admit_certificate_fingerprint, mint_mtls_config and
+// admit_mtls_peer_from_handshake writes its key.
+struct Mtls {
+    using retag_key = detail::MtlsKey;
+    using earned_from = ::fixy::tags::source::Mtls;
+};
+
+}  // namespace declared
+
+using MtlsCertificateFingerprint = ::fixy::Tagged<MtlsSha256Fingerprint, declared::Mtls>;
 
 struct MtlsPolicy;
 
@@ -267,16 +303,17 @@ struct MtlsConfig {
     MtlsPolicy policy{};
 };
 
-using DeclaredMtlsConfig = ::fixy::Tagged<MtlsConfig, ::fixy::tags::source::Mtls>;
+using DeclaredMtlsConfig = ::fixy::Tagged<MtlsConfig, declared::Mtls>;
 
+// The fingerprint takes no default: a peer names the fingerprint that its
+// handshake checked, and a fingerprint of zero bytes is no fingerprint.
 struct MtlsPeerIdentity {
     MtlsDnsName dns_name{};
-    MtlsCertificateFingerprint certificate_sha256 =
-        ::fixy::mint_tagged<::fixy::tags::source::Mtls>(MtlsSha256Fingerprint{});
+    MtlsCertificateFingerprint certificate_sha256;
     MtlsCipherSuite cipher = MtlsCipherSuite::TlsAes256GcmSha384;
 };
 
-using AuthenticatedMtlsPeer = ::fixy::Tagged<MtlsPeerIdentity, ::fixy::tags::source::Mtls>;
+using AuthenticatedMtlsPeer = ::fixy::Tagged<MtlsPeerIdentity, declared::Mtls>;
 
 class MtlsConnectionDoor;
 
@@ -333,6 +370,47 @@ admit_private_key_pem(::fixy::View<std::byte const> pem) noexcept {
 }
 
 [[nodiscard]] constexpr ::fixy::Result<MtlsCertificateFingerprint, MtlsError>
+admit_certificate_fingerprint(MtlsSha256Fingerprint fingerprint) noexcept;
+
+template <TlsVersion MinVersion = TlsVersion::V13, MtlsCipherSuite Primary = MtlsCipherSuite::TlsAes256GcmSha384,
+          MtlsCipherSuite Secondary = MtlsCipherSuite::TlsChacha20Poly1305Sha256>
+    requires SupportedMtlsVersion<MinVersion> && ApprovedMtlsCipherSuite<Primary> && ApprovedMtlsCipherSuite<Secondary>
+[[nodiscard]] constexpr DeclaredMtlsConfig mint_mtls_config(MtlsCertificate ca_cert, MtlsCertificate client_cert,
+                                                            MtlsPrivateKey client_key, MtlsPolicy policy = {}) noexcept;
+
+[[nodiscard]] ::fixy::Result<AuthenticatedMtlsPeer, MtlsError>
+admit_mtls_peer_from_handshake(DeclaredMtlsConfig const& config, MtlsDnsName peer_dns,
+                               MtlsCertificateFingerprint peer_fingerprint, MtlsCipherSuite chosen_cipher) noexcept;
+
+namespace detail {
+
+// The door of the three mints of mTLS: the one class that writes the key of
+// declared::Mtls.  Its one member is private, and the three mints are its
+// friends.  O(1): the retag moves the payload.
+class MtlsDoor {
+    template <class Payload>
+    [[nodiscard]] static constexpr ::fixy::Tagged<Payload, declared::Mtls> declare_(Payload payload) noexcept {
+        return ::fixy::retag<declared::Mtls>(::fixy::mint_tagged<::fixy::tags::source::Mtls>(std::move(payload)),
+                                             MtlsKey{});
+    }
+
+    friend constexpr ::fixy::Result<MtlsCertificateFingerprint, MtlsError>
+    crucible::cntp::admit_certificate_fingerprint(MtlsSha256Fingerprint fingerprint) noexcept;
+    template <TlsVersion MinVersion, MtlsCipherSuite Primary, MtlsCipherSuite Secondary>
+        requires SupportedMtlsVersion<MinVersion> && ApprovedMtlsCipherSuite<Primary>
+              && ApprovedMtlsCipherSuite<Secondary>
+    friend constexpr DeclaredMtlsConfig
+    crucible::cntp::mint_mtls_config(MtlsCertificate ca_cert, MtlsCertificate client_cert, MtlsPrivateKey client_key,
+                                     MtlsPolicy policy) noexcept;
+    friend ::fixy::Result<AuthenticatedMtlsPeer, MtlsError>
+    crucible::cntp::admit_mtls_peer_from_handshake(DeclaredMtlsConfig const& config, MtlsDnsName peer_dns,
+                                                   MtlsCertificateFingerprint peer_fingerprint,
+                                                   MtlsCipherSuite chosen_cipher) noexcept;
+};
+
+}  // namespace detail
+
+[[nodiscard]] constexpr ::fixy::Result<MtlsCertificateFingerprint, MtlsError>
 admit_certificate_fingerprint(MtlsSha256Fingerprint fingerprint) noexcept {
     bool any = false;
     for (std::byte b : fingerprint.bytes) {
@@ -341,19 +419,17 @@ admit_certificate_fingerprint(MtlsSha256Fingerprint fingerprint) noexcept {
     if (!any) {
         return ::fixy::err(MtlsError::EmptyFingerprint);
     }
-    return ::fixy::mint_tagged<::fixy::tags::source::Mtls>(fingerprint);
+    return detail::MtlsDoor::declare_(fingerprint);
 }
 
-template <TlsVersion MinVersion = TlsVersion::V13, MtlsCipherSuite Primary = MtlsCipherSuite::TlsAes256GcmSha384,
-          MtlsCipherSuite Secondary = MtlsCipherSuite::TlsChacha20Poly1305Sha256>
+template <TlsVersion MinVersion, MtlsCipherSuite Primary, MtlsCipherSuite Secondary>
     requires SupportedMtlsVersion<MinVersion> && ApprovedMtlsCipherSuite<Primary> && ApprovedMtlsCipherSuite<Secondary>
 [[nodiscard]] constexpr DeclaredMtlsConfig mint_mtls_config(MtlsCertificate ca_cert, MtlsCertificate client_cert,
-                                                            MtlsPrivateKey client_key,
-                                                            MtlsPolicy policy = {}) noexcept {
+                                                            MtlsPrivateKey client_key, MtlsPolicy policy) noexcept {
     policy.min_version = MinVersion;
     policy.max_version = TlsVersion::V13;
     policy.allowed_ciphers = MtlsCipherMask{Primary, Secondary};
-    return ::fixy::mint_tagged<::fixy::tags::source::Mtls>(MtlsConfig{
+    return detail::MtlsDoor::declare_(MtlsConfig{
         .ca_cert = std::move(ca_cert),
         .client_cert = std::move(client_cert),
         .client_key = std::move(client_key),
@@ -410,10 +486,6 @@ validate_mtls_config(DeclaredMtlsConfig const& config) noexcept {
     }
     return validate_mtls_policy(raw.policy);
 }
-
-[[nodiscard]] ::fixy::Result<AuthenticatedMtlsPeer, MtlsError>
-admit_mtls_peer_from_handshake(DeclaredMtlsConfig const& config, MtlsDnsName peer_dns,
-                               MtlsCertificateFingerprint peer_fingerprint, MtlsCipherSuite chosen_cipher) noexcept;
 
 // The four entrypoints below carry [[deprecated]] not because they are going
 // away but because the attribute makes every call site warn, so a stub cannot

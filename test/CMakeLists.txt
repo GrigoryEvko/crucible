@@ -3400,6 +3400,16 @@ crucible_neg_compile_test(neg_tcam_mint_gpu_caps
 #   * neg_mtls_tls12_config: TLS 1.2 cannot mint a declared mTLS config.
 #   * neg_mtls_legacy_cipher_config: RSA/3DES cannot enter the cipher set.
 #   * neg_mtls_raw_config_connect: runtime connect requires tagged policy.
+#   * neg_mtls_foreign_tag: a fingerprint under the public source tag is no
+#     checked fingerprint.
+#   * neg_mtls_key_outside_mint: only the door of the mints of mTLS writes
+#     the key of its tag.
+crucible_neg_compile_test(neg_mtls_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Mtls>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cntp::declared::Mtls>. requested")
+crucible_neg_compile_test(neg_mtls_key_outside_mint
+  ".constexpr crucible::cntp::detail::MtlsKey::MtlsKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_mtls_tls12_config
   "no matching function for call to .mint_mtls_config<crucible::cntp::TlsVersion::V12>"
   "required for the satisfaction of .SupportedMtlsVersion<MinVersion>. .with MinVersion = crucible::cntp::TlsVersion::V12.")
@@ -3408,7 +3418,7 @@ crucible_neg_compile_test(neg_mtls_legacy_cipher_config
   "required for the satisfaction of .ApprovedMtlsCipherSuite<Primary>. .with Primary = crucible::cntp::MtlsCipherSuite::LegacyRsa3desSha.")
 crucible_neg_compile_test(neg_mtls_raw_config_connect
   "invalid initialization of reference of type .const crucible::cntp::DeclaredMtlsConfig&."
-  ".aka .const fixy::Tagged<crucible::cntp::MtlsConfig, fixy::tags::source::Mtls>&.. from expression of type .crucible::cntp::MtlsConfig.")
+  ".aka .const fixy::Tagged<crucible::cntp::MtlsConfig, crucible::cntp::declared::Mtls>&.. from expression of type .crucible::cntp::MtlsConfig.")
 
 # cntp/Backpressure.h and cntp/BackpressureRuntime.h.  Each fixture names
 # the call that fails and the reason, so a fixture that fails for another
