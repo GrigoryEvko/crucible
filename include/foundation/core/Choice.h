@@ -2893,7 +2893,12 @@ public:
     // The assignment of a slot with a sealed alternative.  The copy of the
     // source comes first, so a self assignment reads no cell that the new
     // cells replace.  An rvalue binds here too, because a move of the bytes
-    // is their copy.
+    // is their copy.  The walk of AssignRunsCode (foundation/core/Owner.h)
+    // reads this written assignment as code, although it runs no code of a
+    // caller.  So a sum of a sealed alternative keeps the guard of an assign
+    // event, such as the compare of the count of a FixedList: a cost, and no
+    // wrong verdict.  A statement for this slot would be one more mark that
+    // the walk trusts.
     constexpr SumSlotOf& operator=(SumSlotOf const& other) noexcept
         requires(!(std::is_trivially_copy_assignable_v<Ts> && ...) && (std::is_nothrow_copy_assignable_v<Ts> && ...)
                  && (std::is_trivially_copy_constructible_v<Ts> && ...))

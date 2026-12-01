@@ -282,7 +282,12 @@ public:
         return prove_slot_(cursor_.index_back(back.raw()));
     }
 
-    // The slot of the next claim becomes value.  Complexity: O(1).
+    // The slot of the next claim becomes value.  The claim comes first, and
+    // the assignment runs on a live element of the inline storage.  Code of
+    // the element that reaches the ring in the assignment finds each element
+    // live, and a nested push claims the next slot and assigns a live element.
+    // So push needs no guard and asks no AssignRunsCode (the code of an element
+    // of foundation/core/Owner.h).  Complexity: O(1).
     constexpr void push(T const& value) noexcept(std::is_nothrow_copy_assignable_v<T>)
         requires std::is_copy_assignable_v<T>
     {

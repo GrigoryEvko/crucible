@@ -145,7 +145,10 @@ private:
     // or its move can be code of a caller (EndRunsCode and MoveRunsCode of
     // foundation/core/Owner.h), that a step runs (the step).  A payload whose end
     // and move run no such code, such as a class of a Box and a const member, has
-    // no turn.
+    // no turn.  A payload that a step assigns needs no turn and asks no
+    // AssignRunsCode: the storage holds a live payload at each point of the
+    // assignment, so code of the payload that reaches the Seat in it finds a
+    // live payload, and a nested step assigns a live payload.
     static constexpr bool assigns_payload_ = std::is_nothrow_move_assignable_v<T>;
     static constexpr bool runs_code_over_free_storage_ = !assigns_payload_ && (MoveRunsCode<T> || EndRunsCode<T>);
     [[no_unique_address]] detail::SeatTurn<runs_code_over_free_storage_> turn_{};

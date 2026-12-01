@@ -312,7 +312,10 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     // assigns in place, so the assignment of each other element is no event of
     // a door.  A check of the count has no code for an element with no such
     // code, also when its move or its end is not trivial, as for a Box of an
-    // int.
+    // int.  A FixedList states no type of its code (runs_code_of): its copy
+    // assignment starts each element by its copy constructor, which no event of
+    // the walk reads.  So an owner of a FixedList reads it as code in each
+    // event and keeps its guards: a cost, and no wrong verdict.
     static constexpr bool runs_move_code_ = MoveRunsCode<T>;
     static constexpr bool runs_end_code_ = EndRunsCode<T>;
     static constexpr bool runs_element_code_ =
@@ -359,7 +362,12 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     }
 
     // Starts each element of this empty list as a copy of the element at the
-    // same position of source.  Complexity: O(source.size()).
+    // same position of source.  The copy is no event of the walk of
+    // foundation/core/Owner.h, so the door selects its compare by the std
+    // trait.  A predicate of the copy would read the same set: a copy
+    // constructor that is not trivial is written by the class or by one of its
+    // parts, and the walk reads a written one as code.  Complexity:
+    // O(source.size()).
     constexpr void copy_each_(FixedList const& source) noexcept {
         std::size_t const count = source.size();
         for (std::size_t position = 0; position != count; ++position) {

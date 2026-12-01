@@ -761,6 +761,8 @@ concept UpdatableElement = CopiedOutElement<T> && PutBackElement<T>;
 // assignment could reach the owner through a second name and free the storage
 // under the slot (the code of an element of foundation/core/Owner.h).  So the
 // element is trivially copyable, and the copy and the put-back run no code.
+// The copy is no event of the walk of Owner.h, and the trait also tells that
+// the put-back is a copy of bytes, which no predicate of code tells.
 template <class T>
 concept HeapUpdatableElement = UpdatableElement<T> && std::is_trivially_copyable_v<T>;
 
@@ -1133,8 +1135,15 @@ public:
     // The value doors of one element: the element at a proven index becomes
     // value.  Each door takes the value as an argument, so no code of the
     // caller runs while it writes.  set ends the old value, so the element is
-    // one that a holder can drop.  exchange gives the old value back.
-    // Complexity: O(1), and the cost of the assignment.
+    // one that a holder can drop.  exchange gives the old value back.  The
+    // assignment of set runs on a live element, so code of the element that
+    // reaches the array through a second name in the assignment finds each
+    // element live, and a nested door writes a live element.  So set needs no
+    // guard and asks no AssignRunsCode.  Only the end of the holder of the
+    // array could end the element under its assignment, and that needs a
+    // second name such as a static Box (the code of an element of
+    // foundation/core/Owner.h).  Complexity: O(1), and the cost of the
+    // assignment.
     constexpr void set(this Owner& self, Index<N> index, T const& value) noexcept
         requires std::is_nothrow_copy_assignable_v<T> && DroppablePayload<T>
     {
