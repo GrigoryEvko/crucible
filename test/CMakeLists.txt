@@ -3859,7 +3859,7 @@ crucible_neg_compile_test(neg_device_capability_cross_source_assignment
   "neg_device_capability_cross_source_assignment.cpp:25:18: error: no match for .operator=. \\(operand types are .crucible::BackgroundThread::DeviceCapability. \\{aka .fixy::Tagged<long unsigned int, fixy::tags::source::Meridian>.\\} and .fixy::Tagged<long unsigned int, fixy::tags::source::Calibrated>.\\)"
   "no known conversion for argument 1 from .fixy::Tagged<long unsigned int, fixy::tags::source::Calibrated>. to .const fixy::Tagged<long unsigned int, fixy::tags::source::Meridian>&.")
 
-# RegionCache::ops_ holds fixy::Tagged<const TraceEntry*, source::RegionOps>.
+# A pointer to the ops of a region under the tag source::RegionOps.
 #   * neg_region_ops_ptr_raw_assignment: a raw pointer does not convert,
 #     because the constructor from the value is private.
 #   * neg_region_ops_ptr_cross_source_assignment: a pointer under the Arena

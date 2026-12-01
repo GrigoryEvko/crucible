@@ -115,10 +115,10 @@ struct Vigil {};
 // any particular range. Distinct from Calibrated, which covers a
 // calibration result from any source at any time.
 struct Meridian {};
-// Pointer to a cached region's trace-entry array. It stays valid only
-// while the cached region is alive, and a weak reference held
-// alongside it is what bounds that envelope. The tag records where
-// the pointer came from and does not itself prevent a dangling read.
+// Pointer to the trace-entry array of a region. It stays valid only
+// while a lease of the table of the foreground holds the region
+// (crucible/HeldRegions.h). The tag records where the pointer came
+// from, and it does not itself prevent a dangling read.
 struct RegionOps {};
 // Fan-in mitigation configuration. Raw booleans and byte counts
 // cannot tune a socket retransmission timeout or receiver credit.

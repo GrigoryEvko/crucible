@@ -30,13 +30,13 @@
 // a Sanitized tag could wrap a value that nobody sanitized.
 //
 // The default constructor is the second door, and it exists only to
-// let an array of slots start empty before any of them is filled.  A
-// default-constructed Tagged holds T{} under its tag; the tag is then
-// a claim about nothing.  One production site needs it: the slot
-// array `OpsPtr ops_[CAP]{}` of RegionCache.  The remaining
-// members declared without an initializer (CallSiteTable::Entry, the
-// connection classes of cntp) are always initialized by their aggregate
-// or constructor.  The door stays for the slot array.
+// let a member or a slot start empty before a door fills it.  A
+// default-constructed Tagged holds T{} under its tag, and the tag is
+// then a claim about nothing.  Product members need it, such as the
+// device capability of BackgroundThread, the hash of the grad_fn of a
+// TensorMeta and the timestamp of a PTP sample.  An earned tag has no
+// such door (the default constructor below), so no default value of it
+// claims that a check passed.  The door stays for those members.
 //
 // mint_tagged is the named factory, but it is not true that one
 // `mint_` search finds every authorization point in the tree.  The

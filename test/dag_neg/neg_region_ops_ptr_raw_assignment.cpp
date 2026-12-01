@@ -1,12 +1,12 @@
 // Negative compile test.  This file must fail to compile.
 //
-// A raw `const TraceEntry*` does not convert to the
-// `Tagged<const TraceEntry*, source::RegionOps>` slot type of RegionCache.
-// The constructor of Tagged from its value is private, so the one door is
-// mint_tagged<source::RegionOps>(ptr), which names the provenance at the
-// call site.  Without this gate a pointer from another source (a test
-// buffer, an arena throwaway, a freed buffer) could take a slot of ops_
-// with no call that states where it came from.
+// A raw `const TraceEntry*` does not convert to the type
+// `Tagged<const TraceEntry*, source::RegionOps>` of a pointer to the ops of a
+// region.  The constructor of Tagged from its value is private, so the one
+// door is mint_tagged<source::RegionOps>(ptr), which names the provenance at
+// the call site.  Without this gate a pointer from another source (a test
+// buffer, an arena throwaway, a freed buffer) could take the tag with no
+// call that states where it came from.
 //
 // Companion: neg_region_ops_ptr_cross_source_assignment.cpp refuses a
 // pointer under a different source tag.
