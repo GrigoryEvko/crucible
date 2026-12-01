@@ -3051,9 +3051,19 @@ crucible_neg_compile_test(neg_calibrate_hot_fg_ctx
 #     size stops the constant evaluation at 1000.
 #   * neg_nic_config_mint_bg_ctx, neg_nic_config_mint_hot_fg_ctx: the
 #     mint refuses a context whose row holds no Init.
+#   * neg_nic_config_foreign_tag: a configuration under the public source
+#     tag is no declared configuration.
+#   * neg_nic_config_key_outside_mint: only the door of the mints writes the
+#     key of the tag of a configuration.
+crucible_neg_compile_test(neg_nic_config_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::NicConfig>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cog::nic::declared::NicConfig>. requested")
+crucible_neg_compile_test(neg_nic_config_key_outside_mint
+  ".constexpr crucible::cog::nic::detail::NicConfigKey::NicConfigKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_nic_config_raw_apply
     "could not convert .raw. from .crucible::cog::nic::NicConfigPlan."
-    "to .crucible::cog::nic::DeclaredNicConfig. \\{aka .fixy::Tagged<crucible::cog::nic::NicConfigPlan, fixy::tags::source::NicConfig>.\\}")
+    "to .crucible::cog::nic::DeclaredNicConfig. \\{aka .fixy::Tagged<crucible::cog::nic::NicConfigPlan, crucible::cog::nic::declared::NicConfig>.\\}")
 crucible_neg_compile_test(neg_nic_config_ring_not_power_of_two
     "__builtin_trap\\(\\).* is not a constant expression"
     "fixy::mint_refined<refined_algebra::AllOf<IsPowerOfTwo\\(\\), InRange<256, 8192>\\(\\)>\\(\\), short unsigned int>\\(1000\\)")

@@ -40,13 +40,6 @@ cog::CogIdentity nic_identity() {
     return id;
 }
 
-// A configuration under the source tag that skipped its validator.  The
-// apply paths check again, and this is how a test reaches that check.
-template <typename Config>
-::fixy::Tagged<Config, ::fixy::tags::source::NicConfig> unvalidated_tag(Config const& config) {
-    return ::fixy::mint_tagged<::fixy::tags::source::NicConfig>(config);
-}
-
 void test_admission() {
     auto ring = nic::admit_ring_size(4096);
     CRUCIBLE_TEST_ASSERT(kTest, ring.is_ok());
@@ -168,17 +161,11 @@ void test_identity_and_sysctl_validation() {
     auto declared = nic::declare_sysctl_config(invalid);
     CRUCIBLE_TEST_ASSERT(kTest, declared.err() == ::fixy::some(nic::NicConfigError::InvalidTcpMemoryTriple));
 
-    auto unordered_apply = nic::apply_sysctl(unvalidated_tag(invalid));
-    CRUCIBLE_TEST_ASSERT(kTest, unordered_apply.err() == ::fixy::some(nic::NicConfigError::InvalidTcpMemoryTriple));
-
     auto empty_ethtool = nic::declare_ethtool_config(nic::EthtoolConfig{});
     CRUCIBLE_TEST_ASSERT(kTest, empty_ethtool.err() == ::fixy::some(nic::NicConfigError::InvalidInterfaceName));
 
     auto empty_qdisc = nic::declare_qdisc_config(nic::QdiscConfig{});
     CRUCIBLE_TEST_ASSERT(kTest, empty_qdisc.err() == ::fixy::some(nic::NicConfigError::InvalidInterfaceName));
-
-    auto empty_ethtool_apply = nic::apply_ethtool(unvalidated_tag(nic::EthtoolConfig{}));
-    CRUCIBLE_TEST_ASSERT(kTest, empty_ethtool_apply.err() == ::fixy::some(nic::NicConfigError::InvalidInterfaceName));
 
     nic::NicConfigPlan mismatch{};
     mismatch.identity = nic_identity();
@@ -186,8 +173,6 @@ void test_identity_and_sysctl_validation() {
     mismatch.qdisc.interface = cntp::NicInterfaceName::from("eth1").expect("eth1 is an interface name");
     CRUCIBLE_TEST_ASSERT(kTest, nic::validate_nic_config(mismatch).err()
                                     == ::fixy::some(nic::NicConfigError::InterfaceMismatch));
-    auto mismatched_apply = nic::apply_config(unvalidated_tag(mismatch));
-    CRUCIBLE_TEST_ASSERT(kTest, mismatched_apply.err() == ::fixy::some(nic::NicConfigError::InterfaceMismatch));
 
     auto query = nic::query_current(nic_identity(), iface);
     CRUCIBLE_TEST_ASSERT(kTest, query.err() == ::fixy::some(nic::NicConfigError::QueryDeferred));
@@ -286,7 +271,9 @@ void test_enumerator_names() {
 int main() {
     static_assert(sizeof(nic::NicRingSize) == sizeof(std::uint16_t));
     static_assert(sizeof(nic::DeclaredNicConfig) == sizeof(nic::NicConfigPlan));
-    static_assert(std::same_as<nic::DeclaredNicConfig::tag_type, ::fixy::tags::source::NicConfig>);
+    static_assert(std::same_as<nic::DeclaredNicConfig::tag_type, nic::declared::NicConfig>);
+    static_assert(std::same_as<nic::DeclaredSysctlConfig::tag_type, nic::declared::NicConfig>);
+    static_assert(::fixy::KeyedTag<nic::declared::NicConfig>);
     static_assert(nic::CtxFitsNicConfigMint<eff::ColdInitCtx>);
     static_assert(!nic::CtxFitsNicConfigMint<eff::BgDrainCtx>);
     static_assert(!nic::CtxFitsNicConfigMint<eff::HotFgCtx>);

@@ -205,10 +205,47 @@ struct NicConfigPlan {
     bool allow_privileged_apply = false;
 };
 
-using DeclaredEthtoolConfig = ::fixy::Tagged<EthtoolConfig, ::fixy::tags::source::NicConfig>;
-using DeclaredQdiscConfig = ::fixy::Tagged<QdiscConfig, ::fixy::tags::source::NicConfig>;
-using DeclaredSysctlConfig = ::fixy::Tagged<SysctlConfig, ::fixy::tags::source::NicConfig>;
-using DeclaredNicConfig = ::fixy::Tagged<NicConfigPlan, ::fixy::tags::source::NicConfig>;
+namespace detail {
+
+class NicConfigDoor;
+
+// The key of the tag of a declared configuration.  It has no public
+// constructor, no copy and no move, and its one friend is the door of the
+// four mints of a configuration.  So only that door writes it, as a prvalue
+// at the keyed retag.
+class NicConfigKey {
+    constexpr NicConfigKey() noexcept = default;
+    friend class NicConfigDoor;
+
+public:
+    NicConfigKey(NicConfigKey const&) = delete("only the door of the mints of a configuration writes the key");
+    NicConfigKey(NicConfigKey&&) = delete("only the door of the mints of a configuration writes the key");
+    NicConfigKey& operator=(NicConfigKey const&) = delete("a key holds no value to assign");
+    NicConfigKey& operator=(NicConfigKey&&) = delete("a key holds no value to assign");
+    ~NicConfigKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a configuration that the validator of its mint checked: a keyed
+// tag (fixy/Tagged.h), earned from the source tag of a NIC configuration.
+// The four payload types differ, so one tag serves the four.  Only the door
+// of mint_nic_config, declare_ethtool_config, declare_qdisc_config and
+// declare_sysctl_config writes its key, so each declared configuration
+// passed its validator, and an apply door does not run it again.
+struct NicConfig {
+    using retag_key = detail::NicConfigKey;
+    using earned_from = ::fixy::tags::source::NicConfig;
+};
+
+}  // namespace declared
+
+using DeclaredEthtoolConfig = ::fixy::Tagged<EthtoolConfig, declared::NicConfig>;
+using DeclaredQdiscConfig = ::fixy::Tagged<QdiscConfig, declared::NicConfig>;
+using DeclaredSysctlConfig = ::fixy::Tagged<SysctlConfig, declared::NicConfig>;
+using DeclaredNicConfig = ::fixy::Tagged<NicConfigPlan, declared::NicConfig>;
 
 template <class Ctx>
 concept CtxFitsNicConfigMint =
@@ -292,28 +329,61 @@ validate_nic_config(NicConfigPlan const& plan) noexcept {
     return validate_sysctl_config(plan.sysctl);
 }
 
+template <class Ctx>
+    requires CtxFitsNicConfigMint<Ctx>
+[[nodiscard]] constexpr ::fixy::Result<DeclaredNicConfig, NicConfigError>
+mint_nic_config(Ctx const&, CogIdentity identity, cntp::NicInterfaceName interface, EthtoolConfig ethtool = {},
+                QdiscConfig qdisc = {}, SysctlConfig sysctl = {}, bool allow_privileged_apply = false) noexcept;
+
+[[nodiscard]] constexpr ::fixy::Result<DeclaredEthtoolConfig, NicConfigError>
+declare_ethtool_config(EthtoolConfig const& config) noexcept;
+
+[[nodiscard]] constexpr ::fixy::Result<DeclaredQdiscConfig, NicConfigError>
+declare_qdisc_config(QdiscConfig const& config) noexcept;
+
+[[nodiscard]] constexpr ::fixy::Result<DeclaredSysctlConfig, NicConfigError>
+declare_sysctl_config(SysctlConfig const& config) noexcept;
+
 namespace detail {
 
-// Each declaration in this header runs the validator of its
-// configuration before it writes the source tag. A configuration that
-// fails the check gets its error, not the tag.
-template <typename Config, auto Validate>
-[[nodiscard]] constexpr ::fixy::Result<::fixy::Tagged<Config, ::fixy::tags::source::NicConfig>, NicConfigError>
-declare_validated(Config const& config) noexcept {
-    CRUCIBLE_TRY(_, Validate(config));
-    return ::fixy::mint_tagged<::fixy::tags::source::NicConfig>(config);
-}
+// The door of the four mints of a configuration: the one class that writes
+// the key of declared::NicConfig.  Its one member is private, and the four
+// mints are its friends, so no other file names a validator of its own.
+// The member runs the validator of the configuration before it writes the
+// tag, and a configuration that fails the check gets its error, not the tag.
+class NicConfigDoor {
+    template <typename Config, auto Validate>
+    [[nodiscard]] static constexpr ::fixy::Result<::fixy::Tagged<Config, declared::NicConfig>, NicConfigError>
+    declare_validated_(Config const& config) noexcept {
+        CRUCIBLE_TRY(_, Validate(config));
+        return ::fixy::retag<declared::NicConfig>(::fixy::mint_tagged<::fixy::tags::source::NicConfig>(config),
+                                                  NicConfigKey{});
+    }
+
+    template <class Ctx>
+        requires CtxFitsNicConfigMint<Ctx>
+    friend constexpr ::fixy::Result<DeclaredNicConfig, NicConfigError>
+    crucible::cog::nic::mint_nic_config(Ctx const&, CogIdentity identity, cntp::NicInterfaceName interface,
+                                        EthtoolConfig ethtool, QdiscConfig qdisc, SysctlConfig sysctl,
+                                        bool allow_privileged_apply) noexcept;
+    friend constexpr ::fixy::Result<DeclaredEthtoolConfig, NicConfigError>
+    crucible::cog::nic::declare_ethtool_config(EthtoolConfig const& config) noexcept;
+    friend constexpr ::fixy::Result<DeclaredQdiscConfig, NicConfigError>
+    crucible::cog::nic::declare_qdisc_config(QdiscConfig const& config) noexcept;
+    friend constexpr ::fixy::Result<DeclaredSysctlConfig, NicConfigError>
+    crucible::cog::nic::declare_sysctl_config(SysctlConfig const& config) noexcept;
+};
 
 }  // namespace detail
 
 template <class Ctx>
     requires CtxFitsNicConfigMint<Ctx>
 [[nodiscard]] constexpr ::fixy::Result<DeclaredNicConfig, NicConfigError>
-mint_nic_config(Ctx const&, CogIdentity identity, cntp::NicInterfaceName interface, EthtoolConfig ethtool = {},
-                QdiscConfig qdisc = {}, SysctlConfig sysctl = {}, bool allow_privileged_apply = false) noexcept {
+mint_nic_config(Ctx const&, CogIdentity identity, cntp::NicInterfaceName interface, EthtoolConfig ethtool,
+                QdiscConfig qdisc, SysctlConfig sysctl, bool allow_privileged_apply) noexcept {
     ethtool.interface = interface;
     qdisc.interface = interface;
-    return detail::declare_validated<NicConfigPlan, validate_nic_config>(NicConfigPlan{
+    return detail::NicConfigDoor::declare_validated_<NicConfigPlan, validate_nic_config>(NicConfigPlan{
         .identity = identity,
         .ethtool = ethtool,
         .qdisc = qdisc,
@@ -324,17 +394,17 @@ mint_nic_config(Ctx const&, CogIdentity identity, cntp::NicInterfaceName interfa
 
 [[nodiscard]] constexpr ::fixy::Result<DeclaredEthtoolConfig, NicConfigError>
 declare_ethtool_config(EthtoolConfig const& config) noexcept {
-    return detail::declare_validated<EthtoolConfig, validate_ethtool_config>(config);
+    return detail::NicConfigDoor::declare_validated_<EthtoolConfig, validate_ethtool_config>(config);
 }
 
 [[nodiscard]] constexpr ::fixy::Result<DeclaredQdiscConfig, NicConfigError>
 declare_qdisc_config(QdiscConfig const& config) noexcept {
-    return detail::declare_validated<QdiscConfig, validate_qdisc_config>(config);
+    return detail::NicConfigDoor::declare_validated_<QdiscConfig, validate_qdisc_config>(config);
 }
 
 [[nodiscard]] constexpr ::fixy::Result<DeclaredSysctlConfig, NicConfigError>
 declare_sysctl_config(SysctlConfig const& config) noexcept {
-    return detail::declare_validated<SysctlConfig, validate_sysctl_config>(config);
+    return detail::NicConfigDoor::declare_validated_<SysctlConfig, validate_sysctl_config>(config);
 }
 
 [[nodiscard]] constexpr NicTxQdisc qdisc_to_audit_qdisc(QdiscKind kind) noexcept {

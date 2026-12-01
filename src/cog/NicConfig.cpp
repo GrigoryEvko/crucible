@@ -2,8 +2,10 @@
 
 namespace crucible::cog::nic {
 
+// A declared configuration comes only from a mint of NicConfig.h, which ran
+// its validator, so the apply doors below do not run it again.
+
 ::fixy::Result<::fixy::Unit, NicConfigError> apply_config(DeclaredNicConfig config) noexcept {
-    CRUCIBLE_TRY(_, validate_nic_config(config.value()));
     if (!config.value().allow_privileged_apply) {
         return ::fixy::err(NicConfigError::PrivilegedApplyDeferred);
     }
@@ -11,17 +13,17 @@ namespace crucible::cog::nic {
 }
 
 ::fixy::Result<::fixy::Unit, NicConfigError> apply_ethtool(DeclaredEthtoolConfig config) noexcept {
-    CRUCIBLE_TRY(_, validate_ethtool_config(config.value()));
+    static_cast<void>(config);
     return ::fixy::err(NicConfigError::PrivilegedApplyDeferred);
 }
 
 ::fixy::Result<::fixy::Unit, NicConfigError> apply_qdisc(DeclaredQdiscConfig config) noexcept {
-    CRUCIBLE_TRY(_, validate_qdisc_config(config.value()));
+    static_cast<void>(config);
     return ::fixy::err(NicConfigError::PrivilegedApplyDeferred);
 }
 
 ::fixy::Result<::fixy::Unit, NicConfigError> apply_sysctl(DeclaredSysctlConfig config) noexcept {
-    CRUCIBLE_TRY(_, validate_sysctl_config(config.value()));
+    static_cast<void>(config);
     return ::fixy::err(NicConfigError::PrivilegedApplyDeferred);
 }
 
