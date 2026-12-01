@@ -70,6 +70,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
@@ -137,43 +138,37 @@ concept WindowArmsCallable =
 
 // The arms of a window door: their result leaves the frame (FrameResult of
 // foundation/core/Choice.h), they hold no linear value by value, and they
-// store no borrow outside the frame.
+// store no borrow outside the frame (ArmsHoldNoLinearValue of
+// foundation/core/DoorGates.h and ArmsStoreNoBorrowOutside).
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
 concept WindowArms = WindowArmsCallable<OnOpen, OnClosed, T, Brand, Extent>
                   && FrameResult<window_open_result_t<OnOpen, T, Brand, Extent>, Brand>
-                  && ::foundation::linear::HoldsNoLinearValue<OnOpen>
-                  && ::foundation::linear::HoldsNoLinearValue<OnClosed> && ArmsStoreNoBorrowOutside<OnOpen, OnClosed>;
+                  && ArmsHoldNoLinearValue<OnOpen, OnClosed> && ArmsStoreNoBorrowOutside<OnOpen, OnClosed>;
 
 // The arms whose result does not leave the frame: the result twin of a window
 // door binds to them, so the refusal gives its reason.
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
-concept RefusedWindowArms =
-    WindowArmsCallable<OnOpen, OnClosed, T, Brand, Extent>
-    && (!FrameResult<window_open_result_t<OnOpen, T, Brand, Extent>, Brand>)
-    && ::foundation::linear::HoldsNoLinearValue<OnOpen> && ::foundation::linear::HoldsNoLinearValue<OnClosed>
-    && ArmsStoreNoBorrowOutside<OnOpen, OnClosed>;
+concept RefusedWindowArms = WindowArmsCallable<OnOpen, OnClosed, T, Brand, Extent>
+                         && (!FrameResult<window_open_result_t<OnOpen, T, Brand, Extent>, Brand>)
+                         && ArmsHoldNoLinearValue<OnOpen, OnClosed> && ArmsStoreNoBorrowOutside<OnOpen, OnClosed>;
 
 // The arms of which one holds a linear value by value: the linear twin of
 // each window door binds to them.
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
-concept LinearWindowArms =
-    std::is_invocable_v<OnOpen&&, ViewMut<T, Brand, Extent>> && std::is_invocable_v<OnClosed&&>
-    && (!::foundation::linear::HoldsNoLinearValue<OnOpen> || !::foundation::linear::HoldsNoLinearValue<OnClosed>);
+concept LinearWindowArms = std::is_invocable_v<OnOpen&&, ViewMut<T, Brand, Extent>> && std::is_invocable_v<OnClosed&&>
+                        && (!ArmsHoldNoLinearValue<OnOpen, OnClosed>);
 
 // The arms of which one stores a borrow outside the frame: the store twin of
 // a window door binds to them, so the refusal gives its reason.
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
-concept StoringWindowArms =
-    std::is_invocable_v<OnOpen&&, ViewMut<T, Brand, Extent>> && std::is_invocable_v<OnClosed&&>
-    && ::foundation::linear::HoldsNoLinearValue<OnOpen> && ::foundation::linear::HoldsNoLinearValue<OnClosed>
-    && (!ArmsStoreNoBorrowOutside<OnOpen, OnClosed>);
+concept StoringWindowArms = std::is_invocable_v<OnOpen&&, ViewMut<T, Brand, Extent>> && std::is_invocable_v<OnClosed&&>
+                         && ArmsHoldNoLinearValue<OnOpen, OnClosed> && (!ArmsStoreNoBorrowOutside<OnOpen, OnClosed>);
 
 // The arms of a foreign door: they give one type and hold no linear value by
 // value, and the door checks no other fact of them (the foreign doors).
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
 concept ForeignWindowArms =
-    WindowArmsCallable<OnOpen, OnClosed, T, Brand, Extent> && ::foundation::linear::HoldsNoLinearValue<OnOpen>
-    && ::foundation::linear::HoldsNoLinearValue<OnClosed>;
+    WindowArmsCallable<OnOpen, OnClosed, T, Brand, Extent> && ArmsHoldNoLinearValue<OnOpen, OnClosed>;
 
 // True when the arms of a window door raise nothing.
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
