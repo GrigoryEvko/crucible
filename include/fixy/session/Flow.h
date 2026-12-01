@@ -291,13 +291,12 @@ public:
     // back.  The reader is consumed for the call, so the body cannot end
     // the share through a capture while the view lives.  A body that
     // returns nothing gives the reader back, and a body that returns a
-    // value gives a Record of that value and the reader.  The body stores
-    // no borrow outside the call (StoresNoBorrowOutside of
-    // foundation/core/CaptureStore.h), so a borrow that it keeps does not
-    // outlive the share.
+    // value gives a Record of that value and the reader.  The body passes
+    // the gates of a body (FrameGates of foundation/core/DoorGates.h): it
+    // holds no linear value by value, and it stores no borrow outside the
+    // call, so a borrow that it keeps does not outlive the share.
     template <class Body>
-        requires ::foundation::permissions::ReadViewBody<Body, Tag, Brand>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+        requires ::foundation::permissions::ReadViewBody<Body, Tag, Brand> && ::foundation::core::FrameGates<Body>
     [[nodiscard]] auto
     read(Body&& body) && noexcept(::foundation::permissions::detail::read_view_door_nothrow_v<
                                   ::foundation::permissions::SharedPermissionGuard<Tag, Brand>, Body>) {
@@ -310,12 +309,16 @@ public:
         }
     }
 
-    // A body that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+    // A body that holds a linear value by value binds to the first overload,
+    // and a body that stores a borrow outside the call to the second, so each
+    // refusal gives its reason (LinearBody and StoringBody of
+    // foundation/core/DoorGates.h).
     template <class Body>
-        requires(!::foundation::linear::HoldsNoLinearValue<Body>)
-                 && ::foundation::permissions::ReadViewBody<Body, Tag, Brand>
+        requires ::foundation::core::LinearBody<Body> && ::foundation::permissions::ReadViewBody<Body, Tag, Brand>
     void read(Body&& body) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires ::foundation::core::StoringBody<Body> && ::foundation::permissions::ReadViewBody<Body, Tag, Brand>
+    void read(Body&& body) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     [[nodiscard]] bool holds_share() const noexcept { return guard_.holds_share(); }
 
@@ -1443,13 +1446,13 @@ public:
 
     // Runs the body with a read view of a region that the slots borrow, and
     // puts the loan back.  The view has the brand of the loan.  A body that
-    // returns nothing gives nothing back.  The body stores no borrow outside
-    // the call (StoresNoBorrowOutside of foundation/core/CaptureStore.h), so
-    // a borrow that it keeps does not outlive the loan.
+    // returns nothing gives nothing back.  The body passes the gates of a
+    // body (FrameGates of foundation/core/DoorGates.h), so a borrow that it
+    // keeps does not outlive the loan.
     template <class Tag, class Set, class Body>
         requires(detail::holds_loan_of(^^Set, ^^Tag))
              && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<Set, Tag>>
-             && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+             && ::foundation::core::FrameGates<Body>
     [[nodiscard]] static constexpr auto read_slot(HoldSlots<Set>& slots, Body&& body) noexcept(
         ::foundation::permissions::detail::read_view_door_nothrow_v<detail::hold_slot_t<detail::element_of_t<Set, Tag>>,
                                                                     Body>) {
@@ -1465,12 +1468,18 @@ public:
         }
     }
 
-    // A body that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+    // A body that holds a linear value by value binds to the first overload,
+    // and a body that stores a borrow outside the call to the second, so each
+    // refusal gives its reason (LinearBody and StoringBody of
+    // foundation/core/DoorGates.h).
     template <class Tag, class Set, class Body>
-        requires(!::foundation::linear::HoldsNoLinearValue<Body>) && (detail::holds_loan_of(^^Set, ^^Tag))
-                 && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<Set, Tag>>
+        requires ::foundation::core::LinearBody<Body> && (detail::holds_loan_of(^^Set, ^^Tag))
+                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<Set, Tag>>
     static void read_slot(HoldSlots<Set>& slots, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Tag, class Set, class Body>
+        requires ::foundation::core::StoringBody<Body> && (detail::holds_loan_of(^^Set, ^^Tag))
+                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<Set, Tag>>
+    static void read_slot(HoldSlots<Set>& slots, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // Spends the slots of a set with no loan open, and gives every token
     // back, in a Record in the order of the set.
@@ -1687,7 +1696,7 @@ public:
     template <class Tag, class Body>
         requires(detail::holds_loan_of(^^Set, ^^Tag))
              && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<Set, Tag>>
-             && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+             && ::foundation::core::FrameGates<Body>
     [[nodiscard]] constexpr auto read(Body&& body) && noexcept(
         ::foundation::permissions::detail::read_view_door_nothrow_v<detail::hold_slot_t<detail::element_of_t<Set, Tag>>,
                                                                     Body>) {
@@ -1703,12 +1712,18 @@ public:
         }
     }
 
-    // A body that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+    // A body that holds a linear value by value binds to the first overload,
+    // and a body that stores a borrow outside the call to the second, so each
+    // refusal gives its reason (LinearBody and StoringBody of
+    // foundation/core/DoorGates.h).
     template <class Tag, class Body>
-        requires(!::foundation::linear::HoldsNoLinearValue<Body>) && (detail::holds_loan_of(^^Set, ^^Tag))
-                 && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<Set, Tag>>
+        requires ::foundation::core::LinearBody<Body> && (detail::holds_loan_of(^^Set, ^^Tag))
+                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<Set, Tag>>
     void read(Body&& body) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Tag, class Body>
+        requires ::foundation::core::StoringBody<Body> && (detail::holds_loan_of(^^Set, ^^Tag))
+                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<Set, Tag>>
+    void read(Body&& body) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <class Tag, class T>
         requires detail::HoldCanRelease<Set, Tag, T>

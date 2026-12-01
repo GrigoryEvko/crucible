@@ -3745,10 +3745,15 @@ fixy_neg_compile_test(neg_sess_pin_body_keeps_a_view_of_the_resource
   "required for the satisfaction of .StoresNoBorrowOutside<Body>.")
 # A read of a hold lends a view of a borrowed region to its body, so a body
 # that keeps a View in an Option that it captures by reference keeps a borrow
-# past the read.  The read of the hold refuses it at its own call.
+# past the read.  The store twin of the read of the hold refuses it at its own
+# call, and the store twin of the read of a SharedReader refuses the same
+# shape.
 fixy_neg_compile_test(neg_sess_hold_read_body_keeps_a_view
-  "no matching function for call to .fixy::session::PermHold<"
-  "required for the satisfaction of .StoresNoBorrowOutside<Body>.")
+  "use of deleted function .void fixy::session::PermHold<foundation::permissions::PermSet<Tags \\.\\.\\.> >::read\\(Body&&\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_session_shared_reader_read_keeps_a_view
+  "use of deleted function .void fixy::session::SharedReader<Tag, Brand>::read\\(Body&&\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_sess_transport_holds_linear
   "no matching function for call to .fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::Continue>"
   "required for the satisfaction of .HoldsNoLinearValue<F>.")

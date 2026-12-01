@@ -3,13 +3,13 @@
 // A hold lends a read view of a region that it borrows to the body of its
 // read.  This body keeps a View of the words of the region in an Option that
 // it captures by reference, so the View outlives the read, and the lender can
-// write the words after the loan goes back.  PermHold::read of
-// fixy/session/Flow.h refuses the body at its own call, because the body
-// stores a borrow outside the call (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h).
+// write the words after the loan goes back.  The store twin of PermHold::read
+// of fixy/session/Flow.h refuses the body at its own call, because the body
+// stores a borrow outside the call (StoringBody of
+// foundation/core/DoorGates.h).
 //
-// Expected diagnostic: no read of the hold takes the body, and the note names
-// StoresNoBorrowOutside of the body.
+// Expected diagnostic: the use of the store twin of the read of the hold, with
+// its reason.
 
 #include <fixy/Core.h>
 #include <fixy/session/Flow.h>
