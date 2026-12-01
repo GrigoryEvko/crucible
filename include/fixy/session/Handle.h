@@ -127,6 +127,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Report.h>
@@ -1233,6 +1234,8 @@ public:
     // a borrow of its Resource that the body keeps in an object that it
     // captures by reference outlives the pin.  So the body stores no borrow
     // outside the call (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+    // The two are the gates of a body (FrameGates of
+    // foundation/core/DoorGates.h).
     // The site of a handle is a HandleSite of fixy/session/Stepping.h, whose
     // file is a StaticText, and the walk reads the pointer of a StaticText as
     // no borrow.  So a handle adds no borrow to a class that holds it, and a
@@ -1240,8 +1243,8 @@ public:
     // with no borrow pins.
     template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS,
               typename Body>
-        requires ::foundation::effects::IsExecCtx<Ctx> && (!is_terminal_state_v<Proto>) && PinBody<Body>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+        requires ::foundation::effects::IsExecCtx<Ctx> && (!is_terminal_state_v<Proto>)
+              && PinBody<Body> && ::foundation::core::FrameGates<Body>
               && detail::PinBodyGivesAPinnedHandle<
                      Body, SessionHandle<Proto, Resource, LoopCtx, check::detail::pinned_policy<Action>, PS>>
     [[nodiscard]] static constexpr auto
@@ -1262,11 +1265,20 @@ public:
                                      "the run of the body, so the body must reach it only through the pinned handle "
                                      "that it gets.");
 
+    // A body that holds a linear value by value binds to the first overload,
+    // and a body that stores a borrow outside the call to the second, so each
+    // refusal gives its reason (LinearBody and StoringBody of
+    // foundation/core/DoorGates.h).
     template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS,
               typename Body>
-        requires PinBody<Body> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+        requires PinBody<Body> && ::foundation::core::LinearBody<Body>
     static void pin(Ctx const&, SessionHandle<Proto, Resource, LoopCtx, check::detail::tracked_policy<Action>, PS>&&,
                     Body&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS,
+              typename Body>
+        requires PinBody<Body> && ::foundation::core::StoringBody<Body>
+    static void pin(Ctx const&, SessionHandle<Proto, Resource, LoopCtx, check::detail::tracked_policy<Action>, PS>&&,
+                    Body&&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // Binds a tracked handle to the calling thread for the rest of its life:
     // the one holder check of a pin, with no body.  The bound handle holds the
@@ -1709,13 +1721,15 @@ public:
     // the call, so a body that names the handle through a capture finds it
     // consumed.  A body that returns nothing gives the handle back, and a
     // body that returns a value gives a Record of that value and the handle.
-    // The body stores no borrow outside the call (HoldFactory::read_slot of
-    // fixy/session/Flow.h).
+    // The body passes the gates of a body (FrameGates of
+    // foundation/core/DoorGates.h), as the body of HoldFactory::read_slot of
+    // fixy/session/Flow.h does, so a borrow that it keeps does not outlive
+    // the read.
     template <typename Tag, typename Proto, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Body>
         requires(detail::holds_loan_of(^^PS, ^^Tag))
              && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<PS, Tag>>
-             && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+             && ::foundation::core::FrameGates<Body>
     [[nodiscard]] static constexpr auto read(SessionHandle<Proto, Resource, LoopCtx, Policy, PS>&& handle,
                                              Body&& body) {
         core_(handle).require_live_();
@@ -1731,14 +1745,22 @@ public:
         }
     }
 
-    // A body that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+    // A body that holds a linear value by value binds to the first overload,
+    // and a body that stores a borrow outside the call to the second, so each
+    // refusal gives its reason (LinearBody and StoringBody of
+    // foundation/core/DoorGates.h).
     template <typename Tag, typename Proto, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Body>
-        requires(!::foundation::linear::HoldsNoLinearValue<Body>) && (detail::holds_loan_of(^^PS, ^^Tag))
-                 && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<PS, Tag>>
+        requires ::foundation::core::LinearBody<Body> && (detail::holds_loan_of(^^PS, ^^Tag))
+                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<PS, Tag>>
     static void read(SessionHandle<Proto, Resource, LoopCtx, Policy, PS>&& handle,
                      Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Tag, typename Proto, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Body>
+        requires ::foundation::core::StoringBody<Body> && (detail::holds_loan_of(^^PS, ^^Tag))
+                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<PS, Tag>>
+    static void read(SessionHandle<Proto, Resource, LoopCtx, Policy, PS>&& handle,
+                     Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 };
 
 namespace detail {
@@ -1956,18 +1978,25 @@ public:
     template <typename Tag, typename Self, typename Body>
         requires(!std::is_reference_v<Self>) && (detail::holds_loan_of(^^PS, ^^Tag))
              && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<PS, Tag>>
-             && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+             && ::foundation::core::FrameGates<Body>
     [[nodiscard]] constexpr auto read(this Self&& self, Body&& body) {
         return HandleFactory::template read<Tag>(std::move(self), std::forward<Body>(body));
     }
 
-    // A body that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+    // A body that holds a linear value by value binds to the first overload,
+    // and a body that stores a borrow outside the call to the second, so each
+    // refusal gives its reason (LinearBody and StoringBody of
+    // foundation/core/DoorGates.h).
     template <typename Tag, typename Self, typename Body>
-        requires(!::foundation::linear::HoldsNoLinearValue<Body>) && (!std::is_reference_v<Self>)
-                 && (detail::holds_loan_of(^^PS, ^^Tag))
-                 && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<PS, Tag>>
+        requires ::foundation::core::LinearBody<Body> && (!std::is_reference_v<Self>)
+                  && (detail::holds_loan_of(^^PS, ^^Tag))
+                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<PS, Tag>>
     void read(this Self&& self, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Tag, typename Self, typename Body>
+        requires ::foundation::core::StoringBody<Body> && (!std::is_reference_v<Self>)
+                  && (detail::holds_loan_of(^^PS, ^^Tag))
+                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<PS, Tag>>
+    void read(this Self&& self, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 };
 
 }  // namespace detail

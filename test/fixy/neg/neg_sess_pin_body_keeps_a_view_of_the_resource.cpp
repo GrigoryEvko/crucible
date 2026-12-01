@@ -3,12 +3,12 @@
 // A pin lends the pinned handle to its body, and the release moves the
 // handle on.  This body keeps a View of the words of the Resource of the
 // pinned handle in an Option that it captures by reference, so the View
-// outlives the pin.  HandleFactory::pin of fixy/session/Handle.h refuses the
-// body, because the body stores a borrow outside the call
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+// outlives the pin.  The store twin of HandleFactory::pin of
+// fixy/session/Handle.h (StoringBody of foundation/core/DoorGates.h) refuses
+// the body, because the body stores a borrow outside the call.
 //
-// Expected diagnostic: no pin takes the body, and the note names
-// StoresNoBorrowOutside of the body.
+// Expected diagnostic: the use of the deleted store twin of the pin, with its
+// reason.
 
 #include <fixy/Core.h>
 #include <fixy/session/Entry.h>

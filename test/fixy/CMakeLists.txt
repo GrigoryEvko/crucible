@@ -3739,10 +3739,21 @@ fixy_neg_compile_test(neg_sess_pin_body_holds_linear
   "the body holds a linear value by value, and the door calls it with no consume")
 # The release of a pin moves the pinned handle on, so a body that keeps a View
 # of its Resource in an Option that it captures by reference keeps a borrow
-# past the pin (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+# past the pin.  The store twin of the pin refuses it with its reason
+# (StoringBody of foundation/core/DoorGates.h).
 fixy_neg_compile_test(neg_sess_pin_body_keeps_a_view_of_the_resource
-  "no matching function for call to .fixy::session::HandleFactory::pin\\("
-  "required for the satisfaction of .StoresNoBorrowOutside<Body>.")
+  "use of deleted function .static void fixy::session::HandleFactory::pin\\("
+  "a body of a frame door stores no borrow outside the frame")
+# A read of a handle and the read of the factory lend a view of a borrowed
+# region to the body, so a body that keeps a View in an Option that it
+# captures by reference keeps a borrow past the read.  The store twin of each
+# read refuses it with its reason.
+fixy_neg_compile_test(neg_sess_handle_read_body_keeps_a_view
+  "use of deleted function .void fixy::session::detail::handle_core<Proto, Resource, LoopCtx, Policy, PS>::read\\(this Self&&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_factory_read_body_keeps_a_view
+  "use of deleted function .static void fixy::session::HandleFactory::read\\(fixy::session::SessionHandle<Proto, Resource, LoopCtx, Policy, PS>&&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
 # A read of a hold lends a view of a borrowed region to its body, so a body
 # that keeps a View in an Option that it captures by reference keeps a borrow
 # past the read.  The store twin of the read of the hold refuses it at its own
