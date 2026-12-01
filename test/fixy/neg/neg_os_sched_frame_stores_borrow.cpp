@@ -1,8 +1,8 @@
 // The body of a scheduling frame keeps the borrow of the proof in a variable
 // that it captures by reference.  The proof ends with the frame, so the kept
-// borrow would name an object that no longer exists.  The store check of the
-// frame (StoresNoBorrowOutside of foundation/core/CaptureStore.h) refuses the
-// body.
+// borrow would name an object that no longer exists.  The store twin of
+// mint_priority refuses the body with its reason (StoringBody of
+// foundation/core/DoorGates.h).
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>

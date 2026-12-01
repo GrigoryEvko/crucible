@@ -7122,8 +7122,20 @@ fixy_neg_compile_test(neg_os_sched_frame_keeps_borrow
   "use of deleted function"
   "the result of a scheduling frame leaves the frame, so it holds no reference and no address")
 fixy_neg_compile_test(neg_os_sched_frame_stores_borrow
-  "no matching function for call to .mint_priority<0>"
-  "StoresNoBorrowOutside")
+  "use of deleted function .void fixy::sched::mint_priority\\(const Ctx&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+# A body of a scheduling frame that keeps the borrow of the proof, and a body
+# that holds a token by value, meet the store twin and the linear twin of
+# each frame mint.
+fixy_neg_compile_test(neg_os_sched_policy_frame_stores_borrow
+  "use of deleted function .void fixy::sched::mint_scheduler_policy\\(const Ctx&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_os_sched_policy_frame_holds_linear
+  "use of deleted function .void fixy::sched::mint_scheduler_policy\\(const Ctx&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_os_sched_priority_frame_holds_linear
+  "use of deleted function .void fixy::sched::mint_priority\\(const Ctx&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
 
 # The runtime mask door reads the same gate, and apply_affinity_to_cpu
 # calls it.  The same two contexts.

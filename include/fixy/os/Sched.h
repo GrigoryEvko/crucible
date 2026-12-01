@@ -205,6 +205,13 @@ template <class Body, class Proof, class Brand>
 concept SchedLinearFrameBody =
     ::foundation::core::LinearBody<Body> && std::is_invocable_v<Body&&, ProofRef<Proof, Brand>>;
 
+// A body of a frame that holds no linear value and stores a borrow outside
+// the frame (StoringBody of foundation/core/DoorGates.h): the store twin of
+// each frame mint binds to it.
+template <class Body, class Proof, class Brand>
+concept SchedStoringFrameBody =
+    ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, ProofRef<Proof, Brand>>;
+
 // A body whose result leaves the frame: void, or a value that holds no
 // borrow, names no brand of the frame, and a Result holds.
 template <class Body, class Proof, class Brand>
@@ -372,6 +379,22 @@ template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
     requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
               && detail::SchedLinearFrameBody<Body, SchedPriority<Nice>, Fresh>
 void mint_priority(Ctx const&, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A body that holds no linear value and stores a borrow outside the frame
+// binds to these overloads, so the refusal gives its reason.  The proof ends
+// with the frame, so a kept borrow of it would name no object.
+template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t RuntimeNs = 0,
+          std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsExecCtx Ctx, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires CtxFitsSchedPolicyMint<Ctx, Policy> && ::foundation::core::NamesNoArgument<Refused...>
+              && detail::SchedStoringFrameBody<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>
+void mint_scheduler_policy(Ctx const&, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
+              && detail::SchedStoringFrameBody<Body, SchedPriority<Nice>, Fresh>
+void mint_priority(Ctx const&, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace fixy::sched
 
