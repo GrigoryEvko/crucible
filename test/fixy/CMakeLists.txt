@@ -3610,6 +3610,15 @@ fixy_neg_compile_test(neg_sess_async_channel_peer_drops_the_exit
 fixy_neg_compile_test(neg_sess_async_channel_self_drops_the_exit
   "no matching function for call to .mint_forked_async_channel"
   "SubtypeAsync<SelfProto, typename fixy::session::detail::dual_view<[A-Za-z_][A-Za-z0-9_]*>::type, ResourceSelf>. \\[with SelfProto = fixy::session::Loop<fixy::session::Select<fixy::session::Send<.unnamed.::Job, fixy::session::Continue> > >")
+# A body of a forked async channel that holds a token by value, and one that
+# captures a View by reference: the linear twin and the store twin of the
+# mint refuse them at the call with their reasons.
+fixy_neg_compile_test(neg_sess_async_channel_body_holds_a_linear_value
+  "use of deleted function .void fixy::session::mint_forked_async_channel\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_async_channel_body_stores_a_borrow
+  "use of deleted function .void fixy::session::mint_forked_async_channel\\("
+  "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_sess_async_channel_row_outside_ctx
   "no matching function for call to .mint_forked_async_channel<async_row_fixture::LeftProto, async_row_fixture::RightProto, async_row_fixture::Left, async_row_fixture::Right>"
   "satisfaction of .CtxAdmitsChannelRow<Ctx, SelfProto, PeerProto>."

@@ -40,6 +40,8 @@
 #include <fixy/session/Handle.h>
 #include <fixy/session/Subtype.h>
 
+#include <foundation/core/CaptureStore.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/permissions/PermSet.h>
 #include <foundation/permissions/Permission.h>
 
@@ -95,6 +97,39 @@ mint_forked_async_channel(Ctx const& ctx, ::foundation::permissions::Permission<
         ctx, std::move(parent), std::forward<ResourceSelf>(self_resource), std::forward<ResourcePeer>(peer_resource),
         std::move(self_body), std::move(peer_body), site);
 }
+
+// A body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// thread of a side calls its body with no consume.
+template <typename SelfProto, typename PeerProto, typename SelfTag, typename PeerTag,
+          AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Parent, typename Brand,
+          typename ResourceSelf, typename ResourcePeer, typename SelfBody, typename PeerBody>
+    requires CtxFitsAsyncForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
+              && PlainSessionResource<ResourceSelf> && PlainSessionResource<ResourcePeer>
+              && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
+              && (::foundation::core::LinearBody<SelfBody> || ::foundation::core::LinearBody<PeerBody>)
+              && detail::ForkedEndpointCall<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
+              && detail::ForkedEndpointCall<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand, Ctx>
+void mint_forked_async_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
+                               ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body,
+                               PeerBody peer_body, MintSite site = {}) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// Bodies that hold no linear value, with a body that stores a borrow outside
+// its call, bind to this overload, so the refusal gives its reason
+// (StoringBody of foundation/core/DoorGates.h).
+template <typename SelfProto, typename PeerProto, typename SelfTag, typename PeerTag,
+          AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Parent, typename Brand,
+          typename ResourceSelf, typename ResourcePeer, typename SelfBody, typename PeerBody>
+    requires CtxFitsAsyncForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
+              && PlainSessionResource<ResourceSelf> && PlainSessionResource<ResourcePeer>
+              && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
+              && ::foundation::core::ArmsHoldNoLinearValue<SelfBody, PeerBody>
+              && (::foundation::core::StoringBody<SelfBody> || ::foundation::core::StoringBody<PeerBody>)
+              && detail::ForkedEndpointCall<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
+              && detail::ForkedEndpointCall<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand, Ctx>
+void mint_forked_async_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
+                               ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body,
+                               PeerBody peer_body, MintSite site = {}) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // The relation of this mint: the two Resources state one capacity, and
 // each side refines the dual of the other side at that capacity.  The
