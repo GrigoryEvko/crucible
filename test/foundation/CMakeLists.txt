@@ -4782,10 +4782,10 @@ foundation_test(test_core_fixed_text)
 
 foundation_neg_compile_test(neg_core_decode_pointer_member
   "no matching function for call to .decode<HoldsAddress>\\(uint64_t\\)."
-  "the expression .is_plain_at\\(.*\\(\\^\\^ To, 0\\) \\[with To = HoldsAddress\\]. evaluated to .false.")
+  "the expression .is_plain_at\\(.*\\(\\^\\^ To\\) \\[with To = HoldsAddress\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_decode_union
   "no matching function for call to .decode<PhaseOrByte>\\(uint8_t\\)."
-  "the expression .is_plain_at\\(.*\\(\\^\\^ To, 0\\) \\[with To = PhaseOrByte\\]. evaluated to .false.")
+  "the expression .is_plain_at\\(.*\\(\\^\\^ To\\) \\[with To = PhaseOrByte\\]. evaluated to .false.")
 # An empty base holds no byte of its class.  A member that cannot share the
 # place of the empty base starts past it, so the class holds padding, and it is
 # no source of bit_cast.  An empty base that only its own class builds is a
@@ -4795,7 +4795,7 @@ foundation_neg_compile_test(neg_core_bit_cast_from_padding_of_a_base
   "the expression .has_no_padding_bit_at\\(.*\\(\\^\\^ From\\) \\[with From = PaddedByBase\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_decode_into_a_class_with_a_key_base
   "no matching function for call to .decode<WordWithKey>\\(uint32_t\\)."
-  "the expression .is_plain_at\\(.*\\(\\^\\^ To, 0\\) \\[with To = WordWithKey\\]. evaluated to .false.")
+  "the expression .is_plain_at\\(.*\\(\\^\\^ To\\) \\[with To = WordWithKey\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_decode_size_mismatch
   "no matching function for call to .decode<uint32_t>\\(uint16_t\\)."
   "the expression .sizeof \\(To\\) == sizeof \\(From\\) \\[with To = unsigned int; From = short unsigned int\\]. evaluated to .false.")
@@ -4937,7 +4937,7 @@ foundation_neg_compile_test(neg_core_scalar_bounds_constructor
   "neg_core_scalar_bounds_constructor.cpp:8:")
 foundation_neg_compile_test(neg_core_scalar_bounds_decode
   "no matching function for call to .decode<foundation::core::Bounds<int> >\\(const uint64_t&\\)."
-  "the expression .is_plain_at\\(.*\\(\\^\\^ To, 0\\) \\[with To = foundation::core::Bounds<int>\\]. evaluated to .false.")
+  "the expression .is_plain_at\\(.*\\(\\^\\^ To\\) \\[with To = foundation::core::Bounds<int>\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_scalar_widen_signed_to_unsigned
   "no matching function for call to .widen<unsigned int>\\(int\\)."
   "the expression .fits_each_value_in\\(.*\\)\\(\\{Float<From>, is_signed_v<From>, sizeof \\(From\\)\\}, \\{Float<To>, is_signed_v<To>, sizeof \\(To\\)\\}\\) \\[with From = int; To = unsigned int\\]. evaluated to .false.")

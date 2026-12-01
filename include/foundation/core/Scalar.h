@@ -61,8 +61,11 @@
 // reference, a union, a bit-field, an empty class and a class whose values
 // only its own constructors make (detail::is_plain_at).  An empty base holds
 // no byte, and the walk skips it when each code can build it, such as a base
-// of doors.  So decode makes no token, no key and no address.  A part of To with no bool, no enumeration
-// and no niche gets no check, so a decode into such a type is the bit copy
+// of doors.  So decode makes no token, no key and no address.  The walk runs
+// on the walk engine of foundation/core/TypeWalk.h, and it refuses a class
+// that it cannot read, such as a class that the unit only declares.  A part
+// of To with no bool, no enumeration and no niche gets no check, so a decode
+// into such a type is the bit copy
 // alone, and bit_cast is that copy for a To with no checked part.  The
 // source has no padding bit: float and double are sources, and long double
 // is not.
@@ -72,7 +75,9 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Owner.h>
+#include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/TypeComponents.h>
 
 #include <concepts>
 #include <cstddef>
@@ -227,9 +232,13 @@ template <class E, std::size_t Width>
     }
 }
 
-// The walks read the parts of a class with the index functions of
+// The walks of the bytes of a class (has_no_padding_bit_at and the value
+// checks of decode) read its parts with the index functions of
 // foundation/core/Equatable.h: base_count, base_type_at, base_offset_at,
 // member_count, member_type_at, member_offset_at and member_is_bit_field_at.
+// The three gates of the parts of a type (is_plain_at, has_checked_leaf_at
+// and has_only_public_state) run on the walk engine of
+// foundation/core/TypeWalk.h, which reads each class one time.
 
 // Calls visit with the non-static data member at Index of object, the
 // private members too.  The member goes into the call directly, so a
@@ -263,24 +272,76 @@ constexpr void visit_bases_([[maybe_unused]] T const& object, [[maybe_unused]] V
     (visit_base_at_<Indexes>(object, visit), ...);
 }
 
-// True when each base of the class is public, and each non-static data
-// member of the class and of each base at each depth is public.  Such a
-// class hides no state in its members.  The public lists of the class have
-// the sizes of its full lists, which base_count and member_count give.
-// Linear in the number of subobject declarations that the walk reaches.
-[[nodiscard]] consteval bool has_only_public_state(std::meta::info spelled) {
-    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
-    auto const public_bases = std::meta::bases_of(type, std::meta::access_context::unprivileged());
-    if (public_bases.size() != base_count(type)) return false;
-    for (std::size_t index = 0; index < public_bases.size(); ++index) {
-        if (!has_only_public_state(std::meta::type_of(public_bases[index]))) return false;
-    }
-    return std::meta::nonstatic_data_members_of(type, std::meta::access_context::unprivileged()).size()
-        == member_count(type);
+// True when the class or enumeration declares a niche: niche<T> is a
+// specialization, which carries no annotation UndeclaredNiche.  The rule
+// specialization-home admits a specialization of niche only in the file that
+// defines the type, so each unit that names the type sees the same answer.
+[[nodiscard]] consteval bool declares_niche_at(std::meta::info type) {
+    if (!std::meta::is_class_type(type) && !std::meta::is_enum_type(type)) return false;
+    return !::foundation::reflect::carries_annotation(std::meta::substitute(^^niche, {type}), ^^UndeclaredNiche);
 }
 
-// A class that nests deeper than this is refused, not walked.
-inline constexpr int max_plain_depth = 64;
+// The predicates of the three gates of the parts of a type, on the walk
+// engine of foundation/core/TypeWalk.h.  The visit of a class reads its direct
+// parts one time (direct_parts of TypeWalk), judges each part by its type, and
+// lists each part of a class type, so the walk reads each class one time.  The
+// unit keeps the answer of each class that a gate asks (the kept answer).
+// Each predicate states on_unreadable: a class that the walk cannot read, also
+// a class that the unit only declares, is a hit.  So a gate answers no at such
+// a class (fail closed), and the build goes on.  The gates gate doors only, so
+// a unit that only declares a class gets a refusal, and no other code.
+
+// The element of an array type, or the type itself, with no alias and no cv
+// qualifier.
+[[nodiscard]] consteval std::meta::info element_or_self_(std::meta::info spelled) {
+    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
+    if (!std::meta::is_array_type(type)) return type;
+    return std::meta::remove_cv(std::meta::dealias(std::meta::remove_all_extents(type)));
+}
+
+// The predicate "a part of the class is not plain" of is_plain_at: a hit is a
+// class whose bytes are not its whole value, or a part of such a type.  The
+// visit judges the class and its direct parts by the rule of is_plain_at.
+struct HoldsNonPlainPart {
+    static constexpr WalkRegion region = WalkRegion::first;
+
+    // True for a part type that is a hit by itself: each type that is no
+    // number, no enumeration and no class, and an empty class.  A part of each
+    // other class type goes to the list.
+    static consteval bool judges_part_as_hit_(TypeWalk& walk, std::meta::info spelled) {
+        std::meta::info const type = element_or_self_(spelled);
+        if (std::meta::is_arithmetic_type(type) || std::meta::is_enum_type(type)) return false;
+        if (!std::meta::is_class_type(type) || std::meta::is_empty_type(type)) return true;
+        walk.push(WalkNode{type, std::meta::info{}, region, true});
+        return false;
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        ::foundation::reflect::TypeNodeList const parts = walk.direct_parts(node);
+        if (walk.is_stopped()) return true;
+        std::meta::info const type = node.type;
+        if (!std::meta::is_class_type(type) || std::meta::is_empty_type(type) || parts.empty()) return true;
+        if (!std::meta::annotations_of_with_type(type, ^^::foundation::lifetime::no_start_over_bytes).empty()
+            || !std::meta::annotations_of_with_type(type, ^^::foundation::core::closed_tag).empty()) {
+            return true;
+        }
+        for (::foundation::reflect::TypeNode const& part : parts) {
+            bool const is_base = part.member == std::meta::info{};
+            if (is_base && std::meta::is_empty_type(part.type)) {
+                if (!is_free_empty_class_at(part.type)) return true;
+            } else if (is_base) {
+                walk.push(WalkNode{part.type, std::meta::info{}, region, true});
+            } else if (part.was_reference || std::meta::is_bit_field(part.member)
+                       || judges_part_as_hit_(walk, part.type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A class that the walk cannot read is a hit (fail closed).
+    consteval void on_unreadable(WalkNode const& /*node*/) const noexcept {}
+};
 
 // True when the bytes of a value of the type are the whole value: each leaf
 // is an integer, a floating value, a bool or an enumeration, in an array or
@@ -292,52 +353,54 @@ inline constexpr int max_plain_depth = 64;
 // holds no byte of its class (is_empty_base_at of Equatable.h).  The walk
 // skips an empty base that each code can build (is_free_empty_class_at of
 // foundation/core/Owner.h), such as a base of doors, and it refuses each
-// other empty base.  It refuses
-// a class that carries the annotation no_start_over_bytes
-// (foundation/ByteSeal.h), whose values only its own constructors make, and
-// a class that carries the mark closed_tag (Choice.h), whose bytes hold the
-// tag of a sum.  It refuses a class whose state the walk cannot read: not
-// empty, with no reflected base and no reflected member, such as a class
-// that holds only an unnamed bit-field.  A closure is a class whose captures
-// are its members (the sixth GCC patch, foundation/reflect/TypeComponents.h).
-// Linear in the number of subobject declarations that the walk reaches.
-[[nodiscard]] consteval bool is_plain_at(std::meta::info spelled, int depth) {
-    if (depth > max_plain_depth) return false;
-    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
-    if (std::meta::is_array_type(type)) return is_plain_at(std::meta::remove_all_extents(type), depth + 1);
+// other empty base.  It refuses a class that carries the annotation
+// no_start_over_bytes (foundation/ByteSeal.h), whose values only its own
+// constructors make, and a class that carries the mark closed_tag
+// (Choice.h), whose bytes hold the tag of a sum.  It refuses a class that
+// the walk cannot read: a class that the unit only declares, and a class
+// that is not empty and shows no base and no member to reflection, such as a
+// class that holds only an unnamed bit-field.  A closure is a class whose
+// captures are its members (the sixth GCC patch,
+// foundation/reflect/TypeComponents.h).  Complexity: one walk of the parts of
+// each class in the unit, linear in the parts.
+[[nodiscard]] consteval bool is_plain_at(std::meta::info spelled) {
+    std::meta::info const type = element_or_self_(spelled);
     if (std::meta::is_arithmetic_type(type) || std::meta::is_enum_type(type)) return true;
-    if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type) || std::meta::is_empty_type(type)) {
-        return false;
-    }
-    if (!std::meta::annotations_of_with_type(type, ^^::foundation::lifetime::no_start_over_bytes).empty()
-        || !std::meta::annotations_of_with_type(type, ^^::foundation::core::closed_tag).empty()) {
-        return false;
-    }
-    std::size_t const bases = base_count(type);
-    std::size_t const members = member_count(type);
-    if (bases == 0 && members == 0) return false;
-    for (std::size_t index = 0; index < bases; ++index) {
-        std::meta::info const base = base_type_at(type, index);
-        if (is_empty_base_at(type, index)) {
-            if (!is_free_empty_class_at(base)) return false;
-            continue;
-        }
-        if (!is_plain_at(base, depth + 1)) return false;
-    }
-    for (std::size_t index = 0; index < members; ++index) {
-        if (member_is_bit_field_at(type, index) || !is_plain_at(member_type_at(type, index), depth + 1)) return false;
-    }
-    return true;
+    if (!std::meta::is_class_type(type)) return false;
+    // The engine takes an integer sequence for a leaf, which is clear with no
+    // walk.  An integer sequence is an empty class, so it is no plain value.
+    if (is_leaf_(type)) return false;
+    return is_clear_named_root_<HoldsNonPlainPart>(type, HoldsNonPlainPart::region);
 }
 
-// True when the class or enumeration declares a niche: niche<T> is a
-// specialization, which carries no annotation UndeclaredNiche.  The rule
-// specialization-home admits a specialization of niche only in the file that
-// defines the type, so each unit that names the type sees the same answer.
-[[nodiscard]] consteval bool declares_niche_at(std::meta::info type) {
-    if (!std::meta::is_class_type(type) && !std::meta::is_enum_type(type)) return false;
-    return !::foundation::reflect::carries_annotation(std::meta::substitute(^^niche, {type}), ^^UndeclaredNiche);
-}
+// The predicate "a part of the class can hold a byte that names no value" of
+// has_checked_leaf_at: a hit is a bool, a closed enumeration, or a class or an
+// enumeration that declares a niche, as a part at each depth.
+struct HoldsCheckedLeaf {
+    static constexpr WalkRegion region = WalkRegion::first;
+
+    // True for a part type that is a hit by itself.  A part of a class type
+    // that declares no niche goes to the list.
+    static consteval bool judges_part_as_hit_(TypeWalk& walk, std::meta::info spelled) {
+        std::meta::info const type = element_or_self_(spelled);
+        if (type == ^^bool || declares_niche_at(type)) return true;
+        if (std::meta::is_enum_type(type)) return is_closed_enumeration_at(type);
+        if (std::meta::is_class_type(type)) walk.push(WalkNode{type, std::meta::info{}, region, true});
+        return false;
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        ::foundation::reflect::TypeNodeList const parts = walk.direct_parts(node);
+        if (walk.is_stopped()) return true;
+        for (::foundation::reflect::TypeNode const& part : parts) {
+            if (!part.was_reference && judges_part_as_hit_(walk, part.type)) return true;
+        }
+        return false;
+    }
+
+    // A class that the walk cannot read is a hit (fail closed).
+    consteval void on_unreadable(WalkNode const& /*node*/) const noexcept {}
+};
 
 // True when each bit of a value of the type is a value bit.  float and
 // double have no padding bit, although std::has_unique_object_representations
@@ -372,21 +435,60 @@ inline constexpr int max_plain_depth = 64;
 // True when a value of the type can hold a byte that names no value: the
 // type is or holds a bool, a closed enumeration, or a class or an
 // enumeration that declares a niche.  A part with no such leaf gets no
-// check.  The caller makes sure that the type is plain.
+// check.  The caller makes sure that the type is plain.  A class that the
+// walk cannot read holds such a byte (fail closed).  Complexity: one walk of
+// the parts of each class in the unit, linear in the parts.
 [[nodiscard]] consteval bool has_checked_leaf_at(std::meta::info spelled) {
-    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
-    if (std::meta::is_array_type(type)) return has_checked_leaf_at(std::meta::remove_all_extents(type));
-    if (type == ^^bool) return true;
-    if (declares_niche_at(type)) return true;
+    std::meta::info const type = element_or_self_(spelled);
+    if (type == ^^bool || declares_niche_at(type)) return true;
     if (std::meta::is_enum_type(type)) return is_closed_enumeration_at(type);
     if (!std::meta::is_class_type(type)) return false;
-    for (std::size_t index = 0; index < base_count(type); ++index) {
-        if (has_checked_leaf_at(base_type_at(type, index))) return true;
+    return !is_clear_named_root_<HoldsCheckedLeaf>(type, HoldsCheckedLeaf::region);
+}
+
+// The predicate "the class hides state" of has_only_public_state: a hit is a
+// base or a non-static data member that is not public, in the class or in a
+// base at each depth, and a class that is not empty and shows no base and no
+// member to reflection, also a specialization, such as a class that holds
+// only an unnamed bit-field.  The visit compares the public lists of the class
+// with its direct parts, and it lists each base.
+struct HidesState {
+    static constexpr WalkRegion region = WalkRegion::first;
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        ::foundation::reflect::TypeNodeList const parts = walk.direct_parts(node);
+        if (walk.is_stopped()) return true;
+        std::meta::info const type = node.type;
+        if (parts.empty() && !std::meta::is_empty_type(type)) return true;
+        std::size_t bases = 0;
+        for (::foundation::reflect::TypeNode const& part : parts) {
+            if (part.member == std::meta::info{}) ++bases;
+        }
+        auto const unprivileged = std::meta::access_context::unprivileged();
+        if (std::meta::bases_of(type, unprivileged).size() != bases
+            || std::meta::nonstatic_data_members_of(type, unprivileged).size() != parts.size() - bases) {
+            return true;
+        }
+        for (::foundation::reflect::TypeNode const& part : parts) {
+            if (part.member == std::meta::info{}) walk.push(WalkNode{part.type, std::meta::info{}, region, true});
+        }
+        return false;
     }
-    for (std::size_t index = 0; index < member_count(type); ++index) {
-        if (has_checked_leaf_at(member_type_at(type, index))) return true;
-    }
-    return false;
+
+    // A class that the walk cannot read is a hit (fail closed).
+    consteval void on_unreadable(WalkNode const& /*node*/) const noexcept {}
+};
+
+// True when each base of the class is public, and each non-static data
+// member of the class and of each base at each depth is public.  Such a
+// class hides no state in its members.  A type that is no class, a class
+// that the walk cannot read, and a class whose state reflection does not
+// show hide state (fail closed).  Complexity: one walk of the bases of each
+// class in the unit, linear in the parts.
+[[nodiscard]] consteval bool has_only_public_state(std::meta::info spelled) {
+    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
+    if (!std::meta::is_class_type(type)) return false;
+    return is_clear_named_root_<HidesState>(type, HidesState::region);
 }
 
 // The bytes of a value of Size bytes.
@@ -492,7 +594,7 @@ template <class To, class From>
 concept DecodableFrom =
     std::is_object_v<To> && !std::is_array_v<To> && std::same_as<To, std::remove_cv_t<To>>
     && std::is_trivially_copyable_v<To> && std::is_trivially_copyable_v<From> && sizeof(To) == sizeof(From)
-    && detail::is_plain_at(^^To, 0) && detail::is_plain_at(^^From, 0) && detail::has_no_padding_bit_at(^^From);
+    && detail::is_plain_at(^^To) && detail::is_plain_at(^^From) && detail::has_no_padding_bit_at(^^From);
 
 // A type of which each bit pattern of its bytes is a value: plain, with no
 // bool, no closed enumeration and no part that declares a niche.  An
@@ -500,7 +602,7 @@ concept DecodableFrom =
 // open enumeration with no niche, and a class or an array of such parts are
 // bit valid.
 template <class T>
-concept BitValid = std::is_object_v<T> && detail::is_plain_at(^^T, 0) && !detail::has_checked_leaf_at(^^T);
+concept BitValid = std::is_object_v<T> && detail::is_plain_at(^^T) && !detail::has_checked_leaf_at(^^T);
 
 // The enumerator of a closed E whose value is raw, or no value when no
 // enumerator of E has the value raw.
@@ -585,11 +687,14 @@ template <class To, class From>
 // and bit_cast and decode read them already, so the walk shows no state that
 // the base hides.  A class with a private address, a private seal or a
 // private tag of a sum is refused.  So the walk gives no raw address of a
-// Ref, a View or a Box, and no private value of a sealed wrapper.
+// Ref, a View or a Box, and no private value of a sealed wrapper.  A class
+// that the walk cannot read, such as a class that the unit only declares or a
+// class whose state reflection does not show, is refused (fail closed).  The
+// plain walk comes before the trait, because the trait needs a complete class.
 template <class T>
 concept FieldWalkable =
     std::is_class_v<T>
-    && (detail::has_only_public_state(^^T) || (std::is_trivially_copyable_v<T> && detail::is_plain_at(^^T, 0)));
+    && (detail::has_only_public_state(^^T) || (detail::is_plain_at(^^T) && std::is_trivially_copyable_v<T>));
 
 // Calls visit(field) for each non-static data member of object, in the order
 // of the declarations.  A private member of a plain class is a field too.

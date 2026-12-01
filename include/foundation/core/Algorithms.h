@@ -336,7 +336,7 @@ void find_lower_bound_by_key(View<T, Extent> view, Key key, Probe probe) = delet
 // Its bytes then reach a hash or a wire with no padding and no address.
 template <class T>
 concept ByteImageable =
-    std::is_trivially_copyable_v<T> && std::has_unique_object_representations_v<T> && detail::is_plain_at(^^T, 0);
+    std::is_trivially_copyable_v<T> && std::has_unique_object_representations_v<T> && detail::is_plain_at(^^T);
 
 // The bytes of object, as a View of its size.  The View borrows object, so
 // the bytes of a temporary are refused: the View would dangle at the end of

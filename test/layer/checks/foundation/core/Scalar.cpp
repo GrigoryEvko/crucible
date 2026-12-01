@@ -502,6 +502,20 @@ static_assert(!FieldWalkable<PrivateSealedWord> && !FieldWalkable<int>);
 struct HidesAddressInBase : PrivateAddress {};
 static_assert(FieldWalkable<PairThenWords> && !FieldWalkable<HidesAddressInBase>);
 
+// The walks refuse a class that they cannot read, and the build goes on (fail
+// closed): a class whose state reflection does not show, also as a base or as
+// a specialization, and a class that the unit only declares.
+struct DeclaredOnly;
+struct HidesStateInABase : HoldsOnlyAnUnnamedBitField {};
+template <class Tag>
+struct TaggedUnnamedBitField {
+    std::uint32_t : 32;
+};
+static_assert(!FieldWalkable<HoldsOnlyAnUnnamedBitField> && !FieldWalkable<HidesStateInABase>);
+static_assert(!FieldWalkable<TaggedUnnamedBitField<int>> && !FieldWalkable<DeclaredOnly>);
+static_assert(!BitValid<HoldsOnlyAnUnnamedBitField> && !BitValid<TaggedUnnamedBitField<int>>);
+static_assert(!BitValid<DeclaredOnly> && !BitValid<HidesStateInABase>);
+
 // ── The closed surface ────────────────────────────────────────────────
 
 // The family list of plan section 11.7: each name of the API table and of

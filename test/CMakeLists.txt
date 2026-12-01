@@ -2693,7 +2693,7 @@ crucible_neg_compile_test(neg_tensor_dim_array_protocol_decode
   "the expression .decodes_at\\(.*\\(\\^\\^ T\\) \\[with T = crucible::TensorDimArray\\]. evaluated to .false.")
 crucible_neg_compile_test(neg_tensor_dim_array_bit_cast
   "no matching function for call to .bit_cast<crucible::TensorDimArray>\\(const foundation::core::FixedArray<long int, 8>&\\)."
-  "the expression .is_plain_at\\(.*\\(\\^\\^ T, 0\\) \\[with T = crucible::TensorDimArray\\]. evaluated to .false.")
+  "the expression .is_plain_at\\(.*\\(\\^\\^ T\\) \\[with T = crucible::TensorDimArray\\]. evaluated to .false.")
 # A write of one Slot from another copies the lane.  A ConstSlot names a lane
 # of a const block, so its copy assignment is deleted: the implicit one wrote
 # no lane and gave no error.
