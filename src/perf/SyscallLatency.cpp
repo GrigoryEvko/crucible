@@ -41,8 +41,8 @@ SyscallLatency::~SyscallLatency() = default;
 
 uint64_t SyscallLatency::total_syscalls() const noexcept { return detail::ring_count(state_); }
 
-::fixy::mmap::SharedView<const TimelineSyscallEvent>
-SyscallLatency::timeline_view(this SyscallLatency const& self) noexcept {
+::fixy::mmap::SharedView<const TimelineSyscallEvent> SyscallLatency::timeline_view(this SyscallLatency const& self
+                                                                                   CRUCIBLE_LIFETIMEBOUND) noexcept {
     return detail::ring_events(OwnerKey{}, self.state_);
 }
 

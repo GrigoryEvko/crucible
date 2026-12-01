@@ -40,8 +40,8 @@ LockContention::~LockContention() = default;
 
 uint64_t LockContention::wait_count() const noexcept { return detail::ring_count(state_); }
 
-::fixy::mmap::SharedView<const TimelineLockEvent>
-LockContention::timeline_view(this LockContention const& self) noexcept {
+::fixy::mmap::SharedView<const TimelineLockEvent> LockContention::timeline_view(this LockContention const& self
+                                                                                CRUCIBLE_LIFETIMEBOUND) noexcept {
     return detail::ring_events(OwnerKey{}, self.state_);
 }
 

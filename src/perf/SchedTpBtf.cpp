@@ -39,7 +39,8 @@ SchedTpBtf::~SchedTpBtf() = default;
 
 uint64_t SchedTpBtf::context_switches() const noexcept { return detail::ring_count(state_); }
 
-::fixy::mmap::SharedView<const TimelineSchedEvent> SchedTpBtf::timeline_view(this SchedTpBtf const& self) noexcept {
+::fixy::mmap::SharedView<const TimelineSchedEvent> SchedTpBtf::timeline_view(this SchedTpBtf const& self
+                                                                             CRUCIBLE_LIFETIMEBOUND) noexcept {
     return detail::ring_events(OwnerKey{}, self.state_);
 }
 

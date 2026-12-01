@@ -35,8 +35,8 @@ uint32_t TraceGraph::offset_(::fixy::View<const uint32_t> offsets, uint32_t inde
         .expect("the offsets of an op bound a run of its CSR edges");
 }
 
-TraceGraphRef build_trace_graph(::foundation::effects::Alloc a, TraceScratch::Epoch& epoch, TraceGraphShape shape,
-                                ::fixy::View<const Edge> edges) {
+TraceGraphRef build_trace_graph(::foundation::effects::Alloc a, TraceScratch::Epoch& epoch CRUCIBLE_LIFETIMEBOUND,
+                                TraceGraphShape shape, ::fixy::View<const Edge> edges) {
     const uint32_t num_edges =
         ::fixy::narrow<uint32_t>(edges.size()).expect("the build of a trace gives at most 2^32 - 1 edges");
     const uint32_t num_ops = shape.num_ops;

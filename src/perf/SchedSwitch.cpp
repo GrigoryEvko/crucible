@@ -36,7 +36,8 @@ SchedSwitch::~SchedSwitch() = default;
 
 uint64_t SchedSwitch::context_switches() const noexcept { return detail::ring_count(state_); }
 
-::fixy::mmap::SharedView<const TimelineSchedEvent> SchedSwitch::timeline_view(this SchedSwitch const& self) noexcept {
+::fixy::mmap::SharedView<const TimelineSchedEvent> SchedSwitch::timeline_view(this SchedSwitch const& self
+                                                                              CRUCIBLE_LIFETIMEBOUND) noexcept {
     return detail::ring_events(OwnerKey{}, self.state_);
 }
 

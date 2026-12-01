@@ -292,7 +292,8 @@ namespace {
         ctx, [&ctx](detail::FacadeDoor::State<PmuSample>& state) noexcept { return fill_state(state, ctx); });
 }
 
-::fixy::mmap::SharedView<const PmuSampleEvent> PmuSample::timeline_view(this PmuSample const& self) noexcept {
+::fixy::mmap::SharedView<const PmuSampleEvent> PmuSample::timeline_view(this PmuSample const& self
+                                                                        CRUCIBLE_LIFETIMEBOUND) noexcept {
     return detail::view_held(OwnerKey{}, self.state_, ::fixy::mmap::SharedView<const PmuSampleEvent>{},
                              [](State const& state) noexcept { return PmuSampleRing::events(state.timeline); });
 }

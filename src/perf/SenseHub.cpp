@@ -72,7 +72,8 @@ Snapshot SenseHub::read(::foundation::effects::cap::Nondet /*nondet*/) const noe
 }
 
 ::fixy::Option<::fixy::mmap::SharedView<uint64_t const, NUM_COUNTERS>>
-SenseHub::counters_view(this SenseHub const& self, ::foundation::effects::cap::Nondet /*nondet*/) noexcept {
+SenseHub::counters_view(this SenseHub const& self CRUCIBLE_LIFETIMEBOUND,
+                        ::foundation::effects::cap::Nondet /*nondet*/) noexcept {
     using Counters = ::fixy::Option<::fixy::mmap::SharedView<uint64_t const, NUM_COUNTERS>>;
     return self.state_.match(
         [](::fixy::Box<State> const& state) noexcept {

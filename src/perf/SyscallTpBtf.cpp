@@ -43,8 +43,8 @@ SyscallTpBtf::~SyscallTpBtf() = default;
 
 uint64_t SyscallTpBtf::total_syscalls() const noexcept { return detail::ring_count(state_); }
 
-::fixy::mmap::SharedView<const TimelineSyscallEvent>
-SyscallTpBtf::timeline_view(this SyscallTpBtf const& self) noexcept {
+::fixy::mmap::SharedView<const TimelineSyscallEvent> SyscallTpBtf::timeline_view(this SyscallTpBtf const& self
+                                                                                 CRUCIBLE_LIFETIMEBOUND) noexcept {
     return detail::ring_events(OwnerKey{}, self.state_);
 }
 

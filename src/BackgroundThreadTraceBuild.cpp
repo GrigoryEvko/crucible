@@ -49,12 +49,11 @@ void BackgroundThread::TraceBuildState::ensure_scratch_buffers(
     }
 }
 
-BackgroundThread::TraceBuild
-BackgroundThread::build_trace_(TraceBuildState& state, MetaLog const& meta_log, ::foundation::effects::Alloc a,
-                               TraceScratch::Epoch& scratch, ::fixy::View<const TraceRing::Entry> trace,
-                               ::fixy::View<const MetaIndex> meta_starts, ::fixy::View<const ScopeHash> scope_hashes,
-                               ::fixy::View<const CallsiteHash> callsite_hashes, ::fixy::View<const OpDepth> depths,
-                               NumericsHash numerics) noexcept {
+BackgroundThread::TraceBuild BackgroundThread::build_trace_(
+    TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND, ::foundation::effects::Alloc a,
+    TraceScratch::Epoch& scratch, ::fixy::View<const TraceRing::Entry> trace, ::fixy::View<const MetaIndex> meta_starts,
+    ::fixy::View<const ScopeHash> scope_hashes, ::fixy::View<const CallsiteHash> callsite_hashes,
+    ::fixy::View<const OpDepth> depths, NumericsHash numerics) noexcept {
     CRUCIBLE_PRE(meta_starts.size() == trace.size());
     CRUCIBLE_PRE(scope_hashes.size() == trace.size());
     CRUCIBLE_PRE(callsite_hashes.size() == trace.size());
