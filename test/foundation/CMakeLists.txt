@@ -5609,8 +5609,8 @@ foundation_neg_compile_test(neg_core_segment_list_returned_run_of_local
   "neg_core_segment_list_returned_run_of_local\\.cpp:14:[0-9]+: error: this function gives back a borrow of the local list"
   "and that object ends with the frame of the function")
 foundation_neg_compile_test(neg_core_segment_list_run_kept_past_the_walk
-  "no matching function for call to .foundation::core::Walk<foundation::core::detail::SegmentRunStage<int> >::any_of"
-  "required for the satisfaction of .StoresNoBorrowOutside<Fn>.")
+  "use of deleted function .void foundation::core::Walk<Stage>::any_of\\(Holds\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
 # A drain takes a list that the caller moves, and its body takes each element
 # by value.
 foundation_neg_compile_test(neg_core_segment_list_drain_of_named
@@ -6258,10 +6258,27 @@ foundation_neg_compile_test(neg_core_sort_less_linear_capture
 # The function of a walk, the less function of a sort or a search, and the
 # combine of a tree or a scan store no borrow outside the door: each can read
 # a value that ends in the door (StoresNoBorrowOutside of
-# foundation/core/CaptureStore.h).
+# foundation/core/CaptureStore.h).  The store twin of each adapter and each
+# terminal of a walk gives the reason (StoringBody of
+# foundation/core/DoorGates.h).
 foundation_neg_compile_test(neg_core_walk_map_keeps_an_element
-  "no matching function for call to .*::map\\("
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::Walk<Stage>::map\\(Fn\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_walk_filter_keeps_an_element
+  "use of deleted function .void foundation::core::Walk<Stage>::filter\\(Keep\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_walk_flat_map_keeps_an_element
+  "use of deleted function .void foundation::core::Walk<Stage>::flat_map\\(Fn\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_walk_fold_keeps_an_element
+  "use of deleted function .void foundation::core::Walk<Stage>::fold\\(Accumulator, Step\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_walk_any_of_keeps_an_element
+  "use of deleted function .void foundation::core::Walk<Stage>::any_of\\(Holds\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_walk_all_of_keeps_an_element
+  "use of deleted function .void foundation::core::Walk<Stage>::all_of\\(Holds\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_sort_less_keeps_an_element
   "no matching function for call to .find_lower_bound\\("
   "StoresNoBorrowOutside")
@@ -6269,8 +6286,8 @@ foundation_neg_compile_test(neg_core_reduce_combine_keeps_an_operand
   "no matching function for call to .reduce_by_tree\\("
   "StoresNoBorrowOutside")
 foundation_neg_compile_test(neg_core_walk_chain_step_keeps_a_link
-  "no matching function for call to .walk_chain\\("
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::walk_chain\\(Option<T>, Step\\)"
+  "a body of a frame door stores no borrow outside the frame")
 # A door that lends a part of a sum, find_if and the strided walk refuse a body
 # that can store a borrow of what they lend outside the door, and the store
 # twin of each door gives the reason (LentArmStoresNoBorrow of

@@ -65,7 +65,9 @@
 //   function holds no state that changes along the walk: such a state goes
 //   into the accumulator of fold.  filter, any_of and all_of read each
 //   element through a const reference.  A function holds no linear value by
-//   value, because the walk ends it with no consume (LinearWalkFunction).
+//   value, because the walk ends it with no consume (LinearWalkFunction).  A
+//   function stores no borrow outside the walk, because an element can be a
+//   value of the walk (StoringWalkFunction).
 //
 // Cursor loop
 //   `for (x : walk)` gives the cursor of the root stage, wrapped by each
@@ -204,6 +206,13 @@ concept WalkExpansion = std::is_nothrow_invocable_v<Fn const&, Element>
 // terminal binds to it.
 template <class Fn, class... Arguments>
 concept LinearWalkFunction = LinearBody<Fn> && std::is_invocable_v<Fn const&, Arguments...>;
+
+// A function of a walk that holds no linear value by value and stores a
+// borrow outside the walk (StoringBody of foundation/core/DoorGates.h): the
+// store twin of each adapter and each terminal binds to it.  The capture
+// facts come before the call.
+template <class Fn, class... Arguments>
+concept StoringWalkFunction = StoringBody<Fn> && std::is_invocable_v<Fn const&, Arguments...>;
 
 // A stage that gives the cursor of `for (x : walk)`.
 template <class Stage>
@@ -836,6 +845,13 @@ public:
         requires detail::LinearWalkFunction<Fn, Element>
     void map(Fn fn) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+    // A function that holds no linear value and stores a borrow outside the
+    // walk binds to this overload, and to the same twin of each other adapter
+    // and terminal, so the refusal gives its reason (StoringWalkFunction).
+    template <class Fn>
+        requires detail::StoringWalkFunction<Fn, Element>
+    void map(Fn fn) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
     // The elements that keep accepts.
     template <class Keep>
         requires detail::WalkPredicate<Keep, Value>
@@ -847,6 +863,10 @@ public:
     template <class Keep>
         requires detail::LinearWalkFunction<Keep, Value const&>
     void filter(Keep keep) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+    template <class Keep>
+        requires detail::StoringWalkFunction<Keep, Value const&>
+    void filter(Keep keep) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // At most the first count elements.  An exact walk gets a smaller run, so
     // the loop keeps its counted form.  Each other walk stops after count
@@ -941,6 +961,10 @@ public:
         requires detail::LinearWalkFunction<Fn, Element>
     void flat_map(Fn fn) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+    template <class Fn>
+        requires detail::StoringWalkFunction<Fn, Element>
+    void flat_map(Fn fn) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
     // ── The terminals ──
 
     // step(... step(step(init, x0), x1) ..., xn-1), left to right (the order).
@@ -964,6 +988,10 @@ public:
     template <class Accumulator, class Step>
         requires detail::LinearWalkFunction<Step, Accumulator&&, Element>
     void fold(Accumulator init, Step step) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+    template <class Accumulator, class Step>
+        requires detail::StoringWalkFunction<Step, Accumulator&&, Element>
+    void fold(Accumulator init, Step step) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The count of an exact walk, with no walk of the elements.  O(1).
     [[nodiscard]] constexpr std::size_t size() const noexcept
@@ -1013,6 +1041,10 @@ public:
         requires detail::LinearWalkFunction<Holds, Value const&>
     void any_of(Holds holds) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+    template <class Holds>
+        requires detail::StoringWalkFunction<Holds, Value const&>
+    void any_of(Holds holds) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
     // True when holds accepts each element.  The walk stops at the first
     // element that holds refuses, and an empty walk gives true.  O(n) calls of
     // holds.
@@ -1028,6 +1060,10 @@ public:
     template <class Holds>
         requires detail::LinearWalkFunction<Holds, Value const&>
     void all_of(Holds holds) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+    template <class Holds>
+        requires detail::StoringWalkFunction<Holds, Value const&>
+    void all_of(Holds holds) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The loop `for (x : walk)` (the cursor loop).
     [[nodiscard]] constexpr auto begin() const& noexcept
@@ -1080,10 +1116,14 @@ template <detail::ChainLink Link, class Step>
         detail::ChainStage<Link, Step>{static_cast<Option<Link>&&>(first), static_cast<Step&&>(step)}};
 }
 
-// A step that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (LinearWalkFunction).
+// A step that holds a linear value by value binds to the first overload, and
+// a step that stores a borrow outside the walk to the second, so each
+// refusal gives its reason (LinearWalkFunction, StoringWalkFunction).
 template <detail::ChainLink Link, class Step>
     requires detail::LinearWalkFunction<Step, Link const&>
 void walk_chain(Option<Link> first, Step step) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <detail::ChainLink Link, class Step>
+    requires detail::StoringWalkFunction<Step, Link const&>
+void walk_chain(Option<Link> first, Step step) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::core

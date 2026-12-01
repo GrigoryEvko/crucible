@@ -1,9 +1,9 @@
 // The function of map of a walk keeps a Ref of its element in a variable that
 // it captures by reference.  An element of a map, a filter or a flat map can
 // be a value of the walk, which ends at the next element, so the kept Ref
-// would name a value that no longer exists.  The store check of the adapter
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h) refuses the
-// function.
+// would name a value that no longer exists.  The store twin of the adapter
+// (StoringBody of foundation/core/DoorGates.h) refuses the function with its
+// reason.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>

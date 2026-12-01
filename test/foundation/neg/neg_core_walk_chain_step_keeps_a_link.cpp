@@ -1,7 +1,7 @@
 // The step of a walk of a chain keeps the link that it reads in a variable
 // that it captures by reference.  The step runs inside the walk, and the
-// kept borrow outlives the call.  The store check of the door
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h) refuses the step.
+// kept borrow outlives the call.  The store twin of the door (StoringBody of
+// foundation/core/DoorGates.h) refuses the step with its reason.
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
