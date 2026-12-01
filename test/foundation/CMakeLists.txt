@@ -6879,6 +6879,18 @@ foundation_neg_compile_test(neg_core_keyed_linear_element
 foundation_neg_compile_test(neg_core_keyed_arm_captures_its_holder
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
+# A body or an arm of an element door of a keyed holder that keeps a Ref of
+# its element in a capture binds to the store twin of the door (StoringBody of
+# foundation/core/DoorGates.h).
+foundation_neg_compile_test(neg_core_keyed_masked_element_keeps_a_ref
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_masked\\(uint64_t, Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_keyed_heap_element_keeps_a_ref
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_keyed_fixed_element_keeps_a_ref
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(index_type_, Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
 # An arm that reaches its holder and holds a linear value binds to the key
 # twin alone: the linear twin states that each arm reaches no key.
 foundation_neg_compile_test(neg_core_keyed_heap_linear_arm_reaches_its_holder

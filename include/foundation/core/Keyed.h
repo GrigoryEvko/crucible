@@ -519,6 +519,9 @@ public:
     template <class Body>
         requires HoldsMaskedArray<Owner> && KeyedLinearElementBody<Body, T, key_brand>
     void with_masked(std::uint64_t key, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires HoldsMaskedArray<Owner> && KeyedStoringElementBody<Body, T, key_brand>
+    void with_masked(std::uint64_t key, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The element door of a HeapArray: on_some gets the element at position
     // in place, as T&, for the time of the call, and at or past size() on_none
@@ -547,6 +550,12 @@ public:
                   && ReachesNoLoanKey<OnSome, key_brand> && ReachesNoLoanKey<OnNone, key_brand>
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class OnSome, class OnNone>
+        requires HoldsHeapArray<Owner> && ArmsHoldNoLinearValue<OnSome, OnNone>
+                  && (!ArmsStoreNoBorrowOutside<OnSome, OnNone>) && std::is_invocable_v<OnSome&&, T&>
+                  && ReachesNoLoanKey<OnSome, key_brand> && ReachesNoLoanKey<OnNone, key_brand>
+    void with_element(std::size_t position, OnSome&& on_some,
+                      OnNone&& on_none) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The element door of a FixedArray or of a FixedHeapArray: body gets the
     // element at a proven index in place, as T&, and the door gives the result
@@ -567,6 +576,9 @@ public:
     template <class Body>
         requires HoldsFixedRun<Owner> && KeyedLinearElementBody<Body, T, key_brand>
     void with_element(index_type_ index, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires HoldsFixedRun<Owner> && KeyedStoringElementBody<Body, T, key_brand>
+    void with_element(index_type_ index, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The frame door of a FixedArray or of a FixedHeapArray: body gets the
     // ViewMut<T, Fresh, N> of the elements in place, with the scope brand of

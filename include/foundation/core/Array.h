@@ -586,6 +586,13 @@ concept KeyedStoringFrameBody = StoringFrameBody<Body, T, Fresh, Extent> && Reac
 template <class Body, class Element>
 concept LinearElementBody = LinearBody<Body> && std::is_invocable_v<Body&&, Element&>;
 
+// A body of an element door that holds no linear value by value, stores a
+// borrow outside the door (StoringBody of foundation/core/DoorGates.h), and
+// takes the element as Element&: the store twin of each element door binds
+// to it.  The capture facts come before the call.
+template <class Body, class Element>
+concept StoringElementBody = StoringBody<Body> && std::is_invocable_v<Body&&, Element&>;
+
 namespace detail {
 
 // The target of a pointer, or of a borrow through a View, a ViewMut or a Ref,
@@ -973,6 +980,12 @@ concept KeyedElementBody = std::is_nothrow_invocable_v<Body&&, T&>
 // to it.
 template <class Body, class T, class Brand>
 concept KeyedLinearElementBody = LinearElementBody<Body, T> && ReachesNoLoanKey<Body, Brand>;
+
+// A body of a keyed element door that reaches no key of the brand and stores
+// a borrow outside the door: the store twin of each keyed element door binds
+// to it.
+template <class Body, class T, class Brand>
+concept KeyedStoringElementBody = StoringElementBody<Body, T> && ReachesNoLoanKey<Body, Brand>;
 
 // The read verbs of an owner of a run of elements of T: each verb has one
 // definition here, and each owner takes the verbs as its public base.  Extent
