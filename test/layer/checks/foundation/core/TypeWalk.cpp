@@ -933,6 +933,54 @@ static_assert(is_own_key<ValueArgument<int, 4>> && is_own_key<int> && is_own_key
 static_assert(is_own_key<Option<Ref<int, CheckBrand>>> && is_own_key<ViewMut<int, CheckBrand>>);
 static_assert(!is_own_key<TwoArguments<int, CheckBrand>> && !is_own_key<Ref<int, CheckBrand>>);
 
+// A predicate that states on_unreadable fails closed at a class that the walk
+// cannot read: the walk calls on_unreadable with the node of the class in
+// place of the stop of the build, and it ends as a hit.  The predicate reads
+// each member by value, and it keeps the class of the call.
+struct ReadsEachMember {
+    std::meta::info unread{};
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        ::foundation::reflect::TypeNodeList const parts = walk.direct_parts(node);
+        if (walk.is_stopped()) return true;
+        for (::foundation::reflect::TypeNode const& part : parts) {
+            if (!part.was_reference) walk.push(WalkNode{part.type, std::meta::info{}, node.region, true});
+        }
+        return false;
+    }
+
+    consteval void on_unreadable(WalkNode const& node) { unread = node.type; }
+};
+static_assert(unread_class_rule_v<ReadsEachMember> == UnreadClassRule::ends_as_a_hit);
+static_assert(unread_class_rule_v<ReachesNeedle> == UnreadClassRule::stops_the_build);
+// The class at which the walk of ReadsEachMember from the root stopped, or a
+// null reflection when the walk met no hit.
+template <class Root>
+[[nodiscard]] consteval std::meta::info class_that_stops() {
+    ReadsEachMember predicate{};
+    TypeWalk walk{^^Root, unread_class_rule_v<ReadsEachMember>};
+    walk.push_reached(^^Root, WalkRegion::first);
+    return drain_walk_(walk, predicate) ? predicate.unread : std::meta::info{};
+}
+// A class that the unit only declares, and a class whose state reflection
+// does not show, such as a class that holds only an unnamed bit-field.
+struct DeclaredOnly;
+struct ShowsNoState {
+    unsigned int : 32;
+};
+struct HoldsShowsNoState {
+    int count = 0;
+    ShowsNoState hidden{};
+};
+static_assert(class_that_stops<DeclaredOnly>() == ^^DeclaredOnly);
+static_assert(class_that_stops<HoldsShowsNoState>() == ^^ShowsNoState);
+static_assert(class_that_stops<HoldsNeedle>() == std::meta::info{} && class_that_stops<Ring>() == std::meta::info{});
+// The kept answer of such a root is a hit, so a gate from the kept answers
+// answers no there.
+static_assert(kept_walk_v<ReadsEachMember, WalkRegion::first, DeclaredOnly>);
+static_assert(!is_clear_named_root_<ReadsEachMember>(^^HoldsShowsNoState, WalkRegion::first));
+static_assert(is_clear_named_root_<ReadsEachMember>(^^HoldsNeedle, WalkRegion::first));
+
 }  // namespace detail::type_walk_checks
 
 }  // namespace foundation::core

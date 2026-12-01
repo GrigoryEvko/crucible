@@ -13,6 +13,8 @@
 //
 //   TypeWalk                 the list of the nodes of one walk, and the door
 //                            to the parts of a class
+//   UnreadClassRule          what a walk does at a class that it cannot read:
+//                            it stops the build, or it ends as a hit
 //   drain_walk_              the loop: each node of the list goes to the
 //                            visit of the predicate
 //   run_walk_                one walk from a root, with no kept answer
@@ -39,6 +41,9 @@
 //     result(is_found)     optional: the answer that the unit keeps in place
 //                          of the bool, such as the list of the classes that
 //                          the walk met.  It has is_clear()
+//     on_unreadable(node)  optional: the walk calls it at a class that it
+//                          cannot read, in place of the stop of the build
+//                          (the class that a walk cannot read)
 //   The walk is a template on the class of the predicate alone, so a unit
 //   instantiates it one time for each predicate, and not for each parameter.
 //   The rule specialization-home refuses a specialization of a template of
@@ -66,6 +71,14 @@
 //   a hit, so no kept answer admits such a root.  A predicate that only names
 //   a type, such as a tag in a type argument, lists it with push_named and
 //   opens nothing.
+//
+//   A predicate that states on_unreadable(node) fails closed in place of the
+//   stop: the walk calls on_unreadable with the node of the class and ends as
+//   a hit, and the build goes on.  Its gate then answers no at such a class,
+//   so a unit that only declares the class gets a refusal, and no unit gets
+//   a door that a second unit refuses.  A predicate states it only when its
+//   answer gates a door, and no code takes a different branch on the answer.
+//   The bound stops the build for each predicate.
 //
 // Kept answer
 //   The key of an answer is the class of the predicate, the region, the root
@@ -134,6 +147,21 @@ struct WalkNode {
     WalkRegion region = WalkRegion::first;
     bool may_read = false;
 };
+
+// What a walk does at a class that it cannot read (the class that a walk
+// cannot read): it stops the build, or it ends as a hit and the build goes on.
+enum class UnreadClassRule : unsigned char {
+    stops_the_build,
+    ends_as_a_hit,
+};
+
+// The rule of a predicate at a class that the walk cannot read: ends_as_a_hit
+// for a predicate that states on_unreadable(node), and stops_the_build for each
+// other predicate.
+template <class Predicate>
+inline constexpr UnreadClassRule unread_class_rule_v = requires(Predicate& predicate, WalkNode const& node) {
+    predicate.on_unreadable(node);
+} ? UnreadClassRule::ends_as_a_hit : UnreadClassRule::stops_the_build;
 
 // The node of a type that a walk reaches other than by value.  The
 // completeness query instantiates a specialization.
@@ -241,11 +269,12 @@ private:
 // can read.  The list is one array that grows, as the lists of
 // foundation/core/CaptureStore.h and foundation/core/KeyWalk.h, and it is a
 // class and not std::vector (TypeNodeList of
-// foundation/reflect/TypeComponents.h).  Complexity: linear in the list for
-// each push.
+// foundation/reflect/TypeComponents.h).  The walk keeps the rule of its
+// predicate at a class that it cannot read (UnreadClassRule).  Complexity:
+// linear in the list for each push.
 class TypeWalk {
 public:
-    consteval explicit TypeWalk(std::meta::info root) noexcept : root_{root} {}
+    consteval TypeWalk(std::meta::info root, UnreadClassRule rule) noexcept : root_{root}, rule_{rule} {}
     TypeWalk(TypeWalk const&) = delete("a walk owns its list, so a copy would free the list two times");
     TypeWalk& operator=(TypeWalk const&) = delete("a walk owns its list, so a copy would free the list two times");
     // A destructor cannot be consteval, and a walk exists only in a constant
@@ -305,8 +334,8 @@ public:
 
     // A copy of the kept parts of the class of the node: its facts, its
     // arguments and its members.  A type that is no class has no part.  A
-    // class that the walk cannot read stops the build (the class that a walk
-    // cannot read).
+    // class that the walk cannot read stops the walk, by the rule of the walk
+    // (the class that a walk cannot read).
     [[nodiscard]] consteval TypeParts open(WalkNode const& node) { return kept_parts_(node); }
 
     // The bases and the members of the class of the node, also the ones that
@@ -323,41 +352,53 @@ public:
     // The bases and the members of the class of the node by the one step of
     // foundation/reflect/TypeComponents.h, each member of a leaf type too.  A
     // predicate that judges the direct members alone reads them here, because
-    // the kept parts hold no leaf member and read each part by value.
+    // the kept parts hold no leaf member and read each part by value.  A
+    // class that the walk cannot read gives no part, and it stops the walk.
     [[nodiscard]] consteval ::foundation::reflect::TypeNodeList direct_parts(WalkNode const& node) {
         namespace refl = ::foundation::reflect;
         if (!is_class_or_union_(node.type)) return refl::TypeNodeList{};
         if (!node.may_read) {
-            static_cast<void>(refuse_(node.type));
+            static_cast<void>(refuse_(node));
             return refl::TypeNodeList{};
         }
         refl::TypeNodeList parts =
             refl::member_components_of(refl::TypeNode{node.type, true}, refl::SpecializationRead::Instantiating);
         bool const shows_no_state = parts.empty() && !std::meta::has_template_arguments(node.type);
-        if (shows_no_state && !std::meta::is_empty_type(node.type)) static_cast<void>(refuse_(node.type));
+        if (shows_no_state && !std::meta::is_empty_type(node.type)) static_cast<void>(refuse_(node));
         return parts;
     }
 
-    // True after the walk stopped the build: at the bound, or at a class that
-    // it cannot read.  The walk then ends as a hit.
+    // True after the walk stopped: at the bound, or at a class that it cannot
+    // read.  The walk then ends as a hit.
     [[nodiscard]] consteval bool is_stopped() const { return is_stopped_; }
+
+    // The node of the class that the walk could not read, after a stop at such
+    // a class under the rule ends_as_a_hit.  A null type at each other time.
+    [[nodiscard]] consteval WalkNode unread_node() const { return unread_node_; }
 
 private:
     // The kept parts of the class of the node, in the variable that keeps
     // them, or the parts of no class.
     [[nodiscard]] consteval TypeParts const& kept_parts_(WalkNode const& node) {
         if (!is_class_or_union_(node.type)) return no_type_parts_v;
-        if (!node.may_read) return refuse_(node.type);
+        if (!node.may_read) return refuse_(node);
         TypeParts const& parts =
             std::meta::extract<TypeParts const&>(node.kept == std::meta::info{} ? kept_parts_of(node.type) : node.kept);
-        if (parts.is_unreadable) return refuse_(node.type);
+        if (parts.is_unreadable) return refuse_(node);
         return parts;
     }
 
-    // Stops the build at the class, and gives the parts of no class.
-    consteval TypeParts const& refuse_(std::meta::info type) {
+    // Stops the walk at the class of the node, and gives the parts of no
+    // class.  Under the rule stops_the_build, the build stops there with the
+    // name of the class.  Under ends_as_a_hit, the walk keeps the node for
+    // on_unreadable of its predicate.
+    consteval TypeParts const& refuse_(WalkNode const& node) {
         is_stopped_ = true;
-        stop_at_unread_class_(type);
+        if (rule_ == UnreadClassRule::ends_as_a_hit) {
+            unread_node_ = node;
+            return no_type_parts_v;
+        }
+        stop_at_unread_class_(node.type);
         return no_type_parts_v;
     }
 
@@ -374,6 +415,8 @@ private:
     }
 
     std::meta::info root_{};
+    UnreadClassRule rule_ = UnreadClassRule::stops_the_build;
+    WalkNode unread_node_{};
     WalkNode* nodes_ = nullptr;
     std::size_t size_ = 0;
     std::size_t capacity_ = 0;
@@ -381,14 +424,29 @@ private:
     bool is_stopped_ = false;
 };
 
+// Calls on_unreadable of the predicate with the node of the class at which the
+// walk stopped, when the walk stopped at a class that it cannot read under the
+// rule ends_as_a_hit (the class that a walk cannot read).
+template <class Predicate>
+consteval void end_at_unread_class_(TypeWalk const& walk, Predicate& predicate) {
+    if constexpr (unread_class_rule_v<Predicate> == UnreadClassRule::ends_as_a_hit) {
+        WalkNode const unread = walk.unread_node();
+        if (unread.type != std::meta::info{}) predicate.on_unreadable(unread);
+    }
+}
+
 // The loop of a walk: each node of the list goes to the visit of the
 // predicate, which lists the nodes that follow.  True at the first hit, and
-// after the walk stopped the build.
+// after the walk stopped, with the call of on_unreadable at a class that the
+// walk cannot read.
 template <class Predicate>
 [[nodiscard]] consteval bool drain_walk_(TypeWalk& walk, Predicate& predicate) {
     while (walk.has_next()) {
         WalkNode const node = walk.take();
-        if (walk.is_stopped() || predicate.visit(walk, node) || walk.is_stopped()) return true;
+        if (walk.is_stopped() || predicate.visit(walk, node) || walk.is_stopped()) {
+            ::foundation::core::detail::end_at_unread_class_(walk, predicate);
+            return true;
+        }
     }
     return false;
 }
@@ -399,7 +457,7 @@ template <class Predicate>
 // overload that a file declares beside the class of its predicate.
 template <class Predicate>
 [[nodiscard]] consteval bool run_walk_(Predicate predicate, std::meta::info root, WalkRegion region) {
-    TypeWalk walk{root};
+    TypeWalk walk{root, unread_class_rule_v<Predicate>};
     walk.push_reached(root, region);
     return ::foundation::core::detail::drain_walk_(walk, predicate);
 }
@@ -410,7 +468,7 @@ template <class Predicate>
 // names its root, or that reads the root as it is spelled, starts here.
 template <class Predicate>
 [[nodiscard]] consteval bool run_walk_from_(Predicate predicate, WalkNode const& root) {
-    TypeWalk walk{root.type};
+    TypeWalk walk{root.type, unread_class_rule_v<Predicate>};
     walk.push(root);
     return ::foundation::core::detail::drain_walk_(walk, predicate);
 }
@@ -419,7 +477,7 @@ template <class Predicate>
 // predicate that states one.
 template <class Predicate>
 [[nodiscard]] consteval auto keep_walk_(Predicate predicate, std::meta::info root, WalkRegion region) {
-    TypeWalk walk{root};
+    TypeWalk walk{root, unread_class_rule_v<Predicate>};
     walk.push_reached(root, region);
     bool const is_found = ::foundation::core::detail::drain_walk_(walk, predicate);
     if constexpr (requires { predicate.result(is_found); }) {
@@ -522,8 +580,11 @@ template <class Predicate>
                                             KeptTests& tests) {
     WalkNode const start = reached_node_(root, region);
     if (!is_closure_class_(start.type)) return ::foundation::core::detail::is_clear_node_(predicate, start, tests);
-    TypeWalk walk{start.type};
-    if (predicate.visit(walk, start) || walk.is_stopped()) return false;
+    TypeWalk walk{start.type, unread_class_rule_v<Predicate>};
+    if (predicate.visit(walk, start) || walk.is_stopped()) {
+        ::foundation::core::detail::end_at_unread_class_(walk, predicate);
+        return false;
+    }
     while (walk.has_next()) {
         WalkNode const node = walk.take();
         if (walk.is_stopped() || !::foundation::core::detail::is_clear_node_(predicate, node, tests)) return false;
