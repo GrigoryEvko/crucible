@@ -13,6 +13,7 @@
 #include "parallel_tree_test.h"
 
 #include <cstddef>
+#include <cstdint>
 
 namespace {
 
@@ -35,8 +36,9 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
 void scan_both(tree::BgCtx const& ctx, ::foundation::core::ScanKind kind, View<float const> part,
                HeapArray<float>& parallel, HeapArray<float>& single) noexcept {
     parallel = ::foundation::core::with_mut(std::move(parallel), [&ctx, kind, part](auto out) noexcept {
-        ::fixy::concurrent::scan_sums_in_parallel<Coupling, Shards>(ctx, tree::test_alloc(), kind, part,
-                                                                    std::move(out));
+        CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Coupling, Shards>(
+                                         ctx, tree::test_alloc(), kind, part, std::move(out))
+                                         .is_ok()));
     });
     single = ::foundation::core::with_mut(std::move(single), [kind, part](auto out) noexcept {
         if (kind == ::foundation::core::ScanKind::Inclusive) {
@@ -120,8 +122,10 @@ void scan_shifted_input() {
         View<float const> const in = whole.window(1, kTwoGrains - 1).expect("the input fits the run");
         auto [head, tail] = ::foundation::core::split_at(std::move(out), kTwoGrains - 1).expect("the cut fits the run");
         static_cast<void>(tail);
-        ::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
-            ctx, tree::test_alloc(), ::foundation::core::ScanKind::Inclusive, in, std::move(head));
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             (::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
+                                  ctx, tree::test_alloc(), ::foundation::core::ScanKind::Inclusive, in, std::move(head))
+                                  .is_ok()));
     });
 }
 
@@ -138,8 +142,10 @@ void scan_shifted_input() {
     });
     run = ::foundation::core::with_mut(std::move(run), [&ctx](auto out) noexcept {
         View<float const> const in{out.view()};
-        ::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
-            ctx, tree::test_alloc(), ::foundation::core::ScanKind::Inclusive, in, std::move(out));
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             (::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
+                                  ctx, tree::test_alloc(), ::foundation::core::ScanKind::Inclusive, in, std::move(out))
+                                  .is_ok()));
     });
     return tree::same_runs(View<float const>{run.view()}, View<float const>{single.view()});
 }
@@ -160,11 +166,137 @@ void scan_shifted_input() {
     source = ::foundation::core::with_mut(std::move(source), [&ctx, &parallel](auto input) noexcept {
         parallel = ::foundation::core::with_mut(std::move(parallel), [&ctx, &input](auto out) noexcept {
             static_assert(::foundation::core::DisjointInput<decltype(input), typename decltype(out)::brand_type>);
-            ::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
-                ctx, tree::test_alloc(), ::foundation::core::ScanKind::Inclusive, input, std::move(out));
+            CRUCIBLE_TEST_ASSERT(
+                kTest, (::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
+                            ctx, tree::test_alloc(), ::foundation::core::ScanKind::Inclusive, input, std::move(out))
+                            .is_ok()));
         });
     });
     return tree::same_runs(View<float const>{parallel.view()}, View<float const>{single.view()});
+}
+
+// The tag of a region of carries that the test gives the form with a region.
+struct TestCarries {
+    using permission_row = tree::eff::Row<>;
+    using scope_door = ::fixy::RegionScopeDoor;
+};
+
+// The value of each output before a refused scan, which no write changes.
+constexpr float kUnwritten = 7.0f;
+
+// True when each element of run has the bits of kUnwritten.
+[[nodiscard]] bool is_unwritten(View<float const> run) noexcept {
+    for (float const& element : run) {
+        if (!tree::same_bits(element, kUnwritten)) return false;
+    }
+    return true;
+}
+
+using ScanResult = ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::LengthMismatch>;
+
+// The serial sum scan of kind of in into out.
+template <class Out>
+[[nodiscard]] ScanResult scan_serially(::foundation::core::ScanKind kind, View<float const> in, Out out) noexcept {
+    if (kind == ::foundation::core::ScanKind::Inclusive) {
+        return ::foundation::core::scan_inclusive_sums(in, std::move(out));
+    }
+    return ::foundation::core::scan_exclusive_sums(in, std::move(out));
+}
+
+// Where the input and the output of a scan lie in one run of drawn elements.
+struct ScanCut {
+    std::size_t in_start = 0;
+    std::size_t in_count = 0;
+    std::size_t out_start = 0;
+    std::size_t out_count = 0;
+};
+
+// The form of a scan that a test of a refusal runs.
+enum class ScanForm : std::uint8_t {
+    Serial,
+    Parallel,
+};
+
+// Runs the sum scan of kind in the form over a copy of drawn, with the input
+// and the output at the cut, and gives its result.  A refused scan leaves the
+// copy as drawn.  The two forms share one frame door, so the test makes one
+// instance of the parallel scan for each count of shards.
+template <spawn::BodyCoupling Coupling, std::size_t Shards>
+[[nodiscard]] ScanResult scan_at_cut(View<float const> drawn, ScanCut cut, ::foundation::core::ScanKind kind,
+                                     ScanForm form) noexcept {
+    tree::BgCtx const ctx{tree::eff::testing::bg()};
+    HeapArray<float> run = ::foundation::core::mint_heap_array_copy<float>(tree::test_alloc(), drawn);
+    auto [result, back] = ::foundation::core::with_mut(std::move(run), [&ctx, cut, kind, form](auto whole) noexcept {
+        View<float const> const in =
+            View<float const>{whole.view()}.window(cut.in_start, cut.in_count).expect("the input fits the run");
+        auto [low, rest] = ::foundation::core::split_at(std::move(whole), cut.out_start).expect("the cut fits the run");
+        auto [out, high] = ::foundation::core::split_at(std::move(rest), cut.out_count).expect("the cut fits the run");
+        static_cast<void>(low.size() + high.size());
+        if (form == ScanForm::Serial) return scan_serially(kind, in, std::move(out));
+        return ::fixy::concurrent::scan_sums_in_parallel<Coupling, Shards>(ctx, tree::test_alloc(), kind, in,
+                                                                           std::move(out));
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, result.is_ok() || tree::same_runs(View<float const>{back.view()}, drawn));
+    return result;
+}
+
+// The cuts that each scan refuses, over a run of 2 * kTwoGrains + 2 elements
+// and an output of kTwoGrains elements: an input of one element less and one
+// element more, apart from the output.
+constexpr ::fixy::FixedArray<ScanCut, 2> kRefusals{
+    ScanCut{.in_start = kTwoGrains + 1, .in_count = kTwoGrains - 1, .out_start = 0, .out_count = kTwoGrains},
+    ScanCut{.in_start = kTwoGrains + 1, .in_count = kTwoGrains + 1, .out_start = 0, .out_count = kTwoGrains},
+};
+
+// Each refusal of the parallel scan is the error of the serial scan for each
+// kind, with no write.  LengthMismatch has one value, so two errors of it are
+// one error.
+template <spawn::BodyCoupling Coupling, std::size_t Shards>
+[[nodiscard]] bool do_refusals_match(View<float const> drawn) noexcept {
+    bool is_each = true;
+    for (::foundation::core::ScanKind const kind : ::fixy::FixedArray<::foundation::core::ScanKind, 2>{
+             ::foundation::core::ScanKind::Inclusive, ::foundation::core::ScanKind::Exclusive}) {
+        for (ScanCut const& cut : kRefusals) {
+            ScanResult const parallel = scan_at_cut<Coupling, Shards>(drawn, cut, kind, ScanForm::Parallel);
+            ScanResult const serial = scan_at_cut<Coupling, Shards>(drawn, cut, kind, ScanForm::Serial);
+            is_each = is_each && parallel.is_err() && serial.is_err();
+        }
+    }
+    return is_each;
+}
+
+// The form with a region gives the error of the serial scan with no write,
+// and the region of the carries back.
+[[nodiscard]] bool does_region_form_refuse(View<float const> drawn) noexcept {
+    tree::BgCtx const ctx{tree::eff::testing::bg()};
+    View<float const> const in = drawn.window(0, kTwoGrains - 1).expect("the input fits the run");
+    HeapArray<float> region_out = ::foundation::core::mint_heap_array(tree::test_alloc(), kTwoGrains, kUnwritten);
+    HeapArray<float> carry_slots = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::fixy::concurrent::count_parallel_tree_partials(in.size()), 0.0f);
+    auto [region_form, region_back] =
+        ::foundation::core::with_mut(std::move(region_out), [&ctx, in, &carry_slots](auto out) noexcept {
+            auto [result, carries_back] =
+                ::fixy::with_region<TestCarries>(std::move(carry_slots), [&ctx, in, &out](auto carries) noexcept {
+                    auto parts = ::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
+                        ctx, ::foundation::core::ScanKind::Inclusive, in, std::move(out), std::move(carries));
+                    return ::foundation::core::Record{std::move(parts.result), std::move(parts.carries)};
+                });
+            carry_slots = std::move(carries_back);
+            return std::move(result);
+        });
+    return region_form.is_err() && carry_slots.size() == ::fixy::concurrent::count_parallel_tree_partials(in.size())
+        && is_unwritten(View<float const>{region_back.view()});
+}
+
+// Each refusal of the parallel scan is the result of the serial scan, on 1
+// thread and on 8 threads.  The refusal comes before a shard starts, so the
+// count of threads changes no result.
+void test_refusals_match_the_serial_scan() {
+    HeapArray<float> const run = tree::draw_floats(2 * kTwoGrains + 2, 0x9A4A000Bu);
+    View<float const> const drawn{run.view()};
+    CRUCIBLE_TEST_ASSERT(kTest, (do_refusals_match<spawn::BodyCoupling::WaitOnEachOther, 1>(drawn)));
+    CRUCIBLE_TEST_ASSERT(kTest, (do_refusals_match<spawn::BodyCoupling::WaitOnEachOther, 8>(drawn)));
+    CRUCIBLE_TEST_ASSERT(kTest, does_region_form_refuse(drawn));
 }
 
 void test_input_of_a_scan() {
@@ -190,6 +322,7 @@ void test_nan_scans_are_canonical() {
 }  // namespace
 
 int main() {
+    test_refusals_match_the_serial_scan();
     test_input_of_a_scan();
     test_scans_on_each_thread_count();
     test_nan_scans_are_canonical();

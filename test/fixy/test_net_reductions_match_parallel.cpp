@@ -284,8 +284,9 @@ template <class T>
         tree::BgCtx const ctx{tree::eff::testing::bg()};
         HeapArray<T> scanned = ::fixy::mint_heap_array(tree::test_alloc(), run.size(), T{});
         scanned = ::fixy::with_mut(std::move(scanned), [&ctx, kind, run](auto out) noexcept {
-            ::fixy::concurrent::scan_sums_in_parallel<Coupling, Shards>(ctx, tree::test_alloc(), kind, run,
-                                                                        std::move(out));
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Coupling, Shards>(
+                                             ctx, tree::test_alloc(), kind, run, std::move(out))
+                                             .is_ok()));
         });
         return has_same_run_bits(View<T const>{scanned.view()}, View<T const>{from_plan.view()});
     });
@@ -343,8 +344,9 @@ inline constexpr std::size_t kSegmentElements = kSegments * 2 * kGrain;
         tree::BgCtx const ctx{tree::eff::testing::bg()};
         HeapArray<float> sums = ::fixy::mint_heap_array(tree::test_alloc(), kSegments, 0.0f);
         sums = ::fixy::with_mut(std::move(sums), [&](auto out) noexcept {
-            ::fixy::concurrent::sum_segments_by_tree_in_parallel<Coupling, Shards>(ctx, elements, checked,
-                                                                                   std::move(out));
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<Coupling, Shards>(
+                                             ctx, elements, checked, std::move(out))
+                                             .is_ok()));
         });
         return has_same_run_bits(View<float const>{sums.view()}, View<float const>{from_plan.view()});
     });
@@ -395,8 +397,9 @@ inline constexpr spawn::BodyCoupling kGoldenCoupling = spawn::BodyCoupling::Wait
          ::fixy::FixedArray<core::ScanKind, 2>{core::ScanKind::Inclusive, core::ScanKind::Exclusive}) {
         HeapArray<float> scanned = ::fixy::mint_heap_array(tree::test_alloc(), scan_run.size(), 0.0f);
         scanned = ::fixy::with_mut(std::move(scanned), [&](auto out) noexcept {
-            ::fixy::concurrent::scan_sums_in_parallel<kGoldenCoupling, 8>(ctx, tree::test_alloc(), kind, scan_run,
-                                                                          std::move(out));
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<kGoldenCoupling, 8>(
+                                             ctx, tree::test_alloc(), kind, scan_run, std::move(out))
+                                             .is_ok()));
         });
         scans = fold_outputs(scans, View<float const>{scanned.view()});
     }
@@ -404,12 +407,13 @@ inline constexpr spawn::BodyCoupling kGoldenCoupling = spawn::BodyCoupling::Wait
     View<std::size_t const> const checked{offsets.view()};
     HeapArray<float> segment_sums = ::fixy::mint_heap_array(tree::test_alloc(), kSegments, 0.0f);
     segment_sums = ::fixy::with_mut(std::move(segment_sums), [&](auto out) noexcept {
-        ::fixy::concurrent::sum_segments_by_tree_in_parallel<kGoldenCoupling, 8>(
-            ctx,
+        View<float const> const elements =
             float_view
                 .window(0, *checked.get(kSegments).expect("a test reads an element at or past the count of its View"))
-                .expect("the segments fit the run"),
-            checked, std::move(out));
+                .expect("the segments fit the run");
+        CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<kGoldenCoupling, 8>(
+                                         ctx, elements, checked, std::move(out))
+                                         .is_ok()));
     });
     std::uint64_t const segments = fold_outputs(kFnvOffset, View<float const>{segment_sums.view()});
 

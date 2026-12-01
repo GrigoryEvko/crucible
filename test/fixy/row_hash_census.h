@@ -1950,6 +1950,8 @@ inline constexpr StatedZero kZeros[] = {
                                          "at the call site; each member folds on its own"},
     {^^::fixy::concurrent::TreeReduceParts, "a return bundle of a parallel tree reduce and its region of slots, "
                                             "destructured at the call site; each member folds on its own"},
+    {^^::fixy::concurrent::TreeScanParts, "a return bundle of the result of a parallel scan and its region of "
+                                          "carries, destructured at the call site; each member folds on its own"},
     {^^::fixy::concurrent::ProcessStageCpuClaims,
      "the type of the one table of claimed CPUs of the process: an object of libfixy, and never a value in a "
      "signature"},

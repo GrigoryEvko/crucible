@@ -16,6 +16,14 @@
 // keeps one region for many calls.  A form with the allocation capability
 // takes its slots from a HeapArray of its own, so the allocation shows at
 // the call.
+//
+// Errors
+//   Each form gives the error of its serial form of foundation/core for the
+//   same inputs, before a shard starts and with no write.  A scan of two counts
+//   that differ gives LengthMismatch, and offsets that fail
+//   check_segment_offsets give its SegmentError.  A form with a region gives the
+//   region back with the error.
+//
 // Split
 //   The run divides into grains of parallel_tree_grain elements, and the
 //   last grain holds the rest.  The caller gives a region of one slot for
@@ -148,6 +156,14 @@ template <typename T, typename Whole, typename Brand>
 struct [[nodiscard]] TreeReduceParts {
     ::foundation::core::Option<T> value;
     ::fixy::OwnedRegion<T, Whole, Brand> partials;
+};
+
+// The result of a parallel sum scan: the result of the serial sum scan for
+// the same input and output, and the region of the carries.
+template <typename T, typename Whole, typename Brand>
+struct [[nodiscard]] TreeScanParts {
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::LengthMismatch> result;
+    ::fixy::OwnedRegion<T, Whole, Brand> carries;
 };
 
 namespace detail {
@@ -316,24 +332,25 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 
 // The sum scan of input into out, by the three phases of the writes of a
 // scan, with the bits of scan_inclusive_sums or scan_exclusive_sums of
-// foundation/core/Scan.h.  input and out hold one count.  input is the run of
-// out, or it shares no element with out (the input of a scan).  Two counts
-// that differ, an input that shares elements with out at a shift, and an
-// input that shares a byte with the carries end the process before a shard
-// starts.  Complexity: O(n) in Shards shards, two times, and O(slots) on the
-// calling thread.
+// foundation/core/Scan.h.  input and out hold one count, else the result is
+// LengthMismatch, as the serial scan gives, with no write.  The region of the
+// carries comes back in each case.  input is the run of out, or it shares no
+// element with out (the input of a scan).  An input that shares elements with
+// out at a shift, and an input that shares a byte with the carries, end the
+// process before a shard starts.  Complexity: O(n) in Shards shards, two
+// times, and O(slots) on the calling thread.
 template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename In, typename T, typename OutBrand,
           std::size_t OutExtent, typename Whole, typename Brand>
     requires(Shards > 0)
          && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
-[[nodiscard]] ::fixy::OwnedRegion<T, Whole, Brand>
+[[nodiscard]] TreeScanParts<T, Whole, Brand>
 scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In const& input,
                       ::foundation::core::ViewMut<T, OutBrand, OutExtent> out,
                       ::fixy::OwnedRegion<T, Whole, Brand>&& carries) noexcept {
     ::foundation::core::View<T const> const in = detail::input_view_<T>(input);
     if (in.size() != out.size()) [[unlikely]] {
-        ::foundation::core::fatal("a parallel scan got an input of {} elements and an output of {}", in.size(),
-                                  out.size());
+        return TreeScanParts<T, Whole, Brand>{::foundation::core::err(::foundation::core::LengthMismatch{}),
+                                              std::move(carries)};
     }
     if constexpr (!::foundation::core::DisjointInput<In, OutBrand>) {
         if (::foundation::core::classify_overlap(in, out.view()) == ::foundation::core::RunOverlap::Shared)
@@ -394,7 +411,7 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
                     });
             }));
     });
-    return scanned;
+    return TreeScanParts<T, Whole, Brand>{::foundation::core::Unit{}, std::move(scanned)};
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET
@@ -462,43 +479,44 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typena
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 // The sum scan of input into out, with the carries in a HeapArray that the
-// allocation capability gives.  The bits are the bits of scan_inclusive_sums
-// or scan_exclusive_sums.
+// allocation capability gives.  The bits and the result are the bits and the
+// result of scan_inclusive_sums or scan_exclusive_sums.
 template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename In, typename T, typename OutBrand,
           std::size_t OutExtent>
     requires(Shards > 0)
          && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
-void scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::Alloc alloc, ::foundation::core::ScanKind kind,
-                           In const& input, ::foundation::core::ViewMut<T, OutBrand, OutExtent> out) noexcept {
-    ::foundation::core::HeapArray<T> const storage = ::fixy::with_region<detail::ParallelTreeSlots>(
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::LengthMismatch>
+scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::Alloc alloc, ::foundation::core::ScanKind kind,
+                      In const& input, ::foundation::core::ViewMut<T, OutBrand, OutExtent> out) noexcept {
+    auto [result, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
         ::foundation::core::mint_heap_array(alloc, count_parallel_tree_partials(input.size()), T{}),
         [&ctx, kind, &input, &out](auto carries) noexcept {
-            return scan_sums_in_parallel<Coupling, Shards>(ctx, kind, input, std::move(out), std::move(carries));
+            auto parts = scan_sums_in_parallel<Coupling, Shards>(ctx, kind, input, std::move(out), std::move(carries));
+            return ::foundation::core::Record{std::move(parts.result), std::move(parts.carries)};
         });
     static_cast<void>(storage);
+    return std::move(result);
 }
 
 // The tree sum of each segment, by shards of the segments: sums[s] is the
 // tree sum of the elements [offsets[s], offsets[s + 1]), with the bits of
 // sum_segments_by_tree.  A region scope door covers the run of the ViewMut of
 // the sums, so the split of mint_parallel_for gives each shard its own sums.
-// The offsets must pass check_segment_offsets for the count of the sums, and
-// the elements and the offsets share no byte with the sums (the inputs of the
-// shards).  Offsets that fail the check, and elements or offsets that share a
-// byte with the sums, end the process before any write.  Complexity: O(n + S)
-// in Shards shards.
+// Offsets that fail check_segment_offsets for the count of the sums give its
+// SegmentError, as the serial sum gives, with no write.  The elements and the
+// offsets share no byte with the sums (the inputs of the shards), else the
+// process ends before any write.  Complexity: O(n + S) in Shards shards.
 template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename In, typename T, typename SumBrand,
           std::size_t SumExtent>
     requires(Shards > 0)
          && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
-void sum_segments_by_tree_in_parallel(Ctx const& ctx, In const& input,
-                                      ::foundation::core::View<std::size_t const> offsets,
-                                      ::foundation::core::ViewMut<T, SumBrand, SumExtent> sums) noexcept {
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::SegmentError>
+sum_segments_by_tree_in_parallel(Ctx const& ctx, In const& input, ::foundation::core::View<std::size_t const> offsets,
+                                 ::foundation::core::ViewMut<T, SumBrand, SumExtent> sums) noexcept {
     ::foundation::core::View<T const> const elements = detail::input_view_<T>(input);
-    if (::foundation::core::check_segment_offsets(elements.size(), offsets, sums.size()).is_err()) [[unlikely]] {
-        ::foundation::core::fatal("a parallel segmented sum got offsets that fail check_segment_offsets for {} sums",
-                                  sums.size());
-    }
+    auto const checked = ::foundation::core::check_segment_offsets(elements.size(), offsets, sums.size());
+    if (checked.is_err()) [[unlikely]]
+        return checked;
     WorkBudget const budget = detail::budget_of_<T>(elements.size(), sums.size());
     static_cast<void>(::fixy::with_region<detail::ParallelTreeSlots>(
         std::move(sums), [&ctx, budget, elements, offsets](auto region) noexcept {
@@ -514,6 +532,7 @@ void sum_segments_by_tree_in_parallel(Ctx const& ctx, In const& input,
                                           .expect("a window of checked offsets passes the check"));
                 });
         }));
+    return ::foundation::core::Unit{};
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET

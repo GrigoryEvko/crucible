@@ -157,7 +157,8 @@ struct ParallelScanKernel {
     void operator()(Out out, In in) const noexcept {
         BgCtx const ctx{eff::testing::bg()};
         ::fixy::concurrent::scan_sums_in_parallel<BodyCoupling::WaitOnEachOther, 4>(
-            ctx, eff::testing::test().alloc, core::ScanKind::Inclusive, in, std::move(out));
+            ctx, eff::testing::test().alloc, core::ScanKind::Inclusive, in, std::move(out))
+            .expect("one count");
     }
 };
 
@@ -306,7 +307,8 @@ void test_given_up_run_ends_the_process(::fixy::TestRunnerCtx const& test) {
                 ::fixy::HeapArray<float> sums = ::fixy::mint_heap_array(eff::testing::test().alloc, kFixed, 0.0f);
                 sums = ::fixy::with_mut(std::move(sums), [&ctx, &old_name](auto out) noexcept {
                     ::fixy::concurrent::scan_sums_in_parallel<BodyCoupling::WaitOnEachOther, 2>(
-                        ctx, eff::testing::test().alloc, core::ScanKind::Inclusive, old_name, std::move(out));
+                        ctx, eff::testing::test().alloc, core::ScanKind::Inclusive, old_name, std::move(out))
+                        .expect("one count");
                 });
             });
         },
@@ -320,7 +322,8 @@ void test_given_up_run_ends_the_process(::fixy::TestRunnerCtx const& test) {
                 ::fixy::HeapArray<float> sums = ::fixy::mint_heap_array(eff::testing::test().alloc, 1, 0.0f);
                 sums = ::fixy::with_mut(std::move(sums), [&ctx, &offsets, &old_name](auto out) noexcept {
                     ::fixy::concurrent::sum_segments_by_tree_in_parallel<BodyCoupling::WaitOnEachOther, 2>(
-                        ctx, old_name, offsets.view(), std::move(out));
+                        ctx, old_name, offsets.view(), std::move(out))
+                        .expect("checked offsets");
                 });
             });
         },
