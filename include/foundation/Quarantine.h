@@ -1,6 +1,6 @@
 #pragma once
 
-// The opt-out region of the quarantine rule (CLAUDE.md section XXII, R7).
+// The opt-out region of the quarantine rule (misc/GUIDE.md section XXII, R7).
 //
 // CRUCIBLE_I_KNOW_WHAT_IM_DOING("CLASS: reason") opens a region, and
 // CRUCIBLE_END_I_KNOW_WHAT_IM_DOING closes it.  A finding of the quarantine

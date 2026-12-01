@@ -1,5 +1,5 @@
 # A static object with no marker in an opt-out region.  A region opts out
-# only the findings of the quarantine rule (CLAUDE.md section XXII, R7).  The
+# only the findings of the quarantine rule (misc/GUIDE.md section XXII, R7).  The
 # rule process-wide-state is a rule of the family declaration property, so
 # the region does not cover its finding, and the mode error makes the finding
 # an error.

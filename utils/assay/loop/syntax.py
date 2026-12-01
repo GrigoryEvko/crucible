@@ -11,8 +11,8 @@ Parse build
     preset default compiles at x86-64-v3, and a parse at x86-64 compiles the
     arms of x86-64 and x86-64-v2.  The ledgers of the
     rules quarantine, heavy-include and syscalls count its
-    findings in a configuration of their own (CLAUDE.md section XXII, The
-    ratchet).
+    findings in a configuration of their own (misc/GUIDE.md section XXII,
+    The ratchet).
 
 Run
     1. Ninja builds the target build.ninja first.  A change of a glob, a

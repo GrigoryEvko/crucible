@@ -5,8 +5,8 @@
 # and the glibc sysroot of aarch64 below PREFIX (the cross compiler of
 # utils/assay/setup/gcc.py).  The preset syntax-aarch64 of CMakePresets.json
 # configures a build directory with this file, and `loop syntax` parses each
-# unit of that build with the quarantine plugin (CLAUDE.md section XXII, The
-# ratchet).
+# unit of that build with the quarantine plugin (misc/GUIDE.md section XXII,
+# The ratchet).
 #
 # The order of the prefix:
 #   1. CRUCIBLE_GCC16_AARCH64_PREFIX, the install prefix of the cross compiler
