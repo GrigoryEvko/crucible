@@ -1891,6 +1891,16 @@ crucible_neg_compile_test(neg_pingmesh_zero_peer_capacity
 #     admitted daemon report.
 #   * neg_ptp_daemon_report_fg_ctx — the foreground context cannot admit a
 #     daemon report.
+#   * neg_ptp_foreign_tag — a status under the public source tag is no status
+#     of a daemon report.
+#   * neg_ptp_key_outside_mint — only the door of the derivations of a report
+#     writes the key of the tag of a status.
+crucible_neg_compile_test(neg_ptp_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Ptp>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::topology::declared::Ptp>. requested")
+crucible_neg_compile_test(neg_ptp_key_outside_mint
+  ".constexpr crucible::topology::detail::PtpKey::PtpKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_ptp_mint_bg_ctx
     "no matching function for call to .mint_ptp_handle\\(fixy::BgDrainCtx&,"
     "required for the satisfaction of .CtxFitsPtpMint<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >\\]")

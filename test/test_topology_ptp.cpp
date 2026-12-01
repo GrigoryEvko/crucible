@@ -44,6 +44,33 @@ static topology::PositivePtpSkewBoundNs skew_bound(std::uint64_t ns) {
     return ::fixy::mint_refined<::fixy::positive>(ns);
 }
 
+// A daemon report whose daemons run and whose grandmaster is present, with
+// the fields of status.  Its bounds admit each offset and skew of the test,
+// so the status of the report has the fields of status.  A servo other than
+// Slave or Master gives the status Degraded.
+static topology::PtpDaemonReport report_of(topology::PtpStatus const& status) {
+    return topology::PtpDaemonReport{
+        .ptp4l_running = true,
+        .phc2sys_running = true,
+        .grandmaster_present = true,
+        .servo = status.servo,
+        .offset_from_master_ns = status.offset_from_master_ns,
+        .mean_path_delay_ns = status.mean_path_delay_ns,
+        .frequency_adjustment_ppb = status.frequency_adjustment_ppb,
+        .skew_bound_ns = status.skew_bound_ns,
+        .max_accepted_skew_ns = skew_bound(std::uint64_t{1} << 40u),
+        .max_accepted_offset_ns = ::fixy::mint_refined<::fixy::positive>(std::uint64_t{1} << 40u),
+        .sequence = status.sequence,
+    };
+}
+
+// The declared status of the report of status, through the two doors of a
+// report.
+static topology::DeclaredPtpStatus declared_status(topology::PtpStatus const& status) {
+    return topology::ptp_status_from_daemon_report(
+        topology::admit_ptp_daemon_report(eff::BgDrainCtx{::foundation::effects::testing::bg()}, report_of(status)));
+}
+
 // The error of a result that the test knows to hold one.
 template <class T>
 [[nodiscard]] static topology::PtpError error_of(::fixy::Result<T, topology::PtpError> const& result) {
@@ -125,7 +152,7 @@ static void test_handle_status_and_timestamp() {
     CRUCIBLE_TEST_ASSERT(kTest, latest.value() == 123456);
     CRUCIBLE_TEST_ASSERT(kTest, handle.latest_timestamp_sequence() == 5);
 
-    auto const degraded = ::fixy::mint_tagged<::fixy::tags::source::Ptp>(topology::PtpStatus{
+    auto const degraded = declared_status(topology::PtpStatus{
         .servo = topology::PtpServoState::Degraded,
         .offset_from_master_ns = 1200,
         .mean_path_delay_ns = path_delay(900),
@@ -178,7 +205,7 @@ static void test_status_seqlock_never_tears() {
         std::jthread writer{[&handle, &writer_done] {
             for (std::uint64_t tick = 1; tick <= ticks; ++tick) {
                 handle.record_status(eff::BgDrainCtx{::foundation::effects::testing::bg()},
-                                     ::fixy::mint_tagged<::fixy::tags::source::Ptp>(status_at_tick(tick)));
+                                     declared_status(status_at_tick(tick)));
             }
             writer_done.store(true, std::memory_order_release);
         }};
@@ -221,6 +248,10 @@ static void test_daemon_report_boundary() {
     eff::BgDrainCtx const bg{::foundation::effects::testing::bg()};
     auto declared = topology::admit_ptp_daemon_report(bg, report);
     auto status = topology::ptp_status_from_daemon_report(declared);
+    static_assert(std::same_as<topology::DeclaredPtpStatus::tag_type, topology::declared::Ptp>);
+    static_assert(std::same_as<topology::DeclaredPtpDiagnostic::tag_type, topology::declared::Ptp>);
+    static_assert(std::same_as<topology::DeclaredPtpDaemonReport::tag_type, ::fixy::tags::source::Ptp>);
+    static_assert(::fixy::KeyedTag<topology::declared::Ptp>);
     CRUCIBLE_TEST_ASSERT(kTest, status.value().synchronized());
     CRUCIBLE_TEST_ASSERT(kTest, status.value().offset_from_master_ns == -80);
     CRUCIBLE_TEST_ASSERT(kTest, status.value().sequence == 7);

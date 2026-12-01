@@ -91,7 +91,44 @@ struct PtpStatus {
     }
 };
 
-using DeclaredPtpStatus = ::fixy::Tagged<PtpStatus, ::fixy::tags::source::Ptp>;
+namespace detail {
+
+class PtpDoor;
+
+// The key of the tag of a status and a diagnostic of a daemon report.  It has
+// no public constructor, no copy and no move, and its one friend is the door
+// of the two derivations of a report.  So only that door writes it, as a
+// prvalue at the keyed retag.
+class PtpKey {
+    constexpr PtpKey() noexcept = default;
+    friend class PtpDoor;
+
+public:
+    PtpKey(PtpKey const&) = delete("only the door of the derivations of a report writes the key, at the retag");
+    PtpKey(PtpKey&&) = delete("only the door of the derivations of a report writes the key, at the retag");
+    PtpKey& operator=(PtpKey const&) = delete("a key holds no value to assign");
+    PtpKey& operator=(PtpKey&&) = delete("a key holds no value to assign");
+    ~PtpKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a status and a diagnostic that ptp_status_from_daemon_report and
+// ptp_diagnostic_from_daemon_report derived from a daemon report: a keyed tag
+// (fixy/Tagged.h), earned from the source tag of PTP.  The two payload types
+// differ, so one tag serves the two.  Only the door of the two derivations
+// writes its key, so no file tags a synchronized status that no report gave.
+// A daemon report and a timestamp keep the source tag.
+struct Ptp {
+    using retag_key = detail::PtpKey;
+    using earned_from = ::fixy::tags::source::Ptp;
+};
+
+}  // namespace declared
+
+using DeclaredPtpStatus = ::fixy::Tagged<PtpStatus, declared::Ptp>;
 
 struct PtpDaemonReport {
     bool ptp4l_running = false;
@@ -118,7 +155,7 @@ struct PtpDiagnostic {
 };
 
 using DeclaredPtpDaemonReport = ::fixy::Tagged<PtpDaemonReport, ::fixy::tags::source::Ptp>;
-using DeclaredPtpDiagnostic = ::fixy::Tagged<PtpDiagnostic, ::fixy::tags::source::Ptp>;
+using DeclaredPtpDiagnostic = ::fixy::Tagged<PtpDiagnostic, declared::Ptp>;
 
 struct TimestampedPacketView {
     ::fixy::View<std::byte const> payload{};
@@ -184,11 +221,38 @@ template <::foundation::effects::IsExecCtx Ctx>
     return PtpDegradationReason::None;
 }
 
+// The status of a report: its servo, or Degraded when the report degrades.
+[[nodiscard]] constexpr DeclaredPtpStatus ptp_status_from_daemon_report(DeclaredPtpDaemonReport const& report) noexcept;
+
+// The reason of a report and the status of the same report.
+[[nodiscard]] constexpr DeclaredPtpDiagnostic
+ptp_diagnostic_from_daemon_report(DeclaredPtpDaemonReport const& report) noexcept;
+
+namespace detail {
+
+// The door of the two derivations of a daemon report: the one class that
+// writes the key of declared::Ptp.  Its one member is private, and the two
+// derivations are its friends.  O(1): the retag moves the payload.
+class PtpDoor {
+    template <class Payload>
+    [[nodiscard]] static constexpr ::fixy::Tagged<Payload, declared::Ptp> declare_(Payload payload) noexcept {
+        return ::fixy::retag<declared::Ptp>(::fixy::mint_tagged<::fixy::tags::source::Ptp>(std::move(payload)),
+                                            PtpKey{});
+    }
+
+    friend constexpr DeclaredPtpStatus
+    crucible::topology::ptp_status_from_daemon_report(DeclaredPtpDaemonReport const& report) noexcept;
+    friend constexpr DeclaredPtpDiagnostic
+    crucible::topology::ptp_diagnostic_from_daemon_report(DeclaredPtpDaemonReport const& report) noexcept;
+};
+
+}  // namespace detail
+
 [[nodiscard]] constexpr DeclaredPtpStatus
 ptp_status_from_daemon_report(DeclaredPtpDaemonReport const& report) noexcept {
     auto const& raw = report.value();
     const auto reason = ptp_degradation_reason(raw);
-    return ::fixy::mint_tagged<::fixy::tags::source::Ptp>(PtpStatus{
+    return detail::PtpDoor::declare_(PtpStatus{
         .servo = reason == PtpDegradationReason::None ? raw.servo : PtpServoState::Degraded,
         .offset_from_master_ns = raw.offset_from_master_ns,
         .mean_path_delay_ns = raw.mean_path_delay_ns,
@@ -201,7 +265,7 @@ ptp_status_from_daemon_report(DeclaredPtpDaemonReport const& report) noexcept {
 [[nodiscard]] constexpr DeclaredPtpDiagnostic
 ptp_diagnostic_from_daemon_report(DeclaredPtpDaemonReport const& report) noexcept {
     auto const status = ptp_status_from_daemon_report(report);
-    return ::fixy::mint_tagged<::fixy::tags::source::Ptp>(PtpDiagnostic{
+    return detail::PtpDoor::declare_(PtpDiagnostic{
         .reason = ptp_degradation_reason(report.value()),
         .status = status.value(),
         .sequence = report.value().sequence,
