@@ -10,7 +10,7 @@
 //   BrandedView<T, Brand>
 //                       the View of one scope.  Its count never changes, so an
 //                       index that it proves stays below its count
-//   BrandedIndex<Brand> an index of 4 bytes below the count of the BrandedView
+//   BrandedIndex<Brand> an index of one word below the count of the BrandedView
 //                       of Brand.  Only that view makes one: index(raw) gives
 //                       an Option, and indices() and enumerate() give each one
 //
@@ -30,8 +30,8 @@
 // the scope outside it would prove nothing about a later scope.  The mint
 // refuses a result type that names the brand at each depth of its template
 // arguments, and the body must give a value, because the mint is
-// [[nodiscard]].  A View of more than 0xFFFFFFFF elements ends the process,
-// because an index of 4 bytes cannot prove a larger count.
+// [[nodiscard]].  An index holds a std::size_t, so it proves each count of a
+// View, and the mint takes each View with no check.
 //
 // A brand belongs to an instance of the mint, not to one call.  A loop or a
 // pointer to the mint calls one instance again, so a static local of the
@@ -56,7 +56,6 @@
 #include <compare>
 #include <concepts>
 #include <cstddef>
-#include <cstdint>
 #include <meta>
 #include <type_traits>
 
@@ -69,9 +68,6 @@ template <class T, ::foundation::brand::IsBrand Brand>
 class BrandedView;
 
 namespace detail {
-
-// The largest count that a BrandedIndex proves an index below.
-inline constexpr std::size_t max_branded_count = 0xFFFFFFFFu;
 
 template <::foundation::brand::IsBrand Brand>
 class BrandedIndexRange;
@@ -100,14 +96,14 @@ class BrandedRefDoor final : ::foundation::NoObject<BrandedRefDoor> {
     }
 };
 
-// An index below the count of the BrandedView of Brand.  The value
-// 0xFFFFFFFF is no index, because no branded count is above it, so an
-// Option<BrandedIndex<Brand>> has 4 bytes.  The mark equal_bytes: the ==
-// compares the word, the one part with bytes.  The byte_seal member has no
-// ==, so the == cannot be defaulted.
+// An index below the count of the BrandedView of Brand.  The largest
+// std::size_t is no index, because the count of a View is at most
+// max_view_count, so an Option<BrandedIndex<Brand>> has the size of the
+// index.  The mark equal_bytes: the == compares the word, the one part with
+// bytes.  The byte_seal member has no ==, so the == cannot be defaulted.
 template <::foundation::brand::IsBrand Brand>
 class[[= equal_bytes{}]] BrandedIndex final {
-    std::uint32_t value_ = 0;
+    std::size_t value_ = 0;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     template <class T, ::foundation::brand::IsBrand OtherBrand>
@@ -117,7 +113,7 @@ class[[= equal_bytes{}]] BrandedIndex final {
     friend class detail::BrandedEnumerateCursor;
     friend struct niche<BrandedIndex>;
 
-    constexpr explicit BrandedIndex(std::uint32_t value) noexcept : value_{value} {}
+    constexpr explicit BrandedIndex(std::size_t value) noexcept : value_{value} {}
 
 public:
     // The number, which is below the count of the view of Brand.
@@ -131,16 +127,16 @@ public:
     }
 };
 
-// The empty value of an Option of a BrandedIndex: 0xFFFFFFFF, which no index
-// holds.
+// The empty value of an Option of a BrandedIndex: the largest std::size_t,
+// which no index holds.
 template <::foundation::brand::IsBrand Brand>
 struct niche<BrandedIndex<Brand>> {
     [[nodiscard]] static constexpr BrandedIndex<Brand> empty(niche_key<BrandedIndex<Brand>> const&) noexcept {
-        return BrandedIndex<Brand>{0xFFFFFFFFu};
+        return BrandedIndex<Brand>{max_of<std::size_t>};
     }
     [[nodiscard]] static constexpr bool is_empty(niche_key<BrandedIndex<Brand>> const&,
                                                  BrandedIndex<Brand> const& index) noexcept {
-        return index.value_ == 0xFFFFFFFFu;
+        return index.value_ == max_of<std::size_t>;
     }
 };
 
@@ -199,7 +195,7 @@ class BrandedIndexRange {
 
     // The index at a position below the count of the view.
     [[nodiscard]] static constexpr BrandedIndex<Brand> index_at_(std::size_t position) noexcept {
-        return BrandedIndex<Brand>{static_cast<std::uint32_t>(position)};
+        return BrandedIndex<Brand>{position};
     }
 
 public:
@@ -233,7 +229,7 @@ public:
         if (at_ == end_) [[unlikely]] {
             fatal("a read through the end cursor of an enumerate loop over a branded view");
         }
-        return {BrandedIndex<Brand>{static_cast<std::uint32_t>(at_)}, BrandedRefDoor::lend_<Brand>(first_[at_])};
+        return {BrandedIndex<Brand>{at_}, BrandedRefDoor::lend_<Brand>(first_[at_])};
     }
 
     constexpr BrandedEnumerateCursor& operator++() noexcept {
@@ -302,10 +298,10 @@ template <class... Refused, class T, std::size_t Extent, class Body,
 
 // The View of one branded scope.  It comes only from mint_branded_scope,
 // and its count never changes, so each BrandedIndex<Brand> stays below it.
-// It holds the View that the mint took, and the mint bounds its count by
-// max_branded_count.  The two friends that build a BrandedView are the mint,
-// with the fresh brand of its instance, and parallel() of a BrandedView of
-// the same brand, from a View of the same count.
+// It holds the View that the mint took.  The two friends that build a
+// BrandedView are the mint, with the fresh brand of its instance, and
+// parallel() of a BrandedView of the same brand, from a View of the same
+// count.
 template <class T, ::foundation::brand::IsBrand Brand>
 class BrandedView final {
     View<T> run_{};
@@ -319,14 +315,8 @@ class BrandedView final {
     constexpr explicit BrandedView(View<T> run) noexcept : run_{run} {}
 
 public:
-    // The count, which the mint bounds by max_branded_count.  The assume
-    // gives the optimizer that bound, so a loop over the indexes of 4 bytes
-    // needs no extension of the index to the count.
-    [[nodiscard]] constexpr std::size_t size() const noexcept {
-        std::size_t const count = run_.size();
-        [[assume(count <= detail::max_branded_count)]];
-        return count;
-    }
+    // The count of the elements, which never changes.
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return run_.size(); }
 
     // The plain View of the elements.  It has no brand, so an index of the
     // scope proves nothing about it.
@@ -341,7 +331,7 @@ public:
         if (raw >= size()) {
             return Option<BrandedIndex<Brand>>{none};
         }
-        return Option<BrandedIndex<Brand>>::some(BrandedIndex<Brand>{static_cast<std::uint32_t>(raw)});
+        return Option<BrandedIndex<Brand>>::some(BrandedIndex<Brand>{raw});
     }
 
     // Each index of this view, in order: the loop
@@ -383,16 +373,12 @@ public:
 };
 
 // Calls body with the BrandedView of view, with the fresh brand of the
-// instance of the mint, and gives the result of body.  A View of more than
-// 0xFFFFFFFF elements ends the process.  The pack refuses each explicit
+// instance of the mint, and gives the result of body.  An index holds each
+// count of a View, so the mint has no check.  The pack refuses each explicit
 // argument, so no caller names the brand.
 template <class... Refused, class T, std::size_t Extent, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && CanMintBrandedScope<T, Body, Fresh>)
 constexpr auto mint_branded_scope(View<T, Extent> view, Body&& body) noexcept {
-    std::size_t const count = view.size();
-    if (count > detail::max_branded_count) [[unlikely]] {
-        fatal("a branded scope over a View of {} elements, past the count that an index of 4 bytes proves", count);
-    }
     return static_cast<Body&&>(body)(BrandedView<T, Fresh>{View<T>{view}});
 }
 

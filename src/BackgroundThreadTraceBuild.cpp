@@ -62,8 +62,8 @@ BackgroundThread::build_trace_(TraceBuildState& state, MetaLog const& meta_log, 
     CRUCIBLE_PRE(::foundation::decide::is_non_zero(numerics));
     CRUCIBLE_PRE(!numerics.is_sentinel());
 
-    // The five arrays take the brand of one scope over the ops.  The scope
-    // ends the process for more than 0xFFFFFFFF ops.  The body takes the Views
+    // The five arrays take the brand of one scope over the ops.  An index of
+    // the scope holds each count of ops.  The body takes the Views
     // by value, so it writes no borrow into a View of this frame.
     return ::fixy::mint_branded_scope(
         trace,
@@ -84,9 +84,9 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
                                        TraceScratch::Epoch& scratch, TraceColumn trace_data, MetaColumn meta_data,
                                        ScopeColumn scope_data, CallsiteColumn callsite_data, DepthColumn depth_data,
                                        NumericsHash numerics) noexcept {
-    // An op index has 32 bits, and a branded scope holds at most 0xFFFFFFFF
-    // ops.
-    const uint32_t count = ::fixy::narrow<uint32_t>(trace_data.size()).expect("a branded count fits in 32 bits");
+    // An op index has 32 bits, so a trace of more than 0xFFFFFFFF ops ends
+    // the process here.  The count is a fact of the trace, not of the scope.
+    const uint32_t count = ::fixy::narrow<uint32_t>(trace_data.size()).expect("the ops of a trace fit an op index");
 
     // Scan for totals and for metadata-log overflow.  A metadata index is a
     // count of records with 64 bits, and the arithmetic on it keeps 64 bits.

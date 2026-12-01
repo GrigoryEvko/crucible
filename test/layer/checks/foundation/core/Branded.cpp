@@ -17,10 +17,10 @@ namespace detail::branded_checks {
 struct CheckBrand final {};
 struct OtherBrand final {};
 
-// An index has 4 bytes, and its Option has 4 bytes too, because the value
-// 0xFFFFFFFF is no index.
-static_assert(sizeof(BrandedIndex<CheckBrand>) == 4);
-static_assert(sizeof(Option<BrandedIndex<CheckBrand>>) == 4);
+// An index has one word, so it holds each count of a View, and its Option
+// has one word too, because the largest std::size_t is no index.
+static_assert(sizeof(BrandedIndex<CheckBrand>) == sizeof(std::size_t));
+static_assert(sizeof(Option<BrandedIndex<CheckBrand>>) == sizeof(std::size_t));
 static_assert(std::is_trivially_destructible_v<BrandedIndex<CheckBrand>>);
 
 // An index of one brand is no index of a different brand, and no number

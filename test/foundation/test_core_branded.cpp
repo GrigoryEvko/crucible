@@ -74,6 +74,21 @@ void test_scope_of_an_empty_view() {
     CRUCIBLE_TEST_ASSERT(kTest, turns == 0);
 }
 
+// A scope takes a View of more than 0xFFFFFFFF elements, and its index holds
+// a position past 32 bits.  The View is a foreign View over one element with
+// a larger count, and the body reads no element, so no read leaves the
+// element.  The index of the last position keeps each bit of its position.
+void test_scope_past_32_bits() {
+    constexpr std::size_t wide_count = std::size_t{0xFFFFFFFFu} + 2;
+    FixedArray<float, 1> const storage{1.0f};
+    View<float const> const wide =
+        ::foundation::core::mint_foreign_view(&*storage.get(0).expect("one element"), wide_count);
+    std::size_t const last = mint_branded_scope(wide, [](auto view) noexcept {
+        return view.index(wide_count - 1).expect("the last position is below the count").raw();
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, last == wide_count - 1);
+}
+
 // A parallel array of the same count takes the brand of the scope, so one
 // index reads each array.  A parallel array of a different count gives no
 // value, and two empty arrays have the same count.
@@ -178,6 +193,7 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_scope_reads_each_element();
     test_scope_of_an_empty_view();
+    test_scope_past_32_bits();
     test_parallel_view_shares_the_index();
     test_scope_agrees_with_the_index_model();
     test_cursors_at_the_end_abort(test);
