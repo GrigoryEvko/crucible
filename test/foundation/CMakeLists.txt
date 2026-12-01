@@ -4477,6 +4477,40 @@ foundation_neg_compile_test(neg_core_box_owner_view_past_the_end_of_a_move
 foundation_neg_compile_test(neg_core_box_owner_view_past_assignment
   "neg_core_box_owner_view_past_assignment\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of holder in kept"
   "after an assignment of holder")
+# A call that stores a borrow of one argument into its object or into a
+# different argument gives that object a loan, so stale-borrow ends the borrow
+# at the end of the borrowed object.
+foundation_neg_compile_test(neg_core_ref_stored_into_the_holder_past_its_end
+  "neg_core_ref_stored_into_the_holder_past_its_end\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of pool in holder"
+  "after the end of the scope of pool")
+foundation_neg_compile_test(neg_core_view_stored_into_the_cursor_past_an_assignment
+  "neg_core_view_stored_into_the_cursor_past_an_assignment\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of items in cursor"
+  "after an assignment of items")
+foundation_neg_compile_test(neg_core_ref_stored_into_an_argument_past_its_end
+  "neg_core_ref_stored_into_an_argument_past_its_end\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of pool in holder"
+  "after the end of the scope of pool")
+# A move of an object that holds its elements in its own bytes ends each borrow
+# of those bytes, because the borrow then names the moved-from source.
+foundation_neg_compile_test(neg_core_fixed_array_view_past_a_move
+  "neg_core_fixed_array_view_past_a_move\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of source in kept"
+  "after a move of source")
+foundation_neg_compile_test(neg_core_fixed_text_view_past_a_move
+  "neg_core_fixed_text_view_past_a_move\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of source in kept"
+  "after a move of source")
+foundation_neg_compile_test(neg_core_ref_of_a_moved_object
+  "neg_core_ref_of_a_moved_object\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of senses in profiler"
+  "after a move of senses")
+foundation_neg_compile_test(neg_core_ref_of_a_moved_owner
+  "neg_core_ref_of_a_moved_owner\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of items in alias"
+  "after a move of items")
+foundation_neg_compile_test(neg_core_returned_pair_of_an_object_and_its_borrow
+  "neg_core_returned_pair_of_an_object_and_its_borrow\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of senses in profiler after a move of senses"
+  "neg_core_returned_pair_of_an_object_and_its_borrow\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local senses")
+# A trivial move of a holder into a returned aggregate carries the borrow that
+# the holder keeps, so escaped-borrow refuses a borrow of a local in it.
+foundation_neg_compile_test(neg_core_returned_pair_with_the_holder_first
+  "neg_core_returned_pair_with_the_holder_first\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local senses"
+  "and that object ends with the frame of the function")
 foundation_neg_compile_test(neg_core_box_borrow_of_temporary
   "use of deleted function .T& foundation::core::Box<T>::operator\\*\\(\\) && \\[with T = int\\]."
   "a borrow of a temporary Box dangles at the end of the full expression")
