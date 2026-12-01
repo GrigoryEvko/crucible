@@ -226,7 +226,9 @@ public:
     using row_discipline = ::fixy::row_discipline::shared_read;
     using row_payload = T;
 
-    SharedRead() = delete;
+    SharedRead() = delete(
+        "a read holds a share of the pool of one region and the run of that region: only SharedRegion::read builds "
+        "one");
     SharedRead(SharedRead const&) = delete(
         "a read holds one share of its pool: a copy would read with no share of its own, after the pool gives "
         "the exclusive back");
