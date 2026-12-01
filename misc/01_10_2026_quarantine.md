@@ -1426,7 +1426,7 @@ A wait on a value is the futex door of the Os family (`fixy/os/Futex.h`, main), 
 | `SignedInteger<T>`, `UnsignedInteger<T>`, `Float<T>`, `Arithmetic<T>` | `Float` is `float` or `double`. `long double` has 80 value bits on x86_64 and 128 on aarch64 | design |
 | `Enumerated<E>`, `DecodableFrom<To, From>` | An enumeration with an enumerator, and a decode with no pointer, reference, union, bit-field, empty class or sealed class | main |
 | `BitValid<T>` | Each bit pattern of the value bytes is a value. `std::byte` is valid | design |
-| `fits_each_value<From, To>` | Each value of `From` is a value of `To`, from the value bits and the signedness | design |
+| `FitsEachValue<From, To>` | Each value of `From` is a value of `To`, from the value bits and the signedness | design |
 | `Exchangeable<T>` | An object type that is not an array and not cv-qualified, with a move constructor and a move assignment that do not throw. A `Pinned` type is refused | new |
 | `QuantityUnit<U>` | A unit tag of namespace `unit`. The gate names each tag | new |
 
@@ -1436,7 +1436,7 @@ A wait on a value is the futex door of the Os family (`fixy/os/Futex.h`, main), 
 |---|---|---|---|---|
 | Limits | `max_of<T>`, `min_of<T>` (the lowest), `bits_of<T>`, `value_bits_of<T>`. For a `Float`: `min_normal_of`, `min_subnormal_of`, `epsilon_of`, `infinity_of`, `quiet_nan_of`, `signaling_nan_of` | Constants. A type that is not `Arithmetic` does not compile | none | design |
 | Compare and select | `min(a, b)`, `max(a, b)` by value, `Bounds<T>::of(lo, hi)`, `bounds<lo, hi>()`, `clamp(v, bounds)`, `compare(a, b)` of two integers of each signedness, `fits<To>(v)`, `unsigned_abs(v)`, `abs_diff(a, b)` | `Bounds` proves `lo <= hi` and no NaN, so `clamp` has no check | one compare and one select | design |
-| Conversions | `narrow<To>(v)` from an integer or a float, `wrapping_narrow<To>(v)`, `saturating_narrow<To>(v)`, `widen<To>(v)` | `narrow` gives `Option<To>`. `widen` takes only a pair of `fits_each_value` and has no check | at most two compares | design |
+| Conversions | `narrow<To>(v)` from an integer or a float, `wrapping_narrow<To>(v)`, `saturating_narrow<To>(v)`, `widen<To>(v)` | `narrow` gives `Option<To>`. `widen` takes only a pair of `FitsEachValue` and has no check | at most two compares | design |
 | Enumerations | `enum_from<E>(raw)` | `Option<E>`. A set with no gap is one compare, and a set of 64 values is one compare and one bit test | one compare | main |
 | Arithmetic | `checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_rem`, `checked_neg`, `checked_shl`, `checked_shr` | `Option<T>`. A zero divisor and the minimum divided by -1 give no value | one flag test | design |
 | | `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `wrapping_neg`, `wrapping_shl`, `wrapping_shr` | Modular. A shift count is modulo `bits_of<T>` | none | design |

@@ -9,7 +9,7 @@
 //   UnsignedInteger<T>     an Integer with no sign
 //   Float<T>               float or double
 //   Arithmetic<T>          an Integer or a Float
-//   fits_each_value<F, T>  each value of F is a value of T
+//   FitsEachValue<F, T>    each value of F is a value of T
 //
 //   max_of<T>, min_of<T>   the highest and the lowest value
 //   bits_of<T>             the bits of the object
@@ -35,7 +35,7 @@
 // positive canonical NaN, and the signaling NaN has the second bit of the
 // significand set.
 //
-// fits_each_value tells when a conversion keeps each value.  An Integer
+// FitsEachValue tells when a conversion keeps each value.  An Integer
 // fits an Integer of the same sign with as many value bits or more, and an
 // unsigned Integer fits a signed Integer with more value bits.  A signed
 // Integer never fits an unsigned one.  An Integer fits a Float when the
@@ -158,7 +158,7 @@ struct NumberShape final {
 }  // namespace detail
 
 template <class From, class To>
-concept fits_each_value =
+concept FitsEachValue =
     Arithmetic<From> && Arithmetic<To>
     && detail::fits_each_value_in({.is_float = Float<From>, .is_signed = std::is_signed_v<From>, .size = sizeof(From)},
                                   {.is_float = Float<To>, .is_signed = std::is_signed_v<To>, .size = sizeof(To)});

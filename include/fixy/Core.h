@@ -372,7 +372,7 @@ using ::foundation::core::match_enum;
 using ::foundation::core::otherwise;
 
 using ::foundation::core::Arithmetic;
-using ::foundation::core::fits_each_value;
+using ::foundation::core::FitsEachValue;
 using ::foundation::core::Float;
 using ::foundation::core::Integer;
 using ::foundation::core::SignedInteger;

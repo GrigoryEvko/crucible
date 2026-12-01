@@ -133,7 +133,7 @@ static_assert(::fixy::ParseError{::fixy::ParseErrorKind::overflow, 3}.position =
 // The Scalar family.
 static_assert(::fixy::Integer<int> && !::fixy::Integer<bool> && ::fixy::Float<double> && ::fixy::Arithmetic<float>);
 static_assert(::fixy::SignedInteger<long> && ::fixy::UnsignedInteger<unsigned char>);
-static_assert(::fixy::fits_each_value<std::uint8_t, int> && !::fixy::fits_each_value<int, std::uint8_t>);
+static_assert(::fixy::FitsEachValue<std::uint8_t, int> && !::fixy::FitsEachValue<int, std::uint8_t>);
 static_assert(::fixy::max_of<int> == 2147483647 && ::fixy::epsilon_of<double> > 0.0);
 static_assert(::fixy::bits_of<std::uint16_t> == 16 && ::fixy::value_bits_of<std::int16_t> == 15);
 static_assert(::fixy::min_of<std::int8_t> == -128 && ::fixy::gcd(12, 18) == 6u);

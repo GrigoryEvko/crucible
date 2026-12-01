@@ -129,7 +129,7 @@ template <Integer Left, Integer Right>
 
 template <Integer To, Integer From>
 [[nodiscard]] constexpr bool fits(From value) noexcept {
-    if constexpr (fits_each_value<From, To>) {
+    if constexpr (FitsEachValue<From, To>) {
         return true;
     } else {
         return !detail::is_less(value, min_of<To>) && !detail::is_less(max_of<To>, value);

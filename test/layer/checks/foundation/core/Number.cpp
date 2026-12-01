@@ -81,15 +81,15 @@ static_assert(min_subnormal_of<double> > 0.0 && min_subnormal_of<double> / 2.0 <
 static_assert(1.0 + epsilon_of<double> > 1.0 && 1.0 + epsilon_of<double> / 2.0 <= 1.0);
 static_assert(1.0f + epsilon_of<float> > 1.0f && 1.0f + epsilon_of<float> / 2.0f <= 1.0f);
 
-// fits_each_value.
-static_assert(fits_each_value<std::uint8_t, std::int16_t> && !fits_each_value<std::uint8_t, std::int8_t>);
-static_assert(fits_each_value<std::int8_t, std::int64_t> && !fits_each_value<std::int8_t, std::uint64_t>);
-static_assert(fits_each_value<std::uint32_t, std::uint64_t> && !fits_each_value<std::uint64_t, std::uint32_t>);
-static_assert(fits_each_value<std::uint32_t, std::int64_t> && !fits_each_value<std::uint64_t, std::int64_t>);
-static_assert(fits_each_value<std::int32_t, double> && !fits_each_value<std::int64_t, double>);
-static_assert(fits_each_value<std::int16_t, float> && !fits_each_value<std::int32_t, float>);
-static_assert(fits_each_value<float, double> && !fits_each_value<double, float> && fits_each_value<double, double>);
-static_assert(!fits_each_value<float, std::int64_t> && !fits_each_value<bool, int> && !fits_each_value<int, bool>);
-static_assert(fits_each_value<long, long long> && fits_each_value<long long, long>);
+// FitsEachValue.
+static_assert(FitsEachValue<std::uint8_t, std::int16_t> && !FitsEachValue<std::uint8_t, std::int8_t>);
+static_assert(FitsEachValue<std::int8_t, std::int64_t> && !FitsEachValue<std::int8_t, std::uint64_t>);
+static_assert(FitsEachValue<std::uint32_t, std::uint64_t> && !FitsEachValue<std::uint64_t, std::uint32_t>);
+static_assert(FitsEachValue<std::uint32_t, std::int64_t> && !FitsEachValue<std::uint64_t, std::int64_t>);
+static_assert(FitsEachValue<std::int32_t, double> && !FitsEachValue<std::int64_t, double>);
+static_assert(FitsEachValue<std::int16_t, float> && !FitsEachValue<std::int32_t, float>);
+static_assert(FitsEachValue<float, double> && !FitsEachValue<double, float> && FitsEachValue<double, double>);
+static_assert(!FitsEachValue<float, std::int64_t> && !FitsEachValue<bool, int> && !FitsEachValue<int, bool>);
+static_assert(FitsEachValue<long, long long> && FitsEachValue<long long, long>);
 
 }  // namespace foundation::core::detail::number_checks

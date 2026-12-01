@@ -511,7 +511,7 @@ inline constexpr TextView scalar_names{
     "Integer SignedInteger UnsignedInteger Float Arithmetic Enumerated OpenEnumeration ClosedEnumeration "
     "DecodableFrom BitValid FieldWalkable "
     "Exchangeable "
-    "fits_each_value max_of min_of bits_of value_bits_of min_normal_of min_subnormal_of epsilon_of infinity_of "
+    "FitsEachValue max_of min_of bits_of value_bits_of min_normal_of min_subnormal_of epsilon_of infinity_of "
     "quiet_nan_of "
     "signaling_nan_of min max Bounds of lo hi bounds clamp compare fits unsigned_abs abs_diff narrow "
     "wrapping_narrow saturating_narrow widen enum_from enum_at FullField enum_from_field checked_add checked_sub "

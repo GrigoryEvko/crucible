@@ -98,7 +98,7 @@ template <Integer To, Float From>
 }
 
 template <Arithmetic To, Arithmetic From>
-    requires fits_each_value<From, To>
+    requires FitsEachValue<From, To>
 [[nodiscard]] constexpr To widen(From value) noexcept {
     return static_cast<To>(value);
 }
