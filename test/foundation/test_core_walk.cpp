@@ -288,7 +288,9 @@ void test_chain_walk_follows_each_link() {
 }
 
 // A cursor of a walk never leaves its loop: a read at the end and a step
-// past the end end the process in each build.  Each one runs in a child
+// past the end end the process in each build.  The end of a zip walk is the
+// End of its loop, which gives no read, so the two checks of a zip take a
+// kept cursor that its steps took to the end.  Each one runs in a child
 // through expect_dies of the Check family.
 void test_cursors_at_the_end_abort(::fixy::TestRunnerCtx const& test) {
     using ::fixy::check::expect_dies;
@@ -297,15 +299,21 @@ void test_cursors_at_the_end_abort(::fixy::TestRunnerCtx const& test) {
         test,
         [&values] noexcept {
             auto const pairs = values.view().walk().zip(values.view().walk());
-            static_cast<void>(*pairs.end());
+            auto cursor = pairs.begin();
+            for (int step = 0; step < 4; ++step) {
+                ++cursor;
+            }
+            static_cast<void>(*cursor);
         },
         ::fixy::TextView{"foundation: fatal: a read through the end cursor of a zip walk"});
     expect_dies(
         test,
         [&values] noexcept {
             auto const pairs = values.view().walk().zip(values.view().walk());
-            auto cursor = pairs.end();
-            ++cursor;
+            auto cursor = pairs.begin();
+            for (int step = 0; step < 5; ++step) {
+                ++cursor;
+            }
         },
         ::fixy::TextView{"foundation: fatal: a step past the end cursor of a zip walk"});
     expect_dies(

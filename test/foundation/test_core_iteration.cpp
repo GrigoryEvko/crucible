@@ -284,14 +284,14 @@ void test_cursors_at_the_end_abort(::fixy::TestRunnerCtx const& test) {
         test,
         [&values] noexcept {
             auto const pairs = values.view().walk().zip(values.view().walk());
-            static_cast<void>(*pairs.end());
+            static_cast<void>(*stepped(pairs.begin(), 4));
         },
         ::fixy::TextView{"foundation: fatal: a read through the end cursor of a zip walk"});
     expect_dies(
         test,
         [&values] noexcept {
             auto const pairs = values.view().walk().zip(values.view().walk());
-            auto cursor = pairs.end();
+            auto cursor = stepped(pairs.begin(), 4);
             ++cursor;
         },
         ::fixy::TextView{"foundation: fatal: a step past the end cursor of a zip walk"});

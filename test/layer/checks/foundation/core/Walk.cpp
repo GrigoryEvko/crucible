@@ -360,7 +360,7 @@ static_assert(enumerate_cursor() == 9 * 10 + 11);
 
 // The closed surface: the shared verbs and the names of the family list.
 // rest is the View after the last run of a chunk walk.
-inline constexpr TextView walk_names{"map filter limit skip zip try_zip flat_map fold count any_of all_of rest"};
+inline constexpr TextView walk_names{"map filter limit skip zip try_zip flat_map fold count any_of all_of rest End"};
 CRUCIBLE_CLOSED_SURFACE(walk_names, Walk<ReverseStage<int>>);
 CRUCIBLE_CLOSED_SURFACE(walk_names, Walk<WindowStage<int const, 2>>);
 CRUCIBLE_CLOSED_SURFACE(walk_names, Walk<ChunkStage<int, 3>>);

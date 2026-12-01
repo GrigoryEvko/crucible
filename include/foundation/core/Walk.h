@@ -112,6 +112,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Cursor.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Record.h>
@@ -615,43 +616,55 @@ public:
     }
 
     // The cursor of `for (auto [x, y] : walk)`: the position of the next pair
-    // and the count of the pairs, which is the position of the end.  A read
-    // or a step at the end ends the process in each build.  The check is the
-    // compare of the loop with the end cursor, so the optimizer removes it.
+    // and the count of the pairs, which is the position of the end, in the
+    // places of foundation/core/Cursor.h.  A read or a step at the end ends
+    // the process in each build.  The check is the compare of the loop with
+    // the End of the stage, so the optimizer removes it.  A cursor at the End
+    // holds no stage, and it reads no pair.
     class Cursor final {
+        using Places = CursorPlaces<Cursor, std::size_t>;
+
+    public:
+        // The End of a loop over the pairs: it gives no read and no step.
+        using End = typename Places::End;
+
+    private:
         ZipStage const* stage_ = nullptr;
-        std::size_t at_ = 0;
-        std::size_t end_ = 0;
-        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+        Places places_{0, 0};
 
         friend class ZipStage;
 
-        constexpr Cursor(ZipStage const* stage, std::size_t at) noexcept
-            : stage_{stage}, at_{at}, end_{stage->size_()} {}
+        static constexpr char read_at_end_[] = "a read through the end cursor of a zip walk";
+        static constexpr char step_at_end_[] = "a step past the end cursor of a zip walk";
+
+        constexpr Cursor(ZipStage const* stage, std::size_t at) noexcept : stage_{stage}, places_{at, stage->size_()} {}
 
     public:
+        // The cursor at the end of a loop.
+        constexpr Cursor(End end) noexcept : places_{end} {}
+
         [[nodiscard]] constexpr element_reference operator*() const noexcept {
-            if (at_ == end_) [[unlikely]] {
-                fatal("a read through the end cursor of a zip walk");
-            }
-            return stage_->pair_(at_);
+            return stage_->pair_(places_.template at_for_read<read_at_end_>());
         }
 
         constexpr Cursor& operator++() noexcept {
-            if (at_ == end_) [[unlikely]] {
-                fatal("a step past the end cursor of a zip walk");
-            }
-            ++at_;
+            places_.template step<step_at_end_>();
             return *this;
         }
 
         [[nodiscard]] friend constexpr bool operator==(Cursor const& left, Cursor const& right) noexcept {
-            return left.at_ == right.at_;
+            return left.places_ == right.places_;
+        }
+
+        // True when the cursor is at the end of its loop.  The compare reads
+        // no part of the End.
+        [[nodiscard]] friend constexpr bool operator==(Cursor const& cursor, End const& /*end*/) noexcept {
+            return cursor.places_.is_at_end();
         }
     };
 
     [[nodiscard]] constexpr Cursor begin_() const noexcept { return Cursor{this, 0}; }
-    [[nodiscard]] constexpr Cursor end_() const noexcept { return Cursor{this, size_()}; }
+    [[nodiscard]] constexpr typename Cursor::End end_() const noexcept { return Cursor::Places::end_at(size_()); }
 };
 
 // The elements of the walks that fn gives, one for each element of Inner, one

@@ -6152,6 +6152,11 @@ foundation_test(test_core_branded)
 
 # The mint refuses a body whose result holds the brand and an explicit
 # template argument, and an index of one scope is no index of another.
+# The end of a zip walk is the End of its loop, so a read of it does not
+# compile.
+foundation_neg_compile_test(neg_core_walk_zip_end_read
+  "no match for .operator\\*. .operand type is .const foundation::core::detail::.*ZipStage<"
+  "neg_core_walk_zip_end_read\\.cpp:12:")
 # The end of the indexes of a branded view is the End of its loop, so a read
 # of it does not compile.
 foundation_neg_compile_test(neg_core_branded_range_end_read
