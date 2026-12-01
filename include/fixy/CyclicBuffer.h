@@ -101,11 +101,12 @@ concept CyclicLinearBody = ::foundation::core::LinearBody<Body> && std::is_invoc
 
 // A body of a door of a ring of Unkeyed whose result holds no borrow, that
 // holds no linear value and that stores a borrow of the element outside the
-// door: the store twin of the door binds to it.
+// door (StoringBody of foundation/core/DoorGates.h): the store twin of the
+// door binds to it.  The twin reads the capture facts before the call, so it
+// reads no call of an admitted body.
 template <class Body, class Element>
-concept CyclicStoringBody = ::foundation::linear::HoldsNoLinearValue<Body> && std::is_invocable_v<Body&&, Element&>
-                         && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Element&>>
-                         && (!::foundation::core::StoresNoBorrowOutside<Body>);
+concept CyclicStoringBody = ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, Element&>
+                         && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Element&>>;
 
 // A body that takes its element to write it, and no const element: the refused
 // twin of the slot door of a ring of Unkeyed binds to it.
