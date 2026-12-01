@@ -38,6 +38,7 @@
 // view.walk().filter(keep).count().
 
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
@@ -66,21 +67,19 @@ template <class T>
 concept BytewiseOrderedElement = std::same_as<T, unsigned char> || std::same_as<T, std::byte>;
 
 // A predicate of a scan: it takes an element as a const reference, gives a
-// bool, does not throw, and holds no linear value by value
-// (HoldsNoLinearValue of foundation/Linear.h).  The door calls it many times
-// and ends it, and a call is no consume.  It stores no borrow of an element
-// outside the scan (StoresNoBorrowOutside of foundation/core/CaptureStore.h),
-// so the View of the scan stays the one road to its elements.
+// bool, does not throw, and holds no linear value by value.  The door calls
+// it many times and ends it, and a call is no consume.  It stores no borrow of
+// an element outside the scan, so the View of the scan stays the one road to
+// its elements (FrameGates of foundation/core/DoorGates.h).
 template <class Predicate, class T>
-concept ElementPredicate =
-    std::is_nothrow_invocable_v<Predicate&, T const&> && std::same_as<std::invoke_result_t<Predicate&, T const&>, bool>
-    && ::foundation::linear::HoldsNoLinearValue<Predicate> && StoresNoBorrowOutside<Predicate>;
+concept ElementPredicate = std::is_nothrow_invocable_v<Predicate&, T const&>
+                        && std::same_as<std::invoke_result_t<Predicate&, T const&>, bool> && FrameGates<Predicate>;
 
 // A predicate or a key function that holds a linear value by value: the
-// deleted twin of find_if and of find_lower_bound_by_key binds to it.
+// deleted twin of find_if and of find_lower_bound_by_key binds to it
+// (LinearBody of foundation/core/DoorGates.h).
 template <class Function, class T>
-concept LinearElementFunction =
-    (!::foundation::linear::HoldsNoLinearValue<Function>) && std::is_invocable_v<Function&, T const&>;
+concept LinearElementFunction = LinearBody<Function> && std::is_invocable_v<Function&, T const&>;
 
 // A predicate or a key function that stores a borrow of an element outside the
 // scan: the deleted twin of find_if and of find_lower_bound_by_key binds to it.
@@ -98,8 +97,8 @@ concept TotalKey = (std::is_integral_v<K> && !std::same_as<K, bool>) || std::is_
 // key, does not throw, holds no linear value by value, and stores no borrow of
 // an element outside the search, for the reasons of ElementPredicate.
 template <class Key, class T>
-concept KeyOf = std::is_nothrow_invocable_v<Key&, T const&> && TotalKey<std::invoke_result_t<Key&, T const&>>
-             && ::foundation::linear::HoldsNoLinearValue<Key> && StoresNoBorrowOutside<Key>;
+concept KeyOf =
+    std::is_nothrow_invocable_v<Key&, T const&> && TotalKey<std::invoke_result_t<Key&, T const&>> && FrameGates<Key>;
 
 }  // namespace detail
 
