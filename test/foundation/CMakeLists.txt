@@ -4483,6 +4483,21 @@ foundation_neg_compile_test(neg_core_box_frame_named
 foundation_neg_compile_test(neg_core_box_frame_borrow_result
   "neg_core_box_frame_borrow_result\\.cpp:15:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&\\)"
   "the result of a frame door leaves the frame, so it holds no reference and no address")
+# A body of a frame door or of a read frame of a Box that keeps a Ref of the
+# object in a capture binds to the store twin of the door (StoringBody of
+# foundation/core/DoorGates.h).
+foundation_neg_compile_test(neg_core_box_frame_body_keeps_a_ref
+  "use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_box_frame_with_arguments_keeps_a_ref
+  "use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&, Args&& \\.\\.\\.\\)"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_box_read_body_keeps_a_ref
+  "use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_box_read_with_arguments_keeps_a_ref
+  "use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&, Args&& \\.\\.\\.\\)"
+  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_box_frame_hole_of_lent
   "neg_core_box_frame_hole_of_lent\\.cpp:18:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
   "an assignment, a move or a mutating call of the sum ends or changes the payload that the reference names")

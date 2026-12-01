@@ -1849,6 +1849,14 @@ concept RefusedBoxFrameBody =
 template <class Body, class Object>
 concept LinearBoxBody = LinearBody<Body> && std::is_invocable_v<Body&&, Object>;
 
+// A body of the frame door of a Box of T whose result leaves the frame, and
+// that stores a borrow outside the frame (StoringBody of
+// foundation/core/DoorGates.h): the store twin of the door binds to it.  The
+// capture facts come before the call.  A body whose result holds a borrow
+// binds to the result twin alone.
+template <class Body, class T>
+concept StoringBoxFrameBody = StoringBody<Body> && BoxFrameCallable<Body, T>;
+
 // The type that the frame door of a Box of T gives back for a body.
 template <class Body, class T>
 using box_frame_return_t = detail::frame_return_t<detail::body_result_t<Body&&, T&>, Box<T>>;
@@ -1913,6 +1921,10 @@ void with_mut(Box<T>&& box, Body&& body) =
 template <BoxPayload T, class Body>
     requires DroppableBoxPayload<T> && LinearBoxBody<Body, T&>
 void with_mut(Box<T>&& box, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+template <BoxPayload T, class Body>
+    requires DroppableBoxPayload<T> && StoringBoxFrameBody<Body, T>
+void with_mut(Box<T>&& box, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A linear object leaves a Box only through consume.  A body could move it
 // out through the reference and leave the Box full of a moved-from value,
@@ -1983,6 +1995,11 @@ template <BoxPayload T, class Body, class... Args>
     requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && LinearBody<Body>
               && std::is_invocable_v<Body&&, T&, Args...>
 void with_mut(Box<T>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+template <BoxPayload T, class Body, class... Args>
+    requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && StoringBody<Body>
+              && BoxFrameCallableWith<Body, T, Args...>
+void with_mut(Box<T>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 template <BoxPayload T, class Body, class... Args>
     requires CompleteBoxPayload<T> && (!DroppableBoxPayload<T>) && BoxFrameArguments<Args...>
@@ -2085,6 +2102,14 @@ template <BoxPayload T, class Body>
     requires CompleteBoxPayload<T> && LinearBoxBody<Body, T const&>
 void with_view(Box<T> const& box, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+// A body whose result leaves the frame, and that stores a borrow outside the
+// frame, binds to this overload, so the refusal gives its reason (StoringBody
+// of foundation/core/DoorGates.h).  A body whose result holds a borrow binds
+// to the result twin alone.
+template <BoxPayload T, class Body>
+    requires CompleteBoxPayload<T> && StoringBody<Body> && BoxReadCallable<Body, T>
+void with_view(Box<T> const& box, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
 // A callable that takes the object of a Box of T as T const& and then each
 // argument with its value category with no throw, and that gives void or a
 // value that holds no borrow.
@@ -2130,6 +2155,11 @@ template <BoxPayload T, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && LinearBody<Body>
               && std::is_invocable_v<Body&&, T const&, Args...>
 void with_view(Box<T> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+template <BoxPayload T, class Body, class... Args>
+    requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && StoringBody<Body>
+              && BoxReadCallableWith<Body, T, Args...>
+void with_view(Box<T> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // Size bytes of heap storage at the alignment Align, with no object in it.
 // The annotation no_start_over_bytes refuses a Hole to the checked lifetime
