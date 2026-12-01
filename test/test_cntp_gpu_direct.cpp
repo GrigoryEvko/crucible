@@ -110,6 +110,16 @@ void test_admission_and_names() {
     CRUCIBLE_TEST_ASSERT(kTest, zero_bytes.is_err());
     CRUCIBLE_TEST_ASSERT(kTest, zero_bytes.err() == ::fixy::some(gd::GpuDirectError::InvalidByteCount));
 
+    // The checks of a plan read no address and no byte count, because the
+    // checked mint of each ends the process on a null address or no bytes,
+    // also out of a constant evaluation.  Each refusal runs in a child.
+    ::fixy::check::expect_dies(
+        kTest, [] noexcept { (void)::fixy::mint_refined<::fixy::non_zero>(gd::GpuVirtualAddress::value_type{0}); },
+        ::fixy::TextView{"foundation: contract violation: Pred(v)"});
+    ::fixy::check::expect_dies(
+        kTest, [] noexcept { (void)::fixy::mint_refined<::fixy::positive>(::fixy::ByteCount{0}); },
+        ::fixy::TextView{"foundation: contract violation: Pred(v)"});
+
     CRUCIBLE_TEST_ASSERT(kTest, gd::mrc_write_access().test(gd::MrAccessFlag::LocalWrite));
     CRUCIBLE_TEST_ASSERT(kTest, gd::mrc_write_access().test(gd::MrAccessFlag::RemoteWrite));
     CRUCIBLE_TEST_ASSERT(kTest, !gd::placement_known(gd::PeerPlacement{}));

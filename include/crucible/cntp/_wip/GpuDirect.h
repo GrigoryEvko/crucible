@@ -104,8 +104,11 @@ struct GpuDirectStoragePlan {
     bool allow_backend_io = false;
 };
 
-// mint_gpu_direct_mr_plan and mint_gpu_direct_storage_plan are the one
-// functions that return these declared plans.
+// mint_gpu_direct_mr_plan and mint_gpu_direct_storage_plan check a plan and
+// then tag it.  The tag marks where a plan came from and runs no check, and
+// mint_tagged of wip_source::GpuDirect opens for each caller.  So the stub
+// doors read the identities and the access of a plan again.  The address and
+// the byte count are refined, so no plan holds a null address or no bytes.
 using DeclaredGpuDirectMrPlan = ::fixy::Tagged<GpuDirectMrPlan, wip_source::GpuDirect>;
 using DeclaredGpuDirectStoragePlan = ::fixy::Tagged<GpuDirectStoragePlan, wip_source::GpuDirect>;
 
@@ -242,19 +245,14 @@ check_gpu_nic_compat(cog::CogIdentity const& gpu, cog::GpuTargetCaps const& gpu_
     return ::fixy::Unit{};
 }
 
-// The refined fields already hold the address and byte bounds.  The check
-// reads them again, so a value that entered through mint_refined_trusted is
-// still refused here.
+// The address and the byte count of a plan are refined, and each door that
+// makes them runs the predicate, so the two checks of a plan read neither.
+// A trusted mint of either value takes the key of mint_trusted_refinement_key,
+// and the door-use row of that key names no file of a GPUDirect plan.
 [[nodiscard]] constexpr ::fixy::Result<::fixy::Unit, GpuDirectError>
 validate_mr_plan(GpuDirectMrPlan const& plan, cog::GpuTargetCaps const& gpu_caps,
                  cog::NicPortTargetCaps const& nic_caps) noexcept {
     CRUCIBLE_TRY(_, check_gpu_nic_compat(plan.gpu, gpu_caps, plan.nic, nic_caps, plan.placement));
-    if (plan.gpu_base.value() == 0u) {
-        return ::fixy::err(GpuDirectError::NullGpuAddress);
-    }
-    if (plan.bytes.value() == ::fixy::ByteCount{0}) {
-        return ::fixy::err(GpuDirectError::InvalidByteCount);
-    }
     if (!access_valid(plan.access)) {
         return ::fixy::err(GpuDirectError::InvalidAccess);
     }
@@ -270,12 +268,6 @@ validate_storage_plan(GpuDirectStoragePlan const& plan, cog::GpuTargetCaps const
     }
     if (!placement_compatible(plan.placement)) {
         return ::fixy::err(GpuDirectError::PcieRootMismatch);
-    }
-    if (plan.gpu_base.value() == 0u) {
-        return ::fixy::err(GpuDirectError::NullGpuAddress);
-    }
-    if (plan.bytes.value() == ::fixy::ByteCount{0}) {
-        return ::fixy::err(GpuDirectError::InvalidByteCount);
     }
     return ::fixy::Unit{};
 }

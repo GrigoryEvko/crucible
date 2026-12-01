@@ -19,12 +19,6 @@ GpuDirectMrRegistry::register_gpu_memory(DeclaredGpuDirectMrPlan plan) noexcept 
     if (raw.nic.uuid.is_zero()) {
         return ::fixy::err(GpuDirectError::ZeroPeerCog);
     }
-    if (raw.gpu_base.value() == 0u) {
-        return ::fixy::err(GpuDirectError::NullGpuAddress);
-    }
-    if (raw.bytes.value() == ::fixy::ByteCount{0}) {
-        return ::fixy::err(GpuDirectError::InvalidByteCount);
-    }
     if (!access_valid(raw.access)) {
         return ::fixy::err(GpuDirectError::InvalidAccess);
     }
