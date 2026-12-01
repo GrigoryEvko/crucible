@@ -3,11 +3,17 @@
 // A borrow holds the number of its descriptor and the generation of the
 // number (the stamp of a descriptor of fixy/os/Fd.h), and no address of its
 // Handle.  Each case keeps a borrow past the close of its descriptor, and each
-// door through the borrow gives ebadf.  The rule view-escape refuses a read of
-// the borrow after an assignment of its Handle at compile time, so those cases
-// read it in an opt-out region of the class PROBE:
-//   - a copy that a helper keeps past the end of the Handle, and a later open
-//     that takes the number again
+// door through the borrow gives ebadf.
+//
+// The rule view-escape refuses a borrow of a frame that outlives its Handle at
+// compile time.  The fixture neg_os_handle_ref_kept_by_a_helper_past_its_end
+// holds a table that keeps such a borrow.  So the first case keeps a ref by
+// value of a socket (share_socket of fixy/os/Socket.h), which holds the stamp
+// and is no borrow of a frame.  The rule does not follow such a ref, as it does
+// not follow a number that crosses a C ABI or a channel.  A later open of a file
+// takes the number again.  The rule also refuses a read of a borrow after an
+// assignment of its Handle, so these cases read it in an opt-out region of the
+// class PROBE:
 //   - a move assignment over the Handle of the borrow
 //   - the end of a Box that holds the Handle
 //   - a close of the Handle and a new open into the same Handle, which takes
@@ -22,6 +28,7 @@
 #include <fixy/os/Fd.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
+#include <fixy/os/Socket.h>
 #include <foundation/Quarantine.h>
 #include <foundation/os/OpenFlags.h>
 
@@ -41,14 +48,8 @@ using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effe
                                                     eff::Effect::Block, eff::Effect::Nondet>>;
 
 using FileRef = fs::FileRef<fs::temporary_file_rights>;
-
-// A table that keeps a borrow.  A helper stores the borrow, so the store of
-// the borrow of a local Handle is not in the frame of that Handle.
-struct KeptBorrow {
-    fixy::Option<FileRef> borrow{};
-};
-
-void keep(KeptBorrow& kept, FileRef borrow) noexcept { kept.borrow = fixy::some(borrow); }
+using TcpSocket = fixy::net::SocketHandle<fixy::net::socket_kind::TcpStream>;
+using SharedTcp = fixy::net::ForeignSocketRef<fixy::net::socket_kind::TcpStream, fixy::net::socket_rights>;
 
 [[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
     return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
@@ -60,6 +61,13 @@ void keep(KeptBorrow& kept, FileRef borrow) noexcept { kept.borrow = fixy::some(
     return fs::mint_temporary_file_at(ctx, directory.ref())
         .match([](fixy::Linear<fs::TemporaryFile> opened) -> fs::TemporaryFile { return std::move(opened).consume(); },
                [](Errno) -> fs::TemporaryFile { return fs::TemporaryFile{}; });
+}
+
+// A TCP socket, or an empty handle when the open failed.
+[[nodiscard]] TcpSocket tcp_socket(IoBlockCtx const& ctx) {
+    return fixy::net::mint_socket<fixy::net::socket_kind::TcpStream>(ctx).match(
+        [](fixy::Linear<TcpSocket> opened) -> TcpSocket { return std::move(opened).consume(); },
+        [](Errno) -> TcpSocket { return TcpSocket{}; });
 }
 
 // True when result holds the error expected.
@@ -98,26 +106,30 @@ template <typename T>
     return 0;
 }
 
-// A copy of the borrow that a helper keeps outlives its Handle.  A later open
-// takes the number of the closed descriptor, and the copy writes no byte into
-// the later file.
-[[nodiscard]] int kept_copy_refuses(IoBlockCtx const& ctx, fs::DirectoryHandle const& directory) {
+// A ref by value of a socket that a table keeps outlives the Handle of the
+// socket.  The close of the Handle advances the generation of the number, so
+// the ref is not current after it.  The kernel gives the lowest free number to
+// the next open, so a later file takes the number of the socket.  Each door of
+// the ref gives ebadf and makes no call on the file, where a call gives enotsock.
+[[nodiscard]] int kept_ref_refuses(IoBlockCtx const& ctx, fs::DirectoryHandle const& directory) {
     fixy::TextView const route{"the end of its Handle"};
-    KeptBorrow kept{};
+    SharedTcp kept{};
     {
-        fs::TemporaryFile const file = temporary_file(ctx, directory);
-        if (!file.is_open()) return answered(route, "nothing: the open of a file under /tmp failed");
-        keep(kept, file.ref());
+        TcpSocket const socket = tcp_socket(ctx);
+        if (!socket.is_open()) return answered(route, "nothing: the open of a socket failed");
+        kept = fixy::net::share_socket(socket.ref());
+        if (!kept.is_current()) return answered(route, "nothing: the ref of an open socket is not current");
     }
+    if (kept.is_current()) return answered(route, "is_current");
     fs::TemporaryFile const later = temporary_file(ctx, directory);
-    if (!later.is_open()) return answered(route, "nothing: the second open of a file under /tmp failed");
-    return kept.borrow.match(
-        [&ctx, &later, route](FileRef const stale) -> int {
-            if (int const rc = refuses_each_door(ctx, stale, route); rc != 0) return rc;
-            if (size_of(ctx, later) != 0) return answered(route, "write_full into the file that took the number");
-            return 0;
-        },
-        [route]() -> int { return answered(route, "nothing: no borrow was kept"); });
+    if (!later.is_open()) return answered(route, "nothing: the open of a file under /tmp failed");
+    if (!refuses_with(fixy::net::set_tcp_congestion(ctx, kept, "reno"), Errno::ebadf)) {
+        return answered(route, "set_tcp_congestion on the file that took the number");
+    }
+    if (!refuses_with(fixy::net::read_tcp_congestion(ctx, kept), Errno::ebadf)) {
+        return answered(route, "read_tcp_congestion on the file that took the number");
+    }
+    return 0;
 }
 
 // A move assignment closes the descriptor of the borrow and gives the Handle
@@ -233,7 +245,7 @@ int main() {
         return 1;
     }
     fs::DirectoryHandle const directory = std::move(opened).expect("/tmp opened");
-    if (int const rc = kept_copy_refuses(ctx, directory); rc != 0) return rc;
+    if (int const rc = kept_ref_refuses(ctx, directory); rc != 0) return rc;
     if (int const rc = move_assignment_refuses(ctx, directory); rc != 0) return rc;
     if (int const rc = box_end_refuses(ctx, directory); rc != 0) return rc;
     if (int const rc = reused_number_refuses(ctx, directory); rc != 0) return rc;

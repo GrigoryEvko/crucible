@@ -7514,9 +7514,10 @@ fixy_test(test_fs_beneath)
 fixy_test(test_os_moved_from_owner)
 
 # A borrow of a descriptor fails closed after its Handle closes the
-# descriptor: a kept copy, a move assignment, the end of a Box and a number
-# that a later open takes again.  A borrow from before a move stays open, and
-# the door of an open refuses a number past the slots of the generations.
+# descriptor: a ref by value of a socket that a table keeps, a move
+# assignment, the end of a Box and a number that a later open takes again.  A
+# borrow from before a move stays open, and the door of an open refuses a
+# number past the slots of the generations.
 fixy_test(test_os_handle_generation)
 
 # The borrow of a descriptor holds the number by value and states refers{},
@@ -7528,6 +7529,12 @@ fixy_neg_compile_test(neg_os_handle_ref_of_local
 fixy_neg_compile_test(neg_os_handle_ref_stored_from_local
   "neg_os_handle_ref_stored_from_local\\.cpp:19:[0-9]+: error: this function stores a borrow of the local owner into the parameter kept"
   "and the borrowed object ends with the frame of the function")
+# A helper that stores the borrow of a Handle in a table gives the table a loan
+# of the Handle, so the rule refuses a read of the table after the end of the
+# Handle.
+fixy_neg_compile_test(neg_os_handle_ref_kept_by_a_helper_past_its_end
+  "neg_os_handle_ref_kept_by_a_helper_past_its_end\\.cpp:28:[0-9]+: error: this use reads a borrow of file in kept"
+  "after the end of the scope of file")
 # The Handle owns its descriptor by its number (owns_by_number{}), and the
 # borrow refers to it by the number (refers_by_number{}), so the rule refuses a
 # read of the borrow after the Handle gives the number up: a move assignment
