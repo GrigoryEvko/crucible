@@ -76,8 +76,10 @@
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/NoObject.h>
+#include <foundation/Linear.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
@@ -227,29 +229,38 @@ concept LibraryScopeResult =
         && ::foundation::core::ChoicePayload<std::remove_cv_t<Given>>);
 
 // The body of with_library: it takes the Library of the scope by a const
-// reference with no throw, its result leaves the scope, and it stores no
-// borrow outside the scope (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h).  A function of the library can give the
-// address of a text or a table in the memory of the library, and the last
-// close unmaps that memory, so such an address in a capture would name
-// unmapped memory after the scope.
+// reference with no throw, its result leaves the scope, and it passes the two
+// gates of a body (FrameGates of foundation/core/DoorGates.h).  The door calls
+// the body one time with no consume, and a refused load calls none, so the
+// body holds no linear value by value.  It stores no borrow outside the
+// scope: a function of the library can give the address of a text or a table
+// in the memory of the library, and the last close unmaps that memory, so
+// such an address in a capture would name unmapped memory after the scope.
 template <class Body, class Brand>
 concept LibraryScopeBody = std::is_nothrow_invocable_v<Body&&, Library<Brand> const&>
                         && LibraryScopeResult<std::invoke_result_t<Body&&, Library<Brand> const&>, Brand>
-                        && ::foundation::core::StoresNoBorrowOutside<Body>;
+                        && ::foundation::core::FrameGates<Body>;
 
-// A body whose result does not leave the scope: the refused twin of the door
-// binds to it.
+// A body that holds a linear value by value: the linear twin of the door binds
+// to it (LinearBody of foundation/core/DoorGates.h).
 template <class Body, class Brand>
-concept RefusedLibraryScopeBody = std::is_nothrow_invocable_v<Body&&, Library<Brand> const&>
-                               && (!LibraryScopeResult<std::invoke_result_t<Body&&, Library<Brand> const&>, Brand>);
+concept LinearLibraryScopeBody =
+    ::foundation::core::LinearBody<Body> && std::is_nothrow_invocable_v<Body&&, Library<Brand> const&>;
+
+// A body that holds no linear value and whose result does not leave the
+// scope: the refused twin of the door binds to it.
+template <class Body, class Brand>
+concept RefusedLibraryScopeBody =
+    std::is_nothrow_invocable_v<Body&&, Library<Brand> const&> && ::foundation::linear::HoldsNoLinearValue<Body>
+    && (!LibraryScopeResult<std::invoke_result_t<Body&&, Library<Brand> const&>, Brand>);
 
 // A body whose result leaves the scope and that stores a borrow outside the
-// scope: the store twin of the door binds to it.
+// scope: the store twin of the door binds to it (StoringBody of
+// foundation/core/DoorGates.h).
 template <class Body, class Brand>
 concept StoringLibraryScopeBody = std::is_nothrow_invocable_v<Body&&, Library<Brand> const&>
                                && LibraryScopeResult<std::invoke_result_t<Body&&, Library<Brand> const&>, Brand>
-                               && (!::foundation::core::StoresNoBorrowOutside<Body>);
+                               && ::foundation::core::StoringBody<Body>;
 
 // The scope door of a library.  LoaderDoor names it as a friend, and this
 // header defines it after the door.
@@ -385,6 +396,15 @@ template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Bod
 void with_library(Ctx const& ctx, ::foundation::core::CText path,
                   ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic,
                   Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// A body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason.
+template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && CtxFitsLibraryLoad<Ctx> && LinearLibraryScopeBody<Body, Fresh>
+void with_library(Ctx const& ctx, ::foundation::core::CText path,
+                  ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic,
+                  Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // The function name of the library, as a LibraryFunction of the signature of
 // its declaration (the loader door).  The signature is a function type with
