@@ -8915,6 +8915,11 @@ fixy_neg_compile_test(neg_spawn_mint_parallel_for_ctx_refuses_row
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_not_copyable
   "no matching function for call to .mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 2>\\(.*MoveOnlyBody\\)"
   "required for the satisfaction of .CtxFitsParallelFor<N, Ctx, T, Whole, Brand, Body, Inputs \\.\\.\\.>. \\[with N = 2")
+# A body that holds a token by value: the linear twin of the door refuses it
+# at the call with its reason, also with one shard, where no copy refuses it.
+fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_holds_a_linear_value
+  "use of deleted function .void fixy::spawn::mint_parallel_for\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 
 # The door of a test gives the worker threads options, so its second
 # context must own Test and its first context must own Bg.

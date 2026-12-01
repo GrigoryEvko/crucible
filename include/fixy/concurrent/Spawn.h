@@ -150,6 +150,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
@@ -675,11 +676,20 @@ public:
 // its elements in place of the ViewMut (shard_run_t).  After the place, the
 // body takes the run of each input of reads() (read_run_t).
 template <std::size_t N, typename Ctx, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
-concept CtxFitsParallelFor = (N > 0) && eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
-                          && perm::CtxAdmitsPermission<Whole, Ctx> && (ReadInputBeside<Inputs, Whole> && ...)
-                          && std::is_nothrow_invocable_v<Body&, shard_run_t<T, ::fixy::Slice<Whole, 0, N>>,
-                                                         ShardPlace<N>, read_run_t<Inputs> const&...>
-                          && (N == 1 || std::is_copy_constructible_v<Body>);
+concept ParallelForCall = (N > 0) && eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
+                       && perm::CtxAdmitsPermission<Whole, Ctx> && (ReadInputBeside<Inputs, Whole> && ...)
+                       && std::is_nothrow_invocable_v<Body&, shard_run_t<T, ::fixy::Slice<Whole, 0, N>>, ShardPlace<N>,
+                                                      read_run_t<Inputs> const&...>;
+
+// The gate of mint_parallel_for: the call above, and a body that holds no
+// linear value by value (HoldsNoLinearValue of foundation/Linear.h), because
+// each worker calls its copy of the body for each of its shards with no
+// consume.  Each worker copies the body when the loop has more than one
+// shard.
+template <std::size_t N, typename Ctx, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
+concept CtxFitsParallelFor =
+    ParallelForCall<N, Ctx, T, Whole, Brand, Body, Inputs...> && ::foundation::linear::HoldsNoLinearValue<Body>
+    && (N == 1 || std::is_copy_constructible_v<Body>);
 
 // The gate of the door of a test (design note 5).  The context passes the
 // gate of mint_parallel_for.  The second context owns Test, which only the
@@ -999,5 +1009,24 @@ mint_parallel_for_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fix
     static_cast<void>(test);
     return ParallelForRunner::run_<Coupling, N>(ctx, budget, std::move(region), inputs, body, options);
 }
+
+// A body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename T, typename Whole, typename Brand,
+          typename... Inputs, typename Body>
+    requires ParallelForCall<N, Ctx, T, Whole, Brand, Body, Inputs...> && ::foundation::core::LinearBody<Body>
+void mint_parallel_for(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget,
+                       ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs,
+                       Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// The same, for the door of a test.
+template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename TestCtx, typename T, typename Whole,
+          typename Brand, typename... Inputs, typename Body>
+    requires ParallelForCall<N, Ctx, T, Whole, Brand, Body, Inputs...>
+              && eff::CtxOwnsCapability<TestCtx, eff::Effect::Test> && ::foundation::core::LinearBody<Body>
+void mint_parallel_for_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
+                                           ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs,
+                                           Body body, ::fixy::thread::ThreadOptions const& options) =
+    delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace fixy::spawn
