@@ -952,6 +952,18 @@ template <class Left, std::size_t Rank, class Right, std::size_t RightExtent>
         .meets(detail::ByteRange{detail::BaseLayerRead{}, first_of_(detail::BaseLayerRead{}, right), right.size()});
 }
 
+// True when the elements of two strided views share a byte, for each two
+// element types and each two ranks, with the bytes of each view counted as
+// the form above counts them.  A view of no element shares no byte.  The two
+// views can swap.  O(rank).
+template <class Left, std::size_t LeftRank, class Right, std::size_t RightRank>
+[[nodiscard]] bool shares_bytes(StridedView<Left, LeftRank> const& left,
+                                StridedView<Right, RightRank> const& right) noexcept {
+    if (left.count() == 0 || right.count() == 0) return false;
+    return detail::strided_bytes_of_(detail::strided_first_of_(left), detail::strided_lanes_of_(left))
+        .meets(detail::strided_bytes_of_(detail::strided_first_of_(right), detail::strided_lanes_of_(right)));
+}
+
 // ── The door ────────────────────────────────────────────────────────────
 
 // The view of the elements of run with the sizes and the strides, with the

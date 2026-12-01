@@ -148,25 +148,6 @@ enum class ProductError : std::uint8_t {
 
 namespace detail {
 
-// True when the address ranges of the elements of two views that hold an
-// element touch.  O(rank).
-template <class T, std::size_t Rank, class U, std::size_t OtherRank>
-[[nodiscard]] bool shares_elements_(StridedView<T, Rank> const& first,
-                                    StridedView<U, OtherRank> const& second) noexcept {
-    if (first.count() == 0 || second.count() == 0) return false;
-    auto const range_end = [](auto const& view, std::uintptr_t low) noexcept {
-        auto const& lanes = strided_lanes_of_(view);
-        std::size_t span = 0;
-        for (std::size_t axis = 0; axis < lanes.rank(); ++axis) {
-            span += (lanes.sizes[axis] - 1) * lanes.strides[axis];
-        }
-        return low + (span + 1) * sizeof(typename std::remove_cvref_t<decltype(view)>::element_type);
-    };
-    std::uintptr_t const first_low = __builtin_bit_cast(std::uintptr_t, strided_first_of_(first));
-    std::uintptr_t const second_low = __builtin_bit_cast(std::uintptr_t, strided_first_of_(second));
-    return first_low < range_end(second, second_low) && second_low < range_end(first, first_low);
-}
-
 // The leaves of a scalar tree of products: leaf i is
 // left[i * left_step] * right[i * right_step].
 template <class T>
@@ -365,7 +346,7 @@ template <class T, int Lanes>
         return err(ProductError::ShapeMismatch);
     }
     if (rows == 0 || columns == 0) return Unit{};
-    if (depth != 0 && (shares_elements_(out, left) || shares_elements_(out, right))) {
+    if (depth != 0 && (::foundation::core::shares_bytes(out, left) || ::foundation::core::shares_bytes(out, right))) {
         return err(ProductError::OutputOverlapsInput);
     }
     T* const target = strided_first_of_(out);
@@ -427,7 +408,7 @@ template <class T, int Lanes>
     std::size_t const count = run_lanes.sizes[0];
     if (run_lanes.sizes[1] != outputs) return err(ProductError::ShapeMismatch);
     if (outputs == 0) return Unit{};
-    if (count != 0 && shares_elements_(out, runs)) return err(ProductError::OutputOverlapsInput);
+    if (count != 0 && ::foundation::core::shares_bytes(out, runs)) return err(ProductError::OutputOverlapsInput);
     T* const target = strided_first_of_(out);
     std::size_t const out_step = out_lanes.strides[0];
     if (count == 0) {

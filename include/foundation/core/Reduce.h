@@ -476,18 +476,21 @@ template <class T>
 }
 
 // True when a run and the sums of count elements each share an element and
-// do not start at one address.  The test compares the two address ranges as
-// integers, as offset_of of Region.h does, so two runs of different objects
-// make no undefined compare of pointers.  Complexity: O(1).
+// do not start at one address.  With b the bytes of count elements, the runs
+// share a byte at a shift exactly when the difference d of their first
+// addresses lies in [-(b - 1), b - 1] and is not zero.  The test adds b - 1 to
+// d as an unsigned word, so the range is one compare, and the start is one
+// more, in place of a compare of each end of each run.  The words are the
+// addresses as integers, as
+// ByteRange of Region.h reads them, so two runs of different objects make no
+// undefined compare of pointers.  The door of a View bounds its bytes by
+// __PTRDIFF_MAX__, so 2 * b does not wrap.  Complexity: O(1).
 template <class T>
 [[nodiscard]] bool is_partial_overlap_(T const* run, T const* sums, std::size_t count) noexcept {
-    std::uintptr_t const run_start = __builtin_bit_cast(std::uintptr_t, run);
-    std::uintptr_t const sums_start = __builtin_bit_cast(std::uintptr_t, sums);
-    // The door of a View bounds its bytes by __PTRDIFF_MAX__, and an object
-    // ends below the top of the address space, so no sum overflows.
     std::uintptr_t const bytes = count * sizeof(T);
-    if (run_start == sums_start) return false;
-    return run_start < sums_start + bytes && sums_start < run_start + bytes;
+    std::uintptr_t const reach =
+        __builtin_bit_cast(std::uintptr_t, run) - __builtin_bit_cast(std::uintptr_t, sums) + (bytes - 1);
+    return count != 0 && reach < 2 * bytes - 1 && reach != bytes - 1;
 }
 
 }  // namespace detail
