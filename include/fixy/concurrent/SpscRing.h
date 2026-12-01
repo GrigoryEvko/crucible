@@ -133,28 +133,13 @@ public:
     // same slot while both are in flight, and the non-atomic cell write
     // races with nothing.  The cached tail is at most the tail, so the
     // test on the cached tail implies the test on the tail (the caches).
-    [[nodiscard, gnu::hot]] bool try_push(const T& item) noexcept {
-        const std::uint64_t h = own_head_.get();
-        if (h - cached_tail_.get() >= Capacity) [[unlikely]] {
-            if (free_after_tail_load_() == 0) return false;
-        }
-        buffer_[h & MASK] = item;
-        head_.advance_sole_writer_from(prove_head_writer_(), h, h + 1);
-        own_head_.advance(h + 1);
-        return true;
-    }
+    [[nodiscard, gnu::hot]] bool try_push(const T& item) noexcept { return push_<IndexPublish::checked>(item); }
 
     // The push of the one producer that the proof names (the proven form).
     [[nodiscard]] CRUCIBLE_HOT bool try_push_proven(producer_proof const& /*proof*/, const T& item) noexcept
         requires(!std::is_void_v<Owner>)
     {
-        const std::uint64_t h = own_head_.get();
-        if (h - cached_tail_.get() >= Capacity) [[unlikely]] {
-            if (free_after_tail_load_() == 0) return false;
-        }
-        buffer_[h & MASK] = item;
-        head_.advance_sole_writer_by_proof(prove_head_writer_(), own_head_, h + 1);
-        return true;
+        return push_<IndexPublish::proven>(item);
     }
 
     // The oldest item, or no value when the ring is empty.  The cached head
@@ -162,6 +147,11 @@ public:
     // behind the tail reads the head again.  The acquire load that gave the
     // cached head synchronizes with the release of the producer that
     // published the cell, so the cell read below sees the item.
+    //
+    // The two pops state their bodies, and no shared body.  A shared body that
+    // gives the Option makes GCC build the Option at the join of its returns:
+    // in the Release code at -march=x86-64-v3 the checked pop of a ring of int
+    // took 57 instructions in place of 53.
     [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop() noexcept {
         const std::uint64_t t = own_tail_.get();
         if (cached_head_.get() <= t) [[unlikely]] {
@@ -194,7 +184,7 @@ public:
     // 1 publishes at each pop, as try_pop does.
     template <std::size_t Interval>
     [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop_deferred() noexcept {
-        return pop_deferred_<Interval, TailPublish::checked>();
+        return pop_deferred_<Interval, IndexPublish::checked>();
     }
 
     // The deferred pop of the one consumer that the proof names (the proven
@@ -204,20 +194,20 @@ public:
     try_pop_deferred_proven(consumer_proof const& /*proof*/) noexcept
         requires(!std::is_void_v<Owner>)
     {
-        return pop_deferred_<Interval, TailPublish::proven>();
+        return pop_deferred_<Interval, IndexPublish::proven>();
     }
 
     // Publishes the copy of the tail, when a deferred pop moved it since the
     // last publish (the deferred tail).  The producer then sees each cell that
     // the consumer freed.  Only the consumer calls it.
-    void publish_tail() noexcept { publish_deferred_<TailPublish::checked>(); }
+    void publish_tail() noexcept { publish_deferred_<IndexPublish::checked>(); }
 
     // The publish of the tail of the one consumer that the proof names (the
     // proven form and the deferred tail).
     void publish_tail_proven(consumer_proof const& /*proof*/) noexcept
         requires(!std::is_void_v<Owner>)
     {
-        publish_deferred_<TailPublish::proven>();
+        publish_deferred_<IndexPublish::proven>();
     }
 
     // True when a deferred pop moved the copy of the tail since its last
@@ -331,18 +321,38 @@ private:
 
     [[nodiscard]] static constexpr tail_writer_ prove_tail_writer_() noexcept { return {}; }
 
-    // How a deferred publish stores the tail: checked against the published
-    // tail, or from the copy alone, after the proof of the consumer (the
-    // deferred tail).
-    enum class TailPublish : unsigned char {
+    // How a door publishes the index of its side: checked against the
+    // published index, or from the copy alone, after the proof of the side
+    // (the proven form).  The two pushes, the two deferred pops and the two
+    // publishes of the tail each call one body with their form.
+    enum class IndexPublish : unsigned char {
         checked = 0,
         proven = 1,
     };
 
+    // The body of the two pushes (the proven form).  It always inlines, so
+    // each door keeps the code of its own body: the proven door inlines into
+    // its caller, and the checked door is the one place of its body.
+    template <IndexPublish Publish>
+    [[nodiscard, gnu::always_inline]] bool push_(const T& item) noexcept {
+        const std::uint64_t h = own_head_.get();
+        if (h - cached_tail_.get() >= Capacity) [[unlikely]] {
+            if (free_after_tail_load_() == 0) return false;
+        }
+        buffer_[h & MASK] = item;
+        if constexpr (Publish == IndexPublish::proven) {
+            head_.advance_sole_writer_by_proof(prove_head_writer_(), own_head_, h + 1);
+        } else {
+            head_.advance_sole_writer_from(prove_head_writer_(), h, h + 1);
+            own_head_.advance(h + 1);
+        }
+        return true;
+    }
+
     // Stores the tail from the copy minus the count of the deferred pops.
-    template <TailPublish Publish>
+    template <IndexPublish Publish>
     [[gnu::always_inline]] void store_tail_(std::uint64_t published, std::uint64_t tail) noexcept {
-        if constexpr (Publish == TailPublish::proven) {
+        if constexpr (Publish == IndexPublish::proven) {
             tail_.advance_sole_writer_by_proof_from(prove_tail_writer_(), published, tail);
         } else {
             tail_.advance_sole_writer_from(prove_tail_writer_(), published, tail);
@@ -350,7 +360,7 @@ private:
     }
 
     // The body of the two deferred pops (the deferred tail).
-    template <std::size_t Interval, TailPublish Publish>
+    template <std::size_t Interval, IndexPublish Publish>
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_deferred_() noexcept {
         static_assert(Interval > 0 && Interval <= Capacity,
                       "fixy::concurrent::SpscRing::try_pop_deferred: the interval of the publish is at least one pop "
@@ -373,7 +383,7 @@ private:
     }
 
     // The body of the two publishes of the tail (the deferred tail).
-    template <TailPublish Publish>
+    template <IndexPublish Publish>
     [[gnu::always_inline]] void publish_deferred_() noexcept {
         if (deferred_pops_ == 0) return;
         const std::uint64_t t = own_tail_.get();
