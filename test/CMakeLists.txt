@@ -3077,6 +3077,16 @@ crucible_neg_compile_test(neg_nic_config_mint_hot_fg_ctx
 #     a context whose row holds no Init.
 #   * neg_sriov_vf_handle_forged: a handle is built only from a declared
 #     plan, so its constructor from a parent and an index is private.
+#   * neg_sriov_foreign_tag: a plan under the public source tag is no
+#     declared plan.
+#   * neg_sriov_key_outside_mint: only the door of the mint writes the key of
+#     the tag of a plan.
+crucible_neg_compile_test(neg_sriov_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::SrIov>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cog::sriov::declared::SrIov>. requested")
+crucible_neg_compile_test(neg_sriov_key_outside_mint
+  ".constexpr crucible::cog::sriov::detail::SrIovKey::SrIovKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_sriov_raw_plan_enable
     "no matching function for call to .enable\\(crucible::cog::sriov::SrIovPlan&, HandleRun&\\)"
     "cannot convert .plan. \\(type .crucible::cog::sriov::SrIovPlan.\\) to type .crucible::cog::sriov::DeclaredSrIovPlan.")

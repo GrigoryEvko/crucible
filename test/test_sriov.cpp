@@ -286,7 +286,9 @@ void test_enumerator_names() {
 int main() {
     static_assert(sizeof(sriov::VfMacAddress) == sizeof(sriov::MacAddress));
     static_assert(sizeof(sriov::DeclaredSrIovPlan) == sizeof(sriov::SrIovPlan));
-    static_assert(std::same_as<sriov::DeclaredSrIovPlan::tag_type, ::fixy::tags::source::SrIov>);
+    static_assert(std::same_as<sriov::DeclaredSrIovPlan::tag_type, sriov::declared::SrIov>);
+    static_assert(::fixy::KeyedTag<sriov::declared::SrIov>);
+    static_assert(std::same_as<sriov::DeclaredVfConfig::tag_type, ::fixy::tags::source::SrIov>);
     static_assert(sriov::CtxFitsSrIovMint<eff::ColdInitCtx>);
     static_assert(!sriov::CtxFitsSrIovMint<eff::BgDrainCtx>);
     static_assert(!sriov::CtxFitsSrIovMint<eff::HotFgCtx>);

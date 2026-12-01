@@ -121,8 +121,45 @@ struct SrIovPlan {
     bool allow_privileged_apply = false;
 };
 
+// Each field of a VfConfig is refined, so declare_vf_config admits each
+// config, and its public source tag forges nothing.
 using DeclaredVfConfig = ::fixy::Tagged<VfConfig, ::fixy::tags::source::SrIov>;
-using DeclaredSrIovPlan = ::fixy::Tagged<SrIovPlan, ::fixy::tags::source::SrIov>;
+
+namespace detail {
+
+class SrIovDoor;
+
+// The key of the tag of a declared plan.  It has no public constructor, no
+// copy and no move, and its one friend is the door of the mint of a plan.  So
+// only that door writes it, as a prvalue at the keyed retag.
+class SrIovKey {
+    constexpr SrIovKey() noexcept = default;
+    friend class SrIovDoor;
+
+public:
+    SrIovKey(SrIovKey const&) = delete("only the door of the mint of a plan writes the key, at the retag");
+    SrIovKey(SrIovKey&&) = delete("only the door of the mint of a plan writes the key, at the retag");
+    SrIovKey& operator=(SrIovKey const&) = delete("a key holds no value to assign");
+    SrIovKey& operator=(SrIovKey&&) = delete("a key holds no value to assign");
+    ~SrIovKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a plan that mint_sriov_plan checked: a keyed tag (fixy/Tagged.h),
+// earned from the source tag of SR-IOV.  Only the door of that mint writes its
+// key, so no file tags a plan of a zero cog, of a port with no SR-IOV, or of
+// an empty interface name.
+struct SrIov {
+    using retag_key = detail::SrIovKey;
+    using earned_from = ::fixy::tags::source::SrIov;
+};
+
+}  // namespace declared
+
+using DeclaredSrIovPlan = ::fixy::Tagged<SrIovPlan, declared::SrIov>;
 
 // The two salts keep the upper and the lower half of a derived identity
 // apart, so a virtual function never shares a half with its parent.
@@ -250,7 +287,33 @@ template <class Ctx>
     requires CtxFitsSrIovMint<Ctx>
 [[nodiscard]] constexpr ::fixy::Result<DeclaredSrIovPlan, SrIovError>
 mint_sriov_plan(Ctx const&, CogIdentity physical, NicPortTargetCaps caps, cntp::NicInterfaceName interface,
-                VfCount num_vfs, VfConfig default_vf = {}, bool allow_privileged_apply = false) noexcept {
+                VfCount num_vfs, VfConfig default_vf = {}, bool allow_privileged_apply = false) noexcept;
+
+namespace detail {
+
+// The door of the mint of a plan: the one class that writes the key of
+// declared::SrIov.  Its one member is private, and the mint is its friend.
+// O(1): the retag moves the plan.
+class SrIovDoor {
+    [[nodiscard]] static constexpr DeclaredSrIovPlan declare_(SrIovPlan plan) noexcept {
+        return ::fixy::retag<declared::SrIov>(::fixy::mint_tagged<::fixy::tags::source::SrIov>(plan), SrIovKey{});
+    }
+
+    template <class Ctx>
+        requires CtxFitsSrIovMint<Ctx>
+    friend constexpr ::fixy::Result<DeclaredSrIovPlan, SrIovError>
+    crucible::cog::sriov::mint_sriov_plan(Ctx const&, CogIdentity physical, NicPortTargetCaps caps,
+                                          cntp::NicInterfaceName interface, VfCount num_vfs, VfConfig default_vf,
+                                          bool allow_privileged_apply) noexcept;
+};
+
+}  // namespace detail
+
+template <class Ctx>
+    requires CtxFitsSrIovMint<Ctx>
+[[nodiscard]] constexpr ::fixy::Result<DeclaredSrIovPlan, SrIovError>
+mint_sriov_plan(Ctx const&, CogIdentity physical, NicPortTargetCaps caps, cntp::NicInterfaceName interface,
+                VfCount num_vfs, VfConfig default_vf, bool allow_privileged_apply) noexcept {
     SrIovPlan plan{
         .physical = physical,
         .interface = interface,
@@ -259,7 +322,7 @@ mint_sriov_plan(Ctx const&, CogIdentity physical, NicPortTargetCaps caps, cntp::
         .allow_privileged_apply = allow_privileged_apply,
     };
     CRUCIBLE_TRY(_, validate_plan(plan, caps));
-    return ::fixy::mint_tagged<::fixy::tags::source::SrIov>(plan);
+    return detail::SrIovDoor::declare_(plan);
 }
 
 // Every field of a VfConfig is refined, so the refinements are the whole
