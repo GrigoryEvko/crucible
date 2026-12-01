@@ -69,6 +69,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/KeyedMint.h>
 
@@ -82,19 +83,20 @@
 namespace fixy {
 
 // The body of a door of a ring of Unkeyed: it takes the element, its result
-// holds no borrow, it holds no linear value by value, and it stores no
-// borrow of the element outside the door (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h).  A later claim reuses each slot, so a
-// borrow that a body kept would name a later element.
+// holds no borrow, and it passes the gates of a body (FrameGates of
+// foundation/core/DoorGates.h): it holds no linear value by value, and it
+// stores no borrow of the element outside the door.  A later claim reuses
+// each slot, so a borrow that a body kept would name a later element.
 template <class Body, class Element>
 concept CyclicBody =
     std::is_invocable_v<Body&&, Element&> && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Element&>>
-    && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>;
+    && ::foundation::core::FrameGates<Body>;
 
 // A body of a door of a ring of Unkeyed whose result holds no borrow and that
-// holds a linear value by value: the linear twin of the door binds to it.
+// holds a linear value by value (LinearBody of foundation/core/DoorGates.h):
+// the linear twin of the door binds to it.
 template <class Body, class Element>
-concept CyclicLinearBody = (!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, Element&>
+concept CyclicLinearBody = ::foundation::core::LinearBody<Body> && std::is_invocable_v<Body&&, Element&>
                         && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Element&>>;
 
 // A body of a door of a ring of Unkeyed whose result holds no borrow, that
