@@ -36,6 +36,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
@@ -705,15 +706,15 @@ template <class Back, class Kind, ::fixy::os::RightSet Rights, class Brand>
 
 }  // namespace detail
 
-// A body of a frame of halves (halves of a stream): it takes the two halves
-// with no throw, holds no linear value by value, and stores no borrow outside
-// the frame.  The door reads the shape of the Record that the body gives back
-// in a static_assert, so a wrong shape gives its reason.
+// A body of a frame of halves (halves of a stream): it passes the gates of a
+// body (FrameGates of foundation/core/DoorGates.h), so it holds no linear
+// value by value and stores no borrow outside the frame, and it takes the two
+// halves with no throw.  The door reads the shape of the Record that the body
+// gives back in a static_assert, so a wrong shape gives its reason.
 template <class Body, class Kind, ::fixy::os::RightSet Rights, class Brand>
-concept StreamHalvesBody =
-    ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
-    && std::is_nothrow_invocable_v<Body&&, StreamReadHalf<Kind, Rights, Brand>&&,
-                                   StreamWriteHalf<Kind, Rights, Brand>&&>;
+concept StreamHalvesBody = ::foundation::core::FrameGates<Body>
+                        && std::is_nothrow_invocable_v<Body&&, StreamReadHalf<Kind, Rights, Brand>&&,
+                                                       StreamWriteHalf<Kind, Rights, Brand>&&>;
 
 // The frame of the two halves of a stream socket (halves of a stream).
 // Declared here and defined below SocketDoor, because SocketDoor names it as
@@ -931,10 +932,9 @@ template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExec
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (StreamHalvesBody).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Body>
-    requires(sizeof...(Refused) == 0
-             && CtxFitsStreamHalves<Ctx, Kind, Rights> && !::foundation::linear::HoldsNoLinearValue<Body>)
+    requires(sizeof...(Refused) == 0 && CtxFitsStreamHalves<Ctx, Kind, Rights> && ::foundation::core::LinearBody<Body>)
 void with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket,
                         Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
