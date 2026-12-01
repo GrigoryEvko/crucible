@@ -863,6 +863,64 @@ concept BuiltBesideItsSlot = std::is_trivially_move_constructible_v<T> && sizeof
 template <class Array, class... Args>
 concept ArgumentsReachNoArrayPart = (detail::is_clear_argument_(^^Args, std::meta::dealias(^^Array)) && ...);
 
+namespace detail {
+
+// True when a value of the holder holds a part of the type by value, at each
+// depth: a base, a data member, or an element of a data member that is an
+// array.  A reference member names a different object, so it is no part.  The
+// read is the one step of foundation/reflect/TypeComponents.h, which also
+// reads a private member and a member of a leaf type.  Complexity: O(parts),
+// at compile time only.
+[[nodiscard]] consteval bool holds_part_type_(std::meta::info holder, std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    constexpr refl::SpecializationRead read = refl::SpecializationRead::Instantiating;
+    for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{holder, true}, read)) {
+        if (part.was_reference) continue;
+        std::meta::info const inner = refl::bare_type(std::meta::remove_all_extents(part.type));
+        if (inner == type || holds_part_type_(inner, type)) return true;
+    }
+    return false;
+}
+
+// The kept answer of holds_part_type_ for one element type and one type.
+template <class Element, class Part>
+inline constexpr bool holds_part_type_v = holds_part_type_(^^Element, std::meta::dealias(^^Part));
+
+}  // namespace detail
+
+// An argument of build_at that the door reads into a value of its frame before
+// it builds the element in its slot.  The element takes its slot while the
+// function runs (no BuiltBesideItsSlot), the argument comes by a const
+// reference, and the element holds a part of its type by value.  So the
+// argument can name a part of the old element, such as array.at(index).value,
+// and the function would read it after the new element took its storage.
+template <class Element, class Arg>
+concept ReadBeforeBuild = !BuiltBesideItsSlot<Element> && std::is_const_v<std::remove_reference_t<Arg>>
+                       && detail::holds_part_type_v<Element, std::remove_cvref_t<Arg>>;
+
+// Each argument that build_at reads into its frame (ReadBeforeBuild) copies as
+// its bytes, so the read runs no code.
+template <class Element, class... Args>
+concept ArgumentsReadBeforeBuild =
+    ((!ReadBeforeBuild<Element, Args> || std::is_trivially_copy_constructible_v<std::remove_cvref_t<Args>>) && ...);
+
+namespace detail {
+
+// The argument that build_at gives to its function: a copy in the frame of an
+// argument that the door reads before the build (ReadBeforeBuild), and the
+// argument itself otherwise.
+template <class Element, class Arg>
+[[nodiscard]] constexpr decltype(auto) read_before_build_(Arg&& arg) noexcept {
+    if constexpr (ReadBeforeBuild<Element, Arg>) {
+        std::remove_cvref_t<Arg> copy = arg;
+        return copy;
+    } else {
+        return static_cast<Arg&&>(arg);
+    }
+}
+
+}  // namespace detail
+
 // No argument of build_at that comes by value holds a linear value.  An
 // argument by an lvalue reference stays in the frame of the caller.
 template <class... Args>
@@ -1324,16 +1382,20 @@ public:
     // T has a trivial destructor.  An argument by value holds no linear value.
     //
     // An element of at most 16 bytes with a trivial move (BuiltBesideItsSlot) goes
-    // into the slot after fn returned, so a fn that reads the array by that route
-    // reads the old element.  A larger element, and one whose move is not trivial,
-    // can take the slot while fn runs.  A fn that reads the same element of a
-    // static array then reads a value with old parts and new parts.  The read stays
-    // in the storage of the array, and no element ends there, so the harm is a value
-    // and not memory.  Complexity: O(1), and the cost of fn.
+    // into the slot after fn returned, so fn reads each argument, and a part of the
+    // old element that an argument names, before the slot changes.  A larger
+    // element, and one whose move is not trivial, takes the slot while fn runs.  So
+    // the door reads each argument that comes by a const reference of the type of a
+    // part of the element, such as array.at(index).value, into a value of its frame
+    // first, and fn reads that value (ReadBeforeBuild).  An argument of such a type
+    // that does not copy as its bytes is refused.  A fn that reads the same element
+    // of a static array then reads a value with old parts and new parts.  The read
+    // stays in the storage of the array, and no element ends there, so the harm is a
+    // value and not memory.  Complexity: O(1), and the cost of fn.
     template <class Fn, class... Args>
         requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn>
               && ::foundation::linear::HoldsNoLinearValue<Fn> && ArgumentsReachNoArrayPart<FixedArray, Args...>
-              && ArgumentsHoldNoLinearValue<Args...>
+              && ArgumentsHoldNoLinearValue<Args...> && ArgumentsReadBeforeBuild<T, Args...>
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & noexcept {
         // GCC reads an array of one element at the end of a class as an array
         // of one byte, and its check of a placement new then refuses the
@@ -1344,7 +1406,11 @@ public:
             T made = fn(static_cast<Args&&>(args)...);
             ::new(slot) T(static_cast<T&&>(made));
         } else {
-            ::new(slot) T(fn(static_cast<Args&&>(args)...));
+            // Each copy of read_before_build_ exists before the call below
+            // starts, so the new element takes its slot after each read.
+            [slot, &fn]<class... Held>(Held&&... held) noexcept {
+                ::new(slot) T(fn(static_cast<Args&&>(held)...));
+            }(detail::read_before_build_<T, Args>(static_cast<Args&&>(args))...);
         }
     }
     template <class Fn, class... Args>
@@ -1365,6 +1431,14 @@ public:
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & = delete(
         "an argument of build_at holds a linear value, and the door gives it to one call that need not consume it: "
         "keep the linear value a local of the caller, and give the function a reference to it");
+    template <class Fn, class... Args>
+        requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn>
+                  && ArgumentsReachNoArrayPart<FixedArray, Args...> && ArgumentsHoldNoLinearValue<Args...>
+                  && (!ArgumentsReadBeforeBuild<T, Args...>)
+    void build_at(Index<N> index, Fn&& fn, Args&&... args) & = delete(
+        "an argument of build_at is a const reference of the type of a part of the element, so it can name a part of "
+        "the old element, and its copy is no copy of bytes: the element takes its slot while the function runs, so give "
+        "the function a copy of the value that it reads");
     template <class Fn, class... Args>
         requires MakesElementInPlace<Fn, T, Args...>
     void build_at(Index<N> index, Fn&& fn,

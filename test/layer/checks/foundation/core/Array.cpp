@@ -499,6 +499,38 @@ static_assert(!reaches_int<Unrelated*> && !reaches_int<HoldsLong&> && !reaches_i
 static_assert(!reaches_int<Holds<Ints>> && !reaches_int<Holds<long*>>);
 static_assert(BuildsAt<Ints&, GivesInt, int> && !BuildsAt<Ints&, GivesInt, int const&>);
 
+// The arguments that build_at reads into its frame before an element takes its
+// slot while the function runs: a const reference of the type of a part of the
+// element, at each depth.  An element built beside its slot reads none.
+struct WideRecord {
+    ThreeWords words{};
+    Unrelated inner{};
+};
+struct CopiedByCode {
+    CopiesByCode part{};
+    std::size_t first = 0;
+    std::size_t second = 0;
+};
+static_assert(ReadBeforeBuild<ThreeWords, std::size_t const&> && ReadBeforeBuild<ThreeWords, std::size_t const>);
+static_assert(ReadBeforeBuild<WideRecord, int const&> && ReadBeforeBuild<WideRecord, ThreeWords const&>);
+static_assert(ReadBeforeBuild<WideRecord, Unrelated const&> && ReadBeforeBuild<CopiedByCode, CopiesByCode const&>);
+static_assert(!ReadBeforeBuild<ThreeWords, std::size_t> && !ReadBeforeBuild<ThreeWords, std::size_t&>);
+static_assert(!ReadBeforeBuild<ThreeWords, int const&> && !ReadBeforeBuild<Slot, int const&>);
+static_assert(ArgumentsReadBeforeBuild<WideRecord, int const&, long const&, Unrelated const&>);
+static_assert(!ArgumentsReadBeforeBuild<CopiedByCode, int, CopiesByCode const&>);
+static_assert(ArgumentsReadBeforeBuild<CopiedByCode, CopiesByCode&> && ArgumentsReadBeforeBuild<Slot, Slot const&>);
+using MakesWide = decltype([](auto const& from) noexcept {
+    return WideRecord{.words = {}, .inner = {.seed = sizeof(from) > 0 ? 1 : 0}};
+});
+using MakesCopied = decltype([](auto const& from) noexcept {
+    CopiedByCode made{};
+    made.first = sizeof(from);
+    return made;
+});
+static_assert(BuildsAt<FixedArray<WideRecord, 2>&, MakesWide, int const&>);
+static_assert(BuildsAt<FixedArray<CopiedByCode, 2>&, MakesCopied, std::size_t const&>);
+static_assert(!BuildsAt<FixedArray<CopiedByCode, 2>&, MakesCopied, CopiesByCode const&>);
+
 // at takes an Index<N> or a constant index below N, and an Index of a
 // different count does not convert down.
 template <class Array, class Proof>

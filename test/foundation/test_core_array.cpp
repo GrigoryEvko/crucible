@@ -267,6 +267,33 @@ void test_fixed_array_value_door_takes_a_value_of_the_element() {
     CRUCIBLE_TEST_ASSERT(kTest, wide.at(index<0>()) == 7 && wide.at(index<1>()) == 0);
 }
 
+// An element of three words takes its slot while the function of the value
+// door runs.  The function writes the first part of the new element before it
+// reads its argument.
+struct Wide {
+    long first = 0;
+    long second = 0;
+    long third = 0;
+};
+
+[[nodiscard]] Wide shift_first(long const& first) noexcept { return Wide{.first = 0, .second = first, .third = first}; }
+
+// An argument that names a part of the old element, directly or through a
+// local reference, reaches the function as a copy that the door read before
+// the new element took the slot.
+void test_fixed_array_value_door_reads_a_part_of_the_old_element_first() {
+    FixedArray<Wide, 2> wides{};
+    wides.build_at(index<0>(), [](long seed) noexcept { return Wide{.first = seed, .second = 0, .third = 0}; }, 7L);
+    wides.build_at(index<1>(), [](long seed) noexcept { return Wide{.first = seed, .second = 0, .third = 0}; }, 5L);
+    wides.build_at(index<0>(), shift_first, wides.at(index<0>()).first);
+    long const& first = wides.at(index<1>()).first;
+    wides.build_at(index<1>(), shift_first, first);
+    CRUCIBLE_TEST_ASSERT(kTest, wides.at(index<0>()).first == 0 && wides.at(index<0>()).second == 7);
+    CRUCIBLE_TEST_ASSERT(kTest, wides.at(index<0>()).third == 7);
+    CRUCIBLE_TEST_ASSERT(kTest, wides.at(index<1>()).first == 0 && wides.at(index<1>()).second == 5);
+    CRUCIBLE_TEST_ASSERT(kTest, wides.at(index<1>()).third == 5);
+}
+
 // set writes one element, and exchange writes one element and gives back the
 // value that it held.  Each other element keeps its value.  An element that
 // only moves, such as a HeapArray, takes the two doors.
@@ -727,6 +754,7 @@ int main() {
     test_fixed_array_value_door_builds_in_place();
     test_fixed_array_value_door_keeps_the_old_element_while_it_builds();
     test_fixed_array_value_door_takes_a_value_of_the_element();
+    test_fixed_array_value_door_reads_a_part_of_the_old_element_first();
     test_fixed_array_value_doors_write_one_element();
     test_fixed_array_update_changes_one_element();
     test_fixed_array_update_loses_a_nested_step(test);

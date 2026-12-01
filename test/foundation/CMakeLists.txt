@@ -3865,6 +3865,11 @@ foundation_neg_compile_test(neg_core_fixed_array_build_at_fn_with_state
 foundation_neg_compile_test(neg_core_fixed_array_build_at_argument_reaches_element
   "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\("
   "an argument of build_at names the array or an element of it, or holds a reference, a pointer or a borrow of")
+# A const reference of the type of a part of the element, whose copy runs a
+# constructor: the door cannot read it into its frame as bytes.
+foundation_neg_compile_test(neg_core_fixed_array_build_at_part_with_code_copy
+  "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\("
+  "an argument of build_at is a const reference of the type of a part of the element")
 # An argument that names an owner of an owner of the array: the walk reads
 # each part that the referent holds by value, at each depth.
 foundation_neg_compile_test(neg_core_fixed_array_build_at_argument_holds_array_two_deep
