@@ -1004,11 +1004,6 @@ concept StoresNoEpochBorrowOutside = !detail::stores_borrow_outside_(
     std::is_lvalue_reference_v<Body> ? detail::BodyForm::named : detail::BodyForm::unnamed,
     detail::StoreFacts::epoch_borrow);
 
-// The arms of a frame door of a sum, each of which stores no borrow outside
-// the frame.
-template <class... Arms>
-concept ArmsStoreNoBorrowOutside = (StoresNoBorrowOutside<Arms> && ...);
-
 // The reason of the refused twin of a frame door whose body stores a borrow
 // outside the frame.
 #define CRUCIBLE_STORING_BODY_REFUSAL                                                                            \

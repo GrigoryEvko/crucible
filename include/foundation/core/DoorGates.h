@@ -67,6 +67,12 @@ concept FrameGates = ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoB
 template <class... Arms>
 concept ArmsHoldNoLinearValue = (::foundation::linear::HoldsNoLinearValue<Arms> && ...);
 
+// The arms of a match or of a frame door of a sum store no borrow outside the
+// frame (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  It is the
+// store gate of the arms beside the linear gate above.
+template <class... Arms>
+concept ArmsStoreNoBorrowOutside = (StoresNoBorrowOutside<Arms> && ...);
+
 // A body that holds a linear value by value.  The linear twin of a body door
 // states it before the call of the door, so the twin reads no call of a body
 // that holds no linear value.
