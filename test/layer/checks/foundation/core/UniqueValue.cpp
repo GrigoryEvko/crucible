@@ -43,6 +43,31 @@ static_assert(UniqueValuePayload<std::uint64_t> && UniqueValuePayload<WithAssign
 static_assert(!UniqueValuePayload<WithEnd>);
 static_assert(!UniqueValuePayload<WithNoDefault>);
 
+// The empty value is a constant.  A default constructor that no constant
+// evaluation can run, such as one that calls code of a caller, refuses the
+// payload: a move would run it with no guard, and MoveRunsCode reads no
+// default constructor.  A constant default constructor passes, and the moves
+// copy its constant, so its branch for a run at run time never runs.
+void count_a_default_start() noexcept;
+struct WithCodeInDefault {
+    std::uint64_t word = 0;
+    WithCodeInDefault() noexcept { count_a_default_start(); }
+    WithCodeInDefault(WithCodeInDefault const&) noexcept = default;
+};
+struct WithConstantDefault {
+    std::uint64_t word = 0;
+    constexpr WithConstantDefault() noexcept {
+        if !consteval {
+            count_a_default_start();
+        }
+    }
+    WithConstantDefault(WithConstantDefault const&) noexcept = default;
+};
+static_assert(std::is_nothrow_default_constructible_v<WithCodeInDefault>);
+static_assert(std::is_trivially_copy_constructible_v<WithCodeInDefault>);
+static_assert(!UniqueValuePayload<WithCodeInDefault> && UniqueValuePayload<WithConstantDefault>);
+static_assert(!MoveRunsCode<UniqueValue<WithConstantDefault>> && !AssignRunsCode<UniqueValue<WithConstantDefault>>);
+
 // The class states its payload as the type of its code (stated_code_of_ of
 // foundation/core/Owner.h): its move and its end run no code of a caller.
 static_assert(!MoveRunsCode<UniqueValue<std::uint64_t>> && !EndRunsCode<UniqueValue<std::uint64_t>>);

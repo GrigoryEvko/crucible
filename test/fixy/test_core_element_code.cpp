@@ -20,6 +20,7 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/SlotMap.h>
+#include <foundation/core/UniqueValue.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -701,9 +702,42 @@ void test_the_end_of_a_lazy_of_an_owner_ends_its_value() {
     ::fixy::check::pass(kTest, "  test_the_end_of_a_lazy_of_an_owner_ends_its_value: PASSED\n");
 }
 
+// The starts of a payload by its default constructor while the program runs.
+constinit std::uint32_t default_starts = 0;
+
+// A payload of a UniqueValue whose default constructor is a constant in a
+// constant evaluation and counts its starts while the program runs.
+struct CountsDefaultStarts {
+    std::uint64_t word = 0;
+    constexpr CountsDefaultStarts() noexcept {
+        if !consteval {
+            ++default_starts;
+        }
+    }
+    constexpr explicit CountsDefaultStarts(std::uint64_t value) noexcept : word{value} {}
+    CountsDefaultStarts(CountsDefaultStarts const&) noexcept = default;
+};
+
+// The move and the assignment of a UniqueValue give the value to the target
+// and run no default constructor of the payload, as MoveRunsCode and
+// AssignRunsCode of the class tell.  The empty value that they leave in a
+// source is a row of the check file of UniqueValue.h.
+void test_the_moves_of_a_unique_value_run_no_default_constructor() {
+    static_assert(!core::MoveRunsCode<core::UniqueValue<CountsDefaultStarts>>);
+    static_assert(!core::AssignRunsCode<core::UniqueValue<CountsDefaultStarts>>);
+    core::UniqueValue<CountsDefaultStarts> source{CountsDefaultStarts{7}};
+    core::UniqueValue<CountsDefaultStarts> target{CountsDefaultStarts{3}};
+    default_starts = 0;
+    core::UniqueValue<CountsDefaultStarts> moved{std::move(source)};
+    target = std::move(moved);
+    CRUCIBLE_TEST_ASSERT(kTest, default_starts == 0 && target.value().word == 7);
+    ::fixy::check::pass(kTest, "  test_the_moves_of_a_unique_value_run_no_default_constructor: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
+    test_the_moves_of_a_unique_value_run_no_default_constructor();
     test_the_code_of_an_object_finds_an_empty_box();
     test_the_code_of_an_element_finds_an_empty_array_in_an_exchange();
     test_the_code_of_an_element_finds_an_empty_masked_array_in_an_exchange();
