@@ -151,7 +151,8 @@ int main() {
                   && std::is_trivially_destructible_v<cntp::IncastConfig>);
     static_assert(!std::is_trivially_copyable_v<cntp::IncastConfig>,
                   "a refined field must keep a byte copy from building a config");
-    static_assert(std::same_as<cntp::DeclaredIncastConfig::tag_type, ::fixy::tags::source::IncastConfig>);
+    static_assert(std::same_as<cntp::DeclaredIncastConfig::tag_type, cntp::declared::Incast>);
+    static_assert(::fixy::KeyedTag<cntp::declared::Incast>);
     static_assert(cntp::CtxFitsIncastConfigure<::fixy::ColdInitCtx>);
     static_assert(cntp::CtxFitsIncastConfigure<::fixy::BgDrainCtx>);
     static_assert(!cntp::CtxFitsIncastConfigure<::fixy::HotFgCtx>);

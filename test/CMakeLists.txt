@@ -3191,6 +3191,16 @@ crucible_neg_compile_test(neg_congestion_telemetry_worker_direct_construct
 #   * neg_incast_raw_fd_configure: socket tuning requires admitted SocketFd.
 #   * neg_incast_raw_config_configure: socket tuning requires tagged config.
 #   * neg_incast_credit_fg_ctx: credit mutation is Bg-row work.
+#   * neg_incast_foreign_tag: a config under the public source tag is no
+#     declared config.
+#   * neg_incast_key_outside_mint: only the door of the mints of a config
+#     writes the key of its tag.
+crucible_neg_compile_test(neg_incast_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::IncastConfig>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cntp::declared::Incast>. requested")
+crucible_neg_compile_test(neg_incast_key_outside_mint
+  ".constexpr crucible::cntp::detail::IncastKey::IncastKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_incast_raw_fd_configure
   "no matching function for call to .crucible::cntp::IncastController<1>::configure_socket\\(fixy::InitLoadCtx&, int,"
   "cannot convert .3. \\(type .int.\\) to type .crucible::cntp::SocketFd.")

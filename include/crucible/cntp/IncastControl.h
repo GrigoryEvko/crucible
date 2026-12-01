@@ -50,7 +50,41 @@ struct IncastConfig {
     PositiveSenderCount expected_senders = ::fixy::mint_refined_constant<::fixy::positive, std::uint16_t{1}>();
 };
 
-using DeclaredIncastConfig = ::fixy::Tagged<IncastConfig, ::fixy::tags::source::IncastConfig>;
+namespace detail {
+
+class IncastDoor;
+
+// The key of the tag of a declared config.  It has no public constructor, no
+// copy and no move, and its one friend is the door of the two mints of a
+// config.  So only that door writes it, as a prvalue at the keyed retag.
+class IncastKey {
+    constexpr IncastKey() noexcept = default;
+    friend class IncastDoor;
+
+public:
+    IncastKey(IncastKey const&) = delete("only the door of the mints of a config writes the key, at the retag");
+    IncastKey(IncastKey&&) = delete("only the door of the mints of a config writes the key, at the retag");
+    IncastKey& operator=(IncastKey const&) = delete("a key holds no value to assign");
+    IncastKey& operator=(IncastKey&&) = delete("a key holds no value to assign");
+    ~IncastKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a config that a mint of this header gave: a keyed tag
+// (fixy/Tagged.h), earned from the source tag of an incast config.  Each field
+// of a config is refined, so each config is valid, and the mint is the one
+// named door of the declared type.
+struct Incast {
+    using retag_key = detail::IncastKey;
+    using earned_from = ::fixy::tags::source::IncastConfig;
+};
+
+}  // namespace declared
+
+using DeclaredIncastConfig = ::fixy::Tagged<IncastConfig, declared::Incast>;
 
 [[nodiscard]] constexpr ::fixy::Result<PositiveCreditBytes, IncastError>
 admit_credit_bytes(std::uint32_t bytes) noexcept {
@@ -77,17 +111,48 @@ admit_sender_count(std::uint16_t senders) noexcept {
 }
 
 [[nodiscard]] constexpr ::fixy::Result<DeclaredIncastConfig, IncastError>
-mint_incast_config(IncastConfig config) noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::IncastConfig>(config);
-}
+mint_incast_config(IncastConfig config) noexcept;
 
 template <LinkClass Link>
     requires(Link == LinkClass::LosslessDatacenterFabric)
 [[nodiscard]] constexpr DeclaredIncastConfig mint_dctcp_incast_config(
     PositiveCreditBytes initial_credit = ::fixy::mint_refined_constant<::fixy::positive, std::uint32_t{64 * 1024}>(),
     PositiveRtoMinUsec rto_min = ::fixy::mint_refined_constant<::fixy::positive, std::uint32_t{10000}>(),
-    PositiveSenderCount senders = ::fixy::mint_refined_constant<::fixy::positive, std::uint16_t{1}>()) noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::IncastConfig>(IncastConfig{
+    PositiveSenderCount senders = ::fixy::mint_refined_constant<::fixy::positive, std::uint16_t{1}>()) noexcept;
+
+namespace detail {
+
+// The door of the two mints of a config: the one class that writes the key of
+// declared::Incast.  Its one member is private, and the two mints are its
+// friends.  O(1): the retag moves the config.
+class IncastDoor {
+    [[nodiscard]] static constexpr DeclaredIncastConfig declare_(IncastConfig config) noexcept {
+        return ::fixy::retag<declared::Incast>(::fixy::mint_tagged<::fixy::tags::source::IncastConfig>(config),
+                                               IncastKey{});
+    }
+
+    friend constexpr ::fixy::Result<DeclaredIncastConfig, IncastError>
+    crucible::cntp::mint_incast_config(IncastConfig config) noexcept;
+    template <LinkClass Link>
+        requires(Link == LinkClass::LosslessDatacenterFabric)
+    friend constexpr DeclaredIncastConfig
+    crucible::cntp::mint_dctcp_incast_config(PositiveCreditBytes initial_credit, PositiveRtoMinUsec rto_min,
+                                             PositiveSenderCount senders) noexcept;
+};
+
+}  // namespace detail
+
+[[nodiscard]] constexpr ::fixy::Result<DeclaredIncastConfig, IncastError>
+mint_incast_config(IncastConfig config) noexcept {
+    return detail::IncastDoor::declare_(config);
+}
+
+template <LinkClass Link>
+    requires(Link == LinkClass::LosslessDatacenterFabric)
+[[nodiscard]] constexpr DeclaredIncastConfig mint_dctcp_incast_config(PositiveCreditBytes initial_credit,
+                                                                      PositiveRtoMinUsec rto_min,
+                                                                      PositiveSenderCount senders) noexcept {
+    return detail::IncastDoor::declare_(IncastConfig{
         .enable_dctcp = true,
         .enable_ecn = true,
         .rto_min_usec = rto_min,
