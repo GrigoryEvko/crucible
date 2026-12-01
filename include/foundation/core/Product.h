@@ -231,63 +231,29 @@ struct RunLaneLeaves {
     }
 };
 
-// The vector of a block of Vectors vectors of products from left and right,
-// a power of two of at most 16.  Lane i holds the tree of the Vectors
-// products that start at the product i * Vectors.
-template <class T, int Lanes, std::size_t Vectors>
-[[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> product_block_fixed_(T const* left, T const* right) noexcept {
-    using Vector = simd::vec<T, Lanes>;
-    if constexpr (Vectors == 1) {
-        return simd::load<Vector>(left) * simd::load<Vector>(right);
-    } else {
-        constexpr std::size_t half = Vectors / 2;
-        constexpr std::size_t offset = half * static_cast<std::size_t>(Lanes);
-        Vector const low = product_block_fixed_<T, Lanes, half>(left, right);
-        Vector const high = product_block_fixed_<T, Lanes, half>(left + offset, right + offset);
-        return merge_tree_vectors_<T, Lanes>(low, high);
-    }
-}
-
-// The vector of a block of vectors vectors of products, a power of two.  A
-// block of more than 16 vectors is the merge of its two halves.
+// The leaves of a vector tree of a dot product: leaf i is the product
+// left[i] * right[i], and vector i is the Lanes products from product
+// i * Lanes, for the vector engine of foundation/core/Reduce.h.
 template <class T, int Lanes>
-[[nodiscard]] simd::vec<T, Lanes> product_block_vector_(T const* left, T const* right, std::size_t vectors) noexcept {
-    switch (vectors) {
-        case 1:
-            return product_block_fixed_<T, Lanes, 1>(left, right);
-        case 2:
-            return product_block_fixed_<T, Lanes, 2>(left, right);
-        case 4:
-            return product_block_fixed_<T, Lanes, 4>(left, right);
-        case 8:
-            return product_block_fixed_<T, Lanes, 8>(left, right);
-        case 16:
-            return product_block_fixed_<T, Lanes, 16>(left, right);
-        default:
-            break;
+struct ProductVectorLeaves {
+    T const* left = nullptr;
+    T const* right = nullptr;
+
+    [[nodiscard]] CRUCIBLE_INLINE T operator()(std::size_t leaf) const noexcept { return left[leaf] * right[leaf]; }
+    [[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> vector(std::size_t vector) const noexcept {
+        std::size_t const offset = vector * static_cast<std::size_t>(Lanes);
+        return simd::load<simd::vec<T, Lanes>>(left + offset) * simd::load<simd::vec<T, Lanes>>(right + offset);
     }
-    std::size_t const half = vectors / 2;
-    std::size_t const offset = half * static_cast<std::size_t>(Lanes);
-    simd::vec<T, Lanes> const low = product_block_vector_<T, Lanes>(left, right, half);
-    simd::vec<T, Lanes> const high = product_block_vector_<T, Lanes>(left + offset, right + offset, half);
-    return merge_tree_vectors_<T, Lanes>(low, high);
-}
+    [[nodiscard]] CRUCIBLE_INLINE ProductVectorLeaves after(std::size_t leaf) const noexcept {
+        return ProductVectorLeaves{left + leaf, right + leaf};
+    }
+};
 
 // The tree of the count products of two consecutive runs, with vectors of
-// Lanes lanes, for a count of at least one.  A part of fewer than Lanes
-// products takes the scalar tree, a part of a power of two takes a block of
-// vectors, and each other part splits by the order.
+// Lanes lanes, for a count of at least one.
 template <class T, int Lanes>
-[[nodiscard]] T product_run_by_tree_(T const* left, T const* right, std::size_t count) noexcept {
-    constexpr auto lanes = static_cast<std::size_t>(Lanes);
-    if (count < lanes) return sum_leaves_by_tree_<T>(ProductLeaves<T>{left, right, 1, 1}, 0, count);
-    if (has_single_bit(count)) {
-        return reduce_tree_lanes_<T, Lanes>(product_block_vector_<T, Lanes>(left, right, count / lanes));
-    }
-    std::size_t const split = bit_floor(count - 1);
-    T const low = product_run_by_tree_<T, Lanes>(left, right, split);
-    T const high = product_run_by_tree_<T, Lanes>(left + split, right + split, count - split);
-    return low + high;
+[[nodiscard]] CRUCIBLE_INLINE T product_run_by_tree_(T const* left, T const* right, std::size_t count) noexcept {
+    return tree_vector_run_<T, Lanes>(ProductVectorLeaves<T, Lanes>{left, right}, count);
 }
 
 // The row path of one row of outputs: each vector of Lanes outputs from

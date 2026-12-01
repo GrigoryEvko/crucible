@@ -389,61 +389,93 @@ template <class T, int Lanes>
     }
 }
 
-// The vector of a block of Vectors vectors from first, a power of two of at
-// most 16.  Lane i holds the tree of the Vectors elements of the block that
-// start at element i * Vectors.  The recursion is a template, so the block is
+// The leaves of a vector tree of a sum: vector i is the Lanes elements from
+// element i * Lanes, and leaf i is element i, for the scalar tree of a part
+// of fewer than Lanes elements.  Each vector is a full vector, so no load
+// is wider than the stores before it to the same bytes (the store
+// forwarding note of foundation/core/Scan.h).
+template <class T, int Lanes>
+class RunVectorLeaves {
+    T const* first_ = nullptr;
+
+public:
+    CRUCIBLE_INLINE constexpr explicit RunVectorLeaves(T const* first) noexcept : first_{first} {}
+
+    [[nodiscard]] CRUCIBLE_INLINE T const& operator()(std::size_t leaf) const noexcept { return first_[leaf]; }
+    [[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> vector(std::size_t vector) const noexcept {
+        return simd::load<simd::vec<T, Lanes>>(first_ + vector * static_cast<std::size_t>(Lanes));
+    }
+    [[nodiscard]] CRUCIBLE_INLINE RunVectorLeaves after(std::size_t leaf) const noexcept {
+        return RunVectorLeaves{first_ + leaf};
+    }
+};
+
+// The vector of a block of Vectors vectors of leaves, a power of two of at
+// most 16.  Lane i holds the tree of the Vectors leaves of the block that
+// start at leaf i * Vectors.  The recursion is a template, so the block is
 // one straight run of loads, shuffles and adds.
-template <class T, int Lanes, std::size_t Vectors>
-[[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> tree_block_fixed_(T const* first) noexcept {
+template <class T, int Lanes, std::size_t Vectors, class Leaves>
+[[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> tree_block_fixed_(Leaves leaves) noexcept {
     if constexpr (Vectors == 1) {
-        return simd::load<simd::vec<T, Lanes>>(first);
+        return leaves.vector(0);
     } else {
         constexpr std::size_t half = Vectors / 2;
-        simd::vec<T, Lanes> const low = tree_block_fixed_<T, Lanes, half>(first);
-        simd::vec<T, Lanes> const high = tree_block_fixed_<T, Lanes, half>(first + half * Lanes);
+        simd::vec<T, Lanes> const low = tree_block_fixed_<T, Lanes, half>(leaves);
+        simd::vec<T, Lanes> const high =
+            tree_block_fixed_<T, Lanes, half>(leaves.after(half * static_cast<std::size_t>(Lanes)));
         return merge_tree_vectors_<T, Lanes>(low, high);
     }
 }
 
-// The vector of a block of vectors vectors from first, a power of two.  Lane
-// i holds the tree of the vectors elements that start at element i * vectors.
-// A block of more than 16 vectors is the merge of its two halves.
-template <class T, int Lanes>
-[[nodiscard]] simd::vec<T, Lanes> tree_block_vector_(T const* first, std::size_t vectors) noexcept {
+// The vector of a block of vectors vectors of leaves, a power of two.  Lane
+// i holds the tree of the vectors leaves that start at leaf i * vectors.  A
+// block of more than 16 vectors is the merge of its two halves.
+template <class T, int Lanes, class Leaves>
+[[nodiscard]] simd::vec<T, Lanes> tree_block_(Leaves leaves, std::size_t vectors) noexcept {
     switch (vectors) {
         case 1:
-            return tree_block_fixed_<T, Lanes, 1>(first);
+            return tree_block_fixed_<T, Lanes, 1>(leaves);
         case 2:
-            return tree_block_fixed_<T, Lanes, 2>(first);
+            return tree_block_fixed_<T, Lanes, 2>(leaves);
         case 4:
-            return tree_block_fixed_<T, Lanes, 4>(first);
+            return tree_block_fixed_<T, Lanes, 4>(leaves);
         case 8:
-            return tree_block_fixed_<T, Lanes, 8>(first);
+            return tree_block_fixed_<T, Lanes, 8>(leaves);
         case 16:
-            return tree_block_fixed_<T, Lanes, 16>(first);
+            return tree_block_fixed_<T, Lanes, 16>(leaves);
         default:
             break;
     }
     std::size_t const half = vectors / 2;
-    simd::vec<T, Lanes> const low = tree_block_vector_<T, Lanes>(first, half);
-    simd::vec<T, Lanes> const high = tree_block_vector_<T, Lanes>(first + half * Lanes, half);
+    simd::vec<T, Lanes> const low = tree_block_<T, Lanes>(leaves, half);
+    simd::vec<T, Lanes> const high = tree_block_<T, Lanes>(leaves.after(half * static_cast<std::size_t>(Lanes)), half);
     return merge_tree_vectors_<T, Lanes>(low, high);
 }
 
-// The tree sum of the count elements from first, with vectors of Lanes
-// lanes.  The count is at least 1.  A part of fewer than Lanes elements takes
-// the scalar tree.  A part of a power of two takes a block of vectors.  Each
-// other part splits by the rule of the order, so the recursion follows the
-// right edge of the tree, with a depth of at most popcount(count).
-template <class T, int Lanes>
-[[nodiscard]] T sum_run_by_tree_(T const* first, std::size_t count) noexcept {
+// The tree sum of the count leaves of leaves, with vectors of Lanes lanes:
+// the one vector engine of the sums of the base.  leaves(i) gives leaf i,
+// leaves.vector(v) gives the Lanes leaves from leaf v * Lanes, and
+// leaves.after(k) gives the leaves from leaf k.  The count is at least 1.  A
+// part of fewer than Lanes leaves takes the scalar tree.  A part of a power of
+// two takes a block of vectors.  Each other part splits by the rule of the
+// order, so the recursion follows the right edge of the tree, with a depth of
+// at most popcount(count).
+template <class T, int Lanes, class Leaves>
+[[nodiscard]] T tree_vector_run_(Leaves leaves, std::size_t count) noexcept {
     constexpr auto lanes = static_cast<std::size_t>(Lanes);
-    if (count < lanes) return tree_of_leaves_<TreeLeaves::Inline, T>(RunLeaves<T>{first}, count, TreeAdd{});
-    if (has_single_bit(count)) return reduce_tree_lanes_<T, Lanes>(tree_block_vector_<T, Lanes>(first, count / lanes));
+    if (count < lanes) return tree_of_leaves_<TreeLeaves::Inline, T>(leaves, count, TreeAdd{});
+    if (has_single_bit(count)) return reduce_tree_lanes_<T, Lanes>(tree_block_<T, Lanes>(leaves, count / lanes));
     std::size_t const split = bit_floor(count - 1);
-    T const left = sum_run_by_tree_<T, Lanes>(first, split);
-    T const right = sum_run_by_tree_<T, Lanes>(first + split, count - split);
+    T const left = tree_vector_run_<T, Lanes>(leaves, split);
+    T const right = tree_vector_run_<T, Lanes>(leaves.after(split), count - split);
     return left + right;
+}
+
+// The tree sum of the count elements from first, with vectors of Lanes lanes.
+// The count is at least 1.
+template <class T, int Lanes>
+[[nodiscard]] CRUCIBLE_INLINE T sum_run_by_tree_(T const* first, std::size_t count) noexcept {
+    return tree_vector_run_<T, Lanes>(RunVectorLeaves<T, Lanes>{first}, count);
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET
