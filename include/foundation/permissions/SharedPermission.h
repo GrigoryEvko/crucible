@@ -43,7 +43,6 @@
 #include <initializer_list>
 #include <meta>
 #include <new>
-#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -506,12 +505,13 @@ private:
         if (state_.cas_acq_rel(std::uint64_t{0}, EXCLUSIVE_OUT_BIT).is_err()) {
             return Upgraded{::foundation::core::none};
         }
-        // The parked permission is populated whenever the exclusive-out
-        // bit is clear, and the exchange above just moved that bit from
-        // clear to set, so the dereference here cannot be empty.
-        Permission<Tag, Brand> exc = std::move(*parked_);
-        parked_.reset();
-        return Upgraded::some(ExclusiveLease<Tag, Brand>{std::move(exc), *this});
+        // The token is parked whenever the exclusive-out bit is clear, and
+        // the exchange above just moved that bit from clear to set, so the
+        // token moves out to the lease here.  A token is an empty class, so
+        // the move writes no byte.  The token goes through a local, because
+        // the lease reads the pool too.
+        Permission<Tag, Brand> exclusive = std::move(parked_);
+        return Upgraded::some(ExclusiveLease<Tag, Brand>{std::move(exclusive), *this});
     }
 
     friend class SharedPermissionGuard<Tag, Brand>;
@@ -522,8 +522,12 @@ private:
     // keeps a line of its own, so the pool keeps its size.
     ::foundation::core::Identity identity_;
 
-    // Holds a value exactly when the exclusive-out bit is clear.
-    std::optional<Permission<Tag, Brand>> parked_;
+    // The exclusive token of the region while no lease is out.  The
+    // exclusive-out bit of state_ is the one statement of where the token
+    // is: while the bit is set, the lease holds the token, and this member
+    // is the source of that move.  A token keeps no record of a move, so the
+    // member needs no byte of its own.
+    [[no_unique_address]] Permission<Tag, Brand> parked_;
 
     // The count of the shares and the exclusive-out bit.  It is mutable, so a
     // guard gives its share back through its pointer to const, which reaches

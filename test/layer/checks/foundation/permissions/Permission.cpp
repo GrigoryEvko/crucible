@@ -443,6 +443,16 @@ static_assert(!std::is_copy_constructible_v<SharedPermissionPool<detail::seplog_
 static_assert(!std::is_move_constructible_v<SharedPermissionPool<detail::seplog_test_tag>>,
               "SharedPermissionPool<Tag> must be Pinned (non-movable)");
 
+// The Identity and the parked token share the first cache line, and the
+// state keeps a line of its own.  The parked token is an empty member, so
+// it takes no byte, and the bit of the state says where the token is.
+namespace detail::pool_layout {
+struct PoolBrand {};
+using Pool = SharedPermissionPool<seplog_test_tag, PoolBrand>;
+static_assert(sizeof(Pool) == 128 && alignof(Pool) == 64);
+static_assert(sizeof(::foundation::core::Identity) == 8);
+}  // namespace detail::pool_layout
+
 static_assert(IsPermission<Permission<detail::seplog_test_tag>>);
 static_assert(IsPermission<Permission<detail::seplog_test_tag>&&>);
 static_assert(IsPermission<const Permission<detail::seplog_test_tag>&>);
