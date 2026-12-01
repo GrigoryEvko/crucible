@@ -57,10 +57,22 @@ void feed_trigger(crucible::test::TraceRig& rig, Iteration iter);
 // background thread into a failed assertion instead of a hang.
 void wait_processed(crucible::BackgroundThread const& bt, crucible::test::TraceRig const& rig);
 
-// A check of a test: it gets the rig, the thread of the pipeline that runs, and
-// the first region.
+// The newest region that the pipeline published, which its region callback
+// stores on the publish stage.  A check reads it on the thread of the test.  The
+// store keeps the last published region, so the newest region stays readable.
+struct NewestRegion final {
+    ::fixy::Atomic<crucible::ConstRegionLink> region{};
+
+    void on_ready(::foundation::effects::Bg const& /*bg*/, crucible::BackgroundThread::PublishStage const& /*stage*/,
+                  crucible::BackgroundThread::PublishedRegion const& published) noexcept {
+        region.store_release(crucible::ConstRegionLink::some(published.region));
+    }
+};
+
+// A check of a test: it gets the rig, the thread of the pipeline that runs, the
+// newest region of the pipeline, and the first region.
 using RegionCheck = ::fixy::CallRef<void(crucible::test::TraceRig&, crucible::BackgroundThread const&,
-                                         crucible::DagRef<const crucible::RegionNode>) noexcept>;
+                                         NewestRegion const&, crucible::DagRef<const crucible::RegionNode>) noexcept>;
 
 // Runs a pipeline on the ops of the first region, and calls the check while the
 // pipeline runs.  A boundary needs two matches to confirm, which is why three

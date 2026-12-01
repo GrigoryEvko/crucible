@@ -19,8 +19,12 @@ private:
     Owner() noexcept {}
 };
 
+// A valid key of a region: the fixture has no store, so an id stands in for it.
+struct FixtureRegions final {};
+using RegionKey = ::fixy::Id<FixtureRegions, std::uint64_t>;
+
 int main() {
-    crucible::TransactionLog<16, Owner> log{};
+    crucible::TransactionLog<16, Owner, RegionKey> log{};
     (void)log.rollback();
     return 0;
 }

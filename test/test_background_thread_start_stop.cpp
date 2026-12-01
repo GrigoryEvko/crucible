@@ -81,8 +81,9 @@ QueuedHashes queued_hashes(Stopped& stopped) {
                                            BackgroundThread::PublishStage const& stage) noexcept {
         BackgroundThread::UncompiledRegions const& queue = view.uncompiled_regions();
         for (uint32_t age = 0; age < queue.size(); ++age) {
-            crucible::ContentHash const hash =
-                queue.at(stage, age).expect("a queued slot holds a region")->content_hash;
+            crucible::ContentHash const hash = view.region_of(stage, queue.at(stage, age))
+                                                   .expect("the store keeps each region of the queue")
+                                                   ->content_hash;
             ::fixy::Index<QueuedHashes::size()> const position =
                 ::fixy::Index<QueuedHashes::size()>::check(age).expect("the queue holds at most its default capacity");
             hashes.set(position, hash);

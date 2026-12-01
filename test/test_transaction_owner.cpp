@@ -52,7 +52,7 @@ namespace {
 using Stage = crucible::BackgroundThread::PublishStage;
 static_assert(std::is_same_v<crucible::BackgroundThread::RegionReadyCall,
                              ::fixy::CallRef<void(::foundation::effects::Bg const&, Stage const&,
-                                                  crucible::PublishedRegion const&) noexcept>>);
+                                                  crucible::BackgroundThread::PublishedRegion const&) noexcept>>);
 static_assert(
     std::is_same_v<decltype(crucible::BackgroundThread::OwnerJob::call), ::fixy::CallRef<void(Stage const&) noexcept>>);
 static_assert(!std::is_copy_constructible_v<Stage> && !std::is_move_constructible_v<Stage>);

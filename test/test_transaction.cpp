@@ -78,9 +78,15 @@ static_assert(!crucible::OwnerProof<PublicOwner>);
 static_assert(!crucible::OwnerProof<TrivialOwner>);
 static_assert(!crucible::OwnerProof<int>);
 
-using Log = crucible::TransactionLog<16, SoloOwner>;
+// The key of a region of the test.  The log holds a key of the store that owns
+// a region, and a test of the log has no store.  So the key of a region is its
+// content hash, which no two regions of a test share.
+struct TestRegions final {};
+using RegionKey = ::fixy::Id<TestRegions, std::uint64_t>;
+
+using Log = crucible::TransactionLog<16, SoloOwner, RegionKey>;
 // The smallest ring that the log admits.
-using SmallestLog = crucible::TransactionLog<4, SoloOwner>;
+using SmallestLog = crucible::TransactionLog<4, SoloOwner, RegionKey>;
 
 // The log stamps each event with a place of its own count and reads no
 // clock.  So a rollback takes the owner proof and no tag of Nondet, and the
@@ -95,15 +101,13 @@ static_assert(!std::is_move_constructible_v<Log::Draft>);
 static_assert(std::is_copy_constructible_v<Log::Committed>);
 static_assert(!std::is_constructible_v<Log::Committed, ::fixy::Index<16>, std::uint64_t>);
 
-[[nodiscard]] crucible::Transaction::ArenaRegion arena_region(crucible::RegionNode& region) {
-    return ::fixy::mint_tagged<::fixy::tags::source::Arena>(
-        crucible::DagRef<crucible::RegionNode const>{::fixy::to(region)});
-}
+[[nodiscard]] RegionKey region_key(crucible::RegionNode const& region) { return RegionKey{region.content_hash.raw()}; }
 
-// A commit takes a Ref, so it cannot take a null region.  A slot that no
-// commit wrote holds no region, and the link of no region takes one pointer.
-static_assert(!std::is_constructible_v<crucible::Transaction::ArenaRegion, std::nullptr_t>);
-static_assert(sizeof(crucible::Transaction::ArenaRegionLink) == sizeof(void*));
+// A key of a region is a value of a store.  A pointer and a reference to a
+// region are borrows with no expiry, so the log refuses them as keys.
+static_assert(crucible::TxRegionKey<RegionKey>);
+static_assert(!crucible::TxRegionKey<crucible::RegionNode const*>);
+static_assert(!crucible::TxRegionKey<crucible::RegionNode const&>);
 
 // The facts of one transaction that a check reads: its status, its step, the
 // place of its last event, and whether the log holds a region for it.
@@ -128,18 +132,14 @@ template <class LogType>
     return facts;
 }
 
-// True when the log holds the region for a committed transaction.  The test
-// compares the addresses of the two regions, so a copy of the region is not
-// the region.
+// True when the log holds the key of the region for a committed transaction.
 template <class LogType>
 [[nodiscard]] bool holds(LogType const& log, SoloOwner const& owner, typename LogType::Committed committed,
-                         crucible::RegionNode& region) {
-    crucible::DagRef<crucible::RegionNode const> const wanted = ::fixy::to(region);
+                         crucible::RegionNode const& region) {
+    RegionKey const wanted = region_key(region);
     return log.region_of(owner, committed)
         .expect("no claim reused the slot of the transaction")
-        .is_some_and([wanted](crucible::DagRef<crucible::RegionNode const> held) noexcept {
-            return ::fixy::same_object(held, wanted);
-        });
+        .is_some_and([wanted](RegionKey held) noexcept { return held == wanted; });
 }
 
 // The count of the regions that the log keeps for the transactions of its
@@ -147,8 +147,7 @@ template <class LogType>
 template <class LogType>
 [[nodiscard]] std::uint32_t regions_in(LogType const& log, SoloOwner const& owner) {
     std::uint32_t count = 0;
-    log.for_each_region(owner,
-                        [&count](::fixy::Option<crucible::DagRef<crucible::RegionNode const>>) noexcept { ++count; });
+    log.for_each_region(owner, [&count](RegionKey) noexcept { ++count; });
     return count;
 }
 
@@ -182,7 +181,7 @@ template <class LogType>
 [[nodiscard]] typename LogType::Committed commit_step(LogType& log, const SoloOwner& owner, uint32_t step,
                                                       crucible::RegionNode* region) {
     return log
-        .commit(owner, log.begin_tx(owner, ::fixy::session::StepId{step}), arena_region(*region), region->content_hash,
+        .commit(owner, log.begin_tx(owner, ::fixy::session::StepId{step}), region_key(*region), region->content_hash,
                 region->merkle_hash)
         .expect("no claim runs between the claim and its commit");
 }
@@ -426,7 +425,7 @@ void draft_goes_stale_on_a_log_of_unkeyed(::foundation::effects::Alloc alloc, co
         log.abandon(owner, log.begin_tx(owner, ::fixy::session::StepId{step}));
     CRUCIBLE_TEST_ASSERT(kTest, log.with_draft(owner, held, facts_of_tx).is_err());
     const auto refused =
-        log.commit(owner, std::move(held), arena_region(*region), region->content_hash, region->merkle_hash);
+        log.commit(owner, std::move(held), region_key(*region), region->content_hash, region->merkle_hash);
     CRUCIBLE_TEST_ASSERT(kTest, refused.err() == ::fixy::some(crucible::TxRefusal::stale));
     CRUCIBLE_TEST_ASSERT(kTest, log.active(owner).is_none());
 }
@@ -436,8 +435,8 @@ void draft_goes_stale_on_a_log_of_unkeyed(::foundation::effects::Alloc alloc, co
 void held_log_takes_no_key(::foundation::effects::Alloc alloc, const SoloOwner& owner) {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 12});
     crucible::RegionNode* const region = region_of_step(alloc, arena, 1);
-    auto log = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner>);
-    auto second = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner>);
+    auto log = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner, RegionKey>);
+    auto second = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner, RegionKey>);
     static_assert(!std::is_same_v<decltype(log), decltype(second)>, "two mint calls give two brands");
     static_assert(!std::is_copy_constructible_v<decltype(log)> && !std::is_move_constructible_v<decltype(log)>);
 
@@ -457,7 +456,7 @@ void held_log_takes_no_key(::foundation::effects::Alloc alloc, const SoloOwner& 
 // of the mint, and the two logs have one brand.
 template <class Body, class... First>
 void with_two_held_logs(Body& body, First&... first) noexcept {
-    auto log = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner>);
+    auto log = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner, RegionKey>);
     if constexpr (sizeof...(First) == 0) {
         with_two_held_logs(body, log);
     } else {
@@ -568,7 +567,7 @@ void draft_of_a_second_log_ends_the_process(::foundation::effects::Alloc alloc, 
         [&owner, &region] noexcept {
             auto body = [&](auto& first, auto& second) noexcept {
                 auto draft = first.begin_tx(owner, ::fixy::session::StepId{61});
-                static_cast<void>(second.commit(owner, std::move(draft), arena_region(region), region.content_hash,
+                static_cast<void>(second.commit(owner, std::move(draft), region_key(region), region.content_hash,
                                                 region.merkle_hash));
             };
             with_two_held_logs(body);
@@ -582,7 +581,7 @@ void draft_of_a_second_log_ends_the_process(::foundation::effects::Alloc alloc, 
             auto body = [&](auto& first, auto& second) noexcept {
                 auto of_first = first.begin_tx(owner, ::fixy::session::StepId{71});
                 auto of_second = second.begin_tx(owner, ::fixy::session::StepId{72});
-                static_cast<void>(second.commit(owner, std::move(of_first), arena_region(region), region.content_hash,
+                static_cast<void>(second.commit(owner, std::move(of_first), region_key(region), region.content_hash,
                                                 region.merkle_hash));
                 second.abandon(owner, std::move(of_second));
             };
@@ -618,7 +617,7 @@ void draft_of_a_second_log_ends_the_process(::foundation::effects::Alloc alloc, 
             SmallestLog second{};
             auto draft = first.begin_tx(owner, ::fixy::session::StepId{95});
             static_cast<void>(
-                second.commit(owner, std::move(draft), arena_region(region), region.content_hash, region.merkle_hash));
+                second.commit(owner, std::move(draft), region_key(region), region.content_hash, region.merkle_hash));
         },
         kMadeElsewhere);
 }
@@ -631,14 +630,14 @@ void draft_of_a_second_log_ends_the_process(::foundation::effects::Alloc alloc, 
 void draft_goes_stale_on_a_held_log(::foundation::effects::Alloc alloc, const SoloOwner& owner) {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 12});
     crucible::RegionNode& region = *region_of_step(alloc, arena, 121);
-    auto log = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner>);
+    auto log = ::fixy::mint_keyed(crucible::transaction_log_owner<4, SoloOwner, RegionKey>);
     auto draft = log.begin_tx(owner, ::fixy::session::StepId{1});
     CRUCIBLE_TEST_ASSERT(kTest, log.with_draft(owner, draft, facts_of_tx).expect("fresh").step == 1);
     for (uint32_t step = 100; step < 104; ++step)
         log.abandon(owner, log.begin_tx(owner, ::fixy::session::StepId{step}));
     CRUCIBLE_TEST_ASSERT(kTest, log.with_draft(owner, draft, facts_of_tx).is_err());
     const auto refused =
-        log.commit(owner, std::move(draft), arena_region(region), region.content_hash, region.merkle_hash);
+        log.commit(owner, std::move(draft), region_key(region), region.content_hash, region.merkle_hash);
     CRUCIBLE_TEST_ASSERT(kTest, refused.err() == ::fixy::some(crucible::TxRefusal::stale));
     CRUCIBLE_TEST_ASSERT(kTest, log.active(owner).is_none());
 }
@@ -716,7 +715,7 @@ void two_runs_of_one_computation_give_one_log(::foundation::effects::Alloc alloc
 
     const crucible::ContentHash hash1 = region1->content_hash;
     const crucible::MerkleHash merkle1 = region1->merkle_hash;
-    const auto tx1 = log.commit(owner, std::move(draft1), arena_region(*region1), hash1, merkle1).expect("fresh");
+    const auto tx1 = log.commit(owner, std::move(draft1), region_key(*region1), hash1, merkle1).expect("fresh");
     CRUCIBLE_TEST_ASSERT(kTest, facts_of(log, owner, tx1).status == crucible::TxStatus::COMMITTED);
     const auto reads_the_hashes = [hash1, merkle1](crucible::Transaction const& tx) noexcept {
         return tx.content_hash == hash1 && tx.merkle_root == merkle1;
@@ -741,7 +740,7 @@ void two_runs_of_one_computation_give_one_log(::foundation::effects::Alloc alloc
 
     const crucible::ContentHash hash2 = region2->content_hash;
     const crucible::MerkleHash merkle2 = region2->merkle_hash;
-    const auto tx2 = log.commit(owner, std::move(draft2), arena_region(*region2), hash2, merkle2).expect("fresh");
+    const auto tx2 = log.commit(owner, std::move(draft2), region_key(*region2), hash2, merkle2).expect("fresh");
     CRUCIBLE_TEST_ASSERT(kTest, facts_of(log, owner, tx2).status == crucible::TxStatus::COMMITTED);
 
     CRUCIBLE_TEST_ASSERT(kTest, log.activate(owner, tx2).expect("fresh") == ::fixy::some(tx1));

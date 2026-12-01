@@ -467,7 +467,8 @@ private:
 
 // ignore_regions_ and no_region_marks_ come before region_ready_ and
 // region_marks_ in the class, so each is built before the Ref of it.  The
-// region store holds one empty slot for each region of the limits.  No
+// region store holds one free slot for each region of the limits, and the
+// list of the keys of a sweep has room for each of them.  No
 // consumer of the ring runs at the construction, so the tail of the ring holds
 // still for the read of ring_base_.
 BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundation::effects::Alloc allocation,
@@ -480,19 +481,13 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
       region_marks_{::fixy::Option<::fixy::Ref<RegionMarksCall const>>{setup.region_marks}.value_or(
           ::fixy::erase_brand(::fixy::to(no_region_marks_)))},
       scratch_retained_limit_{setup.limits.scratch_retained},
-      region_store_{::fixy::mint_heap_array_with<RegionMemory>(allocation, setup.limits.region_store.raw(),
-                                                               [](size_t) noexcept { return RegionMemory{}; })},
-      left_generations_{
-          ::fixy::mint_heap_array(allocation, setup.limits.region_store.raw(), uint64_t{RegionMemory::NOT_LEFT})},
-      free_slots_{::fixy::mint_heap_bit_set<RegionStoreSlots>(allocation, setup.limits.region_store)},
-      swept_slots_{::fixy::mint_heap_bit_set<RegionStoreSlots>(allocation, setup.limits.region_store)},
-      settled_slots_{::fixy::mint_heap_bit_set<RegionStoreSlots>(allocation, setup.limits.region_store)},
+      region_store_{::foundation::core::mint_member_slot_map<RegionMemory, RegionStoreSlots, RegionStoreMember>(
+          allocation, setup.limits.region_store)},
+      swept_keys_{::fixy::mint_heap_array(allocation, setup.limits.region_store.raw(), ::fixy::Option<RegionKey>{})},
       uncompiled_regions_{allocation, setup.limits.uncompiled_queue},
       pipeline_{::fixy::mint_box<Pipeline>(allocation)} {
     build_scratch_.arena.set_retained_limit(scratch_retained_limit_);
     publish_scratch_.arena.set_retained_limit(scratch_retained_limit_);
-    for (uint32_t position = 0; position < free_slots_.extent().raw(); ++position)
-        free_slots_.set(RegionSlot{position});
 }
 
 ::fixy::Box<BgBuildWork> BackgroundThread::make_commit_work(::foundation::effects::Alloc alloc, uint32_t count) {
@@ -648,33 +643,33 @@ void BackgroundThread::release_meta_log(PublishStage const& stage, MetaIndex met
 // the arrays of the sweep into the scratch of the publish stage, whose epoch
 // ends in this call.  The memory goes to a slot of the region store before
 // the region becomes visible, so each region that a holder can name has an
-// owner.  A store with no free slot gets one sweep with fresh marks.  When that
-// sweep frees no slot, the publish discards the region, as a reset discards a
-// stale region, and counts it in regions_dropped_full_.
+// owner.  A full store gets one sweep with fresh marks before the build of
+// the node.  When that sweep frees no slot, the publish discards the region,
+// as a reset discards a stale region, and counts it in regions_dropped_full_.
+// The last publish into the full store swept it with the marks of that time,
+// and the foreground can have written its holders after it, which lets
+// regions go.
 //
 // The parcel moves out of the parts into a frame for the build of the node
 // and the plan, and back in before the parts move to the store.  The Box of
 // the parcel holds the arena on the heap, so neither move moves a node.  The
 // frame gives each run of the parcel as a run of the frame, so the node and
-// the plan link only runs of their own arena.  The push into the uncompiled queue
-// gives the QueuedRegion of the region.  Then one exchange of the store moves
-// the region memory into the slot, and the region becomes visible after it.
-// Only the publish stage reads the queue, so no reader of the queue finds the
-// region between the push and the exchange.
+// the plan link only runs of their own arena.  The build of insert_with_key
+// gets the key of the free slot: the push of the region into the uncompiled
+// queue takes that key, and the record holds it.  The region becomes visible
+// after the insert.  Only the publish stage reads the queue, so no reader of
+// the queue finds the key before its region is in the store.
 //
-// Complexity: O(S / 64) for S slots of the store, for the search of a free
-// slot, and the sweep (sweep_regions_).
+// Complexity: O(1) for the insert, and the sweep (sweep_regions_).
 void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage, BuiltRegion parts,
                                       StreamPoint reset_point) {
-    ::fixy::Option<RegionSlot> free_slot = find_free_slot_();
-    if (free_slot.is_none()) [[unlikely]] {
-        free_slot = free_a_slot_(bg.alloc, stage);
+    if (is_store_full_()) [[unlikely]] {
+        sweep_regions_(stage, (*region_marks_)(PublishStage{}));
     }
-    if (free_slot.is_none()) [[unlikely]] {
+    if (is_store_full_()) [[unlikely]] {
         ++regions_dropped_full_;
         return;
     }
-    const RegionSlot slot = std::move(free_slot).expect("the test above found a free slot");
 
     // Each caller gives a region of a build, which holds its parcel.  A sum type of the publish message will prove it.
     BuiltRegion::Parcel parcel = parts.parcel_.take().expect("a built region holds the parcel of its runs");
@@ -709,63 +704,46 @@ void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, Publi
         });
     const DagRef<RegionNode> region = built.at(::fixy::index<0>());
     parts.parcel_ = ::fixy::Option<BuiltRegion::Parcel>::some(std::move(built.at(::fixy::index<1>())));
-    const ConstRegionLink const_published = ConstRegionLink::some(region);
 
     // The sweep reads the new region, and the region that its push took out of
-    // the queue.
-    QueuePush pushed = uncompiled_regions_.push(stage, region, slot);
-    for (const RegionSlot pushed_out : pushed.pushed_out)
-        swept_slots_.set(pushed_out);
-    free_slots_.reset(slot);
-    swept_slots_.set(slot);
-    // The free slot holds no region, so the memory that the exchange gives
-    // back holds nothing.
-    static_cast<void>(region_store_.exchange(
-        slot.raw(), RegionMemory{.parts = std::move(parts),
-                                 .queued = std::move(pushed.queued),
-                                 .published = PublishedRegion{.region = const_published, .reset_point = reset_point}}));
-    set_left_generation_(slot, RegionMemory::NOT_LEFT);
-    last_published_ = const_published;
+    // the queue.  The build captures the queue and no part of this object, so
+    // it reaches no map of the store (the gate of insert_with_key).
+    ::fixy::Option<RegionKey> pushed_out{};
+    auto build_memory = [&queue = uncompiled_regions_, &stage, &pushed_out, &parts, region,
+                         reset_point](RegionKey own) noexcept {
+        QueuePush<RegionKey> pushed = queue.push(stage, region, own);
+        pushed_out = pushed.pushed_out;
+        return RegionMemory{.parts = std::move(parts),
+                            .queued = std::move(pushed.queued),
+                            .published = PublishedRegion{.key = own, .region = region, .reset_point = reset_point}};
+    };
+    const RegionKey key =
+        region_store_.insert_with_key(std::move(build_memory)).expect("the test above found a free slot of the store");
+    pushed_out.match([this](RegionKey out) noexcept { list_for_sweep_(out); }, [] noexcept {});
+    append_swept_key_(key);
+    last_published_ = ::fixy::some(key);
 
-    active_region_.store_release(RegionLink::some(region));
     // The callback gets a proof of its own, which dies with the call, and
-    // the record in the slot of the store, whose address it can keep.
-    (*region_ready_)(
-        bg, PublishStage{},
-        region_store_.view().get(slot.raw()).expect("an id of a slot lies below the count of the store")->published);
-    sweep_regions_(bg.alloc, stage, (*region_marks_)(PublishStage{}));
+    // the record in the slot of the store, whose address it can keep while
+    // the store holds the region.
+    (*region_ready_)(bg, PublishStage{},
+                     region_store_.get(key).expect("the insert above put the region in the store")->published);
+    sweep_regions_(stage, (*region_marks_)(PublishStage{}));
 }
 
-void BackgroundThread::set_left_generation_(RegionSlot slot, uint64_t generation) noexcept {
-    left_generations_.set(slot.raw(), generation);
+void BackgroundThread::append_swept_key_(RegionKey key) noexcept {
+    swept_keys_.set(swept_count_, ::fixy::some(key));
+    ++swept_count_;
 }
 
-::fixy::Option<RegionSlot> BackgroundThread::find_free_slot_() const noexcept {
-    return free_slots_.with_keys([](auto const& slots) noexcept -> ::fixy::Option<RegionSlot> {
-        for (const RegionSlot slot : slots)
-            return ::fixy::some(slot);
-        return ::fixy::none;
-    });
-}
-
-::fixy::Option<RegionSlot> BackgroundThread::find_slot_of_(ConstRegionLink region) const noexcept {
-    return ::fixy::find_if(region_store_.view(),
-                           [region](RegionMemory const& memory) noexcept {
-                               return memory.queued.node().is_some()
-                                   && ::fixy::same_target(memory.queued.node(), region);
-                           })
-        .map([](size_t position) noexcept {
-            return RegionSlot{::fixy::narrow<uint32_t>(position).expect("the count of the store is a uint32_t")};
-        });
-}
-
-// The last publish into the full store swept it with the marks of that time.
-// The foreground can have written its holders after it, and the write lets
-// regions go.
-::fixy::Option<RegionSlot> BackgroundThread::free_a_slot_(::foundation::effects::Alloc alloc,
-                                                          PublishStage const& stage) noexcept {
-    sweep_regions_(alloc, stage, (*region_marks_)(PublishStage{}));
-    return find_free_slot_();
+void BackgroundThread::list_for_sweep_(RegionKey key) noexcept {
+    region_store_.get(key).match(
+        [this, key](auto memory) noexcept {
+            if (memory->listing == SweepListing::listed) return;
+            memory->listing = SweepListing::listed;
+            append_swept_key_(key);
+        },
+        [] noexcept {});
 }
 
 // The sweep releases a region when no holder names it.  The last published
@@ -777,81 +755,84 @@ void BackgroundThread::set_left_generation_(RegionSlot slot, uint64_t generation
 // releases a region with no holder at once.  While the foreground writes its
 // holders, the sweep marks no region left and releases none (RegionMarks).
 //
-// Slots of a sweep.  The sweep runs after each publish, and it reads the slots
-// of swept_slots_ only.  The set holds the slot of each region that a sweep can
-// change:
+// Keys of a sweep.  The sweep runs after each publish, and it reads the
+// regions of the keys of swept_keys_ only.  The list holds the key of each
+// region that a sweep can change:
 //   - each region that a sweep did not mark left: the last published region,
 //     the handed region, and a region that the owner kept (keep_region)
 //   - each region that left the uncompiled queue.
 // Each other region is out of the view of the foreground and has its mark, and
 // the queue holds it.  No sweep changes it before it leaves the queue, and the
-// push that takes it out gives its slot.  A publish and keep_region put the
-// slots of their regions into the set, and a sweep puts in the slot of a handed
-// region that left the view before.  A slot leaves the set when the sweep
-// settles its region in the queue or releases it.  The set decides only which
-// slots the sweep reads, and the rule above decides each release.
+// push that takes it out gives its key.  A publish and keep_region list the
+// keys of their regions, and a sweep lists the key of a handed region that left
+// the view before.  A key leaves the list when the sweep settles its region in
+// the queue or releases it.  The list decides only which regions the sweep
+// reads, and the rule above decides each release.
 //
 // With no foreground, a region in the queue needs no mark.  If the marks of the
 // owner name a foreground at a later time, the mark of such a region comes when
 // it leaves the queue, which is later than a walk of each slot gives it, and
 // never earlier.
 //
-// Complexity: O(S / 64 + W * M) for S slots of the store, W slots of the set and
-// M marks, and O(S) more when the owner hands a region that is not the last
-// published one.  W is at most the count of regions that left the queue, plus
-// the last published region, the one before it, the handed region and the kept
-// regions.
+// The sweep reads the keys in the order of their appends, and it keeps the
+// keys of the regions that the next sweep reads in the same order, at the
+// front of the list.  The order depends only on the order of the calls.  Only
+// the sweep removes a region from the store, and it takes the key of the
+// region out of the list in the same step.  So each listed key names a region
+// of the store.
 //
-// The sweep reads each slot through the View of the const store, and then
-// writes the step for the slot through the element door of the store.
-//
-// The walk of the keys of swept_slots_ lends the keys to a body, and a body
-// that writes the store could keep a borrow in it.  So the body only appends
-// each key to a local list of plain slot ids, and the sweep of each slot runs
-// after the walk, in the same ascending order.  W is at most the count of the
-// regions that left the queue, plus four: the last published region, the one
-// before it, the handed region and the kept regions.  A sweep with W > 0 takes
-// one segment of 256 bytes (64 ids) from alloc for the list, and the end of the
-// list frees it.  This is on the publish stage, never on the hot path.
-void BackgroundThread::sweep_regions_(::foundation::effects::Alloc alloc, PublishStage const& stage,
-                                      RegionMarks const& marks) noexcept {
-    if (marks.handed.is_some() && !::fixy::same_target(marks.handed, last_published_)) [[unlikely]] {
-        for (const RegionSlot handed : find_slot_of_(marks.handed))
-            swept_slots_.set(handed);
+// Complexity: O(W * M) for W listed keys and M marks.  W is at most the count
+// of regions that left the queue, plus the last published region, the one
+// before it, the handed region and the kept regions.  The sweep allocates
+// nothing: the constructor allocated the list for each slot of the store.
+// This is on the publish stage, never on the hot path.
+void BackgroundThread::sweep_regions_(PublishStage const& stage, RegionMarks const& marks) noexcept {
+    marks.handed.match(
+        [this](RegionKey handed) noexcept {
+            const bool is_last_published =
+                last_published_.is_some_and([handed](RegionKey last) noexcept { return last == handed; });
+            if (!is_last_published) [[unlikely]]
+                list_for_sweep_(handed);
+        },
+        [] noexcept {});
+    uint32_t kept = 0;
+    for (uint32_t position = 0; position != swept_count_; ++position) {
+        const RegionKey key = swept_keys_.exchange(position, ::fixy::Option<RegionKey>{})
+                                  .expect("each entry below the count of the list holds a key");
+        if (sweep_key_(stage, marks, key)) {
+            swept_keys_.set(kept, ::fixy::some(key));
+            ++kept;
+        }
     }
-    ::fixy::SegmentList<RegionSlot> sweep_order{};
-    swept_slots_.with_keys([alloc, &sweep_order](auto const& slots) noexcept {
-        for (const RegionSlot slot : slots)
-            sweep_order.append(alloc, slot);
-    });
-    for (const RegionSlot slot : sweep_order) {
-        if (!sweep_slot_(stage, marks, slot)) settled_slots_.set(slot);
-    }
-    swept_slots_.subtract(settled_slots_).expect("the two sets have the count of the store");
-    settled_slots_.clear();
+    swept_count_ = kept;
 }
 
-bool BackgroundThread::sweep_slot_(PublishStage const& stage, RegionMarks const& marks, RegionSlot slot) noexcept {
-    const RegionMemory& memory =
-        *region_store_.view().get(slot.raw()).expect("an id of a slot lies below the count of the store");
-    const bool is_queued = uncompiled_regions_.holds(stage, memory.queued);
-    switch (find_sweep_step_(stage, marks, slot, memory)) {
+bool BackgroundThread::sweep_key_(PublishStage const& stage, RegionMarks const& marks, RegionKey key) noexcept {
+    auto memory = region_store_.get(key).expect("each listed key names a region of the store");
+    const bool is_queued = uncompiled_regions_.holds(stage, memory->queued);
+    switch (find_sweep_step_(stage, marks, key, *memory)) {
         case SweepStep::Keep:
-            set_left_generation_(slot, RegionMemory::NOT_LEFT);
+            memory->left_generation = RegionMemory::NOT_LEFT;
             return true;
         case SweepStep::Wait:
             return true;
         case SweepStep::MarkLeft:
-            set_left_generation_(slot, marks.foreground_generation);
-            return !is_queued;
+            memory->left_generation = marks.foreground_generation;
+            if (!is_queued) return true;
+            // The queue holds the region, and the push that takes it out
+            // lists its key again.
+            memory->listing = SweepListing::unlisted;
+            return false;
         case SweepStep::Settle:
+            // The push that takes the region out of the queue lists its key
+            // again.
+            memory->listing = SweepListing::unlisted;
             return false;
         case SweepStep::Release:
-            // The exchange gives the memory of the region back, and its end
-            // releases the arena of the parts after the slot holds no region.
-            static_cast<void>(region_store_.exchange(slot.raw(), RegionMemory{}));
-            set_left_generation_(slot, RegionMemory::NOT_LEFT);
-            free_slots_.set(slot);
+            // The remove moves the memory of the region out of its slot, and
+            // the end of the moved memory releases the arena of the parts.
+            // Each key of the region then gives no value.
+            static_cast<void>(region_store_.remove(key));
             return false;
         default:
             ::fixy::unreachable();
@@ -859,51 +840,57 @@ bool BackgroundThread::sweep_slot_(PublishStage const& stage, RegionMarks const&
 }
 
 BackgroundThread::SweepStep BackgroundThread::find_sweep_step_(PublishStage const& stage, RegionMarks const& marks,
-                                                               RegionSlot slot,
+                                                               RegionKey key,
                                                                RegionMemory const& memory) const noexcept {
     using Foreground = RegionMarks::Foreground;
-    const uint64_t left_generation =
-        *left_generations_.view().get(slot.raw()).expect("an id of a slot lies below the count of the store");
-    const DagRef<RegionNode const> region =
-        memory.queued.node().expect("the sweep reads only slots that hold a region");
-    const auto is_region = [region](DagRef<RegionNode const> other) noexcept {
-        return ::fixy::same_object(region, other);
-    };
-    if (last_published_.is_some_and(is_region) || marks.handed.is_some_and(is_region)) return SweepStep::Keep;
+    const auto is_key = [key](RegionKey other) noexcept { return other == key; };
+    if (last_published_.is_some_and(is_key) || marks.handed.is_some_and(is_key)) return SweepStep::Keep;
     if (marks.foreground == Foreground::Writing) return SweepStep::Wait;
     const bool has_read_foreground = marks.foreground == Foreground::Read;
-    if (has_read_foreground && left_generation == RegionMemory::NOT_LEFT) return SweepStep::MarkLeft;
+    if (has_read_foreground && memory.left_generation == RegionMemory::NOT_LEFT) return SweepStep::MarkLeft;
     if (uncompiled_regions_.holds(stage, memory.queued)) return SweepStep::Settle;
-    if (has_read_foreground && marks.foreground_generation <= left_generation) return SweepStep::Wait;
+    if (has_read_foreground && marks.foreground_generation <= memory.left_generation) return SweepStep::Wait;
     for (DagRef<RegionNode const> const held : marks.held) {
-        if (is_region(held)) return SweepStep::Wait;
+        if (::fixy::same_object(memory.published.region, held)) return SweepStep::Wait;
+    }
+    for (RegionKey const kept : marks.kept) {
+        if (is_key(kept)) return SweepStep::Wait;
     }
     return SweepStep::Release;
 }
 
-void BackgroundThread::keep_region(PublishStage const&, ConstRegionLink region) noexcept {
-    for (const RegionSlot kept : find_slot_of_(region)) {
-        set_left_generation_(kept, RegionMemory::NOT_LEFT);
-        swept_slots_.set(kept);
-    }
+void BackgroundThread::keep_region(PublishStage const&, RegionKey key) noexcept {
+    region_store_.get(key).match([](auto memory) noexcept { memory->left_generation = RegionMemory::NOT_LEFT; },
+                                 [] noexcept {});
+    list_for_sweep_(key);
+}
+
+ConstRegionLink BackgroundThread::region_of(PublishStage const&, RegionKey key) const noexcept {
+    const auto memory = region_store_.get(key);
+    return memory.match([](auto const& found) noexcept { return ConstRegionLink::some(found->published.region); },
+                        []() noexcept -> ConstRegionLink { return ::fixy::none; });
+}
+
+ConstRegionLink BackgroundThread::active_region(PublishStage const& stage) const noexcept {
+    return last_published_.match([this, &stage](RegionKey last) noexcept { return region_of(stage, last); },
+                                 []() noexcept -> ConstRegionLink { return ::fixy::none; });
 }
 
 uint32_t BackgroundThread::region_count(PublishStage const&) const noexcept {
-    return ::fixy::narrow<uint32_t>(region_store_.size() - free_slots_.size())
-        .expect("the count of the store is a uint32_t");
+    return ::fixy::narrow<uint32_t>(region_store_.size()).expect("the count of the store is a uint32_t");
 }
 
-::fixy::Option<uint64_t> BackgroundThread::left_generation_of(PublishStage const&, RegionSlot slot) const noexcept {
-    if (free_slots_.test(slot)) return ::fixy::none;
-    return ::fixy::some(
-        *left_generations_.view().get(slot.raw()).expect("an id of a slot lies below the count of the store"));
+::fixy::Option<uint64_t> BackgroundThread::left_generation_of(PublishStage const&, RegionKey key) const noexcept {
+    return region_store_.get(key).match(
+        [](auto memory) noexcept { return ::fixy::Option<uint64_t>::some(memory->left_generation); },
+        []() noexcept { return ::fixy::Option<uint64_t>{::fixy::none}; });
 }
 
 ::fixy::Quantity<::fixy::unit::Byte, size_t> BackgroundThread::region_bytes(PublishStage const&) const noexcept {
     ::fixy::Quantity<::fixy::unit::Byte, size_t> bytes{size_t{0}};
-    for (RegionMemory const& memory : region_store_.view()) {
+    region_store_.for_each_value([&bytes](RegionMemory const& memory) noexcept {
         bytes = ::fixy::saturating_add(bytes, memory.parts.arena_bytes());
-    }
+    });
     return bytes;
 }
 

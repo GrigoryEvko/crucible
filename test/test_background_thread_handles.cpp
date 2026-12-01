@@ -179,7 +179,7 @@ struct FlushingCallback final {
     ::fixy::Option<::fixy::Ref<BackgroundThread const>> thread{};
 
     void on_region_ready(::foundation::effects::Bg const& /*bg*/, BackgroundThread::PublishStage const& /*stage*/,
-                         crucible::PublishedRegion const& /*published*/) noexcept {
+                         BackgroundThread::PublishedRegion const& /*published*/) noexcept {
         for (::fixy::Ref<BackgroundThread const> const shared : thread)
             static_cast<void>(shared->flush(kTest));
     }

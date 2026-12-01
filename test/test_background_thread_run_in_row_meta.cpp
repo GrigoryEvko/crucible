@@ -494,8 +494,7 @@ void test_pipeline_releases_after_overflow() {
 // run, and the foreground then writes new records over it.  The region lives as
 // long as its memory, and no op points into the buffer of the log.
 template <class Stopped>
-static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog, BackgroundThread const& bt,
-                                                Stopped& stopped) noexcept {
+static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
     using namespace meta_rig;
     const auto test = ::foundation::effects::testing::test();
     const auto bg = ::foundation::effects::testing::bg();
@@ -542,13 +541,14 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
 
     // The region of the publish holds the same ops, and a release to the end
     // of the run moves the tail past it.
-    stopped.run_on_publish_stage(
+    const crucible::ConstRegionLink published = stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
             owner.publish_region(bg, stage, std::move(parts), StreamPoint{});
             owner.release_meta_log(stage, MetaIndex{OPS});
+            return owner.active_region(stage);
         });
     const crucible::DagRef<const crucible::RegionNode> region =
-        bt.active_region().expect("the publish gives the active region");
+        crucible::ConstRegionLink{published}.expect("the publish gives the active region");
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::address_of(::fixy::to(region->op_at(0))) == first_op_address);
     CRUCIBLE_TEST_ASSERT(kTest, metalog.total_released() == MetaIndex{OPS});
 }
@@ -557,8 +557,8 @@ void test_built_graph_owns_its_metadata() {
     meta_rig::seal_global_tables();
     crucible::test::RigLog metalog{};
     meta_rig::with_idle_thread(metalog, crucible::PipelineLimits{},
-                               [](crucible::test::RigLog& log, BackgroundThread const& bt, auto& stopped) noexcept {
-                                   check_built_graph_owns_its_metadata(log, bt, stopped);
+                               [](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
+                                   check_built_graph_owns_its_metadata(log, stopped);
                                });
 
     ::fixy::check::pass(kTest, "  built_graph_owns_its_metadata:             PASSED\n");
@@ -794,6 +794,9 @@ static void check_store_releases_what_left_the_queue(crucible::test::RigLog& met
     const uint32_t capacity = bt.uncompiled_regions().capacity();
     constexpr uint32_t PUBLISHES = 20;
     ::fixy::FixedArray<crucible::ContentHash, PUBLISHES> hashes{};
+    // The key of the first region, from the queue that holds it.  A queue of
+    // no entry gives no key.
+    ::fixy::Option<BackgroundThread::RegionKey> first_key{};
     for (const ::fixy::Index<PUBLISHES> publish : hashes.indices()) {
         Work work;
         work.push_op_with_scalars(0, static_cast<int64_t>(publish.raw()), 7);
@@ -804,14 +807,26 @@ static void check_store_releases_what_left_the_queue(crucible::test::RigLog& met
             owner.publish_region(bg, stage, std::move(region), StreamPoint{});
             const uint32_t published = static_cast<uint32_t>(publish.raw()) + 1u;
             const uint32_t queued = ::fixy::min(published, capacity);
+            if (publish.raw() == 0 && capacity != 0) first_key = ::fixy::some(owner.uncompiled_regions().at(stage, 0));
+            // The store keeps the first region while the queue holds it.  The
+            // sweep of the publish that takes it out releases it, and its key
+            // then gives no value, also after its slot holds a later region.
+            first_key.match(
+                [&owner, &stage, published, capacity](BackgroundThread::RegionKey key) noexcept {
+                    const bool is_kept = published <= capacity;
+                    CRUCIBLE_TEST_ASSERT(kTest, owner.region_of(stage, key).is_some() == is_kept);
+                    CRUCIBLE_TEST_ASSERT(kTest, owner.left_generation_of(stage, key).is_some() == is_kept);
+                },
+                [] noexcept {});
             CRUCIBLE_TEST_ASSERT(kTest, owner.region_count(stage) == ::fixy::max(queued, 1u)
                                             && "the store keeps the queue and the last region only");
             CRUCIBLE_TEST_ASSERT(kTest, owner.uncompiled_regions().size() == queued);
             for (uint32_t age = 0; age < queued; ++age) {
                 const ::fixy::Index<PUBLISHES> pushed = ::fixy::Index<PUBLISHES>::check(publish.raw() - age)
                                                             .expect("the queue holds at most the published regions");
-                const crucible::DagRef<crucible::RegionNode> node =
-                    owner.uncompiled_regions().at(stage, age).expect("a slot below the size holds a region");
+                const crucible::DagRef<crucible::RegionNode const> node =
+                    owner.region_of(stage, owner.uncompiled_regions().at(stage, age))
+                        .expect("the store keeps each region of the queue");
                 CRUCIBLE_TEST_ASSERT(kTest, node->content_hash == hashes.at(pushed));
             }
             CRUCIBLE_TEST_ASSERT(kTest, owner.regions_dropped_full(stage) == 0u);

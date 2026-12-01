@@ -907,8 +907,7 @@ private:
         for (const auto& published : pending) {
             // The foreground reads a region of the pipeline only as const.
             if (published->reset_point == bg_.shared().requested_reset())
-                return ConstRegionLink::some(
-                    ConstRegionLink{published->region}.expect("the publish stage gives a record of a region"));
+                return ConstRegionLink::some(published->region);
         }
         return taken_region_.load_acquire();
     }
@@ -952,7 +951,7 @@ private:
     // region to the foreground, and observes the watchdog when it is
     // loaded.  The body is in src/Vigil.cpp.
     [[gnu::cold]] void on_region_ready(::foundation::effects::Bg const& bg, BackgroundThread::PublishStage const& stage,
-                                       PublishedRegion const& published) noexcept;
+                                       BackgroundThread::PublishedRegion const& published) noexcept;
 
     // Gives the regions that this Vigil holds to a sweep of the region store,
     // on the publish stage (BackgroundThread::RegionMarksCall).
@@ -1269,8 +1268,7 @@ private:
     [[gnu::cold]] void cache_pending_region_() {
         const PendingRegion stale = pending_region_.exchange_acq_rel(::fixy::none);
         for (const auto& published : stale)
-            region_cache_.insert(
-                *ConstRegionLink{published->region}.expect("the publish stage gives a record of a region"));
+            region_cache_.insert(*published->region);
     }
 
     // Moves the published region into foreground-only alignment state.  It
@@ -1289,9 +1287,8 @@ private:
             take_published_region_(*published);
     }
 
-    [[gnu::cold]] void take_published_region_(PublishedRegion const& published) {
-        const RegionNode& region =
-            *ConstRegionLink{published.region}.expect("the publish stage gives a record of a region");
+    [[gnu::cold]] void take_published_region_(BackgroundThread::PublishedRegion const& published) {
+        const RegionNode& region = *published.region;
         if (published.reset_point != bg_.shared().requested_reset()) {
             region_cache_.insert(region);
             return;
@@ -1578,7 +1575,7 @@ private:
     ::fixy::concurrent::SpscHeldSplit<MetaLog, VigilLogSides> meta_log_;
     // Owned by the publish stage: each member takes that stage's proof, and
     // the foreground reaches the log only through run_on_publish_stage.
-    TransactionLog<16, BackgroundThread::PublishStage> tx_log_;
+    TransactionLog<16, BackgroundThread::PublishStage, BackgroundThread::RegionKey> tx_log_;
     // The store, when the configuration names a path.  A Box holds it, so
     // this header only declares the class.  The member has no initializer
     // here: an initializer makes each unit that includes this header define
@@ -1626,7 +1623,7 @@ private:
     // region in the region store, which carries its reset point.  It has its
     // own cache line, because the publish stage writes it while the
     // foreground reads its neighbours.
-    using PendingRegion = ::fixy::Option<::fixy::Ref<const PublishedRegion>>;
+    using PendingRegion = ::fixy::Option<::fixy::Ref<const BackgroundThread::PublishedRegion>>;
     alignas(64)::fixy::Atomic<PendingRegion> pending_region_{};
     // The region that the producer thread took last (active_region).  Only
     // the producer thread writes it, and a reader on another thread loads it.

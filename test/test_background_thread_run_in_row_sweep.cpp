@@ -39,7 +39,8 @@ namespace {
 
 using Count = ::fixy::Quantity<::fixy::unit::Element, uint32_t>;
 
-using RecordLink = ::fixy::Option<::fixy::Ref<crucible::PublishedRegion const>>;
+using RecordLink = ::fixy::Option<::fixy::Ref<BackgroundThread::PublishedRegion const>>;
+using Key = BackgroundThread::RegionKey;
 
 // What an owner of a test has: a foreground, or none.
 enum class OwnerKind : uint8_t {
@@ -57,9 +58,10 @@ enum class OnPublish : uint8_t {
 
 // The owner of a pipeline and its foreground, in one object.  The foreground
 // writes its holders in cells, as the foreground of a Vigil does, and the marks
-// call reads them on the publish stage.  The slot is the region that the owner
-// can still give to its foreground.  The log holds regions beside the
-// foreground, as the transaction log of a Vigil does.
+// call reads them on the publish stage.  The slot holds the record of the region
+// that the owner can still give to its foreground, as the slot of a Vigil does.
+// The log holds the keys of regions beside the foreground, as the transaction
+// log of a Vigil does.
 class Foreground final {
 public:
     using Holders = crucible::HeldRegions<Foreground>;
@@ -70,12 +72,14 @@ public:
                         OnPublish on_publish = OnPublish::LeavesTheSlot) noexcept
         : kind_{kind}, on_publish_{on_publish} {}
 
-    // The callback of a published region: it keeps the links of the region.
+    // The callback of a published region: it keeps the link, the key and the
+    // record of the region.
     void on_ready(::foundation::effects::Bg const&, BackgroundThread::PublishStage const&,
-                  crucible::PublishedRegion const& published) noexcept {
-        newest_ = published.region;
+                  BackgroundThread::PublishedRegion const& published) noexcept {
+        newest_ = ConstRegionLink::some(published.region);
+        newest_key_ = ::fixy::some(published.key);
         newest_record_ = ::fixy::some(::fixy::erase_brand(::fixy::to(published)));
-        if (on_publish_ == OnPublish::FillsTheSlot) hand(newest_);
+        if (on_publish_ == OnPublish::FillsTheSlot) hand(newest_record_);
     }
 
     // The marks call.
@@ -84,9 +88,10 @@ public:
     // The marks at this time.
     [[nodiscard]] Marks marks() const noexcept {
         Marks marks{};
-        marks.handed = slot_.load_acquire();
-        for (const ConstRegionLink& region : log_)
-            marks.hold(region);
+        for (const auto& record : slot_.load_acquire())
+            marks.handed = ::fixy::some(record->key);
+        for (const ::fixy::Option<Key>& kept : log_)
+            kept.match([&marks](Key key) noexcept { marks.keep(key); }, [] noexcept {});
         if (kind_ == OwnerKind::WithNoForeground) return marks;
         held_.try_read().match(
             [&marks](Holders::Read read) noexcept {
@@ -99,8 +104,9 @@ public:
         return marks;
     }
 
-    // Puts a region into one place of the log, or takes the region out of it.
-    void log(::fixy::Index<LOG_REGIONS> position, ConstRegionLink region) noexcept { log_.set(position, region); }
+    // Puts the key of a region into one place of the log, or takes the key out
+    // of it.
+    void log(::fixy::Index<LOG_REGIONS> position, ::fixy::Option<Key> key) noexcept { log_.set(position, key); }
 
     // Opens a write of the holders for the time of the body.
     template <class Body>
@@ -113,22 +119,26 @@ public:
         write([region](auto store_cell) noexcept { store_cell(::fixy::index<0>(), region); });
     }
 
-    // Puts a region into the slot, or takes the region out of it.
-    void hand(ConstRegionLink region) noexcept { slot_.store_release(region); }
+    // Puts the record of a region into the slot, or takes the record out of it.
+    // The test puts in only the record of a region that the store holds, and
+    // the store keeps the region of the slot.
+    void hand(RecordLink record) noexcept { slot_.store_release(record); }
 
-    // The links of the region of the last publish, which a job of the test gave,
-    // and of its record in the region store.  The store keeps the slot of the
-    // record, and a release of the region empties the record.
+    // The link, the key and the record of the region of the last publish,
+    // which a job of the test gave.  The record lives in the store with its
+    // region, so the test reads a record only while the store holds its region.
     [[nodiscard]] ConstRegionLink newest() const noexcept { return newest_; }
+    [[nodiscard]] ::fixy::Option<Key> newest_key() const noexcept { return newest_key_; }
     [[nodiscard]] RecordLink newest_record() const noexcept { return newest_record_; }
 
 private:
     OwnerKind kind_;
     OnPublish on_publish_;
     Holders held_{};
-    ::fixy::Atomic<ConstRegionLink> slot_{};
-    ::fixy::FixedArray<ConstRegionLink, LOG_REGIONS> log_{};
+    ::fixy::Atomic<RecordLink> slot_{};
+    ::fixy::FixedArray<::fixy::Option<Key>, LOG_REGIONS> log_{};
     ConstRegionLink newest_{};
+    ::fixy::Option<Key> newest_key_{};
     RecordLink newest_record_{};
 };
 
@@ -178,12 +188,13 @@ void publish(Handle& handle, BuiltRegion region, crucible::StreamPoint point = c
     });
 }
 
-// Marks the region as one that the owner gave to its foreground (keep_region).
+// Marks the region of the key as one that the owner gave to its foreground
+// (keep_region).
 template <class Handle>
-void keep(Handle& handle, ConstRegionLink region) noexcept {
+void keep(Handle& handle, Key key) noexcept {
     handle.run_on_publish_stage(
-        [region](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
-            owner.keep_region(stage, region);
+        [key](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
+            owner.keep_region(stage, key);
         });
 }
 
@@ -205,31 +216,41 @@ template <class Handle>
     return counts;
 }
 
-// The state of each slot of the small store: FREE_SLOT for a slot that holds no
-// region, and else the generation at which its region left the view
-// (RegionMemory::NOT_LEFT when it did not).
-constexpr uint64_t FREE_SLOT = crucible::RegionMemory::NOT_LEFT - 1;
-using SlotStates = ::fixy::FixedArray<uint64_t, 4>;
-
-template <class Handle>
-[[nodiscard]] SlotStates read_slots(Handle& handle) noexcept {
-    SlotStates states{};
-    handle.run_on_publish_stage(
-        [&states](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
-            for (const ::fixy::Index<4> position : states.indices()) {
-                const crucible::RegionSlot slot{
-                    ::fixy::narrow<uint32_t>(position.raw()).expect("a slot of the small store is a uint32_t")};
-                states.set(position, owner.left_generation_of(stage, slot)
-                                         .match([](uint64_t generation) noexcept { return generation; },
-                                                [] noexcept { return FREE_SLOT; }));
-            }
-        });
-    return states;
-}
-
 // The regions of a test, which a Stopped handle builds before the pipeline
 // starts.  Each one leaves the array one time.
 constexpr uint32_t BUILT = 8;
+
+// The keys of the regions of a run with known regions, by the number of the
+// publish.  A publish that the store dropped has no key.
+using KnownKeys = ::fixy::FixedArray<::fixy::Option<Key>, BUILT>;
+
+// The state of each region of a run with known regions: NOT_PUBLISHED for a
+// region with no key, RELEASED for a region that the store released, whose key
+// gives no value, and else the generation at which the region left the view
+// (RegionMemory::NOT_LEFT when it did not).
+constexpr uint64_t NOT_LEFT = BackgroundThread::RegionMemory::NOT_LEFT;
+constexpr uint64_t RELEASED = NOT_LEFT - 1;
+constexpr uint64_t NOT_PUBLISHED = NOT_LEFT - 2;
+using RegionStates = ::fixy::FixedArray<uint64_t, BUILT>;
+
+template <class Handle>
+[[nodiscard]] RegionStates read_states(Handle& handle, KnownKeys const& keys) noexcept {
+    RegionStates states{};
+    handle.run_on_publish_stage([&states, &keys](BackgroundThread::PublishStageView& owner,
+                                                 BackgroundThread::PublishStage const& stage) noexcept {
+        for (const ::fixy::Index<BUILT> position : states.indices()) {
+            const uint64_t state = keys.at(position).match(
+                [&owner, &stage](Key key) noexcept {
+                    return owner.left_generation_of(stage, key)
+                        .match([](uint64_t generation) noexcept { return generation; },
+                               [] noexcept { return RELEASED; });
+                },
+                [] noexcept { return NOT_PUBLISHED; });
+            states.set(position, state);
+        }
+    });
+    return states;
+}
 class BuiltRegions final {
 public:
     template <class Stopped>
@@ -285,18 +306,32 @@ void with_small_store(Check check) {
 // The count of publishes of one random run.
 constexpr uint32_t PUBLISHES = 200;
 
-// One region of a random run: the region and its record, and what the walk of
-// each region knows of it.
+// One region of a random run: the region, its key and its record, and what
+// the walk of each region knows of it.  A default region names no region.
 struct WalkedRegion final {
     ConstRegionLink region{};
+    ::fixy::Option<Key> key{};
     RecordLink record{};
     // The reset point of the record.  Each publish of a run gives another one,
-    // so it tells whether the slot still holds this region.
+    // so it tells that the record is the record of this region.
     crucible::StreamPoint point{};
     crucible::ContentHash hash{};
     uint64_t pushes_before = 0;
-    uint64_t left_generation = crucible::RegionMemory::NOT_LEFT;
+    uint64_t left_generation = NOT_LEFT;
     bool is_live = false;
+};
+
+// True when the two hold one key.
+[[nodiscard]] bool is_same_key(::fixy::Option<Key> const& first, ::fixy::Option<Key> const& second) noexcept {
+    return first.is_some_and(
+        [&second](Key key) noexcept { return second.is_some_and([key](Key other) noexcept { return other == key; }); });
+}
+
+// Whether the store gives a value for the key of a region of a run.
+enum class KeyLookup : uint8_t {
+    no_key,
+    no_value,
+    value,
 };
 
 // What the runs of a test did, so the test can say that each case occurred.
@@ -338,7 +373,7 @@ public:
         ++pushes_;
         ++count_;
         ++live_;
-        last_ = region.region;
+        last_ = region.key;
     }
 
     // Walks each region of the store with the marks.
@@ -346,12 +381,11 @@ public:
         for (const ::fixy::Index<PUBLISHES> position : regions_.indices()) {
             WalkedRegion walked = regions_.at(position);
             if (!walked.is_live) continue;
-            if (::fixy::same_target(walked.region, last_) || ::fixy::same_target(walked.region, marks.handed)) {
-                walked.left_generation = crucible::RegionMemory::NOT_LEFT;
+            if (is_same_key(walked.key, last_) || is_same_key(walked.key, marks.handed)) {
+                walked.left_generation = NOT_LEFT;
             } else if (marks.foreground == Marks::Foreground::Writing) {
                 continue;
-            } else if (marks.foreground == Marks::Foreground::Read
-                       && walked.left_generation == crucible::RegionMemory::NOT_LEFT) {
+            } else if (marks.foreground == Marks::Foreground::Read && walked.left_generation == NOT_LEFT) {
                 walked.left_generation = marks.foreground_generation;
             } else if (!holds(marks, walked)
                        && !(marks.foreground == Marks::Foreground::Read
@@ -365,38 +399,59 @@ public:
     }
 
     // The mark of keep_region.
-    void keep(ConstRegionLink region) noexcept {
+    void keep(Key key) noexcept {
         for (const ::fixy::Index<PUBLISHES> position : regions_.indices()) {
             WalkedRegion walked = regions_.at(position);
-            if (!walked.is_live || !::fixy::same_target(walked.region, region)) continue;
-            walked.left_generation = crucible::RegionMemory::NOT_LEFT;
+            if (!walked.is_live || !is_same_key(walked.key, ::fixy::some(key))) continue;
+            walked.left_generation = NOT_LEFT;
             regions_.set(position, walked);
         }
     }
 
-    // A random region of the store, or none for an empty store.
-    [[nodiscard]] ConstRegionLink draw_live(crucible::test::PhiloxStream& draws) const noexcept {
-        if (live_ == 0) return ::fixy::none;
+    // A random region of the store, or the default region for an empty store.
+    [[nodiscard]] WalkedRegion draw_live(crucible::test::PhiloxStream& draws) const noexcept {
+        if (live_ == 0) return WalkedRegion{};
         uint64_t remaining = draws.below(live_);
         for (const WalkedRegion& walked : regions_) {
             if (!walked.is_live) continue;
-            if (remaining == 0) return walked.region;
+            if (remaining == 0) return walked;
             --remaining;
         }
-        return ::fixy::none;
+        return WalkedRegion{};
     }
 
-    // Compares the store with the walk, region by region.  A region that the
-    // walk keeps must stand in its slot, and its node must be alive, which the
-    // address sanitizer checks.  A region that the walk released must not.
-    void check(StoreCounts const& counts) const noexcept {
+    // Compares the store with the walk, region by region.  The key of a region
+    // that the walk keeps gives the region, and its record and its node must
+    // be alive, which the address sanitizer checks.  The key of a region that
+    // the walk released gives no value, also when a later region took its
+    // slot.  The test reads no record of a released region, because its slot
+    // holds no record.
+    template <class Handle>
+    void check(Handle& handle) const noexcept {
+        const StoreCounts counts = read_counts(handle);
         CRUCIBLE_TEST_ASSERT(kTest, counts.stored == live_ && counts.dropped == dropped_);
-        for (const WalkedRegion& walked : regions_) {
-            for (const auto& record : walked.record) {
-                const bool is_stored = record->region.is_some() && record->reset_point == walked.point;
-                CRUCIBLE_TEST_ASSERT(kTest, is_stored == walked.is_live);
+        ::fixy::FixedArray<::fixy::Option<Key>, PUBLISHES> keys{};
+        for (const ::fixy::Index<PUBLISHES> position : regions_.indices())
+            keys.set(position, regions_.at(position).key);
+        ::fixy::FixedArray<KeyLookup, PUBLISHES> lookups{};
+        handle.run_on_publish_stage([&keys, &lookups](BackgroundThread::PublishStageView& owner,
+                                                      BackgroundThread::PublishStage const& stage) noexcept {
+            for (const ::fixy::Index<PUBLISHES> position : keys.indices()) {
+                lookups.set(position, keys.at(position).match(
+                                          [&owner, &stage](Key key) noexcept {
+                                              return owner.region_of(stage, key).is_some() ? KeyLookup::value
+                                                                                           : KeyLookup::no_value;
+                                          },
+                                          [] noexcept { return KeyLookup::no_key; }));
             }
+        });
+        for (const ::fixy::Index<PUBLISHES> position : regions_.indices()) {
+            const WalkedRegion& walked = regions_.at(position);
+            if (walked.key.is_none()) continue;
+            CRUCIBLE_TEST_ASSERT(kTest, (lookups.at(position) == KeyLookup::value) == walked.is_live);
             if (!walked.is_live) continue;
+            for (const auto& record : walked.record)
+                CRUCIBLE_TEST_ASSERT(kTest, record->reset_point == walked.point);
             CRUCIBLE_TEST_ASSERT(kTest, ConstRegionLink{walked.region}.expect("a live region has a node")->content_hash
                                             == walked.hash);
         }
@@ -409,6 +464,9 @@ private:
         for (const auto& held : marks.held) {
             if (::fixy::same_target(walked.region, ConstRegionLink::some(held))) return true;
         }
+        for (const Key kept : marks.kept) {
+            if (is_same_key(walked.key, ::fixy::some(kept))) return true;
+        }
         return false;
     }
 
@@ -418,7 +476,7 @@ private:
     uint64_t count_ = 0;
     uint64_t live_ = 0;
     uint64_t dropped_ = 0;
-    ConstRegionLink last_{};
+    ::fixy::Option<Key> last_{};
     ::fixy::FixedArray<WalkedRegion, PUBLISHES> regions_{};
 };
 
@@ -426,7 +484,7 @@ private:
 void write_random_holders(Foreground& foreground, WalkOracle const& oracle, crucible::test::PhiloxStream& draws) {
     foreground.write([&oracle, &draws](auto store_cell) noexcept {
         for (const Foreground::Holders::Position position : ::fixy::IndexRange<Foreground::Holders::CAP>{})
-            store_cell(position, draws.below(3) == 0 ? oracle.draw_live(draws) : ConstRegionLink{});
+            store_cell(position, draws.below(3) == 0 ? oracle.draw_live(draws).region : ConstRegionLink{});
     });
 }
 
@@ -445,18 +503,20 @@ void act_at_random(Stopped& stopped, Foreground& foreground, OwnerKind kind, Wal
             foreground.hand(::fixy::none);
             break;
         case 3:
-            foreground.hand(oracle.draw_live(draws));
+            foreground.hand(oracle.draw_live(draws).record);
             break;
-        case 4: {
-            const ConstRegionLink kept = oracle.draw_live(draws);
-            keep(stopped, kept);
-            oracle.keep(kept);
+        case 4:
+            oracle.draw_live(draws).key.match(
+                [&stopped, &oracle](Key kept) noexcept {
+                    keep(stopped, kept);
+                    oracle.keep(kept);
+                },
+                [] noexcept {});
             break;
-        }
         default:
             foreground.log(::fixy::Index<Foreground::LOG_REGIONS>::check(draws.below(Foreground::LOG_REGIONS))
                                .expect("the draw is below the bound"),
-                           draws.below(2) == 0 ? oracle.draw_live(draws) : ConstRegionLink{});
+                           draws.below(2) == 0 ? oracle.draw_live(draws).key : ::fixy::Option<Key>{});
             break;
     }
 }
@@ -471,11 +531,14 @@ void publish_and_compare(Stopped& stopped, crucible::MetaLog const& log, Foregro
     const bool is_admitted = oracle.admits(foreground.marks(), counts);
     publish(stopped, std::move(region), point);
     if (is_admitted) {
-        oracle.add(WalkedRegion{
-            .region = foreground.newest(), .record = foreground.newest_record(), .point = point, .hash = hash});
+        oracle.add(WalkedRegion{.region = foreground.newest(),
+                                .key = foreground.newest_key(),
+                                .record = foreground.newest_record(),
+                                .point = point,
+                                .hash = hash});
         oracle.walk(foreground.marks(), counts);
     }
-    oracle.check(read_counts(stopped));
+    oracle.check(stopped);
 }
 
 // One random run: PUBLISHES publishes, with random acts before each one.  One
@@ -541,58 +604,71 @@ static void check_open_write(Handle& handle, sweep_rig::Foreground& foreground,
     CRUCIBLE_TEST_ASSERT(kTest, read_counts(handle) == StoreCounts({.stored = 2, .dropped = 1}));
 }
 
-// True when each slot of the store has the state that the test expects.
+// True when each region of the run has the state that the test expects.
 template <class Handle>
-[[nodiscard]] static bool has_slots(Handle& handle, sweep_rig::SlotStates const& expected) noexcept {
-    sweep_rig::SlotStates const states = sweep_rig::read_slots(handle);
-    for (const ::fixy::Index<4> position : states.indices()) {
+[[nodiscard]] static bool has_states(Handle& handle, sweep_rig::KnownKeys const& keys,
+                                     sweep_rig::RegionStates const& expected) noexcept {
+    sweep_rig::RegionStates const states = sweep_rig::read_states(handle, keys);
+    for (const ::fixy::Index<sweep_rig::BUILT> position : states.indices()) {
         if (states.at(position) != expected.at(position)) return false;
     }
     return true;
 }
 
-// The slots that the sweeps of a run with known regions free, and the generation
-// at which each other region left the view, after each publish of the run of
-// check_open_write.  The sweep walks its slots in ascending order, and the step
-// of a slot reads and writes only that slot, so a change of the form of the
-// sweep keeps each state.
+// Publishes region number of the run, and keeps its key.  A publish that the
+// store drops keeps no key.
 template <class Handle>
-static void check_known_slots(Handle& handle, sweep_rig::Foreground& foreground,
-                              sweep_rig::BuiltRegions& built) noexcept {
+static void publish_known(Handle& handle, sweep_rig::Foreground& foreground, sweep_rig::BuiltRegions& built,
+                          sweep_rig::KnownKeys& keys, ::fixy::Index<sweep_rig::BUILT> number) noexcept {
+    const sweep_rig::StoreCounts before = sweep_rig::read_counts(handle);
+    sweep_rig::publish(handle, built.take(static_cast<uint32_t>(number.raw())));
+    if (sweep_rig::read_counts(handle).dropped == before.dropped) keys.set(number, foreground.newest_key());
+}
+
+// The regions that the sweeps of a run with known regions release, and the
+// generation at which each other region left the view, after each publish of
+// the run of check_open_write.  The key of each released region gives no value,
+// also when a later region took its slot of the store.
+template <class Handle>
+static void check_known_regions(Handle& handle, sweep_rig::Foreground& foreground,
+                                sweep_rig::BuiltRegions& built) noexcept {
     using namespace sweep_rig;
-    constexpr uint64_t NOT_LEFT = crucible::RegionMemory::NOT_LEFT;
-    publish(handle, built.take(0));
-    publish(handle, built.take(1));
-    // Region 0 left the view at generation 0, and slots 2 and 3 are free.
-    CRUCIBLE_TEST_ASSERT(kTest, has_slots(handle, SlotStates{0, NOT_LEFT, FREE_SLOT, FREE_SLOT}));
+    constexpr uint64_t NP = NOT_PUBLISHED;
+    KnownKeys keys{};
+    publish_known(handle, foreground, built, keys, ::fixy::index<0>());
+    publish_known(handle, foreground, built, keys, ::fixy::index<1>());
+    // Region 0 left the view at generation 0.
+    CRUCIBLE_TEST_ASSERT(kTest, has_states(handle, keys, RegionStates{0, NOT_LEFT, NP, NP, NP, NP, NP, NP}));
     foreground.hold(::fixy::none);
-    foreground.write([&handle, &built](auto store_cell) noexcept {
-        publish(handle, built.take(2));
+    foreground.write([&handle, &foreground, &built, &keys](auto store_cell) noexcept {
+        publish_known(handle, foreground, built, keys, ::fixy::index<2>());
         store_cell(::fixy::index<0>(), ::fixy::none);
-        publish(handle, built.take(3));
-        publish(handle, built.take(4));
+        publish_known(handle, foreground, built, keys, ::fixy::index<3>());
+        publish_known(handle, foreground, built, keys, ::fixy::index<4>());
         // The open write holds each mark: the store is full, and region 4 is
         // dropped.
-        CRUCIBLE_TEST_ASSERT(kTest, has_slots(handle, SlotStates{0, NOT_LEFT, NOT_LEFT, NOT_LEFT}));
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             has_states(handle, keys, RegionStates{0, NOT_LEFT, NOT_LEFT, NOT_LEFT, NP, NP, NP, NP}));
     });
     // The sweep released region 0, region 5 took its slot, and regions 1, 2 and
     // 3 left the view at generation 2.
-    publish(handle, built.take(5));
-    CRUCIBLE_TEST_ASSERT(kTest, has_slots(handle, SlotStates{NOT_LEFT, 2, 2, 2}));
-    // The next write lets regions 1, 2 and 3 go, region 6 takes slot 1, and
-    // region 5 left the view at generation 3.
+    publish_known(handle, foreground, built, keys, ::fixy::index<5>());
+    CRUCIBLE_TEST_ASSERT(kTest, has_states(handle, keys, RegionStates{RELEASED, 2, 2, 2, NP, NOT_LEFT, NP, NP}));
+    // The next write lets regions 1, 2 and 3 go, region 6 takes a slot of one of
+    // them, and region 5 left the view at generation 3.
     foreground.hold(::fixy::none);
-    publish(handle, built.take(6));
-    CRUCIBLE_TEST_ASSERT(kTest, has_slots(handle, SlotStates{3, NOT_LEFT, FREE_SLOT, FREE_SLOT}));
+    publish_known(handle, foreground, built, keys, ::fixy::index<6>());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, has_states(handle, keys, RegionStates{RELEASED, RELEASED, RELEASED, RELEASED, NP, 3, NOT_LEFT, NP}));
 }
 
-void test_sweep_frees_known_slots() {
+void test_sweep_releases_known_regions() {
     using namespace sweep_rig;
     with_small_store([](crucible::MetaLog const& log, Foreground& foreground, auto stopped) noexcept {
         BuiltRegions built{stopped, log};
-        check_known_slots(stopped, foreground, built);
+        check_known_regions(stopped, foreground, built);
     });
-    ::fixy::check::pass(kTest, "  sweep_frees_known_slots:                   PASSED\n");
+    ::fixy::check::pass(kTest, "  sweep_releases_known_regions:              PASSED\n");
 }
 
 void test_sweep_waits_for_no_write() {
@@ -623,11 +699,12 @@ static void check_region_handed_again(Handle& handle, sweep_rig::Foreground& for
     using namespace sweep_rig;
     publish(handle, built.take(0));
     const ConstRegionLink handed = foreground.newest();
+    const RecordLink handed_record = foreground.newest_record();
     // Region 0 leaves the view at generation 0.
     publish(handle, built.take(1));
     foreground.hold(::fixy::none);
-    foreground.write([&handle, &foreground, &built, handed](auto) noexcept {
-        foreground.hand(handed);
+    foreground.write([&handle, &foreground, &built, handed_record](auto) noexcept {
+        foreground.hand(handed_record);
         publish(handle, built.take(2));
         foreground.hand(::fixy::none);
     });
@@ -648,18 +725,19 @@ static void check_region_handed_again(Handle& handle, sweep_rig::Foreground& for
 }
 
 // The same for a region that the queue still holds.  The sweep settled it in the
-// queue after its mark, so the set of slots does not name it, and the sweep
-// finds it in the store.
+// queue after its mark, so the list of keys of the sweep does not name it, and
+// the sweep lists the key of the handed region again.
 template <class Handle>
 static void check_queued_region_handed_again(Handle& handle, sweep_rig::Foreground& foreground,
                                              sweep_rig::BuiltRegions& built) noexcept {
     using namespace sweep_rig;
     publish(handle, built.take(0));
     const ConstRegionLink handed = foreground.newest();
+    const RecordLink handed_record = foreground.newest_record();
     // Region 0 leaves the view at generation 0, and the queue holds it.
     publish(handle, built.take(1));
     foreground.hold(::fixy::none);
-    foreground.hand(handed);
+    foreground.hand(handed_record);
     publish(handle, built.take(2));
     foreground.hand(::fixy::none);
     // Region 0 leaves the queue.  The foreground has it and did not write it.
@@ -707,11 +785,12 @@ static void check_kept_region(Handle& handle, sweep_rig::Foreground& foreground,
     using namespace sweep_rig;
     publish(handle, built.take(0));
     const ConstRegionLink kept = foreground.newest();
+    const Key kept_key = foreground.newest_key().expect("the store holds the first region");
     // Region 0 leaves the view at generation 0, and the write of generation 1
     // lets it go.
     publish(handle, built.take(1));
     foreground.hold(::fixy::none);
-    keep(handle, kept);
+    keep(handle, kept_key);
     publish(handle, built.take(2));
     CRUCIBLE_TEST_ASSERT(kTest, read_counts(handle) == StoreCounts({.stored = 3, .dropped = 0})
                                     && "the sweep released a region that the owner kept");
@@ -734,7 +813,7 @@ void test_kept_region_keeps_no_old_mark() {
     ::fixy::check::pass(kTest, "  kept_region_keeps_no_old_mark:             PASSED\n");
 }
 
-// The sweep reads only the slots that it can change, and it must do what a walk
+// The sweep reads only the regions that it can change, and it must do what a walk
 // of each region does.  Each run draws its acts from a fixed seed: writes of
 // the holders, regions that the owner hands, keeps or logs, and publishes
 // inside an open write.  After each publish, the store must hold the regions of

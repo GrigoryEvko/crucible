@@ -121,20 +121,21 @@ bool Vigil::rollback() {
             // before the rollback.
             bg.request_mark(ops_before);
             // The restored transaction was active before, and only a commit
-            // with a region makes a transaction active.
+            // with a region makes a transaction active.  The marks of the
+            // owner name the region of each transaction of the log, so the
+            // store holds the region of its key.
             const auto active = tx_log.active(stage).expect("a rollback leaves the restored transaction active");
-            const ::fixy::Option<DagRef<RegionNode const>> region =
-                tx_log.region_of(stage, active).expect("no claim runs between the rollback and this read");
-            ::fixy::Option<::fixy::handle::Published<RegionNode, DagArena>> region_of_rollback{};
-            for (const DagRef<RegionNode const>& restored_region : region) {
-                region_of_rollback = ::fixy::some(::fixy::handle::mint_published(stage, restored_region));
-                // The foreground gets the region outside the publication slot,
-                // so the store keeps it until the foreground writes its holders
-                // again (the life of a region of BackgroundThread.h).
-                bg.keep_region(stage, ::fixy::some(restored_region));
-            }
-            CRUCIBLE_FATAL_INVARIANT(region_of_rollback.is_some());
-            return region_of_rollback;
+            const BackgroundThread::RegionKey key =
+                tx_log.region_of(stage, active)
+                    .expect("no claim runs between the rollback and this read")
+                    .expect("only a commit with a region makes a transaction active");
+            const DagRef<RegionNode const> restored_region =
+                bg.region_of(stage, key).expect("the marks of the log keep each region of the log in the store");
+            // The foreground gets the region outside the publication slot, so
+            // the store keeps it until the foreground writes its holders again
+            // (the life of a region of BackgroundThread.h).
+            bg.keep_region(stage, key);
+            return ::fixy::some(::fixy::handle::mint_published(stage, restored_region));
         });
     return restored.match(
         [this, &fg](::fixy::handle::Published<RegionNode, DagArena> region) {
@@ -165,9 +166,8 @@ void Vigil::refuse_call_outside_replay_() noexcept {
 }
 
 void Vigil::on_region_ready(::foundation::effects::Bg const& bg, BackgroundThread::PublishStage const& stage,
-                            PublishedRegion const& published) noexcept {
-    RegionNode const& region =
-        *ConstRegionLink{published.region}.expect("the publish stage gives a record of a region");
+                            BackgroundThread::PublishedRegion const& published) noexcept {
+    RegionNode const& region = *published.region;
     // bump returns the previous value, which is the index this call
     // reserved.  The background thread is the sole writer.
     const ::fixy::session::StepId step{step_.bump()};
@@ -175,12 +175,11 @@ void Vigil::on_region_ready(::foundation::effects::Bg const& bg, BackgroundThrea
     // The draft is the one writer of the new transaction, and the commit
     // consumes it.  The merkle root goes through the checked accessor so the
     // non-zero invariant is witnessed at this call site: its precondition
-    // fires here if the hash was never recomputed.
-    const Transaction::ArenaRegion committed_region =
-        ::fixy::mint_tagged<::fixy::tags::source::Arena>(DagRef<RegionNode const>{::fixy::to(region)});
+    // fires here if the hash was never recomputed.  The log holds the key of
+    // the region in the store.
     const MerkleHash merkle_root = ::crucible::make_merkle_root(region.computed_merkle_hash());
     const auto committed =
-        tx_log_.commit(stage, tx_log_.begin_tx(stage, step), committed_region, region.content_hash, merkle_root)
+        tx_log_.commit(stage, tx_log_.begin_tx(stage, step), published.key, region.content_hash, merkle_root)
             .expect("no claim runs between the claim of this call and its commit");
     // The activation of the transaction that this call committed finds it
     // committed and in its slot, so it gives no refusal.
@@ -232,7 +231,7 @@ BackgroundThread::RegionMarks Vigil::read_region_marks_(BackgroundThread::Publis
     BackgroundThread::RegionMarks marks{};
     const PendingRegion handed = pending_region_.load_acquire();
     for (const auto& record : handed)
-        marks.handed = record->region;
+        marks.handed = ::fixy::some(record->key);
     held_regions_.try_read().match(
         [&marks](Holders::Read read) noexcept {
             for (const ConstRegionLink& region : read.regions)
@@ -241,7 +240,7 @@ BackgroundThread::RegionMarks Vigil::read_region_marks_(BackgroundThread::Publis
             marks.foreground_generation = read.generation;
         },
         [&marks] noexcept { marks.foreground = BackgroundThread::RegionMarks::Foreground::Writing; });
-    tx_log_.for_each_region(stage, [&marks](ConstRegionLink held) noexcept { marks.hold(held); });
+    tx_log_.for_each_region(stage, [&marks](BackgroundThread::RegionKey kept) noexcept { marks.keep(kept); });
     return marks;
 }
 

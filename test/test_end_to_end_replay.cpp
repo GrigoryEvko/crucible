@@ -25,7 +25,7 @@ namespace test_end_to_end {
 
 namespace {
 
-void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/,
+void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/, NewestRegion const& /*newest*/,
                   DagRef<const RegionNode> region) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, region->kind == TraceNodeKind::REGION);
     CRUCIBLE_TEST_ASSERT(kTest, region->num_ops() == NUM_OPS);
@@ -93,7 +93,7 @@ void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*b
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
 }
 
-void check_divergence(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/,
+void check_divergence(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/, NewestRegion const& /*newest*/,
                       DagRef<const RegionNode> region) noexcept {
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));

@@ -10,9 +10,13 @@
 
 struct CopyableOwner {};
 
+// A valid key of a region: the fixture has no store, so an id stands in for it.
+struct FixtureRegions final {};
+using RegionKey = ::fixy::Id<FixtureRegions, std::uint64_t>;
+
 int main() {
     // Naming the specialization is enough: the constraint is checked when
     // the template-id is formed, before any constructor is chosen.
-    static_assert(sizeof(crucible::TransactionLog<16, CopyableOwner>) > 0);
+    static_assert(sizeof(crucible::TransactionLog<16, CopyableOwner, RegionKey>) > 0);
     return 0;
 }

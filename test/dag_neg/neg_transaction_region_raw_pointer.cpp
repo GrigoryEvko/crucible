@@ -1,17 +1,21 @@
 // Negative compile test.  This file must fail to compile.
 //
-// TransactionLog::commit takes the region as Transaction::ArenaRegion,
-// which is fixy::Tagged<DagRef<RegionNode const>, source::Arena>.  A raw RegionNode*
-// does not convert to it, because the constructor from the value is
-// private and mint_tagged is the one door.
+// TransactionLog::commit takes the key of the region in the store that owns
+// it.  A raw RegionNode* is a borrow with no expiry: a read through it after
+// the store released the region reads freed memory.  So it does not convert
+// to a key, and the log refuses it.
 //
-// Companion: neg_transaction_region_loaded_cross_tag.cpp refuses a region
-// under a different source tag.
+// Companion: neg_transaction_region_key_of_other_store.cpp refuses a key of
+// a different store.
 
+#include <crucible/MerkleDag.h>
 #include <crucible/Transaction.h>
 #include <fixy/Ctx.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
+
+#include <cstdint>
+#include <utility>
 
 // A valid owner, so the commit is refused for its region argument alone.
 class Owner {
@@ -24,9 +28,13 @@ private:
     Owner() noexcept {}
 };
 
+// A valid key of a region: the fixture has no store, so an id stands in for it.
+struct FixtureRegions final {};
+using RegionKey = ::fixy::Id<FixtureRegions, std::uint64_t>;
+
 int main() {
     const Owner owner = Owner::claim();
-    crucible::TransactionLog<16, Owner> log{};
+    crucible::TransactionLog<16, Owner, RegionKey> log{};
     // The log stamps with its own count, so no call takes a tag.
     auto draft = log.begin_tx(owner, ::fixy::session::StepId{1});
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture gives a raw pointer to a typed door, and the door refuses it")

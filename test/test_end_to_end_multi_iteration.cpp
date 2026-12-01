@@ -30,7 +30,7 @@ namespace {
 // keeps the K trigger ops as the opening of the next trace rather than
 // discarding them.  So the feed here completes that partial iteration
 // before starting a fresh one.
-void check_second_region(crucible::test::TraceRig& rig, BackgroundThread const& bt,
+void check_second_region(crucible::test::TraceRig& rig, BackgroundThread const& bt, NewestRegion const& newest,
                          DagRef<const RegionNode> region1) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, region1->num_ops() == NUM_OPS);
 
@@ -55,7 +55,7 @@ void check_second_region(crucible::test::TraceRig& rig, BackgroundThread const& 
 
     wait_processed(bt, rig);
     const DagRef<const RegionNode> region2 =
-        bt.active_region().expect("BackgroundThread did not produce a second region");
+        newest.region.load_acquire().expect("BackgroundThread did not produce a second region");
     CRUCIBLE_TEST_ASSERT(kTest, !::fixy::same_object(region2, region1) && "Second boundary did not fire");
     CRUCIBLE_TEST_ASSERT(kTest, region2->num_ops() == NUM_OPS);
     CRUCIBLE_TEST_ASSERT(kTest, region2->plan.is_some());

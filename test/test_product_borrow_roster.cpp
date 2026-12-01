@@ -43,11 +43,11 @@
 // The walk reads no class template, because a member of a template is known
 // only for an instance.  These class templates hold a borrow.  The census of
 // the containers of the base and this walk found them:
-//   UncompiledRegionQueue<Stage>               Entry::region, a link of a region
-//                                              of the region store
+//   RegionMemoryOf<Record>                     the parts own the arena, and the
+//                                              queued node and the record name it
+//   QueuePush<Key>                             the QueuedRegion of one push
 //   HeldRegions<Owner>                         the regions that the foreground
 //                                              holds, and their atomic cells
-//   TransactionLog<N, Owner, HolderBrand>      the regions of a transaction
 //   BackgroundThread::Running<Scope>           the handle of a running pipeline
 //   observe::SdcDetector<>::CogSlot            a CogIdentity
 //   observe::SyntheticProbeRunner<>::PeerSlot  a CogIdentity
@@ -119,7 +119,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 100;
+constexpr std::size_t kRosterRows = 98;
 
 using enum BorrowForm;
 
@@ -145,9 +145,9 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::TraceGraph", forms_of(link_in_region),
               "The four runs of its edges and offsets are ArenaRuns of the epoch of the scratch arena, which also "
               "holds the graph.  So the graph and its runs end with the epoch."},
-    RosterRow{"crucible::PublishedRegion", forms_of(link_in_region),
+    RosterRow{"crucible::BackgroundThread::PublishedRegion", forms_of(link_in_region),
               "The region store holds the record with its region, so the link of the region ends with the arena "
-              "of the record."},
+              "of the record.  The key of the record gives no value after the store releases the region."},
     RosterRow{"crucible::BuiltRegion", forms_of(link_in_region),
               "The parcel owns the arena of the region, and its DAG elements hold frame slots of that arena.  The "
               "predicate reads such an element as a borrow (foundation/core/ArenaFrame.h)."},
@@ -156,9 +156,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::QueuedRegion", forms_of(link_in_region),
               "The memory of a published region holds the push of the region beside its parts, so the link of the "
               "node ends with the arena of the parts."},
-    RosterRow{"crucible::RegionMemory", forms_of(link_in_region),
-              "One slot of the region store.  The parts own the arena, and the queued node and the published "
-              "record name that arena, so each link ends with it."},
     RosterRow{"crucible::RecipePool::Slot", forms_of(link_in_region),
               "The recipe is a Ref of RecipeArena, in the arena of the pool."},
     RosterRow{"crucible::Vigil::LoadedRegion", forms_of(link_in_region),
@@ -286,8 +283,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::BuiltTrace", forms_of(call_value, through_rows),
               "The result of one build: the graph in the epoch of the scratch arena of the caller, and the parts of "
               "its region, which have a row of their own.  It carries the brand of the epoch."},
-    RosterRow{"crucible::QueuePush", forms_of(call_value, through_rows),
-              "The result of one push into the uncompiled queue.  Its QueuedRegion has a row of its own."},
     RosterRow{"crucible::KernelCache::KernelCacheSlotSnapshot", forms_of(call_value),
               "The copy of a slot that one read gives.  The kernel lives in KernelArena, which outlives the cache."},
     RosterRow{"crucible::ValidatedOp", forms_of(call_value),

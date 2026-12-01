@@ -1,18 +1,19 @@
 // Negative compile test.  This file must fail to compile.
 //
-// TransactionLog::commit requires a Ref of a region of the arena.  A Ref
-// tagged as Loaded from serialized state is a distinct provenance lane and
-// cannot substitute for source::Arena.  The fixture makes the Loaded Ref as
-// the loader makes it, from Replayed along the discharge edge, so the two
-// types differ in the tag alone.
+// TransactionLog::commit takes the key of the region in the store that owns
+// it.  The key of a store of a different domain is a different type, so a
+// log of the keys of one store takes no key of another store.  A lookup of
+// such a key in the store would give a value of a different region.
 //
-// Companion: neg_transaction_region_raw_pointer.cpp refuses an untagged
+// Companion: neg_transaction_region_raw_pointer.cpp refuses a pointer to a
 // region.
 
-#include <crucible/MerkleDag.h>
 #include <crucible/Transaction.h>
-#include <fixy/Ctx.h>
+#include <fixy/Core.h>
 #include <foundation/effects/Effect.h>
+
+#include <cstdint>
+#include <utility>
 
 // A valid owner, so the commit is refused for its region argument alone.
 class Owner {
@@ -25,21 +26,21 @@ private:
     Owner() noexcept {}
 };
 
+// The domains of the keys of two stores.
+struct StoreRegions final {};
+struct OtherRegions final {};
+
 int main() {
     const Owner owner = Owner::claim();
-    crucible::TransactionLog<16, Owner> log{};
-    // The log stamps with its own count, so no call takes a tag.
+    const auto alloc = ::foundation::effects::testing::test().alloc;
+    auto store =
+        ::fixy::mint_slot_map<int, StoreRegions>(alloc, ::fixy::Quantity<::fixy::unit::Element, std::uint32_t>{2});
+    auto other =
+        ::fixy::mint_slot_map<int, OtherRegions>(alloc, ::fixy::Quantity<::fixy::unit::Element, std::uint32_t>{2});
+    using StoreKey = decltype(store)::key_type;
+    crucible::TransactionLog<16, Owner, StoreKey> log{};
     auto draft = log.begin_tx(owner, ::fixy::session::StepId{1});
-    ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(
-        ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{4096}});
-    const crucible::DagRef<crucible::RegionNode> region =
-        ::foundation::core::with_arena_frame(arena, [](auto& frame) noexcept {
-            return crucible::mint_dag_node<crucible::RegionNode>(::foundation::effects::testing::test().alloc, frame)
-                .weaken();
-        });
-    const auto loaded =
-        ::fixy::mint_tagged<::fixy::tags::source::Replayed>(crucible::DagRef<crucible::RegionNode const>{region})
-            .retag<::fixy::tags::source::Loaded>();
-    (void)log.commit(owner, std::move(draft), loaded, crucible::ContentHash{}, crucible::MerkleHash{1});
-    return 0;
+    auto const key = other.insert(1).expect("the map has a free slot");
+    (void)log.commit(owner, std::move(draft), key, crucible::ContentHash{}, crucible::MerkleHash{1});
+    return static_cast<int>(store.size());
 }

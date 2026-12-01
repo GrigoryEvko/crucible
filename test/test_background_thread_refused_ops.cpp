@@ -114,7 +114,9 @@ void check_refused_ops(TraceRig& rig, BackgroundThread const& bt, Stopped stoppe
                                                           BackgroundThread::PublishStage const& stage) noexcept {
         BackgroundThread::UncompiledRegions const& queue = view.uncompiled_regions();
         for (uint32_t age = 0; age < queue.size(); ++age) {
-            if (!is_one_iteration(queue.at(stage, age).expect("a queued slot holds a region")->ops.view())) {
+            if (!is_one_iteration(view.region_of(stage, queue.at(stage, age))
+                                      .expect("the store keeps each region of the queue")
+                                      ->ops.view())) {
                 ++foreign_regions;
             }
         }

@@ -2204,21 +2204,20 @@ crucible_neg_compile_test(neg_transaction_log_capacity_two
   "Transaction.h:[0-9]+:[0-9]+: error: static assertion failed: N must be at least 4: a claim keeps the slots of the active transaction and the rollback target"
   "the comparison reduces to .\\(2 >= 4\\).")
 
-# TransactionLog::commit takes the region as
-# fixy::Tagged<DagRef<RegionNode const>, source::Arena>.  A raw RegionNode*
-# and a Ref under the Loaded tag, the tag of a loaded region, both fail at the
-# commit boundary.
+# TransactionLog::commit takes the key of the region in the store that owns
+# it.  A raw RegionNode* and a key of a store of a different domain both fail
+# at the commit boundary.
 crucible_neg_compile_test(neg_transaction_region_raw_pointer
-  "neg_transaction_region_raw_pointer.cpp:34:47: error: cannot convert .crucible::RegionNode\\*. to .crucible::Transaction::ArenaRegion. \\{aka .fixy::Tagged<foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::tags::source::Arena>.\\}"
-  "initializing argument 3 of .foundation::core::Result<crucible::CommittedTx<N, HolderBrand>, crucible::TxRefusal> crucible::TransactionLog<N, Owner, HolderBrand>::commit")
-crucible_neg_compile_test(neg_transaction_region_loaded_cross_tag
-  "neg_transaction_region_loaded_cross_tag.cpp:43:47: error: cannot convert .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Loaded>. to .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Arena>."
-  "initializing argument 3 of .foundation::core::Result<crucible::CommittedTx<N, HolderBrand>, crucible::TxRefusal> crucible::TransactionLog<N, Owner, HolderBrand>::commit")
+  "neg_transaction_region_raw_pointer.cpp:[0-9]+:[0-9]+: error: cannot convert .crucible::RegionNode\\*. to .foundation::core::Id<FixtureRegions, long unsigned int>."
+  "initializing argument 3 of .foundation::core::Result<crucible::CommittedTx<N, HolderBrand>, crucible::TxRefusal> crucible::TransactionLog<N, Owner, RegionKey, HolderBrand>::commit")
+crucible_neg_compile_test(neg_transaction_region_key_of_other_store
+  "neg_transaction_region_key_of_other_store.cpp:[0-9]+:[0-9]+: error: cannot convert .SlotKey<OtherRegions,"
+  "initializing argument 3 of .foundation::core::Result<crucible::CommittedTx<N, HolderBrand>, crucible::TxRefusal> crucible::TransactionLog<N, Owner, RegionKey, HolderBrand>::commit")
 # begin_tx takes the step of a transaction as a StepId, so a raw integer of
 # another kind cannot stand for the step.
 crucible_neg_compile_test(neg_transaction_begin_raw_step
   "error: cannot convert .const uint64_t. .aka .const long unsigned int.. to .fixy::session::StepId."
-  "initializing argument 2 of .crucible::TransactionLog<N, Owner, HolderBrand>::Draft crucible::TransactionLog<N, Owner, HolderBrand>::begin_tx\\(const Owner&, fixy::session::StepId\\)")
+  "initializing argument 2 of .crucible::TransactionLog<N, Owner, RegionKey, HolderBrand>::Draft crucible::TransactionLog<N, Owner, RegionKey, HolderBrand>::begin_tx\\(const Owner&, fixy::session::StepId\\)")
 # A draft does not move, so a move out of a reference gives no second draft
 # of one claim.
 crucible_neg_compile_test(neg_transaction_draft_moves_out_of_a_reference
@@ -2228,11 +2227,11 @@ crucible_neg_compile_test(neg_transaction_draft_moves_out_of_a_reference
 # of a second log reaches no door of the first.
 crucible_neg_compile_test(neg_transaction_committed_of_another_log
   "error: cannot convert .CommittedTx<\\[\\.\\.\\.\\],foundation::core::<lambda\\(\\)>>. to .CommittedTx<\\[\\.\\.\\.\\],foundation::core::<lambda\\(\\)>>."
-  "initializing argument 2 of .foundation::core::Result<foundation::core::Option<crucible::CommittedTx<N, HolderBrand> >, crucible::TxRefusal> crucible::TransactionLog<N, Owner, HolderBrand>::activate\\(const Owner&, Committed\\)")
+  "initializing argument 2 of .foundation::core::Result<foundation::core::Option<crucible::CommittedTx<N, HolderBrand> >, crucible::TxRefusal> crucible::TransactionLog<N, Owner, RegionKey, HolderBrand>::activate\\(const Owner&, Committed\\)")
 # A held log holds its own key, and its read doors refuse a body that reaches
 # the log, so no code of the body claims the slot that it reads.
 crucible_neg_compile_test(neg_transaction_held_read_reaches_its_log
-  "use of deleted function .void crucible::TransactionLog<N, Owner, HolderBrand>::with_draft\\(const Owner&, const Draft&, Body&&\\) const"
+  "use of deleted function .void crucible::TransactionLog<N, Owner, RegionKey, HolderBrand>::with_draft\\(const Owner&, const Draft&, Body&&\\) const"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
 
 # Transaction::step_id is fixy::Monotonic<uint64_t>.
@@ -2253,10 +2252,10 @@ crucible_neg_compile_test(neg_transaction_step_id_advance_retrograde
 # built by the background thread alone, and neither bit_cast nor the
 # checked lifetime start can make one from bytes.
 crucible_neg_compile_test(neg_transaction_log_rollback_without_owner
-  "neg_transaction_log_rollback_without_owner.cpp:[0-9]+:[0-9]+: error: no matching function for call to .crucible::TransactionLog<16, Owner>::rollback\\(\\)."
+  "neg_transaction_log_rollback_without_owner.cpp:[0-9]+:[0-9]+: error: no matching function for call to .crucible::TransactionLog<16, Owner, foundation::core::Id<FixtureRegions, long unsigned int> >::rollback\\(\\)."
   "candidate expects 1 argument, 0 provided")
 crucible_neg_compile_test(neg_transaction_log_copyable_owner
-  "neg_transaction_log_copyable_owner.cpp:16:68: error: template constraint failure for .template<unsigned int N, class Owner, class HolderBrand>  requires \\(OwnerProof<Owner>\\) && \\(IsBrand<HolderBrand>\\) class crucible::TransactionLog."
+  "neg_transaction_log_copyable_owner.cpp:[0-9]+:[0-9]+: error: template constraint failure for .template<unsigned int N, class Owner, class RegionKey, class HolderBrand>  requires \\(OwnerProof<Owner>\\) && \\(TxRegionKey<RegionKey>\\) && \\(IsBrand<HolderBrand>\\) class crucible::TransactionLog."
   "the expression .!\\(is_copy_constructible_v<P>\\) \\[with P = CopyableOwner\\]. evaluated to .false.")
 crucible_neg_compile_test(neg_publish_stage_built_outside
   "is private within this context"
@@ -3791,7 +3790,7 @@ crucible_neg_compile_test(neg_costmodel_fusion_benefit_block_row
 # publication.  The first fixture shows that a function that is not
 # noexcept does not fit the CallRef.  The second shows that RegionReadyCall
 # is not the CallRef of the signature without noexcept.
-set(BG_CALLBACK_PARAMS "const foundation::effects::Bg&, const crucible::BackgroundThread::PublishStage&, const crucible::PublishedRegion&")
+set(BG_CALLBACK_PARAMS "const foundation::effects::Bg&, const crucible::BackgroundThread::PublishStage&, const crucible::BackgroundThread::PublishedRegion&")
 crucible_neg_compile_test(neg_background_thread_callback_throwing_fnptr_rejected
   "no matching function for call to .foundation::core::CallRef<void\\(${BG_CALLBACK_PARAMS}\\) noexcept>::of<.anonymous.::throwing_callback>\\(\\)."
   "..anonymous.::throwing_callback\\(.*\\). is not .noexcept.")

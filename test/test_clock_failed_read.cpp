@@ -322,7 +322,11 @@ committed_region(eff::Test const& test, ::fixy::BumpArena<crucible::DagArena>& a
 void transaction_stamps_read_no_clock(Tally& tally) {
     const auto test = eff::testing::test();
     const SoloOwner owner = SoloOwner::claim();
-    crucible::TransactionLog<16, SoloOwner> log{};
+    // The log holds a key of the store that owns a region.  The test has no
+    // store, so the key of a region is its content hash.
+    struct TestRegions final {};
+    using RegionKey = ::fixy::Id<TestRegions, std::uint64_t>;
+    crucible::TransactionLog<16, SoloOwner, RegionKey> log{};
     ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(
         ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 12});
 
@@ -336,13 +340,11 @@ void transaction_stamps_read_no_clock(Tally& tally) {
             return;
         }
     }
-    using Log = crucible::TransactionLog<16, SoloOwner>;
+    using Log = crucible::TransactionLog<16, SoloOwner, RegionKey>;
     const auto commit = [&log, &owner](Log::Draft&& draft, crucible::RegionNode* region) {
         return log
-            .commit(owner, std::move(draft),
-                    ::fixy::mint_tagged<::fixy::tags::source::Arena>(
-                        crucible::DagRef<crucible::RegionNode const>{::fixy::to(*region)}),
-                    region->content_hash, region->merkle_hash)
+            .commit(owner, std::move(draft), RegionKey{region->content_hash.raw()}, region->content_hash,
+                    region->merkle_hash)
             .expect("no claim runs between the claim and its commit");
     };
     const auto place = [&log, &owner](Log::Committed committed) {

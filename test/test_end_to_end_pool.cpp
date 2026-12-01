@@ -31,7 +31,7 @@ constexpr std::size_t kTensorBytes = 4096;
 // expected pattern back through the next op's input is what proves the
 // two entries resolve to the same pool bytes.  The output of an op comes
 // through with_output_views, and its input through input_view.
-void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/,
+void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/, NewestRegion const& /*newest*/,
                      DagRef<const RegionNode> region) noexcept {
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
@@ -91,7 +91,7 @@ void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& 
 // of the pool (OutsidePool), so each lent output of the tensor bytes is
 // inside it, and each input reads the window of the pool of its slot.
 void check_pool_bounds(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/,
-                       DagRef<const RegionNode> region) noexcept {
+                       NewestRegion const& /*newest*/, DagRef<const RegionNode> region) noexcept {
     CrucibleContext ctx{::foundation::effects::testing::test().alloc};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().pool_base().is_some());

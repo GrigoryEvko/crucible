@@ -32,9 +32,13 @@ public:
     ~Owner() {}
 };
 
+// A valid key of a region: the fixture has no store, so an id stands in for it.
+struct FixtureRegions final {};
+using RegionKey = ::fixy::Id<FixtureRegions, std::uint64_t>;
+
 int main() {
     // A valid context, so the log is refused for its capacity alone.
-    crucible::TransactionLog<0, Owner> bad{};
+    crucible::TransactionLog<0, Owner, RegionKey> bad{};
     (void)bad;
     return 0;
 }

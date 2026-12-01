@@ -19,7 +19,11 @@ private:
     Owner() noexcept {}
 };
 
-using Log = crucible::TransactionLog<16, Owner>;
+// A valid key of a region: the fixture has no store, so an id stands in for it.
+struct FixtureRegions final {};
+using RegionKey = ::fixy::Id<FixtureRegions, std::uint64_t>;
+
+using Log = crucible::TransactionLog<16, Owner, RegionKey>;
 
 Log::Draft hand_over(Log::Draft& draft) noexcept;
 Log::Draft hand_over(Log::Draft& draft) noexcept { return std::move(draft); }

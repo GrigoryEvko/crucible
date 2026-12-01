@@ -21,10 +21,14 @@ private:
     Owner() noexcept {}
 };
 
+// A valid key of a region: the fixture has no store, so an id stands in for it.
+struct FixtureRegions final {};
+using RegionKey = ::fixy::Id<FixtureRegions, std::uint64_t>;
+
 int main() {
     const Owner owner = Owner::claim();
-    auto first = ::fixy::mint_keyed(crucible::transaction_log_owner<4, Owner>);
-    auto second = ::fixy::mint_keyed(crucible::transaction_log_owner<4, Owner>);
+    auto first = ::fixy::mint_keyed(crucible::transaction_log_owner<4, Owner, RegionKey>);
+    auto second = ::fixy::mint_keyed(crucible::transaction_log_owner<4, Owner, RegionKey>);
     auto draft = first.begin_tx(owner, ::fixy::session::StepId{1});
     first.abandon(owner, std::move(draft));
     auto committed = first.active(owner);

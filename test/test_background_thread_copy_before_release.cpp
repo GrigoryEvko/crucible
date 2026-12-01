@@ -152,7 +152,7 @@ struct CopyCheck {
     ::fixy::Atomic<uint64_t> first_op_end{0u};
 
     void on_region_ready(::foundation::effects::Bg const&, BackgroundThread::PublishStage const&,
-                         crucible::PublishedRegion const& ready) noexcept;
+                         BackgroundThread::PublishedRegion const& ready) noexcept;
 };
 
 // The count of the records of the copy that differ from the records that the
@@ -174,15 +174,14 @@ struct CopyCheck {
 }
 
 void CopyCheck::on_region_ready(::foundation::effects::Bg const&, BackgroundThread::PublishStage const&,
-                                crucible::PublishedRegion const& ready) noexcept {
+                                BackgroundThread::PublishedRegion const& ready) noexcept {
     if (is_first_region.load_acquire()) {
         is_first_region.store_release(false);
         while (!has_met_full.load_acquire()) {
             CRUCIBLE_SPIN_PAUSE;
         }
     }
-    const crucible::DagRef<crucible::RegionNode const> region =
-        crucible::ConstRegionLink{ready.region}.expect("the publish stage gives a record of a region");
+    const crucible::DagRef<crucible::RegionNode const> region = ready.region;
 
     uint64_t wrong_op_count = region->num_ops() == kOpsPerIteration ? 0u : 1u;
     uint64_t wrong_record_count = 0;

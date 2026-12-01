@@ -166,6 +166,15 @@ void run_publish_job(Job job) {
         [&job](BackgroundThread const& /*bt*/, auto stopped) noexcept { stopped.run_on_publish_stage(job); });
 }
 
+// The domain of the keys of the queue tests.  The queue only gives a key back,
+// so a test takes its keys from a SlotMap of its own, whose values are the
+// numbers of the pushes.
+struct QueueKeys final {};
+
+// A queue of the keys of a map of the test.
+template <class Key>
+using KeyQueue = crucible::UncompiledRegionQueue<BackgroundThread::PublishStage, Key>;
+
 // The retained-region queue is bounded, so a process that publishes forever
 // holds a constant number of pointers rather than one per region.  Driving
 // past the bound directly is the only way to see the wrap.  A read of a slot
@@ -178,47 +187,47 @@ void test_uncompiled_queue_is_bounded() {
         // come from an arena that outlives the queue.
         ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(
             ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 16});
-        BackgroundThread::UncompiledRegions queue{alloc, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{CAP}};
+        constexpr uint32_t OVERRUN = 4u * CAP + 3u;
+        auto numbers = ::fixy::mint_slot_map<uint32_t, QueueKeys>(
+            alloc, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{OVERRUN});
+        using Key = decltype(numbers)::key_type;
+        KeyQueue<Key> queue{alloc, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{CAP}};
 
         CRUCIBLE_TEST_ASSERT(kTest, queue.size() == 0u);
         CRUCIBLE_TEST_ASSERT(kTest, queue.total() == 0u);
 
         // The queue never reads a region, so default nodes stand in for the
-        // published regions.  Each push names a node of its own.
-        constexpr uint64_t OVERRUN = 4u * CAP + 3u;
-        auto links = arena.array(alloc, OVERRUN, crucible::RegionLink{});
-        const ::fixy::View<crucible::RegionLink> regions = links.view();
-        for (crucible::RegionLink& link : regions)
-            link = ::fixy::some(mint_region_node(alloc, arena));
-        auto region_at = [regions](uint64_t i) {
-            return *regions.get(i).expect("a test reads an element at or past the count of its array");
-        };
-
-        // The slot of a push is the number of the push here, because the queue
-        // only gives it back.
-        auto push_region = [&queue, &stage, &region_at](uint64_t i) {
-            return queue.push(stage, region_at(i).expect("each link holds a node"),
-                              crucible::RegionSlot{static_cast<uint32_t>(i)});
-        };
-        for (uint64_t i = 0; i < CAP; ++i) {
-            CRUCIBLE_TEST_ASSERT(kTest, push_region(i).pushed_out.is_none() && "a free entry held no region");
-            CRUCIBLE_TEST_ASSERT(kTest, queue.total() == i + 1);
-            CRUCIBLE_TEST_ASSERT(kTest, queue.size() == i + 1);
-            CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(queue.at(stage, 0), region_at(i)) && "age 0 is the newest");
-        }
-
-        // One past the bound: the total keeps counting, the retention does not.
-        // Each push takes out the oldest region, and gives its slot.
-        for (uint64_t i = CAP; i < OVERRUN; ++i) {
-            CRUCIBLE_TEST_ASSERT(kTest, push_region(i).pushed_out
-                                            == ::fixy::some(crucible::RegionSlot{static_cast<uint32_t>(i - CAP)}));
+        // published regions.  Each push names a node and a key of its own.
+        // Past the bound, each push takes out the oldest region and gives its
+        // key, and the total keeps counting while the retention does not.
+        ::fixy::FixedArray<::fixy::Option<Key>, OVERRUN> keys{};
+        for (const ::fixy::Index<OVERRUN> number : keys.indices()) {
+            const uint32_t i = static_cast<uint32_t>(number.raw());
+            const Key key = numbers.insert(i).expect("the map has a slot for each push");
+            keys.set(number, ::fixy::some(key));
+            const crucible::QueuePush<Key> pushed = queue.push(stage, mint_region_node(alloc, arena), key);
+            if (i < CAP) {
+                CRUCIBLE_TEST_ASSERT(kTest, pushed.pushed_out.is_none() && "a free entry held no region");
+                CRUCIBLE_TEST_ASSERT(kTest, queue.total() == i + 1);
+                CRUCIBLE_TEST_ASSERT(kTest, queue.size() == i + 1);
+                CRUCIBLE_TEST_ASSERT(kTest, queue.at(stage, 0) == key && "age 0 is the newest");
+                continue;
+            }
+            const ::fixy::Index<OVERRUN> oldest = ::fixy::Index<OVERRUN>::check(i - CAP).expect("a push before it");
+            CRUCIBLE_TEST_ASSERT(kTest, pushed.pushed_out.is_some_and([&keys, oldest](Key out) noexcept {
+                return keys.at(oldest).is_some_and([out](Key held) noexcept { return held == out; });
+            }));
         }
 
         CRUCIBLE_TEST_ASSERT(kTest, queue.total() == OVERRUN);
         CRUCIBLE_TEST_ASSERT(kTest, queue.size() == CAP && "retention must stop at the bound");
-        for (uint32_t age = 0; age < CAP; ++age)
-            CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(queue.at(stage, age), region_at(OVERRUN - 1 - age))
-                                            && "the bound keeps the newest CAP, in order");
+        for (uint32_t age = 0; age < CAP; ++age) {
+            const ::fixy::Index<OVERRUN> pushed =
+                ::fixy::Index<OVERRUN>::check(OVERRUN - 1 - age).expect("an age below the bound");
+            CRUCIBLE_TEST_ASSERT(kTest, keys.at(pushed).is_some_and([&queue, &stage, age](Key held) noexcept {
+                return queue.at(stage, age) == held;
+            }) && "the bound keeps the newest CAP, in order");
+        }
 
         ::fixy::check::pass(kTest,
                             "  uncompiled_queue_bounded:                  "
@@ -238,41 +247,38 @@ void test_uncompiled_queue_refuses_past_its_capacity() {
         // an arena that outlives the queues.
         ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(
             ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 12});
-        auto links = arena.array(alloc, 8, crucible::RegionLink{});
-        const ::fixy::View<crucible::RegionLink> regions = links.view();
-        for (crucible::RegionLink& link : regions)
-            link = ::fixy::some(mint_region_node(alloc, arena));
-        BackgroundThread::UncompiledRegions three{alloc, Count{3}};
-        BackgroundThread::UncompiledRegions none{alloc, Count{0}};
+        auto numbers = ::fixy::mint_slot_map<uint32_t, QueueKeys>(alloc, Count{8});
+        using Key = decltype(numbers)::key_type;
+        ::fixy::FixedArray<::fixy::Option<Key>, 8> keys{};
+        KeyQueue<Key> three{alloc, Count{3}};
+        KeyQueue<Key> none{alloc, Count{0}};
         CRUCIBLE_TEST_ASSERT(kTest, three.capacity() == 3 && none.capacity() == 0);
-        for (uint64_t i = 0; i < 8; ++i) {
-            const crucible::DagRef<crucible::RegionNode> node =
-                crucible::RegionLink{
-                    *regions.get(i).expect("a test reads an element at or past the count of its array")}
-                    .expect("each link holds a node");
-            const crucible::RegionSlot slot{static_cast<uint32_t>(i)};
-            static_cast<void>(three.push(stage, node, slot));
-            CRUCIBLE_TEST_ASSERT(kTest, none.push(stage, node, slot).pushed_out.is_none()
+        for (const ::fixy::Index<8> position : keys.indices()) {
+            const crucible::DagRef<crucible::RegionNode> node = mint_region_node(alloc, arena);
+            const Key key = numbers.insert(static_cast<uint32_t>(position.raw())).expect("the map has eight slots");
+            keys.set(position, ::fixy::some(key));
+            static_cast<void>(three.push(stage, node, key));
+            CRUCIBLE_TEST_ASSERT(kTest, none.push(stage, node, key).pushed_out.is_none()
                                             && "a queue of no entry takes no region out");
         }
         CRUCIBLE_TEST_ASSERT(kTest, three.total() == 8 && three.size() == 3);
         for (uint32_t age = 0; age < 3; ++age) {
-            CRUCIBLE_TEST_ASSERT(
-                kTest, ::fixy::same_target(three.at(stage, age), *regions.get(uint64_t{7} - age)
-                                                                      .expect("a test reads an element at or past "
-                                                                              "the count of its array")));
+            const ::fixy::Index<8> pushed = ::fixy::Index<8>::check(7u - age).expect("an age below three");
+            CRUCIBLE_TEST_ASSERT(kTest, keys.at(pushed).is_some_and([&three, &stage, age](Key key) noexcept {
+                return three.at(stage, age) == key;
+            }));
         }
         CRUCIBLE_TEST_ASSERT(kTest, none.total() == 8 && none.size() == 0);
         ::fixy::check::pass(kTest, "  uncompiled_queue_refuses_past_its_capacity: PASSED\n");
     });
 }
 
-// True when a walk of the slots of the queue finds the region.  It is the
-// oracle of UncompiledRegionQueue::holds.  Complexity: O(Q) for Q slots.
-bool walk_finds(BackgroundThread::UncompiledRegions const& queue, BackgroundThread::PublishStage const& stage,
-                crucible::RegionLink region) {
+// True when a walk of the entries of the queue finds the key.  It is the
+// oracle of UncompiledRegionQueue::holds.  Complexity: O(Q) for Q entries.
+template <class Key>
+bool walk_finds(KeyQueue<Key> const& queue, BackgroundThread::PublishStage const& stage, Key key) {
     for (uint32_t age = 0; age < queue.size(); ++age) {
-        if (::fixy::same_target(queue.at(stage, age), region)) return true;
+        if (queue.at(stage, age) == key) return true;
     }
     return false;
 }
@@ -286,26 +292,33 @@ void check_queue_against_its_walk(BackgroundThread::PublishStage const& stage,
     const auto alloc = ::foundation::effects::testing::test().alloc;
     ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(
         ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 16});
-    BackgroundThread::UncompiledRegions queue{alloc, capacity};
+    auto numbers =
+        ::fixy::mint_slot_map<uint32_t, QueueKeys>(alloc, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{PUSHES});
+    using Key = decltype(numbers)::key_type;
+    KeyQueue<Key> queue{alloc, capacity};
     ::fixy::FixedArray<crucible::QueuedRegion, PUSHES> pushes{};
+    ::fixy::FixedArray<::fixy::Option<Key>, PUSHES> keys{};
     for (const ::fixy::Index<PUSHES> position : pushes.indices()) {
         CRUCIBLE_TEST_ASSERT(kTest, !queue.holds(stage, pushes.at(position)) && "no queue holds the region of no push");
-        crucible::QueuePush pushed = queue.push(stage, mint_region_node(alloc, arena),
-                                                crucible::RegionSlot{static_cast<uint32_t>(position.raw())});
+        const Key key =
+            numbers.insert(static_cast<uint32_t>(position.raw())).expect("the map has a slot for each push");
+        keys.set(position, ::fixy::some(key));
+        crucible::QueuePush<Key> pushed = queue.push(stage, mint_region_node(alloc, arena), key);
         // The push takes out the region of the push capacity pushes before it.
+        // The value of a key is the number of its push.
         const bool takes_out = capacity.raw() != 0 && position.raw() >= capacity.raw();
         CRUCIBLE_TEST_ASSERT(kTest, pushed.pushed_out.is_some() == takes_out);
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             pushed.pushed_out.is_none_or([&position, capacity](crucible::RegionSlot out) noexcept {
-                                 return out.raw() == position.raw() - capacity.raw();
-                             }));
+        CRUCIBLE_TEST_ASSERT(kTest, pushed.pushed_out.is_none_or([&numbers, &position, capacity](Key out) noexcept {
+            return *numbers.get(out).expect("the map keeps each key") == position.raw() - capacity.raw();
+        }));
         static_cast<void>(pushes.exchange(position, std::move(pushed.queued)));
         uint32_t held = 0;
         for (const ::fixy::Index<PUSHES> earlier : pushes.indices()) {
             if (earlier.raw() > position.raw()) break;
             crucible::QueuedRegion const& queued = pushes.at(earlier);
             const bool is_held = queue.holds(stage, queued);
-            CRUCIBLE_TEST_ASSERT(kTest, is_held == walk_finds(queue, stage, queued.node()));
+            const Key earlier_key = ::fixy::Option<Key>{keys.at(earlier)}.expect("each push below has a key");
+            CRUCIBLE_TEST_ASSERT(kTest, is_held == walk_finds(queue, stage, earlier_key));
             CRUCIBLE_TEST_ASSERT(kTest, is_held == (position.raw() - earlier.raw() < capacity.raw()));
             held += is_held ? 1u : 0u;
         }
@@ -340,9 +353,14 @@ void test_moved_push_leaves_no_push_in_its_source() {
         const auto alloc = ::foundation::effects::testing::test().alloc;
         ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(
             ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 12});
-        BackgroundThread::UncompiledRegions queue{alloc, Count{4}};
-        auto push_new = [&queue, &stage, &arena, alloc](uint32_t slot) {
-            return queue.push(stage, mint_region_node(alloc, arena), crucible::RegionSlot{slot}).queued;
+        auto numbers = ::fixy::mint_slot_map<uint32_t, QueueKeys>(alloc, Count{4});
+        using Key = decltype(numbers)::key_type;
+        KeyQueue<Key> queue{alloc, Count{4}};
+        auto push_new = [&queue, &stage, &arena, &numbers, alloc](uint32_t number) {
+            return queue
+                .push(stage, mint_region_node(alloc, arena),
+                      numbers.insert(number).expect("the map has a slot for each push"))
+                .queued;
         };
 
         ::fixy::HeapArray<crucible::QueuedRegion> slots = ::fixy::mint_heap_array_with<crucible::QueuedRegion>(
@@ -421,7 +439,7 @@ int main() {
     test_publish_adds_no_block_to_the_region_arena();
     test_scratch_bytes_beside_a_publish();
     test_store_releases_what_left_the_queue();
-    test_sweep_frees_known_slots();
+    test_sweep_releases_known_regions();
     test_sweep_waits_for_no_write();
     test_region_handed_again_keeps_no_old_mark();
     test_kept_region_keeps_no_old_mark();

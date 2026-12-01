@@ -151,17 +151,6 @@ private:
     uint64_t word_ = 0;
 };
 
-// A region that the publish stage gives to its owner, and the point of the
-// last reset that the detect stage applied before the first op of the region.
-// The region store holds the record with its region, so the address of the
-// record lives as long as the region.  No code writes a published region, so
-// the record names a const region, and a reader of the record on another
-// thread reads it only.
-struct PublishedRegion {
-    ConstRegionLink region{};
-    StreamPoint reset_point{};
-};
-
 // The two positions of the records of an op that the detect stage holds.
 // meta_start is the index that the ring entry names, and it is the index
 // none for an op whose records the log refused.  record_start is the
@@ -353,10 +342,9 @@ struct BuiltTrace {
     BuiltRegion region;
 };
 
-// The slots of the region store of a pipeline, as the domain of their ids.
+// The slots of the region store of a pipeline, as the domain of their keys
+// (BackgroundThread::RegionKey).
 struct RegionStoreSlots final {};
-// One slot of the region store.
-using RegionSlot = ::fixy::Id<RegionStoreSlots, uint32_t>;
 
 // One push into the uncompiled queue, or none: the node of the region, and the
 // count of the pushes before it.  Only UncompiledRegionQueue::push builds one
@@ -379,7 +367,7 @@ public:
     [[nodiscard]] RegionLink node() const noexcept { return node_.value(); }
 
 private:
-    template <class Stage>
+    template <class Stage, class Key>
     friend class UncompiledRegionQueue;
     explicit QueuedRegion(DagRef<RegionNode> node, uint64_t pushes_before) noexcept
         : node_{RegionLink::some(node)}, pushes_before_{pushes_before} {}
@@ -389,33 +377,53 @@ private:
 };
 
 // What one push into the uncompiled queue gives: the push of the region, and
-// the slot of the region that the push took out of the queue, or none.
+// the key of the region that the push took out of the queue, or none.
+template <class Key>
 struct QueuePush {
     QueuedRegion queued{};
-    ::fixy::Option<RegionSlot> pushed_out{};
+    ::fixy::Option<Key> pushed_out{};
 };
 
-// The memory of one published region: its parts, and its push into the
-// uncompiled queue, which holds the link of its RegionNode.  The publish stage
+// Whether the key of a region is in the list of the next sweep of the region
+// store.  The flag keeps one entry for each region.
+enum class SweepListing : uint8_t {
+    unlisted,
+    listed,
+};
+
+// The memory of one published region: its parts, its push into the
+// uncompiled queue, its record, and the state of its sweep.  The publish stage
 // makes the node in the arena of the parts, and the MemoryPlan there too when
-// the region has slots.  A slot of the store with no push is free.
+// the region has slots.  Only a publish builds one, in the slot of the store
+// whose key the record holds (insert_with_key of foundation/core/SlotMap.h).
 //
 // The node and the plan live in the arena of the parts and point into its
 // runs.  The region store is private, and the publish stage is its one owner.
-// It fills a slot only when the slot is free, and the sweep empties a slot as a
-// whole, so the link of the node ends with the arena.  The parts are one
-// BuiltRegion, so no code assigns one buffer of them.
-struct RegionMemory {
-    // The left generation (the column left_generations_ of BackgroundThread)
-    // of a region that is the last published region or the handed region.
+// A remove from the store ends the memory as a whole, so the link of the node
+// ends with the arena.  The parts are one BuiltRegion, so no code assigns one
+// buffer of them.
+//
+// Record is the record of the region, BackgroundThread::PublishedRegion, which
+// holds the key of the slot.  The key names the member tag of the store, which
+// nests in BackgroundThread, so the memory takes the record as a parameter and
+// stands outside that class (the classes above BackgroundThread).
+template <class Record>
+struct RegionMemoryOf {
+    // The left generation of a region that is the last published region or the
+    // handed region.
     static constexpr uint64_t NOT_LEFT = UINT64_MAX;
 
-    BuiltRegion parts;
-    // The push of the region.  No push marks a free slot of the store.
+    BuiltRegion parts{};
+    // The push of the region, which holds the link of its RegionNode.
     QueuedRegion queued{};
-    // The record that the region callback gets, and that the owner can publish
-    // to its foreground.
-    PublishedRegion published{};
+    // The record that the region callback gets, and that the owner can
+    // publish to its foreground.
+    Record published;
+    // The foreground generation at the first sweep that found the region
+    // neither the last published region nor the handed region, or NOT_LEFT.
+    uint64_t left_generation = NOT_LEFT;
+    // A publish lists the key of its region for the next sweep.
+    SweepListing listing = SweepListing::listed;
 };
 
 // Regions that have been published but not compiled.  This is the hand-off
@@ -442,8 +450,12 @@ struct RegionMemory {
 // capacity() more pushes came after it, and the count of the pushes goes on
 // after a stop and a start.  So the count that a push gives tells when its
 // region left the queue (holds), with no walk of the entries.  The push that
-// takes a region out gives the slot of that region, one time for each region.
-template <class Stage>
+// takes a region out gives the key of that region, one time for each region.
+//
+// An entry holds the key of its region in the region store, and no link of
+// the region.  The store owns the region, so a key of a region that the store
+// released gives no value at a lookup.
+template <class Stage, class Key>
 class UncompiledRegionQueue {
 public:
     // A queue that keeps the capacity newest regions, in entries that the
@@ -453,23 +465,20 @@ public:
                           ::fixy::Quantity<::fixy::unit::Element, uint32_t> capacity) noexcept
         : entries_{::fixy::mint_heap_array(allocation, capacity.raw(), Entry{})} {}
 
-    // Adds the region, which stands in the slot of the region store.  It gives
-    // the push of the region, and the slot of the region that the entry held
+    // Adds the region, which the region store holds under key.  It gives the
+    // push of the region, and the key of the region that the entry held
     // before, which left the queue.  A queue of no entry takes no region out:
     // it held none.  Complexity: O(1).
-    [[nodiscard]] QueuePush push(Stage const& /*stage*/, DagRef<RegionNode> region, RegionSlot slot) noexcept {
+    [[nodiscard]] QueuePush<Key> push(Stage const& /*stage*/, DagRef<RegionNode> region, Key key) noexcept {
         const uint64_t pushes_before = total_.peek_relaxed();
         const uint64_t capacity = entries_.size();
-        ::fixy::Option<RegionSlot> pushed_out{};
+        ::fixy::Option<Key> pushed_out{};
         if (capacity != 0) {
             // The exchange takes the entry by value and calls no body.
-            pushed_out = entries_
-                             .exchange(pushes_before % capacity,
-                                       Entry{.region = RegionLink::some(region), .slot = ::fixy::some(slot)})
-                             .slot;
+            pushed_out = entries_.exchange(pushes_before % capacity, Entry{.key = ::fixy::some(key)}).key;
         }
         (void)total_.bump();
-        return QueuePush{.queued = QueuedRegion{region, pushes_before}, .pushed_out = pushed_out};
+        return QueuePush<Key>{.queued = QueuedRegion{region, pushes_before}, .pushed_out = pushed_out};
     }
 
     // True while the queue holds the region of the push: fewer than capacity()
@@ -495,28 +504,30 @@ public:
         return (seen < capacity()) ? static_cast<uint32_t>(seen) : capacity();
     }
 
-    // age 0 is the most recently published region.  The bound is size() rather
-    // than the capacity so that a fresh queue cannot hand back the empty
-    // reference a never-written entry still holds.  The clause is the in-body
-    // macro because its predicate reaches a member through `this`, which a
-    // plain pre() skips when the compiler folds this body.  The publish stage
-    // writes the entries with no order, so the read takes the proof of the
-    // publish stage: a job of run_on_publish_stage holds it, and so does its
-    // caller while no publish stage runs.
-    [[nodiscard]] RegionLink at(Stage const& /*stage*/, uint32_t age) const noexcept {
+    // The key of a region of the queue: age 0 is the most recently published
+    // region.  The bound is size() rather than the capacity so that a fresh
+    // queue cannot hand back the empty key a never-written entry still holds.
+    // The clause is the in-body macro because its predicate reaches a member
+    // through `this`, which a plain pre() skips when the compiler folds this
+    // body.  The publish stage writes the entries with no order, so the read
+    // takes the proof of the publish stage: a job of run_on_publish_stage
+    // holds it, and so does its caller while no publish stage runs.  The
+    // region of the key comes from the store (BackgroundThread::region_of).
+    [[nodiscard]] Key at(Stage const& /*stage*/, uint32_t age) const noexcept {
         CRUCIBLE_PRE(age < size());
         const uint64_t seen = total_.get();
         const uint64_t capacity = entries_.size();
-        return entries_.get((seen + capacity - 1u - age) % capacity)
-            .expect("a count modulo the capacity is below it")
-            ->region;
+        const ::fixy::Option<Key> key = entries_.get((seen + capacity - 1u - age) % capacity)
+                                            .expect("a count modulo the capacity is below it")
+                                            ->key;
+        return ::fixy::Option<Key>{key}.expect("each entry below the count of the pushes holds the key of its push");
     }
 
 private:
-    // One region of the queue, and the slot of the region store that holds it.
+    // One region of the queue: the key of the region in the region store, or
+    // none in an entry that no push wrote.
     struct Entry {
-        RegionLink region{};
-        ::fixy::Option<RegionSlot> slot{};
+        ::fixy::Option<Key> key{};
     };
 
     ::fixy::HeapArray<Entry> entries_;
@@ -637,15 +648,15 @@ class BackgroundThreadKey;
 //   Each other thread has a reference to const alone.  These are its doors,
 //   and each one reads and writes atomic cells and words that only the
 //   constructor writes:
-//     active_region, works_built, uncompiled_regions (total, size and
+//     works_built, uncompiled_regions (total, size and
 //     capacity), flush, count_processed_ring_ops, request_restart,
 //     request_mark, request_numerics, requested_reset, applied_reset and
 //     scratch_retained_limit
 //   The public cells are iterations_completed, detector_snapshot,
 //   total_processed and stop_requested.  A reference to const reads the first
 //   three, and it can signal stop_requested.  The doors of the publish stage
-//   take its proof, such as at() of the uncompiled queue, publish_region and
-//   release_meta_log.  compute_memory_plan is static and takes no
+//   take its proof, such as at() of the uncompiled queue, active_region,
+//   region_of, publish_region and release_meta_log.  compute_memory_plan is static and takes no
 //   BackgroundThread, so it is no door.
 struct[[= ::foundation::transfer::synchronized{}]] BackgroundThread {
     // A vendor-encoded hardware identity measured by the startup calibration
@@ -674,15 +685,29 @@ struct[[= ::foundation::transfer::synchronized{}]] BackgroundThread {
         ::fixy::concurrent::SpscHeldSide<TraceRing, ::fixy::concurrent::SpscSide::consumer, DrainStage>;
     using MetaLogSide = ::fixy::concurrent::SpscHeldSide<MetaLog, ::fixy::concurrent::SpscSide::consumer, PublishStage>;
 
-    // The last published region, or an empty reference before the first
-    // publication.  The acquire load sees each write of the region before
-    // its publication, and no code writes a published region.
-    [[nodiscard]] ConstRegionLink active_region() const noexcept {
-        for (DagRef<RegionNode> const region : active_region_.load_acquire()) {
-            return ConstRegionLink::some(region);
-        }
-        return ::fixy::none;
-    }
+    // The member tag of the region store (region_store_), the one member of
+    // the map type.  It is the brand of the store, so a key of a different
+    // map type does not compile against the store.
+    struct[[= ::foundation::brand::arena_member_brand{}]] RegionStoreMember final {};
+
+    // The key of a region in the region store: the identity of the store, the
+    // index of the slot and its generation.  A lookup of the key of a region
+    // that the store released gives no value.  The publish stage owns the
+    // store, so only a door that takes its proof looks a key up.
+    using RegionKey = ::fixy::SlotKey<RegionStoreSlots, RegionStoreMember>;
+
+    // A region that the publish stage gives to its owner: its key in the
+    // store, its node, and the point of the last reset that the detect stage
+    // applied before the first op of the region.  Only a publish builds one,
+    // so the record names a region.  The region store holds the record with
+    // its region, so the address of the record lives as long as the region.
+    // No code writes a published region, so the record names a const region,
+    // and a reader of the record on another thread reads it only.
+    struct PublishedRegion {
+        RegionKey key;
+        DagRef<RegionNode const> region;
+        StreamPoint reset_point{};
+    };
 
 private:
     // The consumer sides of the trace ring and of the metadata log.  The
@@ -704,21 +729,8 @@ private:
     // BackgroundThread.  total_processed counts only the ops of this object,
     // so a flush adds this base (count_processed_ring_ops).  Only the
     // constructor writes it, while no consumer of the ring runs, so each thread
-    // reads it.  It lies in the bytes before the line of active_region_, so it
-    // moves no other member.
+    // reads it.
     uint64_t const ring_base_ = 0;
-
-    // The last published region.  The publish stage writes it, and a reader
-    // on another thread loads it.  The store(release) publishes the region
-    // data written before it, and the reader's load(acquire) must see that
-    // data.  Relaxed would let the reader dereference a pointer to a region
-    // with garbage fields.  The owner of the pipeline gives its foreground
-    // the region through its own slot, which carries the reset point.
-    //
-    // Own cache line, because a reader reads it while the background writes
-    // the fields that follow.  The reference is empty until the first
-    // publication.
-    alignas(64)::fixy::Atomic<RegionLink> active_region_{};
 
 public:
     // Proof that the caller owns the state that the region callback writes.
@@ -840,8 +852,8 @@ public:
 
         // What the marks tell of the foreground of the owner.
         enum class Foreground : uint8_t {
-            // The owner has no foreground.  Only held and handed name regions
-            // that the owner can read.
+            // The owner has no foreground.  Only held, kept and handed name
+            // regions that the owner can read.
             Absent,
             // The foreground wrote its holders during the read.  The marks
             // name no holder of it.
@@ -854,10 +866,15 @@ public:
         // left the queue in this order, so an owner names the holders of its
         // foreground first, which can hold a region for a long time.
         ::fixy::FixedList<DagRef<RegionNode const>, CAP> held{};
-        // The region that the owner can still give to its foreground, such
-        // as the region in a publication slot.  The store keeps it as it
-        // keeps the last published region, also while the foreground writes.
-        ConstRegionLink handed{};
+        // The keys of the regions that the owner keeps on the publish stage,
+        // such as the regions of its transaction log, which a rollback can
+        // make active again.
+        ::fixy::FixedList<RegionKey, CAP> kept{};
+        // The key of the region that the owner can still give to its
+        // foreground, such as the region in a publication slot.  The store
+        // keeps it as it keeps the last published region, also while the
+        // foreground writes.
+        ::fixy::Option<RegionKey> handed{};
         Foreground foreground = Foreground::Absent;
         uint64_t foreground_generation = 0;
 
@@ -868,6 +885,12 @@ public:
                 static_cast<void>(held.append(node).expect(
                     "the region marks of the pipeline are full: raise BackgroundThread::RegionMarks::CAP"));
             }
+        }
+
+        // Adds the key of a region to the kept regions.
+        void keep(RegionKey key) noexcept {
+            static_cast<void>(kept.append(key).expect(
+                "the region marks of the pipeline are full: raise BackgroundThread::RegionMarks::CAP"));
         }
     };
 
@@ -920,9 +943,8 @@ private:
     // declares its CallRef and the object of the CallRef before the frame of
     // its BackgroundThread, for the same reason.
     //
-    // Own cache line: background-only state.  Sharing a line with
-    // active_region would drag the calls into the foreground's cache on every
-    // acquire load.
+    // Own cache line: background-only state, apart from the words of the
+    // start and the constructor before it, which each thread reads.
     alignas(64)::fixy::Ref<RegionReadyCall const> region_ready_;
     ::fixy::Ref<RegionMarksCall const> region_marks_;
 
@@ -1184,36 +1206,34 @@ private:
     // writes it, so each thread reads it.
     ::fixy::Quantity<::fixy::unit::Byte, size_t> const scratch_retained_limit_;
 
-    // The memory of each live region, in the slots of a table of
-    // PipelineLimits::region_store slots, which the constructor allocates.
-    // Only the publish stage reads and writes it.  The sweep after each
-    // publish releases each region that no holder names.  A foreground that
-    // writes no holders keeps its regions, so the table can become full.  A
-    // publish into a full table sweeps it one time more, with fresh marks.
-    // When no slot is free after that sweep, the publish discards its region
-    // and counts it in regions_dropped_full_.  Each later publish does the same
-    // sweep, so it has the same chance to free a slot.
-    ::fixy::HeapArray<RegionMemory> region_store_;
-    // The left generation of the region of each slot of the store: the
-    // foreground generation at the first sweep that found the region neither
-    // the last published region nor the handed region, or NOT_LEFT.  It is a
-    // column of its own, so a sweep writes one word through a value door and
-    // no door lends a region of the store to a body.
-    ::fixy::HeapArray<uint64_t> left_generations_;
-    ConstRegionLink last_published_{};
+public:
+    // The memory of one published region (RegionMemoryOf).
+    using RegionMemory = RegionMemoryOf<PublishedRegion>;
+
+private:
+    // The memory of each live region, in a SlotMap of PipelineLimits::region_store
+    // slots, which the constructor allocates.  Only the publish stage reads
+    // and writes it.  The sweep after each publish releases each region that
+    // no holder names.  A foreground that writes no holders keeps its regions,
+    // so the store can become full.  A publish into a full store sweeps it one
+    // time more, with fresh marks.  When no slot is free after that sweep, the
+    // publish discards its region and counts it in regions_dropped_full_.  Each
+    // later publish does the same sweep, so it has the same chance to free a
+    // slot.  A key of a region that the sweep released gives no value at a
+    // lookup, so no holder of a key reads freed memory.
+    ::fixy::SlotMap<RegionMemory, RegionStoreSlots, RegionStoreMember> region_store_;
+    // The key of the last published region, or none before the first publish.
+    ::fixy::Option<RegionKey> last_published_{};
     uint64_t regions_dropped_full_ = 0;
 
-    // The slots of the store that hold no region.
-    ::fixy::HeapBitSet<RegionStoreSlots> free_slots_;
-
-    // The slots that the next sweep reads (the slots of a sweep, in the
-    // comment of sweep_regions_).  A slot that the set does not hold is free,
-    // or its region is one that the sweep does not change.
-    ::fixy::HeapBitSet<RegionStoreSlots> swept_slots_;
-
-    // The slots that a sweep takes out of swept_slots_ at its end.  It is empty
-    // between two sweeps.
-    ::fixy::HeapBitSet<RegionStoreSlots> settled_slots_;
+    // The keys of the regions that the next sweep reads (the keys of a sweep,
+    // in the comment of sweep_regions_), in the order of their appends: the
+    // first swept_count_ entries hold a key, and the others hold none.  A
+    // region has one entry at most (RegionMemory::listing), so the list holds
+    // at most the count of the slots of the store, which the constructor
+    // allocates.
+    ::fixy::HeapArray<::fixy::Option<RegionKey>> swept_keys_;
+    uint32_t swept_count_ = 0;
 
     // What a sweep does with one region (find_sweep_step_).
     enum class SweepStep : uint8_t {
@@ -1224,42 +1244,36 @@ private:
         Release,  // no holder names the region
     };
 
-    // The slot of the store that holds no region, or none.  Complexity: O(S / 64)
-    // for S slots of the store.
-    [[nodiscard]] ::fixy::Option<RegionSlot> find_free_slot_() const noexcept;
-
-    // The slot of the region, or none when the store does not hold it.
-    // Complexity: O(S).
-    [[nodiscard]] ::fixy::Option<RegionSlot> find_slot_of_(ConstRegionLink region) const noexcept;
-
-    // Sweeps a full store with fresh marks, and gives a slot that is free after
-    // it, or none.
-    [[nodiscard]] CRUCIBLE_COLD ::fixy::Option<RegionSlot> free_a_slot_(::foundation::effects::Alloc alloc,
-                                                                        PublishStage const& stage) noexcept;
+    // True when each slot of the store holds a region.
+    [[nodiscard]] bool is_store_full_() const noexcept {
+        return region_store_.size() == region_store_.capacity().raw();
+    }
 
     // Releases each region of the store that no holder names, on the
-    // publish stage after each publish.  The body tells the rule.  The list
-    // of the slots of a sweep takes its segment from alloc.
-    void sweep_regions_(::foundation::effects::Alloc alloc, PublishStage const& stage,
-                        RegionMarks const& marks) noexcept;
+    // publish stage after each publish, and one time more before a publish
+    // into a full store.  The body tells the rule.  It allocates nothing.
+    void sweep_regions_(PublishStage const& stage, RegionMarks const& marks) noexcept;
 
-    // Sweeps the region of one slot.  True when the next sweep must read the
-    // slot too.
-    [[nodiscard]] bool sweep_slot_(PublishStage const& stage, RegionMarks const& marks, RegionSlot slot) noexcept;
+    // Sweeps the region of one listed key.  True when the next sweep must read
+    // the region too.
+    [[nodiscard]] bool sweep_key_(PublishStage const& stage, RegionMarks const& marks, RegionKey key) noexcept;
 
-    // The step of the region of a slot, from its memory and its left
-    // generation.  Complexity: O(M) for M marks, which are at most
-    // RegionMarks::CAP.
-    [[nodiscard]] SweepStep find_sweep_step_(PublishStage const& stage, RegionMarks const& marks, RegionSlot slot,
+    // The step of the region of a key, from its memory.  Complexity: O(M) for
+    // M marks, which are at most 2 * RegionMarks::CAP.
+    [[nodiscard]] SweepStep find_sweep_step_(PublishStage const& stage, RegionMarks const& marks, RegionKey key,
                                              RegionMemory const& memory) const noexcept;
 
-    // Writes the left generation of the region of one slot.
-    void set_left_generation_(RegionSlot slot, uint64_t generation) noexcept;
+    // Lists the key of a region for the next sweep, unless the list holds it.
+    // A key of a region that the store released lists nothing.
+    void list_for_sweep_(RegionKey key) noexcept;
+
+    // Puts a key after the last listed key.  The region of the key is listed.
+    void append_swept_key_(RegionKey key) noexcept;
 
 public:
     // The queue of the published regions, for a read.  Only the publish stage
     // pushes.
-    using UncompiledRegions = UncompiledRegionQueue<PublishStage>;
+    using UncompiledRegions = UncompiledRegionQueue<PublishStage, RegionKey>;
     [[nodiscard]] UncompiledRegions const& uncompiled_regions() const noexcept { return uncompiled_regions_; }
 
 private:
@@ -1754,24 +1768,32 @@ public:
     // Marks a region that the owner gives to its foreground outside the
     // publication slot, such as the region of a rollback.  The store then
     // releases the region only after a later write of the foreground
-    // holders that does not name it.  A region that the store does not hold
-    // changes nothing.
-    void keep_region(PublishStage const& stage, ConstRegionLink region) noexcept;
+    // holders that does not name it.  A key of a region that the store
+    // released changes nothing.
+    void keep_region(PublishStage const& stage, RegionKey key) noexcept;
+
+    // The region of a key, or none when the store released it.  The publish
+    // stage owns the store.  Complexity: two compares.
+    [[nodiscard]] ConstRegionLink region_of(PublishStage const& stage, RegionKey key) const noexcept;
+
+    // The last published region, or none before the first publish.  The
+    // publish stage owns the store, so the read takes its proof: a job of
+    // run_on_publish_stage holds it.
+    [[nodiscard]] ConstRegionLink active_region(PublishStage const& stage) const noexcept;
 
     // The count of regions in the store, and the count of published regions
     // that a full store discarded.  The publish stage owns the store.
     [[nodiscard]] uint32_t region_count(PublishStage const& stage) const noexcept;
     [[nodiscard]] uint64_t regions_dropped_full(PublishStage const&) const noexcept { return regions_dropped_full_; }
 
-    // The generation at which the region of the slot left the view of the
+    // The generation at which the region of the key left the view of the
     // foreground (RegionMemory::NOT_LEFT when it did not), or none when the
-    // slot holds no region.  The publish stage owns the store.
-    [[nodiscard]] ::fixy::Option<uint64_t> left_generation_of(PublishStage const& stage,
-                                                              RegionSlot slot) const noexcept;
+    // store released the region.  The publish stage owns the store.
+    [[nodiscard]] ::fixy::Option<uint64_t> left_generation_of(PublishStage const& stage, RegionKey key) const noexcept;
 
     // The bytes of the blocks of the arenas of the regions in the store: the
     // runs, the node and the plan of each region.  The publish stage owns the
-    // store.  Complexity: O(S) for S slots of the store.
+    // store.  Complexity: O(S) for S used slots of the store.
     [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t> region_bytes(PublishStage const& stage) const noexcept;
 
     // The doors of the publish stage, which a job of run_on_publish_stage
@@ -1789,8 +1811,13 @@ public:
 
         void request_mark(uint64_t ops_before) noexcept { owner_.request_mark(ops_before); }
 
-        void keep_region(PublishStage const& stage, ConstRegionLink region) noexcept {
-            owner_.keep_region(stage, region);
+        void keep_region(PublishStage const& stage, RegionKey key) noexcept { owner_.keep_region(stage, key); }
+
+        [[nodiscard]] ConstRegionLink region_of(PublishStage const& stage, RegionKey key) const noexcept {
+            return owner_.region_of(stage, key);
+        }
+        [[nodiscard]] ConstRegionLink active_region(PublishStage const& stage) const noexcept {
+            return owner_.active_region(stage);
         }
 
         [[nodiscard]] uint32_t region_count(PublishStage const& stage) const noexcept {
@@ -1800,8 +1827,8 @@ public:
             return owner_.regions_dropped_full(stage);
         }
         [[nodiscard]] ::fixy::Option<uint64_t> left_generation_of(PublishStage const& stage,
-                                                                  RegionSlot slot) const noexcept {
-            return owner_.left_generation_of(stage, slot);
+                                                                  RegionKey key) const noexcept {
+            return owner_.left_generation_of(stage, key);
         }
         [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t>
         region_bytes(PublishStage const& stage) const noexcept {

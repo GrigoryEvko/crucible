@@ -65,13 +65,12 @@ struct Gate {
     // function before the frame of the thread, so the two outlive the join of
     // the pipeline thread.
     void on_region_ready(eff::Bg const&, BackgroundThread::PublishStage const&,
-                         crucible::PublishedRegion const& ready) noexcept;
+                         BackgroundThread::PublishedRegion const& ready) noexcept;
 };
 
 void Gate::on_region_ready(eff::Bg const&, BackgroundThread::PublishStage const&,
-                           crucible::PublishedRegion const& ready) noexcept {
-    const crucible::DagRef<crucible::RegionNode const> region =
-        crucible::ConstRegionLink{ready.region}.expect("the publish stage gives a record of a region");
+                           BackgroundThread::PublishedRegion const& ready) noexcept {
+    const crucible::DagRef<crucible::RegionNode const> region = ready.region;
 
     // The hash the background thread folded while streaming the ops must
     // equal the hash the canonical span fold produces over the same ops,

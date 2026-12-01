@@ -9,13 +9,10 @@
 // proof of type Owner, and only the owning thread can hold one. A second
 // thread that wants a change sends it to the owner as a message.
 
-#include <crucible/DagArena.h>
 #include <crucible/Types.h>
 #include <fixy/Core.h>
 #include <fixy/CyclicBuffer.h>
 #include <fixy/Mutation.h>
-#include <fixy/Tagged.h>
-#include <fixy/Tags.h>
 #include <fixy/session/StepId.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
@@ -26,16 +23,13 @@
 #include <foundation/core/Frame.h>
 #include <foundation/core/Identity.h>
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
 
 namespace crucible {
-
-// The log holds the region of a transaction by Ref only, so this header does
-// not need the definition from MerkleDag.h.
-struct RegionNode;
 
 enum class TxStatus : uint8_t {
     RECORDING,  // the ring is accepting operations for this transaction
@@ -47,20 +41,6 @@ enum class TxStatus : uint8_t {
 };
 
 struct Transaction {
-    // The region of a commit: a Ref of a region in a DAG arena, with the
-    // brand of the arena, which is never null.  The log holds a region and
-    // gives it to its owner, and it writes no region, so it holds a region of
-    // const.
-    using ArenaRegion = ::fixy::Tagged<::fixy::Ref<RegionNode const, DagArena>, ::fixy::tags::source::Arena>;
-    // The region of a transaction, or no region before its commit.  The log
-    // keeps it beside its ring, by the slot of the transaction, so a
-    // transaction holds plain values and no borrow (region_of of the log).
-    using ArenaRegionLink =
-        ::fixy::Tagged<::fixy::Option<::fixy::Ref<RegionNode const, DagArena>>, ::fixy::tags::source::Arena>;
-
-    static_assert(sizeof(ArenaRegionLink) == sizeof(::fixy::Option<::fixy::Ref<RegionNode const, DagArena>>),
-                  "the tag adds no byte to the link, and the empty link is the null pointer");
-
     // Replay determinism rests on this, so the type rejects a write that goes
     // backwards or wraps. Recycling a slot deliberately returns it to zero
     // before the new value is set: per-transaction monotonicity restarts with
@@ -116,7 +96,15 @@ enum class TxRefusal : uint8_t {
     not_recording = 3,  // the transaction of the draft is not in the recording state
 };
 
-template <uint32_t N, OwnerProof Owner, ::foundation::brand::IsBrand HolderBrand>
+// The key of the region of a transaction: a key of the store that owns the
+// region, such as a key of a SlotMap, which gives no value after the store
+// releases the region.  The log copies it and compares it, and holds no
+// borrow of the region.
+template <class Key>
+concept TxRegionKey = std::is_nothrow_copy_constructible_v<Key> && std::is_nothrow_destructible_v<Key>
+                   && std::equality_comparable<Key> && (!std::is_reference_v<Key>) && (!std::is_pointer_v<Key>);
+
+template <uint32_t N, OwnerProof Owner, TxRegionKey RegionKey, ::foundation::brand::IsBrand HolderBrand>
 class TransactionLog;
 
 // The body of a read of a transaction: it takes the transaction as const, and
@@ -150,7 +138,7 @@ public:
     [[nodiscard]] friend constexpr bool operator==(CommittedTx const&, CommittedTx const&) noexcept = default;
 
 private:
-    template <uint32_t, OwnerProof, ::foundation::brand::IsBrand>
+    template <uint32_t, OwnerProof, TxRegionKey, ::foundation::brand::IsBrand>
     friend class TransactionLog;
 
     constexpr CommittedTx(::fixy::Index<N> slot, uint64_t claim, ::foundation::core::Identity log) noexcept
@@ -181,7 +169,7 @@ public:
     ~TxDraft() = default;
 
 private:
-    template <uint32_t, OwnerProof, ::foundation::brand::IsBrand>
+    template <uint32_t, OwnerProof, TxRegionKey, ::foundation::brand::IsBrand>
     friend class TransactionLog;
 
     constexpr TxDraft(::fixy::Index<N> slot, uint64_t claim, ::foundation::core::Identity log) noexcept
@@ -206,15 +194,17 @@ private:
 //   any order.  A claim never recycles the slot of the active transaction or
 //   the slot of the rollback target.  active and previous give the CommittedTx
 //   of their transaction, and with_tx lends a transaction as const to a body.
-//   No door gives a reference to a transaction out.  region_of gives the region
-//   of a committed transaction, which the log keeps beside the ring.
+//   No door gives a reference to a transaction out.  region_of gives the key
+//   of the region of a committed transaction, which the log keeps beside the
+//   ring.
 //
 // Regions
-//   A transaction holds plain values.  The log keeps the region of each slot
-//   in its own array, and a fresh claim clears the region of its slot.  So a
-//   body of a door of the ring reaches no borrow, and no body can keep a
-//   borrow of a slot.  A key of the region store with a generation replaces
-//   each region link when the store gets one.
+//   A transaction holds plain values.  The log keeps the key of the region of
+//   each slot in its own array, and a fresh claim clears the key of its slot.
+//   So a body of a door of the ring reaches no borrow, and no body can keep a
+//   borrow of a slot.  The key names the region in the store that owns it,
+//   with a generation, so a key of a region that the store released gives no
+//   value at a lookup of the store.
 //
 // Identity
 //   Each log holds an Identity that its constructor mints, so no caller gives
@@ -246,7 +236,8 @@ private:
 // of a thread, and no reference into itself.
 // The brand parameter has the name HolderBrand, and not the name Brand of Keyed,
 // because its default Unkeyed is the plain log and no erased identity.
-template <uint32_t N, OwnerProof Owner, ::foundation::brand::IsBrand HolderBrand = ::foundation::core::Unkeyed>
+template <uint32_t N, OwnerProof Owner, TxRegionKey RegionKey,
+          ::foundation::brand::IsBrand HolderBrand = ::foundation::core::Unkeyed>
 class[[= ::foundation::transfer::sendable{}]]
      [[= ::foundation::core::loan_key_mark_when<::foundation::core::IsKeyBrand<HolderBrand>>]] TransactionLog {
     static_assert((N & (N - 1)) == 0, "N must be a power of 2");
@@ -277,9 +268,6 @@ public:
     using Committed = CommittedTx<N, HolderBrand>;
     using Draft = TxDraft<N, HolderBrand>;
     using Slot = ::fixy::Index<N>;
-    // The region of a committed transaction: a Ref of a region of the DAG,
-    // which borrows the DAG and not the ring.
-    using RegionRef = ::fixy::Ref<RegionNode const, DagArena>;
 
     TransactionLog() noexcept = default;
 
@@ -304,8 +292,8 @@ public:
     // A later begin_tx can run while a draft lives, and N claims reuse the
     // slot of the draft.  So the commit compares the claim and the recording
     // state, and refuses a stale draft.
-    [[nodiscard]] ::fixy::Result<Committed, TxRefusal> commit(Owner const& /*owner*/, Draft&& draft,
-                                                              Transaction::ArenaRegion region, ContentHash content_hash,
+    [[nodiscard]] ::fixy::Result<Committed, TxRefusal> commit(Owner const& /*owner*/, Draft&& draft, RegionKey region,
+                                                              ContentHash content_hash,
                                                               MerkleHash merkle_root) noexcept {
         require_own_draft_(draft);
         Committed const committed{draft.slot_, draft.claim_, draft.log_};
@@ -386,24 +374,22 @@ public:
     void with_draft(Owner const& owner, Draft const& draft,
                     Body&& body) const noexcept = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
 
-    // The region of a committed transaction, or a refusal of a token that
-    // names a different log or a slot that a later claim reused (the regions,
-    // the Identity).
-    [[nodiscard]] ::fixy::Result<::fixy::Option<RegionRef>, TxRefusal> region_of(Owner const& /*owner*/,
+    // The key of the region of a committed transaction, or a refusal of a
+    // token that names a different log or a slot that a later claim reused
+    // (the regions, the Identity).
+    [[nodiscard]] ::fixy::Result<::fixy::Option<RegionKey>, TxRefusal> region_of(Owner const& /*owner*/,
                                                                                  Committed committed) const noexcept {
         return region_of_(committed);
     }
 
-    // Gives the region of each transaction in the ring to visit.  A rollback
-    // can make each such transaction active again, so the owner keeps each of
-    // these regions.  Complexity: O(N) in the ring capacity.
+    // Gives the key of the region of each transaction in the ring to visit.
+    // A rollback can make each such transaction active again, so the owner
+    // keeps each of these regions.  Complexity: O(N) in the ring capacity.
     template <class Visit>
     void for_each_region(Owner const&, Visit&& visit) const {
         for (Slot const back : ::fixy::IndexRange<N>{}) {
             if (back.raw() >= ring_.size()) break;
-            regions_.at(ring_.slot_back(back))
-                .value()
-                .match([&visit](RegionRef region) { visit(::fixy::some(region)); }, [] {});
+            regions_.at(ring_.slot_back(back)).match([&visit](RegionKey region) { visit(region); }, [] {});
         }
     }
 
@@ -481,17 +467,16 @@ private:
     // The body of region_of: the region of the transaction that the token
     // names, or a refusal of a token that names a different log or a slot
     // that a later claim reused.
-    [[nodiscard]] ::fixy::Result<::fixy::Option<RegionRef>, TxRefusal> region_of_(Committed committed) const noexcept {
+    [[nodiscard]] ::fixy::Result<::fixy::Option<RegionKey>, TxRefusal> region_of_(Committed committed) const noexcept {
         if (!names_live_(committed)) return ::fixy::err(TxRefusal::stale);
-        return regions_.at(committed.slot_).value();
+        return regions_.at(committed.slot_);
     }
 
-    // The region link of a slot: no region, for a fresh claim, or the region
-    // of a commit.  Each takes the place of the old link with no read of it.
-    [[nodiscard]] static Transaction::ArenaRegionLink no_region_() noexcept { return Transaction::ArenaRegionLink{}; }
-    [[nodiscard]] static Transaction::ArenaRegionLink region_link_(Transaction::ArenaRegion region) noexcept {
-        // The region came in under the Arena tag, so the link keeps it.
-        return ::fixy::mint_tagged<::fixy::tags::source::Arena>(::fixy::Option<RegionRef>::some(region.value()));
+    // The key of the region of a slot: no key, for a fresh claim, or the key
+    // of a commit.  Each takes the place of the old key with no read of it.
+    [[nodiscard]] static ::fixy::Option<RegionKey> no_region_() noexcept { return ::fixy::Option<RegionKey>{}; }
+    [[nodiscard]] static ::fixy::Option<RegionKey> region_key_(RegionKey region) noexcept {
+        return ::fixy::Option<RegionKey>::some(region);
     }
 
     // Claims a slot for a new transaction of the step, and gives the slot.
@@ -532,15 +517,14 @@ private:
         bool const is_fresh = read_slot_(slot, [step_id, stamp](Transaction const& tx) noexcept {
             return tx.status == TxStatus::RECORDING && tx.step_id.get() == step_id && tx.event_order.get() == stamp;
         });
-        CRUCIBLE_POST(slot, is_fresh && regions_.at(slot).value().is_none());
+        CRUCIBLE_POST(slot, is_fresh && regions_.at(slot).is_none());
         return slot;
     }
 
     // Writes the commit of the transaction of a draft.  Only a draft reaches
     // this, and a draft names the transaction of its own claim in the
     // recording state.
-    void commit_(Committed committed, Transaction::ArenaRegion region, ContentHash content_hash,
-                 MerkleHash merkle_root) noexcept {
+    void commit_(Committed committed, RegionKey region, ContentHash content_hash, MerkleHash merkle_root) noexcept {
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(merkle_root));
         uint64_t const stamp = next_stamp_();
         write_slot_(committed.slot_, [content_hash, merkle_root, stamp](Transaction& tx) noexcept {
@@ -554,9 +538,9 @@ private:
             CRUCIBLE_POST(true, tx.content_hash == content_hash);
             CRUCIBLE_POST(true, tx.merkle_root == merkle_root);
         });
-        regions_.build_at(committed.slot_, region_link_, region);
-        CRUCIBLE_POST(true, regions_.at(committed.slot_).value().is_some_and([region](RegionRef held) noexcept {
-            return ::fixy::same_object(held, region.value());
+        regions_.build_at(committed.slot_, region_key_, region);
+        CRUCIBLE_POST(true, regions_.at(committed.slot_).is_some_and([region](RegionKey held) noexcept {
+            return held == region;
         }));
     }
 
@@ -663,10 +647,8 @@ private:
     }
 
     Ring ring_{};
-    // The region of the transaction of each slot (the regions).  A key of the
-    // region store with a generation replaces each link when the store gets
-    // one.
-    ::fixy::FixedArray<Transaction::ArenaRegionLink, N> regions_{};
+    // The key of the region of the transaction of each slot (the regions).
+    ::fixy::FixedArray<::fixy::Option<RegionKey>, N> regions_{};
     // The slot of the active transaction, or no value.  A claim never recycles
     // it.  The empty Option is the niche of the Index, so the slot takes the
     // bytes of one Index.
@@ -697,16 +679,16 @@ private:
 //   auto log = ::fixy::mint_keyed(transaction_log_owner<16, Owner>);
 // The log does not move, so it comes back as a prvalue, the object that the
 // mint initializes.
-template <uint32_t N, OwnerProof Owner>
+template <uint32_t N, OwnerProof Owner, TxRegionKey RegionKey>
 struct TransactionLogOwner final {
     template <::foundation::core::IsKeyBrand Brand>
-    [[nodiscard]] TransactionLog<N, Owner, Brand>
+    [[nodiscard]] TransactionLog<N, Owner, RegionKey, Brand>
     operator()(::foundation::core::MintedBrand<Brand> /*proof*/) const noexcept {
-        return TransactionLog<N, Owner, Brand>{};
+        return TransactionLog<N, Owner, RegionKey, Brand>{};
     }
 };
 
-template <uint32_t N, OwnerProof Owner>
-inline constexpr TransactionLogOwner<N, Owner> transaction_log_owner{};
+template <uint32_t N, OwnerProof Owner, TxRegionKey RegionKey>
+inline constexpr TransactionLogOwner<N, Owner, RegionKey> transaction_log_owner{};
 
 }  // namespace crucible
