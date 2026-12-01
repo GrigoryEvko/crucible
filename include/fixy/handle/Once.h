@@ -4,12 +4,14 @@
 // than parks, and a lazily-constructed value built on top of it.
 
 #include <foundation/Brand.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
@@ -119,12 +121,23 @@ class Once : ::foundation::Pinned<Once> {
 public:
     constexpr Once() noexcept = default;
 
+    // Runs f on the first call of the gate, and waits for its end on each
+    // other call.  A call that loses runs no f, and no call consumes f, so f
+    // holds no linear value by value (HoldsNoLinearValue of
+    // foundation/Linear.h).
     template <typename Ctx, typename F>
         requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
-              && std::is_invocable_v<F>
+              && std::is_invocable_v<F> && ::foundation::linear::HoldsNoLinearValue<F>
     void call(Ctx const& /*ctx*/, F&& f) noexcept(noexcept(std::forward<F>(f)())) {
         run_once_<false>(std::forward<F>(f));
     }
+
+    // An f that holds a linear value by value binds to this overload, so the
+    // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+    template <typename Ctx, typename F>
+        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
+                  && std::is_invocable_v<F> && ::foundation::core::LinearBody<F>
+    void call(Ctx const& ctx, F&& f) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     [[nodiscard]] bool done() const noexcept { return state_.load_acquire() == 2; }
 };
@@ -182,11 +195,13 @@ public:
     // Builds the value one time, and gives it as a Ref with the brand of T,
     // or the fresh brand of the call for a T that states no brand.  The call
     // returns after the build, so the read of the value needs no test.  The
-    // pack refuses each explicit argument, so no caller names the brand.
+    // pack refuses each explicit argument, so no caller names the brand.  A
+    // call that loses runs no f, and no call consumes f, so f holds no linear
+    // value by value (HoldsNoLinearValue of foundation/Linear.h).
     template <class... Refused, typename Ctx, typename F, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires(sizeof...(Refused) == 0)
              && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
-             && std::is_invocable_r_v<T, F>
+             && std::is_invocable_r_v<T, F> && ::foundation::linear::HoldsNoLinearValue<F>
     [[nodiscard]] ::foundation::core::Ref<T, ::foundation::core::carrier_brand_t<T, Fresh>>
     get_or_init(Ctx const& /*ctx*/, F&& f) noexcept {
         // Exceptions are off for the build, so no path here throws.
@@ -198,6 +213,14 @@ public:
             [&]() noexcept { ::new(static_cast<void*>(storage_.data())) T(std::forward<F>(f)()); });
         return ::foundation::core::LazyRefDoor::lend_<::foundation::core::carrier_brand_t<T, Fresh>>(*storage_ptr_());
     }
+
+    // An f that holds a linear value by value binds to this overload, so the
+    // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+    template <class... Refused, typename Ctx, typename F>
+        requires(sizeof...(Refused) == 0)
+                 && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
+                 && std::is_invocable_r_v<T, F> && ::foundation::core::LinearBody<F>
+    void get_or_init(Ctx const& ctx, F&& f) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // The value as a Ref, or none before the end of the build.  Another
     // thread can run the build at the same time, so a value can be absent.

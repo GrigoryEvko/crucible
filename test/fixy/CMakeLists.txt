@@ -6569,6 +6569,14 @@ fixy_neg_compile_test(neg_handle_branded_publish_once_erased_ref
 fixy_neg_compile_test(neg_handle_once_call_not_invocable
   "no matching function for call to .fixy::handle::Once::call\\(const fixy::TestRunnerCtx&, int\\)."
   "the expression .is_invocable_v<F> \\[with F = int\\]. evaluated to .false.")
+# An argument of Once::call and of Lazy::get_or_init that holds a token by
+# value: the linear twin of each door refuses it at the call with its reason.
+fixy_neg_compile_test(neg_handle_once_call_holds_a_linear_value
+  "use of deleted function .void fixy::handle::Once::call\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_handle_lazy_init_holds_a_linear_value
+  "use of deleted function .void fixy::handle::Lazy<T>::get_or_init\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 # A loser of Once::call and a load of AtomicSnapshot spin with no exit, so
 # each takes a context that owns Div.  The first fixture of each pair names
 # no context, which the old forms took.  The second gives the foreground
