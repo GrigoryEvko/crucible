@@ -86,7 +86,6 @@
 #include <foundation/algebra/lattices/HotPathLattice.h>
 #include <foundation/algebra/lattices/WaitLattice.h>
 #include <foundation/core/Atomic.h>
-#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Record.h>
@@ -459,11 +458,12 @@ template <class Body, class Data>
 concept LockedLinearBody = std::is_invocable_v<Body&&, Data&> && ::foundation::core::LinearBody<Body>;
 
 // A body of a door of a lock that stores a borrow outside the frame of the
-// lock: the store twin of the door binds to it.  A body whose result holds a
-// borrow binds to the twin of the result, so one twin gives the refusal.
+// lock (StoringBody of foundation/core/DoorGates.h): the store twin of the
+// door binds to it.  A body whose result holds a borrow binds to the twin of
+// the result, so one twin gives the refusal.  The twin reads the capture
+// facts before the call, so it reads no call of an admitted body.
 template <class Body, class Data>
-concept LockedStoringBody = std::is_invocable_v<Body&&, Data&> && ::foundation::linear::HoldsNoLinearValue<Body>
-                         && (!::foundation::core::StoresNoBorrowOutside<Body>)
+concept LockedStoringBody = ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, Data&>
                          && (std::is_void_v<std::invoke_result_t<Body&&, Data&>>
                              || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Data&>>);
 
