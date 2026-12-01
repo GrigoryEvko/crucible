@@ -3075,7 +3075,7 @@ fixy_neg_compile_test(neg_sess_combinator_outside_seal
 # definition, are refused.
 fixy_neg_compile_test(neg_sess_family_planted_outside_the_base
   "this file declares .fixy::session::combinators::planted::halt. in a namespace of the base, outside the base"
-  "a test of a planted declaration puts it in a .CRUCIBLE_I_KNOW_WHAT_IM_DOING")
+  "a test of this refusal is a fixture that must not compile")
 fixy_neg_compile_test(neg_sess_family_declared_before_its_header
   "a_registration_stands_outside_the_file_of_its_shape"
   "combinator_lookup_v<.*struct fixy::session::Send>")

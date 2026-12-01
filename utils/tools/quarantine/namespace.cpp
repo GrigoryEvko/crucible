@@ -88,9 +88,9 @@
 //     Each finding is a compile error in each build and each mode
 //     (is_each_mode_kind of plugin.h).  The message of an error does not start
 //     with "quarantine: ", so the driver of the negative fixtures keeps it, and
-//     a regex of a fixture can read it.  A test of a planted declaration puts
-//     it in an opt-out region of the reason class PROBE:, and the rule
-//     quarantine counts the opted-out finding with the reason of the region.
+//     a regex of a fixture can read it.  A test of this refusal is a fixture
+//     that must not compile.  The rule quarantine counts an opted-out finding
+//     with the reason of its region.
 //
 // Activation
 //     The argument base-namespace=on turns on the rule (plugin.cpp), and
@@ -503,9 +503,7 @@ void report_base_namespace(const Finding& finding) {
         default:
             return;
     }
-    inform(finding.spelling,
-           "a test of a planted declaration puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> "
-           "region of %<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 
 void register_base_namespace(const char* plugin_name) {
