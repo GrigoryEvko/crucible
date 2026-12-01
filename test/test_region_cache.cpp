@@ -128,7 +128,7 @@ namespace {
 // The origin of a test region in the region store: the word of the slot index
 // with the first live generation.
 [[nodiscard]] HeldRegions::Origin origin_at(uint32_t index) noexcept {
-    return HeldRegions::Origin{HeldRegions::RegionWord{(uint64_t{1} << 32) | index}};
+    return HeldRegions::Origin{BackgroundThread::RegionWord{(uint64_t{1} << 32) | index}};
 }
 
 // The region of the entry of a slot, or none.

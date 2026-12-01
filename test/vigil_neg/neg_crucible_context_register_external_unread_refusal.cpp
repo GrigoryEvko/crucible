@@ -9,7 +9,8 @@
 #include <foundation/effects/Effect.h>
 
 int main() {
-    crucible::CrucibleContext context{::foundation::effects::testing::test().alloc};
+    crucible::HeldRegions held{::foundation::effects::testing::test().alloc};
+    crucible::CrucibleContext context{::foundation::effects::testing::test().alloc, held};
     const crucible::TensorData data{::fixy::mint_foreign_run_address(&context).expect("a context has an address"),
                                     crucible::kHostDevice};
     auto given = context.with_compiled(

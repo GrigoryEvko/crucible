@@ -49,8 +49,9 @@ struct RegionCache {
     [[gnu::cold]] void insert(HeldRegions& held, HeldRegions::Holder const& source) CRUCIBLE_NO_THREAD_SAFETY;
 
     // Takes a lease of a region that no holder holds, such as a stale region
-    // of the publication slot, for a new entry, as insert above does.
-    [[gnu::cold]] void insert(HeldRegions& held, HeldRegions::Origin origin, DagRef<RegionNode const> region)
+    // of the publication slot, for a new entry, as insert above does.  The
+    // origin names the word of the region store (crucible/HeldRegionWords.h).
+    [[gnu::cold]] void insert(HeldRegions& held, HeldRegions::Origin const& origin, DagRef<RegionNode const> region)
         CRUCIBLE_NO_THREAD_SAFETY;
 
     // The excluded region is the one that just diverged. The scan runs from
@@ -65,7 +66,8 @@ struct RegionCache {
     // after it was cached becomes eligible on its own.
     //
     // The result is the slot of the entry: region_of reads its region, and
-    // lend gives a holder a second lease of it.
+    // lend gives a holder, such as the guard of a replay context, a second
+    // lease of it.
     [[nodiscard]] ::fixy::Option<Slot> find_alternate(HeldRegions const& held, uint32_t pos, SchemaHash schema,
                                                       ShapeHash shape, ConstRegionLink exclude = {}) const
         CRUCIBLE_NO_THREAD_SAFETY;

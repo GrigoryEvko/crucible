@@ -216,13 +216,15 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "Vigil.  The sweep frees no region whose store word a cell holds, and a load ends only when no lease "
               "names its slot."},
     RosterRow{"crucible::CrucibleContext", forms_of(stage_handle, through_rows),
-              "active_region_ names a region that the Vigil holds while the context is in compiled mode.  Its "
-              "engine and its pool have rows of their own.  Open work: a generation for each long-lived "
-              "non-owning handle, so a read after the end of its object fails."},
+              "table_ names the table of leases of its foreground, which the holder of the context declares first, "
+              "and the marked constructor gives the context the loan of the table.  region_ names the region of "
+              "the lease that its private holder guard_ holds in that table, and only its doors activate, "
+              "switch_region and deactivate change the two together.  Its engine and its pool have rows of their "
+              "own."},
     RosterRow{"crucible::ReplayEngine", forms_of(stage_handle),
-              "cursor_ and current_ name entries of the active region of the context that owns the engine, and the "
-              "context binds them again at each activation.  Open work: a generation for each long-lived "
-              "non-owning handle, so a read after the end of its object fails."},
+              "cursor_ and current_ name entries of the region of the lease of the guard of the context that owns "
+              "the engine.  The context binds them only from that lease, after its guard took it, so the lease "
+              "holds each entry that they name."},
     RosterRow{"crucible::KernelCache::KernelCacheSlot", forms_of(stage_handle),
               "kernel_ names a compiled kernel of KernelArena.  The arena of kernels owns the kernel and outlives "
               "the cache."},

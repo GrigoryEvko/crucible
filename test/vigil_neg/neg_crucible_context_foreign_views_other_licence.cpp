@@ -13,7 +13,8 @@ struct OwnStatement final {};
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    crucible::CrucibleContext ctx{test.alloc};
+    crucible::HeldRegions held{test.alloc};
+    crucible::CrucibleContext ctx{test.alloc, held};
     auto given = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
         auto kept = scope.with_foreign_views<OwnStatement>(::fixy::HeapArray<crucible::ForeignView>{},
                                                            [](crucible::CompiledScope&) noexcept {});

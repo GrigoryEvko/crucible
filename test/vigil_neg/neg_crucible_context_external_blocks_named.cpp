@@ -7,7 +7,8 @@
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    crucible::CrucibleContext ctx{test.alloc};
+    crucible::HeldRegions held{test.alloc};
+    crucible::CrucibleContext ctx{test.alloc, held};
     crucible::ExternalBlocks blocks{};
     auto given = ctx.with_compiled([&blocks](crucible::CompiledScope& scope) noexcept {
         scope.with_external_blocks(blocks, [](crucible::CompiledScope&) noexcept {});

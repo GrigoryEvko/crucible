@@ -17,6 +17,7 @@
 //                   setup_compiled_vigil which is milliseconds.
 
 #include "bench_harness.h"
+#include "../test/context_rig.h"
 #include "../test/trace_rig.h"
 #include "../vessel/torch/vessel_api.h"
 
@@ -554,8 +555,9 @@ int main() {
 
     bench::add_report(reports, [&] {
         BenchRegion br{SCHEMA.view(), SHAPE.view()};
-        CrucibleContext engine_owner{br.test.alloc};
-        (void)engine_owner.activate(*br.region);
+        crucible::test::LeaseRig leases{br.test.alloc, br.region};
+        CrucibleContext engine_owner{br.test.alloc, leases.held};
+        (void)engine_owner.activate(leases.source());
         ReplayEngine& engine = engine_owner.engine(br.test);
         auto av = engine.mint_active_view(kVigilForeground);
 
@@ -574,8 +576,9 @@ int main() {
 
     bench::add_report(reports, [&] {
         BenchRegion br{SCHEMA.view(), SHAPE.view()};
-        CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-        (void)ctx.activate(*br.region);
+        crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, br.region};
+        CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+        (void)ctx.activate(leases.source());
 
         // Each op opens one compiled scope, as a dispatch of the Vigil does.  The
         // body gives the step to the sink, as the row of the engine does, and the
@@ -608,8 +611,9 @@ int main() {
             big_shp.set(i, ShapeHash{0x2000 + i.raw()});
         }
         BenchRegion br{big_sch.view(), big_shp.view()};
-        CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-        (void)ctx.activate(*br.region);
+        crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, br.region};
+        CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+        (void)ctx.activate(leases.source());
 
         // Each op opens one compiled scope, and the body sinks the step, as in
         // the row of 8 ops.
@@ -958,7 +962,7 @@ int main() {
         RegionCache cache;
         uint64_t slot = 0;
         for (DagRef<RegionNode> const region : regions) {
-            cache.insert(held, HeldRegions::Origin{HeldRegions::RegionWord{(uint64_t{1} << 32) | slot}}, region);
+            cache.insert(held, HeldRegions::Origin{BackgroundThread::RegionWord{(uint64_t{1} << 32) | slot}}, region);
             ++slot;
         }
 

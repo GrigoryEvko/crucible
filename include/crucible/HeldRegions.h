@@ -24,6 +24,19 @@
 //   lease make the proof of the writer, and the owner of the table calls them
 //   on its one producer thread.  So the table is the one writer of the cells.
 //
+// Word of the region store
+//   The word of a region in the region store, BackgroundThread::RegionWord,
+//   names the member tag of the store, and that tag nests in BackgroundThread.
+//   So each type that names the word needs crucible/BackgroundThread.h, the
+//   header of the pipeline.  This header does not include it, so a unit that
+//   holds a table, a guard or a replay context compiles no part of the
+//   pipeline.  A lease and a cell hold the word as a HeldStoreWord, with no
+//   tag of the store.  Only two doors of the table cross it: insert_ takes
+//   the word of an origin in, and CellReader::try_read gives the words of the
+//   cells out.
+//   The two typed parts, Origin and Read, are defined in
+//   crucible/HeldRegionWords.h, which each caller that names a word includes.
+//
 // Life of a region
 //   The sweep of the region store frees no slot whose store word a cell holds.
 //   It frees a region only after a write of the cells that came after the
@@ -38,8 +51,12 @@
 //     of the cells after the get.  The write before the get can name no such
 //     region, so only a later write tells the sweep about it.
 //   The foreground reads a region only while a lease holds it.
+//
+// No door of the table stores a region in an object of its caller.  Such an
+// object would borrow the table, and each later door call of its caller could
+// end that borrow.  The replay context keeps the region of its guard beside the
+// guard, and only its own doors set it (crucible/CrucibleContext.h).
 
-#include <crucible/BackgroundThread.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
 #include <fixy/concurrent/AtomicSnapshot.h>
@@ -50,16 +67,22 @@
 
 namespace crucible {
 
-// The word of one cell of HeldRegions: the store word of a lease, or the word
+// The word of a region in the region store, as the table of leases holds it:
+// with no tag of the store (the word of the region store).
+struct HeldStoreWordTag final {};
+using HeldStoreWord = ::fixy::Id<HeldStoreWordTag, uint64_t>;
+
+// One cell of the table of leases: the store word of a lease, or the word
 // zero.  The word zero has the generation zero, which no key has, so it names
-// no slot of the store.
-struct HeldRegionWord {
-    BackgroundThread::RegionWord word{0};
+// no slot of the store.  It stands outside the table, because a FixedArray
+// reads the default value of its element only outside the class of the array.
+struct HeldCellWord {
+    HeldStoreWord word{0};
 };
 
 class HeldRegions final {
 public:
-    // The holders of a Vigil: the region of the alignment walk, the region of
+    // The holders of a Vigil: the region of the alignment walk, the guard of
     // the replay context, the region that the producer took last, and each
     // entry of the region cache (RegionCache::CAP).  The check of Vigil.h
     // states the sum.
@@ -72,27 +95,32 @@ public:
     // free slot.
     static constexpr uint32_t LOAD_SLOTS = HOLDERS + 1;
 
-    using RegionWord = BackgroundThread::RegionWord;
     using LoadSlot = ::fixy::Index<LOAD_SLOTS>;
+
     // Where the region of a lease lives: in the region store of the pipeline,
-    // under its word, or in the arena of a load, in its slot.
-    using Origin = ::fixy::OneOf<RegionWord, LoadSlot>;
-
-    using CellWord = HeldRegionWord;
-
-    // The words of one write: the first count cells hold the store words of
-    // the leases, and generation counts the writes up to this one.
-    struct Read {
-        ::fixy::FixedArray<CellWord, CAP> words{};
-        uint64_t count = 0;
-        uint64_t generation = 0;
-    };
+    // under its word, or in the arena of a load, in its slot.  It names the
+    // typed word, so crucible/HeldRegionWords.h defines it (the word of the
+    // region store).
+    class Origin;
+    // The typed words of one write of the cells, and their read
+    // CellReader::try_read (crucible/HeldRegionWords.h).
+    struct Read;
+    struct CellReader;
 
 private:
     // The region of a lease and its origin.
     struct Lease {
-        Origin origin;
+        ::fixy::OneOf<HeldStoreWord, LoadSlot> origin;
         DagRef<RegionNode const> region;
+    };
+
+    // The words of one write of the cells: the first count words are the
+    // store words of the leases, and generation counts the writes up to this
+    // one.
+    struct CellWords {
+        ::fixy::FixedArray<HeldCellWord, CAP> words{};
+        uint64_t count = 0;
+        uint64_t generation = 0;
     };
 
     // The domain of the keys of the leases.
@@ -140,16 +168,20 @@ public:
     HeldRegions& operator=(HeldRegions&&) = delete("the publish stage reads the cells at one address");
     ~HeldRegions() = default;
 
-    // The words of the last write, or none while a write stands open.  Each
-    // thread can read.  It waits for nothing.  Complexity: O(CAP).
     // The bodies of the doors below are in src/HeldRegions.cpp.  Each door is
     // on a cold path of the producer thread or of the publish stage, so a
-    // unit that includes this header compiles none of them.
-    [[nodiscard]] ::fixy::Option<Read> try_read() const noexcept;
+    // unit that includes this header compiles none of them.  The read of the
+    // cells names the typed word, so it is CellReader::try_read of
+    // crucible/HeldRegionWords.h.
 
     // The holder takes a lease of the region of origin, and then ends its old
     // lease.  Each end and each take writes the cells.  Complexity: O(CAP).
-    [[gnu::cold]] void hold_new(Holder& holder, Origin origin, DagRef<RegionNode const> region) noexcept;
+    [[gnu::cold]] void hold_new(Holder& holder, Origin const& origin, DagRef<RegionNode const> region) noexcept;
+
+    // The same for a region in the arena of a load, in its slot.  This origin
+    // names no word of the store, so a unit with no word, such as a test of a
+    // replay context, leases a region here.  Complexity: O(CAP).
+    [[gnu::cold]] void hold_new(Holder& holder, LoadSlot slot, DagRef<RegionNode const> region) noexcept;
 
     // The holder takes a second lease of the region of source, and then ends
     // its old lease.  A source with no lease leaves the holder with no lease.
@@ -182,10 +214,15 @@ private:
     struct CellsRole final {};
     using CellsWriter = ::foundation::SoleWriterProof<HeldRegions, CellsRole>;
 
+    // Puts a lease of the region of origin in a free slot, writes the cells,
+    // and gives its key.  The word of the origin crosses into the table here
+    // (the word of the region store).
+    [[nodiscard, gnu::cold]] LeaseKey insert_(Origin const& origin, DagRef<RegionNode const> region) noexcept;
+
     // Puts a lease in a free slot, writes the cells, and gives its key.  Each
     // holder and each entry of the cache holds at most one lease, so a full
     // table is a defect of the holders, and the process ends.
-    [[nodiscard, gnu::cold]] LeaseKey insert_(Lease lease) noexcept;
+    [[nodiscard, gnu::cold]] LeaseKey insert_lease_(Lease lease) noexcept;
 
     // A second lease of the region of source, or none for none.
     [[nodiscard, gnu::cold]] ::fixy::Option<LeaseKey> lease_again_(::fixy::Option<LeaseKey> source) noexcept;
@@ -205,7 +242,7 @@ private:
     [[gnu::cold]] void write_cells_() noexcept;
 
     ::fixy::SlotMap<Lease, LeaseSlots, LeaseMember> leases_;
-    ::fixy::concurrent::AtomicSnapshot<Read, CellsWriter> cells_{};
+    ::fixy::concurrent::AtomicSnapshot<CellWords, CellsWriter> cells_{};
 };
 
 }  // namespace crucible

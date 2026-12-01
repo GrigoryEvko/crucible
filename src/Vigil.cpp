@@ -27,8 +27,8 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<ward
       meta_log_{
           ::fixy::concurrent::mint_held_spsc_split<MetaLog, VigilLogSides>(startup.cap().alloc, startup.cap().alloc)},
       tx_log_{},
-      replay_{startup.cap().alloc, compute_numerics_hash(cfg_.numerics, cfg_.eager)},
       held_regions_{startup.cap().alloc},
+      replay_{startup.cap().alloc, held_regions_, compute_numerics_hash(cfg_.numerics, cfg_.eager)},
       allocation_{startup.cap().alloc},
       region_ready_{BackgroundThread::RegionReadyCall::bind<&Vigil::on_region_ready>(*this)},
       region_marks_{BackgroundThread::RegionMarksCall::bind<&Vigil::read_region_marks_>(*this)},
@@ -247,16 +247,17 @@ BackgroundThread::RegionMarks Vigil::read_region_marks_(BackgroundThread::Publis
     const PendingRegion handed = pending_region_.load_acquire();
     for (const auto& record : handed)
         marks.handed = ::fixy::some(record->key);
-    held_regions_.try_read().match(
-        [&marks](HeldRegions::Read read) noexcept {
-            for (const ::fixy::Index<HeldRegions::CAP> position : ::fixy::IndexRange<HeldRegions::CAP>{}) {
-                if (position.raw() >= read.count) break;
-                marks.hold(read.words.at(position).word);
-            }
-            marks.foreground = BackgroundThread::RegionMarks::Foreground::Read;
-            marks.foreground_generation = read.generation;
-        },
-        [&marks] noexcept { marks.foreground = BackgroundThread::RegionMarks::Foreground::Writing; });
+    HeldRegions::CellReader::try_read(held_regions_)
+        .match(
+            [&marks](HeldRegions::Read read) noexcept {
+                for (const ::fixy::Index<HeldRegions::CAP> position : ::fixy::IndexRange<HeldRegions::CAP>{}) {
+                    if (position.raw() >= read.count) break;
+                    marks.hold(read.words.at(position).word);
+                }
+                marks.foreground = BackgroundThread::RegionMarks::Foreground::Read;
+                marks.foreground_generation = read.generation;
+            },
+            [&marks] noexcept { marks.foreground = BackgroundThread::RegionMarks::Foreground::Writing; });
     tx_log_.for_each_region(stage, [&marks](BackgroundThread::RegionKey kept) noexcept { marks.keep(kept); });
     return marks;
 }

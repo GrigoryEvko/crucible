@@ -9,8 +9,9 @@
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    crucible::CrucibleContext first{test.alloc};
-    crucible::CrucibleContext second{test.alloc};
+    crucible::HeldRegions held{test.alloc};
+    crucible::CrucibleContext first{test.alloc, held};
+    crucible::CrucibleContext second{test.alloc, held};
     static_cast<void>(first.with_compiled([&second](crucible::CompiledScope& scope) noexcept {
         static_cast<void>(scope);
         second.deactivate();

@@ -4,6 +4,7 @@
 #include <foundation/effects/Effect.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include "context_rig.h"
 #include "entry_arrays.h"
 #include "plan_rig.h"
 #include <fixy/Core.h>
@@ -145,8 +146,9 @@ static void test_linear_match() {
             return make_simple_plan(test.alloc, frame, 3);
         });
 
-    CrucibleContext ctx{test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const PoolAllocator& pool = ctx.pool();
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
@@ -207,8 +209,9 @@ static void test_schema_divergence() {
             return make_simple_plan(test.alloc, frame, 1);
         });
 
-    CrucibleContext ctx{test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const PoolAllocator& pool = ctx.pool();
     auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(test);
@@ -246,8 +249,9 @@ static void test_shape_divergence() {
             return make_simple_plan(test.alloc, frame, 1);
         });
 
-    CrucibleContext ctx{test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const PoolAllocator& pool = ctx.pool();
     auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(test);
@@ -281,8 +285,9 @@ static void test_reset() {
             return make_simple_plan(test.alloc, frame, 1);
         });
 
-    CrucibleContext ctx{test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const PoolAllocator& pool = ctx.pool();
     auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(test);
@@ -333,8 +338,9 @@ static void test_input_ptr() {
             return make_simple_plan(test.alloc, frame, 2);
         });
 
-    CrucibleContext ctx{test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const PoolAllocator& pool = ctx.pool();
     auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(test);
@@ -379,8 +385,9 @@ static void test_invalid_slot() {
             return make_simple_plan(test.alloc, frame, 1);
         });
 
-    CrucibleContext ctx{test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const PoolAllocator& pool = ctx.pool();
     auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(test);
@@ -413,8 +420,9 @@ static void test_current_entry() {
             return make_simple_plan(test.alloc, frame, 1);
         });
 
-    CrucibleContext ctx{test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const PoolAllocator& pool = ctx.pool();
     auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(test);
@@ -448,8 +456,9 @@ static void test_matched_index_after_reset() {
             }
             return make_simple_plan(test.alloc, frame, 1);
         });
-    CrucibleContext ctx{test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground);
     for (uint32_t i = 0; i < 3; i++) {
@@ -494,8 +503,9 @@ static void test_matched_index_follows_the_cursor() {
             }
             return make_simple_plan(test.alloc, frame, 1);
         });
-    CrucibleContext ctx{test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground);
     for (uint32_t round = 0; round < 2; round++) {
@@ -536,8 +546,9 @@ static void test_rewind_in_the_middle_drops_the_matched_op(::fixy::TestRunnerCtx
             }
             return make_simple_plan(source.alloc, frame, 1);
         });
-    CrucibleContext ctx{source.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{source.alloc, region};
+    CrucibleContext ctx{source.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     ReplayEngine& engine = ctx.engine(source);
     auto av = engine.mint_active_view(kVigilForeground);
     CRUCIBLE_FATAL_INVARIANT(engine.advance(SchemaHash{700}, ShapeHash{800}, av).status() == ReplayStatus::MATCH);
@@ -576,8 +587,9 @@ static void test_diverged_step_has_no_matched_position(::fixy::TestRunnerCtx con
             }
             return make_simple_plan(source.alloc, frame, 1);
         });
-    CrucibleContext ctx{source.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{source.alloc, region};
+    CrucibleContext ctx{source.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     ReplayEngine& engine = ctx.engine(source);
     auto av = engine.mint_active_view(kVigilForeground);
     const ReplayStep diverged = engine.advance(SchemaHash{999}, ShapeHash{910}, av);
@@ -605,8 +617,9 @@ static void test_advance_after_the_end_guards_the_first_op() {
             set_output_slots(frame, ops_run, 0, out_slot);
             return make_simple_plan(source.alloc, frame, 1);
         });
-    CrucibleContext ctx{source.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{source.alloc, region};
+    CrucibleContext ctx{source.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     ReplayEngine& engine = ctx.engine(source);
     auto av = engine.mint_active_view(kVigilForeground);
     CRUCIBLE_FATAL_INVARIANT(engine.advance(SchemaHash{70}, ShapeHash{71}, av).status() == ReplayStatus::COMPLETE);
@@ -644,8 +657,9 @@ static void test_slot_id_past_the_table_aborts_init(::fixy::TestRunnerCtx const&
     ::fixy::check::expect_dies(
         test,
         [region] noexcept {
-            CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-            static_cast<void>(ctx.activate(*region));
+            crucible::test::LeaseRig rig{::foundation::effects::testing::test().alloc, region};
+            CrucibleContext ctx{::foundation::effects::testing::test().alloc, rig.held};
+            static_cast<void>(ctx.activate(rig.source()));
         },
         ::fixy::TextView{"op 1 has the input slot id 5"});
 
@@ -727,8 +741,9 @@ static void test_integration_with_pool() {
                 .expect("the slots of the test fit in 64 bits");
         });
 
-    CrucibleContext ctx{test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     alignas(256) char fake_param[128];
     const crucible::TensorData param_data = crucible::test::host_data(fake_param);
     const auto registered = ctx.with_compiled([param_data](crucible::CompiledScope& scope) noexcept {
@@ -804,8 +819,9 @@ static void test_matched_op_token(::fixy::TestRunnerCtx const& test) {
             set_input_slots(frame, ops_run, 1, in1);
             return make_simple_plan(source.alloc, frame, 2);
         });
-    CrucibleContext ctx{source.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{source.alloc, region};
+    CrucibleContext ctx{source.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const PoolAllocator& pool = ctx.pool();
     auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(source);

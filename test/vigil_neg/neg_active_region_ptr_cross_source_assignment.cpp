@@ -1,12 +1,12 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// Mismatch class 2 of 2 for the active region of CrucibleContext: a region
+// Mismatch class 2 of 2 for a region under the tag source::Vigil: a region
 // tagged `tags::source::Arena` cannot become one tagged
 // `tags::source::Vigil` without a retag along an admitted edge, and the
 // catalog admits none between these two sources.
 //
 // An arena-owned region is freed when its arena resets.  If it could
-// take the Vigil tag by assignment, the active region would dangle as
+// take the Vigil tag by assignment, the tagged value would dangle as
 // soon as the arena reset, while its type claimed the lifetime of a
 // region that the background worker of the Vigil published.
 //

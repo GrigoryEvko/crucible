@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <utility>
 
+#include <crucible/HeldRegionWords.h>
 #include <crucible/RegionCache.h>
 #include <foundation/effects/Effect.h>
 
@@ -76,7 +77,7 @@ struct TestFixture {
 // The origin of region r of the fixture in a region store: the word of slot r
 // with the first live generation.
 [[nodiscard]] HeldRegions::Origin origin_of(RegionIndex r) noexcept {
-    return HeldRegions::Origin{HeldRegions::RegionWord{(uint64_t{1} << 32) | r.raw()}};
+    return HeldRegions::Origin{BackgroundThread::RegionWord{(uint64_t{1} << 32) | r.raw()}};
 }
 
 // The state of a row in its home (bench::RowHome): a fixture of its own, the

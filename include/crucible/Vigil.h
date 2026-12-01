@@ -28,6 +28,7 @@
 #include <crucible/BackgroundThread.h>
 #include <crucible/CrucibleContext.h>
 #include <crucible/ForegroundCtx.h>
+#include <crucible/HeldRegionWords.h>
 #include <crucible/HeldRegions.h>
 #include <crucible/IterationDetector.h>
 #include <crucible/LoadError.h>
@@ -629,7 +630,7 @@ public:
         // to that slot after the lease.
         bg_.shared().request_mark(ring_total_produced());
         const LoadSlot slot = free_load_slot_();
-        adopt_region_(fg, slot, *region);
+        adopt_region_(fg, Origin{slot}, *region);
         loads_.set(slot, ::fixy::some(LoadedRegion{.arena = std::move(arena)}));
         return true;
     }
@@ -878,9 +879,9 @@ public:
 
 private:
     // The origin of a region that the foreground holds: its word in the region
-    // store, or the slot of its load (crucible/HeldRegions.h).
+    // store, or the slot of its load (crucible/HeldRegionWords.h).
     using Origin = HeldRegions::Origin;
-    using RegionWord = HeldRegions::RegionWord;
+    using RegionWord = BackgroundThread::RegionWord;
     using LoadSlot = HeldRegions::LoadSlot;
     using Holder = HeldRegions::Holder;
 
@@ -1155,9 +1156,9 @@ private:
         alignment_ops_ = 0;
 
         // The context is compiled, so it replays a region, and the lease of
-        // the replay holds it.
+        // its guard holds it.
         const ConstRegionLink diverged = replay_.context().active_region();
-        region_cache_.insert(held_regions_, replay_.replayed());
+        region_cache_.insert(held_regions_, replay_.context().active_lease());
 
         // Look for a cached region that matches at the divergence position,
         // excluding the current one.
@@ -1180,7 +1181,7 @@ private:
             // Diverging twice in a row falls through to the reset below.
         }
 
-        replay_.deactivate(held_regions_);
+        replay_.deactivate();
         // The reset applies at the point of the divergence: each op in the
         // ring was recorded before it, and the next op comes after it.  A
         // restart refutes the period of the region that diverged, and it
@@ -1255,10 +1256,10 @@ private:
         held_regions_.drop(pending_activation_);
         alignment_pos_ = alignment_pos_at(0);
         alignment_ops_ = 0;
-        // The cache takes its lease of a replayed region before the replay
-        // ends its own lease.
-        if (replay_.context().is_compiled()) region_cache_.insert(held_regions_, replay_.replayed());
-        replay_.change_numerics(held_regions_, numerics);
+        // The cache takes its lease of a replayed region before the guard of
+        // the replay ends its own lease.
+        if (replay_.context().is_compiled()) region_cache_.insert(held_regions_, replay_.context().active_lease());
+        replay_.change_numerics(numerics);
         bg_.shared().request_numerics(ring_total_produced(), numerics);
     }
 
@@ -1563,8 +1564,8 @@ private:
     // Verifies the prefix match, then delegates the pool detach, the slot
     // migration and the engine advance.  Returns true when the switch
     // succeeded and the engine sits at div_pos.  The entry of the cache in
-    // slot leases the alternative region, and the lease of the replay takes a
-    // second lease of it at the switch.
+    // slot leases the alternative region, and the guard of the context takes
+    // a second lease of it at the switch.
     [[nodiscard, gnu::cold]] bool try_switch_region_(VigilFgCtx const& fg, RegionCache::Slot slot, uint32_t div_pos) {
         const RegionNode& alt = *region_cache_.region_of(held_regions_, slot)
                                      .expect("the cache gives the slot of an entry that holds a lease");
@@ -1660,7 +1661,7 @@ private:
     // stage writes it while the foreground reads its neighbours.
     using PendingRegion = ::fixy::Option<::fixy::Ref<const BackgroundThread::PublishedRegion>>;
     alignas(64)::fixy::Atomic<PendingRegion> pending_region_{};
-    // The six below are foreground-only.  The lease of the region that the
+    // The five below are foreground-only.  The lease of the region that the
     // producer thread took last (active_region), and the lease of the region
     // of the alignment walk.
     Holder taken_{};
@@ -1672,6 +1673,16 @@ private:
     // constructor sets the word of the Config, and only the producer thread
     // changes it (observe_eager_numerics).
     EagerNumerics eager_{};
+
+    // The leases of the regions that the foreground holds, and their cells,
+    // which the sweep of the region store reads on the publish stage
+    // (crucible/HeldRegions.h).  Each holder holds one lease: taken_,
+    // pending_activation_, the guard of the context of replay_ and each entry
+    // of region_cache_.  Only the producer thread changes a lease, on a cold
+    // path, and never on the replay path.  The context of replay_ keeps a Ref
+    // of the table, so the table stands before replay_ and ends after it.  The
+    // other holders keep keys and no memory of the table.
+    HeldRegions held_regions_;
 
     // The replay context and the mode that an observer reads.  The producer
     // thread changes the context only through this class, and each change
@@ -1698,66 +1709,64 @@ private:
     class ReplayState {
     public:
         // The context allocates the pool of each region that it activates,
-        // through the allocation capability of the startup context.  The
-        // numerics are the numerics of the run (compute_numerics_hash).
-        ReplayState(::foundation::effects::Alloc allocation, NumericsHash numerics) noexcept
-            : ctx_{allocation}, numerics_{numerics} {}
+        // through the allocation capability of the startup context.  The guard
+        // of the context holds its lease in the table of the foreground, which
+        // the Vigil declares before this state.  The numerics are the numerics
+        // of the run (compute_numerics_hash).
+        ReplayState(::foundation::effects::Alloc allocation, HeldRegions& held CRUCIBLE_LIFETIMEBOUND,
+                    NumericsHash numerics) noexcept
+            : ctx_{allocation, held}, numerics_{numerics} {}
+        ReplayState(::foundation::effects::Alloc allocation, HeldRegions&& held, NumericsHash numerics) = delete(
+            "the context of the state keeps a Ref of the table, and a temporary table ends at the end of the "
+            "statement");
 
         [[nodiscard]] const CrucibleContext& context() const noexcept { return ctx_; }
         [[nodiscard]] Mode mode() const noexcept { return mode_.load(); }
 
-        // The lease of the region that the context replays, or no lease while
-        // the context records.  Each door below changes the context and this
-        // lease in one call, so the lease holds each region that the context
-        // reads.
-        [[nodiscard]] Holder const& replayed() const noexcept { return replayed_; }
-
-        // Replays the region of source from its first op, and takes a lease
-        // of it.  The context records when the region has no memory plan, or
-        // when its numerics are not the numerics of the run.  Returns true
-        // when the context replays.
-        [[nodiscard]] bool activate(HeldRegions& held, Holder const& source) {
+        // Replays the region of source from its first op, and the guard of the
+        // context takes a lease of it.  The context records when the region
+        // has no memory plan, or when its numerics are not the numerics of the
+        // run.  The table gives the region for the check of the numerics.
+        // Returns true when the context replays.
+        [[nodiscard]] bool activate(HeldRegions const& held, Holder const& source) {
             const RegionNode& region = *held.region_of(source).expect("a region that the context replays has a lease");
-            if (!(region.numerics == numerics_) || !ctx_.activate(region)) {
-                deactivate(held);
+            if (!(region.numerics == numerics_) || !ctx_.activate(source)) {
+                deactivate();
                 return false;
             }
-            held.hold(replayed_, source);
             mode_.publish_compiled(mode_writer_);
             return true;
         }
 
-        // Records from the next op, and ends the lease of the region.
-        void deactivate(HeldRegions& held) {
+        // Records from the next op, and the guard of the context ends its
+        // lease.
+        void deactivate() {
             if (!ctx_.is_compiled()) return;
             ctx_.deactivate();
-            held.drop(replayed_);
             mode_.publish_recording_after_divergence(mode_writer_);
         }
 
         // Moves the replay to the region of the entry of the cache in slot at
-        // div_pos, and takes a lease of it before the lease of the old region
-        // ends.  The context stays compiled, so the mode does not change.  A
-        // region of other numerics gives false, and the context stays on its
-        // region.
-        [[nodiscard]] bool switch_region(HeldRegions& held, RegionCache const& cache, RegionCache::Slot slot,
+        // div_pos.  The guard of the context takes a lease of it before the
+        // lease of the old region ends.  The context stays compiled, so the
+        // mode does not change.  A region of other numerics gives false, and
+        // the context stays on its region.
+        [[nodiscard]] bool switch_region(HeldRegions const& held, RegionCache const& cache, RegionCache::Slot slot,
                                          uint32_t div_pos) {
             const RegionNode& region =
                 *cache.region_of(held, slot).expect("a region that the context replays has a lease");
             if (!(region.numerics == numerics_)) return false;
-            if (!ctx_.switch_region(region, div_pos)) return false;
-            cache.lend(held, slot, replayed_);
-            return true;
+            return ctx_.switch_region(cache, slot, div_pos);
         }
 
         // The numerics of the run become numerics.  A region that replays
         // under the old numerics stops, the context counts a divergence, it
-        // records from the next op, and the lease of the region ends.
-        void change_numerics(HeldRegions& held, NumericsHash numerics) {
+        // records from the next op, and the guard of the context ends its
+        // lease.
+        void change_numerics(NumericsHash numerics) {
             numerics_ = numerics;
             if (!ctx_.is_compiled()) return;
             ctx_.deactivate_on_divergence();
-            held.drop(replayed_);
             mode_.publish_recording_after_divergence(mode_writer_);
         }
 
@@ -1784,7 +1793,6 @@ private:
 
     private:
         CrucibleContext ctx_;
-        Holder replayed_{};
         NumericsHash numerics_{};
         // The one writer of the mode cell.  The producer thread holds it, so
         // only the producer thread publishes a mode.  It stands before the
@@ -1803,16 +1811,6 @@ private:
     // The data slots of the active region and the cursor of the iteration
     // (BoundScalars).
     BoundScalars bound_scalars_{};
-
-    // The leases of the regions that the foreground holds, and their cells,
-    // which the sweep of the region store reads on the publish stage
-    // (crucible/HeldRegions.h).  Each holder above holds one lease: taken_,
-    // pending_activation_, the lease of replay_ and each entry of
-    // region_cache_.  Only the producer thread changes a lease, on a cold
-    // path, and never on the replay path.  The holders keep keys and no
-    // memory of the table, so the order of their ends with the table does not
-    // matter.
-    HeldRegions held_regions_;
 
     // The watchdog owns its telemetry source, the Senses, so the two end
     // together.  wd_ must precede bg_.  The background thread's region-ready

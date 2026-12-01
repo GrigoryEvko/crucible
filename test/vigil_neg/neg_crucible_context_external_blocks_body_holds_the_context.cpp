@@ -10,9 +10,11 @@
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    crucible::CrucibleContext ctx{test.alloc};
+    crucible::HeldRegions held{test.alloc};
+    crucible::CrucibleContext ctx{test.alloc, held};
     auto given = ctx.with_compiled([alloc = test.alloc](crucible::CompiledScope& scope) noexcept {
-        crucible::CrucibleContext other{alloc};
+        crucible::HeldRegions other_held{alloc};
+        crucible::CrucibleContext other{alloc, other_held};
         auto kept = scope.with_external_blocks(crucible::ExternalBlocks{}, [&other](crucible::CompiledScope&) noexcept {
             static_cast<void>(other.is_compiled());
         });

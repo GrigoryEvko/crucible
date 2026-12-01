@@ -6,9 +6,15 @@ namespace crucible {
 
 static_assert(sizeof(DispatchResult) == 8, "DispatchResult: 1+1+2+4 = 8 bytes");
 
-static_assert(sizeof(CrucibleContext) == 192,
-              "CrucibleContext: 56 engine + 24 mode, iterations and region + 24 external reads + 80 pool + 8 "
-              "divergences = 192");
+static_assert(sizeof(CrucibleContext) == 216,
+              "CrucibleContext: 56 engine + 16 mode and iterations + 24 external reads + 8 table + 80 pool + 8 "
+              "region + 16 guard + 8 divergences = 216");
+
+// A context binds its table at its construction, and a temporary table binds
+// to the deleted twin.
+static_assert(std::is_constructible_v<CrucibleContext, ::foundation::effects::Alloc, HeldRegions&>);
+static_assert(!std::is_constructible_v<CrucibleContext, ::foundation::effects::Alloc, HeldRegions&&>);
+static_assert(!std::is_constructible_v<CrucibleContext, ::foundation::effects::Alloc>);
 
 // A view must not outlive the frame that minted it, so storing one in a field
 // would let it escape.

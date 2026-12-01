@@ -1,21 +1,18 @@
 // Negative-compile test.  This file must fail to compile.
 //
 // The test door of a context gives its engine.  A test that binds that engine to
-// a pool of its own could end the pool while the engine still reads its column.
-// So only the context binds its engine to a pool, and the pool is its own.
+// a pool or a holder of its own could end the pool, or the lease of the region,
+// while the engine still reads them.  So only the context binds its engine, to
+// its own pool and to the region of the lease of its own guard.
 
 #include <crucible/CrucibleContext.h>
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(
-        ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{4096}});
-    const crucible::DagRef<crucible::RegionNode> region =
-        ::foundation::core::with_arena_frame(arena, [alloc = test.alloc](auto& frame) noexcept {
-            return crucible::mint_dag_node<crucible::RegionNode>(alloc, frame).weaken();
-        });
-    crucible::CrucibleContext ctx{test.alloc};
+    crucible::HeldRegions held{test.alloc};
+    crucible::CrucibleContext ctx{test.alloc, held};
+    crucible::HeldRegions::Holder guard{};
     crucible::PoolAllocator pool;
-    ctx.engine(test).init_(*region, pool);
+    ctx.engine(test).init_(held, guard, pool);
     return 0;
 }

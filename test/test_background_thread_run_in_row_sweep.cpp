@@ -8,6 +8,7 @@
 
 #include <crucible/BackgroundThread.h>
 #include <crucible/CKernel.h>
+#include <crucible/HeldRegionWords.h>
 #include <crucible/HeldRegions.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/MetaLog.h>
@@ -143,7 +144,7 @@ public:
             kept.match([&marks](Key key) noexcept { marks.keep(key); }, [] noexcept {});
         if (kind_ == OwnerKind::WithNoForeground) return marks;
         if (kind_ == OwnerKind::WithLeases) {
-            leases_.try_read().match(
+            crucible::HeldRegions::CellReader::try_read(leases_).match(
                 [&marks](crucible::HeldRegions::Read read) noexcept {
                     for (const ::fixy::Index<Cells::CAP> position : ::fixy::IndexRange<Cells::CAP>{}) {
                         if (position.raw() >= read.count) break;
@@ -934,6 +935,58 @@ void test_lease_keeps_region_until_its_end() {
                         check_lease_keeps_region(stopped, held, built);
                     });
     ::fixy::check::pass(kTest, "  lease_keeps_region_until_its_end:          PASSED\n");
+}
+
+// A second lease of a region, as the guard of a replay context takes, keeps
+// the region in the store after the lease of its source ends.  The end of the
+// second lease lets the region go: its key then gives no value.
+template <class Handle>
+static void check_second_lease_keeps_region(Handle& handle, sweep_rig::Foreground& foreground,
+                                            sweep_rig::BuiltRegions& built) noexcept {
+    using namespace sweep_rig;
+    using Holder = crucible::HeldRegions::Holder;
+    crucible::HeldRegions& leases = foreground.leases();
+    publish(handle, built.take(0));
+    const Key first = foreground.newest_key().expect("the store holds the first region");
+    const crucible::DagRef<crucible::RegionNode const> first_region =
+        ConstRegionLink{foreground.newest()}.expect("the store holds the first region");
+    Holder source{};
+    leases.hold_new(source, crucible::HeldRegions::Origin{first.word()}, first_region);
+    Holder guard{};
+    leases.hold(guard, source);
+    leases.drop(source);
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(leases.region_of(guard), ::fixy::some(first_region)));
+    // Two later writes name region 0 through the second lease alone, so the
+    // sweep keeps it.
+    publish(handle, built.take(1));
+    const Key second = foreground.newest_key().expect("the store holds the second region");
+    Holder other{};
+    leases.hold_new(other, crucible::HeldRegions::Origin{second.word()},
+                    ConstRegionLink{foreground.newest()}.expect("the store holds the second region"));
+    leases.drop(other);
+    publish(handle, built.take(2));
+    CRUCIBLE_TEST_ASSERT(kTest, has_region(handle, first) && "the sweep released the region of a second lease");
+    // The end of the second lease is a write that names no region, so region
+    // 0 goes.
+    leases.drop(guard);
+    CRUCIBLE_TEST_ASSERT(kTest, !guard.is_held() && leases.lease_count() == 0);
+    publish(handle, built.take(3));
+    CRUCIBLE_TEST_ASSERT(kTest, !has_region(handle, first) && "the key of a released region gives no value");
+}
+
+void test_second_lease_keeps_region_until_its_end() {
+    using namespace sweep_rig;
+    crucible::PipelineLimits limits{};
+    limits.region_store = Count{4};
+    limits.uncompiled_queue = Count{1};
+    crucible::test::RigLog metalog{};
+    Foreground foreground{OwnerKind::WithLeases};
+    with_foreground(metalog, foreground, limits,
+                    [](crucible::MetaLog const& log, Foreground& held, auto stopped) noexcept {
+                        BuiltRegions built{stopped, log};
+                        check_second_lease_keeps_region(stopped, held, built);
+                    });
+    ::fixy::check::pass(kTest, "  second_lease_keeps_region_until_its_end:   PASSED\n");
 }
 
 // The sweep reads only the regions that it can change, and it must do what a walk

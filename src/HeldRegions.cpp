@@ -6,6 +6,7 @@
 // includes the two headers compiles none of them, and the walk of the table
 // and the publish of the cells have one copy in the library.
 
+#include <crucible/HeldRegionWords.h>
 #include <crucible/HeldRegions.h>
 #include <crucible/RegionCache.h>
 
@@ -13,10 +14,28 @@
 
 namespace crucible {
 
-::fixy::Option<HeldRegions::Read> HeldRegions::try_read() const noexcept { return cells_.try_load(); }
+// The words of the cells leave the table here with the tag of the region
+// store, one of the two crossings of the word (the word of the region store).
+::fixy::Option<HeldRegions::Read> HeldRegions::CellReader::try_read(HeldRegions const& held) noexcept {
+    return held.cells_.try_load().match(
+        [](CellWords cells) noexcept {
+            Read read{.words = {}, .count = cells.count, .generation = cells.generation};
+            for (const ::fixy::Index<CAP> position : ::fixy::IndexRange<CAP>{}) {
+                read.words.set(position,
+                               HeldRegionWord{BackgroundThread::RegionWord{cells.words.at(position).word.raw()}});
+            }
+            return ::fixy::Option<Read>::some(read);
+        },
+        [] noexcept { return ::fixy::Option<Read>{::fixy::none}; });
+}
 
-void HeldRegions::hold_new(Holder& holder, Origin origin, DagRef<RegionNode const> region) noexcept {
-    replace_(holder, ::fixy::some(insert_(Lease{.origin = origin, .region = region})));
+void HeldRegions::hold_new(Holder& holder, Origin const& origin, DagRef<RegionNode const> region) noexcept {
+    replace_(holder, ::fixy::some(insert_(origin, region)));
+}
+
+void HeldRegions::hold_new(Holder& holder, LoadSlot slot, DagRef<RegionNode const> region) noexcept {
+    const Lease lease{.origin = ::fixy::OneOf<HeldStoreWord, LoadSlot>{slot}, .region = region};
+    replace_(holder, ::fixy::some(insert_lease_(lease)));
 }
 
 void HeldRegions::hold(Holder& holder, Holder const& source) noexcept { replace_(holder, lease_again_(source.lease_)); }
@@ -28,7 +47,7 @@ ConstRegionLink HeldRegions::region_of(Holder const& holder) const noexcept { re
 bool HeldRegions::names_load(LoadSlot slot) const noexcept {
     bool is_named = false;
     leases_.for_each_value([slot, &is_named](Lease const& lease) noexcept {
-        lease.origin.match([](RegionWord) noexcept {},
+        lease.origin.match([](HeldStoreWord) noexcept {},
                            [slot, &is_named](LoadSlot named) noexcept { is_named = is_named || named == slot; });
     });
     return is_named;
@@ -38,9 +57,20 @@ uint32_t HeldRegions::lease_count() const noexcept {
     return ::fixy::narrow<uint32_t>(leases_.size()).expect("the table holds at most CAP leases");
 }
 
+// The word of the origin enters the table here with no tag of the region
+// store.  CellReader::try_read below is the other crossing of the word (the
+// word of the region store).
+HeldRegions::LeaseKey HeldRegions::insert_(Origin const& origin, DagRef<RegionNode const> region) noexcept {
+    using Stored = ::fixy::OneOf<HeldStoreWord, LoadSlot>;
+    const Stored stored = origin.place_.match(
+        [](BackgroundThread::RegionWord word) noexcept { return Stored{HeldStoreWord{word.raw()}}; },
+        [](LoadSlot slot) noexcept { return Stored{slot}; });
+    return insert_lease_(Lease{.origin = stored, .region = region});
+}
+
 // Each holder and each entry of the cache holds at most one lease, so a full
 // table is a defect of the holders, and the process ends.
-HeldRegions::LeaseKey HeldRegions::insert_(Lease lease) noexcept {
+HeldRegions::LeaseKey HeldRegions::insert_lease_(Lease lease) noexcept {
     const LeaseKey key = leases_.insert(lease).expect(
         "the table of leases is full: each holder holds at most one lease, and the table has one slot more for the "
         "new lease of a holder before it ends its old lease");
@@ -51,8 +81,10 @@ HeldRegions::LeaseKey HeldRegions::insert_(Lease lease) noexcept {
 ::fixy::Option<HeldRegions::LeaseKey> HeldRegions::lease_again_(::fixy::Option<LeaseKey> source) noexcept {
     return source.match(
         [this](LeaseKey key) noexcept {
-            const Lease copied = *leases_.get(key).expect("a holder holds a lease of the table");
-            return ::fixy::Option<LeaseKey>::some(insert_(copied));
+            const Lease copied = *leases_.get(key).expect(
+                "the source of a second lease holds a lease of this table: a holder of a different table, or a key "
+                "that a key door of the cache ended before, holds none");
+            return ::fixy::Option<LeaseKey>::some(insert_lease_(copied));
         },
         [] noexcept { return ::fixy::Option<LeaseKey>{::fixy::none}; });
 }
@@ -61,10 +93,23 @@ HeldRegions::LeaseKey HeldRegions::insert_(Lease lease) noexcept {
     return lease_again_(source.lease_);
 }
 
+// The fatal invariant of the end of a lease.  A holder of this table holds a
+// key of a live lease, because only the doors of the table change it, and
+// each door ends the lease that it replaces one time.  The guard of a replay
+// context is a private holder of the context, and the context reads the
+// region of its lease with no compare.  A body that ends the table while the
+// context lives does not compile: the context holds a Ref of its table, and
+// the live check ends that borrow at the end of the table.  The routes that no
+// type refuses come through a different body: a holder of a different table,
+// which can bind to these doors, and a key door of the cache that ends one key
+// two times.  Each such route gives a key that names no lease of this table,
+// and the process ends here before a holder can name an ended region.
 void HeldRegions::end_(::fixy::Option<LeaseKey> key) noexcept {
     key.match(
         [this](LeaseKey ended) noexcept {
-            static_cast<void>(leases_.remove(ended).expect("a holder holds a lease of the table"));
+            static_cast<void>(leases_.remove(ended).expect(
+                "the end of a lease names a lease of this table: a holder of a different table, or a key that a "
+                "key door of the cache ended before, names none"));
             write_cells_();
         },
         [] noexcept {});
@@ -87,17 +132,17 @@ void HeldRegions::replace_(Holder& holder, ::fixy::Option<LeaseKey> key) noexcep
 }
 
 void HeldRegions::write_cells_() noexcept {
-    Read read{.words = {}, .count = 0, .generation = cells_.version() + 1};
-    leases_.for_each_value([&read](Lease const& lease) noexcept {
+    CellWords cells{.words = {}, .count = 0, .generation = cells_.version() + 1};
+    leases_.for_each_value([&cells](Lease const& lease) noexcept {
         lease.origin.match(
-            [&read](RegionWord word) noexcept {
-                read.words.set(::fixy::Index<CAP>::check(read.count).expect("the table holds at most CAP leases"),
-                               CellWord{word});
-                ++read.count;
+            [&cells](HeldStoreWord word) noexcept {
+                cells.words.set(::fixy::Index<CAP>::check(cells.count).expect("the table holds at most CAP leases"),
+                                HeldCellWord{word});
+                ++cells.count;
             },
             [](LoadSlot) noexcept {});
     });
-    cells_.publish(CellsWriter{}, read);
+    cells_.publish(CellsWriter{}, cells);
 }
 
 void RegionCache::insert(HeldRegions& held, HeldRegions::Holder const& source) {
@@ -107,10 +152,9 @@ void RegionCache::insert(HeldRegions& held, HeldRegions::Holder const& source) {
     }
 }
 
-void RegionCache::insert(HeldRegions& held, HeldRegions::Origin origin, DagRef<RegionNode const> region) {
+void RegionCache::insert(HeldRegions& held, HeldRegions::Origin const& origin, DagRef<RegionNode const> region) {
     if (holds_hash_(region->content_hash)) return;
-    add_entry_(held, ::fixy::some(held.insert_(HeldRegions::Lease{.origin = origin, .region = region})),
-               region->content_hash);
+    add_entry_(held, ::fixy::some(held.insert_(origin, region)), region->content_hash);
 }
 
 ::fixy::Option<RegionCache::Slot> RegionCache::find_alternate(HeldRegions const& held, uint32_t pos, SchemaHash schema,

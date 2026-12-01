@@ -18,7 +18,8 @@ struct Holder {
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    Holder holder{.context = crucible::CrucibleContext{test.alloc}};
+    crucible::HeldRegions held{test.alloc};
+    Holder holder{.context = crucible::CrucibleContext{test.alloc, held}};
     static_cast<void>(holder.context.with_compiled([&holder](crucible::CompiledScope& scope) noexcept {
         static_cast<void>(scope);
         holder.context.deactivate();

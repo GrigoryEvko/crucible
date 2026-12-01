@@ -11,7 +11,8 @@
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    crucible::CrucibleContext ctx{test.alloc};
+    crucible::HeldRegions held{test.alloc};
+    crucible::CrucibleContext ctx{test.alloc, held};
     static_cast<void>(ctx.with_compiled([&ctx = ::fixy::as_const(ctx)](crucible::CompiledScope& scope) noexcept {
         static_cast<void>(scope);
         static_cast<void>(ctx.is_compiled());

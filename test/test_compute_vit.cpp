@@ -22,6 +22,7 @@
 //   ..._head.cpp                  ops 7 to 14 of one compiled iteration
 
 #include "compute_vit.h"
+#include "context_rig.h"
 
 #include "cpu_kernels.h"
 
@@ -200,8 +201,9 @@ int main() {
     ::fixy::report(::fixy::Sink::Out, "  plan: pool={} bytes, {} slots ({} external)\n",
                    static_cast<unsigned long>(plan.pool_bytes), plan.num_slots(), plan.num_external);
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
 
     Reference reference;

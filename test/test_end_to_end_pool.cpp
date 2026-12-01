@@ -1,6 +1,7 @@
 // The pool behind the replay of test_end_to_end: the data flow between the
 // slots, and the bounds of each slot.
 
+#include "context_rig.h"
 #include "end_to_end.h"
 
 #include <crucible/CrucibleContext.h>
@@ -33,8 +34,9 @@ constexpr std::size_t kTensorBytes = 4096;
 // through with_output_views, and its input through input_view.
 void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/, NewestRegion const& /*newest*/,
                      DagRef<const RegionNode> region) noexcept {
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
     const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
         // The byte that the next write of an output writes, and that the next
         // read of an input expects.
@@ -92,8 +94,9 @@ void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& 
 // inside it, and each input reads the window of the pool of its slot.
 void check_pool_bounds(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/,
                        NewestRegion const& /*newest*/, DagRef<const RegionNode> region) noexcept {
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().pool_base().is_some());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().pool_bytes() > 0);
 

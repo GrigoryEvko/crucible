@@ -1,5 +1,6 @@
 // A region, its replay and a divergence of test_end_to_end.
 
+#include "context_rig.h"
 #include "end_to_end.h"
 
 #include <crucible/CrucibleContext.h>
@@ -55,9 +56,10 @@ void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*b
                                             "a test reads an element at or past the count of its View"));
     }
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
+    crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(ctx.active_region(), ::fixy::some(region)));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().is_initialized());
@@ -95,8 +97,9 @@ void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*b
 
 void check_divergence(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/, NewestRegion const& /*newest*/,
                       DagRef<const RegionNode> region) noexcept {
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
     const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
         CrucibleContext const& context = scope.context();
         for (uint32_t i = 0; i < 3; i++) {

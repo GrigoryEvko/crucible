@@ -9,7 +9,8 @@
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    crucible::CrucibleContext ctx{test.alloc};
+    crucible::HeldRegions held{test.alloc};
+    crucible::CrucibleContext ctx{test.alloc, held};
     auto given = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
         crucible::ForeignView slot{crucible::SlotId{0}, ::fixy::View<uint8_t>{}};
         auto kept = scope.with_external_blocks(crucible::ExternalBlocks{}, [&slot](crucible::CompiledScope&) noexcept {

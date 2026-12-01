@@ -8,7 +8,8 @@
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    crucible::CrucibleContext ctx{test.alloc};
+    crucible::HeldRegions held{test.alloc};
+    crucible::CrucibleContext ctx{test.alloc, held};
     auto kept = ctx.with_compiled(
         [](crucible::CompiledScope& scope) noexcept { return ::fixy::erase_brand(::fixy::to(scope)); });
     static_cast<void>(kept);

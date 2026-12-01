@@ -20,6 +20,7 @@
 // each slot id of the region against the count once, so an id of a region
 // never misses the column.
 
+#include <crucible/HeldRegions.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/PoolAllocator.h>
 #include <fixy/ScopedView.h>
@@ -145,10 +146,14 @@ private:
 };
 
 // Only the context, which owns the engine and its pool, builds an engine and
-// binds it to a region and to the slots of the pool.  Each address door of the
-// engine takes that pool, so no View of the pool lives in the engine from one
-// door to the next.  A test reaches the engine of a context through the test
-// door CrucibleContext::engine.
+// binds it to the region of the lease of its guard and to the slots of the
+// pool.  The lease holds that region while the engine names it, so cursor_ and
+// current_ stay plain pointers into the region, and the replay of one op reads
+// no key and pays no compare (the guard of crucible/CrucibleContext.h).  Each
+// address door of the engine takes the pool, so
+// no View of the pool lives in the engine from one door to the next.  A test
+// reaches the engine of a context through the test door
+// CrucibleContext::engine.
 struct ReplayEngine {
     ReplayEngine(const ReplayEngine&) = delete("ReplayEngine tracks mutable cursor position");
     ReplayEngine& operator=(const ReplayEngine&) = delete("ReplayEngine tracks mutable cursor position");
@@ -337,27 +342,32 @@ private:
             stepped == ::foundation::core::CycleStep::wrapped ? ReplayStatus::COMPLETE : ReplayStatus::MATCH, matched};
     }
 
-    // Binds the engine to the region, from the first op, and checks each slot
-    // id of the region against the count of the slots of the pool.  An empty
+    // Binds the engine to the region of the lease of the guard in held, from
+    // the first op, and checks each slot id of the region against the count of
+    // the slots of the pool.  The lease is the one source of the region, so the
+    // engine binds only a region that a lease of the table holds.  An empty
     // region is legitimate, but a non-empty one must have operations.  The
-    // context calls it at the activation and at the switch of a region, and the
-    // check of the slot ids reads each slot id of the region once: O(ops + slot
-    // ids).
-    void init_(const RegionNode& region, const PoolAllocator& pool) CRUCIBLE_NO_THREAD_SAFETY {
+    // context calls it at the activation and at the switch of a region, after
+    // its guard took the lease, and the check of the slot ids reads each slot
+    // id of the region once: O(ops + slot ids).
+    void init_(HeldRegions const& held, HeldRegions::Holder const& guard, const PoolAllocator& pool)
+        CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(pool.is_initialized());
+        const DagRef<RegionNode const> region =
+            held.region_of(guard).expect("the context binds its engine after its guard took the lease of the region");
         // A region counts its ops in 32 bits, so each position below fits the
         // word of an OpIndex.  num_ops() of the region checks that bound.
-        const uint32_t op_count = region.num_ops();
+        const uint32_t op_count = region->num_ops();
         num_ops_ = op_count;
         // The cursor goes around the ops of the region.  The door gives no
         // cursor for an empty region, which keeps the run of no region, and
         // the engine then stays uninitialized.
-        cursor_ = ::foundation::core::CyclicCursor<const TraceEntry>::cycle_from(region.ops.view())
+        cursor_ = ::foundation::core::CyclicCursor<const TraceEntry>::cycle_from(region->ops.view())
                       .value_or(no_region_cursor_());
         current_ = ::fixy::none;
         // The precondition above established that the pool is live, and an
         // initialized pool holds at least one slot.
-        check_slot_ids_(region.ops.view(), pool.num_slots());
+        check_slot_ids_(region->ops.view(), pool.num_slots());
         // Load the first operation's guard values, so the first advance finds
         // them here like every later one does.
         load_guard_();

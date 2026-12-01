@@ -7,7 +7,8 @@
 #include <crucible/CrucibleContext.h>
 
 int main() {
-    crucible::CrucibleContext ctx{::foundation::effects::testing::test().alloc};
+    crucible::HeldRegions held{::foundation::effects::testing::test().alloc};
+    crucible::CrucibleContext ctx{::foundation::effects::testing::test().alloc, held};
     auto av = ctx.engine().mint_active_view(::foundation::effects::testing::foreground());
     (void)av;
     return 0;

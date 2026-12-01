@@ -11,7 +11,9 @@
 // through expect_dies of the Check family, which requires SIGABRT and a report
 // that names the bound.
 
+#include "context_rig.h"
 #include <crucible/CrucibleContext.h>
+#include <crucible/RegionCache.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/check/Fixture.h>
@@ -151,9 +153,18 @@ bool switch_to_plan(std::uint32_t new_count, std::uint32_t new_slot) {
             return make_plan(test.alloc, frame, new_slots_run);
         });
 
-    CrucibleContext context{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, context.activate(*old_region));
-    const bool was_switched = context.switch_region(*new_region, 1);
+    // The switch takes the new region from an entry of the cache, whose lease
+    // holds it.  The entry takes its lease before the context binds the table.
+    crucible::test::LeaseRig rig{::foundation::effects::testing::test().alloc, old_region};
+    crucible::HeldRegions::Holder fresh{};
+    crucible::test::lease_region(rig.held, fresh, new_region);
+    crucible::RegionCache cache{};
+    cache.insert(rig.held, fresh);
+    const crucible::RegionCache::Slot entry =
+        cache.find(new_region->content_hash).expect("the cache holds the new region");
+    CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()));
+    const bool was_switched = context.switch_region(cache, entry, 1);
     return was_switched && ::fixy::same_target(context.active_region(), ::fixy::some(new_region));
 }
 
@@ -210,8 +221,17 @@ void test_smaller_new_slot_takes_its_own_size() {
             return make_plan(test.alloc, frame, narrow_slot_run);
         });
 
-    CrucibleContext context{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, context.activate(*old_region));
+    // The entry of the new region takes its lease before the context binds the
+    // table.
+    crucible::test::LeaseRig rig{::foundation::effects::testing::test().alloc, old_region};
+    crucible::HeldRegions::Holder fresh{};
+    crucible::test::lease_region(rig.held, fresh, new_region);
+    crucible::RegionCache cache{};
+    cache.insert(rig.held, fresh);
+    const crucible::RegionCache::Slot entry =
+        cache.find(new_region->content_hash).expect("the cache holds the new region");
+    CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()));
     // The output of the first op holds each byte of the old slot.
     const auto fill_outputs = [](auto& views) noexcept {
         std::size_t count = 0;
@@ -230,7 +250,7 @@ void test_smaller_new_slot_takes_its_own_size() {
                });
     };
     CRUCIBLE_TEST_ASSERT(kTest, context.with_compiled(is_filled) == ::fixy::some(true));
-    CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(*new_region, 1));
+    CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, 1));
     CRUCIBLE_TEST_ASSERT(kTest, context.pool().bytes().size() == kSlotBytes);
     for (const std::uint8_t byte : context.pool().bytes()) {
         CRUCIBLE_TEST_ASSERT(kTest, byte == 0x5A);

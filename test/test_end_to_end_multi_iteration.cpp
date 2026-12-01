@@ -1,5 +1,6 @@
 // A second boundary of test_end_to_end.
 
+#include "context_rig.h"
 #include "end_to_end.h"
 
 #include <crucible/CrucibleContext.h>
@@ -60,8 +61,9 @@ void check_second_region(crucible::test::TraceRig& rig, BackgroundThread const& 
     CRUCIBLE_TEST_ASSERT(kTest, region2->num_ops() == NUM_OPS);
     CRUCIBLE_TEST_ASSERT(kTest, region2->plan.is_some());
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region2));
+    crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region2};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
     const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
         for (uint32_t i = 0; i < NUM_OPS; i++) {
             const ReplayStatus s = scope.advance(SCHEMA[i], SHAPE[i]).status();

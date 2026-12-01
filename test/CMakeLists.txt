@@ -3827,7 +3827,7 @@ crucible_neg_compile_test(neg_active_tx_ptr_cross_source_assignment
   "neg_active_tx_ptr_cross_source_assignment.cpp:29:20: error: conversion from"
   ".Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Arena>. to non-scalar type .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Ring>. requested")
 
-# The active region of CrucibleContext is a
+# A region under the tag source::Vigil is a
 # `fixy::Tagged<Option<Ref<const RegionNode>>, tags::source::Vigil>`: a region
 # that the background worker of the Vigil published.  One fixture per mismatch
 # class:
@@ -4309,8 +4309,8 @@ crucible_neg_compile_test(neg_replay_engine_built_alone
   "crucible::ReplayEngine::ReplayEngine\\(\\). is private within this context"
   "neg_replay_engine_built_alone\\.cpp:10:")
 crucible_neg_compile_test(neg_replay_engine_bound_outside_its_context
-  "void crucible::ReplayEngine::init_\\(const crucible::RegionNode&, const crucible::PoolAllocator&\\). is private within this context"
-  "neg_replay_engine_bound_outside_its_context\\.cpp:19:")
+  "void crucible::ReplayEngine::init_\\(const crucible::HeldRegions&, const crucible::HeldRegions::Holder&, const crucible::PoolAllocator&\\). is private within this context"
+  "neg_replay_engine_bound_outside_its_context\\.cpp:16:")
 
 # Production-call-site fence: a hot-path consumer that requires the
 # Pool allocation class refuses a Heap band.  This is the rejection that
@@ -4968,6 +4968,26 @@ crucible_neg_compile_test(neg_crucible_context_scope_copied
   "use of deleted function .crucible::CompiledScope::CompiledScope\\(const crucible::CompiledScope&\\)."
   "a compiled scope lives for the call of the body of with_compiled")
 
+# A context binds its table of leases at its construction, and the guard of
+# each activation holds its lease in that table.
+#   * neg_crucible_context_used_past_the_end_of_its_table: the marked
+#     constructor gives the context the loan of the table, so a use of the
+#     context after the end of the table in the same body is refused.
+#   * neg_crucible_context_of_a_temporary_table: a temporary table binds to the
+#     deleted twin of the constructor.
+#   * neg_crucible_context_of_static_storage: a context of static storage, a
+#     second name that no capture of a body shows, reaches the SlotMap of its
+#     table, so brand-escape refuses a use of it.
+crucible_neg_compile_test(neg_crucible_context_used_past_the_end_of_its_table
+  "neg_crucible_context_used_past_the_end_of_its_table\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of table in ctx"
+  "after an assignment of table")
+crucible_neg_compile_test(neg_crucible_context_of_a_temporary_table
+  "use of deleted function .crucible::CrucibleContext::CrucibleContext\\(foundation::effects::Alloc, crucible::HeldRegions&&\\)."
+  "a temporary table ends at the end of the statement")
+crucible_neg_compile_test(neg_crucible_context_of_static_storage
+  "neg_crucible_context_of_static_storage\\.cpp:[0-9]+:[0-9]+: error: a member arena tag does not name exactly one member"
+  "g_context, an object of static or thread storage duration that reaches the arena")
+
 # A body of with_output_views opens no second frame of the outputs: the frame
 # door of the windows refuses a capture of the scope.
 crucible_neg_compile_test(neg_crucible_context_nested_output_views
@@ -4988,10 +5008,10 @@ crucible_neg_compile_test(neg_crucible_context_external_slot_id_is_private
   "neg_crucible_context_external_slot_id_is_private\\.cpp:11:")
 crucible_neg_compile_test(neg_crucible_context_unchecked_register_of_a_slot_id
   "cannot convert .crucible::SlotId. to .crucible::CrucibleContext::ExternalSlotId."
-  "neg_crucible_context_unchecked_register_of_a_slot_id\\.cpp:17:")
+  "neg_crucible_context_unchecked_register_of_a_slot_id\\.cpp:18:")
 crucible_neg_compile_test(neg_crucible_context_register_external_unread_refusal
   "ignoring return value of .*crucible::CompiledScope::register_external\\(crucible::SlotId, crucible::TensorData"
-  "neg_crucible_context_register_external_unread_refusal\\.cpp:16:")
+  "neg_crucible_context_register_external_unread_refusal\\.cpp:17:")
 
 # A context holds the key of its doors, and no door takes a key.  A door that
 # changes the mode or reads an address takes a mutable name of the context,
@@ -5072,10 +5092,10 @@ crucible_neg_compile_test(neg_pool_allocator_external_bytes_are_private
   "neg_pool_allocator_external_bytes_are_private\\.cpp:11:")
 crucible_neg_compile_test(neg_replay_engine_active_view_unbranded_ctx
   "cannot convert .foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >. to .const crucible::VigilFgCtx&."
-  "neg_replay_engine_active_view_unbranded_ctx.cpp:11")
+  "neg_replay_engine_active_view_unbranded_ctx.cpp:12")
 crucible_neg_compile_test(neg_replay_engine_active_view_other_brand
   "cannot convert .foundation::effects::ExecCtx<foundation::effects::ctx_cap::BrandedFg<.anonymous.::Stranger>, foundation::effects::Row<> >. to .const crucible::VigilFgCtx&."
-  "neg_replay_engine_active_view_other_brand.cpp:15")
+  "neg_replay_engine_active_view_other_brand.cpp:16")
 crucible_neg_compile_test(neg_pool_allocator_initialized_view_unbranded_ctx
   "cannot convert .foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >. to .const crucible::VigilFgCtx&."
   "neg_pool_allocator_initialized_view_unbranded_ctx.cpp:11")

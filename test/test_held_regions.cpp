@@ -7,6 +7,7 @@
 // words of one finished write.  The last case runs a writer and a reader on
 // two threads, and the thread sanitizer reports no race on the cells.
 
+#include <crucible/HeldRegionWords.h>
 #include <crucible/HeldRegions.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
@@ -30,7 +31,7 @@ using crucible::DagRef;
 using crucible::HeldRegions;
 using crucible::RegionNode;
 using Holder = HeldRegions::Holder;
-using RegionWord = HeldRegions::RegionWord;
+using RegionWord = crucible::BackgroundThread::RegionWord;
 
 // An arena of nodes of regions, which outlives each lease of one of them.
 class Regions final {
@@ -49,6 +50,9 @@ private:
 // The store word of the slot index with the first live generation.
 [[nodiscard]] RegionWord word_at(uint32_t index) noexcept { return RegionWord{(uint64_t{1} << 32) | index}; }
 
+// The origin of the region of the store at the word of word_at.
+[[nodiscard]] HeldRegions::Origin origin_at(uint32_t index) noexcept { return HeldRegions::Origin{word_at(index)}; }
+
 // The generation and the count of the words of the last write.
 struct Written {
     uint64_t generation = 0;
@@ -56,7 +60,7 @@ struct Written {
 };
 
 [[nodiscard]] Written read_written(HeldRegions const& held) noexcept {
-    return held.try_read()
+    return HeldRegions::CellReader::try_read(held)
         .map(
             [](HeldRegions::Read read) noexcept { return Written{.generation = read.generation, .count = read.count}; })
         .expect("no write stands open on the thread of the writer");
@@ -64,7 +68,8 @@ struct Written {
 
 // True when the last write holds the word.
 [[nodiscard]] bool names_word(HeldRegions const& held, RegionWord word) noexcept {
-    const HeldRegions::Read read = held.try_read().expect("no write stands open on the thread of the writer");
+    const HeldRegions::Read read =
+        HeldRegions::CellReader::try_read(held).expect("no write stands open on the thread of the writer");
     bool is_named = false;
     for (const ::fixy::Index<HeldRegions::CAP> position : ::fixy::IndexRange<HeldRegions::CAP>{}) {
         if (position.raw() >= read.count) break;
@@ -85,7 +90,7 @@ void test_a_lease_writes_its_word() {
     CRUCIBLE_TEST_ASSERT(kTest, read_written(held).generation == 0 && read_written(held).count == 0);
 
     Holder taken{};
-    held.hold_new(taken, word_at(3), first);
+    held.hold_new(taken, origin_at(3), first);
     CRUCIBLE_TEST_ASSERT(kTest, taken.is_held() && held.lease_count() == 1);
     CRUCIBLE_TEST_ASSERT(kTest, read_written(held).generation == 1 && read_written(held).count == 1);
     CRUCIBLE_TEST_ASSERT(kTest, names_word(held, word_at(3)) && !names_word(held, word_at(4)));
@@ -121,7 +126,7 @@ void test_a_holder_takes_the_new_lease_first() {
 
     Holder taken{};
     Holder walk{};
-    held.hold_new(taken, word_at(1), first);
+    held.hold_new(taken, origin_at(1), first);
     held.hold(walk, taken);
     CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == 2 && read_written(held).count == 2);
     held.drop(taken);
@@ -129,7 +134,7 @@ void test_a_holder_takes_the_new_lease_first() {
     CRUCIBLE_TEST_ASSERT(kTest, names_word(held, word_at(1)));
 
     const uint64_t before = read_written(held).generation;
-    held.hold_new(walk, word_at(2), second);
+    held.hold_new(walk, origin_at(2), second);
     // The take and the end are two writes, in that order.
     CRUCIBLE_TEST_ASSERT(kTest, read_written(held).generation == before + 2);
     CRUCIBLE_TEST_ASSERT(kTest, names_word(held, word_at(2)) && !names_word(held, word_at(1)));
@@ -149,27 +154,44 @@ void test_a_full_table_ends_the_process() {
     HeldRegions held{kAlloc};
     const DagRef<RegionNode const> region = regions.make();
     Holder h0{}, h1{}, h2{}, h3{}, h4{}, h5{}, h6{}, h7{}, h8{}, h9{}, h10{}, h11{};
-    held.hold_new(h0, word_at(0), region);
-    held.hold_new(h1, word_at(0), region);
-    held.hold_new(h2, word_at(0), region);
-    held.hold_new(h3, word_at(0), region);
-    held.hold_new(h4, word_at(0), region);
-    held.hold_new(h5, word_at(0), region);
-    held.hold_new(h6, word_at(0), region);
-    held.hold_new(h7, word_at(0), region);
-    held.hold_new(h8, word_at(0), region);
-    held.hold_new(h9, word_at(0), region);
-    held.hold_new(h10, word_at(0), region);
-    held.hold_new(h11, word_at(0), region);
+    held.hold_new(h0, origin_at(0), region);
+    held.hold_new(h1, origin_at(0), region);
+    held.hold_new(h2, origin_at(0), region);
+    held.hold_new(h3, origin_at(0), region);
+    held.hold_new(h4, origin_at(0), region);
+    held.hold_new(h5, origin_at(0), region);
+    held.hold_new(h6, origin_at(0), region);
+    held.hold_new(h7, origin_at(0), region);
+    held.hold_new(h8, origin_at(0), region);
+    held.hold_new(h9, origin_at(0), region);
+    held.hold_new(h10, origin_at(0), region);
+    held.hold_new(h11, origin_at(0), region);
     CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == HeldRegions::CAP);
     ::fixy::check::expect_dies(
         kTest,
         [&held, region] noexcept {
             Holder extra{};
-            held.hold_new(extra, word_at(0), region);
+            held.hold_new(extra, origin_at(0), region);
         },
         ::fixy::TextView{"the table of leases is full"});
     ::fixy::check::pass(kTest, "  a_full_table_ends_the_process: PASSED\n");
+}
+
+// A holder of a different table can bind to the doors of a table, and no type
+// refuses it.  The end of its lease names no lease of this table, so the
+// process ends at the fatal invariant of the end of a lease, which names the
+// route.
+void test_a_holder_of_a_different_table_ends_the_process() {
+    Regions regions{};
+    HeldRegions held{kAlloc};
+    HeldRegions other{kAlloc};
+    const DagRef<RegionNode const> region = regions.make();
+    Holder foreign{};
+    other.hold_new(foreign, origin_at(1), region);
+    ::fixy::check::expect_dies(
+        kTest, [&held, &foreign] noexcept { held.drop(foreign); }, ::fixy::TextView{"a holder of a different table"});
+    CRUCIBLE_TEST_ASSERT(kTest, other.lease_count() == 1 && held.lease_count() == 0);
+    ::fixy::check::pass(kTest, "  a_holder_of_a_different_table_ends_the_process: PASSED\n");
 }
 
 // Two threads: the writer takes and ends one lease in turn, so each write of
@@ -186,7 +208,7 @@ void test_a_read_mixes_no_two_writes() {
         Holder holder{};
         for (uint64_t generation = 1; generation <= WRITES; ++generation) {
             if (generation % 2 == 1) {
-                held.hold_new(holder, word_at(5), region);
+                held.hold_new(holder, origin_at(5), region);
             } else {
                 held.drop(holder);
             }
@@ -197,7 +219,7 @@ void test_a_read_mixes_no_two_writes() {
         uint64_t mixed = 0;
         uint64_t last = 0;
         while (last != WRITES) {
-            for (const HeldRegions::Read& read : held.try_read()) {
+            for (const HeldRegions::Read& read : HeldRegions::CellReader::try_read(held)) {
                 const uint64_t expected = read.generation % 2;
                 mixed += read.count == expected ? 0u : 1u;
                 mixed += read.count == 1 && !(read.words.at(::fixy::index<0>()).word == word_at(5)) ? 1u : 0u;
@@ -224,6 +246,7 @@ int main() {
     test_a_lease_writes_its_word();
     test_a_holder_takes_the_new_lease_first();
     test_a_full_table_ends_the_process();
+    test_a_holder_of_a_different_table_ends_the_process();
     test_a_read_mixes_no_two_writes();
     ::fixy::check::pass(kTest, "test_held_regions: all tests PASSED\n");
     return 0;

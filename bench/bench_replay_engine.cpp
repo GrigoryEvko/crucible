@@ -15,6 +15,7 @@
 #include <crucible/CrucibleContext.h>
 #include <crucible/ReplayEngine.h>
 
+#include "../test/context_rig.h"
 #include "bench_harness.h"
 
 using namespace crucible;
@@ -190,12 +191,15 @@ int main() {
         // across the 4 Runs for this N. IIFE-lambdas capture by reference.
         BenchRegion br{n};
         const ::foundation::effects::Test test = ::foundation::effects::testing::test();
-        CrucibleContext engine_owner{test.alloc};
-        (void)engine_owner.activate(*br.region);
+        // The two contexts share one table, and each guard takes its own
+        // lease of the region.
+        crucible::test::LeaseRig leases{test.alloc, br.region};
+        CrucibleContext engine_owner{test.alloc, leases.held};
+        (void)engine_owner.activate(leases.source());
         ReplayEngine& engine = engine_owner.engine(test);
 
-        CrucibleContext ctx{test.alloc};
-        (void)ctx.activate(*br.region);
+        CrucibleContext ctx{test.alloc, leases.held};
+        (void)ctx.activate(leases.source());
 
         // The ops of the region, which each walk reads.
         const ::fixy::View<const TraceEntry> region_ops = br.region->ops.view();

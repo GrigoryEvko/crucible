@@ -8,7 +8,8 @@
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    crucible::CrucibleContext ctx{test.alloc};
+    crucible::HeldRegions held{test.alloc};
+    crucible::CrucibleContext ctx{test.alloc, held};
     auto given = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
         crucible::CompiledScope copied{scope};
         static_cast<void>(copied);

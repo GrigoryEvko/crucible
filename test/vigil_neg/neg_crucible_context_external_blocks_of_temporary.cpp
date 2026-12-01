@@ -8,7 +8,8 @@
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    crucible::CrucibleContext{test.alloc}.with_compiled([](crucible::CompiledScope& scope) noexcept {
+    crucible::HeldRegions held{test.alloc};
+    crucible::CrucibleContext{test.alloc, held}.with_compiled([](crucible::CompiledScope& scope) noexcept {
         auto given = scope.with_external_blocks(crucible::ExternalBlocks{}, [](crucible::CompiledScope&) noexcept {});
         static_cast<void>(given);
     });

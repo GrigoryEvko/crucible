@@ -1,6 +1,8 @@
 #pragma once
 
+#include <crucible/HeldRegions.h>
 #include <crucible/PoolAllocator.h>
+#include <crucible/RegionCache.h>
 #include <crucible/ReplayEngine.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/Types.h>
@@ -9,8 +11,6 @@
 #include <fixy/Mutation.h>
 #include <fixy/Refined.h>
 #include <fixy/ScopedView.h>
-#include <fixy/Tagged.h>
-#include <fixy/Tags.h>
 #include <foundation/Platform.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
@@ -215,57 +215,73 @@ using ExternalAnswer = ::fixy::Result<CompiledResult<Body>, ViewRefusal>;
 //   CompiledScope::context(), reads only the state.  In product code only the
 //   replay state of a Vigil holds a mutable name of its context.
 //
-//   A second name of a context that no capture shows, such as an object of
-//   static storage duration, passes the gate of the types.  The rule
-//   process-wide-state refuses such an object in include/, src/ and vessel/,
-//   and the lend of the pool ends the process at a change of the mode in a
-//   body (PoolAllocator, the lent pool).
+//   A second name of a context that no capture shows would pass the gate of
+//   the types.  A context reaches the SlotMap of its table of leases, whose
+//   member tag the rule brand-escape keeps out of each object of static or
+//   thread storage duration.  So such an object that reaches a context does
+//   not compile, also in a test.  The lend of the pool ends the process at a
+//   change of the mode in a body through each other route (PoolAllocator,
+//   the lent pool).
 struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
-    // The caller gives the allocation capability of its context.  The pool
-    // of each region that the context activates allocates through it.
-    explicit CrucibleContext(::foundation::effects::Alloc allocation) noexcept : allocation_{allocation} {}
+    // The caller gives the allocation capability of its context and the table
+    // of leases of its foreground (crucible/HeldRegions.h).  The pool of each
+    // region that the context activates allocates through the capability.  The
+    // context keeps a Ref of the table for its life, and the guard of each
+    // activation holds a lease of that table, so the table outlives the
+    // context: a class that holds the two declares the table first.  The mark
+    // gives the context the loan of the table, so a use of the context after
+    // the end of the table in the same body does not compile.  A temporary
+    // table binds to the deleted twin.
+    explicit CrucibleContext(::foundation::effects::Alloc allocation, HeldRegions& held CRUCIBLE_LIFETIMEBOUND) noexcept
+        : table_{::fixy::erase_brand(::fixy::to(held))}, allocation_{allocation} {}
+    CrucibleContext(::foundation::effects::Alloc allocation, HeldRegions&& held) = delete(
+        "a context keeps a Ref of its table of leases, and a temporary table ends at the end of the statement: give "
+        "a table that outlives the context");
 
     CrucibleContext(const CrucibleContext&) = delete("owns PoolAllocator with interior pointers");
     CrucibleContext& operator=(const CrucibleContext&) = delete("owns PoolAllocator with interior pointers");
     CrucibleContext(CrucibleContext&&) = delete("PoolAllocator has interior pointers into pool");
     CrucibleContext& operator=(CrucibleContext&&) = delete("PoolAllocator has interior pointers into pool");
 
-    // Replays region from its first op.  A region with no memory plan cannot
-    // replay, so the context stays as it is and the call returns false.
-    [[nodiscard]] bool activate(const RegionNode& region) CRUCIBLE_NO_THREAD_SAFETY {
-        if (region.plan.is_none()) [[unlikely]]
+    // Replays the region of the lease of source from its first op.  The guard
+    // of the context takes a second lease of the region and then ends its old
+    // lease, before the engine binds the region (the life of a region of
+    // crucible/HeldRegions.h).  A region with no memory plan cannot replay, so
+    // the context stays as it is and the call returns false.  A source with no
+    // lease of the table of the context ends the process.
+    [[nodiscard]] bool activate(HeldRegions::Holder const& source) CRUCIBLE_NO_THREAD_SAFETY {
+        const DagRef<RegionNode const> region =
+            table_->region_of(source).expect("the source of an activation holds a lease of the table of the context");
+        if (region->plan.is_none()) [[unlikely]]
             return false;
-        const DagRef<MemoryPlan const> plan = region.plan.expect("the test above found the plan");
+        const DagRef<MemoryPlan const> plan = region->plan.expect("the test above found the plan");
 
-        if (mode_ == ContextMode::COMPILED) deactivate();
+        if (mode_ == ContextMode::COMPILED) stop_replay_();
+        table_->hold(guard_, source);
+        take_region_();
+        bind_(*plan);
 
-        pool_.init(allocation_, *plan);
-        engine_.init_(region, pool_);
-        active_region_ = link_active_region_(region);
-        mode_ = ContextMode::COMPILED;
-
-        // The mode and the active region move together. Every compiled-mode
-        // method requires the first and dereferences the second, so publishing
-        // one without the other leaves a pair that no method can safely act on.
+        // The mode and the region of the guard move together.  Every
+        // compiled-mode method requires the first and reads the second, so
+        // publishing one without the other leaves a pair that no method can
+        // safely act on.
         CRUCIBLE_POST(0, mode_ == ContextMode::COMPILED);
-        CRUCIBLE_POST(0, ::fixy::same_target(active_region_.value(), ::fixy::some(::fixy::to(region))));
+        CRUCIBLE_POST(0, ::fixy::same_target(region_, ::fixy::some(region)));
         return true;
     }
 
+    // Records from the next op, and ends the lease of the guard.  The region
+    // goes first, so the context names no region whose lease ended.
     void deactivate() {
-        mode_ = ContextMode::RECORD;
-        drop_external_reads_();
-        // The engine lets its region go, so a stale proof of the active mode
-        // ends the process.
-        engine_.clear_();
-        pool_.destroy();
-        active_region_ = ActiveRegionLink{};
+        stop_replay_();
+        region_ = ::fixy::none;
+        table_->drop(guard_);
 
         // The dual of the pair above: clearing the mode while leaving the
-        // region pointer behind would let the next region switch replay a
-        // prefix against a region that is gone.
+        // region behind would let the next region switch replay a prefix
+        // against a region that is gone.
         CRUCIBLE_POST(0, mode_ == ContextMode::RECORD);
-        CRUCIBLE_POST(0, active_region_.value().is_none());
+        CRUCIBLE_POST(0, region_.is_none() && !guard_.is_held());
     }
 
     // Stops the replay at a divergence that no guard of an op saw, such as
@@ -335,25 +351,38 @@ public:
     SlotAddress read_input_address(InputPosition position) && =
         delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
 
-    // Safe to call part-way through an iteration.  A region with no memory
-    // plan cannot replay, so the context stays as it is and the call returns
-    // false.
-    [[nodiscard]] bool switch_region(const RegionNode& alt, uint32_t div_pos) CRUCIBLE_NO_THREAD_SAFETY {
+    // Moves the replay to the region of the entry of the cache in slot at
+    // div_pos.  Safe to call part-way through an iteration.  The guard takes
+    // a second lease of the new region after the migration read the old one,
+    // and it ends the lease of the old region only then.  A region with no
+    // memory plan cannot replay, so the context stays as it is and the call
+    // returns false.
+    [[nodiscard]] bool switch_region(RegionCache const& cache, RegionCache::Slot slot, uint32_t div_pos)
+        CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(mode_ == ContextMode::COMPILED);
-        if (alt.plan.is_none()) [[unlikely]]
+        const DagRef<RegionNode const> alt =
+            cache.region_of(*table_, slot).expect("the cache gives the slot of an entry that holds a lease");
+        if (alt->plan.is_none()) [[unlikely]]
             return false;
-        const DagRef<MemoryPlan const> new_plan = alt.plan.expect("the test above found the plan");
+        const DagRef<MemoryPlan const> new_plan = alt->plan.expect("the test above found the plan");
 
-        if (div_pos == 0) return activate(alt);
+        if (div_pos == 0) {
+            stop_replay_();
+            cache.lend(*table_, slot, guard_);
+            take_region_();
+            bind_(*new_plan);
+            CRUCIBLE_POST(0, ::fixy::same_target(region_, ::fixy::some(alt)));
+            CRUCIBLE_POST(0, mode_ == ContextMode::COMPILED);
+            return true;
+        }
 
         // Armed in a release build. A compiled context replays a region that
         // has a plan, and the migration reads the slots of the two plans. The
         // path runs once per shape change, so an always-on check costs
         // nothing worth counting.
-        CRUCIBLE_FATAL_INVARIANT(active_region_.value().is_some_and(
+        CRUCIBLE_FATAL_INVARIANT(region_.is_some_and(
             [](DagRef<RegionNode const> const& active) noexcept { return active->plan.is_some(); }));
-        const RegionNode& old_region =
-            *::fixy::Option<DagRef<RegionNode const>>{active_region_.value()}.expect("the check above found it");
+        const DagRef<RegionNode const> old_region = ConstRegionLink{region_}.expect("the check above found it");
 
         // The engine lets the old region go, and the init of the engine below
         // binds it to the new region.
@@ -365,16 +394,19 @@ public:
         // The listed reads name slots of the old plan.
         drop_external_reads_();
         pool_.init(allocation_, *new_plan);
-        migrate_prefix_slots_(old_region, alt, old_pool.view(), div_pos);
+        migrate_prefix_slots_(*old_region, *alt, old_pool.view(), div_pos);
 
-        engine_.init_(alt, pool_);
-        active_region_ = link_active_region_(alt);
+        // The migration read the old region last.  The guard takes the lease
+        // of the new region first, and then ends the lease of the old one.
+        cache.lend(*table_, slot, guard_);
+        take_region_();
+        engine_.init_(*table_, guard_, pool_);
 
         // Replay the prefix the two regions share, so the new region resumes
         // where the old one diverged.
         auto av = engine_.active_view_();
         for (uint32_t i = 0; i < div_pos; i++) {
-            const ReplayStatus s = engine_.advance(alt.op_at(i).schema_hash, alt.op_at(i).shape_hash, av).status();
+            const ReplayStatus s = engine_.advance(alt->op_at(i).schema_hash, alt->op_at(i).shape_hash, av).status();
             // The engine was just pointed at alt, and these are alt's own
             // hashes read back in order, so anything but a match means that
             // the cursor of the engine is out of step.  The data is not bad.
@@ -383,10 +415,10 @@ public:
             CRUCIBLE_FATAL_INVARIANT(s == ReplayStatus::MATCH || s == ReplayStatus::COMPLETE);
         }
 
-        // Leaving the region pointer on the old region while the engine has
-        // moved to the new one is the torn pair the activation contract
-        // guards against. The early exit above reaches it through activate.
-        CRUCIBLE_POST(0, ::fixy::same_target(active_region_.value(), ::fixy::some(::fixy::to(alt))));
+        // Leaving the region on the old region while the engine has moved to
+        // the new one is the torn pair the activation contract guards
+        // against.
+        CRUCIBLE_POST(0, ::fixy::same_target(region_, ::fixy::some(alt)));
         CRUCIBLE_POST(0, mode_ == ContextMode::COMPILED);
         return true;
     }
@@ -402,10 +434,15 @@ public:
 
     [[nodiscard]] uint64_t compiled_iterations() const { return compiled_iterations_.get(); }
     [[nodiscard]] uint64_t diverged_count() const { return diverged_count_.get(); }
-    // The Vigil owns the region, and this context only points at it.  The
-    // reference does not point into this context, and it has no twin.  It
-    // is empty while the context records.
-    [[nodiscard]] ::fixy::Option<DagRef<RegionNode const>> active_region() const { return active_region_.value(); }
+    // The region of the lease of the guard: the region that the context
+    // replays, or none while it records.  The lease holds the region in the
+    // table, and the region does not live in this context.  A caller that
+    // keeps it past a change of the mode keeps it past the lease.
+    [[nodiscard]] ConstRegionLink active_region() const { return region_; }
+
+    // The holder of the lease of the guard, as the source of a second lease,
+    // such as an entry of the region cache (HeldRegions::hold).
+    [[nodiscard]] HeldRegions::Holder const& active_lease() const noexcept { return guard_; }
 
     [[nodiscard]] const ReplayEngine& engine() const& { return engine_; }
     const ReplayEngine& engine() const&& =
@@ -572,9 +609,9 @@ private:
     //   batch beside the parameters of an outer scope.  The pool is lent for the
     //   time of body, so a deactivation, an activation or a switch of region in
     //   it ends the process (PoolAllocator, the lent pool).  A body reaches no
-    //   context, so only a second name that no capture shows, such as a static
-    //   context of a test, reaches such a change.  A body that meets a
-    //   divergence gives it back as its result.
+    //   context, and no object of static storage reaches one (the key of a
+    //   context), so only a name that no type shows reaches such a change.  A
+    //   body that meets a divergence gives it back as its result.
     //
     //   with_foreign_views is the same scope for bytes whose owner is outside the
     //   program.  The frame of the door cannot hold that owner, so the caller
@@ -889,10 +926,35 @@ private:
         next_external_read_ = 0;
     }
 
-    // The active region.  A compiled context has one.
+    // The active region.  A compiled context has one, and the lease of its
+    // guard holds it.
     [[nodiscard]] const RegionNode& active_region_node_() const {
-        return *::fixy::Option<DagRef<RegionNode const>>{active_region_.value()}.expect(
-            "a compiled context has a region");
+        return *ConstRegionLink{region_}.expect("a compiled context has a region");
+    }
+
+    // The region of the lease that the guard holds, from the table of the
+    // context.  Each door that changes the lease of the guard calls it next,
+    // so the region and the lease change together.  Complexity: two compares.
+    void take_region_() noexcept { region_ = table_->region_of(guard_); }
+
+    // Stops the replay, and keeps the lease of the guard: the mode records,
+    // the list of the external reads drops, and the engine lets its region go,
+    // so a stale proof of the active mode ends the process.  Then the pool
+    // ends.  An activation and a switch call it before the guard takes its new
+    // lease, so the guard holds the old region until then.
+    void stop_replay_() {
+        mode_ = ContextMode::RECORD;
+        drop_external_reads_();
+        engine_.clear_();
+        pool_.destroy();
+    }
+
+    // Binds the pool to the plan, and the engine to the region of the guard
+    // from its first op, and the context replays.
+    void bind_(const MemoryPlan& plan) CRUCIBLE_NO_THREAD_SAFETY {
+        pool_.init(allocation_, plan);
+        engine_.init_(*table_, guard_, pool_);
+        mode_ = ContextMode::COMPILED;
     }
 
     // The plan of the active region.  A compiled context has a region, and
@@ -1071,12 +1133,14 @@ private:
 
     // The engine sits at offset zero, so its own hot cache line is this
     // object's hot cache line, and the mode that each dispatch reads follows
-    // it on that line.  The count of iterations, the active region and the
-    // list of the external reads with its cursor share the next one, so the
-    // replay of an op that reads no external touches no other line of this
-    // object.  The pool follows, and its three columns share the third line.
-    // The count of divergences is cold, and it goes after the pool.  The check
-    // file of this header pins the size.
+    // it on that line.  The count of iterations and the list of the external
+    // reads with its cursor share the next one, so the replay of an op that
+    // reads no external touches no other line of this object.  The pool
+    // follows, and its three columns share the third line with the region of
+    // the guard, which the windows of the outputs read.  The table and the
+    // lease of the guard are read only at a change of the region, and the
+    // count of divergences is cold.  The check file of this header pins the
+    // size.
     ReplayEngine engine_;  // 56 bytes, offset 0
     ContextMode mode_ = ContextMode::RECORD;  // offset 56
     [[maybe_unused]] ::fixy::FixedArray<uint8_t, 7> pad_{};
@@ -1084,34 +1148,36 @@ private:
     // Its type starts it at zero and steps it by one, so no bump can wrap it
     // (the wide counter of fixy/Mutation.h).
     ::fixy::WideMonotonic<1> compiled_iterations_ = ::fixy::mint_wide_monotonic<1>();  // offset 64
-    // The tag records that the background worker of the owning foreground
-    // published this region. A region allocated somewhere else has a
-    // different lifetime regime, and without the tag the two would be
-    // interchangeable here.  The default is the empty slot: no value under
-    // the tag, which every reader tests before it reads the region.  The
-    // empty Option is the null pointer, so the slot takes eight bytes.
-    using ActiveRegionLink = ::fixy::Tagged<::fixy::Option<DagRef<RegionNode const>>, ::fixy::tags::source::Vigil>;
-
-    // The slot of a region that the context replays.  The region outlives the
-    // replay, and it lives in a DAG arena, so the slot holds it with the
-    // DagArena brand.
-    [[nodiscard]] static ActiveRegionLink link_active_region_(const RegionNode& region) noexcept {
-        return ::fixy::mint_tagged<::fixy::tags::source::Vigil>(::fixy::some(::fixy::to(region)));
-    }
-
-    ActiveRegionLink active_region_{};  // offset 72
     // The reads of the external slots of the active region, in the order of
     // the ops (list_external_reads), and the next read of the iteration, at
     // most the count of the reads.  The list is empty while the context
     // records, and from a change of the active region to the next list.
-    ::fixy::HeapArray<ExternalRead> external_reads_{};  // 16 bytes, offset 80
-    uint32_t next_external_read_ = 0;  // offset 96
+    ::fixy::HeapArray<ExternalRead> external_reads_{};  // 16 bytes, offset 72
+    uint32_t next_external_read_ = 0;  // offset 88
     [[maybe_unused]] ::fixy::FixedArray<uint8_t, 4> cursor_pad_{};
+    // The table of leases of the foreground that the constructor received.
+    // The guard holds its lease there, and only the doors of activation, of a
+    // switch and of a deactivation read the table.
+    ::fixy::Ref<HeldRegions> table_;  // offset 96
     // The three columns of the pool take bytes 24 to 71 of it, so they take
     // bytes 128 to 175 of this object: one cache line.
     PoolAllocator pool_;  // 80 bytes, offset 104
+    // Guard of an activation
+    //   region_ is the region that the context replays, and guard_ is the
+    //   holder of its lease in the table, or none of the two while the context
+    //   records.  The region lives while the lease lives: the sweep of the
+    //   region store frees no region whose word a cell of the table names
+    //   (crucible/HeldRegions.h).  The guard is private, so no code outside the
+    //   context reaches the holder, and no other body ends its lease.  Only the
+    //   three doors activate, switch_region and deactivate change the two, and
+    //   each changes the lease and then the region (take_region_), or the
+    //   region and then the lease.  The engine binds only the region of the
+    //   lease.  The region takes bytes 184 to 191, on the line of the columns
+    //   of the pool.
+    ConstRegionLink region_{};  // offset 184
+    HeldRegions::Holder guard_{};  // 16 bytes, offset 192
     // The count of divergences, with the type of the count of iterations.
-    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 184
+    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 208
     // The allocation capability that the constructor received.  The pool of
     // each activated region allocates only through it.  The tag is empty, so
     // it adds no storage.  It has no initializer, because the one

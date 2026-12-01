@@ -1,6 +1,7 @@
 #include <crucible/CrucibleContext.h>
 #include <crucible/BackgroundThread.h>
 #include <foundation/effects/Effect.h>
+#include "context_rig.h"
 #include "entry_arrays.h"
 #include "plan_rig.h"
 #include <fixy/Core.h>
@@ -135,7 +136,8 @@ static crucible::DagFrameRef<MemoryPlan, Fresh> make_simple_plan(::foundation::e
 }
 
 static void test_initial_state() {
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
+    crucible::test::LeaseRig rig{::foundation::effects::testing::test().alloc};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, rig.held};
 
     CRUCIBLE_TEST_ASSERT(kTest, ctx.mode() == ContextMode::RECORD);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
@@ -168,8 +170,9 @@ static void test_activate() {
             return make_simple_plan(test.alloc, frame, slots_run);
         });
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
 
     CRUCIBLE_TEST_ASSERT(kTest, ctx.mode() == ContextMode::COMPILED);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
@@ -188,9 +191,12 @@ static void test_activate_no_plan() {
 
     const crucible::DagRef<RegionNode> region = build_region_with_no_plan(test.alloc, arena, 1);
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, !ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, !ctx.activate(rig.source()));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
+    // A refused activation takes no lease.
+    CRUCIBLE_TEST_ASSERT(kTest, !ctx.active_lease().is_held());
 
     ::fixy::check::pass(kTest, "  test_activate_no_plan: PASSED\n");
 }
@@ -218,12 +224,13 @@ static void test_full_replay() {
             return make_simple_plan(test.alloc, frame, slots_run);
         });
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
     // A context that records gives no address, and the call ends nothing.
     CRUCIBLE_TEST_ASSERT(kTest, ctx.read_output_address(crucible::OutputPosition{0})
                                     .err()
                                     .is_some_and(is_refusal(crucible::AddressRefusal::NotReplaying)));
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
     // No op of the region matched yet, so the context has no op to answer for.
     CRUCIBLE_TEST_ASSERT(kTest, ctx.read_input_address(crucible::InputPosition{0})
@@ -294,8 +301,9 @@ static void test_divergence() {
             return make_simple_plan(test.alloc, frame, slots_run);
         });
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{test.alloc, region};
+    CrucibleContext ctx{test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
 
     const auto replayed = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{100}, ShapeHash{200}).status() == ReplayStatus::MATCH);
@@ -310,6 +318,8 @@ static void test_divergence() {
     ctx.deactivate();
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.active_region().is_none());
+    // The guard ended its lease.
+    CRUCIBLE_TEST_ASSERT(kTest, !ctx.active_lease().is_held());
 
     ::fixy::check::pass(kTest, "  test_divergence: PASSED\n");
 }
@@ -352,9 +362,12 @@ static void test_reactivate() {
             return make_simple_plan(test.alloc, frame, slots_b_run);
         });
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
+    crucible::test::LeaseRig rig{test.alloc, region_a};
+    crucible::HeldRegions::Holder second{};
+    crucible::test::lease_region(rig.held, second, region_b);
+    CrucibleContext ctx{test.alloc, rig.held};
 
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region_a));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const auto first_status = ctx.with_compiled(
         [](crucible::CompiledScope& scope) noexcept { return scope.advance(SchemaHash{10}, ShapeHash{20}).status(); });
     CRUCIBLE_TEST_ASSERT(kTest, first_status == ::fixy::some(ReplayStatus::COMPLETE));
@@ -363,8 +376,11 @@ static void test_reactivate() {
     // Activating the second region deactivates the first implicitly.  Each
     // activation takes a mutable name of the context, which no body reaches,
     // so the replays sit in scopes that end before the next activation.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region_b));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(second));
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(ctx.active_region(), ::fixy::some(region_b)));
+    // The guard holds the lease of the second region.  The counts of the
+    // leases of a guard are the tests of crucible/HeldRegions.h.
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.active_lease().is_held());
     const auto is_replayed = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
         return scope.advance(SchemaHash{30}, ShapeHash{40}).status() == ReplayStatus::MATCH
             && scope.advance(SchemaHash{31}, ShapeHash{41}).status() == ReplayStatus::COMPLETE;
@@ -428,8 +444,9 @@ static void test_external_slots() {
             return plan;
         });
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{::foundation::effects::testing::test().alloc, region};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
 
     alignas(256) char fake_param[128];
     const crucible::TensorData param_data = crucible::test::host_data(fake_param);
@@ -494,8 +511,11 @@ static void test_register_external_refusals() {
     const ::fixy::RunAddress given = ::fixy::mint_run_address(owner.view(), 0).expect("the block holds 64 bytes");
     const crucible::TensorData data{given, crucible::kHostDevice};
 
-    CrucibleContext ctx{g_test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*external_region));
+    crucible::test::LeaseRig rig{g_test.alloc, external_region};
+    crucible::HeldRegions::Holder pooled{};
+    crucible::test::lease_region(rig.held, pooled, pooled_region);
+    CrucibleContext ctx{g_test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const auto refused_on_external = ctx.with_compiled([data](crucible::CompiledScope& scope) noexcept {
         const auto refusal_of = [&scope, data](SlotId sid) noexcept {
             return scope.register_external(sid, data).err();
@@ -511,7 +531,7 @@ static void test_register_external_refusals() {
         CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().slot_ptr(SlotId{1}, pv) == ::fixy::some(given));
     }
 
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*pooled_region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(pooled));
     {
         auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
         const ::fixy::Option<::fixy::RunAddress> planned = ctx.pool().slot_ptr(SlotId{1}, pv);
@@ -523,6 +543,24 @@ static void test_register_external_refusals() {
     }
 
     ::fixy::check::pass(kTest, "  test_register_external_refusals: PASSED\n");
+}
+
+// The guard of a context takes its lease in the table of the context.  A
+// source of a different table names no lease of that table, so the activation
+// ends the process before the guard can name a region.
+static void test_a_source_of_a_different_table_ends_the_process() {
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+            const crucible::DagRef<RegionNode> region = make_region_reading_slot_one(arena, false, SchemaHash{51});
+            crucible::test::LeaseRig other{g_test.alloc, region};
+            crucible::test::LeaseRig rig{g_test.alloc};
+            CrucibleContext ctx{g_test.alloc, rig.held};
+            static_cast<void>(ctx.activate(other.source()));
+        },
+        ::fixy::TextView{"the source of an activation holds a lease of the table of the context"});
+    ::fixy::check::pass(kTest, "  test_a_source_of_a_different_table_ends_the_process: PASSED\n");
 }
 
 // The list of the external reads belongs to the active region.  Each change
@@ -569,8 +607,19 @@ static void test_external_reads_follow_the_region() {
     CRUCIBLE_TEST_ASSERT(kTest, output_op.metas().size() == 1u);
     CRUCIBLE_TEST_ASSERT(kTest, output_op.input_records().size() == 0u);
 
-    CrucibleContext ctx{g_test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*external_region));
+    // Each region takes its lease before the context binds the table, and the
+    // alternate region an entry of the cache, which the switch takes.
+    crucible::test::LeaseRig rig{g_test.alloc, external_region};
+    crucible::HeldRegions::Holder pooled{};
+    crucible::test::lease_region(rig.held, pooled, pooled_region);
+    crucible::HeldRegions::Holder alternate_source{};
+    crucible::test::lease_region(rig.held, alternate_source, pooled_alternate);
+    crucible::RegionCache cache{};
+    cache.insert(rig.held, alternate_source);
+    const crucible::RegionCache::Slot alternate =
+        cache.find(pooled_alternate->content_hash).expect("the cache holds the alternate region");
+    CrucibleContext ctx{g_test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const auto first_reads = ctx.with_compiled(
         [&first_op, &second_op, &output_op, first_data, second_data](crucible::CompiledScope& scope) noexcept {
             CrucibleContext const& context = scope.context();
@@ -623,25 +672,28 @@ static void test_external_reads_follow_the_region() {
             ctx.with_compiled([](crucible::CompiledScope& scope) noexcept { scope.list_external_reads(OpIndex{0}); });
         CRUCIBLE_TEST_ASSERT(kTest, listed.is_some());
     };
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.switch_region(*pooled_alternate, 1));
+    // The switch takes the region of an entry of the cache, whose lease holds
+    // it.  The guard takes a second lease of it.
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.switch_region(cache, alternate, 1));
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(ctx.active_region(), ::fixy::some(pooled_alternate)));
     check_pooled_region();
 
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*external_region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     list_reads();
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*pooled_region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(pooled));
     check_pooled_region();
 
     // A deactivation ends the pool of the region, and it drops the list with
     // it, so the next activation starts with no read of the old plan.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*external_region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     list_reads();
     ctx.deactivate();
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*pooled_region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(pooled));
     check_pooled_region();
 
     // The activation of the external region again starts with an empty list,
     // and a new list gives its read.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*external_region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const auto last_reads =
         ctx.with_compiled([&first_op, &second_op, second_data](crucible::CompiledScope& scope) noexcept {
             CrucibleContext const& context = scope.context();
@@ -732,8 +784,9 @@ static void test_integration_sweep_line() {
                 .expect("the slots of the test fit in 64 bits");
         });
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{::foundation::effects::testing::test().alloc, region};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
 
     alignas(256) char fake_param[128];
     std::memset(fake_param, 0xEE, 128);
@@ -805,7 +858,8 @@ static void test_divergence_counter() {
             return make_simple_plan(test.alloc, frame, slots_run);
         });
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
+    crucible::test::LeaseRig rig{::foundation::effects::testing::test().alloc, region};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, rig.held};
 
     // The statuses of two advances in one compiled scope.
     const auto advance_two = [&ctx](SchemaHash first, SchemaHash second) noexcept {
@@ -818,7 +872,7 @@ static void test_divergence_counter() {
             .expect("each call activates the context first");
     };
 
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     CRUCIBLE_TEST_ASSERT(kTest, advance_two(SchemaHash{10}, SchemaHash{99}) == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 1);
     ctx.deactivate();
@@ -826,14 +880,14 @@ static void test_divergence_counter() {
     // Each activation takes a mutable name of the context, which no body
     // reaches, so every replay sits in a scope that ends before the next
     // activation.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const auto diverged = ctx.with_compiled(
         [](crucible::CompiledScope& scope) noexcept { return scope.advance(SchemaHash{99}, ShapeHash{20}).status(); });
     CRUCIBLE_TEST_ASSERT(kTest, diverged == ::fixy::some(ReplayStatus::DIVERGED));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 2);
     ctx.deactivate();
 
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     CRUCIBLE_TEST_ASSERT(kTest, advance_two(SchemaHash{10}, SchemaHash{11}) == ReplayStatus::COMPLETE);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 2);  // unchanged
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 1);
@@ -929,8 +983,9 @@ static void test_slot_views() {
             return plan;
         });
 
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{::foundation::effects::testing::test().alloc, region};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
 
     // Each byte of the external input holds 0x3f, so each float of it has
     // the bits 0x3f3f3f3f.  Slot 4 gets an address alone.
@@ -1126,8 +1181,9 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
 static void test_external_blocks_live_for_their_scope() {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     const crucible::DagRef<RegionNode> region = make_region_of_two_externals(arena);
-    CrucibleContext ctx{g_test.alloc};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(*region));
+    crucible::test::LeaseRig rig{g_test.alloc, region};
+    CrucibleContext ctx{g_test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const auto checked = ctx.with_compiled(
         [](crucible::CompiledScope& scope) noexcept { check_external_blocks_in(scope.context(), scope); });
     CRUCIBLE_TEST_ASSERT(kTest, checked.is_some());
@@ -1282,114 +1338,6 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     CRUCIBLE_TEST_ASSERT(kTest, has_no_external() && runs == 0);
 }
 
-// A context of static storage.  A body reaches it by a second name, which no
-// capture shows, so the type gate of a body door does not see it.  The doors of
-// a context take no key, so the body changes its mode through that name.  The
-// rule process-wide-state refuses such an object outside test/.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a static owner is the second name of a change in the body of its lend")
-static CrucibleContext g_lent_context{::foundation::effects::testing::test().alloc};
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-// Runs change in a scope of the static context that registers one external
-// slot.
-template <class Change>
-static void change_in_a_block_scope(Change const& change) noexcept {
-    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
-    const crucible::DagRef<RegionNode> region = make_region_of_two_externals(arena);
-    CRUCIBLE_TEST_ASSERT(kTest, g_lent_context.activate(*region));
-    ::foundation::AlignedBytes block = make_external_block();
-    const crucible::ExternalWindow slot_one = make_window(SlotId{1}, ::fixy::ByteCount{std::size_t{0}});
-    const auto scoped =
-        g_lent_context.with_compiled([&block, &slot_one, &change](crucible::CompiledScope& scope) noexcept {
-            return in_block_scope(scope, slot_one, block, change).is_ok();
-        });
-    CRUCIBLE_TEST_ASSERT(kTest, scoped == ::fixy::some(true));
-    g_lent_context.deactivate();
-}
-
-// The plan of a context stays for the time of a scope of external slots: a
-// change of it in the body, through a second name of the context, ends the
-// process.
-static void test_external_blocks_keep_the_plan() {
-    constexpr ::fixy::TextView refusal{
-        "foundation: fatal: an init, a detach or the end of a PoolAllocator while a body door lends it"};
-    ::fixy::check::expect_dies(
-        kTest,
-        [] noexcept {
-            change_in_a_block_scope([](crucible::CompiledScope&) noexcept { g_lent_context.deactivate(); });
-        },
-        refusal);
-    ::fixy::check::expect_dies(
-        kTest,
-        [] noexcept {
-            change_in_a_block_scope([](crucible::CompiledScope&) noexcept {
-                ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
-                static_cast<void>(g_lent_context.activate(*make_region_of_two_externals(arena)));
-            });
-        },
-        refusal);
-    change_in_a_block_scope([](crucible::CompiledScope&) noexcept {});
-    CRUCIBLE_TEST_ASSERT(kTest, g_lent_context.is_recording());
-
-    ::fixy::check::pass(kTest, "  test_external_blocks_keep_the_plan: PASSED\n");
-}
-
-// Replays the first op of a region in the static context, and lends its output
-// to a body that calls change.
-template <class Change>
-static void change_the_lent_context(Change const& change) noexcept {
-    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
-    const crucible::DagRef<RegionNode> region = make_region_reading_slot_one(arena, false, SchemaHash{51});
-    CRUCIBLE_TEST_ASSERT(kTest, g_lent_context.activate(*region));
-    const auto written = g_lent_context.with_compiled([&change](crucible::CompiledScope& scope) noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{50}, ShapeHash{60}).status() == ReplayStatus::MATCH);
-        return scope.with_output_views<std::uint8_t>([&change](auto& views) noexcept {
-            change();
-            return views.size();
-        });
-    });
-    CRUCIBLE_TEST_ASSERT(kTest, written.is_some_and([](auto const& lent) noexcept {
-        return lent.is_ok_and([](std::size_t const& count) noexcept { return count == 1; });
-    }));
-    g_lent_context.deactivate();
-}
-
-// The outputs of an op are lent for the time of the body, so a change of the
-// plan through a second name of the context ends the process in the body.  The
-// deactivation after the body is the control.
-static void test_lent_outputs_refuse_a_change_of_the_plan() {
-    constexpr ::fixy::TextView refusal{
-        "foundation: fatal: an init, a detach or the end of a PoolAllocator while a body door lends it"};
-    ::fixy::check::expect_dies(
-        kTest, [] noexcept { change_the_lent_context([] noexcept { g_lent_context.deactivate(); }); }, refusal);
-    ::fixy::check::expect_dies(
-        kTest, [] noexcept { change_the_lent_context([] noexcept { g_lent_context.deactivate_on_divergence(); }); },
-        refusal);
-    ::fixy::check::expect_dies(
-        kTest,
-        [] noexcept {
-            change_the_lent_context([] noexcept {
-                ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
-                static_cast<void>(g_lent_context.activate(*make_region_reading_slot_one(arena, false, SchemaHash{52})));
-            });
-        },
-        refusal);
-    ::fixy::check::expect_dies(
-        kTest,
-        [] noexcept {
-            change_the_lent_context([] noexcept {
-                ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
-                static_cast<void>(
-                    g_lent_context.switch_region(*make_region_reading_slot_one(arena, false, SchemaHash{52}), 1));
-            });
-        },
-        refusal);
-    change_the_lent_context([] noexcept {});
-    CRUCIBLE_TEST_ASSERT(kTest, g_lent_context.is_recording());
-
-    ::fixy::check::pass(kTest, "  test_lent_outputs_refuse_a_change_of_the_plan: PASSED\n");
-}
-
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_crucible_context:\n");
     test_initial_state();
@@ -1400,13 +1348,12 @@ int main() {
     test_reactivate();
     test_external_slots();
     test_register_external_refusals();
+    test_a_source_of_a_different_table_ends_the_process();
     test_external_reads_follow_the_region();
     test_integration_sweep_line();
     test_divergence_counter();
     test_slot_views();
     test_external_blocks_live_for_their_scope();
-    test_external_blocks_keep_the_plan();
-    test_lent_outputs_refuse_a_change_of_the_plan();
     ::fixy::check::pass(kTest, "test_crucible_context: all tests passed\n");
     return 0;
 }
