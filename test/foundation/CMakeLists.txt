@@ -6123,6 +6123,11 @@ foundation_neg_compile_test(neg_core_view_mut_reborrow_of_named
 foundation_neg_compile_test(neg_core_view_mut_reborrow_borrow_result
   "neg_core_view_mut_reborrow_borrow_result\\.cpp:13:[0-9]+: error: use of deleted function .void foundation::core::reborrow\\(ViewMut<T, Brand, Extent>&&, Body&&\\)"
   "the result of a reborrow leaves the frame")
+# The body of a reborrow keeps no writer of the brand of the parent in a slot
+# of its caller.
+foundation_neg_compile_test(neg_core_view_mut_reborrow_keeps_view
+  "use of deleted function .void foundation::core::reborrow\\(ViewMut<T, Brand, Extent>&&, Body&&\\)"
+  "a body of a reborrow reaches a ViewMut or a reference of the brand of the parent that it can write")
 foundation_neg_compile_test(neg_core_view_mut_fill_of_named
   "neg_core_view_mut_fill_of_named\\.cpp:10:[0-9]+: error: use of deleted function .foundation::core::ViewMut<T, Brand, Extent>::ViewMut\\(const foundation::core::ViewMut<T, Brand, Extent>&\\)"
   "a ViewMut is the one writer of its run: a copy would be a second writer")

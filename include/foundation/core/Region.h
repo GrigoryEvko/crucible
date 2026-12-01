@@ -507,6 +507,21 @@ concept StoringFrameBody = StoringBody<Body> && std::is_invocable_v<Body&&, View
 template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
 concept LinearFrameBody = LinearBody<Body> && std::is_invocable_v<Body&&, ViewMut<T, Brand, Extent>>;
 
+// A body of a reborrow that reaches no place of a type that names the brand of
+// the parent and that it can write, through a capture by reference, a
+// pointer or a borrow (ReachesNoWriterOf of foundation/core/TypeWalk.h with
+// the brand as its second target).  Such a place is a ViewMut of each extent,
+// such as a part of a split or a window, and a RefMut or a Ref of an element.
+// The lent ViewMut has the brand of the parent.  The store gate of the frame
+// doors reads a slot of a scope brand as no borrow slot
+// (foundation/core/CaptureStore.h), so a body that could write such a slot
+// could keep a writer of the run in it, beside the parent that the door gives
+// back.  A slot of each other brand is a borrow slot of that gate already, so
+// the walk runs only for a scope brand.
+template <class Body, class T, class Brand, std::size_t Extent>
+concept KeepsNoLentRun = (!detail::is_scope_brand_(^^Brand))
+                      || ReachesNoWriterOf<std::remove_cvref_t<Body>, ViewMut<T, Brand, Extent>, Brand>;
+
 // The splits and the reborrow of a ViewMut (the definitions below).
 // RegionFrameKeyDoor names them as friends, so these declarations stand
 // before the door.
@@ -562,7 +577,7 @@ template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::s
 [[nodiscard]] CRUCIBLE_INLINE Record<ViewMut<T, Brand, dynamic_extent>, View<U>>
 for_each_chunk_pair(ViewMut<T, Brand, Extent>&& first, View<U> second, Body body) noexcept;
 template <class T, class Brand, std::size_t Extent, class Body>
-    requires FrameBody<Body, T, Brand, Extent>
+    requires FrameBody<Body, T, Brand, Extent> && KeepsNoLentRun<Body, T, Brand, Extent>
 [[nodiscard]] constexpr detail::frame_return_t<detail::body_result_t<Body&&, ViewMut<T, Brand, Extent>>,
                                                ViewMut<T, Brand, Extent>>
 reborrow(ViewMut<T, Brand, Extent>&& view, Body&& body) noexcept;
@@ -633,7 +648,7 @@ class RegionFrameKeyDoor final : ::foundation::NoObject<RegionFrameKeyDoor> {
     friend auto ::foundation::core::byte_view(ViewMut<T, Brand, Extent>&& run) noexcept
         -> ViewMut<std::byte, Brand, Extent>;
     template <class T, class Brand, std::size_t Extent, class Body>
-        requires FrameBody<Body, T, Brand, Extent>
+        requires FrameBody<Body, T, Brand, Extent> && KeepsNoLentRun<Body, T, Brand, Extent>
     friend constexpr auto ::foundation::core::reborrow(ViewMut<T, Brand, Extent>&& view, Body&& body) noexcept
         -> detail::frame_return_t<detail::body_result_t<Body&&, ViewMut<T, Brand, Extent>>, ViewMut<T, Brand, Extent>>;
     template <class T, class Brand, std::size_t Extent>
@@ -2068,7 +2083,7 @@ constexpr View<T, Extent> take_run_(ViewMut<T, Brand, Extent>& view) noexcept {
 }  // namespace detail
 
 template <class T, class Brand, std::size_t Extent, class Body>
-    requires FrameBody<Body, T, Brand, Extent>
+    requires FrameBody<Body, T, Brand, Extent> && KeepsNoLentRun<Body, T, Brand, Extent>
 [[= ::foundation::linear::two_names_door{}]] [[nodiscard]] constexpr detail::frame_return_t<
     detail::body_result_t<Body&&, ViewMut<T, Brand, Extent>>, ViewMut<T, Brand, Extent>>
     reborrow(ViewMut<T, Brand, Extent>&& view, Body&& body) noexcept {
@@ -2081,9 +2096,19 @@ template <class T, class Brand, std::size_t Extent, class Body>
 }
 
 template <class T, class Brand, std::size_t Extent, class Body>
-    requires RefusedFrameBody<Body, T, Brand, Extent>
+    requires RefusedFrameBody<Body, T, Brand, Extent> && KeepsNoLentRun<Body, T, Brand, Extent>
 void reborrow(ViewMut<T, Brand, Extent>&&, Body&&) = delete(
     "the result of a reborrow leaves the frame: give a value with no reference, no address and no brand of the frame");
+
+// A body that passes the gates and reaches a writer of the brand of the
+// parent that it can write (KeepsNoLentRun): the keep twin binds to it.
+template <class T, class Brand, std::size_t Extent, class Body>
+    requires FrameGates<Body> && (!KeepsNoLentRun<Body, T, Brand, Extent>)
+              && std::is_invocable_v<Body&&, ViewMut<T, Brand, Extent>>
+void reborrow(ViewMut<T, Brand, Extent>&&, Body&&) =
+    delete("a body of a reborrow reaches a ViewMut or a reference of the brand of the parent that it can write, so it "
+           "could keep a writer of the run beside the parent: give the body no such reference, and consume the lent "
+           "ViewMut in the body");
 
 template <class T, class Brand, std::size_t Extent, class Body>
     requires LinearFrameBody<Body, T, Brand, Extent>

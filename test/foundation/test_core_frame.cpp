@@ -768,9 +768,12 @@ void test_old_name_of_a_dynamic_extent() {
         CRUCIBLE_TEST_ASSERT(kTest, rest.size() == 2 && other_rest.size() == 2 && old_name.size() == 0);
     }>();
     check_old_name<[](auto& view, auto& old_name) noexcept {
-        auto const back = ::foundation::core::reborrow(std::move(view), [&old_name](auto lent) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, lent.size() == 10 && old_name.size() == 0);
-        });
+        // The body reads the old name through a const reference: a body of a
+        // reborrow reaches no writer of the brand of the parent.
+        auto const back =
+            ::foundation::core::reborrow(std::move(view), [&old_name = std::as_const(old_name)](auto lent) noexcept {
+                CRUCIBLE_TEST_ASSERT(kTest, lent.size() == 10 && old_name.size() == 0);
+            });
         CRUCIBLE_TEST_ASSERT(kTest, back.size() == 10 && old_name.size() == 0);
     }>();
     check_old_name<[](auto& view, auto& old_name) noexcept {
@@ -831,9 +834,12 @@ void test_old_name_of_a_fixed_extent() {
         CRUCIBLE_TEST_ASSERT(kTest, !names_none_of(elements, erased) && names_none_of(elements, old_name));
     }>();
     check_old_name_of_a_fixed_extent<[](View<int const> elements, auto& view, auto& old_name) noexcept {
-        auto const back = ::foundation::core::reborrow(std::move(view), [elements, &old_name](auto lent) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, !names_none_of(elements, lent) && names_none_of(elements, old_name));
-        });
+        // The body reads the old name through a const reference: a body of a
+        // reborrow reaches no writer of the brand of the parent.
+        auto const back = ::foundation::core::reborrow(
+            std::move(view), [elements, &old_name = std::as_const(old_name)](auto lent) noexcept {
+                CRUCIBLE_TEST_ASSERT(kTest, !names_none_of(elements, lent) && names_none_of(elements, old_name));
+            });
         CRUCIBLE_TEST_ASSERT(kTest, !names_none_of(elements, back) && names_none_of(elements, old_name));
     }>();
     check_old_name_of_a_fixed_extent<[](View<int const> elements, auto& view, auto& old_name) noexcept {
