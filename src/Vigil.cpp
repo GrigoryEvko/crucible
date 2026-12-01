@@ -158,7 +158,7 @@ bool Vigil::rollback() {
         []() { return false; });
 }
 
-void Vigil::adopt_region_(VigilFgCtx const& fg, Origin origin, RegionNode const& region) {
+void Vigil::adopt_region_(VigilFgCtx const& fg, Origin origin, RegionNode const& region CRUCIBLE_LIFETIMEBOUND) {
     // The region takes its lease before any other lease changes, so the first
     // write of the leases after the get names it (the life of a region of
     // crucible/HeldRegions.h).
