@@ -135,6 +135,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Identity.h>
 #include <foundation/core/Record.h>
@@ -394,26 +395,24 @@ concept SpscFrameValue =
 
 // The body of a frame door of one end: it takes the end with no throw, its
 // result holds no borrow and fits a Record, it reaches no token of the side,
-// it holds no linear value by value (HoldsNoLinearValue of
-// foundation/Linear.h), and it stores no borrow outside the frame
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  A Ref of the end
-// in a capture would let the caller write the side after the frame, beside
-// the next holder of the side.
+// and it passes the gates of a body (FrameGates of
+// foundation/core/DoorGates.h): it holds no linear value by value, and it
+// stores no borrow outside the frame.  A Ref of the end in a capture would let
+// the caller write the side after the frame, beside the next holder of the
+// side.  Each body concept below states the same gates last.
 template <class Body, class End, class Token>
 concept SpscEndBody = std::is_nothrow_invocable_v<Body&&, End&> && SpscFrameValue<std::invoke_result_t<Body&&, End&>>
-                   && ReachesNoSideToken<Body, Token> && ::foundation::linear::HoldsNoLinearValue<Body>
-                   && ::foundation::core::StoresNoBorrowOutside<Body>;
+                   && ReachesNoSideToken<Body, Token> && ::foundation::core::FrameGates<Body>;
 
 // The body of the frame door of the two ends of a split: it takes the two
 // ends with no throw, its result holds no borrow, it reaches no token of
 // either side, it holds no linear value by value, and it stores no borrow
 // outside the frame.
 template <class Body, class Producer, class Consumer, class ProducerToken, class ConsumerToken>
-concept SpscEndsBody =
-    std::is_nothrow_invocable_v<Body&&, Producer&, Consumer&>
-    && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Producer&, Consumer&>>
-    && ReachesNoSideToken<Body, ProducerToken> && ReachesNoSideToken<Body, ConsumerToken>
-    && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>;
+concept SpscEndsBody = std::is_nothrow_invocable_v<Body&&, Producer&, Consumer&>
+                    && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Producer&, Consumer&>>
+                    && ReachesNoSideToken<Body, ProducerToken> && ReachesNoSideToken<Body, ConsumerToken>
+                    && ::foundation::core::FrameGates<Body>;
 
 template <class Owner>
 class SpscEndPair;
@@ -421,26 +420,24 @@ class SpscEndPair;
 // The body of the frame door of the pair of ends: the rules of the body of the
 // two ends, with the pair in place of the two ends.
 template <class Body, class Owner, class ProducerToken, class ConsumerToken>
-concept SpscEndPairBody =
-    std::is_nothrow_invocable_v<Body&&, SpscEndPair<Owner>&>
-    && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, SpscEndPair<Owner>&>>
-    && ReachesNoSideToken<Body, ProducerToken> && ReachesNoSideToken<Body, ConsumerToken>
-    && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>;
+concept SpscEndPairBody = std::is_nothrow_invocable_v<Body&&, SpscEndPair<Owner>&>
+                       && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, SpscEndPair<Owner>&>>
+                       && ReachesNoSideToken<Body, ProducerToken> && ReachesNoSideToken<Body, ConsumerToken>
+                       && ::foundation::core::FrameGates<Body>;
 
 // The body of a read of the owner: it takes the owner as const with no throw,
 // its result holds no borrow, it holds no linear value by value, and it stores
 // no borrow outside the frame.
 template <class Body, class Owner>
-concept SpscOwnerBody =
-    std::is_nothrow_invocable_v<Body&&, Owner const&>
-    && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Owner const&>>
-    && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>;
+concept SpscOwnerBody = std::is_nothrow_invocable_v<Body&&, Owner const&>
+                     && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Owner const&>>
+                     && ::foundation::core::FrameGates<Body>;
 
 // A body of a frame door of one end that reaches no token of the side and
 // holds a linear value by value: the linear twin of the door binds to it.
 template <class Body, class End, class Token>
-concept SpscLinearEndBody = (!::foundation::linear::HoldsNoLinearValue<Body>)
-                         && std::is_invocable_v<Body&&, End&> && ReachesNoSideToken<Body, Token>;
+concept SpscLinearEndBody =
+    ::foundation::core::LinearBody<Body> && std::is_invocable_v<Body&&, End&> && ReachesNoSideToken<Body, Token>;
 
 // A body of a frame door of one end that reaches the token of the side: the
 // refused twin of the door binds to it.
@@ -471,8 +468,7 @@ concept SpscReachesHeldSide =
 template <class Body, class End, class Proof>
 concept SpscHeldEndBody =
     std::is_nothrow_invocable_v<Body&&, End&> && SpscFrameValue<std::invoke_result_t<Body&&, End&>>
-    && !SpscReachesHeldSide<Body, Proof> && ::foundation::linear::HoldsNoLinearValue<Body>
-    && ::foundation::core::StoresNoBorrowOutside<Body>;
+    && !SpscReachesHeldSide<Body, Proof> && ::foundation::core::FrameGates<Body>;
 
 // A body of the door of a side that reaches a side of the proof through a
 // borrow: the refused twin of the door binds to it.
@@ -487,8 +483,7 @@ template <class Body, class FirstEnd, class SecondEnd, class FirstProof, class S
 concept SpscHeldEndsBody =
     std::is_nothrow_invocable_v<Body&&, FirstEnd&, SecondEnd&>
     && SpscFrameValue<std::invoke_result_t<Body&&, FirstEnd&, SecondEnd&>> && !SpscReachesHeldSide<Body, FirstProof>
-    && !SpscReachesHeldSide<Body, SecondProof> && ::foundation::linear::HoldsNoLinearValue<Body>
-    && ::foundation::core::StoresNoBorrowOutside<Body>;
+    && !SpscReachesHeldSide<Body, SecondProof> && ::foundation::core::FrameGates<Body>;
 
 // The body of the pair door of a held split: the rules of the body of two held
 // sides, with the pair in place of the two ends.
@@ -496,8 +491,7 @@ template <class Body, class Owner, class ProducerProof, class ConsumerProof>
 concept SpscHeldEndPairBody =
     std::is_nothrow_invocable_v<Body&&, SpscEndPair<Owner>&>
     && SpscFrameValue<std::invoke_result_t<Body&&, SpscEndPair<Owner>&>> && !SpscReachesHeldSide<Body, ProducerProof>
-    && !SpscReachesHeldSide<Body, ConsumerProof> && ::foundation::linear::HoldsNoLinearValue<Body>
-    && ::foundation::core::StoresNoBorrowOutside<Body>;
+    && !SpscReachesHeldSide<Body, ConsumerProof> && ::foundation::core::FrameGates<Body>;
 
 // A body of the pair door of a held split that reaches a side of either proof
 // through a borrow: the refused twin of the door binds to it.
@@ -933,15 +927,15 @@ void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& 
                    Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
     requires std::is_invocable_v<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&>
-              && (!::foundation::linear::HoldsNoLinearValue<Body>)
+              && ::foundation::core::LinearBody<Body>
 void with_ends(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                ConsumerToken<Owner, Brand>& consumer_token, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
-    requires std::is_invocable_v<Body&&, SpscEndPair<Owner>&> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+    requires std::is_invocable_v<Body&&, SpscEndPair<Owner>&> && ::foundation::core::LinearBody<Body>
 void with_end_pair(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                    ConsumerToken<Owner, Brand>& consumer_token, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
-    requires std::is_invocable_v<Body&&, Owner const&> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+    requires std::is_invocable_v<Body&&, Owner const&> && ::foundation::core::LinearBody<Body>
 void with_owner(SpscSplit<Owner, Brand> const& split, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A door with no token binds to these overloads, so the refusal gives its
@@ -1124,10 +1118,10 @@ public:
         "the result of the door of a side leaves the frame, so it holds no reference and no address: give a plain "
         "value");
     template <class Body>
-        requires std::is_invocable_v<Body&&, end_type&> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+        requires std::is_invocable_v<Body&&, end_type&> && ::foundation::core::LinearBody<Body>
     void with_end(Proof const& proof, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires std::is_invocable_v<Body&&, Owner const&> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+        requires std::is_invocable_v<Body&&, Owner const&> && ::foundation::core::LinearBody<Body>
     void with_owner(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 private:
@@ -1242,7 +1236,7 @@ public:
         delete("a body of the pair door of a held split reaches a side of its proofs through a borrow, so code in "
                "the body could open a second frame of that side: capture only what the body reads");
     template <class Body>
-        requires std::is_invocable_v<Body&&, SpscEndPair<Owner>&> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+        requires std::is_invocable_v<Body&&, SpscEndPair<Owner>&> && ::foundation::core::LinearBody<Body>
     void with_end_pair(typename Brand::producer_proof const& producer_proof,
                        typename Brand::consumer_proof const& consumer_proof,
                        Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -1255,7 +1249,7 @@ public:
         return producer_.with_owner(static_cast<Body&&>(body));
     }
     template <class Body>
-        requires std::is_invocable_v<Body&&, Owner const&> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+        requires std::is_invocable_v<Body&&, Owner const&> && ::foundation::core::LinearBody<Body>
     void with_owner(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 private:
