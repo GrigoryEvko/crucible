@@ -1490,9 +1490,7 @@ void report_forged_tag(const Finding& finding) {
                "a pointer to const bytes reads the bytes, a copy of bytes takes the pointer in the same expression, "
                "and %<foundation::core::mint_erased_address%> erases the type of an object with no pointer to bytes");
     }
-    inform(finding.spelling,
-           "a test of the copy itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region of "
-           "%<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 
 void register_closed_tags(const char* plugin_name) {

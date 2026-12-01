@@ -26,7 +26,7 @@ error plain src/forge.cpp:15 | this bit copy makes a 'foundation::core::OneOf
 error plain src/forge.cpp:18 | this bit copy makes a 'foundation::core::OneOf
 error plain include/fixy/Forge.h:27 | this bit copy makes a 'foundation::core::OneOf
 text plain | only a constructor of the sum writes it
-text plain | PROBE: reason
+text plain | a test of this refusal is a fixture that must not compile
 
 compile sentinel src/forge.cpp sentinel=include/fixy/Forge.h
 flag sentinel -freflection
