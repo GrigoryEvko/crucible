@@ -53,11 +53,11 @@
 //   • [batch-avg] flag → auto-batched percentiles are over batch means.
 //     Sub-5-ns ops can't be timed individually; the harness amortizes
 //     rdtsc cost over a batch and reports per-op means.
-//   • Variance > 5 % → throttling or migration; results invalid (CLAUDE.md
-//     §VIII "Measurement discipline").
+//   • Variance > 5 % → throttling or migration; run the bench again
+//     (CLAUDE.md section 3, "The hot path").
 //   • Cold-start tail in `max` → first call paged in libbpf's text + the
-//       BPF programs' .rodata; matches CLAUDE.md's "max from cold-start
-//       cache miss" note in §VIII.
+//       BPF programs' .rodata; matches the "max from cold-start cache miss"
+//       note of misc/GUIDE.md §VIII "Measurement discipline".
 //
 // What this bench does not measure:
 //   • End-to-end "from event to userspace counter" latency — that's

@@ -907,7 +907,7 @@ target_link_libraries(crucible PUBLIC crucible_cipher)
 # ║  Crucible hardening — 300+ compiler/linker/sanitizer flags       ║
 # ║                                                                   ║
 # ║  GCC 16:   200+ individual warnings + contracts + reflection     ║
-# ║            (only supported compiler — see CLAUDE.md, §I)          ║
+# ║            (only supported compiler — see misc/GUIDE.md, §I)      ║
 # ║  +         sanitizers, linker hardening, FORTIFY, library checks ║
 # ║                                                                   ║
 # ║  "Every nanosecond matters. Every byte is accounted for.         ║

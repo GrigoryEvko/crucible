@@ -112,7 +112,7 @@ int main() {
 
     // ── Architecture summary ──────────────────────────────────────
     //
-    // Single-target build per CLAUDE.md §VIII: one ISA per binary,
+    // Single-target build per misc/GUIDE.md §VIII: one ISA per binary,
     // chosen at -march= time.  Print compile-time + runtime caps
     // so readers know exactly which SIMD path was exercised.
 

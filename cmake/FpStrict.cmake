@@ -80,7 +80,7 @@
 #                                   down the flag-chain from
 #                                   stripping the discipline).
 #
-# Two flags from CLAUDE.md §V "NEVER" list are not in our SET but
+# Two flags from the "Never" list of misc/GUIDE.md §V are not in our SET but
 # are in the deny-lists of the rules no-ffast-math and fast-math-override
 # because they would break the floor if applied per-TU:
 #
