@@ -443,7 +443,11 @@ void test_cursor_at_the_end_aborts() {
     fixy::View<std::uint64_t> words = region.view<std::uint64_t>().expect("a page holds whole words");
     fixy::View<std::uint64_t> pair = words.window(0, 2).expect("two words fit");
     ::fixy::check::expect_dies(
-        test, [&pair] noexcept { static_cast<void>(*pair.end()); },
+        test,
+        [&pair] noexcept {
+            ::foundation::core::ViewCursor<std::uint64_t> const cursor{pair.end()};
+            static_cast<void>(*cursor);
+        },
         ::fixy::TextView{"foundation: fatal: a read through the end cursor of a View"});
     ::fixy::check::expect_dies(
         test,
@@ -477,7 +481,8 @@ void test_cursor_position() {
         ++position;
     }
     CRUCIBLE_FATAL_INVARIANT(position == 5 && cursor.remaining() == 0 && cursor == run.end());
-    CRUCIBLE_FATAL_INVARIANT(run.end().is_at_end() && run.end().remaining() == 0);
+    ::foundation::core::ViewCursor<std::uint64_t const> const at_end{run.end()};
+    CRUCIBLE_FATAL_INVARIANT(at_end.is_at_end() && at_end.remaining() == 0);
     fixy::View<std::uint64_t> const empty{};
     CRUCIBLE_FATAL_INVARIANT(empty.begin().is_at_end() && empty.begin().remaining() == 0);
 }

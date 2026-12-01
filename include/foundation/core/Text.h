@@ -208,9 +208,10 @@ public:
     [[nodiscard]] constexpr ViewCursor<char const> begin() const noexcept {
         return ViewCursor<char const>{detail::TextCursorDoor::key(), first_, first_ + size()};
     }
-    [[nodiscard]] constexpr ViewCursor<char const> end() const noexcept {
+    // The End of the loop: it gives no read and no step.
+    [[nodiscard]] constexpr ViewCursor<char const>::End end() const noexcept {
         char const* const last = first_ + size();
-        return ViewCursor<char const>{detail::TextCursorDoor::key(), last, last};
+        return detail::end_of_view_run_(detail::TextCursorDoor::key(), last);
     }
 
     // The count characters from offset, as an Option<TextView>, or no value
@@ -367,7 +368,7 @@ public:
     // holds.  A loop over a temporary binds it to a reference first, and a
     // cursor of an rvalue is refused.
     [[nodiscard]] constexpr ViewCursor<char const> begin() const& noexcept { return view().begin(); }
-    [[nodiscard]] constexpr ViewCursor<char const> end() const& noexcept { return view().end(); }
+    [[nodiscard]] constexpr ViewCursor<char const>::End end() const& noexcept { return view().end(); }
     void
     begin() const&& = delete("a cursor of a temporary FixedText points into an object that the full expression ends");
     void

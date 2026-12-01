@@ -222,44 +222,83 @@ public:
 }  // namespace detail
 
 template <class Element>
+class ViewCursor;
+
+namespace detail {
+
+// The End of the loop of a run that ends at end.  The key keeps this door to
+// the owners of a run, as for the constructor of a cursor.
+template <class Element>
+[[nodiscard]] constexpr typename ViewCursor<Element>::End end_of_view_run_(ViewCursorKey const& key,
+                                                                           Element* end) noexcept;
+
+}  // namespace detail
+
+template <class Element>
 class ViewCursor {
-    Element* at_ = nullptr;
-    Element* end_ = nullptr;
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    using Places = detail::CursorPlaces<ViewCursor, Element*>;
+
+public:
+    // The End of a loop over a run: it gives no read and no step.
+    using End = typename Places::End;
+
+private:
+    Places places_{nullptr, nullptr};
+
+    template <class Other>
+    friend constexpr typename ViewCursor<Other>::End detail::end_of_view_run_(detail::ViewCursorKey const& key,
+                                                                              Other* end) noexcept;
+
+    static constexpr char read_at_end_[] = "a read through the end cursor of a View";
+    static constexpr char step_at_end_[] = "a step past the end cursor of a View";
 
 public:
     // The cursor at at of a run that ends at end.  The caller is an owner of
     // the run in the base layer, which proves that at and end bound one run.
-    constexpr ViewCursor(detail::ViewCursorKey const&, Element* at, Element* end) noexcept : at_{at}, end_{end} {}
+    constexpr ViewCursor(detail::ViewCursorKey const&, Element* at, Element* end) noexcept : places_{at, end} {}
+
+    // The cursor at the end of a loop.
+    constexpr ViewCursor(End end) noexcept : places_{end} {}
 
     [[nodiscard]] constexpr Element& operator*() const noexcept {
-        if (at_ == end_) [[unlikely]] {
-            fatal("a read through the end cursor of a View");
-        }
-        return *at_;
+        return *places_.template at_for_read<read_at_end_>();
     }
 
     constexpr ViewCursor& operator++() noexcept {
-        if (at_ == end_) [[unlikely]] {
-            fatal("a step past the end cursor of a View");
-        }
-        ++at_;
+        places_.template step<step_at_end_>();
         return *this;
     }
 
     // True when the cursor is at the end of its run, where no element is.
     // The test reads the end of the cursor, so a holder of a cursor needs no
-    // end cursor of the run.
-    [[nodiscard]] constexpr bool is_at_end() const noexcept { return at_ == end_; }
+    // End of the run.
+    [[nodiscard]] constexpr bool is_at_end() const noexcept { return places_.is_at_end(); }
 
     // The count of the elements from the cursor to the end of its run.  A
     // cursor never leaves its run, so the count is never negative.  The count
     // of the run minus this count is the position of the cursor in the run.
-    [[nodiscard]] constexpr std::size_t remaining() const noexcept { return static_cast<std::size_t>(end_ - at_); }
+    [[nodiscard]] constexpr std::size_t remaining() const noexcept {
+        return static_cast<std::size_t>(places_.end() - places_.at());
+    }
 
     [[nodiscard]] friend constexpr bool operator==(ViewCursor const& left, ViewCursor const& right) noexcept {
-        return left.at_ == right.at_;
+        return left.places_ == right.places_;
+    }
+
+    // True when the cursor is at the end of its loop.  The compare reads no
+    // part of the End.
+    [[nodiscard]] friend constexpr bool operator==(ViewCursor const& cursor, End const& /*end*/) noexcept {
+        return cursor.places_.is_at_end();
     }
 };
+
+namespace detail {
+
+template <class Element>
+constexpr typename ViewCursor<Element>::End end_of_view_run_(ViewCursorKey const& /*key*/, Element* end) noexcept {
+    return ViewCursor<Element>::Places::end_at(end);
+}
+
+}  // namespace detail
 
 }  // namespace foundation::core

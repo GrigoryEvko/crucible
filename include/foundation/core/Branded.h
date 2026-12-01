@@ -347,7 +347,7 @@ public:
     [[nodiscard]] constexpr View<T> view() const noexcept { return run_; }
 
     [[nodiscard]] constexpr ViewCursor<T> begin() const noexcept { return view().begin(); }
-    [[nodiscard]] constexpr ViewCursor<T> end() const noexcept { return view().end(); }
+    [[nodiscard]] constexpr typename ViewCursor<T>::End end() const noexcept { return view().end(); }
 
     // The index raw of this view, or no value when raw is not below its
     // count.  One compare.

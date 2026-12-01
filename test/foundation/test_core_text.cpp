@@ -128,7 +128,11 @@ void test_enum_name_text_at_run_time() {
 void test_text_cursor_at_the_end_aborts(::fixy::TestRunnerCtx const& test) {
     TextView const pair{"ab"};
     ::fixy::check::expect_dies(
-        test, [&pair] noexcept { static_cast<void>(*pair.end()); },
+        test,
+        [&pair] noexcept {
+            ::foundation::core::ViewCursor<char const> const cursor{pair.end()};
+            static_cast<void>(*cursor);
+        },
         ::fixy::TextView{"foundation: fatal: a read through the end cursor of a View"});
     ::fixy::check::expect_dies(
         test,

@@ -1027,7 +1027,8 @@ public:
     {
         return self.read_run_().begin();
     }
-    [[nodiscard]] constexpr ViewCursor<T const> end(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept
+    [[nodiscard]] constexpr typename ViewCursor<T const>::End end(this Owner const& self
+                                                                  CRUCIBLE_LIFETIMEBOUND) noexcept
         requires(Verbs >= ReadVerbSet::view_and_loop)
     {
         return self.read_run_().end();

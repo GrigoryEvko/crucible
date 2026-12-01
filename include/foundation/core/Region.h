@@ -863,8 +863,9 @@ public:
     [[nodiscard]] constexpr ViewCursor<T> begin() const noexcept {
         return ViewCursor<T>{detail::ViewCursorDoor::key(), first_, first_ + size()};
     }
-    [[nodiscard]] constexpr ViewCursor<T> end() const noexcept {
-        return ViewCursor<T>{detail::ViewCursorDoor::key(), first_ + size(), first_ + size()};
+    // The End of the loop: it gives no read and no step.
+    [[nodiscard]] constexpr typename ViewCursor<T>::End end() const noexcept {
+        return detail::end_of_view_run_(detail::ViewCursorDoor::key(), first_ + size());
     }
 
     // The walk of the elements of this View, in order: the head of a chain of
@@ -1257,7 +1258,7 @@ public:
 
     // The cursor of `for (x : walk)`: the cursor of the View.
     [[nodiscard]] constexpr ViewCursor<T> begin_() const noexcept { return elements_.begin(); }
-    [[nodiscard]] constexpr ViewCursor<T> end_() const noexcept { return elements_.end(); }
+    [[nodiscard]] constexpr typename ViewCursor<T>::End end_() const noexcept { return elements_.end(); }
 };
 
 }  // namespace detail
@@ -1497,15 +1498,16 @@ public:
         T* const first = read_first_();
         return ViewCursor<T>{detail::ViewCursorDoor::key(), first, first + size()};
     }
-    [[nodiscard]] constexpr ViewCursor<T> end() & noexcept {
-        return ViewCursor<T>{detail::ViewCursorDoor::key(), first_ + size(), first_ + size()};
+    [[nodiscard]] constexpr typename ViewCursor<T>::End end() & noexcept {
+        return detail::end_of_view_run_(detail::ViewCursorDoor::key(), first_ + size());
     }
     [[nodiscard]] constexpr ViewCursor<T const> begin() const& noexcept {
         T const* const first = read_first_();
         return ViewCursor<T const>{detail::ViewCursorDoor::key(), first, first + size()};
     }
-    [[nodiscard]] constexpr ViewCursor<T const> end() const& noexcept {
-        return ViewCursor<T const>{detail::ViewCursorDoor::key(), first_ + size(), first_ + size()};
+    [[nodiscard]] constexpr typename ViewCursor<T const>::End end() const& noexcept {
+        T const* const last = first_ + size();
+        return detail::end_of_view_run_(detail::ViewCursorDoor::key(), last);
     }
 
     // The element at position, as an Option<Ref<T const, Brand>> with the
