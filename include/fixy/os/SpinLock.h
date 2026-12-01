@@ -652,6 +652,14 @@ public:
         requires CtxMayAcquire<Ctx, Strategy> && LockedStoringBody<Body, T>
     void with(Ctx const& ctx, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <typename Ctx, class Body>
+        requires LockedBorrowGivingBody<Body, T const>
+    void with(Ctx const& ctx,
+              Body&& body) const& = delete("the result of a body of a lock leaves the lock, so it holds "
+                                           "no reference and no address: give a plain value");
+    template <typename Ctx, class Body>
+        requires LockedLinearBody<Body, T const>
+    void with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Ctx, class Body>
         requires CtxMayAcquire<Ctx, Strategy> && LockedStoringBody<Body, T const>
     void with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

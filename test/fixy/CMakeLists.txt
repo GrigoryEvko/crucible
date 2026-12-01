@@ -8995,6 +8995,31 @@ fixy_neg_compile_test(neg_locked_read_with_no_guard
 fixy_neg_compile_test(neg_locked_body_gives_the_data_out
   "use of deleted function"
   "the result of a body of a lock leaves the lock, so it holds no reference and no address")
+# The read door of a const Locked and the door of a guard give each refused
+# body the reason of its twin: a result that holds a borrow, a linear value by
+# value, and a borrow that the body stores outside the lock.  The door of a
+# Locked gives the reason of the linear twin too.
+fixy_neg_compile_test(neg_locked_read_body_gives_the_data_out
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) const &"
+  "the result of a body of a lock leaves the lock, so it holds no reference and no address")
+fixy_neg_compile_test(neg_locked_read_body_holds_a_linear_value
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) const &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_locked_read_body_keeps_a_ref_of_the_data
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) const &"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_locked_body_holds_a_linear_value
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_locked_guard_body_gives_the_data_out
+  "use of deleted function .void fixy::spin::LockedGuard<Data, Lock>::with\\(Body&&\\) &"
+  "the result of a body of a lock leaves the lock, so it holds no reference and no address")
+fixy_neg_compile_test(neg_locked_guard_body_holds_a_linear_value
+  "use of deleted function .void fixy::spin::LockedGuard<Data, Lock>::with\\(Body&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_locked_guard_body_keeps_a_ref_of_the_data
+  "use of deleted function .void fixy::spin::LockedGuard<Data, Lock>::with\\(Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
 # A body of a Locked that keeps a Ref of the data in a capture binds to the
 # store twin: the Ref would name the data after the unlock.
 fixy_neg_compile_test(neg_locked_body_keeps_a_ref_of_the_data
