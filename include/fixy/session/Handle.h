@@ -1342,10 +1342,16 @@ public:
     // A pole of a channel takes no transport of the caller.  Its send takes
     // the context of the step, and the step writes through the write of the
     // pole table of its channel (fixy/session/Admission.h).
+    //
+    // The stop test passes the gates of a body (FrameGates of
+    // foundation/core/DoorGates.h) outside the disjunction, so the default
+    // no_write_stop states them too.  Each other stop passes WriteStop, which
+    // states the same gates, so the conjunct admits each stop that the
+    // disjunction admits.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Stop = detail::no_write_stop>
         requires(!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> != SlotForm::Token) && (!ChannelPole<Resource>)
-             && WriteTransport<Transport, Resource, T> && ::foundation::linear::HoldsNoLinearValue<Stop>
+             && WriteTransport<Transport, Resource, T> && ::foundation::core::FrameGates<Stop>
              && (std::is_same_v<Stop, detail::no_write_stop>
                  || (CallableTryWrite<Transport, Resource, T> && WriteStop<Stop>))
     [[nodiscard]] static constexpr auto

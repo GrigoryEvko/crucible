@@ -4,11 +4,11 @@
 // of a choice keeps a View of the words of the Resource in an Option that it
 // captures by reference, so the View outlives the step.  ReadTransport of
 // fixy/session/Transport.h refuses the read, because the read stores a
-// borrow outside the call (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h).
+// borrow outside the call (StoresNoBorrowOutside under FrameGates of
+// foundation/core/DoorGates.h).
 //
-// Expected diagnostic: no branch of the handle takes the read, and the note
-// names StoresNoBorrowOutside of the read.
+// Expected diagnostic: no branch of the handle takes the read, and the notes
+// name StoresNoBorrowOutside under FrameGates of the read.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>

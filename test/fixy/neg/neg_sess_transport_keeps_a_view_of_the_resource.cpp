@@ -4,11 +4,11 @@
 // a View of the words of the Resource in an Option that it captures by
 // reference, so the View outlives the step.  WriteTransport of
 // fixy/session/Transport.h refuses the write, because the write stores a
-// borrow outside the call (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h).
+// borrow outside the call (StoresNoBorrowOutside under FrameGates of
+// foundation/core/DoorGates.h).
 //
-// Expected diagnostic: no send of the handle takes the write, and the note
-// names StoresNoBorrowOutside of the write.
+// Expected diagnostic: no send of the handle takes the write, and the notes
+// name StoresNoBorrowOutside under FrameGates of the write.
 
 #include <fixy/Core.h>
 #include <fixy/session/Entry.h>

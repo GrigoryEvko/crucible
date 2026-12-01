@@ -4,10 +4,10 @@
 // keeps a View of the words of the Resource in an Option that it captures by
 // reference, so the View outlives the step.  The send of the crash session
 // refuses the write, because the write stores a borrow outside the call
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+// (StoresNoBorrowOutside under FrameGates of foundation/core/DoorGates.h).
 //
 // Expected diagnostic: no send of the crash handle takes the write, and the
-// note names StoresNoBorrowOutside of the write.
+// notes name StoresNoBorrowOutside under FrameGates of the write.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>

@@ -2,10 +2,11 @@
 //
 // A send calls its transport again while it waits for room, and a call is no
 // consume.  A transport that holds a linear end by move would end it with no
-// consume, so WriteTransport of fixy/session/Transport.h refuses it.
+// consume, so WriteTransport of fixy/session/Transport.h refuses it through
+// the gates of a body (FrameGates of foundation/core/DoorGates.h).
 //
 // Expected diagnostic: no send of the handle takes the transport, and the
-// note names HoldsNoLinearValue of the transport.
+// notes name HoldsNoLinearValue under FrameGates of the transport.
 
 #include <fixy/session/Entry.h>
 #include <fixy/session/Handle.h>
