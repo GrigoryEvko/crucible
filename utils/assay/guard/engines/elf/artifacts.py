@@ -220,7 +220,7 @@ ACTIONS = {
         "Compile each object of the tree with the flag of cmake/CodeFlags.cmake.  A file of the toolchain needs a "
         "toolchain whose target libraries the compiler builds with the protection (utils/assay/setup/gcc.py)"
     ),
-    MACHINE: "Build the tree for x86_64 or aarch64 (CLAUDE.md section XIV)",
+    MACHINE: "Build the tree for x86_64 or aarch64 (misc/GUIDE.md section XIV)",
 }
 
 

@@ -2,7 +2,7 @@
 no line directive, no static_cast from a pointer to void to a pointer of a type that is no byte type.
 
 Seven kinds
-    vector-reserve  CLAUDE.md section IV bans `std::vector::reserve`.  The
+    vector-reserve  misc/GUIDE.md section IV bans `std::vector::reserve`.  The
                     kind reads each call with a member access named `reserve`
                     as its callee: `v.reserve(n)`, `p->reserve(n)`,
                     `v.Base::reserve(n)` and `v.template reserve<T>(n)`.  It
@@ -34,7 +34,7 @@ Seven kinds
                     and vessel/, less the kernel dump of
                     include/crucible/perf/bpf/.
     reinterpret-cast
-                    CLAUDE.md section III bans `reinterpret_cast`.  Use
+                    misc/GUIDE.md section III bans `reinterpret_cast`.  Use
                     `std::bit_cast` with the limits of section IV for a copy
                     of the bits of a value, and `std::start_lifetime_as` for
                     the objects of an arena.  The tree of a cast does not
@@ -386,7 +386,7 @@ PREPROCESSOR_ARMS = ("preproc_if", "preproc_ifdef", "preproc_else", "preproc_eli
 # The largest number of type aliases that the rule reads for one type.
 MAX_ALIAS_DEPTH = 16
 RESERVE_MESSAGE = (
-    "`{entity}` calls reserve on a std container, which CLAUDE.md section IV bans: {why}.  Use "
+    "`{entity}` calls reserve on a std container, which misc/GUIDE.md section IV bans: {why}.  Use "
     "std::inplace_vector, a sized constructor, or arena storage"
 )
 START_MESSAGE = (
@@ -398,7 +398,7 @@ STREAM_MESSAGE = (
     "door.  Use fixy::fs::mint_file or fixy::fs::mint_file_at"
 )
 CAST_MESSAGE = (
-    "`{entity}` spells the keyword reinterpret_cast, which CLAUDE.md section III bans.  Use std::bit_cast with "
+    "`{entity}` spells the keyword reinterpret_cast, which misc/GUIDE.md section III bans.  Use std::bit_cast with "
     "the limits of section IV, or std::start_lifetime_as for the objects of an arena.  No ledger row admits a cast"
 )
 CONST_CAST_MESSAGE = (

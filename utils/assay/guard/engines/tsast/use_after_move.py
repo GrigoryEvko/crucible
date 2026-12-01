@@ -189,7 +189,7 @@ COPY_CAPTURE = "a copy capture"
 LATE_READ = "a read through a capture by reference"
 ADVICE = (
     "Use the value before the move, or give it a new value first.  A test that reads a moved-from object on purpose "
-    "goes into PROBE_FILES of the rule, with its probe (CLAUDE.md section XVI)"
+    "goes into PROBE_FILES of the rule, with its probe (misc/GUIDE.md section XVI)"
 )
 MACRO_ADVICE = (
     "Each use of the macro hides a move from the walk of use-after-move.  Move the value where the code uses the macro"

@@ -11,7 +11,7 @@ Rule no-unity-pch
     includes.  A unity build puts some source files into one translation
     unit.  A precompiled header puts the headers of the header file into each
     unit that uses it.  Each one changes what a walk sees, and it can change a
-    result.  CLAUDE.md §XV states the rule.  The rule gives:
+    result.  misc/GUIDE.md §XV states the rule.  The rule gives:
       `unity-source`  a row of the compile database that compiles a unity
                       source of CMake: a file unity_<N>_cxx.cxx or
                       unity_<N>_c.c, or a file in a Unity directory of
@@ -39,8 +39,8 @@ Rule no-unity-pch
     the variable.  The rule has no ledger, and each finding is an error.
 
 Rule no-ffast-math
-    CLAUDE.md §V bans the fast-math family, because each option breaks one of
-    the numerical invariants of replay: `-ffast-math`,
+    misc/GUIDE.md §V bans the fast-math family, because each option breaks one
+    of the numerical invariants of replay: `-ffast-math`,
     `-funsafe-math-optimizations`, `-fassociative-math`, `-freciprocal-math`,
     `-fno-signed-zeros`, `-ffinite-math-only`, `-ffp-contract=fast` and
     `-Ofast`.  The floor is the INTERFACE library crucible_fp_strict

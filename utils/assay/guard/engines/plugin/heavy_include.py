@@ -4,8 +4,8 @@ Rule
     Each translation unit that includes a header compiles each header that it
     includes again.  A standard header such as <chrono> or <thread> costs up
     to 1 s of front-end time alone.  Then one include of it in a base header
-    costs that time in each file of the tree.  CLAUDE.md section XV, "Compile
-    time", rule 4 states the rule: a builtin before a header.
+    costs that time in each file of the tree.  misc/GUIDE.md section XV,
+    "Compile time", rule 4 states the rule: a builtin before a header.
 
     A library header is a header that is not a file of the source root.  The
     heavy and light rows of the rule table utils/rule-table.txt give the cost

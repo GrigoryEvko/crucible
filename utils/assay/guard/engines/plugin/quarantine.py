@@ -30,7 +30,7 @@ Key
     removes the findings of a directory.
 
 Opt-out regions
-    A finding in an opt-out region has the kind opted-out (CLAUDE.md section
+    A finding in an opt-out region has the kind opted-out (misc/GUIDE.md section
     XXII, R7).  A line of the kind region gives the file, the first line and
     the reason of each region of a unit.  The plugin refuses a region that
     opens in a different region, and a region that a different file closes.
@@ -209,9 +209,9 @@ LEDGER_COMMENT = (
     "#   the findings that those regions cover.  A region that covers more, and a new region, fail the\n"
     "#   rule until\n"
     "#       python3 utils/bin/guard write --rule quarantine --build-dir build --admit\n"
-    "#   writes the new count.  Use --admit only for a region of a reason class of CLAUDE.md section\n"
-    "#   XXII, and give the reason in the commit.  Only a region that a build compiles, or that the\n"
-    "#   census of a fixture holds, has a row.\n"
+    "#   writes the new count.  Use --admit only for a region of a reason class of misc/GUIDE.md\n"
+    "#   section XXII, and give the reason in the commit.  Only a region that a build compiles, or\n"
+    "#   that the census of a fixture holds, has a row.\n"
     "#\n"
     "# THE KINDS OF A PROBE\n"
     "#   DIRECTORY | KIND | COUNT | - | REASON\n"

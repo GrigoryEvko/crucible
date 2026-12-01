@@ -4,7 +4,7 @@ Rule
     The quarantine plugin of utils/tools/quarantine/ gives a finding of the
     kind contract-specifier for each `pre` and each `post` specifier on a
     declaration of a file in the source root, in each build and each mode
-    (contract.cpp, and CLAUDE.md section XII, the contract rule).  The rule
+    (contract.cpp, and misc/GUIDE.md section XII, the contract rule).  The rule
     reads those finding lines in the sections of the objects of the target
     all of one build (assay.guard.engines.plugin.runner, the sections).  The
     same line from two objects counts one time.  The entity of a finding is
@@ -26,7 +26,7 @@ from assay.core import report as check_report
 from assay.guard.engines.plugin import runner
 
 RULE = "contract-specifier"
-# The statement that replaces each specifier (CLAUDE.md section XII).
+# The statement that replaces each specifier (misc/GUIDE.md section XII).
 MACROS = {"pre": "CRUCIBLE_PRE(condition)", "post": "CRUCIBLE_POST(result, condition)"}
 
 
@@ -49,7 +49,7 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
                 RULE,
                 f"a `{item.entity}` contract specifier on a declaration.  Write {macro} as a statement of the body.  "
                 f"GCC 16 does not keep the contract specifier of a template in a header unit or in a precompiled header, "
-                f"and a constant evaluation can ignore the specifier (CLAUDE.md section XII)",
+                f"and a constant evaluation can ignore the specifier (misc/GUIDE.md section XII)",
                 item.kind,
                 item.entity,
             )

@@ -15,7 +15,7 @@ Rule
                     mint-unconstrained   a template with no constraint
                     mint-unfit-context   a mint that takes a context first,
                                          and no constraint names that context
-      the floor   the HS14 floor of CLAUDE.md section XVIII: each mint has a
+      the floor   the HS14 floor of misc/GUIDE.md section XVIII: each mint has a
                   minimum of HS14_FLOOR negative-compile fixtures.  Each
                   fixture is a mismatch that the constraint of the mint
                   refuses.  The rule counts the fixtures of the layer of each
@@ -64,7 +64,7 @@ from assay.loop.derive import mint_inventory
 from assay.readers import sections as plugin_sections
 
 RULE = declarations.MINT_RULE
-# The action for each kind of finding of the axes (CLAUDE.md section XXI).
+# The action for each kind of finding of the axes (misc/GUIDE.md section XXI).
 ACTIONS = {
     "mint-not-nodiscard": "has no [[nodiscard]].  Give it [[nodiscard]]",
     "mint-not-noexcept": "is not noexcept.  Give it noexcept",
@@ -101,7 +101,7 @@ def axis_findings(context: runner.PluginContext) -> list[check_report.Finding]:
                 path,
                 line,
                 RULE,
-                f"the mint {item.entity} {action} (CLAUDE.md section XXI)",
+                f"the mint {item.entity} {action} (misc/GUIDE.md section XXI)",
                 item.kind,
                 item.entity,
             )

@@ -62,7 +62,7 @@ LEDGER = "ledger"
 TABLE = ruletable.TABLE.relative_to(REPO_ROOT)
 ACTION = (
     "A ledger verdict is a property of one machine, and it must not get to the hashing path.  Move the consumer off "
-    "the hashing path, or give the verdict to the code above it (CLAUDE.md section II, DetSafe)"
+    "the hashing path, or give the verdict to the code above it (misc/GUIDE.md section II, DetSafe)"
 )
 
 

@@ -1,7 +1,7 @@
 """fast-math-override — no function turns on a fast-math option that the command line of its unit does not turn on.
 
 Rule
-    CLAUDE.md section V bans the fast-math family, because each option breaks
+    misc/GUIDE.md section V bans the fast-math family, because each option breaks
     one of the numerical invariants of replay.  It also bans each option that
     cancels a flag of the floor of cmake/FpStrict.cmake, because GCC uses the
     last of two contrary options.  An optimize attribute and a GCC optimize
@@ -42,7 +42,7 @@ from assay.readers import sections as plugin_sections
 RULE = "fast-math-override"
 ACTION = (
     "Keep the FP floor of cmake/FpStrict.cmake: remove the option from the optimize attribute or the GCC optimize "
-    "pragma (CLAUDE.md section V)"
+    "pragma (misc/GUIDE.md section V)"
 )
 
 

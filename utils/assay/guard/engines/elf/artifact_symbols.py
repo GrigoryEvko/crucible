@@ -2,7 +2,7 @@
 
 Two properties
     -fno-exceptions and -fno-rtti are not in this build, and the opt-out
-    table of section III of CLAUDE.md tells why.  The properties of the two
+    table of section III of misc/GUIDE.md tells why.  The properties of the two
     flags hold all the same, and the artifact is the guarantee.  The rule
     reads each static library of the root CMakeLists.txt
     (assay.guard.engines.elf.runner, the build), and it refuses:

@@ -6,7 +6,7 @@ Specifier
     GCC 16 does not keep the `pre` or `post` specifier of a template in a
     header unit or in a precompiled header.  A constant evaluation can ignore
     the specifier.  The quarantine plugin of utils/tools/quarantine/ refuses
-    each specifier in each build (CLAUDE.md section XII, "The contract rule").
+    each specifier in each build (misc/GUIDE.md section XII, "The contract rule").
 
     This rule is the second line of that rule.  The plugin sees only what a
     compile sees.  The kit does not preprocess.  This rule then reads each arm
@@ -266,7 +266,7 @@ def findings(context: TsastContext) -> list[check_report.Finding]:
                     node.line,
                     RULE,
                     f"a P2900 `{kind}` specifier is not permitted in this tree: "
-                    f"{REPLACEMENT.get(kind, REPLACEMENT['pre'])} (CLAUDE.md section XII, the contract rule)",
+                    f"{REPLACEMENT.get(kind, REPLACEMENT['pre'])} (misc/GUIDE.md section XII, the contract rule)",
                     SPECIFIER_KIND,
                 )
             )

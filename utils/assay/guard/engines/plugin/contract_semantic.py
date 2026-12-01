@@ -38,7 +38,7 @@ from assay.readers import sections as plugin_sections
 RULE = "contract-semantic"
 ACTION = (
     "Give a target the ignore semantic with crucible_contract_ignore_target() of cmake/ContractSemantic.cmake, or "
-    "give a source file the COMPILE_OPTIONS property CRUCIBLE_CONTRACT_IGNORE_OPTIONS (CLAUDE.md section XII)"
+    "give a source file the COMPILE_OPTIONS property CRUCIBLE_CONTRACT_IGNORE_OPTIONS (misc/GUIDE.md section XII)"
 )
 
 
