@@ -216,15 +216,17 @@ class AdmissionController : public ::foundation::Pinned<AdmissionController<MaxC
                                                      ResourcePressurePpm observed, ResourceLimitPpm threshold,
                                                      std::uint32_t retry_after_ms) noexcept {
         const std::uint64_t sequence = sequence_.fetch_add_acq_rel(1) + 1u;
-        return mint_admission_decision(AdmissionDecision{
-            .kind = kind,
-            .socket = socket,
-            .limiting_resource = resource,
-            .observed_ppm = observed,
-            .threshold_ppm = threshold,
-            .retry_after_ms = retry_after_ms,
-            .sequence = sequence,
-        });
+        return ::fixy::retag<declared::Admission>(
+            ::fixy::mint_tagged<::fixy::tags::source::AdmissionDecision>(AdmissionDecision{
+                .kind = kind,
+                .socket = socket,
+                .limiting_resource = resource,
+                .observed_ppm = observed,
+                .threshold_ppm = threshold,
+                .retry_after_ms = retry_after_ms,
+                .sequence = sequence,
+            }),
+            detail::AdmissionKey{});
     }
 
 public:

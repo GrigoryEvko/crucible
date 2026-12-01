@@ -1,6 +1,6 @@
 // An admission decision crosses a runtime boundary only as a declared
-// decision, and mint_admission_decision is the one door to that type.  A
-// raw decision does not convert.
+// decision, and only a controller of admissions makes one.  A raw decision
+// does not convert.
 
 #include <crucible/cntp/Backpressure.h>
 

@@ -242,7 +242,9 @@ int main() {
                   && std::is_trivially_destructible_v<cntp::ResourcePressure>);
     static_assert(std::is_trivially_copy_constructible_v<cntp::AdmissionDecision>
                   && std::is_trivially_destructible_v<cntp::AdmissionDecision>);
-    static_assert(std::same_as<cntp::DeclaredAdmissionDecision::tag_type, src::AdmissionDecision>);
+    static_assert(std::same_as<cntp::DeclaredAdmissionDecision::tag_type, cntp::declared::Admission>);
+    static_assert(std::same_as<cntp::declared::Admission::earned_from, src::AdmissionDecision>);
+    static_assert(::fixy::KeyedTag<cntp::declared::Admission>);
     // The kind of a pressure or a limit is set only by its mint.
     static_assert(!std::is_constructible_v<cntp::ResourcePressure, fe::ResourceKind, cntp::ResourcePressurePpm>);
     static_assert(!std::is_constructible_v<cntp::ResourceLimit, fe::ResourceKind, cntp::ResourceLimitPpm>);

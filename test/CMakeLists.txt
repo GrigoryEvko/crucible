@@ -3384,7 +3384,11 @@ crucible_neg_compile_test(neg_mtls_raw_config_connect
 # the call that fails and the reason, so a fixture that fails for another
 # reason does not pass.
 #   * neg_backpressure_raw_admission_decision: a decision crosses a
-#     boundary only through its mint.
+#     boundary only through a controller.
+#   * neg_backpressure_foreign_tag: a decision under the public source tag
+#     is no declared decision.
+#   * neg_backpressure_key_outside_controller: only a controller writes the
+#     key of the tag of a decision.
 #   * neg_backpressure_invalid_resource_kind: a pressure names a resource
 #     from the catalog.
 #   * neg_backpressure_raw_pressure_kind: no constructor names the resource
@@ -3397,7 +3401,13 @@ crucible_neg_compile_test(neg_mtls_raw_config_connect
 #     for an admission.
 crucible_neg_compile_test(neg_backpressure_raw_admission_decision
   "conversion from .const crucible::cntp::AdmissionDecision. to non-scalar type .crucible::cntp::DeclaredAdmissionDecision."
-  "fixy::Tagged<crucible::cntp::AdmissionDecision, fixy::tags::source::AdmissionDecision>")
+  "fixy::Tagged<crucible::cntp::AdmissionDecision, crucible::cntp::declared::Admission>")
+crucible_neg_compile_test(neg_backpressure_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::AdmissionDecision>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cntp::declared::Admission>. requested")
+crucible_neg_compile_test(neg_backpressure_key_outside_controller
+  ".constexpr crucible::cntp::detail::AdmissionKey::AdmissionKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_backpressure_invalid_resource_kind
   "no matching function for call to .mint_resource_pressure<bogus>\\(int\\)."
   "required for the satisfaction of .IsResourceKind<Kind>. \\[with Kind = \\(foundation::effects::ResourceKind\\)255\\]")

@@ -6,6 +6,7 @@
 #include <fixy/Tagged.h>
 #include <foundation/effects/Resources.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -149,7 +150,44 @@ struct AdmissionDecision {
     std::uint64_t sequence = 0;
 };
 
-using DeclaredAdmissionDecision = ::fixy::Tagged<AdmissionDecision, ::fixy::tags::source::AdmissionDecision>;
+template <std::size_t MaxConnections, std::size_t MaxResourceLimits>
+class AdmissionController;
+
+namespace detail {
+
+// The key of the tag of a declared decision.  It has no public constructor,
+// no copy and no move, and its one friend is the controller of admissions
+// (crucible/cntp/BackpressureRuntime.h).  So only a controller writes it, as a
+// prvalue at the keyed retag of a decision that it made.
+class AdmissionKey {
+    constexpr AdmissionKey() noexcept = default;
+    template <std::size_t MaxConnections, std::size_t MaxResourceLimits>
+    friend class crucible::cntp::AdmissionController;
+
+public:
+    AdmissionKey(AdmissionKey const&) = delete("only a controller of admissions writes the key, at the retag");
+    AdmissionKey(AdmissionKey&&) = delete("only a controller of admissions writes the key, at the retag");
+    AdmissionKey& operator=(AdmissionKey const&) = delete("a key holds no value to assign");
+    AdmissionKey& operator=(AdmissionKey&&) = delete("a key holds no value to assign");
+    ~AdmissionKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a decision that a controller of admissions made: a keyed tag
+// (fixy/Tagged.h), earned from the source tag of a decision.  A raw decision
+// crosses a runtime boundary only through a controller, so no other file tags
+// a decision that no controller made.
+struct Admission {
+    using retag_key = detail::AdmissionKey;
+    using earned_from = ::fixy::tags::source::AdmissionDecision;
+};
+
+}  // namespace declared
+
+using DeclaredAdmissionDecision = ::fixy::Tagged<AdmissionDecision, declared::Admission>;
 
 namespace detail::backpressure {
 
@@ -204,12 +242,6 @@ mint_resource_limit(std::uint32_t reject_at_or_above_ppm) noexcept {
         return ::fixy::err(BackpressureError::InvalidResourceLimit);
     }
     return ResourceDoor::limit(Kind, ::fixy::mint_refined<resource_limit_ppm>(reject_at_or_above_ppm));
-}
-
-// The one door from a raw decision to one that may cross a runtime
-// boundary.  AdmissionController is its caller.
-[[nodiscard]] constexpr DeclaredAdmissionDecision mint_admission_decision(AdmissionDecision decision) noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::AdmissionDecision>(decision);
 }
 
 [[nodiscard]] constexpr bool resource_pressure_exceeds(ResourcePressure pressure, ResourceLimit limit) noexcept {
