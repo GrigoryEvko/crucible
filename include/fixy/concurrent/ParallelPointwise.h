@@ -141,14 +141,13 @@ template <class... Inputs, class T, std::size_t Rank>
         .read_bytes = read, .write_bytes = ::foundation::core::saturating_mul(count, sizeof(T)), .item_count = count};
 }
 
-}  // namespace detail
-
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 // The body of the two forms below.  launch runs the shards: it takes the
 // budget, the region of the shards, the body of a shard and the inputs, and it
 // calls mint_parallel_for, or the door of a test with the options of the
-// threads.
+// threads.  It is a part of the two forms and no door, so it stands in the
+// namespace detail, and no caller outside the base names it.
 template <spawn::BodyCoupling Coupling, std::size_t Shards, class Launch, class T, std::size_t Rank, class Brand,
           class Op, class... Inputs>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ShapeMismatch>
@@ -228,6 +227,12 @@ write_pointwise_in_parallel_body_(Launch const& launch, ::foundation::core::Stri
     }
 }
 
+}  // namespace CRUCIBLE_SIMD_TARGET
+
+}  // namespace detail
+
+inline namespace CRUCIBLE_SIMD_TARGET {
+
 // Writes op(input...) into the element of out at each index, by the split,
 // with the bits of write_pointwise.  It gives ShapeMismatch, and writes
 // nothing, when the sizes of an input differ from the sizes of out.
@@ -245,7 +250,7 @@ write_pointwise_in_parallel(Ctx const& ctx, ::foundation::core::StridedViewMut<T
         return spawn::mint_parallel_for<Coupling, Shards>(ctx, budget, std::move(region), spawn::reads(reads...),
                                                           std::move(body));
     };
-    return write_pointwise_in_parallel_body_<Coupling, Shards>(launch, out, op, inputs...);
+    return detail::write_pointwise_in_parallel_body_<Coupling, Shards>(launch, out, op, inputs...);
 }
 
 // write_pointwise_in_parallel with the options of the threads of the shards,
@@ -270,7 +275,7 @@ write_pointwise_in_parallel_with_thread_options(Ctx const& ctx, TestCtx const& t
         return spawn::mint_parallel_for_with_thread_options<Coupling, Shards>(
             ctx, test, budget, std::move(region), spawn::reads(reads...), std::move(body), options);
     };
-    return write_pointwise_in_parallel_body_<Coupling, Shards>(launch, out, op, inputs...);
+    return detail::write_pointwise_in_parallel_body_<Coupling, Shards>(launch, out, op, inputs...);
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET
