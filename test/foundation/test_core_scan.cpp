@@ -676,10 +676,51 @@ void test_shifted_input_gives_partial_overlap() {
     }
 }
 
+// Where the input and the output of a scan lie in one run.
+struct ScanWindows {
+    std::size_t in_start = 0;
+    std::size_t out_start = 0;
+    std::size_t count = 0;
+};
+
+// The inclusive sum scan of the input window of run into its output window.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ScanError>
+scan_windows(HeapArray<float>& run, ScanWindows windows) noexcept {
+    auto [result, back] = ::foundation::core::with_mut(std::move(run), [windows](auto whole) noexcept {
+        View<float const> const in =
+            View<float const>{whole.view()}.window(windows.in_start, windows.count).expect("the input fits the run");
+        auto [low, rest] = ::foundation::core::split_at(std::move(whole), windows.out_start).expect("the cut fits");
+        auto [out, high] = ::foundation::core::split_at(std::move(rest), windows.count).expect("the cut fits");
+        static_cast<void>(low.size() + high.size());
+        return ::foundation::core::scan_inclusive_sums(in, std::move(out));
+    });
+    run = std::move(back);
+    return result;
+}
+
+// The edges of the test of a partial overlap, with an output of count
+// elements from count: an input at a shift of 1 and of count - 1 elements in
+// each direction is refused.  An input that is the output, an input that
+// touches the output at one end and runs of no element are scanned.
+void test_overlap_edges_of_a_scan() {
+    constexpr std::size_t kCount = 37;
+    HeapArray<float> run = draw_floats(3 * kCount, 0x5CA4000Au);
+    for (std::size_t const in_start : ::fixy::FixedArray<std::size_t, 4>{1, kCount - 1, kCount + 1, 2 * kCount - 1}) {
+        CRUCIBLE_TEST_ASSERT(kTest, is_partial_overlap(scan_windows(
+                                        run, ScanWindows{.in_start = in_start, .out_start = kCount, .count = kCount})));
+    }
+    for (std::size_t const in_start : ::fixy::FixedArray<std::size_t, 3>{0, kCount, 2 * kCount}) {
+        CRUCIBLE_TEST_ASSERT(
+            kTest, scan_windows(run, ScanWindows{.in_start = in_start, .out_start = kCount, .count = kCount}).is_ok());
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, scan_windows(run, ScanWindows{.in_start = 3, .out_start = 5, .count = 0}).is_ok());
+}
+
 }  // namespace
 
 int main() {
     test_shifted_input_gives_partial_overlap();
+    test_overlap_edges_of_a_scan();
     test_sum_scans_agree_with_the_naive_fold();
     test_sum_scan_lanes_agree_with_the_recursion();
     test_sum_scan_lanes_keep_the_sign_of_zero();

@@ -229,13 +229,17 @@ constexpr void scan_run_(T const* in, T* out, std::size_t count, T const* carry,
 // in[a] before it writes out[a], so the run of the output is a permitted
 // input.  An input at a shift can name an element that the scan wrote, so
 // each other share gives PartialOverlap.  The caller gives the runs, so the
-// check runs one time for each call.  Complexity: O(1) at run time, and
-// O(n) in a constant evaluation (classify_overlap of foundation/core/Region.h).
+// check runs one time for each call.  The runs hold one count, so the share
+// is the test of two runs of one count of foundation/core/Reduce.h
+// (is_partial_overlap_).  Complexity: O(1) at run time, and O(n) in a
+// constant evaluation.
 template <class T, std::size_t InExtent, std::size_t OutExtent>
 [[nodiscard]] constexpr Result<Unit, ScanError> check_scan_runs_(View<T const, InExtent> in,
                                                                  View<T const, OutExtent> out) noexcept {
     if (in.size() != out.size()) return err(ScanError::LengthMismatch);
-    if (classify_overlap(in, out) == RunOverlap::Shared) return err(ScanError::PartialOverlap);
+    if (is_partial_overlap_(first_of_(BaseLayerRead{}, in), first_of_(BaseLayerRead{}, out), in.size())) {
+        return err(ScanError::PartialOverlap);
+    }
     return Unit{};
 }
 

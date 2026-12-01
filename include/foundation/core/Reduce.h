@@ -484,13 +484,25 @@ template <class T>
 // addresses as integers, as
 // ByteRange of Region.h reads them, so two runs of different objects make no
 // undefined compare of pointers.  The door of a View bounds its bytes by
-// __PTRDIFF_MAX__, so 2 * b does not wrap.  Complexity: O(1).
+// __PTRDIFF_MAX__, so 2 * b does not wrap.  A constant evaluation reads no
+// address as a word, so it compares the first address of each run with the
+// address of each other element of the other run, as classify_overlap does.
+// Complexity: O(1) at run time, and O(count) in a constant evaluation.
 template <class T>
-[[nodiscard]] bool is_partial_overlap_(T const* run, T const* sums, std::size_t count) noexcept {
-    std::uintptr_t const bytes = count * sizeof(T);
-    std::uintptr_t const reach =
-        __builtin_bit_cast(std::uintptr_t, run) - __builtin_bit_cast(std::uintptr_t, sums) + (bytes - 1);
-    return count != 0 && reach < 2 * bytes - 1 && reach != bytes - 1;
+[[nodiscard]] constexpr bool is_partial_overlap_(T const* run, T const* sums, std::size_t count) noexcept {
+    if consteval {
+        // Each compared address is an element of its run, so no compare
+        // meets the address one past the end of an object.
+        for (std::size_t position = 1; position < count; ++position) {
+            if (run + position == sums || sums + position == run) return true;
+        }
+        return false;
+    } else {
+        std::uintptr_t const bytes = count * sizeof(T);
+        std::uintptr_t const reach =
+            __builtin_bit_cast(std::uintptr_t, run) - __builtin_bit_cast(std::uintptr_t, sums) + (bytes - 1);
+        return count != 0 && reach < 2 * bytes - 1 && reach != bytes - 1;
+    }
 }
 
 }  // namespace detail

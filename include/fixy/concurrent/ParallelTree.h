@@ -86,9 +86,9 @@
 //   than the brand of the output names the run of another frame (the alias
 //   proof of foundation/core/Frame.h), so its type proves that the runs do
 //   not overlap, and the form makes no test.  A View has no brand and proves
-//   nothing.  So for a View the form asks classify_overlap of
-//   foundation/core/Region.h one time, on the calling thread, before a shard
-//   starts.  The input can be the run of the output, because each shard then
+//   nothing.  So for a View the form asks the test of two runs of one count
+//   of foundation/core/Reduce.h (is_partial_overlap_) one time, on the calling
+//   thread, before a shard starts.  The input can be the run of the output, because each shard then
 //   reads only the elements that it writes, and each other share gives
 //   PartialOverlap, as the serial scan gives.  The segmented sum reads the
 //   elements of each segment of its shard, which can lie in the sums of
@@ -351,8 +351,9 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
                                               std::move(carries)};
     }
     if constexpr (!::foundation::core::DisjointInput<In, OutBrand>) {
-        if (::foundation::core::classify_overlap(in, out.view()) == ::foundation::core::RunOverlap::Shared)
-            [[unlikely]] {
+        using ::foundation::core::detail::BaseLayerRead;
+        if (::foundation::core::detail::is_partial_overlap_(
+                first_of_(BaseLayerRead{}, in), first_of_(BaseLayerRead{}, out.view()), in.size())) [[unlikely]] {
             return TreeScanParts<T, Whole, Brand>{
                 ::foundation::core::err(::foundation::core::ScanError::PartialOverlap), std::move(carries)};
         }
