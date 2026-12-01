@@ -5167,6 +5167,11 @@ foundation_neg_compile_test(neg_core_index_door_key_forged
 foundation_neg_compile_test(neg_core_index_static_past_count
   "could not convert .foundation::core::index<4>\\(\\). from .foundation::core::StaticIndex<4>. to .foundation::core::Index<4>."
   "In function .foundation::core::Index<4> past_the_end\\(\\).")
+# A drop of a cyclic index with no live position gives a refusal, so a call
+# that does not read the result does not compile.
+foundation_neg_compile_test(neg_core_cyclic_index_drop_unread
+  "ignoring return value of .constexpr foundation::core::Result<foundation::core::Unit, foundation::core::NoLivePosition> foundation::core::CyclicIndex<Count>::drop\\(\\) \\[with long unsigned int Count = 4\\]., declared with attribute .nodiscard."
+  "neg_core_cyclic_index_drop_unread\\.cpp:9:")
 # The road of the walk of the keys of a bit set gives an Index with no check,
 # so only the cursor of that walk reaches it.
 foundation_neg_compile_test(neg_core_index_bit_road_is_private

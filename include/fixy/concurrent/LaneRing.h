@@ -520,7 +520,9 @@ private:
             TurnLane const next = live_.at(position_(position));
             live_.set(position_(position - 1), next);
         }
-        turn_.drop();
+        // The caller holds a lane of the turn, so a position lives and the
+        // drop gives no refusal.  A drop with no live position keeps the turn.
+        static_cast<void>(turn_.drop());
     }
 
     // The receive after a pop that found the lane of the turn empty (the end

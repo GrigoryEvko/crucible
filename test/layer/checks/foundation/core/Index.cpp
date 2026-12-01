@@ -108,7 +108,7 @@ template <int StepsBefore, int Drops, int StepsAfter>
         turn.step();
     }
     for (int drop = 0; drop < Drops; ++drop) {
-        turn.drop();
+        static_cast<void>(turn.drop());
     }
     for (int step = 0; step < StepsAfter; ++step) {
         turn.step();
@@ -128,14 +128,28 @@ static_assert(position_after<3, 1, 0>() == 0 + 30);
 static_assert(position_after<1, 1, 2>() == 0 + 30);
 // With no live position, the cursor stays at the first position.
 static_assert(position_after<0, 4, 0>() == 0);
+// A drop with no live position keeps the state, so a fifth drop and a step
+// after it change nothing.
+static_assert(position_after<0, 5, 1>() == 0);
+
+// A drop gives a refusal only when no position lives.
+[[nodiscard]] consteval bool is_refusal_of_drop_after(int drops) noexcept {
+    CyclicIndex<4> turn{};
+    for (int drop = 0; drop < drops; ++drop) {
+        static_cast<void>(turn.drop());
+    }
+    return turn.drop().is_err();
+}
+static_assert(!is_refusal_of_drop_after(0) && !is_refusal_of_drop_after(3));
+static_assert(is_refusal_of_drop_after(4) && is_refusal_of_drop_after(6));
 static_assert(position_after<0, 4, 3>() == 0);
 
-// A drop with no live position calls the fatal exit, which is not a constant
-// expression.
+// A drop with no live position keeps the state and calls no fatal exit, so
+// each count of drops is a constant expression.
 template <int Drops>
 concept DropsInside = requires { typename std::integral_constant<std::size_t, position_after<0, Drops, 0>()>; };
 static_assert(DropsInside<4>);
-static_assert(!DropsInside<5>);
+static_assert(DropsInside<5>);
 
 // next_cyclic visits each index of a ring in order and comes back to 0, and
 // prev_cyclic walks the ring the other way.  A count that is a power of two

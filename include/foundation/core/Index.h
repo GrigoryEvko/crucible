@@ -281,12 +281,16 @@ public:
     }
 };
 
+// The refusal of a drop of a cyclic index with no live position.
+struct NoLivePosition final {};
+
 // A position that goes around the first live positions of Count, such as the
 // turn of a ring of lanes.  The live count starts at Count and only
 // decreases: drop() removes the position of the cursor, and the caller moves
 // the elements after it down by one.  The position stays below the live count
 // while a position lives, and it is zero when no position lives.  So at() is
 // an Index<Count> with no check, and step() is one compare and one select.
+// Each door is total: a step or a drop with no live position keeps the state.
 // The seal refuses std::bit_cast and a lifetime start over bytes, so no state
 // past these bounds is made.
 template <std::size_t Count>
@@ -323,14 +327,15 @@ public:
 
     // Removes the position of the cursor from the live positions.  The cursor
     // then names the position after it, which moves down by one, or position
-    // 0 after the last.  A drop with no live position ends the process in each
-    // build.
-    constexpr void drop() noexcept {
+    // 0 after the last.  With no live position, the drop keeps the state and
+    // gives NoLivePosition.  One compare.
+    [[nodiscard]] constexpr Result<Unit, NoLivePosition> drop() noexcept {
         if (live_ == 0) [[unlikely]] {
-            fatal("a drop of a position of a cyclic index with no live position");
+            return err(NoLivePosition{});
         }
         --live_;
         if (at_ == live_) at_ = 0;
+        return Unit{};
     }
 };
 

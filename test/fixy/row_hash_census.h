@@ -1389,6 +1389,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::CyclicIndex,
      "the position of a turn over the first live positions of a count, such as the turn of a ring of lanes: a "
      "member of its holder, and it makes no claim about an element"},
+    {^^::foundation::core::NoLivePosition,
+     "the error of a drop of a cyclic index with no live position: it holds nothing"},
     {^^::foundation::core::Ranged,
      "an integer whose range is its type: a number, which makes no claim that a grade carries"},
     {^^::foundation::core::FixedArray,
