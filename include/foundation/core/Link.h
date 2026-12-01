@@ -198,14 +198,29 @@ public:
     void match(OnSome&& on_some, OnNone&& on_none) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // True when the Link refers to an object and holds gives true for it.
-    // holds stores no borrow of the Ref outside the call, as for is_some_and
-    // of an Option (LentArmStoresNoBorrow of foundation/core/Choice.h).
+    // The door calls holds with no consume, so holds holds no linear value by
+    // value (ArmsHoldNoLinearValue of foundation/core/DoorGates.h).  holds
+    // stores no borrow of the Ref outside the call, as for is_some_and of an
+    // Option (LentArmStoresNoBorrow of foundation/core/Choice.h).
     template <class Holds>
-        requires std::is_invocable_r_v<bool, Holds&, Ref<T const, Brand> const&>
+        requires std::is_invocable_r_v<bool, Holds&, Ref<T const, Brand> const&> && ArmsHoldNoLinearValue<Holds>
               && LentArmStoresNoBorrow<Holds, Ref<T const, Brand>>
     [[nodiscard]] constexpr bool is_some_and(Holds&& holds) const {
         return option().is_some_and(holds);
     }
+
+    // A holds that holds a linear value by value binds to this overload, so
+    // the refusal gives its reason.
+    template <class Holds>
+        requires(!ArmsHoldNoLinearValue<Holds>) && std::is_invocable_v<Holds&, Ref<T const, Brand> const&>
+    void is_some_and(Holds&& holds) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+    // A holds that stores a borrow of the Ref outside the call binds to this
+    // overload, so the refusal gives its reason (LentArmStoresNoBorrow).
+    template <class Holds>
+        requires ArmsHoldNoLinearValue<Holds> && std::is_invocable_r_v<bool, Holds&, Ref<T const, Brand> const&>
+                  && (!LentArmStoresNoBorrow<Holds, Ref<T const, Brand>>)
+    void is_some_and(Holds&& holds) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // One pass over the object, or no pass.  A const Link gives a Ref of
     // const.

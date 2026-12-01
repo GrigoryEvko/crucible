@@ -6300,8 +6300,11 @@ foundation_neg_compile_test(neg_core_one_of_match_arm_keeps_a_ref
   "use of deleted function .void foundation::core::OneOf<Ts>::match\\(Arms&& \\.\\.\\.\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_link_is_some_and_keeps_a_ref
-  "no matching function for call to .foundation::core::Link<.anonymous.::Node, .anonymous.::Chain>::is_some_and\\("
-  "LentArmStoresNoBorrow")
+  "use of deleted function .void foundation::core::Link<T, Brand>::is_some_and\\(Holds&&\\) const"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_link_is_some_and_linear_capture
+  "use of deleted function .void foundation::core::Link<T, Brand>::is_some_and\\(Holds&&\\) const"
+  "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_link_match_arm_keeps_a_ref
   "use of deleted function .void foundation::core::Link<T, Brand>::match\\(OnSome&&, OnNone&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
