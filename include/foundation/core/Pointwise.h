@@ -1479,8 +1479,8 @@ write_pointwise_(Op const& op, std::index_sequence<Is...> sequence, bool const (
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 // Writes op(input...) into the element of out at each index of the sizes, in
-// an order that the walk picks when no input shares an element with out:
-// The walk, the order, the lanes and the NaN rule above.  The walk gives
+// an order that the walk picks when no input shares an element with out, by
+// the rules of Walk, Order, Lanes and NaN rule above.  The walk gives
 // ShapeMismatch, and writes nothing, when the sizes of an input differ from
 // the sizes of out.  O(count) calls of the op, O(rank^2 * views) for the
 // plan, and O(rank) for the alias check of each input.

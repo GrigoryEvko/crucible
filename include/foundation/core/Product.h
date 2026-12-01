@@ -492,7 +492,7 @@ template <int Lanes, class T>
 }
 
 // The matrix product out = left * right with Lanes lanes in each vector, by
-// The order and the paths.  The sizes give ShapeMismatch when they do not
+// the rules of Order and Paths above.  The sizes give ShapeMismatch when they do not
 // agree, and an output that shares an element with a factor gives
 // OutputOverlapsInput.  Each error comes before the first write.  The
 // factors come by reference, so a call with the roles compiles to the
