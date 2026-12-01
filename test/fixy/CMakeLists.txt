@@ -9203,6 +9203,14 @@ fixy_neg_compile_test(neg_shared_read_view_keeps_a_view
 fixy_neg_compile_test(neg_shared_read_element_keeps_a_view
   "use of deleted function .void fixy::SharedRead<T, Tag, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) const"
   "a body of a frame door stores no borrow outside the frame")
+# The two read doors of a SharedRead refuse a body that holds a linear value
+# by value, which the call would end with no consume.
+fixy_neg_compile_test(neg_shared_read_view_holds_a_linear_value
+  "use of deleted function .void fixy::SharedRead<T, Tag, Brand>::with_view\\(Body&&\\) const"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_shared_read_element_holds_a_linear_value
+  "use of deleted function .void fixy::SharedRead<T, Tag, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) const"
+  "the body holds a linear value by value, and the door calls it with no consume")
 
 # mint_borrowed gives a View of the const elements of a region, so two
 # borrows of one region write no element.

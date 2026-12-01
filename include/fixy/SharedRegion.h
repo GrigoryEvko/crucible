@@ -49,6 +49,7 @@
 #include <foundation/Brand.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/SharedPermission.h>
@@ -246,11 +247,13 @@ public:
 
     // The read door of the run: body gets the View of the const elements for
     // the time of the call, and the door gives the result of body, which
-    // holds no borrow.  Complexity: O(1), and the cost of body.
+    // holds no borrow.  The body holds no linear value by value, and it stores
+    // no borrow outside the call (FrameGates of foundation/core/DoorGates.h).
+    // Complexity: O(1), and the cost of body.
     template <class Body>
         requires std::is_invocable_v<Body, ::foundation::core::View<T const>>
               && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body, ::foundation::core::View<T const>>>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+              && ::foundation::core::FrameGates<Body>
     constexpr std::invoke_result_t<Body, ::foundation::core::View<T const>> with_view(Body&& body) const
         noexcept(std::is_nothrow_invocable_v<Body, ::foundation::core::View<T const>>) {
         return static_cast<Body&&>(body)(run_);
@@ -266,16 +269,16 @@ public:
                                                "reference and no address");
 
     // A body that holds a linear value by value binds to these overloads, so
-    // the refusal gives its reason.
+    // the refusal gives its reason (LinearBody and ArmsHoldNoLinearValue of
+    // foundation/core/DoorGates.h).
     template <class Body>
         requires std::is_invocable_v<Body, ::foundation::core::View<T const>>
                   && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body, ::foundation::core::View<T const>>>
-                  && (!::foundation::linear::HoldsNoLinearValue<Body>)
+                  && ::foundation::core::LinearBody<Body>
     void with_view(Body&& body) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
-                  && (!::foundation::linear::HoldsNoLinearValue<OnSome>
-                      || !::foundation::linear::HoldsNoLinearValue<OnNone>)
+                  && (!::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>)
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -289,8 +292,7 @@ public:
     void with_view(Body&& body) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
-                  && ::foundation::linear::HoldsNoLinearValue<OnSome>
-                  && ::foundation::linear::HoldsNoLinearValue<OnNone>
+                  && ::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>
                   && (!::foundation::core::LentArmStoresNoBorrow<OnSome, T>)
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -304,7 +306,7 @@ public:
         requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
               && std::same_as<std::invoke_result_t<OnSome, T const&>, std::invoke_result_t<OnNone>>
               && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<OnNone>>
-              && ::foundation::linear::HoldsNoLinearValue<OnSome> && ::foundation::linear::HoldsNoLinearValue<OnNone>
+              && ::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>
               && ::foundation::core::LentArmStoresNoBorrow<OnSome, T>
     constexpr std::invoke_result_t<OnNone> with_element(std::size_t position, OnSome&& on_some, OnNone&& on_none) const
         noexcept(std::is_nothrow_invocable_v<OnSome, T const&> && std::is_nothrow_invocable_v<OnNone>) {
