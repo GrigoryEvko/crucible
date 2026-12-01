@@ -60,6 +60,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
 
 #include <type_traits>
@@ -71,22 +72,31 @@ namespace foundation {
 // identities compare equal when they name one instance, and an identity
 // gives no access to the channel.  A pipeline compares the identity of the
 // producer of one stage with the identity of the consumer of the next.
-// An identity holds the address of its channel only to compare it, and no
-// code reads the channel through it, so it moves between threads and two
-// threads read it at once (foundation/Transfer.h).
+// An identity holds the address of its channel as an AddressKey of
+// foundation/core/Ref.h, which compares and gives no pointer back.  So no
+// code reads the channel through it, it moves between threads and two
+// threads read it at once (foundation/Transfer.h).  The identity holds no
+// borrow, so a channel that holds its own identity holds no borrow either,
+// and the rule view-escape reads a Ref of a local channel as a borrow of
+// that channel.
 template <typename Channel>
 class[[= ::foundation::transfer::sendable{}]][[= ::foundation::transfer::shareable{}]] ChannelIdentity {
 public:
     constexpr ChannelIdentity() noexcept = default;
-    explicit constexpr ChannelIdentity(Channel const* instance) noexcept : instance_{instance} {}
+    explicit ChannelIdentity(Channel const* instance) noexcept
+        : instance_{::foundation::core::mint_address_key(instance)} {}
 
     // False for the identity of a handle that was moved from or consumed.
-    [[nodiscard]] constexpr bool is_bound() const noexcept { return instance_ != nullptr; }
+    [[nodiscard]] constexpr bool is_bound() const noexcept {
+        return !(instance_ == ::foundation::core::AddressKey::of_null());
+    }
 
-    [[nodiscard]] friend constexpr bool operator==(ChannelIdentity, ChannelIdentity) noexcept = default;
+    [[nodiscard]] friend constexpr bool operator==(ChannelIdentity const& left, ChannelIdentity const& right) noexcept {
+        return left.instance_ == right.instance_;
+    }
 
 private:
-    Channel const* instance_ = nullptr;
+    ::foundation::core::AddressKey instance_ = ::foundation::core::AddressKey::of_null();
 };
 
 // The key of a binding to a channel of the type Channel.  Only Channel and

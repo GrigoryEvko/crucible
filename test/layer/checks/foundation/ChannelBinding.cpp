@@ -12,10 +12,14 @@ static_assert(!std::is_copy_assignable_v<ChannelBinding<int>>);
 static_assert(std::is_nothrow_move_constructible_v<ChannelBinding<int>>);
 static_assert(!std::is_default_constructible_v<ChannelBinding<int>>);
 
-// An identity is one pointer, and it names an instance only by equality.
+// An identity is one word, and it names an instance only by equality.  The key
+// of an address comes from a pointer only at run time (mint_address_key), so
+// the identity of a pointer is no constant.
 static_assert(sizeof(ChannelIdentity<int>) == sizeof(int*));
 static_assert(!ChannelIdentity<int>{}.is_bound());
-static_assert(ChannelIdentity<int>{} == ChannelIdentity<int>{nullptr});
+static_assert(ChannelIdentity<int>{} == ChannelIdentity<int>{});
+static_assert(std::is_nothrow_constructible_v<ChannelIdentity<int>, int const*>
+              && !std::is_convertible_v<int const*, ChannelIdentity<int>>);
 
 // A claim is one flag, and it lives in the channel, which does not move.  Its
 // one member is an Atomic of the base, so it is Synchronized by its structure

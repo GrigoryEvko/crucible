@@ -5790,6 +5790,16 @@ fixy_neg_compile_test(neg_channel_frame_named_scope_brand
 fixy_neg_compile_test(neg_channel_drain_drop_holds_a_linear_value
   "no matching function for call to"
   "HoldsNoLinearValue")
+# The identity of a channel is an address key and no pointer, so a Ref of a
+# local channel is a borrow of that channel, and its return does not compile.
+fixy_neg_compile_test(neg_channel_ref_of_a_local_channel
+  "neg_channel_ref_of_a_local_channel\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local "
+  "channel, and that object ends with the frame of the function")
+# The drain claim holds a Ref of its channel, so a claim of a local channel
+# does not leave the frame of the channel.
+fixy_neg_compile_test(neg_channel_drain_claim_of_a_local_channel
+  "neg_channel_drain_claim_of_a_local_channel\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the "
+  "local channel, and that object ends with the frame of the function")
 # The drain is a door of its claim, which holds its channel, so no drain of
 # one channel takes the claim of another channel of the same type.
 fixy_neg_compile_test(neg_channel_drain_with_the_claim_of_another_channel

@@ -1292,12 +1292,14 @@ public:
     // claims (the build of a token of foundation/Transfer.h).  The claim of a
     // merge or a lanes channel also takes the lease of the producer root.  A
     // holder of a pooled channel with no tag, such as the end of a Box
-    // channel, takes the root with claim_producer_root_at_rest.
+    // channel, takes the root with claim_producer_root_at_rest.  The claim
+    // holds a Ref of its channel, so the rule view-escape refuses a claim
+    // that a function gives back from a frame that owns the channel.
     class [[nodiscard]][[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]]
         DrainClaim {
         friend class PermissionedChannel;
 
-        explicit DrainClaim(PermissionedChannel& channel) noexcept : channel_{__builtin_addressof(channel)} {
+        explicit DrainClaim(PermissionedChannel& channel) noexcept : channel_{::foundation::core::to(channel)} {
             if constexpr (Form == ChannelForm::wire) {
                 channel_->producer_claim_.take("a drain of a wire channel while its producer handle lives.");
                 channel_->consumer_claim_.take("a drain of a wire channel while its consumer handle lives.");
@@ -1353,7 +1355,7 @@ public:
         }
 
     private:
-        PermissionedChannel* channel_ = nullptr;
+        ::foundation::core::Ref<PermissionedChannel, Brand> channel_;
     };
 
     // Takes the claim of each role of a wire for a drain.  A live handle of a
