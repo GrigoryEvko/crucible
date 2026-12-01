@@ -6,6 +6,8 @@ namespace crucible::cntp::_wip::gpu_direct {
 
 static_assert(sizeof(GpuVirtualAddress) == sizeof(std::uintptr_t));
 static_assert(sizeof(GpuDirectByteCount) == sizeof(std::uint64_t));
+// The byte count of a plan is the one count type of bytes of the base.
+static_assert(std::is_same_v<GpuDirectByteCount, ::fixy::Positive<::fixy::ByteCount>>);
 static_assert(sizeof(PcieRootId) == sizeof(std::uint16_t));
 static_assert(sizeof(DeclaredGpuDirectMrPlan) == sizeof(GpuDirectMrPlan));
 static_assert(sizeof(DeclaredGpuDirectStoragePlan) == sizeof(GpuDirectStoragePlan));

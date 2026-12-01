@@ -10,6 +10,7 @@
 #include <crucible/cog/CogIdentity.h>
 #include <crucible/cog/TargetCaps.h>
 #include <fixy/Bits.h>
+#include <fixy/Core.h>
 #include <fixy/Refined.h>
 #include <foundation/diag/Tag.h>
 
@@ -18,12 +19,16 @@
 namespace crucible::cog {
 
 using PositiveQueueCount = ::fixy::Positive<std::uint16_t>;
-using PositiveByteCount = ::fixy::Positive<std::uint64_t>;
+// A count of bytes of a socket buffer or of a path, with at least one byte.
+using PositiveByteCount = ::fixy::Positive<::fixy::ByteCount>;
 
 // The floor of every count. A fact or a policy field starts here until
-// the caller supplies a measured or chosen value.
+// the caller supplies a measured or chosen value.  A ByteCount is no
+// structural type, so it is no template argument of mint_refined_constant.
+// The constexpr variable makes mint_refined a constant evaluation, which
+// refuses a zero at compile time.
 inline constexpr PositiveQueueCount single_queue = ::fixy::mint_refined_constant<::fixy::positive, std::uint16_t{1}>();
-inline constexpr PositiveByteCount single_byte = ::fixy::mint_refined_constant<::fixy::positive, std::uint64_t{1}>();
+inline constexpr PositiveByteCount single_byte = ::fixy::mint_refined<::fixy::positive>(::fixy::ByteCount{1});
 
 enum class NicRssHash : std::uint8_t {
     Unknown = 0,

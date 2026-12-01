@@ -3235,7 +3235,7 @@ crucible_neg_compile_test(neg_gpu_direct_null_address
   "in .constexpr. expansion of .fixy::mint_refined<IsNonZero\\(\\), long unsigned int>\\(0\\)."
   "__builtin_trap\\(\\). is not a constant expression")
 crucible_neg_compile_test(neg_gpu_direct_zero_bytes
-  "in .constexpr. expansion of .fixy::mint_refined<IsPositive\\(\\), long unsigned int>\\(0\\)."
+  "in .constexpr. expansion of .fixy::mint_refined<IsPositive\\(\\), foundation::core::Quantity<foundation::core::unit::Byte, long unsigned int> >\\(foundation::core::Quantity<foundation::core::unit::Byte, long unsigned int>\\(0\\)\\)."
   "__builtin_trap\\(\\). is not a constant expression")
 crucible_neg_compile_test(neg_gpu_direct_raw_plan_register
   "could not convert .plan. from .const crucible::cntp::_wip::gpu_direct::GpuDirectMrPlan. to .crucible::cntp::_wip::gpu_direct::DeclaredGpuDirectMrPlan."

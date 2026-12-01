@@ -104,7 +104,7 @@ void test_admission_and_names() {
 
     auto bytes = gd::admit_gpu_direct_bytes(4096);
     CRUCIBLE_TEST_ASSERT(kTest, bytes.is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, std::move(bytes).expect("4096 bytes is positive").value() == 4096);
+    CRUCIBLE_TEST_ASSERT(kTest, std::move(bytes).expect("4096 bytes is positive").value() == ::fixy::ByteCount{4096});
 
     auto zero_bytes = gd::admit_gpu_direct_bytes(0);
     CRUCIBLE_TEST_ASSERT(kTest, zero_bytes.is_err());
@@ -126,7 +126,7 @@ void test_rdma_plan_minting() {
     static_assert(std::same_as<decltype(plan), gd::DeclaredGpuDirectMrPlan>);
     CRUCIBLE_TEST_ASSERT(kTest, plan.value().gpu.uuid == gpu_identity().uuid);
     CRUCIBLE_TEST_ASSERT(kTest, plan.value().nic.uuid == nic_identity().uuid);
-    CRUCIBLE_TEST_ASSERT(kTest, plan.value().bytes.value() == (1u << 20u));
+    CRUCIBLE_TEST_ASSERT(kTest, plan.value().bytes.value() == ::fixy::ByteCount{std::size_t{1} << 20u});
 
     gd::PeerPlacement remote_root = same_root();
     remote_root.peer_pcie_root = pcie_root(8);

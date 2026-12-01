@@ -10,6 +10,7 @@
 #include <foundation/effects/Effect.h>
 
 #include <cstdio>
+#include <type_traits>
 
 namespace {
 
@@ -22,7 +23,14 @@ namespace cog = crucible::cog;
 
 static cog::PositiveQueueCount queues(std::uint16_t count) { return ::fixy::mint_refined<::fixy::positive>(count); }
 
-static cog::PositiveByteCount bytes(std::uint64_t count) { return ::fixy::mint_refined<::fixy::positive>(count); }
+static cog::PositiveByteCount bytes(std::uint64_t count) {
+    return ::fixy::mint_refined<::fixy::positive>(::fixy::ByteCount{count});
+}
+
+// A byte count of the audit is the one count type of bytes of the base, so a
+// raw word is no byte count.
+static_assert(std::is_same_v<cog::PositiveByteCount, ::fixy::Positive<::fixy::ByteCount>>);
+static_assert(!std::is_constructible_v<cog::PositiveByteCount, ::fixy::Positive<std::uint64_t>>);
 
 static cog::CogIdentity nic_identity() {
     cog::CogIdentity id{};

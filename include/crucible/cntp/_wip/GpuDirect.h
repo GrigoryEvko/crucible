@@ -64,7 +64,8 @@ enum class MrAccessFlag : std::uint8_t {
 [[nodiscard]] ::fixy::TextView mr_access_flag_name(MrAccessFlag flag) noexcept;
 
 using GpuVirtualAddress = ::fixy::Refined<::fixy::non_zero, std::uintptr_t>;
-using GpuDirectByteCount = ::fixy::Positive<std::uint64_t>;
+// The bytes of a region or a transfer, at least one.
+using GpuDirectByteCount = ::fixy::Positive<::fixy::ByteCount>;
 using StorageByteOffset = std::uint64_t;
 using PcieRootId = ::fixy::Tagged<std::uint16_t, ::fixy::tags::source::Vendor>;
 using MrAccess = ::fixy::Bits<MrAccessFlag>;
@@ -157,7 +158,7 @@ admit_gpu_virtual_address(std::uintptr_t address) noexcept {
 
 [[nodiscard]] constexpr ::fixy::Result<GpuDirectByteCount, GpuDirectError>
 admit_gpu_direct_bytes(std::uint64_t bytes) noexcept {
-    return ::fixy::admit_refined<::fixy::positive>(bytes, GpuDirectError::InvalidByteCount);
+    return ::fixy::admit_refined<::fixy::positive>(::fixy::ByteCount{bytes}, GpuDirectError::InvalidByteCount);
 }
 
 [[nodiscard]] constexpr MrAccess mrc_write_access() noexcept {
@@ -251,7 +252,7 @@ validate_mr_plan(GpuDirectMrPlan const& plan, cog::GpuTargetCaps const& gpu_caps
     if (plan.gpu_base.value() == 0u) {
         return ::fixy::err(GpuDirectError::NullGpuAddress);
     }
-    if (plan.bytes.value() == 0u) {
+    if (plan.bytes.value() == ::fixy::ByteCount{0}) {
         return ::fixy::err(GpuDirectError::InvalidByteCount);
     }
     if (!access_valid(plan.access)) {
@@ -273,7 +274,7 @@ validate_storage_plan(GpuDirectStoragePlan const& plan, cog::GpuTargetCaps const
     if (plan.gpu_base.value() == 0u) {
         return ::fixy::err(GpuDirectError::NullGpuAddress);
     }
-    if (plan.bytes.value() == 0u) {
+    if (plan.bytes.value() == ::fixy::ByteCount{0}) {
         return ::fixy::err(GpuDirectError::InvalidByteCount);
     }
     return ::fixy::Unit{};
