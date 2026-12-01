@@ -5216,6 +5216,11 @@ fixy_neg_compile_test(neg_session_ctpayload_bytes_outside_eq
 fixy_neg_compile_test(neg_session_ctpayload_value_by_copy
   "neg_session_ctpayload_value_by_copy\\.cpp:19:[0-9]+: error: use of deleted function .fixy::session::CTPayload<T>::CTPayload\\(const T&\\)"
   "build the value of a CTPayload in its place from a call")
+# A call that builds the value of a CTPayload and holds a token by value
+# meets the linear twin of the constructor.
+fixy_neg_compile_test(neg_session_ctpayload_call_holds_a_linear_value
+  "use of deleted function .fixy::session::CTPayload<T>::CTPayload\\(Make&&\\) \\[with Make = main\\(\\)::<lambda\\(\\)>. T = .anonymous.::AuthTag\\]."
+  "the body holds a linear value by value, and the door calls it with no consume")
 fixy_neg_compile_test(neg_session_declassify_unadmitted_policy
   "template constraint failure for .template<class T, class Policy>  requires  PayloadDeclassification<Policy> class fixy::session::DeclassifyOnSend"
   "required for the satisfaction of .AdmittedDeclassification<Policy>. .with Policy = <unnamed>::UnadmittedPolicy")

@@ -37,6 +37,7 @@
 #include <fixy/session/Registry.h>
 #include <foundation/Linear.h>
 #include <foundation/core/Algorithms.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Zeroize.h>
 
@@ -124,12 +125,13 @@ public:
     constexpr explicit CTPayload(Make&& make) noexcept : value_(static_cast<Make&&>(make)()) {}
 
     // A call that holds a linear value by value would end that value in
-    // this constructor with no consume.  The deleted twin gives the reason.
-    // The parse kit reads no macro in the reason of a deleted constructor, so
-    // the reason is the text of CRUCIBLE_LINEAR_BODY_REFUSAL.
+    // this constructor with no consume.  The deleted twin gives the reason
+    // (LinearBody of foundation/core/DoorGates.h).  The parse kit reads no
+    // macro in the reason of a deleted constructor, so the reason is the
+    // text of CRUCIBLE_LINEAR_BODY_REFUSAL.
     template <class Make>
         requires std::is_nothrow_invocable_v<Make&&> && std::same_as<std::invoke_result_t<Make&&>, T>
-                  && (!::foundation::linear::HoldsNoLinearValue<Make>)
+                  && ::foundation::core::LinearBody<Make>
     explicit CTPayload(Make&& make) =
         delete("the body holds a linear value by value, and the door calls it with no consume: keep the linear value "
                "a local of the caller, and let the body capture it by reference or take it as a parameter");
