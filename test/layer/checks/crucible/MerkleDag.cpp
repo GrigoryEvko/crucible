@@ -111,6 +111,19 @@ static_assert(std::is_same_v<RegionNode::brand_type, DagArena> && std::is_same_v
 static_assert(DagNodeType<TraceNode> && DagNodeType<RegionNode> && !DagNodeType<RegionNode const>
               && !DagNodeType<MemoryPlan>);
 
+// The node classes are a class family with a tag (foundation/core/ClassFamily.h).
+// TraceNode states it, and a node class inherits the alias but states no family
+// of its own.  The kept parts of TraceNode list each node class, so each gate
+// reads a reference of a node as a reach of the three node classes: the kernel
+// slot of a region is a writer behind a reference of a TraceNode.
+static_assert(::fixy::StatesClassFamily<TraceNode> && !::fixy::StatesClassFamily<RegionNode>);
+static_assert(::fixy::FamilyMemberOf<RegionNode, TraceNode> && ::fixy::FamilyMemberOf<BranchNode, TraceNode>
+              && ::fixy::FamilyMemberOf<LoopNode, TraceNode> && !::fixy::FamilyMemberOf<TraceNode, TraceNode>);
+struct RefersNode {
+    TraceNode& node;
+};
+static_assert(!::foundation::core::ReachesNoWriterOf<RefersNode, RegionKernel>);
+
 // Each borrow of the DAG carries the DagArena brand, and the runs that a node
 // borrows are runs of a DAG arena with the size of a View.
 static_assert(std::is_same_v<TraceLink, ::fixy::Option<DagRef<TraceNode>>>);

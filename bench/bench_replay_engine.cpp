@@ -96,7 +96,6 @@ private:
             plan->device_idx = 0;
 
             const auto made = mint_dag_node<RegionNode>(alloc, frame);
-            made->kind = TraceNodeKind::REGION;
             frame.store(made, &RegionNode::ops, ops_run);
             frame.store(made, &RegionNode::plan, plan);
             return made.weaken();

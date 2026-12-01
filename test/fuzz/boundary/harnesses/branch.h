@@ -25,7 +25,6 @@ namespace crucible::fuzz::boundary {
         const auto alloc = test_alloc();
         const auto arms = static_cast<std::uint32_t>(values.size());
         const auto branch = mint_dag_node<BranchNode>(alloc, frame);
-        branch->kind = TraceNodeKind::BRANCH;
         branch->merkle_hash = MerkleHash{0x5eed0000u + arms};
         auto arm_run = frame.template build_array<BranchNode::Arm>(
             alloc, ::fixy::ElementCount{arms}, [values](::fixy::RunStart at) noexcept {

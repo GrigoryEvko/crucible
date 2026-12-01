@@ -29,7 +29,6 @@ make_two_arm_branch(::foundation::effects::Alloc alloc, crucible::DagFrame<Fresh
                     std::type_identity_t<crucible::DagFrameRef<crucible::TraceNode, Fresh>> first,
                     std::type_identity_t<crucible::DagFrameRef<crucible::TraceNode, Fresh>> second) noexcept {
     auto const branch = crucible::mint_dag_node<crucible::BranchNode>(alloc, frame);
-    branch->kind = crucible::TraceNodeKind::BRANCH;
     auto arms = frame.template build_array<crucible::BranchNode::Arm>(
         alloc, ::fixy::ElementCount{2},
         [](::fixy::RunStart at) noexcept { return crucible::BranchNode::Arm{at.value().raw() == 0 ? 1 : 2}; });

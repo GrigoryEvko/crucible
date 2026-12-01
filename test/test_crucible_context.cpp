@@ -61,7 +61,6 @@ static crucible::DagRef<RegionNode> build_region(::foundation::effects::Alloc al
                                                               [](::fixy::RunStart) noexcept { return TraceEntry{}; });
         const auto plan = fill(frame, ops_run);
         const auto region = crucible::mint_dag_node<RegionNode>(alloc, frame);
-        region->kind = TraceNodeKind::REGION;
         frame.store(region, &RegionNode::ops, ops_run);
         frame.store(region, &RegionNode::plan, plan);
         return region.weaken();
@@ -75,7 +74,6 @@ static crucible::DagRef<RegionNode> build_region_with_no_plan(::foundation::effe
         auto ops_run = frame.template build_array<TraceEntry>(alloc, ::fixy::ElementCount{count},
                                                               [](::fixy::RunStart) noexcept { return TraceEntry{}; });
         const auto region = crucible::mint_dag_node<RegionNode>(alloc, frame);
-        region->kind = TraceNodeKind::REGION;
         frame.store(region, &RegionNode::ops, ops_run);
         return region.weaken();
     });

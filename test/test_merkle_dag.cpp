@@ -869,7 +869,6 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
                 ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 12});
             ::foundation::core::with_arena_frame(child_arena, [&test](auto& frame) noexcept {
                 auto const branch = crucible::mint_dag_node<crucible::BranchNode>(test.alloc, frame);
-                branch->kind = crucible::TraceNodeKind::BRANCH;
                 auto arms = frame.template build_array<crucible::BranchNode::Arm>(
                     test.alloc, ::fixy::ElementCount{1},
                     [](::fixy::RunStart) noexcept { return crucible::BranchNode::Arm{1}; });
@@ -926,16 +925,37 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         // loop, in the test process.
         open_door(crucible::TraceNodeKind::REGION, Door::REGION)();
         open_door(crucible::TraceNodeKind::LOOP, Door::LOOP)();
-        ::fixy::check::expect_dies(
-            runner, open_door(crucible::TraceNodeKind::REGION, Door::BRANCH),
-            ::fixy::TextView{"foundation: fatal invariant failed: kind == TraceNodeKind::BRANCH"});
-        ::fixy::check::expect_dies(runner, open_door(crucible::TraceNodeKind::REGION, Door::LOOP),
-                                   ::fixy::TextView{"foundation: fatal invariant failed: kind == TraceNodeKind::LOOP"});
-        ::fixy::check::expect_dies(
-            runner, open_door(crucible::TraceNodeKind::LOOP, Door::REGION),
-            ::fixy::TextView{"foundation: fatal invariant failed: kind == TraceNodeKind::REGION"});
+        // The door of the class family tests the tag (expect_member of
+        // foundation/core/ClassFamily.h).
+        constexpr ::fixy::TextView kTagRefusal{"foundation: fatal invariant failed: has_tag_of_member"};
+        ::fixy::check::expect_dies(runner, open_door(crucible::TraceNodeKind::REGION, Door::BRANCH), kTagRefusal);
+        ::fixy::check::expect_dies(runner, open_door(crucible::TraceNodeKind::REGION, Door::LOOP), kTagRefusal);
+        ::fixy::check::expect_dies(runner, open_door(crucible::TraceNodeKind::LOOP, Door::REGION), kTagRefusal);
 
         ::fixy::report(::fixy::Sink::Out, "  the door of a known kind refuses a node of a different kind\n");
+
+        // A node takes the kind of its class from its build, with no write of
+        // a builder.  Before the class family, a LoopNode that no builder
+        // tagged had the kind REGION, so as_region gave it as a region.
+        ::fixy::BumpArena<crucible::DagArena> kind_arena = ::fixy::mint_bump_arena<crucible::DagArena>(
+            ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 12});
+        ::foundation::core::with_arena_frame(kind_arena, [&test](auto& frame) noexcept {
+            crucible::TraceNode const& terminal = *crucible::mint_dag_node<crucible::TraceNode>(test.alloc, frame);
+            crucible::TraceNode const& region = *crucible::mint_dag_node<crucible::RegionNode>(test.alloc, frame);
+            crucible::TraceNode const& branch = *crucible::mint_dag_node<crucible::BranchNode>(test.alloc, frame);
+            crucible::TraceNode const& loop = *crucible::mint_dag_node<crucible::LoopNode>(test.alloc, frame);
+            CRUCIBLE_TEST_ASSERT(kTest, terminal.kind == crucible::TraceNodeKind::TERMINAL);
+            CRUCIBLE_TEST_ASSERT(kTest, region.kind == crucible::TraceNodeKind::REGION);
+            CRUCIBLE_TEST_ASSERT(kTest, branch.kind == crucible::TraceNodeKind::BRANCH);
+            CRUCIBLE_TEST_ASSERT(kTest, loop.kind == crucible::TraceNodeKind::LOOP);
+            CRUCIBLE_TEST_ASSERT(kTest, loop.as_loop().is_some() && loop.as_region().is_none());
+            CRUCIBLE_TEST_ASSERT(kTest, terminal.as_region().is_none() && terminal.as_branch().is_none()
+                                            && terminal.as_loop().is_none());
+            CRUCIBLE_TEST_ASSERT(kTest, region.as_region().is_some() && region.as_branch().is_none());
+            CRUCIBLE_TEST_ASSERT(kTest, branch.as_branch().is_some() && branch.as_loop().is_none());
+        });
+
+        ::fixy::report(::fixy::Sink::Out, "  each node class takes its kind from its build\n");
 
         // The door of the inputs and of the outputs takes each array of the
         // count together, so an array of a different count ends the process.

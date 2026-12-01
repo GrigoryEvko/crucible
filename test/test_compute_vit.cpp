@@ -191,7 +191,6 @@ int main() {
         const auto plan =
             crucible::test::plan_in_frame(alloc, frame, planned_slots).expect("the slots of the test fit in 64 bits");
         const auto made = mint_dag_node<RegionNode>(alloc, frame);
-        made->kind = TraceNodeKind::REGION;
         frame.store(made, &RegionNode::ops, ops_run);
         frame.store(made, &RegionNode::plan, plan);
         return made.weaken();

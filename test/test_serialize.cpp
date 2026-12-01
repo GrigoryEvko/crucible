@@ -586,7 +586,6 @@ static void check_descriptor_images_agree() {
         ::fixy::BumpArena<DagArena> branch_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 12});
         ::foundation::core::with_arena_frame(branch_arena, [alloc = test.alloc](auto& frame) noexcept {
             auto const branch = crucible::mint_dag_node<crucible::BranchNode>(alloc, frame);
-            branch->kind = crucible::TraceNodeKind::BRANCH;
             // The arm at position 0 holds the value 2, and the arm at
             // position 1 the value 1.
             auto arms = frame.template build_array<crucible::BranchNode::Arm>(

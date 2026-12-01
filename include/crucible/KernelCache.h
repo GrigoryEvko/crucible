@@ -531,7 +531,6 @@ add_branch(::foundation::effects::Alloc a, ::foundation::effects::cap::Nondet no
                []() noexcept {});
 
     const DagFrameRef<BranchNode, Fresh> branch = mint_dag_node<BranchNode>(a, frame);
-    branch->kind = TraceNodeKind::BRANCH;
     branch->guard = guard;
     // Arms go in sorted by value: replay binary-searches them.  The arm at
     // position 0 holds the lower value.
@@ -558,7 +557,6 @@ add_branch(::foundation::effects::Alloc a, ::foundation::effects::cap::Nondet no
 
     recompute_merkle(*branch);
 
-    CRUCIBLE_POST(branch, branch->kind == TraceNodeKind::BRANCH);
     CRUCIBLE_POST(branch, branch->num_arms() == 2u);
     return branch;
 }

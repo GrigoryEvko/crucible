@@ -917,7 +917,6 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         return ::fixy::err(fault);
 
     const DagFrameRef<RegionNode, Fresh> node = mint_dag_node<RegionNode>(a, frame);
-    node->kind = TraceNodeKind::REGION;
     node->merkle_hash = hdr.merkle_hash;
     node->content_hash = hdr.content_hash;
     node->numerics = numerics;
@@ -1016,7 +1015,6 @@ deserialize_branch(::foundation::effects::Alloc a, ::fixy::View<const std::byte>
     }
 
     const DagFrameRef<BranchNode, Fresh> node = mint_dag_node<BranchNode>(a, frame);
-    node->kind = TraceNodeKind::BRANCH;
     node->merkle_hash = hdr.merkle_hash;
     // A new node holds no continuation, and the caller resolves it separately.
     node->guard = guard;

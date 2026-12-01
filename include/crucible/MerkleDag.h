@@ -373,16 +373,31 @@ concept DagNodeType = std::is_class_v<Node> && !std::is_const_v<Node>
 // its node (ArenaBuildKey of foundation/core/Ref.h), so only a
 // BumpArena<DagArena> builds a node, and no node copies or moves out of its
 // arena.
-struct TraceNode {
+//
+// The node classes are a class family with a tag (foundation/core/ClassFamily.h):
+// the kind of a node names its class.  A bare node is the terminal.
+struct[[= ::fixy::family_base{}]] TraceNode {
     using brand_type = DagArena;
 
-    explicit constexpr TraceNode(::foundation::core::ArenaBuildKey<DagArena, TraceNode> /*key*/) noexcept {}
+    // A bare node: the own tag of the family, TERMINAL.
+    explicit constexpr TraceNode(::foundation::core::ArenaBuildKey<DagArena, TraceNode> key) noexcept
+        : kind{::fixy::mint_family_role<TraceNode>(key).tag()} {}
+    // The base of a node of a member class.  The constructor of that class
+    // gives the role of its own build key, so the kind names the class of the
+    // node.
+    constexpr TraceNode(::fixy::FamilyRole<TraceNode> role,
+                        ::foundation::core::ArenaBuildKey<DagArena, TraceNode> /*key*/) noexcept
+        : kind{role.tag()} {}
     TraceNode(TraceNode const&) = delete("a node lives in its DAG arena: link the node, do not copy it");
     TraceNode(TraceNode&&) = delete("a node lives in its DAG arena: link the node, do not move it");
     TraceNode& operator=(TraceNode const&) = delete("a node lives in its DAG arena: link the node, do not copy it");
     TraceNode& operator=(TraceNode&&) = delete("a node lives in its DAG arena: link the node, do not move it");
     ~TraceNode() = default;
 
+    // The tag of the class of the node.  Only the two constructors above write
+    // it.  The field is not const, so a later write of the tag of a different
+    // class makes the doors below give the node as that class.  That route
+    // stays open until the field is const.
     TraceNodeKind kind{};
     ::foundation::core::FixedArray<uint8_t, 7> pad{};
     // Identity of this node and every descendant.  The field stays a bare
@@ -390,6 +405,12 @@ struct TraceNode {
     MerkleHash merkle_hash;
     // The continuation.  A TERMINAL node has none.
     NodeLink next{};
+
+    // The family: the tag member, the tag of a bare node, and the class of
+    // each other tag.
+    using class_family = ::fixy::ClassFamily<
+        &TraceNode::kind, TraceNodeKind::TERMINAL, ::fixy::family_member<TraceNodeKind::REGION, RegionNode>,
+        ::fixy::family_member<TraceNodeKind::BRANCH, BranchNode>, ::fixy::family_member<TraceNodeKind::LOOP, LoopNode>>;
 
     // A node that has not been through recompute_merkle carries hash 0, and
     // comparing that against a stored hash reports a spurious mismatch.  This
@@ -402,9 +423,9 @@ struct TraceNode {
     }
 
     // The node as a region, a branch or a loop, or no value when its kind is
-    // a different kind.  The doors read the kind, so no walk downcasts a node
-    // by hand.  Each door gives a Ref with the DagArena brand, the brand of
-    // each link of the DAG.
+    // a different kind.  The doors read the kind through the doors of the
+    // class family, so no code of the product casts a node.  Each door gives a
+    // Ref with the DagArena brand, the brand of each link of the DAG.
     [[nodiscard]] ::fixy::Option<DagRef<RegionNode>> as_region() noexcept;
     [[nodiscard]] ::fixy::Option<DagRef<BranchNode>> as_branch() noexcept;
     [[nodiscard]] ::fixy::Option<DagRef<LoopNode>> as_loop() noexcept;
@@ -423,42 +444,6 @@ struct TraceNode {
     [[nodiscard]] DagRef<BranchNode const> expect_branch() const noexcept;
     [[nodiscard]] DagRef<LoopNode const> expect_loop() const noexcept;
 };
-
-// True when the link reaches the node.  The test compares the addresses of
-// the two nodes.
-[[nodiscard]] inline bool is_link_to(TraceLink const& link, TraceNode const& node) noexcept {
-    return link.is_some_and(
-        [&node](DagRef<TraceNode> const& linked) noexcept { return ::fixy::same_object(linked, ::fixy::to(node)); });
-}
-
-// True when a link of const reaches the node, as is_link_to above.
-[[nodiscard]] inline bool is_link_to(::fixy::Option<DagRef<TraceNode const>> const& link,
-                                     TraceNode const& node) noexcept {
-    return link.is_some_and([&node](DagRef<TraceNode const> const& linked) noexcept {
-        return ::fixy::same_object(linked, ::fixy::to(node));
-    });
-}
-
-// The step of a walk of a chain of the DAG: the continuation of a node, as a
-// link with the constness of the link of the node (walk_chain of
-// foundation/core/Walk.h).
-struct NextNode final {
-    [[nodiscard]] TraceLink operator()(DagRef<TraceNode> const& node) const noexcept { return node->next.option(); }
-    [[nodiscard]] ::fixy::Option<DagRef<TraceNode const>>
-    operator()(DagRef<TraceNode const> const& node) const noexcept {
-        return node->next.option();
-    }
-};
-
-// The nodes of the chain that starts at first, along the continuations, as a
-// walk.  The walk reads each link one time.  Complexity: one step for each
-// node that the walk reads.
-[[nodiscard]] inline auto walk_trace(TraceLink first) noexcept { return ::fixy::walk_chain(first, NextNode{}); }
-
-// The nodes of the chain that starts at first, as const, as walk_trace above.
-[[nodiscard]] inline auto walk_trace(::fixy::Option<DagRef<TraceNode const>> first) noexcept {
-    return ::fixy::walk_chain(first, NextNode{});
-}
 
 // Zero is the "never built" hash.  A TERMINAL node legitimately carries
 // MerkleHash{}, but it is a sentinel leaf, never a root: two unbuilt subtrees
@@ -485,7 +470,7 @@ using ValidContentHash = ::fixy::Refined<::fixy::non_zero, ContentHash>;
 // A compilable sequence of ops.
 struct RegionNode : TraceNode {
     explicit constexpr RegionNode(::foundation::core::ArenaBuildKey<DagArena, RegionNode> key) noexcept
-        : TraceNode{std::move(key).for_base<TraceNode>()} {}
+        : TraceNode{::fixy::mint_family_role<TraceNode>(key), std::move(key).for_base<TraceNode>()} {}
 
     ContentHash content_hash;
     // The hash of the numerics policy and the eager word that the content
@@ -567,7 +552,7 @@ struct RegionNode : TraceNode {
 // A guard point where execution can diverge.  Arms are kept sorted by value.
 struct BranchNode : TraceNode {
     explicit constexpr BranchNode(::foundation::core::ArenaBuildKey<DagArena, BranchNode> key) noexcept
-        : TraceNode{std::move(key).for_base<TraceNode>()} {}
+        : TraceNode{::fixy::mint_family_role<TraceNode>(key), std::move(key).for_base<TraceNode>()} {}
 
     Guard guard;
 
@@ -648,7 +633,7 @@ enum class LoopTermKind : uint8_t {
 
 struct LoopNode : TraceNode {
     explicit constexpr LoopNode(::foundation::core::ArenaBuildKey<DagArena, LoopNode> key) noexcept
-        : TraceNode{std::move(key).for_base<TraceNode>()} {}
+        : TraceNode{::fixy::mint_family_role<TraceNode>(key), std::move(key).for_base<TraceNode>()} {}
 
     ContentHash body_content_hash;
     // The first node of the body: a chain that ends in TERMINAL.  make_loop
@@ -681,70 +666,85 @@ struct LoopNode : TraceNode {
     }
 };
 
-// Each node lives in a DAG arena, so to() gives the Ref of the node the
-// DagArena brand that each node class states.
+// The doors of the class family read the kind and give the node as its class,
+// with the DagArena brand that each node class states.  expect_member tests
+// the kind with a fatal invariant, which GCC folds after a switch on the kind.
 inline ::fixy::Option<DagRef<RegionNode>> TraceNode::as_region() noexcept {
-    if (kind != TraceNodeKind::REGION) return ::fixy::none;
-    return ::fixy::some(::fixy::to(static_cast<RegionNode&>(*this)));
+    return ::fixy::try_member<RegionNode>(*this);
 }
 
 inline ::fixy::Option<DagRef<BranchNode>> TraceNode::as_branch() noexcept {
-    if (kind != TraceNodeKind::BRANCH) return ::fixy::none;
-    return ::fixy::some(::fixy::to(static_cast<BranchNode&>(*this)));
+    return ::fixy::try_member<BranchNode>(*this);
 }
 
-inline ::fixy::Option<DagRef<LoopNode>> TraceNode::as_loop() noexcept {
-    if (kind != TraceNodeKind::LOOP) return ::fixy::none;
-    return ::fixy::some(::fixy::to(static_cast<LoopNode&>(*this)));
-}
+inline ::fixy::Option<DagRef<LoopNode>> TraceNode::as_loop() noexcept { return ::fixy::try_member<LoopNode>(*this); }
 
 inline ::fixy::Option<DagRef<RegionNode const>> TraceNode::as_region() const noexcept {
-    if (kind != TraceNodeKind::REGION) return ::fixy::none;
-    return ::fixy::some(::fixy::to(static_cast<RegionNode const&>(*this)));
+    return ::fixy::try_member<RegionNode>(*this);
 }
 
 inline ::fixy::Option<DagRef<BranchNode const>> TraceNode::as_branch() const noexcept {
-    if (kind != TraceNodeKind::BRANCH) return ::fixy::none;
-    return ::fixy::some(::fixy::to(static_cast<BranchNode const&>(*this)));
+    return ::fixy::try_member<BranchNode>(*this);
 }
 
 inline ::fixy::Option<DagRef<LoopNode const>> TraceNode::as_loop() const noexcept {
-    if (kind != TraceNodeKind::LOOP) return ::fixy::none;
-    return ::fixy::some(::fixy::to(static_cast<LoopNode const&>(*this)));
+    return ::fixy::try_member<LoopNode>(*this);
 }
 
-// The check of each door is a fatal invariant and not a precondition.  GCC
-// keeps the test of a contract check after a switch on the same kind, and
-// it folds the test of a fatal invariant there.  The invariant also tests
-// the kind in a unit on the ignore semantic.
-inline DagRef<RegionNode> TraceNode::expect_region() noexcept {
-    CRUCIBLE_FATAL_INVARIANT(kind == TraceNodeKind::REGION);
-    return ::fixy::to(static_cast<RegionNode&>(*this));
-}
+inline DagRef<RegionNode> TraceNode::expect_region() noexcept { return ::fixy::expect_member<RegionNode>(*this); }
 
-inline DagRef<BranchNode> TraceNode::expect_branch() noexcept {
-    CRUCIBLE_FATAL_INVARIANT(kind == TraceNodeKind::BRANCH);
-    return ::fixy::to(static_cast<BranchNode&>(*this));
-}
+inline DagRef<BranchNode> TraceNode::expect_branch() noexcept { return ::fixy::expect_member<BranchNode>(*this); }
 
-inline DagRef<LoopNode> TraceNode::expect_loop() noexcept {
-    CRUCIBLE_FATAL_INVARIANT(kind == TraceNodeKind::LOOP);
-    return ::fixy::to(static_cast<LoopNode&>(*this));
-}
+inline DagRef<LoopNode> TraceNode::expect_loop() noexcept { return ::fixy::expect_member<LoopNode>(*this); }
 
 inline DagRef<RegionNode const> TraceNode::expect_region() const noexcept {
-    CRUCIBLE_FATAL_INVARIANT(kind == TraceNodeKind::REGION);
-    return ::fixy::to(static_cast<RegionNode const&>(*this));
+    return ::fixy::expect_member<RegionNode>(*this);
 }
 
 inline DagRef<BranchNode const> TraceNode::expect_branch() const noexcept {
-    CRUCIBLE_FATAL_INVARIANT(kind == TraceNodeKind::BRANCH);
-    return ::fixy::to(static_cast<BranchNode const&>(*this));
+    return ::fixy::expect_member<BranchNode>(*this);
 }
 
-inline DagRef<LoopNode const> TraceNode::expect_loop() const noexcept {
-    CRUCIBLE_FATAL_INVARIANT(kind == TraceNodeKind::LOOP);
-    return ::fixy::to(static_cast<LoopNode const&>(*this));
+inline DagRef<LoopNode const> TraceNode::expect_loop() const noexcept { return ::fixy::expect_member<LoopNode>(*this); }
+
+// The functions below give a node to a body door, whose gate walks the parts
+// of each class of the family.  So they stand after the definition of each
+// node class.
+
+// True when the link reaches the node.  The test compares the addresses of
+// the two nodes.
+[[nodiscard]] inline bool is_link_to(TraceLink const& link, TraceNode const& node) noexcept {
+    return link.is_some_and(
+        [&node](DagRef<TraceNode> const& linked) noexcept { return ::fixy::same_object(linked, ::fixy::to(node)); });
+}
+
+// True when a link of const reaches the node, as is_link_to above.
+[[nodiscard]] inline bool is_link_to(::fixy::Option<DagRef<TraceNode const>> const& link,
+                                     TraceNode const& node) noexcept {
+    return link.is_some_and([&node](DagRef<TraceNode const> const& linked) noexcept {
+        return ::fixy::same_object(linked, ::fixy::to(node));
+    });
+}
+
+// The step of a walk of a chain of the DAG: the continuation of a node, as a
+// link with the constness of the link of the node (walk_chain of
+// foundation/core/Walk.h).
+struct NextNode final {
+    [[nodiscard]] TraceLink operator()(DagRef<TraceNode> const& node) const noexcept { return node->next.option(); }
+    [[nodiscard]] ::fixy::Option<DagRef<TraceNode const>>
+    operator()(DagRef<TraceNode const> const& node) const noexcept {
+        return node->next.option();
+    }
+};
+
+// The nodes of the chain that starts at first, along the continuations, as a
+// walk.  The walk reads each link one time.  Complexity: one step for each
+// node that the walk reads.
+[[nodiscard]] inline auto walk_trace(TraceLink first) noexcept { return ::fixy::walk_chain(first, NextNode{}); }
+
+// The nodes of the chain that starts at first, as const, as walk_trace above.
+[[nodiscard]] inline auto walk_trace(::fixy::Option<DagRef<TraceNode const>> first) noexcept {
+    return ::fixy::walk_chain(first, NextNode{});
 }
 
 // The hash of the Protocol family of the edges as one run: their images one
@@ -1196,11 +1196,9 @@ template <class Fresh>
 make_region(::foundation::effects::Alloc a, DagFrame<Fresh>& frame,
             std::type_identity_t<DagFrameRun<TraceEntry const, Fresh>> ops) noexcept {
     const DagFrameRef<RegionNode, Fresh> node = mint_dag_node<RegionNode>(a, frame);
-    node->kind = TraceNodeKind::REGION;
     frame.store(node, &RegionNode::ops, ops);
     node->content_hash = compute_content_hash(ops.view());
     node->first_op_schema = first_op_schema_of(ops.view());
-    CRUCIBLE_POST(node, node->kind == TraceNodeKind::REGION);
     CRUCIBLE_POST(node, node->ops.size() == ops.size());
     CRUCIBLE_POST(node, ::foundation::decide::implies(ops.size() > 0u, node->content_hash.raw() != 0));
     return node;
@@ -1216,12 +1214,10 @@ void init_region_node(DagFrame<Fresh>& frame, std::type_identity_t<DagFrameRef<R
     CRUCIBLE_PRE(::foundation::decide::is_non_zero(precomputed_hash) || ops.size() == 0);
     // A non-zero hash here means a second construction over a live node.
     CRUCIBLE_PRE(node->content_hash.raw() == 0);
-    node->kind = TraceNodeKind::REGION;
     frame.store(node, &RegionNode::ops, ops);
     node->content_hash = precomputed_hash;
     node->numerics = numerics;
     node->first_op_schema = first_op_schema_of(ops.view());
-    CRUCIBLE_POST(0, node->kind == TraceNodeKind::REGION);
     CRUCIBLE_POST(0, node->ops.size() == ops.size());
     CRUCIBLE_POST(0, node->content_hash == precomputed_hash);
 }
@@ -1238,24 +1234,20 @@ template <class Fresh>
     CRUCIBLE_PRE(::foundation::decide::is_non_zero(recipe.hash));
     CRUCIBLE_PRE(!recipe.hash.is_sentinel());
     const DagFrameRef<RegionNode, Fresh> node = mint_dag_node<RegionNode>(a, frame);
-    node->kind = TraceNodeKind::REGION;
     frame.store(node, &RegionNode::ops, ops);
     node->content_hash = compute_content_hash(ops.view(), recipe);
     node->first_op_schema = first_op_schema_of(ops.view());
-    CRUCIBLE_POST(node, node->kind == TraceNodeKind::REGION);
     CRUCIBLE_POST(node, node->ops.size() == ops.size());
     CRUCIBLE_POST(node, ::foundation::decide::implies(ops.size() > 0u, node->content_hash.raw() != 0));
     return node;
 }
 
-// The terminal node, in the arena of the frame.
+// The terminal node, in the arena of the frame: a bare node, whose kind is
+// the own tag of the family.
 template <class Fresh>
 [[nodiscard]] DagFrameRef<TraceNode, Fresh> make_terminal(::foundation::effects::Alloc a,
                                                           DagFrame<Fresh>& frame) noexcept {
-    const DagFrameRef<TraceNode, Fresh> node = mint_dag_node<TraceNode>(a, frame);
-    node->kind = TraceNodeKind::TERMINAL;
-    CRUCIBLE_POST(node, node->kind == TraceNodeKind::TERMINAL);
-    return node;
+    return mint_dag_node<TraceNode>(a, frame);
 }
 
 // The body must be a complete sub-DAG ending in TERMINAL, and
@@ -1305,14 +1297,12 @@ make_loop(::foundation::effects::Alloc a, DagFrame<Fresh>& frame,
     // and continue.
     CRUCIBLE_PRE(term_kind != LoopTermKind::UNTIL || repeat_count > 0u);
     const DagFrameRef<LoopNode, Fresh> node = mint_dag_node<LoopNode>(a, frame);
-    node->kind = TraceNodeKind::LOOP;
     frame.store(node, &LoopNode::body, body);
     node->body_content_hash = body_content_hash;
     frame.store(node, &LoopNode::feedback_edges, feedback);
     node->term_kind = term_kind;
     node->repeat_count = repeat_count;
     node->epsilon = epsilon;
-    CRUCIBLE_POST(node, node->kind == TraceNodeKind::LOOP);
     CRUCIBLE_POST(node, is_link_to(node->body.option(), *body));
     CRUCIBLE_POST(node, node->feedback_edges.size() == feedback.size());
     CRUCIBLE_POST(node, node->term_kind == term_kind);
