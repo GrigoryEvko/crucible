@@ -88,6 +88,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Record.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Ctx.h>
@@ -433,17 +434,17 @@ using BlockingGuard = GateGuard<Tag, WaitStrategy::AcquireWait, Brand>;
 
 // The body of a door of a lock that owns its data (design note 7), which gets
 // Data&: it takes the data with no throw, its result holds no borrow and fits
-// a Record, it holds no linear value by value, and it stores no borrow
-// outside the frame of the lock (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h).  A borrow of the data that leaves the
-// lock in a capture names data that another holder writes after the unlock,
-// so the caller would read it in a data race.
+// a Record, and it passes the gates of a body (FrameGates of
+// foundation/core/DoorGates.h): it holds no linear value by value, and it
+// stores no borrow outside the frame of the lock.  A borrow of the data that
+// leaves the lock in a capture names data that another holder writes after
+// the unlock, so the caller would read it in a data race.
 template <class Body, class Data>
 concept LockedBody = std::is_nothrow_invocable_v<Body&&, Data&>
                   && (std::is_void_v<std::invoke_result_t<Body&&, Data&>>
                       || (::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Data&>>
                           && ::foundation::core::RecordElement<std::remove_cv_t<std::invoke_result_t<Body&&, Data&>>>))
-                  && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>;
+                  && ::foundation::core::FrameGates<Body>;
 
 // A body of a door of a lock whose result holds a borrow: the refused twin of
 // the door binds to it.
@@ -452,10 +453,10 @@ concept LockedBorrowGivingBody =
     std::is_nothrow_invocable_v<Body&&, Data&> && !std::is_void_v<std::invoke_result_t<Body&&, Data&>>
     && !::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Data&>>;
 
-// A body of a door of a lock that holds a linear value by value: the refused
-// twin of the door binds to it.
+// A body of a door of a lock that holds a linear value by value (LinearBody
+// of foundation/core/DoorGates.h): the refused twin of the door binds to it.
 template <class Body, class Data>
-concept LockedLinearBody = std::is_invocable_v<Body&&, Data&> && (!::foundation::linear::HoldsNoLinearValue<Body>);
+concept LockedLinearBody = std::is_invocable_v<Body&&, Data&> && ::foundation::core::LinearBody<Body>;
 
 // A body of a door of a lock that stores a borrow outside the frame of the
 // lock: the store twin of the door binds to it.  A body whose result holds a
