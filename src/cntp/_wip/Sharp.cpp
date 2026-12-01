@@ -28,7 +28,7 @@ namespace crucible::cntp::_wip::sharp {
 ::fixy::Result<DeclaredSharpDispatch, SharpError> eligibility_check(NumericalRecipe const& recipe, SharpRecipeLaws laws,
                                                                     DeclaredSharpFabricPlan plan) noexcept {
     CRUCIBLE_TRY(_, validate_sharp_recipe(laws, recipe));
-    return ::fixy::mint_tagged<wip_source::Sharp>(SharpDispatchResult{
+    return detail::SharpDoor::declare_(SharpDispatchResult{
         .fallback = SharpFallback::None,
         .participant_count = plan.value().participant_count.value(),
         .element_count = 0,

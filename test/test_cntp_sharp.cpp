@@ -258,7 +258,9 @@ int main() {
     static_assert(sizeof(shp::SharpParticipantCount) == sizeof(std::uint16_t));
     static_assert(sizeof(shp::DeclaredSharpFabricPlan) == sizeof(shp::SharpFabricPlan));
     static_assert(sizeof(shp::DeclaredSharpDispatch) == sizeof(shp::SharpDispatchResult));
-    static_assert(std::same_as<shp::DeclaredSharpFabricPlan::tag_type, shp::wip_source::Sharp>);
+    static_assert(std::same_as<shp::DeclaredSharpFabricPlan::tag_type, shp::declared::Sharp>);
+    static_assert(std::same_as<shp::declared::Sharp::earned_from, shp::wip_source::Sharp>);
+    static_assert(::fixy::KeyedTag<shp::declared::Sharp>);
     static_assert(shp::CtxFitsSharpMint<::fixy::ColdInitCtx>);
     static_assert(!shp::CtxFitsSharpMint<::fixy::BgDrainCtx>);
     static_assert(!shp::CtxFitsSharpMint<::fixy::HotFgCtx>);

@@ -3329,6 +3329,10 @@ crucible_neg_compile_test(neg_gpu_direct_register_is_a_stub
 # the call that fails and the reason.
 #   * neg_sharp_zero_participants: a fabric plan has a participant.
 #   * neg_sharp_raw_plan_dispatch: a dispatch takes a declared plan.
+#   * neg_sharp_foreign_tag: a dispatch under the public source tag is no
+#     declared dispatch.
+#   * neg_sharp_key_outside_mint: only the door of the mints of SHARP writes
+#     the key of its tag.
 #   * neg_sharp_strict_recipe_concept, neg_sharp_non_commutative_recipe:
 #     the recipe laws refuse a recipe with a fixed order and one that does
 #     not commute.
@@ -3345,7 +3349,13 @@ crucible_neg_compile_test(neg_sharp_zero_participants
   "__builtin_trap\\(\\). is not a constant expression")
 crucible_neg_compile_test(neg_sharp_raw_plan_dispatch
   "no matching function for call to .dispatch_sharp_allreduce\\(foundation::core::View<const float, 1>, .*const crucible::cntp::_wip::sharp::SharpFabricPlan&\\)."
-  "cannot convert .plan. \\(type .const crucible::cntp::_wip::sharp::SharpFabricPlan.\\) to type .crucible::cntp::_wip::sharp::DeclaredSharpFabricPlan. \\{aka .fixy::Tagged<crucible::cntp::_wip::sharp::SharpFabricPlan, crucible::cntp::_wip::sharp::wip_source::Sharp>.\\}")
+  "cannot convert .plan. \\(type .const crucible::cntp::_wip::sharp::SharpFabricPlan.\\) to type .crucible::cntp::_wip::sharp::DeclaredSharpFabricPlan. \\{aka .fixy::Tagged<crucible::cntp::_wip::sharp::SharpFabricPlan, crucible::cntp::_wip::sharp::declared::Sharp>.\\}")
+crucible_neg_compile_test(neg_sharp_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],crucible::cntp::_wip::sharp::wip_source::Sharp>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cntp::_wip::sharp::declared::Sharp>. requested")
+crucible_neg_compile_test(neg_sharp_key_outside_mint
+  ".constexpr crucible::cntp::_wip::sharp::detail::SharpKey::SharpKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_sharp_strict_recipe_concept
   "no matching function for call to .sharp_recipe_laws<StrictRecipe>\\(\\)."
   "the expression .\\(Recipe::determinism\\) != crucible::ReductionDeterminism::BITEXACT_STRICT \\[with Recipe = StrictRecipe\\]. evaluated to .false.")
@@ -3359,10 +3369,10 @@ crucible_neg_compile_test(neg_sharp_mint_hot_ctx
   "no matching function for call to .mint_sharp_fabric_plan\\(const fixy::HotFgCtx&, crucible::cog::CogIdentity&, crucible::cog::NvSwitchTargetCaps&, "
   "required for the satisfaction of .CtxFitsSharpMint<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 crucible_neg_compile_test(neg_sharp_context_bg_ctx
-  "no matching function for call to .mint_sharp_context\\(fixy::BgDrainCtx&, fixy::Tagged<crucible::cntp::_wip::sharp::SharpFabricPlan, crucible::cntp::_wip::sharp::wip_source::Sharp>&\\)."
+  "no matching function for call to .mint_sharp_context\\(fixy::BgDrainCtx&, fixy::Tagged<crucible::cntp::_wip::sharp::SharpFabricPlan, crucible::cntp::_wip::sharp::declared::Sharp>&\\)."
   "required for the satisfaction of .CtxFitsSharpMint<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >\\]")
 crucible_neg_compile_test(neg_sharp_context_hot_ctx
-  "no matching function for call to .mint_sharp_context\\(const fixy::HotFgCtx&, fixy::Tagged<crucible::cntp::_wip::sharp::SharpFabricPlan, crucible::cntp::_wip::sharp::wip_source::Sharp>&\\)."
+  "no matching function for call to .mint_sharp_context\\(const fixy::HotFgCtx&, fixy::Tagged<crucible::cntp::_wip::sharp::SharpFabricPlan, crucible::cntp::_wip::sharp::declared::Sharp>&\\)."
   "required for the satisfaction of .CtxFitsSharpMint<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 crucible_neg_compile_test(neg_sharp_dispatch_init_ctx
   "no matching function for call to .crucible::cntp::_wip::sharp::SharpReducer::allreduce_via_sharp\\(fixy::ColdInitCtx&, "

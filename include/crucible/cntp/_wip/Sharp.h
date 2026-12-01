@@ -28,6 +28,42 @@ namespace wip_source {
 struct Sharp {};
 }  // namespace wip_source
 
+namespace detail {
+
+class SharpDoor;
+
+// The key of the tag of a declared plan or dispatch.  It has no public
+// constructor, no copy and no move, and its one friend is the door of the
+// three mints of SHARP.  So only that door writes it, as a prvalue at the
+// keyed retag.
+class SharpKey {
+    constexpr SharpKey() noexcept = default;
+    friend class SharpDoor;
+
+public:
+    SharpKey(SharpKey const&) = delete("only the door of the mints of SHARP writes the key, at the retag");
+    SharpKey(SharpKey&&) = delete("only the door of the mints of SHARP writes the key, at the retag");
+    SharpKey& operator=(SharpKey const&) = delete("a key holds no value to assign");
+    SharpKey& operator=(SharpKey&&) = delete("a key holds no value to assign");
+    ~SharpKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a plan and of a dispatch that a mint of SHARP checked: a keyed
+// tag (fixy/Tagged.h), earned from the source tag of SHARP.  The two payload
+// types differ, so one tag serves the two.  Only the door of
+// mint_sharp_fabric_plan, eligibility_check and fallback_dispatch writes its
+// key.
+struct Sharp {
+    using retag_key = detail::SharpKey;
+    using earned_from = wip_source::Sharp;
+};
+
+}  // namespace declared
+
 // False: no SHARP runtime is linked and no switch reduces.  mint_sharp_context
 // builds a context from the flags of the plan alone, allreduce_via_sharp
 // returns a deferral or an unavailable error, and dispatch_sharp_allreduce
@@ -84,7 +120,7 @@ struct SharpDispatchResult {
 };
 
 using SharpParticipantCount = ::fixy::Positive<std::uint16_t>;
-using DeclaredSharpDispatch = ::fixy::Tagged<SharpDispatchResult, wip_source::Sharp>;
+using DeclaredSharpDispatch = ::fixy::Tagged<SharpDispatchResult, declared::Sharp>;
 
 // The participant count takes no default, so a plan names the count that
 // its caller admitted and no plan exists before it.
@@ -96,7 +132,7 @@ struct SharpFabricPlan {
 };
 
 // mint_sharp_fabric_plan is the one function that returns a declared plan.
-using DeclaredSharpFabricPlan = ::fixy::Tagged<SharpFabricPlan, wip_source::Sharp>;
+using DeclaredSharpFabricPlan = ::fixy::Tagged<SharpFabricPlan, declared::Sharp>;
 
 template <class Ctx>
 concept CtxFitsSharpMint = ::foundation::effects::IsExecCtx<Ctx>
@@ -271,9 +307,53 @@ validate_sharp_fabric_plan(SharpFabricPlan const& plan, cog::NvSwitchTargetCaps 
 template <class Ctx>
     requires CtxFitsSharpMint<Ctx>
 [[nodiscard]] constexpr ::fixy::Result<DeclaredSharpFabricPlan, SharpError>
-mint_sharp_fabric_plan(Ctx const&, cog::CogIdentity fabric_switch, cog::NvSwitchTargetCaps const& caps,
+mint_sharp_fabric_plan(Ctx const& ctx, cog::CogIdentity fabric_switch, cog::NvSwitchTargetCaps const& caps,
                        SharpParticipantCount participant_count, bool runtime_loaded = false,
-                       bool allow_backend_dispatch = false) noexcept {
+                       bool allow_backend_dispatch = false) noexcept;
+
+// The dispatch of a recipe that a switch reduces: no fallback, and the
+// participant count of the plan.  The error of validate_sharp_recipe for
+// each other recipe.
+[[nodiscard]] ::fixy::Result<DeclaredSharpDispatch, SharpError>
+eligibility_check(NumericalRecipe const& recipe, SharpRecipeLaws laws, DeclaredSharpFabricPlan plan) noexcept;
+
+[[nodiscard]] constexpr DeclaredSharpDispatch fallback_dispatch(SharpError reason, DeclaredSharpFabricPlan plan,
+                                                                std::uint64_t element_count = 0) noexcept;
+
+namespace detail {
+
+// The door of the three mints of SHARP: the one class that writes the key of
+// declared::Sharp.  Its one member is private, and the three mints are its
+// friends.  O(1): the retag moves the payload.
+class SharpDoor {
+    template <class Payload>
+    [[nodiscard]] static constexpr ::fixy::Tagged<Payload, declared::Sharp> declare_(Payload payload) noexcept {
+        return ::fixy::retag<declared::Sharp>(::fixy::mint_tagged<wip_source::Sharp>(payload), SharpKey{});
+    }
+
+    template <class Ctx>
+        requires CtxFitsSharpMint<Ctx>
+    friend constexpr ::fixy::Result<DeclaredSharpFabricPlan, SharpError>
+    crucible::cntp::_wip::sharp::mint_sharp_fabric_plan(Ctx const& ctx, cog::CogIdentity fabric_switch,
+                                                        cog::NvSwitchTargetCaps const& caps,
+                                                        SharpParticipantCount participant_count, bool runtime_loaded,
+                                                        bool allow_backend_dispatch) noexcept;
+    friend ::fixy::Result<DeclaredSharpDispatch, SharpError>
+    crucible::cntp::_wip::sharp::eligibility_check(NumericalRecipe const& recipe, SharpRecipeLaws laws,
+                                                   DeclaredSharpFabricPlan plan) noexcept;
+    friend constexpr DeclaredSharpDispatch
+    crucible::cntp::_wip::sharp::fallback_dispatch(SharpError reason, DeclaredSharpFabricPlan plan,
+                                                   std::uint64_t element_count) noexcept;
+};
+
+}  // namespace detail
+
+template <class Ctx>
+    requires CtxFitsSharpMint<Ctx>
+[[nodiscard]] constexpr ::fixy::Result<DeclaredSharpFabricPlan, SharpError>
+mint_sharp_fabric_plan(Ctx const&, cog::CogIdentity fabric_switch, cog::NvSwitchTargetCaps const& caps,
+                       SharpParticipantCount participant_count, bool runtime_loaded,
+                       bool allow_backend_dispatch) noexcept {
     const SharpFabricPlan plan{
         .fabric_switch = fabric_switch,
         .participant_count = participant_count,
@@ -281,7 +361,7 @@ mint_sharp_fabric_plan(Ctx const&, cog::CogIdentity fabric_switch, cog::NvSwitch
         .allow_backend_dispatch = allow_backend_dispatch,
     };
     CRUCIBLE_TRY(_, validate_sharp_fabric_plan(plan, caps));
-    return ::fixy::mint_tagged<wip_source::Sharp>(plan);
+    return detail::SharpDoor::declare_(plan);
 }
 
 template <class Ctx>
@@ -305,15 +385,9 @@ mint_sharp_context(Ctx const&, DeclaredSharpFabricPlan plan) noexcept {
     })};
 }
 
-// The dispatch of a recipe that a switch reduces: no fallback, and the
-// participant count of the plan.  The error of validate_sharp_recipe for
-// each other recipe.
-[[nodiscard]] ::fixy::Result<DeclaredSharpDispatch, SharpError>
-eligibility_check(NumericalRecipe const& recipe, SharpRecipeLaws laws, DeclaredSharpFabricPlan plan) noexcept;
-
 [[nodiscard]] constexpr DeclaredSharpDispatch fallback_dispatch(SharpError reason, DeclaredSharpFabricPlan plan,
-                                                                std::uint64_t element_count = 0) noexcept {
-    return ::fixy::mint_tagged<wip_source::Sharp>(SharpDispatchResult{
+                                                                std::uint64_t element_count) noexcept {
+    return detail::SharpDoor::declare_(SharpDispatchResult{
         .fallback = fallback_for_ineligible(reason),
         .participant_count = plan.value().participant_count.value(),
         .element_count = element_count,
