@@ -1,0 +1,86 @@
+// A callee gives its body a unique Ref of a member of the owner, and a closure
+// that reads a borrow of the member while the body holds the Ref.  The body
+// gets the Ref by a forwarding reference: a temporary Ref beside a View, a named
+// Ref beside a View, and a temporary Ref beside a shared Ref.  A Ref by value
+// lends the elements of the array too, so a View of them meets the lend.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Holder {
+    Items items{};
+};
+
+template <class Body>
+unsigned long lend_a_temporary_ref(Holder& holder, View view, Body&& body) noexcept {
+    unsigned long size = 0;
+    body(fc::to(holder.items), [&view, &size]() noexcept { size = view.size(); });
+    return size;
+}
+
+unsigned long view_beside_a_temporary_ref() noexcept {
+    Holder holder{};
+    View const view = holder.items.view();
+    return lend_a_temporary_ref(holder, view, [](auto&& lent, auto&& read) noexcept {
+        read();
+        static_cast<void>(lent->size());
+    });
+}
+
+template <class Body>
+unsigned long lend_a_named_ref(Holder& holder, View view, Body&& body) noexcept {
+    unsigned long size = 0;
+    auto lent = fc::to(holder.items);
+    body(lent, [&view, &size]() noexcept { size = view.size(); });
+    return size;
+}
+
+unsigned long view_beside_a_named_ref() noexcept {
+    Holder holder{};
+    View const view = holder.items.view();
+    return lend_a_named_ref(holder, view, [](auto&& lent, auto&& read) noexcept {
+        read();
+        static_cast<void>(lent->size());
+    });
+}
+
+template <class Body>
+unsigned long lend_a_ref_by_value(Holder& holder, View view, Body&& body) noexcept {
+    unsigned long size = 0;
+    body(fc::erase_brand(fc::to(holder.items)), [&view, &size]() noexcept { size = view.size(); });
+    return size;
+}
+
+unsigned long view_beside_a_ref_by_value() noexcept {
+    Holder holder{};
+    View const view = holder.items.view();
+    return lend_a_ref_by_value(holder, view, [](fc::Ref<Items> lent, auto&& read) noexcept {
+        read();
+        static_cast<void>(lent->size());
+    });
+}
+
+template <class Borrow, class Body>
+unsigned long lend_a_temporary_ref_beside(Holder& holder, Borrow kept, Body&& body) noexcept {
+    unsigned long size = 0;
+    body(fc::to(holder.items), [&kept, &size]() noexcept { size = kept->size(); });
+    return size;
+}
+
+unsigned long ref_beside_a_temporary_ref() noexcept {
+    Holder holder{};
+    Items const& items = holder.items;
+    auto const kept = fc::to(items);
+    return lend_a_temporary_ref_beside(holder, kept, [](auto&& lent, auto&& read) noexcept {
+        read();
+        static_cast<void>(lent->size());
+    });
+}
+
+}  // namespace planted

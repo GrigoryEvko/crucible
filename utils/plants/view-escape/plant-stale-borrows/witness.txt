@@ -154,6 +154,12 @@
 # function that keeps a View in its first argument (28), a member function that
 # keeps a View in a member of its object (45), and a function with no body in
 # the unit whose mark states the store (55).
+#
+# In the unit lends a callee gives its body a unique Ref of a member of the owner, and
+# a closure reads a borrow of the member while the body holds the Ref: a temporary Ref
+# by a forwarding reference beside a View (30), a named Ref by a forwarding reference
+# beside a View (47), a Ref by value beside a View of the elements (63), and a temporary
+# Ref by a forwarding reference beside a shared Ref (80).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -603,3 +609,15 @@ finding stores view-escape stale-borrow src/stores.cpp:55:12 | borrow of items i
 error stores src/stores.cpp:28 | this use reads a borrow of items in kept after an assignment of items
 error stores src/stores.cpp:45 | this use reads a borrow of items in cursor after an assignment of items
 error stores src/stores.cpp:55 | this use reads a borrow of items in kept after an assignment of items
+
+compile lends src/lends.cpp
+flag lends -freflection
+exit lends fail
+finding lends view-escape stale-borrow src/lends.cpp:30:32 | borrow of holder.items in an argument of the call after a call of planted::lend_a_temporary_ref with holder, which lends the object to a closure under a unique borrow
+finding lends view-escape stale-borrow src/lends.cpp:47:28 | borrow of holder.items in an argument of the call after a call of planted::lend_a_named_ref with holder, which lends the object to a closure under a unique borrow
+finding lends view-escape stale-borrow src/lends.cpp:63:31 | borrow of holder.items in an argument of the call after a call of planted::lend_a_ref_by_value with holder, which lends the object to a closure under a unique borrow
+finding lends view-escape stale-borrow src/lends.cpp:80:39 | borrow of holder.items in an argument of the call after a call of planted::lend_a_temporary_ref_beside with holder, which lends the object to a closure under a unique borrow
+error lends src/lends.cpp:30 | this use reads a borrow of holder.items in an argument of the call after a call of planted::lend_a_temporary_ref with holder, which lends the object to a closure under a unique borrow
+error lends src/lends.cpp:47 | this use reads a borrow of holder.items in an argument of the call after a call of planted::lend_a_named_ref with holder, which lends the object to a closure under a unique borrow
+error lends src/lends.cpp:63 | this use reads a borrow of holder.items in an argument of the call after a call of planted::lend_a_ref_by_value with holder, which lends the object to a closure under a unique borrow
+error lends src/lends.cpp:80 | this use reads a borrow of holder.items in an argument of the call after a call of planted::lend_a_temporary_ref_beside with holder, which lends the object to a closure under a unique borrow
