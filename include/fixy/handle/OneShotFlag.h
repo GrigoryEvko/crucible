@@ -17,8 +17,10 @@
 //     (the quiescence of an owner of fixy/os/OwnedThread.h).
 
 #include <fixy/os/OwnedThread.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
 
 #include <concepts>
@@ -59,9 +61,11 @@ public:
     // order.  The exchange takes the flag down before the body runs, and its
     // acquire half pairs with the release in signal, so the body sees every
     // write the producer made before its signal.  Two signals that arrive
-    // before one check run the body once.
+    // before one check run the body once.  A check that finds no signal runs
+    // no body, and no check consumes the body, so the body holds no linear
+    // value by value (HoldsNoLinearValue of foundation/Linear.h).
     template <typename F>
-        requires std::is_invocable_v<F>
+        requires std::is_invocable_v<F> && ::foundation::linear::HoldsNoLinearValue<F>
     [[nodiscard]] CRUCIBLE_INLINE bool check_and_run(F&& body) noexcept(std::is_nothrow_invocable_v<F>) {
         if (!flag_.load_acquire()) [[likely]]
             return false;
@@ -69,6 +73,12 @@ public:
         std::forward<F>(body)();
         return true;
     }
+
+    // A body that holds a linear value by value binds to this overload, so the
+    // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+    template <typename F>
+        requires std::is_invocable_v<F> && ::foundation::core::LinearBody<F>
+    void check_and_run(F&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A reset is correct only where neither side can reach the flag.  The
     // proof shows that no thread of the owner of the flag runs (the

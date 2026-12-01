@@ -6491,6 +6491,11 @@ fixy_neg_compile_test(neg_handle_publish_commit_peek_outside_auth
 # fixtures refuse a reset with no proof, one with an empty brace, and a
 # proof that a caller builds.
 fixy_test(test_handle_one_shot_flag)
+# A body of check_and_run that holds a token by value: the linear twin of the
+# check refuses it at the call with its reason.
+fixy_neg_compile_test(neg_handle_one_shot_flag_body_holds_a_linear_value
+  "use of deleted function .void fixy::handle::OneShotFlag::check_and_run\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 fixy_neg_compile_test(neg_handle_one_shot_flag_reset_without_proof
   "no matching function for call to .fixy::handle::OneShotFlag::reset_in_quiescent_context\\(\\)."
   "candidate expects 1 argument, 0 provided")
