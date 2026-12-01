@@ -2564,6 +2564,29 @@ fixy_neg_compile_test(neg_cyclic_buffer_body_gives_its_slot_out
 fixy_neg_compile_test(neg_cyclic_buffer_body_keeps_its_slot
   "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
+# A body of a door of a ring that holds a token by value meets the linear
+# twin of its door, and a body of the read of a ring of Unkeyed that keeps a
+# Ref of its element meets the store twin of the read.
+fixy_neg_compile_test(neg_cyclic_buffer_read_body_keeps_its_slot
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_slot\\(foundation::core::Index<Count>, Body&&\\) const &"
+  "a body of a frame door stores no borrow outside the frame")
+foreach(_cyclic_linear read keyed_read)
+  fixy_neg_compile_test(neg_cyclic_buffer_${_cyclic_linear}_body_holds_a_linear_value
+    "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_slot\\(foundation::core::Index<Count>, Body&&\\) const &"
+    "the body holds a linear value by value, and the door calls it with no consume")
+endforeach()
+fixy_neg_compile_test(neg_cyclic_buffer_update_body_holds_a_linear_value
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_cyclic_buffer_keyed_claim_body_holds_a_linear_value
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_claim\\(Body&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_cyclic_buffer_keyed_fresh_claim_body_holds_a_linear_value
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_fresh_claim\\(Body&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_cyclic_buffer_keyed_slot_body_holds_a_linear_value
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_slot\\(foundation::core::Index<Count>, Body&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
 # A read of a held ring refuses a body that reaches the ring, because a claim
 # in the body would end the element that it reads.
 foreach(_keyed_read captures_the_key reaches_the_key_by_a_member)
