@@ -296,10 +296,25 @@ public:
     void with_view(Body&& body) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
+                  && std::same_as<std::invoke_result_t<OnSome, T const&>, std::invoke_result_t<OnNone>>
+                  && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<OnNone>>
                   && ::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>
                   && (!::foundation::core::LentArmStoresNoBorrow<OnSome, T>)
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+    // Arms that give two types, or a type that holds a borrow, bind to this
+    // overload, so the refusal gives its reason.  A linear arm binds to the
+    // linear twin alone, and a storing arm with such a result binds to this
+    // twin alone.
+    template <class OnSome, class OnNone>
+        requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
+                  && ::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>
+                  && (!std::same_as<std::invoke_result_t<OnSome, T const&>, std::invoke_result_t<OnNone>>
+                      || !::foundation::core::HoldsNoBorrow<std::invoke_result_t<OnNone>>)
+    void with_element(std::size_t position, OnSome&& on_some, OnNone&& on_none) const =
+        delete("the two arms of a read door give one type, and that type holds no borrow: a borrow of an element "
+               "would outlive the share of the read.  Give a value with no reference and no address");
 
     // The read door of one element: on_some gets the element at position for
     // the time of the call, and at or past size() on_none runs.  The two arms
