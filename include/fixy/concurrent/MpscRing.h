@@ -48,6 +48,9 @@
 //   the consumer, which only Owner makes.  A pop reads the value of a cell
 //   and frees the cell with a read ticket, which the ring mints only under
 //   that proof (the proof of a ticket of fixy/concurrent/SequenceCells.h).
+//   The proof also names the one writer of the tail, so the publish of the
+//   tail stores the value that the pop read, and it loads the tail no second
+//   time (advance_sole_writer_by_proof_from of fixy/Mutation.h).
 
 #include <fixy/Mutation.h>
 #include <fixy/concurrent/RingValue.h>
@@ -77,7 +80,11 @@ namespace fixy::concurrent {
 // consumer.
 struct MpscConsumerRole final {};
 
+// Capacity is at least one cell and at most 2^32 cells (WideStepBound of
+// fixy/Mutation.h), as for fixy/concurrent/SpscRing.h.  A pop moves the tail
+// by at most Capacity cells, so a wide count can carry a copy of the tail.
 template <RingValue T, std::size_t Capacity, class Owner, CellSpacing Spacing = CellSpacing::line>
+    requires ::fixy::WideStepBound<Capacity>
 class MpscRing : public ::foundation::Pinned<MpscRing<T, Capacity, Owner, Spacing>> {
     using cells_type = SequenceCells<T, Capacity, MpscRing, Spacing>;
 
@@ -95,8 +102,6 @@ public:
                                                  "of two.  The position-to-cell map is a bitwise AND with "
                                                  "Capacity - 1, which is the index modulo Capacity only when "
                                                  "Capacity is a power of two.");
-    static_assert(Capacity >= 1, "fixy::concurrent::MpscRing<T, Capacity>: Capacity must be greater than zero.  A "
-                                 "ring with no cells has no cell for a producer to fill.");
 
     MpscRing() noexcept = default;
 
@@ -243,7 +248,8 @@ private:
     // the turn word pairs with the release store of the producer, so the read
     // of the value sees the published item.  The free of the cell comes after
     // the read, so the producer of the next round writes the cell after the
-    // read.
+    // read.  The proof names the one writer of the tail, so the tail still
+    // holds pos at the publish (the writers).
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_one_() noexcept {
         const std::uint64_t pos = tail_.peek_relaxed();
         CellTicket const ticket{pos};
@@ -251,7 +257,7 @@ private:
             return ::foundation::core::none;
         }
         const T item = cells_.take(read_ticket_(ticket));
-        tail_.advance_sole_writer_from(prove_consumer_(), pos, pos + 1);
+        tail_.advance_sole_writer_by_proof_from(prove_consumer_(), pos, pos + 1);
         return ::foundation::core::Option<T>::some(item);
     }
 
@@ -272,7 +278,7 @@ private:
             ++R;
         }
         if (R == 0) return 0;
-        tail_.advance_sole_writer_from(prove_consumer_(), pos0, pos0 + R);
+        tail_.advance_sole_writer_by_proof_from(prove_consumer_(), pos0, pos0 + R);
         return R;
     }
 
@@ -290,10 +296,10 @@ private:
     }
 
     // The writer of the tail, the consumer (the writer of a counter of
-    // fixy/Mutation.h).  The ring is the owner of the proof, and only a pop
-    // makes one.  The publish still compares the tail with the value that the
-    // pop read, so a second consumer ends the process at the next publish of
-    // the first one.
+    // fixy/Mutation.h).  The ring is the owner of the proof, and only a door
+    // that takes the proof of the consumer makes one.  The proof of Owner
+    // names the one consumer, so the publish stores the value that the pop
+    // read with no second load of the tail, and only its step check compares.
     using tail_writer_ = ::fixy::SoleWriterProof<MpscRing, MpscConsumerRole>;
 
     [[nodiscard]] static constexpr tail_writer_ prove_consumer_() noexcept { return {}; }

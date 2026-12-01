@@ -5303,6 +5303,14 @@ fixy_neg_compile_test(neg_ring_capacity_not_power_of_two
   "static assertion failed"
   "fixy::concurrent::SpscRing<T, Capacity>: Capacity must be a power"
   "index modulo Capacity")
+# A ring takes at most 2^32 cells, so a step of the own index of a side is a
+# step of a wide count.  The MPSC ring takes the same bound.
+fixy_neg_compile_test(neg_spsc_ring_capacity_past_the_step_bound
+  "template constraint failure for .template<class T, long unsigned int Capacity, class Owner>  requires \\(RingValue<T>\\) && \\(WideStepBound<Capacity>\\) class fixy::concurrent::SpscRing."
+  "constraints not satisfied")
+fixy_neg_compile_test(neg_mpsc_ring_capacity_past_the_step_bound
+  "template constraint failure for .template<class T, long unsigned int Capacity, class Owner, fixy::concurrent::CellSpacing Spacing>  requires \\(RingValue<T>\\) && \\(WideStepBound<Capacity>\\) class fixy::concurrent::MpscRing."
+  "constraints not satisfied")
 
 # Only the owner of a ring makes the proof of the one writer of a side, and a
 # ring with no owner has no proven form.  So no caller publishes an index with

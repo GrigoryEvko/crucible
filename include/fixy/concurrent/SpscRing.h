@@ -31,13 +31,18 @@
 //   reads its position there.  The other side polls the published index, so
 //   each load of that line by its writer can wait for a transfer of the
 //   line.  A checked publish still loads the published index one time, for
-//   its check.
+//   its check.  The own index is a wide count (the wide counter of
+//   fixy/Mutation.h): it starts at zero, and each step adds at least one cell
+//   and at most Capacity cells.  The ring takes at most 2^32 cells
+//   (WideStepBound), so a step of the own index is one add with no compare.
 //
 // Proven form
 //   A ring with an Owner also gives try_push_proven and try_pop_proven.
 //   Each takes a SoleWriterProof of foundation/SoleWriterProof.h for its side, and only
 //   Owner makes one: the type proves the one writer, so the publish loads
-//   nothing from the published index (advance_sole_writer_by_proof).  A ring
+//   nothing from the published index, and the type of the own index proves
+//   the order of the step, so the publish holds no compare
+//   (advance_sole_writer_by_wide_step).  A ring
 //   with no Owner has no proven form.  The two forms keep the same copies,
 //   so one ring can take each form on each call.  The two proven calls
 //   always inline into their caller.  In the producer loop of the scaling
@@ -102,7 +107,10 @@ namespace fixy::concurrent {
 struct SpscProducerRole final {};
 struct SpscConsumerRole final {};
 
+// Capacity is at least one cell and at most 2^32 cells (WideStepBound of
+// fixy/Mutation.h), so the own index of each side is a wide count.
 template <RingValue T, std::size_t Capacity, class Owner = void>
+    requires ::fixy::WideStepBound<Capacity>
 class SpscRing : public ::foundation::Pinned<SpscRing<T, Capacity, Owner>> {
 public:
     using value_type = T;
@@ -118,8 +126,6 @@ public:
                                                  "of two.  The position-to-slot map is a bitwise AND with "
                                                  "Capacity - 1, which is the index modulo Capacity only when "
                                                  "Capacity is a power of two.");
-    static_assert(Capacity > 0, "fixy::concurrent::SpscRing<T, Capacity>: Capacity must be greater than zero.  A "
-                                "ring with no slots is permanently full and permanently empty at the same time.");
 
 private:
     static constexpr std::uint64_t MASK = std::uint64_t{Capacity - 1};
@@ -159,7 +165,7 @@ public:
         }
         const T result = buffer_[t & MASK];
         tail_.advance_sole_writer_from(prove_tail_writer_(), t, t + 1);
-        own_tail_.advance(t + 1);
+        own_tail_.bump();
         return ::foundation::core::Option<T>::some(result);
     }
 
@@ -172,7 +178,7 @@ public:
             if (items_after_head_load_() == 0) return ::foundation::core::none;
         }
         const T result = buffer_[t & MASK];
-        tail_.advance_sole_writer_by_proof(prove_tail_writer_(), own_tail_, t + 1);
+        tail_.advance_sole_writer_by_wide_step(prove_tail_writer_(), own_tail_, ::fixy::WideStep<Capacity>::one());
         return ::foundation::core::Option<T>::some(result);
     }
 
@@ -261,7 +267,7 @@ public:
         }
 
         head_.advance_sole_writer_from(prove_head_writer_(), h, h + count);
-        own_head_.advance(h + count);
+        own_head_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
         return count;
     }
 
@@ -341,10 +347,10 @@ private:
         }
         buffer_[h & MASK] = item;
         if constexpr (Publish == IndexPublish::proven) {
-            head_.advance_sole_writer_by_proof(prove_head_writer_(), own_head_, h + 1);
+            head_.advance_sole_writer_by_wide_step(prove_head_writer_(), own_head_, ::fixy::WideStep<Capacity>::one());
         } else {
             head_.advance_sole_writer_from(prove_head_writer_(), h, h + 1);
-            own_head_.advance(h + 1);
+            own_head_.bump();
         }
         return true;
     }
@@ -371,7 +377,7 @@ private:
             if (items_after_head_load_() == 0) return ::foundation::core::none;
         }
         const T result = buffer_[t & MASK];
-        own_tail_.advance(t + 1);
+        own_tail_.bump();
         const std::uint64_t deferred = deferred_pops_ + 1;
         if (deferred >= Interval) [[unlikely]] {
             store_tail_<Publish>(t + 1 - deferred, t + 1);
@@ -417,7 +423,7 @@ private:
         }
 
         tail_.advance_sole_writer_from(prove_tail_writer_(), t, t + count);
-        own_tail_.advance(t + count);
+        own_tail_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
         return count;
     }
 
@@ -447,11 +453,13 @@ private:
     // the ring were what establishes it.
     //
     // The other side's index is read with get, which acquires, and
-    // published with advance_sole_writer_from or advance_sole_writer_by_proof,
-    // which release.  That pair is what carries the cell contents across.
-    // Each index has one writer, so the publish is a plain store and not a
-    // locked instruction.  The writer hands in the value of its own copy, so
-    // the step check compares registers.
+    // published with advance_sole_writer_from or
+    // advance_sole_writer_by_wide_step, which release.  That pair is what
+    // carries the cell contents across.  Each index has one writer, so the
+    // publish is a plain store and not a locked instruction.  A checked
+    // publish takes the value of the own index, so its step check compares
+    // registers.  A proven publish stores the own index after its step, and
+    // the type of the own index proves the order (own index).
     //
     // The own index and the cache of each side are plain values on one line
     // of their own, next to the index of their side (the caches, the own
@@ -461,14 +469,14 @@ private:
     ::fixy::AtomicMonotonic<std::uint64_t, head_writer_> head_ =
         ::fixy::mint_atomic_monotonic<std::uint64_t, head_writer_>(0);
     // The producer is the one reader and the one writer of the two.
-    alignas(64)::fixy::Monotonic<std::uint64_t> own_head_ = ::fixy::mint_monotonic<std::uint64_t>(0);
+    alignas(64)::fixy::WideMonotonic<Capacity> own_head_ = ::fixy::mint_wide_monotonic<Capacity>();
     ::fixy::Monotonic<std::uint64_t> cached_tail_ = ::fixy::mint_monotonic<std::uint64_t>(0);
     ::fixy::AtomicMonotonic<std::uint64_t, tail_writer_> tail_ =
         ::fixy::mint_atomic_monotonic<std::uint64_t, tail_writer_>(0);
     // The consumer is the one reader and the one writer of the three.  The
     // count of the deferred pops is the copy of the tail minus the published
     // tail (the deferred tail), and it is zero after each pop of another form.
-    alignas(64)::fixy::Monotonic<std::uint64_t> own_tail_ = ::fixy::mint_monotonic<std::uint64_t>(0);
+    alignas(64)::fixy::WideMonotonic<Capacity> own_tail_ = ::fixy::mint_wide_monotonic<Capacity>();
     ::fixy::Monotonic<std::uint64_t> cached_head_ = ::fixy::mint_monotonic<std::uint64_t>(0);
     std::uint64_t deferred_pops_ = 0;
 
