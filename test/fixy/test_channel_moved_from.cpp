@@ -23,7 +23,9 @@
 // same binding, so the source of its move is no second writer of bottom.
 //
 // The static rules refuse a use of a moved-from end through a pointer or
-// through a reference that a call gives back, for each linear end.  Two
+// through a reference that a call gives back, for each linear end, and
+// through a Ref of to() for each end (the fixture
+// neg_core_ref_of_a_moved_owner holds that shape).  Two
 // shapes compile on each end, with only a counted line of the rule
 // must-consume: a callee that takes the end by an lvalue reference and moves
 // it out, and a try_ call that takes the end by value and fails.  The merge
@@ -271,14 +273,6 @@ void mpsc_producer_moved_through_callee() {
     });
 }
 
-void mpsc_producer_through_ref_after_move() {
-    with_mpsc_producer([](auto& producer) noexcept {
-        auto const alias = ::foundation::core::to(producer);
-        [[maybe_unused]] auto const moved = std::move(producer);
-        static_cast<void>(alias->try_push(1));
-    });
-}
-
 void mpsc_producer_moved_by_failed_try() {
     with_mpsc_producer([](auto& producer) noexcept {
         if (!try_end_shared(std::move(producer))) {
@@ -389,7 +383,6 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, spsc_producer_moved_through_callee, kNoChannel);
     ::fixy::check::expect_dies(test, spsc_producer_moved_by_failed_try, kNoChannel);
     ::fixy::check::expect_dies(test, mpsc_producer_moved_through_callee, kNoChannel);
-    ::fixy::check::expect_dies(test, mpsc_producer_through_ref_after_move, kNoChannel);
     ::fixy::check::expect_dies(test, mpsc_producer_moved_by_failed_try, kNoChannel);
     ::fixy::check::expect_dies(test, box_producer_moved_through_callee, kNoChannel);
     ::fixy::check::expect_dies(test, box_producer_moved_by_failed_try, kNoChannel);
