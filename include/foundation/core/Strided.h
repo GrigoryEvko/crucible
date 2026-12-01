@@ -194,6 +194,7 @@
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Branded.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
@@ -1435,19 +1436,17 @@ constexpr void run_walk_(Body& body, std::index_sequence<Is...> rest_views,
 }  // namespace detail
 
 // The arguments of a walk: a body that takes the element of each view with
-// no throw, and holds no linear value by value (HoldsNoLinearValue of
-// foundation/Linear.h).  The walk calls the body, and a call is no consume.
-// The body stores no borrow of an element outside the walk
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h), so a walk of a
-// unique view leaves no second writer of an element after the call.
+// no throw, and holds no linear value by value.  The walk calls the body, and
+// a call is no consume.  The body stores no borrow of an element outside the
+// walk, so a walk of a unique view leaves no second writer of an element
+// after the call (FrameGates of foundation/core/DoorGates.h).
 template <class Body, class... Ts>
-concept CanWalk = std::is_nothrow_invocable_v<Body&, Ts&...> && ::foundation::linear::HoldsNoLinearValue<Body>
-               && StoresNoBorrowOutside<Body>;
+concept CanWalk = std::is_nothrow_invocable_v<Body&, Ts&...> && FrameGates<Body>;
 
 // A body of a walk that holds a linear value by value: the deleted twin of
-// each walk binds to it.
+// each walk binds to it (LinearBody of foundation/core/DoorGates.h).
 template <class Body, class... Ts>
-concept LinearWalkBody = (!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&, Ts&...>;
+concept LinearWalkBody = LinearBody<Body> && std::is_invocable_v<Body&, Ts&...>;
 
 // A body of a walk that stores a borrow of an element outside the walk: the
 // store twin of each walk binds to it.
@@ -1655,16 +1654,14 @@ template <std::size_t Rank, ::foundation::brand::IsBrand Brand>
 using StridedIndexRange = detail::StridedIndexRange<Rank, Brand>;
 
 // The arguments of mint_strided_scope: a body that takes the branded view of
-// the scope with no throw, holds no linear value by value (HoldsNoLinearValue
-// of foundation/Linear.h), stores no borrow outside the scope
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h), and gives a value
-// that does not hold the brand.  The mint calls the body, and a call is no
-// consume.
+// the scope with no throw, holds no linear value by value, stores no borrow
+// outside the scope (FrameGates of foundation/core/DoorGates.h), and gives a
+// value that does not hold the brand.  The mint calls the body, and a call is
+// no consume.
 template <class T, std::size_t Rank, class Body, class Brand>
 concept CanMintStridedScope =
     ::foundation::brand::IsBrand<Brand> && std::is_nothrow_invocable_v<Body&&, BrandedStridedView<T, Rank, Brand>>
-    && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
-    && !std::is_void_v<std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>
+    && FrameGates<Body> && !std::is_void_v<std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>
     && !detail::names_brand(^^std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>, ^^Brand);
 
 // The arguments of the scope of a unique view: the arguments of
@@ -1826,11 +1823,11 @@ constexpr auto mint_strided_scope(StridedView<T, Rank> view, Body&& body) noexce
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <class... Refused, class T, std::size_t Rank, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && (!::foundation::linear::HoldsNoLinearValue<Body>)
-             && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>>
+    requires NamesNoArgument<Refused...> && LinearBody<Body>
+              && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>>
 void mint_strided_scope(StridedView<T, Rank> view, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
@@ -1857,11 +1854,11 @@ constexpr auto mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& b
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <class... Refused, class T, std::size_t Rank, ::foundation::brand::IsBrand Brand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && (!::foundation::linear::HoldsNoLinearValue<Body>)
-             && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>>
+    requires NamesNoArgument<Refused...> && LinearBody<Body>
+              && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>>
 void mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
