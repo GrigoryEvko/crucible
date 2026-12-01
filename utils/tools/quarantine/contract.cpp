@@ -4,7 +4,7 @@
 // not permitted, and CRUCIBLE_PRE and CRUCIBLE_POST of foundation/contracts/
 // replace it.  GCC 16 does not keep the specifier of a template in a header
 // unit or a precompiled header, and a constant evaluation can ignore the
-// specifier (CLAUDE.md section XII).  The rule applies to each file under the
+// specifier (misc/GUIDE.md section XII).  The rule applies to each file under the
 // source root, of each class.  Each specifier that no region opts out is an
 // error, in each mode.
 //
@@ -210,10 +210,8 @@ void report_contract(const Finding& finding) {
              is_precondition ? "as the first statement of the function body" : "before each return statement");
     inform(finding.spelling,
            "GCC 16 does not keep the contract specifier of a template in a header unit or in a precompiled "
-           "header, and a constant evaluation can ignore the specifier (CLAUDE.md section XII)");
-    inform(finding.spelling,
-           "a test of the specifier itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region "
-           "of %<foundation/Quarantine.h%>");
+           "header, and a constant evaluation can ignore the specifier (misc/GUIDE.md section XII)");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 
 // Registers the hooks of the contract rule.
