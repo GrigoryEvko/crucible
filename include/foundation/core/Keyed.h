@@ -264,14 +264,15 @@ concept HeldOwnerMake = std::is_empty_v<Make> && ::foundation::linear::HoldsNoLi
 // The arms of the element door of a holder of a HeapArray: on_some takes the
 // element and on_none takes nothing, with no throw, and the two give one type
 // that holds no borrow.  The arms and the element reach no key of the brand,
-// hold no linear value by value and store no borrow outside the call.
+// hold no linear value by value and store no borrow outside the call
+// (ArmsHoldNoLinearValue of foundation/core/DoorGates.h and
+// ArmsStoreNoBorrowOutside).
 template <class OnSome, class OnNone, class T, class Brand>
-concept KeyedElementArms =
-    std::is_nothrow_invocable_v<OnSome&&, T&> && std::is_nothrow_invocable_v<OnNone&&>
-    && std::same_as<detail::body_result_t<OnSome&&, T&>, std::invoke_result_t<OnNone&&>>
-    && HoldsNoBorrow<std::invoke_result_t<OnNone&&>> && ReachesNoLoanKey<OnSome, Brand>
-    && ReachesNoLoanKey<OnNone, Brand> && ReachesNoLoanKey<T, Brand> && ::foundation::linear::HoldsNoLinearValue<OnSome>
-    && ::foundation::linear::HoldsNoLinearValue<OnNone> && ArmsStoreNoBorrowOutside<OnSome, OnNone>;
+concept KeyedElementArms = std::is_nothrow_invocable_v<OnSome&&, T&> && std::is_nothrow_invocable_v<OnNone&&>
+                        && std::same_as<detail::body_result_t<OnSome&&, T&>, std::invoke_result_t<OnNone&&>>
+                        && HoldsNoBorrow<std::invoke_result_t<OnNone&&>> && ReachesNoLoanKey<OnSome, Brand>
+                        && ReachesNoLoanKey<OnNone, Brand> && ReachesNoLoanKey<T, Brand>
+                        && ArmsHoldNoLinearValue<OnSome, OnNone> && ArmsStoreNoBorrowOutside<OnSome, OnNone>;
 
 // The holder of an owner and of the one key of its frames (the head of this
 // header).  The declaration of the template stands in foundation/core/Array.h,
@@ -542,9 +543,7 @@ public:
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
-        requires HoldsHeapArray<Owner> && std::is_invocable_v<OnSome&&, T&>
-                  && (!::foundation::linear::HoldsNoLinearValue<OnSome>
-                      || !::foundation::linear::HoldsNoLinearValue<OnNone>)
+        requires HoldsHeapArray<Owner> && std::is_invocable_v<OnSome&&, T&> && (!ArmsHoldNoLinearValue<OnSome, OnNone>)
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -681,7 +680,7 @@ mint_keyed(Make const& make, Arguments&&... arguments) noexcept {
 // A maker that holds a linear value by value binds to this overload, so the
 // refusal gives its reason.
 template <class... Refused, class Make, class... Arguments>
-    requires(!::foundation::linear::HoldsNoLinearValue<Make>)
+    requires LinearBody<Make>
 void mint_keyed(Make const& make, Arguments&&... arguments) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace foundation::core
