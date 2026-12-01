@@ -9195,6 +9195,10 @@ fixy_neg_compile_test(neg_shared_read_from_a_temporary_region
 fixy_neg_compile_test(neg_shared_read_view_leaves_its_door
   "use of deleted function .void fixy::SharedRead<T, Tag, Brand>::with_view\\(Body&&\\) const"
   "the result of a read door holds no borrow")
+# A body that stores a borrow and gives one binds the result twin alone.
+fixy_neg_compile_test(neg_shared_read_view_keeps_and_gives_a_view
+  "use of deleted function .void fixy::SharedRead<T, Tag, Brand>::with_view\\(Body&&\\) const"
+  "the result of a read door holds no borrow")
 # The two read doors of a SharedRead refuse a body that captures by reference an
 # Option of a View, which the caller reads after the share of the guard.
 fixy_neg_compile_test(neg_shared_read_view_keeps_a_view

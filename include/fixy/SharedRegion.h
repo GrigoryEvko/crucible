@@ -283,12 +283,14 @@ public:
                       OnNone&& on_none) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A body that can store a borrow of an element outside the door binds to
-    // these overloads, so the refusal gives its reason (StoresNoBorrowOutside of
-    // foundation/core/CaptureStore.h).  The borrow would outlive the share.
+    // these overloads, so the refusal gives its reason (StoringBody of
+    // foundation/core/DoorGates.h).  The borrow would outlive the share.  A
+    // body whose result holds a borrow binds to the result twin, as a linear
+    // body does, so each refused body binds one twin.
     template <class Body>
         requires std::is_invocable_v<Body, ::foundation::core::View<T const>>
-                  && ::foundation::linear::HoldsNoLinearValue<Body>
-                  && (!::foundation::core::StoresNoBorrowOutside<Body>)
+                  && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body, ::foundation::core::View<T const>>>
+                  && ::foundation::core::StoringBody<Body>
     void with_view(Body&& body) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
