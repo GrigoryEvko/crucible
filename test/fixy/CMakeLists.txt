@@ -1343,6 +1343,12 @@ fixy_neg_compile_test(neg_secret_transform_writes_this_capture
 fixy_neg_compile_test(neg_secret_transform_holds_a_linear_value
   "use of deleted function .void fixy::Secret<T>::transform\\(F&&\\) && \\[with F = main\\(\\)::<lambda\\(int&&\\)>. T = int\\]."
   "the body holds a linear value by value, and the door calls it with no consume")
+# A callable of derive writes no object outside it, as a callable of
+# transform does.  A capture by reference of an object of the caller meets
+# the refused twin of derive.
+fixy_neg_compile_test(neg_secret_derive_writes_reference_capture
+  "use of deleted function .void fixy::Secret<T>::derive\\(F&&\\) const & \\[with F = main\\(\\)::<lambda\\(const int&\\)>. T = int\\]."
+  "Secret_DeriveRefused")
 
 # The combinatorial half, as one walk over the atom catalog.
 # Registered as a positive test: the claims are static_asserts, so the
