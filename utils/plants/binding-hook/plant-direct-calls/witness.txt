@@ -26,7 +26,7 @@ error calls src/calls.cpp:49 | this call names the hook 'foundation::core::get' 
 error calls src/calls.cpp:58 | this call names the hook 'foundation::core::get' of a structured binding
 error calls src/calls.cpp:70 | this call names the hook 'foundation::core::get' of a structured binding
 text calls | a direct call is a second form of the access to a part
-text calls | PROBE: reason
+text calls | a test of this refusal is a fixture that must not compile
 
 compile syntax src/calls.cpp out=no stage=syntax errors=calls notes=calls
 flag syntax -freflection

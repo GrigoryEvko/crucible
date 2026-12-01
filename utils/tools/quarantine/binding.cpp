@@ -49,9 +49,9 @@
 //     Each finding is a compile error in each build and each mode
 //     (is_each_mode_kind of plugin.h), and an opt-out region covers it.  The
 //     message does not start with "quarantine: ", so the driver of the
-//     negative fixtures keeps it.  A test of the hook itself puts the call in
-//     an opt-out region of the reason class PROBE:, and the rule quarantine
-//     counts the opted-out finding with the reason of the region.
+//     negative fixtures keeps it.  A test of this refusal is a fixture that
+//     must not compile.  The rule quarantine counts an opted-out finding with
+//     the reason of its region.
 
 #include "plugin.h"
 
@@ -236,9 +236,7 @@ void report_binding_hook(const Finding& finding) {
     inform(finding.spelling,
            "write %<auto [first, second] = record;%> or %<auto [first, second] = std::move(record);%>, which moves "
            "each part one time");
-    inform(finding.spelling,
-           "a test of the hook itself puts the call in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region "
-           "of %<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 
 void register_binding_hook(const char* plugin_name) {
