@@ -106,8 +106,12 @@
 //     lends the object in place to the call operator of a closure: under a unique
 //     borrow, or by a reference to a member or an element of it, and the lent types
 //     meet the types that the loan names.  A lent owner lends the objects behind its
-//     pointers too, so a View of an array meets a lend of the array.  A reference to
-//     the object itself is a
+//     pointers too, so a View of an array meets a lend of the array.  A frame
+//     door that gives its body a unique borrow by a reference that writes the
+//     borrow, as the rvalue reference of a forwarding parameter, lends the object
+//     of the borrow too.  The lent types hold the class of the borrowed object and
+//     the typed objects behind the pointers of its owners, so a unique Ref of an
+//     array lends its elements.  A reference to the object itself is a
 //     second name of it, as a capture of the object itself is.  Each use of the loan
 //     counts, also a read of its size.  A function with no body in the unit that
 //     gets the object and the closure can lend the one to the other, so it changes
@@ -263,7 +267,13 @@
 //     closed, the plant plant-live-limits), and so is a capture by a closure that
 //     runs before the move.  A lend records the lent types and no place, so a lend
 //     of a member meets a borrow of a different member of the same type (fail
-//     closed, the plant plant-live-limits).  A closure that ends an owner whose
+//     closed, the plant plant-live-limits).  A borrow by a reference that writes
+//     it lends its object only to a body, so it reads as a move or a write of the
+//     borrow for each other callee, and the ends of that callee go through its
+//     own judge.  The borrowed object gives no erased type to the lent types,
+//     because an erased type meets each borrow, so a borrow of an object in raw
+//     bytes of the lent object meets the lend only when the borrow is erased
+//     too (fail open).  A closure that ends an owner whose
 //     storage holds the object of a different argument, as a Box holds a keyed
 //     array, gives a finding when the callee lends that object to the closure (the
 //     holders).  A
@@ -1953,8 +1963,8 @@ private:
 
     // The body lends the object at PLACE to the call operator of a closure, by a
     // parameter of the type LENT (the borrows through a capture).  The lent types
-    // are the types that LENT names and the types behind the pointers of each owner
-    // that LENT is or owns.
+    // are the types that LENT names, the types behind the pointers of each owner
+    // that LENT is or owns, and the types of the lent object (add_lent_object_types).
     void note_lent(int place, tree lent) {
         TypeSet types = types_named_by(lent);
         // A unique borrow of an owner reaches the objects that the owner holds
@@ -1965,12 +1975,32 @@ private:
                 add_types(types, *owner.behind);
             }
         }
+        add_lent_object_types(place, types);
         visit_effects(place, [&](Effect& effect) {
             for (Ends* ends : {&effect.all, &effect.inner}) {
                 ends->is_lent = true;
                 add_types(ends->lent, types);
             }
         });
+    }
+
+    // Adds the types of the lent object at PLACE to TYPES: its class, and the
+    // typed objects behind the pointers of each owner that it is or owns.  A
+    // borrow class, as a Ref, names its target, and a reference to a borrow
+    // class names that class, so the object gives the target in each form, and
+    // a unique Ref of an array lends its elements.  Raw bytes behind a pointer
+    // give no type here, because an erased type meets each borrow (the limits).
+    void add_lent_object_types(int place, TypeSet& types) {
+        tree placed = places_.type(place);
+        placed = placed != NULL_TREE && TREE_CODE(placed) == REFERENCE_TYPE ? TREE_TYPE(placed) : placed;
+        tree const object = element_class(placed);
+        if (object == NULL_TREE || !CLASS_TYPE_P(object)) {
+            return;
+        }
+        add_types(types, TypeSet{static_cast<unsigned>(TYPE_UID(object))});
+        for (const OwnerClass& owner : owner_classes(object)) {
+            add_typed_contents(types, *owner.behind);
+        }
     }
 
     // True when PLACE is a member or an element of the object of its root, and not
@@ -3700,6 +3730,12 @@ private:
         if (!argument.is_write) {
             return;
         }
+        // A body that gets a borrow by a reference that writes it, as the rvalue
+        // reference of a forwarding parameter, gets the object of each unique
+        // loan of the borrow too.  The body can also write or move the borrow.
+        if (facts.is_body_call && is_borrow_by_reference(argument)) {
+            lend_borrowed_objects(argument);
+        }
         if (argument.is_rvalue && !facts.is_constructor && !facts.is_assignment) {
             check_taken_together(facts, arguments, index);
         }
@@ -3766,6 +3802,27 @@ private:
                 }
             }
             loans.insert(loans.end(), added.begin(), added.end());
+        }
+    }
+
+    // True for an argument by a pointer or a reference, of a class that holds a
+    // borrow.
+    static bool is_borrow_by_reference(const Argument& argument) {
+        tree const held = element_class(argument.held);
+        return !argument.is_closure && is_indirect_type(argument.parameter) && held != NULL_TREE && CLASS_TYPE_P(held)
+            && holds_borrow(held);
+    }
+
+    // A frame door lends the object of each unique loan of ARGUMENT to its body.
+    void lend_borrowed_objects(const Argument& argument) {
+        if (!state_.is_reachable) {
+            return;
+        }
+        for (int loan : argument.loans) {
+            if (loans_[loan].is_unique && loans_[loan].place != kNoPlace
+                && loans_[loan].source != LoanSource::capture) {
+                note_lent(loans_[loan].place, argument.parameter);
+            }
         }
     }
 

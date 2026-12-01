@@ -835,6 +835,14 @@ void add_types(TypeSet& set, const TypeSet& added) {
     }
 }
 
+void add_typed_contents(TypeSet& set, const TypeSet& contents) {
+    for (unsigned id : contents) {
+        if (id != kErasedType) {
+            add_id(set, id);
+        }
+    }
+}
+
 tree element_class(tree type) {
     type = without_array(type);
     return type != NULL_TREE && TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;

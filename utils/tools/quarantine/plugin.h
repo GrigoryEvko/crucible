@@ -3747,6 +3747,9 @@ struct OwnerClass {
 void begin_route_reading(bool is_wide);
 bool have_common_type(const TypeSet& first, const TypeSet& second);
 void add_types(TypeSet& set, const TypeSet& added);
+// Adds each type of CONTENTS to SET, apart from the mark of an erased type, which
+// meets each set (can_name_one_object).
+void add_typed_contents(TypeSet& set, const TypeSet& contents);
 // The type TYPE with no array and no qualifier.
 tree element_class(tree type);
 // True for a pointer and for a reference.
