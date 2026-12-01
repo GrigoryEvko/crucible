@@ -160,6 +160,14 @@ crucible_boundary_fuzzer(counter_clock_image 20000)
 # trust ladder of an op, the door of a pointer and count pair, and the
 # registration of a schema name.
 crucible_boundary_fuzzer(vessel_entries 4000)
+# The harnesses fec and fountain evaluate the GF(256) tables of cntp/Fec.h, so
+# their units take the operation limit of the two Fec tests of
+# test/CMakeLists.txt, with the same reason.  Each harness compiles the one
+# source harness_entry.cpp, so the property names the two targets, and each
+# other harness keeps the default limit.  A source property comes last on the
+# compile line, so its limit wins over the limit of the tree.
+set_source_files_properties(boundary/harness_entry.cpp PROPERTIES COMPILE_OPTIONS
+  "$<$<OR:$<STREQUAL:$<TARGET_PROPERTY:NAME>,fuzz_harness_fec>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,fuzz_harness_fountain>>:-fconstexpr-ops-limit=67108864>")
 
 # The probe of the AFL++ build: `loop fuzz --probe` compiles fuzz_main.cpp and
 # the unit of the harness region with the afl-g++-fast of the pin aflplusplus

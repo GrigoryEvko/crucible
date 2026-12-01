@@ -46,6 +46,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Cursor.h>
 #include <foundation/core/Report.h>
 
 #include <compare>
@@ -230,54 +231,67 @@ struct niche<Index<Count>> {
     }
 };
 
-// The position of a loop over an IndexRange.  It holds the next index, or
-// Count at the end.  It comes only from begin() and end() of an IndexRange.
-// A read or a step at the end ends the process in each build, so a cursor
-// never makes an index past its range.  A loop compares the cursor with the
-// end before each read and each step, so the optimizer removes the two
-// checks there.
+// The position of a loop over an IndexRange.  It holds the next index, and
+// its end is Count, a constant of its type, so its places hold the position
+// alone (detail::CursorPlaces of foundation/core/Cursor.h).  It comes only
+// from begin() of an IndexRange and from the End of its loop.  A read or a
+// step at the end ends the process in each build, so a cursor never makes an
+// index past its range.  A loop compares the cursor with the End before each
+// read and each step, so the optimizer removes the two checks there.
 template <std::size_t Count>
     requires IndexCount<Count>
 class IndexCursor final {
     using Word = detail::IndexWord<Count>;
+    using Places = detail::CursorPlaces<IndexCursor, Word, detail::CursorEndTest::at_count, Count>;
 
-    Word at_ = 0;
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+public:
+    // The End of a loop over an IndexRange: it gives no read and no step.
+    using End = typename Places::End;
+
+private:
+    Places places_{Word{0}};
 
     friend class IndexRange<Count>;
 
-    constexpr explicit IndexCursor(Word at) noexcept : at_{at} {}
+    static constexpr char read_at_end_[] = "a read through the end cursor of an IndexRange";
+    static constexpr char step_at_end_[] = "a step past the end cursor of an IndexRange";
+
+    constexpr explicit IndexCursor(Word at) noexcept : places_{at} {}
 
 public:
+    // The cursor at the end of a loop.
+    constexpr IndexCursor(End end) noexcept : places_{end} {}
+
     [[nodiscard]] constexpr Index<Count> operator*() const noexcept {
-        if (at_ >= Count) [[unlikely]] {
-            fatal("a read through the end cursor of an IndexRange");
-        }
-        return Index<Count>{at_};
+        return Index<Count>{places_.template at_for_read<read_at_end_>()};
     }
 
     constexpr IndexCursor& operator++() noexcept {
-        if (at_ >= Count) [[unlikely]] {
-            fatal("a step past the end cursor of an IndexRange");
-        }
-        ++at_;
+        places_.template step<step_at_end_>();
         return *this;
     }
 
     [[nodiscard]] friend constexpr bool operator==(IndexCursor const& left, IndexCursor const& right) noexcept {
-        return left.at_ == right.at_;
+        return left.places_ == right.places_;
+    }
+
+    // True when the cursor is at the end of its loop.  The compare reads no
+    // part of the End.
+    [[nodiscard]] friend constexpr bool operator==(IndexCursor const& cursor, End const& /*end*/) noexcept {
+        return cursor.places_.is_at_end();
     }
 };
 
 // Each Index<Count> in order, from 0.  An IndexRange holds no state, so any
-// code can make one: it gives exactly the indexes below Count.
+// code can make one: it gives exactly the indexes below Count.  Its end is
+// the End of the loop, which gives no read and no step.
 template <std::size_t Count>
     requires IndexCount<Count>
 class IndexRange final {
 public:
     [[nodiscard]] static constexpr IndexCursor<Count> begin() noexcept { return IndexCursor<Count>{0}; }
-    [[nodiscard]] static constexpr IndexCursor<Count> end() noexcept {
-        return IndexCursor<Count>{static_cast<detail::IndexWord<Count>>(Count)};
+    [[nodiscard]] static constexpr typename IndexCursor<Count>::End end() noexcept {
+        return IndexCursor<Count>::Places::end_at(static_cast<detail::IndexWord<Count>>(Count));
     }
 };
 

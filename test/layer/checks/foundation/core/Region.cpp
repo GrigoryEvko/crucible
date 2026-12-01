@@ -897,7 +897,7 @@ inline constexpr TextView region_names{
     "CopySource CopyTarget prefix prefix_up_to suffix get_mut swap indices index parallel "
     "check mask raw rest take take_first take_last expect_empty clear with_view with_element with_mut build_at "
     "append_self freeze is_at_end remaining set exchange update insert remove drain fill copy_from copy_window "
-    "next_cyclic prev_cyclic Ranged lo hi constant narrow"};
+    "next_cyclic prev_cyclic Ranged lo hi constant narrow End"};
 
 // The brand that the check of a branded type names.  A program gets each
 // brand from mint_branded_scope.

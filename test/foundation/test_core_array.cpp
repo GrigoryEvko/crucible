@@ -79,11 +79,16 @@ void test_index_range_visits_each_index_in_order() {
 }
 
 // A cursor of an IndexRange never makes an index past its range: a read at
-// the end and a step past the end end the process in each build.
-// Each one runs in a child through expect_dies of the Check family.
+// the end and a step past the end end the process in each build.  The End of
+// the range gives no read, so the read takes a cursor at that End.  Each one
+// runs in a child through expect_dies of the Check family.
 void test_index_cursor_at_the_end_aborts(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
-        test, [] noexcept { static_cast<void>((*IndexRange<3>::end()).raw()); },
+        test,
+        [] noexcept {
+            ::foundation::core::IndexCursor<3> const cursor{IndexRange<3>::end()};
+            static_cast<void>((*cursor).raw());
+        },
         ::fixy::TextView{"a read through the end cursor of an IndexRange"});
     ::fixy::check::expect_dies(
         test,

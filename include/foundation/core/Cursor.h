@@ -18,6 +18,19 @@
 // other code of the base builds a cursor over a run that it names.  The key
 // is no template, so no explicit specialization of a template reaches it.
 // The seal refuses std::bit_cast and a lifetime start over bytes.
+//
+// Places of a cursor
+//   Each cursor of a loop over a run of the base holds its position and the
+//   end of its loop in one member of the class detail::CursorPlaces.  The
+//   places hold the end test and the two checks: a read and a step at the end
+//   end the process in each build.  The end of a loop is no cursor: it is the
+//   End of the places, and the compare of a cursor with it is the end test of
+//   the cursor.  So a loop tests the end one time for each step, and a read
+//   of the End of a range does not compile.  The cursor class gives only its
+//   read, its step and the texts of its two exits.  The places are a member
+//   of the cursor and no base class, so the walk of a borrow reads the
+//   position as a part of the cursor, and no cursor names a friend of a
+//   different header.
 
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Fatal.h>
@@ -27,6 +40,162 @@
 namespace foundation::core {
 
 namespace detail {
+
+// The end test of the places of a cursor.
+enum class CursorEndTest : unsigned char {
+    // The position is equal to the end.  A cursor steps onto its end, so one
+    // compare of two positions is the test.
+    equal,
+    // The position is at or after the end.  The order tells the optimizer
+    // that each position that the cursor reads lies below the end.
+    at_or_after,
+    // The end is the count of the type of the cursor, so the places hold the
+    // position alone, and the test is the position at or after that count.
+    at_count,
+};
+
+// The end place of a cursor: the position of the end, or nothing for the
+// test at_count, whose end is a constant of the type.
+struct NoEndPlace final {};
+
+template <class Position, CursorEndTest Test>
+struct CursorEndPlace final {
+    using type = Position;
+};
+
+template <class Position>
+struct CursorEndPlace<Position, CursorEndTest::at_count> final {
+    using type = NoEndPlace;
+};
+
+// The places of a cursor of the class Cursor: its position and the end of its
+// loop, the end test, and the two checks of a read and a step.  Cursor is a
+// tag that keeps the End of each cursor class apart, and the places read no
+// member of it.  Count is the end of the test at_count, and zero for each
+// other test.  A text of an exit is a template argument, so the call of fatal
+// takes a constant.  Complexity: each operation is one compare at most.
+template <class Cursor, class Position, CursorEndTest Test = CursorEndTest::equal, std::size_t Count = 0>
+    requires((Test == CursorEndTest::at_count) == (Count > 0))
+class CursorPlaces final {
+    Position at_{};
+    [[no_unique_address]] typename CursorEndPlace<Position, Test>::type end_{};
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+public:
+    // The end of a loop of the cursor: the type of end() of its range.  It
+    // holds the position of the end and gives no read and no step, and the
+    // compare of a cursor with an End reads no part of it.  The one door that
+    // gives an End a position is end_at() of these places, a detail name.
+    // Each other End comes from the implicit default constructor, at the
+    // empty position: null for a pointer, 0 for a count.  A cursor from such
+    // an End is at its own end.  For the test at_count it is at the position
+    // 0, the first index of an IndexRange, which any code can make.  So a
+    // forged End reads no memory, and the class declares no constructor.
+    class End final {
+        Position at_{};
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+        friend CursorPlaces;
+    };
+
+    // The places of a cursor at at of a loop that ends at end.
+    constexpr CursorPlaces(Position at, Position end) noexcept
+        requires(Test != CursorEndTest::at_count)
+        : at_{at}, end_{end} {}
+
+    // The places of a cursor at at of a loop that ends at Count.
+    constexpr explicit CursorPlaces(Position at) noexcept
+        requires(Test == CursorEndTest::at_count)
+        : at_{at} {}
+
+    // The places of a cursor at the End of a loop.
+    constexpr explicit CursorPlaces(End end) noexcept : at_{end.at_} {
+        if constexpr (Test != CursorEndTest::at_count) end_ = end.at_;
+    }
+
+    // The End of a loop that ends at the position end.
+    [[nodiscard]] static constexpr End end_at(Position end) noexcept {
+        End result{};
+        result.at_ = end;
+        return result;
+    }
+
+    // True when the cursor is at the end of its loop, where no element is.
+    // The test of each kind is one expression, and the two checks below
+    // write it again in place of a call: a constant evaluation counts each
+    // call, and a loop of a table at compile time pays it for each step.
+    [[nodiscard]] constexpr bool is_at_end() const noexcept {
+        if constexpr (Test == CursorEndTest::at_count) {
+            return at_ >= Count;
+        } else if constexpr (Test == CursorEndTest::equal) {
+            return at_ == end_;
+        } else {
+            return at_ >= end_;
+        }
+    }
+
+    // The position of the cursor, for a read.  A read at the end ends the
+    // process with the text Text.
+    template <auto const& Text>
+    [[nodiscard]] constexpr Position at_for_read() const noexcept {
+        if constexpr (Test == CursorEndTest::at_count) {
+            if (at_ >= Count) [[unlikely]] {
+                ::foundation::core::fatal(Text);
+            }
+        } else if constexpr (Test == CursorEndTest::equal) {
+            if (at_ == end_) [[unlikely]] {
+                ::foundation::core::fatal(Text);
+            }
+        } else {
+            if (at_ >= end_) [[unlikely]] {
+                ::foundation::core::fatal(Text);
+            }
+        }
+        return at_;
+    }
+
+    // A step of the cursor by Delta positions: 1 forward, -1 back, or a run of
+    // Delta elements.  A step at the end ends the process with the text Text.
+    // The door changes the position in place and gives no reference to it,
+    // so no caller writes the position past the check.
+    template <auto const& Text, std::ptrdiff_t Delta = 1>
+        requires(Delta != 0)
+    constexpr void step() noexcept {
+        if constexpr (Test == CursorEndTest::at_count) {
+            if (at_ >= Count) [[unlikely]] {
+                ::foundation::core::fatal(Text);
+            }
+        } else if constexpr (Test == CursorEndTest::equal) {
+            if (at_ == end_) [[unlikely]] {
+                ::foundation::core::fatal(Text);
+            }
+        } else {
+            if (at_ >= end_) [[unlikely]] {
+                ::foundation::core::fatal(Text);
+            }
+        }
+        if constexpr (Delta == 1) {
+            ++at_;
+        } else if constexpr (Delta == -1) {
+            --at_;
+        } else {
+            at_ += Delta;
+        }
+    }
+
+    // The position and the end of the loop, for a count of the elements left.
+    [[nodiscard]] constexpr Position at() const noexcept { return at_; }
+    [[nodiscard]] constexpr Position end() const noexcept
+        requires(Test != CursorEndTest::at_count)
+    {
+        return end_;
+    }
+
+    // Two cursors of one loop are equal when they are at the same position.
+    [[nodiscard]] friend constexpr bool operator==(CursorPlaces const& left, CursorPlaces const& right) noexcept {
+        return left.at_ == right.at_;
+    }
+};
 
 // The doors of the key of a cursor.  This header declares them, and the key
 // names them as its friends.  The header of each owner of a run defines its

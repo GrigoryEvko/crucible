@@ -5167,6 +5167,11 @@ foundation_neg_compile_test(neg_core_index_door_key_forged
 foundation_neg_compile_test(neg_core_index_static_past_count
   "could not convert .foundation::core::index<4>\\(\\). from .foundation::core::StaticIndex<4>. to .foundation::core::Index<4>."
   "In function .foundation::core::Index<4> past_the_end\\(\\).")
+# The end of an IndexRange is the End of its loop, so a read of it does not
+# compile.
+foundation_neg_compile_test(neg_core_index_range_end_read
+  "no match for .operator\\*. .operand type is .foundation::core::IndexCursor<3>::End. .aka .foundation::core::detail::CursorPlaces<foundation::core::IndexCursor<3>, unsigned int, foundation::core::detail::CursorEndTest::at_count, 3>::End.."
+  "neg_core_index_range_end_read\\.cpp:7:")
 # A drop of a cyclic index with no live position gives a refusal, so a call
 # that does not read the result does not compile.
 foundation_neg_compile_test(neg_core_cyclic_index_drop_unread

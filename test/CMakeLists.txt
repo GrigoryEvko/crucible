@@ -278,8 +278,12 @@ endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
   crucible_test(test_crucible_target_units test_crucible_target_units.cpp crucible_target_unit_baseline.cpp
                 crucible_target_unit_wide.cpp)
-  set_source_files_properties(crucible_target_unit_baseline.cpp PROPERTIES COMPILE_OPTIONS -march=x86-64-v3)
-  set_source_files_properties(crucible_target_unit_wide.cpp PROPERTIES COMPILE_OPTIONS -march=x86-64-v4)
+  # Each of the two units evaluates the tables of cntp/Fec.h, so it takes the
+  # operation limit of the two Fec tests below, with the same reason.
+  set_source_files_properties(crucible_target_unit_baseline.cpp PROPERTIES COMPILE_OPTIONS
+                              "-march=x86-64-v3;-fconstexpr-ops-limit=67108864")
+  set_source_files_properties(crucible_target_unit_wide.cpp PROPERTIES COMPILE_OPTIONS
+                              "-march=x86-64-v4;-fconstexpr-ops-limit=67108864")
 endif()
 crucible_test(test_meta_log)
 crucible_test(test_cntp_backpressure)
@@ -304,6 +308,16 @@ crucible_test(test_cntp_integrity)
 # kernels on aarch64, and the scalar kernels otherwise.
 crucible_test(test_cntp_fec)
 crucible_test(test_cntp_fountain)
+# The two units evaluate the GF(256) tables of cntp/Fec.h.  The tables loop
+# over IndexRange, also through the consteval arm of FixedArray::copy_from,
+# and each step of a cursor is one constant-evaluation call more since the
+# places of a cursor hold its end test (foundation/core/Cursor.h).  The
+# evaluation then takes about 36.4 million operations, above the default
+# CRUCIBLE_CONSTEXPR_OPS_LIMIT, so these two units, and no other, take a
+# higher limit (the owner decision of 2026-11-15: a correct change raises
+# the limit).
+set_source_files_properties(test_cntp_fec.cpp test_cntp_fountain.cpp PROPERTIES COMPILE_OPTIONS
+                            "-fconstexpr-ops-limit=67108864")
 crucible_test(test_cntp_gossip_multicast)
 crucible_test(test_trace_graph)
 crucible_test(test_trace_loader)
