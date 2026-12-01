@@ -10,18 +10,11 @@ namespace crucible::cntp::_wip::gpu_direct {
 
 ::fixy::TextView mr_access_flag_name(MrAccessFlag flag) noexcept { return ::foundation::core::enum_name_text(flag); }
 
+// The keyed tag of the plan proves that validate_mr_plan read its identities
+// and its access, so the stub reads only the two flags of its backend.
 ::fixy::Result<OwnedGpuDirectMr, GpuDirectError>
 GpuDirectMrRegistry::register_gpu_memory(DeclaredGpuDirectMrPlan plan) noexcept {
     auto const& raw = plan.value();
-    if (raw.gpu.uuid.is_zero()) {
-        return ::fixy::err(GpuDirectError::ZeroGpuCog);
-    }
-    if (raw.nic.uuid.is_zero()) {
-        return ::fixy::err(GpuDirectError::ZeroPeerCog);
-    }
-    if (!access_valid(raw.access)) {
-        return ::fixy::err(GpuDirectError::InvalidAccess);
-    }
     if (!raw.peer_module_loaded) {
         return ::fixy::err(GpuDirectError::PeerModuleUnavailable);
     }
@@ -55,14 +48,10 @@ GpuDirectMrRegistry::deregister_gpu_memory(OwnedGpuDirectMr memory) noexcept {
     return registry.deregister_gpu_memory(std::move(memory));
 }
 
+// The keyed tag of the plan proves that validate_storage_plan read its
+// identities, and no storage backend exists.
 ::fixy::Result<::fixy::Unit, GpuDirectError> read_from_nvme(DeclaredGpuDirectStoragePlan plan) noexcept {
-    auto const& raw = plan.value();
-    if (raw.gpu.uuid.is_zero()) {
-        return ::fixy::err(GpuDirectError::ZeroGpuCog);
-    }
-    if (raw.nvme.uuid.is_zero()) {
-        return ::fixy::err(GpuDirectError::ZeroPeerCog);
-    }
+    static_cast<void>(plan);
     return ::fixy::err(GpuDirectError::StorageBackendUnavailable);
 }
 

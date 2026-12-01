@@ -273,7 +273,9 @@ int main() {
     static_assert(sizeof(gd::GpuVirtualAddress) == sizeof(std::uintptr_t));
     static_assert(sizeof(gd::DeclaredGpuDirectMrPlan) == sizeof(gd::GpuDirectMrPlan));
     static_assert(sizeof(gd::DeclaredGpuDirectStoragePlan) == sizeof(gd::GpuDirectStoragePlan));
-    static_assert(std::same_as<gd::DeclaredGpuDirectMrPlan::tag_type, gd::wip_source::GpuDirect>);
+    static_assert(std::same_as<gd::DeclaredGpuDirectMrPlan::tag_type, gd::declared::GpuDirect>);
+    static_assert(std::same_as<gd::declared::GpuDirect::earned_from, gd::wip_source::GpuDirect>);
+    static_assert(::fixy::KeyedTag<gd::declared::GpuDirect>);
     static_assert(gd::CtxFitsGpuDirectMint<::fixy::ColdInitCtx>);
     static_assert(!gd::CtxFitsGpuDirectMint<::fixy::BgDrainCtx>);
     static_assert(!gd::CtxFitsGpuDirectMint<::fixy::HotFgCtx>);

@@ -104,13 +104,45 @@ struct GpuDirectStoragePlan {
     bool allow_backend_io = false;
 };
 
-// mint_gpu_direct_mr_plan and mint_gpu_direct_storage_plan check a plan and
-// then tag it.  The tag marks where a plan came from and runs no check, and
-// mint_tagged of wip_source::GpuDirect opens for each caller.  So the stub
-// doors read the identities and the access of a plan again.  The address and
-// the byte count are refined, so no plan holds a null address or no bytes.
-using DeclaredGpuDirectMrPlan = ::fixy::Tagged<GpuDirectMrPlan, wip_source::GpuDirect>;
-using DeclaredGpuDirectStoragePlan = ::fixy::Tagged<GpuDirectStoragePlan, wip_source::GpuDirect>;
+namespace detail {
+
+class GpuDirectDoor;
+
+// The key of the tag of a declared plan.  It has no public constructor, no
+// copy and no move, and its one friend is the door of the two mints of a plan.
+// So only that door writes it, as a prvalue at the keyed retag.
+class GpuDirectKey {
+    constexpr GpuDirectKey() noexcept = default;
+    friend class GpuDirectDoor;
+
+public:
+    GpuDirectKey(GpuDirectKey const&) = delete("only the door of the mints of a plan writes the key, at the retag");
+    GpuDirectKey(GpuDirectKey&&) = delete("only the door of the mints of a plan writes the key, at the retag");
+    GpuDirectKey& operator=(GpuDirectKey const&) = delete("a key holds no value to assign");
+    GpuDirectKey& operator=(GpuDirectKey&&) = delete("a key holds no value to assign");
+    ~GpuDirectKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a plan that mint_gpu_direct_mr_plan or
+// mint_gpu_direct_storage_plan checked: a keyed tag (fixy/Tagged.h), earned
+// from the source tag of GPUDirect.  Only the door of the two mints writes its
+// key, so each declared plan passed validate_mr_plan or validate_storage_plan,
+// and no stub door reads the identities or the access of a plan again.  The
+// address and the byte count are refined, so no plan holds a null address or
+// no bytes.
+struct GpuDirect {
+    using retag_key = detail::GpuDirectKey;
+    using earned_from = wip_source::GpuDirect;
+};
+
+}  // namespace declared
+
+using DeclaredGpuDirectMrPlan = ::fixy::Tagged<GpuDirectMrPlan, declared::GpuDirect>;
+using DeclaredGpuDirectStoragePlan = ::fixy::Tagged<GpuDirectStoragePlan, declared::GpuDirect>;
 
 class GpuDirectMrRegistry;
 
@@ -275,10 +307,55 @@ validate_storage_plan(GpuDirectStoragePlan const& plan, cog::GpuTargetCaps const
 template <class Ctx>
     requires CtxFitsGpuDirectMint<Ctx>
 [[nodiscard]] constexpr ::fixy::Result<DeclaredGpuDirectMrPlan, GpuDirectError>
-mint_gpu_direct_mr_plan(Ctx const&, cog::CogIdentity gpu, cog::GpuTargetCaps const& gpu_caps, cog::CogIdentity nic,
+mint_gpu_direct_mr_plan(Ctx const& ctx, cog::CogIdentity gpu, cog::GpuTargetCaps const& gpu_caps, cog::CogIdentity nic,
                         cog::NicPortTargetCaps const& nic_caps, PeerPlacement placement, GpuVirtualAddress gpu_base,
                         GpuDirectByteCount bytes, MrAccess access = mrc_write_access(), bool peer_module_loaded = false,
-                        bool allow_backend_registration = false) noexcept {
+                        bool allow_backend_registration = false) noexcept;
+
+template <class Ctx>
+    requires CtxFitsGpuDirectMint<Ctx>
+[[nodiscard]] constexpr ::fixy::Result<DeclaredGpuDirectStoragePlan, GpuDirectError>
+mint_gpu_direct_storage_plan(Ctx const& ctx, cog::CogIdentity gpu, cog::GpuTargetCaps const& gpu_caps,
+                             cog::CogIdentity nvme, PeerPlacement placement, GpuVirtualAddress gpu_base,
+                             GpuDirectByteCount bytes, StorageByteOffset storage_offset_bytes = 0,
+                             bool storage_backend_loaded = false, bool allow_backend_io = false) noexcept;
+
+namespace detail {
+
+// The door of the two mints of a plan: the one class that writes the key of
+// declared::GpuDirect.  Its one member is private, and the two mints are its
+// friends.  O(1): the retag moves the plan.
+class GpuDirectDoor {
+    template <class Plan>
+    [[nodiscard]] static constexpr ::fixy::Tagged<Plan, declared::GpuDirect> declare_(Plan plan) noexcept {
+        return ::fixy::retag<declared::GpuDirect>(::fixy::mint_tagged<wip_source::GpuDirect>(plan), GpuDirectKey{});
+    }
+
+    template <class Ctx>
+        requires CtxFitsGpuDirectMint<Ctx>
+    friend constexpr ::fixy::Result<DeclaredGpuDirectMrPlan, GpuDirectError>
+    crucible::cntp::_wip::gpu_direct::mint_gpu_direct_mr_plan(
+        Ctx const& ctx, cog::CogIdentity gpu, cog::GpuTargetCaps const& gpu_caps, cog::CogIdentity nic,
+        cog::NicPortTargetCaps const& nic_caps, PeerPlacement placement, GpuVirtualAddress gpu_base,
+        GpuDirectByteCount bytes, MrAccess access, bool peer_module_loaded, bool allow_backend_registration) noexcept;
+    template <class Ctx>
+        requires CtxFitsGpuDirectMint<Ctx>
+    friend constexpr ::fixy::Result<DeclaredGpuDirectStoragePlan, GpuDirectError>
+    crucible::cntp::_wip::gpu_direct::mint_gpu_direct_storage_plan(
+        Ctx const& ctx, cog::CogIdentity gpu, cog::GpuTargetCaps const& gpu_caps, cog::CogIdentity nvme,
+        PeerPlacement placement, GpuVirtualAddress gpu_base, GpuDirectByteCount bytes,
+        StorageByteOffset storage_offset_bytes, bool storage_backend_loaded, bool allow_backend_io) noexcept;
+};
+
+}  // namespace detail
+
+template <class Ctx>
+    requires CtxFitsGpuDirectMint<Ctx>
+[[nodiscard]] constexpr ::fixy::Result<DeclaredGpuDirectMrPlan, GpuDirectError>
+mint_gpu_direct_mr_plan(Ctx const&, cog::CogIdentity gpu, cog::GpuTargetCaps const& gpu_caps, cog::CogIdentity nic,
+                        cog::NicPortTargetCaps const& nic_caps, PeerPlacement placement, GpuVirtualAddress gpu_base,
+                        GpuDirectByteCount bytes, MrAccess access, bool peer_module_loaded,
+                        bool allow_backend_registration) noexcept {
     const GpuDirectMrPlan plan{
         .gpu = gpu,
         .nic = nic,
@@ -290,7 +367,7 @@ mint_gpu_direct_mr_plan(Ctx const&, cog::CogIdentity gpu, cog::GpuTargetCaps con
         .allow_backend_registration = allow_backend_registration,
     };
     CRUCIBLE_TRY(_, validate_mr_plan(plan, gpu_caps, nic_caps));
-    return ::fixy::mint_tagged<wip_source::GpuDirect>(plan);
+    return detail::GpuDirectDoor::declare_(plan);
 }
 
 template <class Ctx>
@@ -298,8 +375,8 @@ template <class Ctx>
 [[nodiscard]] constexpr ::fixy::Result<DeclaredGpuDirectStoragePlan, GpuDirectError>
 mint_gpu_direct_storage_plan(Ctx const&, cog::CogIdentity gpu, cog::GpuTargetCaps const& gpu_caps,
                              cog::CogIdentity nvme, PeerPlacement placement, GpuVirtualAddress gpu_base,
-                             GpuDirectByteCount bytes, StorageByteOffset storage_offset_bytes = 0,
-                             bool storage_backend_loaded = false, bool allow_backend_io = false) noexcept {
+                             GpuDirectByteCount bytes, StorageByteOffset storage_offset_bytes,
+                             bool storage_backend_loaded, bool allow_backend_io) noexcept {
     const GpuDirectStoragePlan plan{
         .gpu = gpu,
         .nvme = nvme,
@@ -311,7 +388,7 @@ mint_gpu_direct_storage_plan(Ctx const&, cog::CogIdentity gpu, cog::GpuTargetCap
         .allow_backend_io = allow_backend_io,
     };
     CRUCIBLE_TRY(_, validate_storage_plan(plan, gpu_caps));
-    return ::fixy::mint_tagged<wip_source::GpuDirect>(plan);
+    return detail::GpuDirectDoor::declare_(plan);
 }
 
 // The registry is the one door of a region handle.  A region that a

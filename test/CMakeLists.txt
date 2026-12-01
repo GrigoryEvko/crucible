@@ -3300,6 +3300,10 @@ crucible_neg_compile_test(neg_roce_pause_counters_hot_ctx
 #     storage plan is minted at initialization.
 #   * neg_gpu_direct_register_is_a_stub: no driver registers a region, and
 #     each call of the registration sees its CRUCIBLE_STUB deprecation.
+#   * neg_gpu_direct_foreign_tag: a plan under the public source tag is no
+#     declared plan.
+#   * neg_gpu_direct_key_outside_mint: only the door of the two mints of a
+#     plan writes the key of its tag.
 crucible_neg_compile_test(neg_gpu_direct_null_address
   "in .constexpr. expansion of .fixy::mint_refined<IsNonZero\\(\\), long unsigned int>\\(0\\)."
   "__builtin_trap\\(\\). is not a constant expression")
@@ -3308,7 +3312,13 @@ crucible_neg_compile_test(neg_gpu_direct_zero_bytes
   "__builtin_trap\\(\\). is not a constant expression")
 crucible_neg_compile_test(neg_gpu_direct_raw_plan_register
   "could not convert .plan. from .const crucible::cntp::_wip::gpu_direct::GpuDirectMrPlan. to .crucible::cntp::_wip::gpu_direct::DeclaredGpuDirectMrPlan."
-  "aka .fixy::Tagged<crucible::cntp::_wip::gpu_direct::GpuDirectMrPlan, crucible::cntp::_wip::gpu_direct::wip_source::GpuDirect>.")
+  "aka .fixy::Tagged<crucible::cntp::_wip::gpu_direct::GpuDirectMrPlan, crucible::cntp::_wip::gpu_direct::declared::GpuDirect>.")
+crucible_neg_compile_test(neg_gpu_direct_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],crucible::cntp::_wip::gpu_direct::wip_source::GpuDirect>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cntp::_wip::gpu_direct::declared::GpuDirect>. requested")
+crucible_neg_compile_test(neg_gpu_direct_key_outside_mint
+  ".constexpr crucible::cntp::_wip::gpu_direct::detail::GpuDirectKey::GpuDirectKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_gpu_direct_mint_bg_ctx
   "no matching function for call to .mint_gpu_direct_mr_plan\\(fixy::BgDrainCtx&, crucible::cog::CogIdentity&, crucible::cog::GpuTargetCaps&, "
   "required for the satisfaction of .CtxFitsGpuDirectMint<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >\\]")
