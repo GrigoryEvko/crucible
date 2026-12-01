@@ -3,14 +3,18 @@
 // A cursor that goes around a run of at least one element, such as the ops of
 // a region that a replay follows again and again.  It is never at the end of
 // its run: a step from the last element goes back to the first, and tells
-// that it did.  So a read needs no test.  Its one door takes a cursor of a run
-// (foundation/core/Cursor.h) that is not at its end, and checks that one
-// time.  The header stands apart from Cursor.h, so only its users read it.
+// that it did.  So a read needs no test.  Its door takes the View of the run.
+// A View of a fixed extent holds at least one element by its type
+// (ViewExtent of foundation/core/Region.h refuses the extent zero), so that
+// door has no check.  A View of a dynamic extent gives an Option, with no
+// value for a run with no element: one compare, and no end of the process.
+// The header stands apart from Cursor.h, so only its users read it.
 
 #include <foundation/ByteSeal.h>
-#include <foundation/core/Cursor.h>
-#include <foundation/core/Fatal.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Region.h>
 
+#include <concepts>
 #include <cstddef>
 
 namespace foundation::core {
@@ -30,20 +34,31 @@ class CyclicCursor {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     // The cursor reads the element of first and the count that follows it,
-    // so the door checked first before its end.
+    // so each door proves a count of one or more first.
     constexpr CyclicCursor(Element* first, std::size_t count) noexcept
         : first_{first}, at_{first}, end_{first + count} {}
 
 public:
-    // The cyclic cursor at first, over the run from first to the end of its
-    // run.  A cursor at the end of its run has no element to go around, so
-    // it ends the process in each build.  A holder calls this one time for
-    // each run, such as at the activation of a region.
-    [[nodiscard]] static constexpr CyclicCursor cycle_from(ViewCursor<Element> first) noexcept {
-        if (first.is_at_end()) [[unlikely]] {
-            fatal("a cycle of a run with no element");
-        }
-        return CyclicCursor{&*first, first.remaining()};
+    // The cyclic cursor at the first element of run.  The fixed extent
+    // proves an element, so the door has no check.  A holder calls this one
+    // time for each run, such as for the run of a constant.
+    template <class Source, std::size_t Extent>
+        requires(Extent != dynamic_extent) && std::convertible_to<View<Source, Extent>, View<Element, Extent>>
+    [[nodiscard]] static constexpr CyclicCursor cycle_from(View<Source, Extent> run) noexcept {
+        return CyclicCursor{first_of_(detail::BaseLayerRead{}, View<Element, Extent>{run}), Extent};
+    }
+
+    // The cyclic cursor at the first element of run, or no value when run
+    // holds no element.  One compare.  The result is an
+    // Option<CyclicCursor>.  The return type is deduced, so the Option is
+    // named only where this class is complete.
+    template <class Source>
+        requires std::convertible_to<View<Source>, View<Element>>
+    [[nodiscard]] static constexpr auto cycle_from(View<Source> run) noexcept {
+        using Result = Option<CyclicCursor>;
+        View<Element> const elements{run};
+        if (elements.is_empty()) return Result{none};
+        return Result::some(CyclicCursor{first_of_(detail::BaseLayerRead{}, elements), elements.size()});
     }
 
     // The element at the cursor.  The cursor is never at the end, so the

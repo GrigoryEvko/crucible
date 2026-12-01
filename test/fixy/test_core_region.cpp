@@ -484,12 +484,12 @@ void test_cursor_position() {
 
 // A cyclic cursor goes around its run: each step moves to the next element,
 // and the step from the last element goes back to the first and tells that it
-// did.  The run of a cursor in the middle of a View starts at that cursor.  A
-// run with no element ends the process at the door, in a child.
+// did.  A View of a fixed extent gives the cursor, and a View of a dynamic
+// extent gives an Option of it, with no value for a run with no element.
 void test_cyclic_cursor() {
     fixy::FixedArray<std::uint64_t, 4> storage{10, 11, 12, 13};
     fixy::View<std::uint64_t const> const words = storage.view();
-    auto cursor = ::foundation::core::CyclicCursor<std::uint64_t const>::cycle_from(words.begin());
+    auto cursor = ::foundation::core::CyclicCursor<std::uint64_t const>::cycle_from(storage.view());
     CRUCIBLE_FATAL_INVARIANT(cursor.count() == 4 && cursor.position() == 0 && *cursor == 10);
     for (std::uint64_t lap = 0; lap < 3; ++lap) {
         for (std::uint64_t index = 0; index < 4; ++index) {
@@ -503,21 +503,20 @@ void test_cyclic_cursor() {
     cursor.rewind();
     CRUCIBLE_FATAL_INVARIANT(cursor.position() == 0 && *cursor == 10);
 
-    auto middle = words.begin();
-    ++middle;
-    ++middle;
-    auto tail = ::foundation::core::CyclicCursor<std::uint64_t const>::cycle_from(middle);
+    auto tail = ::foundation::core::CyclicCursor<std::uint64_t const>::cycle_from(
+                    words.window(2, 2).expect("two words fit after the first two"))
+                    .expect("a window of two words holds an element");
     CRUCIBLE_FATAL_INVARIANT(tail.count() == 2 && *tail == 12);
     CRUCIBLE_FATAL_INVARIANT(tail.step() == ::foundation::core::CycleStep::inside && *tail == 13);
     CRUCIBLE_FATAL_INVARIANT(tail.step() == ::foundation::core::CycleStep::wrapped && *tail == 12);
 
-    ::fixy::TestRunnerCtx const test{eff::testing::test()};
-    ::fixy::check::expect_dies(
-        test,
-        [&words] noexcept {
-            static_cast<void>(::foundation::core::CyclicCursor<std::uint64_t const>::cycle_from(words.end()));
-        },
-        ::fixy::TextView{"foundation: fatal: a cycle of a run with no element"});
+    auto const whole = ::foundation::core::CyclicCursor<std::uint64_t const>::cycle_from(words);
+    CRUCIBLE_FATAL_INVARIANT(whole.is_some());
+    auto const none_of_empty = ::foundation::core::CyclicCursor<std::uint64_t const>::cycle_from(
+        words.window(4, 0).expect("the empty window at the end fits"));
+    CRUCIBLE_FATAL_INVARIANT(none_of_empty.is_none());
+    CRUCIBLE_FATAL_INVARIANT(
+        ::foundation::core::CyclicCursor<std::uint64_t const>::cycle_from(fixy::View<std::uint64_t const>{}).is_none());
 }
 
 // The position of an element of a View is the inverse of get.  An element

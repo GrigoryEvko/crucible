@@ -349,13 +349,11 @@ private:
         // word of an OpIndex.  num_ops() of the region checks that bound.
         const uint32_t op_count = region.num_ops();
         num_ops_ = op_count;
-        // The cursor goes around the ops of the region.  An empty region keeps
-        // the run of no region, and the engine then stays uninitialized.  The
-        // door of the cyclic cursor refuses an empty run, and the test of the
-        // count above it folds that check.
-        cursor_ = op_count == 0
-                    ? no_region_cursor_()
-                    : ::foundation::core::CyclicCursor<const TraceEntry>::cycle_from(region.ops.view().begin());
+        // The cursor goes around the ops of the region.  The door gives no
+        // cursor for an empty region, which keeps the run of no region, and
+        // the engine then stays uninitialized.
+        cursor_ = ::foundation::core::CyclicCursor<const TraceEntry>::cycle_from(region.ops.view())
+                      .value_or(no_region_cursor_());
         current_ = ::fixy::none;
         // The precondition above established that the pool is live, and an
         // initialized pool holds at least one slot.
@@ -426,7 +424,7 @@ private:
     static constexpr ::fixy::FixedArray<TraceEntry, 1> kNoRegionRun{};
 
     [[nodiscard]] static constexpr ::foundation::core::CyclicCursor<const TraceEntry> no_region_cursor_() noexcept {
-        return ::foundation::core::CyclicCursor<const TraceEntry>::cycle_from(kNoRegionRun.view().begin());
+        return ::foundation::core::CyclicCursor<const TraceEntry>::cycle_from(kNoRegionRun.view());
     }
 
     // The slot id of the output at position of the last matched op, or the

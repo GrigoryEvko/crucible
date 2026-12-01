@@ -5357,8 +5357,12 @@ foundation_neg_compile_test(neg_core_fixed_array_two_mutable_views
 foundation_neg_compile_test(neg_core_text_view_window_member_forged
   "no declaration matches .constexpr auto foundation::core::TextView::window\\(std::size_t, std::size_t\\) const."
   ".class foundation::core::TextView. defined here")
-# A cyclic cursor comes only from its door, which refuses a cursor at the end
-# of its run, and it has no state with no run.
+# A cyclic cursor comes only from its door, which takes a run that its type
+# or its count proves not empty, and it has no state with no run.  A View of a
+# dynamic extent gives an Option of a cursor, and no cursor.
+foundation_neg_compile_test(neg_core_cyclic_cursor_of_dynamic_run
+  "conversion from .foundation::core::Option<foundation::core::CyclicCursor<const long unsigned int> >. to non-scalar type .foundation::core::CyclicCursor<const long unsigned int>. requested"
+  "neg_core_cyclic_cursor_of_dynamic_run\\.cpp:14:")
 foundation_neg_compile_test(neg_core_cyclic_cursor_from_an_end
   "constexpr foundation::core::CyclicCursor<Element>::CyclicCursor\\(Element\\*, std::size_t\\) \\[with Element = long unsigned int.*\\]. is private within this context"
   "neg_core_cyclic_cursor_from_an_end\\.cpp")

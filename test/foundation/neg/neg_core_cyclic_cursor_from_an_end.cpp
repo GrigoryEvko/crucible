@@ -1,7 +1,7 @@
 // A cyclic cursor is never at the end of its run, so its constructor from a
-// first element and a count is private: its one door, cycle_from, checks that
-// the cursor of the run is not at its end.  A forged run of no element does
-// not compile.
+// first element and a count is private: its door, cycle_from, takes a View
+// whose type or whose count proves an element.  A forged run of no element
+// does not compile.
 
 #include <foundation/core/CyclicCursor.h>
 
