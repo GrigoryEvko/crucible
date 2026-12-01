@@ -246,6 +246,27 @@ void test_fixed_array_value_door_keeps_the_old_element_while_it_builds() {
     CRUCIBLE_TEST_ASSERT(kTest, reached_built().at(index<0>()).calls == 7);
 }
 
+// The value door takes a value of the element type, which is a copy and no
+// element of the array, and a reference to an owner of a different array.
+struct HeldNumbers {
+    FixedArray<int, 2> numbers{};
+};
+
+[[nodiscard]] int read_other(HeldNumbers const& held, int offset) noexcept {
+    return held.numbers.at(index<1>()) + offset;
+}
+
+void test_fixed_array_value_door_takes_a_value_of_the_element() {
+    FixedArray<int, 3> numbers{1, 2, 3};
+    numbers.build_at(index<0>(), [](int value) noexcept { return value * 10; }, int{numbers.at(index<2>())});
+    numbers.build_at(index<1>(), [](int value) noexcept { return value + 1; }, 41);
+    CRUCIBLE_TEST_ASSERT(kTest, (numbers == FixedArray<int, 3>{30, 42, 3}));
+    HeldNumbers const held{.numbers = {5, 6}};
+    FixedArray<long, 2> wide{};
+    wide.build_at(index<0>(), [](HeldNumbers const& given) noexcept { return long{read_other(given, 1)}; }, held);
+    CRUCIBLE_TEST_ASSERT(kTest, wide.at(index<0>()) == 7 && wide.at(index<1>()) == 0);
+}
+
 // set writes one element, and exchange writes one element and gives back the
 // value that it held.  Each other element keeps its value.  An element that
 // only moves, such as a HeapArray, takes the two doors.
@@ -705,6 +726,7 @@ int main() {
     test_fixed_array_element_door_with_no_key();
     test_fixed_array_value_door_builds_in_place();
     test_fixed_array_value_door_keeps_the_old_element_while_it_builds();
+    test_fixed_array_value_door_takes_a_value_of_the_element();
     test_fixed_array_value_doors_write_one_element();
     test_fixed_array_update_changes_one_element();
     test_fixed_array_update_loses_a_nested_step(test);

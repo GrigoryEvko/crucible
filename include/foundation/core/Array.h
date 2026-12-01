@@ -600,52 +600,129 @@ namespace detail {
     return refl::argument_components_of(refl::TypeNode{bare, false}).begin()[0].type;
 }
 
-// True when the type names the element or the array, by value, through a
-// reference or a pointer, or as the target of a borrow (target_of_part_).
-[[nodiscard]] consteval bool names_array_part_(std::meta::info given, std::meta::info element, std::meta::info array) {
-    std::meta::info const target = target_of_part_(std::meta::remove_cvref(std::meta::dealias(given)));
-    return target == element || target == array;
-}
-
 // The predicate of the arguments of build_at on the walk engine of
-// foundation/core/TypeWalk.h: a direct member of a class names the element or
-// the array (names_array_part_), as a member of the owner of the array does.
-// It lists no node, so the walk reads the argument and its target and no
-// deeper part.  It reads the members by the one step of
-// foundation/reflect/TypeComponents.h: the element can be a leaf type, such as
-// an int, and the kept parts hold no member of a leaf type.  A union gives
-// nothing.
-struct NamesArrayPart {
-    std::meta::info element{};
+// foundation/core/TypeWalk.h.  The question of the gate: does an argument name
+// a place of the array, or a place of one of its elements, while the new
+// element takes the storage of the old one?  The walk reads each part that a
+// root holds by value, at each depth, and it tests the target of each pointer,
+// reference member and borrow that such a part holds by its type alone: it
+// opens no class behind them.
+//
+// Regions
+//   copy    the bytes of an argument by value, and each part that it holds by
+//           value.  Such a value is a different object than the array, so a
+//           part of the type of the element or of the array is no hit
+//   named   the object that an argument names: the referent of a reference
+//           argument, or the target of a pointer, a View, a ViewMut or a Ref
+//           argument, and each part that it holds by value.  A part of the
+//           type of the array is a hit, as in an owner of the array.  A part of
+//           the type of the element is no hit, because the element of an array
+//           of another class is no element of this array
+//
+// A hit at each depth: the target of a pointer, of a reference member or of a
+// borrow that is the element, the array, or a C array of the element.  The
+// root tests of ArgumentsReachNoArrayPart test the object that an argument
+// names in the same way, before the walk: the walk lists no leaf type, and the
+// element can be one, such as an int.
+//
+// A function type and a pointer to member name no place.  A class that states
+// by_arguments{} or payload_cell{} of foundation/Transfer.h gives each type
+// argument: one by value as a part, and a reference by its target.  A named
+// class that the unit does not complete stops the build at the door of the
+// engine, and so does each class whose state reflection does not show.  A class
+// behind a pointer of a part is never opened, so it stops no build.
+struct ReachesArrayPart {
+    static constexpr WalkRegion copy = WalkRegion::first;
+    static constexpr WalkRegion named = WalkRegion::second;
+
+    // The array type is the one parameter, and the element is its first type
+    // argument, so one kept answer serves each root for each array type.
     std::meta::info array{};
+    std::meta::info element =
+        array == std::meta::info{} ? std::meta::info{} : std::meta::dealias(std::meta::template_arguments_of(array)[0]);
+
+    // True when a place of the type can be the array or one of its elements:
+    // the element, the array, or a C array of the element.
+    [[nodiscard]] consteval bool names_part_(std::meta::info type) const {
+        namespace refl = ::foundation::reflect;
+        std::meta::info const inner = refl::bare_type(std::meta::remove_all_extents(refl::bare_type(type)));
+        return inner == element || inner == array;
+    }
+
+    // A class with no part has no pointer, no reference and no array part, so
+    // it is clear with no walk, unless it is a named place of the array type.
+    [[nodiscard]] consteval bool is_free(WalkNode const& node) const {
+        return !(node.region == named && node.type == array) && ReachesWriter::has_no_part_(node);
+    }
 
     [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
-        if (!std::meta::is_class_type(node.type)) return false;
-        for (::foundation::reflect::TypeNode const& member : walk.direct_parts(node)) {
-            if (names_array_part_(member.type, element, array)) return true;
+        namespace refl = ::foundation::reflect;
+        namespace tr = ::foundation::transfer;
+        std::meta::info const type = node.type;
+        if (node.region == named && type == array) return true;
+        if (std::meta::is_pointer_type(type)) return names_part_(std::meta::remove_pointer(type));
+        if (std::meta::is_array_type(type)) {
+            walk.push_reached(std::meta::remove_all_extents(type), node.region);
+            return false;
+        }
+        if (!is_class_or_union_(type) || ReachesWriter::has_no_part_(node)) return false;
+        // A borrow of the base holds the address of its target and no other
+        // place, so its stated target is the whole test, with no read of its
+        // members.  A borrow class of another file gives its members.
+        TypeParts const& parts = walk.open(node);
+        if (walk.is_stopped()) return true;
+        if (parts.is_borrow && !parts.is_storage_owner && refl::is_class_of_the_base_(type)) {
+            return names_part_(parts.borrow_target);
+        }
+        HeldRun const held = walk.held_parts(node);
+        if (walk.is_stopped()) return true;
+        if (std::meta::has_template_arguments(type)
+            && (tr::detail::states_by_arguments(type) || tr::detail::states(type, ^^tr::payload_cell))) {
+            constexpr refl::SpecializationRead read = refl::SpecializationRead::Instantiating;
+            for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{type, false}, read)) {
+                if (argument.was_reference) {
+                    if (names_part_(argument.type)) return true;
+                } else {
+                    walk.push_reached(argument.type, node.region);
+                }
+            }
+        }
+        for (std::size_t index = 0; index < held.size(); ++index) {
+            TypePart const part = held[index];
+            if (!part.has(PartFact::was_reference)) {
+                walk.push_held(part, node.region);
+            } else if (names_part_(part.type)) {
+                return true;
+            }
         }
         return false;
     }
 };
 
-// True when an argument of build_at reaches the element or the array: the
-// argument names one of them (names_array_part_), or the argument or its
-// target holds one of them in a direct member (NamesArrayPart).  The test of
-// the argument and of its target comes before the walk, because a walk lists
-// no leaf.  The walk reads the direct members and no deeper part, so an
-// argument of a class of another library, such as a tensor of PyTorch, passes.
-// A class that the unit does not complete stops the build.  Complexity: linear
-// in the direct members, at compile time only.
-[[nodiscard]] consteval bool reaches_array_part_(std::meta::info given, std::meta::info element,
-                                                 std::meta::info array) {
-    std::meta::info const bare = std::meta::remove_cvref(std::meta::dealias(given));
+// True when the argument names no place of the array and no place of one of
+// its elements (ReachesArrayPart).  A reference argument names its referent,
+// and a const argument that is no reference counts as one: a move of a read of
+// the array gives such an xvalue.  A pointer, a View, a ViewMut and a Ref, by
+// value or by reference, name their target too (target_of_part_).  Each other
+// argument is a value.  The kept answer of each root serves each call of the
+// unit with the same argument and array types.  The function is no template,
+// so no unit can give the gate a specialization of it.  Complexity: the
+// distinct parts that the roots hold by value, one time in a unit.
+[[nodiscard]] consteval bool is_clear_argument_(std::meta::info given, std::meta::info array) {
+    namespace refl = ::foundation::reflect;
+    ReachesArrayPart const predicate{array};
+    std::meta::info const bare = refl::bare_type(given);
+    bool const is_named = std::meta::is_reference_type(given) || std::meta::is_const_type(given);
+    if (is_named && predicate.names_part_(bare)) return false;
+    KeptTests tests = KeptTests::made_for<ReachesArrayPart>(array);
+    // A pointer and a borrow hold no part beside the address of their target,
+    // so the walk of the target is the whole walk of such an argument.
     std::meta::info const target = target_of_part_(bare);
-    if (target == element || target == array) return true;
-    NamesArrayPart predicate{.element = element, .array = array};
-    TypeWalk walk{bare};
-    walk.push_reached(bare, WalkRegion::first);
-    walk.push_reached(target, WalkRegion::first);
-    return drain_walk_(walk, predicate);
+    if (target != bare) {
+        return !predicate.names_part_(target) && is_clear_root_(predicate, target, ReachesArrayPart::named, tests);
+    }
+    WalkRegion const region = is_named ? ReachesArrayPart::named : ReachesArrayPart::copy;
+    return is_clear_root_(predicate, bare, region, tests);
 }
 
 }  // namespace detail
@@ -779,11 +856,12 @@ concept MakesElementInPlace =
 template <class T>
 concept BuiltBesideItsSlot = std::is_trivially_move_constructible_v<T> && sizeof(T) <= 16;
 
-// No argument of build_at reaches the element or the array
-// (reaches_array_part_), so the function reads no element while the new
-// element takes its storage.
-template <class Element, class Array, class... Args>
-concept ArgumentsReachNoArrayPart = (!detail::reaches_array_part_(^^Args, ^^Element, ^^Array) && ...);
+// No argument of build_at names a place of the array or of one of its
+// elements (ReachesArrayPart), so the function reads no element while the new
+// element takes its storage.  A value is a different object, so a value of the
+// element type or of the array type passes.
+template <class Array, class... Args>
+concept ArgumentsReachNoArrayPart = (detail::is_clear_argument_(^^Args, std::meta::dealias(^^Array)) && ...);
 
 // No argument of build_at that comes by value holds a linear value.  An
 // argument by an lvalue reference stays in the frame of the caller.
@@ -1233,14 +1311,17 @@ public:
     // storage while fn runs, so fn must reach no element of the array, and
     // the shape of the door holds that: fn holds no state (StatelessMake), so
     // each value that it reads is an argument, and no argument names the
-    // array, an element of it, or a borrow of one of them, or holds one of
-    // them in a direct member, as the owner of the array does
-    // (ArgumentsReachNoArrayPart).  The door lends no borrow of the array, so
-    // it has no store check, and an argument of a class of another library,
-    // such as a tensor of PyTorch, passes.  The one route to the array that
-    // the door does not see is an object of static storage, or an argument
-    // that reaches the array through more than one step.  T has a trivial
-    // destructor.  An argument by value holds no linear value.
+    // array or an element of it, at each depth that it holds by value, as a
+    // reference to an owner of the array does (ArgumentsReachNoArrayPart).  A
+    // value of the element type is a copy, so it passes.  The door lends no
+    // borrow of the array, so it has no store check.  The walk opens no class
+    // behind a pointer of a part, so an argument of a class of another
+    // library, such as a tensor of PyTorch, passes.  The routes to the array
+    // that the door does not see: an object of static storage, an xvalue of a
+    // writable holder of the array, such as std::move(holder), and an owner of
+    // the array behind a pointer, a reference member or a borrow that a part of
+    // an argument holds, such as a class with a Ref to the owner of the array.
+    // T has a trivial destructor.  An argument by value holds no linear value.
     //
     // An element of at most 16 bytes with a trivial move (BuiltBesideItsSlot) goes
     // into the slot after fn returned, so a fn that reads the array by that route
@@ -1251,7 +1332,7 @@ public:
     // and not memory.  Complexity: O(1), and the cost of fn.
     template <class Fn, class... Args>
         requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn>
-              && ::foundation::linear::HoldsNoLinearValue<Fn> && ArgumentsReachNoArrayPart<T, FixedArray, Args...>
+              && ::foundation::linear::HoldsNoLinearValue<Fn> && ArgumentsReachNoArrayPart<FixedArray, Args...>
               && ArgumentsHoldNoLinearValue<Args...>
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & noexcept {
         // GCC reads an array of one element at the end of a class as an array
@@ -1273,13 +1354,14 @@ public:
         "lambda with no capture, and give each value that it reads as an argument of build_at");
     template <class Fn, class... Args>
         requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn>
-                  && (!ArgumentsReachNoArrayPart<T, FixedArray, Args...>)
+                  && (!ArgumentsReachNoArrayPart<FixedArray, Args...>)
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & = delete(
-        "an argument of build_at names the array, an element of it or a borrow of one of them, or holds one of them: "
-        "the new element takes its storage while the function runs, so the function reads no element of the array");
+        "an argument of build_at names the array or an element of it, or holds a reference, a pointer or a borrow of "
+        "one of them: the new element takes the storage of the old one while the function runs, so give the function "
+        "the value that it reads, such as a copy of the element, and not a name of the array");
     template <class Fn, class... Args>
         requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn>
-                  && ArgumentsReachNoArrayPart<T, FixedArray, Args...> && (!ArgumentsHoldNoLinearValue<Args...>)
+                  && ArgumentsReachNoArrayPart<FixedArray, Args...> && (!ArgumentsHoldNoLinearValue<Args...>)
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & = delete(
         "an argument of build_at holds a linear value, and the door gives it to one call that need not consume it: "
         "keep the linear value a local of the caller, and give the function a reference to it");

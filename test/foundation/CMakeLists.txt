@@ -3864,7 +3864,12 @@ foundation_neg_compile_test(neg_core_fixed_array_build_at_fn_with_state
   "the function of build_at holds no state, so the door sees each value that it reads")
 foundation_neg_compile_test(neg_core_fixed_array_build_at_argument_reaches_element
   "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\("
-  "an argument of build_at names the array, an element of it or a borrow of one of them")
+  "an argument of build_at names the array or an element of it, or holds a reference, a pointer or a borrow of")
+# An argument that names an owner of an owner of the array: the walk reads
+# each part that the referent holds by value, at each depth.
+foundation_neg_compile_test(neg_core_fixed_array_build_at_argument_holds_array_two_deep
+  "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\("
+  "an argument of build_at names the array or an element of it, or holds a reference, a pointer or a borrow of")
 # An argument of a class that the unit only declares: the walk of the door
 # reads no member of it, so it stops the build and names the class
 # (foundation/core/TypeWalk.h).

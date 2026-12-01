@@ -3,6 +3,11 @@
 #include <foundation/core/Array.h>
 
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Link.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -375,9 +380,9 @@ static_assert(MayBuild<FixedArray<int, 5>&> && !MayBuild<WrapsHeld<FixedArray<in
 // The value door build_at: the element at a proven index becomes the value
 // of fn(args...), built in its place.  fn holds no state: a function, a
 // pointer to a function, or a lambda with no capture.  No argument names
-// the array, an element of it or a borrow of one of them, or holds one of
-// them in a direct member, as the owner of the array does.  A const array
-// and a temporary array have no value door.
+// the array or an element of it, at each depth that it holds by value, as a
+// reference to an owner of the array does.  A value of the element type is a
+// copy.  A const array and a temporary array have no value door.
 struct Slot {
     int value = 0;
     int twice = 0;
@@ -433,6 +438,66 @@ static_assert(!BuildsAt<Slots&, CopiesSlot, View<Slot const>>
 static_assert(!BuildsAt<Slots&, CopiesSlot, SlotOwner&> && !BuildsAt<Slots&, CopiesSlot, Ref<SlotOwner, SlotBrand>>);
 static_assert(!BuildsAt<Slots&, CopiesSlot, SlotsByReference const&>);
 static_assert(BuildsAt<Slots&, CopiesSlot, Unrelated const&> && BuildsAt<Slots&, CopiesSlot, FixedArray<Slot, 2>&>);
+// A value of the element type and a value of the array type are copies.  A
+// const value counts as a reference: a move of a read of the array gives one.
+static_assert(BuildsAt<Slots&, CopiesSlot, Slot> && BuildsAt<Slots&, CopiesSlot, Slots>);
+static_assert(!BuildsAt<Slots&, CopiesSlot, Slot const> && !BuildsAt<Slots&, CopiesSlot, Slots const>);
+
+// The walk of the arguments of build_at (ReachesArrayPart), one argument type
+// at a time.  reaches is true when the gate refuses the argument.
+template <class Held>
+struct Holds {
+    Held held;
+};
+struct SlotPair {
+    Slot left{};
+    Slot right{};
+};
+struct DeepOwner {
+    SlotOwner owner{};
+};
+struct HoldsLong {
+    long count = 0;
+};
+struct HoldsUnrelated {
+    Unrelated inner{};
+    long count = 0;
+};
+using Ints = FixedArray<int, 4>;
+template <class Given>
+inline constexpr bool reaches = !ArgumentsReachNoArrayPart<Slots, Given>;
+template <class Given>
+inline constexpr bool reaches_int = !ArgumentsReachNoArrayPart<Ints, Given>;
+// A reference, a pointer or a borrow of the element or of the array.
+static_assert(reaches<Slot&> && reaches<Slot const&> && reaches<Slot*> && reaches<Slot const*>);
+static_assert(reaches<View<Slot>> && reaches<View<Slot const>> && reaches<Ref<Slot, SlotBrand>>);
+static_assert(reaches<ViewMut<Slot, SlotBrand>> && reaches<Slots&> && reaches<Slots const&> && reaches<Slots*>);
+static_assert(reaches<RefMut<Slot, SlotBrand>> && reaches<Link<Slot, SlotBrand>> && reaches<Slot (&)[2]>);
+// An owner of the array behind a reference, a pointer or a borrow, at each
+// depth that it holds by value.
+static_assert(reaches<SlotOwner&> && reaches<SlotOwner*> && reaches<View<SlotOwner>>);
+static_assert(reaches<Ref<SlotOwner, SlotBrand>> && reaches<Ref<SlotOwner, SlotBrand>&> && reaches<DeepOwner&>);
+static_assert(reaches<Holds<SlotOwner>&> && reaches<Holds<DeepOwner> const&> && reaches<Holds<Slots&>&>);
+// A pointer or a reference member of the element or the array type, at each
+// depth that a value holds it.
+static_assert(reaches<Holds<Slot*>> && reaches<Holds<Slot*>&> && reaches<Holds<Holds<Slot const*>>>);
+static_assert(reaches<Slot**> && reaches<Box<Slot>&> && reaches<Holds<Slots*>>);
+// A value is a copy, at each depth.  A class with a part of the element type
+// holds no element of the array, also behind a reference.
+static_assert(!reaches<Slot> && !reaches<Slots> && !reaches<Holds<Slots>> && !reaches<Holds<SlotOwner>>);
+static_assert(!reaches<SlotPair&> && !reaches<Holds<Slot>&> && !reaches<Option<Slot>&> && !reaches<Slot[2]>);
+static_assert(!reaches<FixedList<Slot, 8>&> && !reaches<Unrelated&> && !reaches<int> && !reaches<int&>);
+// The walk tests the target of a pointer of a part by its type, and opens no
+// class behind it: an owner of the array behind such a pointer passes.
+static_assert(!reaches<Holds<SlotOwner*>&> && !reaches<Holds<Ref<SlotOwner, SlotBrand>>> && !reaches<SlotOwner**>);
+// An element of a leaf type.  A value of it, and a class with a part of it,
+// pass.  A reference, a pointer and a borrow of it are hits.
+static_assert(reaches_int<int&> && reaches_int<int const&> && reaches_int<int const> && reaches_int<View<int>>);
+static_assert(reaches_int<Holds<int*>> && reaches_int<Holds<int const&>&> && reaches_int<Holds<Ints>&>);
+static_assert(!reaches_int<int> && !reaches_int<long> && !reaches_int<Unrelated&> && !reaches_int<Slot&>);
+static_assert(!reaches_int<Unrelated*> && !reaches_int<HoldsLong&> && !reaches_int<HoldsUnrelated&>);
+static_assert(!reaches_int<Holds<Ints>> && !reaches_int<Holds<long*>>);
+static_assert(BuildsAt<Ints&, GivesInt, int> && !BuildsAt<Ints&, GivesInt, int const&>);
 
 // at takes an Index<N> or a constant index below N, and an Index of a
 // different count does not convert down.

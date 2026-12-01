@@ -1,8 +1,8 @@
 // An argument of the value door build_at of a FixedArray is a reference to
 // the element that the door builds.  The new element takes its storage while
 // the function runs, so the function would read a part of the element that
-// the door builds.  The door refuses each argument that names the array, an
-// element of it or a borrow of one of them.
+// the door builds.  The door refuses each argument that names the array or an
+// element of it, or holds a reference, a pointer or a borrow of one of them.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Index.h>

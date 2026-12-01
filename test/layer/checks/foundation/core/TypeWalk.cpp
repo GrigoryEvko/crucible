@@ -472,8 +472,9 @@ static_assert(names_in_region_as_main<CheckBrand*>(false) && names_in_region_as_
 static_assert(names_in_region_as_main<CheckBrand[2]>(false) && names_in_region_as_main<Phantom<Holds<Other>>>(false));
 
 // ReachesNoWriterOf with an array type as its holder, which is the gate of a
-// body of build_fixed_array of foundation/core/Array.h.  The rows after them
-// are the walk of the arguments of build_at of that header.
+// body of build_fixed_array of foundation/core/Array.h.  The walk of the
+// arguments of build_at of that header has its rows in the check file of
+// Array.h.
 using Ints = FixedArray<int, 4>;
 struct Named {
     int first = 0;
@@ -575,52 +576,6 @@ static_assert(writes<Ints Other::*> && !writes<int Other::*>);
         && !body_writes<decltype(copies_array)>() && !body_writes<decltype(names_nothing)>();
 }
 static_assert(closure_bodies_write());
-
-struct Slot {
-    int value = 0;
-    int twice = 0;
-};
-using Slots = FixedArray<Slot, 4>;
-struct SlotOwner {
-    Slots slots{};
-};
-struct SlotPair {
-    Slot left{};
-    Slot right{};
-};
-struct DeepOwner {
-    SlotOwner owner{};
-};
-struct Unrelated {
-    int seed = 0;
-};
-struct HoldsLong {
-    long count = 0;
-};
-struct HoldsUnrelated {
-    Unrelated inner{};
-    long count = 0;
-};
-template <class Given>
-inline constexpr bool reaches = reaches_array_part_(^^Given, ^^Slot, std::meta::dealias(^^Slots));
-template <class Given>
-inline constexpr bool reaches_int = reaches_array_part_(^^Given, ^^int, std::meta::dealias(^^Ints));
-
-static_assert(reaches<Slot> && reaches<Slot&> && reaches<Slot const&> && reaches<Slot*> && reaches<Slot const*>);
-static_assert(reaches<View<Slot>> && reaches<View<Slot const>> && reaches<Ref<Slot, CheckBrand>>);
-static_assert(reaches<ViewMut<Slot, CheckBrand>> && reaches<Slots&> && reaches<Slots const&> && reaches<Slots*>);
-static_assert(reaches<SlotOwner&> && reaches<Holds<Slots&>&> && reaches<SlotPair&> && reaches<Holds<Slot*>&>);
-static_assert(reaches<SlotOwner*> && reaches<View<SlotOwner>> && reaches<Ref<SlotOwner, CheckBrand>>);
-static_assert(reaches<Holds<Slot>&> && reaches<Holds<Slots>> && reaches<RefMut<Slot, CheckBrand>>);
-static_assert(!reaches<Unrelated&> && !reaches<int> && !reaches<int&> && !reaches<DeepOwner&>);
-static_assert(!reaches<Holds<SlotOwner>&> && !reaches<Slot**> && !reaches<Slot[2]>);
-static_assert(!reaches<Link<Slot, CheckBrand>> && !reaches<Box<Slot>&> && !reaches<Option<Slot>&>);
-static_assert(!reaches<FixedList<Slot, 8>&>);
-// An element that is a leaf type: the walk of main refuses the type by value
-// and a class with a direct member of it.
-static_assert(reaches_int<int> && reaches_int<int&> && reaches_int<int const&> && reaches_int<View<int>>);
-static_assert(reaches_int<Unrelated&> && reaches_int<Slot&> && reaches_int<Unrelated*>);
-static_assert(!reaches_int<long> && !reaches_int<HoldsLong&> && !reaches_int<HoldsUnrelated&>);
 
 // The brand walks of the frame doors: names_brand of foundation/core/Choice.h
 // on the engine, and the one rule of a scope brand, is_scope_brand_ of
