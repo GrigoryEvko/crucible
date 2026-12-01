@@ -1735,8 +1735,8 @@ public:
         return End::size_approx(nondet);
     }
 
-    // The pop of a wire takes no tag, and the pop of a merge or a lanes
-    // channel takes the tag of Nondet.
+    // The pop of a wire and of a lanes channel takes no tag, and the pop of a
+    // merge takes the tag of Nondet (the pops of detail::consumer_pops).
     [[nodiscard]] auto try_pop() noexcept
         requires requires(End& end) { end.try_pop(); }
     {

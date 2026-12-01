@@ -386,8 +386,12 @@ template <class Body, class Token>
 concept ReachesNoSideToken =
     !::foundation::core::detail::reaches_loan_key_(^^std::remove_cvref_t<Body>, std::meta::dealias(^^Token));
 
-// The result of a body of a frame door of a split: void, or a value that holds
-// no borrow and fits a Record.
+// The result of a body of a frame door of a split or of a held split: void, or
+// a value that holds no borrow and fits a Record.  The move form of a door of
+// a split gives the result in a Record with its token.  A door of a held split
+// gives the result alone, and for a value that a door gives back, a part of a
+// Record asks only an end and a move that throw nothing, as each noexcept door
+// does.  So the two families share one rule.
 template <class Given>
 concept SpscFrameValue =
     std::is_void_v<Given>
