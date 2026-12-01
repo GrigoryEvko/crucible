@@ -7881,9 +7881,9 @@ void report_scope_escape(const Finding& finding) {
     } else {
         return;
     }
-    inform(finding.spelling,
-           "a test of the escape itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region of "
-           "%<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
+    inform(finding.spelling, "a run-time test of an ended epoch reads it through a route that the rule does not see "
+                             "by design, such as an address as a number word");
 }
 
 // The error of one finding of the kinds option-unconsumed, option-discarded,
@@ -7943,9 +7943,7 @@ void report_option_end(const Finding& finding) {
     } else {
         return;
     }
-    inform(finding.spelling,
-           "a test of the drop itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region of "
-           "%<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 
 // The error of one finding of the kind self-move that no region opts out (the

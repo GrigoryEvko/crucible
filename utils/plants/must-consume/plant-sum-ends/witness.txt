@@ -37,7 +37,7 @@ finding ends must-consume option-unconsumed src/ends.cpp:119:19 | planted::held_
 finding ends quarantine raw-pointer-object src/ends.cpp:103:26 | address
 text ends | an Option, a Result or a OneOf of a linear payload gives the payload out only through a consumer
 text ends | give the temporary to a consumer, such as expect, the rvalue match, a combinator, or 'expect_none(reason)' for an empty Option
-text ends | PROBE: reason
+text ends | a test of this refusal is a fixture that must not compile
 
 compile syntax src/ends.cpp must-consume=on out=no stage=syntax errors=ends notes=ends
 flag syntax -freflection
