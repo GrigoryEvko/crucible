@@ -17,6 +17,8 @@
 //   MaskedArray       view, at_masked          none                            none         flow_kind       agrees
 //   FixedHeapArray    view, cursor, at         none                            none         flow_kind       agrees
 //   HeapText          view, cursor             none                            none         flow_kind       agrees
+//   FixedText         view, cursor             none (clear and append write    none         flow_kind       agrees
+//                                              in place)
 //   Keyed, heap       nothing: with_view, read replace, take                   none         capture_gate    agrees
 //   Keyed, masked     nothing: with_view,      replace, take                   none         capture_gate    agrees
 //                     read_masked
@@ -41,6 +43,7 @@
 //   Hole              nothing                  none (consume takes an rvalue)  none         no_borrow       agrees
 //   BoxWord           nothing: borrow(key,     none (claim_box takes an        none         flow_kind       agrees
 //                     body)                    rvalue)
+//   CacheLine         *line, line->            none                            none         flow_kind       agrees
 //   SwissTableBuffer  ctrl, slots              reset                           none         flow_kind       open
 //   Option, plain or  cursor, as_ref(option)   none (take, fill and replace    none         flow_kind       agrees
 //   niche                                      write in place)
@@ -52,6 +55,8 @@
 //   OneOf             get<T>()                 none (with_mut writes in place) none         flow_kind       agrees
 //   ArenaFrame        nothing: the FrameRef    none                            none         scope_brand     agrees
 //                     of make, in a body
+//   WindowStack       nothing: the ViewMut of  none (no move, no assignment)   none         scope_brand     agrees
+//                     a window, in an arm
 //   ArenaParcel       view<I>()                none                            none         flow_kind       agrees
 //   UnwrittenBytes    nothing: write           none (fill and write take an    none         key_or_frame    agrees
 //                                              rvalue)
@@ -103,7 +108,12 @@
 //   and a pointer to its object from an lvalue.  No named door of a Box ends
 //   the object below them: consume and release_to_word take an rvalue, which
 //   the kind stale-borrow reads as a move.  A Hole holds storage with no
-//   object, and no door of it gives a borrow.
+//   object, and no door of it gives a borrow.  A CacheLine gives a reference
+//   and a pointer to its cell from an lvalue, as a Box does, and no door of
+//   it ends the cell.  A WindowStack lends each window only to the open arm
+//   of a window door, as a ViewMut with the scope brand of the call.  Its
+//   foreign doors read no capture of an arm, and each call of one stands in
+//   an opt-out region of the class ABI (foundation/core/WindowStack.h).
 //
 // How the roster stays complete
 //   Each owner on OwnerCore has its state in the namespace detail::owner.
@@ -126,6 +136,7 @@
 #include <foundation/alloc/Window.h>
 #include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/BitSet.h>
 #include <foundation/core/Branded.h>
 #include <foundation/core/BumpArena.h>
@@ -144,7 +155,9 @@
 #include <foundation/core/SegmentList.h>
 #include <foundation/core/SlotMap.h>
 #include <foundation/core/SmallList.h>
+#include <foundation/core/Text.h>
 #include <foundation/core/UniqueValue.h>
+#include <foundation/core/WindowStack.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/ReflectionList.h>
 
@@ -175,6 +188,7 @@ using Heap = HeapArray<int>;
 using Masked = MaskedArray<int>;
 using FixedHeap = FixedHeapArray<int, 4>;
 using Frozen = HeapText;
+using Characters = FixedText<8>;
 using KeyedWords = Keyed<HeapArray<int>, RowBrand>;
 using KeyedTable = Keyed<MaskedArray<int>, RowBrand>;
 using KeyedLine = Keyed<FixedArray<int, 4>, RowBrand>;
@@ -193,6 +207,7 @@ using Unique = UniqueValue<int>;
 using Bits = HeapBitSet<BitTag>;
 using Boxed = Box<int>;
 using Holed = Hole<8, 8>;
+using Line = CacheLine<int>;
 using Table = ::foundation::SwissTableBuffer<void*>;
 
 // The instances of the sums, the arena frame and the keyed owners.
@@ -207,6 +222,7 @@ using PlainResult = Result<int, Fault>;
 using OwningResult = Result<Boxed, Fault>;
 using Sum = OneOf<int, long>;
 using Frame = ArenaFrame<Family, FrameScope>;
+using Windows = WindowStack<int, 4>;
 using Parcel = ArenaParcel<Family, int>;
 using Unwritten = ::foundation::UnwrittenBytes;
 using KeyedBlock = ::foundation::KeyedBytes<RowBrand>;
@@ -237,6 +253,17 @@ static_assert(holds_row<FixedHeap>(LendClass::gives_out, StorageMark::bare, Lend
 
 static_assert(GivesView<Frozen> && GivesCursor<Frozen> && !GivesElement<Frozen> && !GivesMaskedElement<Frozen>);
 static_assert(holds_row<Frozen>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
+
+// A FixedText gives the View and the cursors of its characters out of a
+// call.  clear and append write the count and the characters in place, and
+// the buffer is a part of the object, so no door of it frees storage.
+static_assert(GivesView<Characters> && GivesCursor<Characters> && !GivesElement<Characters>
+              && !GivesMaskedElement<Characters>);
+static_assert(requires(Characters& text) {
+    text.clear();
+    text.append('a');
+});
+static_assert(holds_row<Characters>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // A holder Keyed lends in a body.  It gives no borrow of its storage out of a
 // call: a value read gives a copy, and the read door with_view lends the View
@@ -364,6 +391,13 @@ static_assert(std::is_same_v<decltype(*std::declval<Boxed&>()), int&>);
 static_assert(ConsumesAnRvalue<Boxed> && !ConsumesAnLvalue<Boxed>);
 static_assert(holds_row<Boxed>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
+// A CacheLine gives a reference and a pointer to its cell from an lvalue, as
+// a Box does, and none of the four common verbs.  It always holds its cell,
+// and no door of it ends the cell or frees storage.
+static_assert(!GivesBorrowOut<Line> && GivesObjectOut<Line>);
+static_assert(std::is_same_v<decltype(*std::declval<Line&>()), int&>);
+static_assert(holds_row<Line>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
+
 // A Hole gives no borrow, and consume takes an rvalue.
 static_assert(!GivesBorrowOut<Holed> && !GivesObjectOut<Holed>);
 static_assert(ConsumesAnRvalue<Holed> && !ConsumesAnLvalue<Holed>);
@@ -433,6 +467,17 @@ static_assert(!GivesBorrowOut<Frame>);
 static_assert(!std::is_constructible_v<Frame, BumpArena<Family>&> && !std::is_copy_constructible_v<Frame>);
 static_assert(holds_row<Frame>(LendClass::lends_in_body, StorageMark::bare, LendStep::scope_brand, LendRule::agrees));
 
+// A WindowStack lends each window only to the open arm of a window door, as a
+// ViewMut with the scope brand of the call.  It gives no View of its storage
+// and no element, it does not move, and no door of it frees its storage.
+template <class Owner>
+concept LendsWindowToArm = requires(Owner& owner) {
+    owner.with_window(WindowCount{1}, [](auto const&) noexcept { return 0; }, [] noexcept { return 0; });
+};
+static_assert(!GivesBorrowOut<Windows> && LendsWindowToArm<Windows> && !LendsWindowToArm<Words>);
+static_assert(!std::is_move_constructible_v<Windows> && !std::is_move_assignable_v<Windows>);
+static_assert(holds_row<Windows>(LendClass::lends_in_body, StorageMark::bare, LendStep::scope_brand, LendRule::agrees));
+
 // An ArenaParcel gives the View of a run out through view<I>(), and no door of
 // it other than a move and its end frees the arena.
 template <class Owner>
@@ -490,10 +535,10 @@ static_assert(!owns_no_storage<Heap> && !owns_no_storage<Segments>);
 // The roster: one instance of each owner kind with a pin.
 template <class... Owners>
 struct LendRoster final {};
-using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, KeyedWords, KeyedTable, KeyedLine, KeyedHeapLine,
-                          List, Map, Bytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed,
-                          Holed, Table, PlainOption, NicheOption, OwningOption, PlainResult, OwningResult, Sum, Frame,
-                          Parcel, Unwritten, KeyedBlock, Chunks>;
+using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine,
+                          KeyedHeapLine, List, Map, Bytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique,
+                          Bits, Boxed, Holed, Line, Table, PlainOption, NicheOption, OwningOption, PlainResult,
+                          OwningResult, Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as
