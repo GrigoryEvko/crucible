@@ -1277,7 +1277,7 @@ make_loop(::foundation::effects::Alloc a, DagFrame<Fresh>& frame,
     // is not a threshold, and a threshold of -Inf never converges.  The test
     // is fixy::fp::is_finite of the base.
     //
-    // This is the third layer of CLAUDE.md §XII — an anonymous expression —
+    // This is the third layer of misc/GUIDE.md §XII — an anonymous expression —
     // because neither layer above it reaches a float.  There is no Refined
     // predicate over floating point in the tree, and decide::non_negative is
     // constrained to std::integral, deliberately: on an integral type the

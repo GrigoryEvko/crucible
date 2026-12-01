@@ -19,7 +19,7 @@ struct HotPathViolation : tag_base {
                                                     "fixy/Bands.h, a view of "
                                                     "the row.  The hot path's per-op latency budget is "
                                                     "shape-dependent; admitting Warm/Cold callees breaks the budget "
-                                                    "structurally.  Crucible discipline per CLAUDE.md §IX.";
+                                                    "structurally.  Crucible discipline per misc/GUIDE.md §IX.";
     static constexpr tag_text_literal remediation = "Either move the offending operation off the hot path (drain "
                                                     "to bg thread via SPSC ring; defer to a Warm-tier helper), OR "
                                                     "if the operation IS hot-path-safe, give it the empty row, so "
@@ -30,8 +30,8 @@ struct HotPathViolation : tag_base {
     static constexpr Severity severity = Severity::Error;
     static constexpr tag_text_literal why_this_matters = "The hot-path latency floor is the MESI cache-line transfer "
                                                          "cost — ~10-40 ns intra-socket, ~30-100 ns cross-socket "
-                                                         "(CLAUDE.md §IX latency hierarchy).  Admitting a Warm callee "
-                                                         "(allocation, ~50-200 ns) or Cold callee (block / IO, "
+                                                         "(misc/GUIDE.md §IX latency hierarchy).  Admitting a Warm "
+                                                         "callee (allocation, ~50-200 ns) or Cold callee (block / IO, "
                                                          "~10-100 us) on a 5 ns recording path is a 10x to 10000x "
                                                          "slowdown.  The empty row is the type system's promise that "
                                                          "the recorded code path stays within the latency floor; the "
@@ -50,7 +50,7 @@ struct HotPathViolation : tag_base {
 
 struct DetSafeLeak : tag_base {
     static constexpr tag_text_literal name = "DetSafeLeak";
-    static constexpr tag_text_literal description = "The 8th axiom (DetSafe per CLAUDE.md §II.8) is violated: a "
+    static constexpr tag_text_literal description = "The 8th axiom (DetSafe per misc/GUIDE.md §II.8) is violated: a "
                                                     "function declared as DetSafe<Pure, T> or DetSafe<PhiloxRng, "
                                                     "T> invoked a callee carrying MonotonicClockRead, "
                                                     "WallClockRead, EntropyRead, FilesystemMtime, or "
@@ -69,8 +69,8 @@ struct DetSafeLeak : tag_base {
                                                     "constructed from impure values.";
 
     static constexpr Severity severity = Severity::Fatal;
-    static constexpr tag_text_literal why_this_matters = "DetSafe is the 8TH AXIOM (CLAUDE.md §II.8): same inputs → "
-                                                         "same outputs, bit-identical under BITEXACT replay.  It is "
+    static constexpr tag_text_literal why_this_matters = "DetSafe is the 8TH AXIOM (misc/GUIDE.md §II.8): same inputs "
+                                                         "→ same outputs, bit-identical under BITEXACT replay.  It is "
                                                          "the ONE axiom historically un-fenced — caught only by the "
                                                          "bit_exact_replay_invariant CI test ~12 hours after the "
                                                          "commit lands.  This rejection at compile time is what fences "
@@ -155,10 +155,10 @@ struct MemOrderViolation : tag_base {
                                                          "on ARM, and each one waits for the store buffer to drain.  "
                                                          "Acquire and release ordering is sufficient for every ring, "
                                                          "every snapshot and every lock-free pattern that Crucible "
-                                                         "uses (CLAUDE.md section IX).  A seq_cst fence on the hot "
-                                                         "path costs one or two orders of magnitude of latency, and it "
-                                                         "usually shows that nobody examined the ordering that the "
-                                                         "protocol needs.";
+                                                         "uses (misc/GUIDE.md section IX).  A seq_cst fence on the "
+                                                         "hot path costs one or two orders of magnitude of latency, "
+                                                         "and it usually shows that nobody examined the ordering that "
+                                                         "the protocol needs.";
     static constexpr tag_text_literal symptom_pattern = "Surfaces in code that came from outside the project, for "
                                                         "example a lock-free fragment copied from a reference.  Or in "
                                                         "code refactored from a region under a mutex without an "
@@ -177,7 +177,7 @@ struct AllocClassViolation : tag_base {
                                                     "(or invoked a callee that does).  The hot path forbids heap "
                                                     "allocation: malloc round-trip is ~50-200ns and unpredictable; "
                                                     "Arena bump is ~2ns and lock-free.  Crucible discipline per "
-                                                    "CLAUDE.md §XVIII.";
+                                                    "misc/GUIDE.md §XVIII.";
     static constexpr tag_text_literal remediation = "Replace heap allocation with arena allocation: use "
                                                     "Arena::alloc_obj<T>() / Arena::alloc_array<T>(n) for DAG-"
                                                     "lifetime objects; PoolAllocator for object-pool patterns; "
@@ -188,7 +188,7 @@ struct AllocClassViolation : tag_base {
 
     static constexpr Severity severity = Severity::Error;
     static constexpr tag_text_literal why_this_matters =
-        "Hot-path code MUST NOT allocate from the heap (CLAUDE.md §XVIII): "
+        "Hot-path code MUST NOT allocate from the heap (misc/GUIDE.md §XVIII): "
         "malloc round-trip is ~50-200 ns, unpredictable under "
         "contention, and breaks the per-iteration latency budget.  "
         "Arena bump allocation is ~2 ns and lock-free; PoolAllocator "
@@ -361,7 +361,7 @@ struct WaitStrategyViolation : tag_base {
                                                     "10-100μs), or worse.  The hot path's wait latency budget is "
                                                     "the MESI cache-line transfer cost; admitting park/block "
                                                     "callees blows the budget by 2-4 orders of magnitude.  "
-                                                    "Wait-strategy hierarchy per CLAUDE.md §IX.";
+                                                    "Wait-strategy hierarchy per misc/GUIDE.md §IX.";
     static constexpr tag_text_literal remediation = "Either replace the slow wait with a SpinPause loop "
                                                     "(_mm_pause on x86, yield on ARM) — appropriate when the "
                                                     "expected wait is sub-μs, OR move the wait off the hot path "
@@ -562,7 +562,7 @@ struct NumaPlacementMismatch : tag_base {
     static constexpr tag_text_literal name = "NumaPlacementMismatch";
     static constexpr tag_text_literal description = "A NumaPlacement<Node, Affinity, T> value was consumed at a "
                                                     "thread whose CPU affinity is not on the value's declared NUMA "
-                                                    "node.  Per CLAUDE.md §VIII OS-tuning: cross-node memory "
+                                                    "node.  Per misc/GUIDE.md §VIII OS tuning: cross-node memory "
                                                     "access is 2-4× slower than NUMA-local; the AdaptiveScheduler "
                                                     "(THREADING.md §5.4) routes work to NUMA-local cores when "
                                                     "the working set is L3-resident or DRAM-bound.";

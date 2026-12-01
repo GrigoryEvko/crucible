@@ -81,8 +81,8 @@ struct PureFunctionViolation : tag_base {
         "deterministic replay, MAP-Elites cost-model fingerprinting) "
         "cannot consume — the cache key becomes invalidated by the "
         "function's hidden side effects, breaking the bit_exact_replay_"
-        "invariant CI test in subtle ways.  See CLAUDE.md §L2 KernelCache "
-        "content-addressing and §III.8 DetSafe axiom.";
+        "invariant CI test in subtle ways.  See misc/GUIDE.md §L2 KernelCache "
+        "content-addressing and §II.8 DetSafe axiom.";
     static constexpr tag_text_literal symptom_pattern =
         "Surfaces after adding 'just one debug line' (printf, fprintf, "
         "std::cout) to a function declared Pure<T>.  Or after a "
@@ -127,7 +127,7 @@ struct DivergenceBudgetViolation : tag_base {
         "function must lift to ST or higher.  Without the fence, a "
         "Cipher event-recorder that quietly grows to call malloc per "
         "iteration breaks deterministic replay across heap-layout "
-        "variations.  See CLAUDE.md §L7 LoopNode semantics.";
+        "variations.  See misc/GUIDE.md §L7 LoopNode semantics.";
     static constexpr tag_text_literal symptom_pattern =
         "Surfaces in fixed-point or DEQ-style convergence loops when "
         "the body grows a scratchpad allocation across iterations.  Or "

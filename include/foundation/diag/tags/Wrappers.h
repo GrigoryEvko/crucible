@@ -114,7 +114,7 @@ struct LinearityViolation : tag_base {
                                                          "threads can simultaneously hold the 'exclusive' permission "
                                                          "for a region (data race), or a Linear<File> can be closed "
                                                          "twice (heap corruption).  The discipline is what makes the "
-                                                         "BorrowSafe + ThreadSafe + LeakSafe axioms (CLAUDE.md §II "
+                                                         "BorrowSafe + ThreadSafe + LeakSafe axioms (misc/GUIDE.md §II "
                                                          "5/6/7) actually hold at the type level.";
     static constexpr tag_text_literal symptom_pattern = "Surfaces when capturing a Linear<T> by value into a lambda "
                                                         "that's then std::moved into TWO different jthread spawns, OR "
@@ -270,9 +270,10 @@ struct LinearAliasViolation : tag_base {
                                                     "explicit fractional borrow via SharedPermissionPool<Tag>.";
 
     static constexpr Severity severity = Severity::Error;
-    static constexpr tag_text_literal why_this_matters = "CSL frame discipline (O'Hearn 2007; CLAUDE.md §IX permission "
-                                                         "discipline) demands that every Permission<Tag> has exactly "
-                                                         "one consumer — sharing requires SharedPermission via the "
+    static constexpr tag_text_literal why_this_matters = "CSL frame discipline (O'Hearn 2007; misc/GUIDE.md §IX "
+                                                         "permission discipline) demands that every Permission<Tag> "
+                                                         "has exactly one consumer — sharing requires "
+                                                         "SharedPermission via the "
                                                          "fractional-permission pool, NOT duplicated Linear grants.  "
                                                          "Two Linear-modality grants on the same tag in a binding's "
                                                          "pack would let two call sites simultaneously claim exclusive "

@@ -17,8 +17,9 @@
 // space.  That line is the whole content of this axis for the collision
 // rules, and it is also where the lift changes.
 //
-// The cost hierarchy is CLAUDE.md IX's, measured rather than asserted:
-// a spin on an acquire load costs 10-40 ns intra-socket because it is
+// The cost hierarchy is the latency hierarchy of misc/GUIDE.md section IX,
+// measured rather than asserted: a spin on an acquire load costs 10-40 ns
+// intra-socket because it is
 // bounded by the cache-coherence fabric, and a futex wait costs 1-5 us
 // because it is bounded by the scheduler.  Two orders of magnitude is
 // what makes this axis worth typing.

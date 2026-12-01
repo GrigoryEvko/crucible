@@ -27,8 +27,8 @@
 //      never declared.  Observation that requires an effect the
 //      operation does not have is observation that changes behaviour,
 //      which is precisely what a passive surface must not do.
-//      CLAUDE.md L15 says Observe "records facts; it does not enforce
-//      policy", and a declaration that could widen what the operation is
+//      The Ontology table of misc/GUIDE.md says Observe "records facts; it
+//      does not enforce policy", and a declaration that could widen what the operation is
 //      permitted to do is not passive.
 //
 //   3. The rules can fire, so the atoms are gates rather than

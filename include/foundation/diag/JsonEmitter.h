@@ -335,7 +335,7 @@ template <JsonSink S>
 // Each function of this header that reads the catalog is a template with
 // the parameter Unused, and each catalog call names that parameter.  So
 // only a translation unit that calls the function builds the tables of the
-// catalog (CLAUDE.md §XV "Compile time", rule 2).
+// catalog (misc/GUIDE.md §XV "Compile time", rule 2).
 template <JsonSink S, class Unused = void>
 [[nodiscard]] bool write_json_record(S& sink, JsonDiagnosticRecord const& rec) noexcept {
     const core::TextView code = rec.error_code.size() == 0 ? name_of<Unused>(rec.category) : rec.error_code;
