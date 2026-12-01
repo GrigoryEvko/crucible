@@ -4503,6 +4503,24 @@ foundation_neg_compile_test(neg_core_box_frame_named
 foundation_neg_compile_test(neg_core_box_frame_borrow_result
   "neg_core_box_frame_borrow_result\\.cpp:15:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&\\)"
   "the result of a frame door leaves the frame, so it holds no reference and no address")
+# A body of a frame door or of a read frame of a Box, and the build of
+# mint_box_built, that holds a linear value by value binds to the linear twin
+# of the door (LinearBody of foundation/core/DoorGates.h).
+foundation_neg_compile_test(neg_core_box_frame_body_holds_a_linear_value
+  "use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_box_frame_with_arguments_holds_a_linear_value
+  "use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&, Args&& \\.\\.\\.\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_box_read_body_holds_a_linear_value
+  "use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_box_read_with_arguments_holds_a_linear_value
+  "use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&, Args&& \\.\\.\\.\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_box_built_holds_a_linear_value
+  "use of deleted function .void foundation::core::mint_box_built\\(Marker, Build&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
 # A body of a frame door or of a read frame of a Box that keeps a Ref of the
 # object in a capture binds to the store twin of the door (StoringBody of
 # foundation/core/DoorGates.h).
