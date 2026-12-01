@@ -5845,6 +5845,11 @@ fixy_neg_compile_test(neg_event_count_park_from_the_foreground
 fixy_neg_compile_test(neg_event_count_park_without_nondet
   "no matching function for call to .wait_for"
   "required for the satisfaction of .CtxFitsWaitPolicy<")
+# A condition of wait_for that holds a token by value: the linear twin of the
+# wait refuses it at the call with its reason.
+fixy_neg_compile_test(neg_event_count_wait_condition_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::wait_for\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 fixy_neg_compile_test(neg_event_count_notify_from_the_foreground
   "no matching function for call to .*notify_one"
   "required for the satisfaction of .CtxMayUseFutex<Ctx>.")
@@ -8610,7 +8615,6 @@ fixy_neg_compile_test(neg_spin_deadline_from_the_foreground
 fixy_neg_compile_test(neg_spin_deadline_read_in_a_kernel
   "no matching function for call to .extract_bare_from_ctx<foundation::effects::Effect::Nondet>\\("
   "required for the satisfaction of .CtxOwnsCapability<Ctx, E>.")
-
 # test_os_sanitizer_routes closes a descriptor through the door in one
 # thread, and closes the next descriptor with the same number through the C
 # library in a second thread.  It also unmaps a region through the door in

@@ -79,7 +79,9 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -304,9 +306,12 @@ concept WaitCondition = std::is_nothrow_invocable_r_v<bool, Condition&>;
 
 // Waits by POLICY until CONDITION holds.  Spin spins with the plain arm of
 // the process.  SpinThenPark spins for its budget, and then it parks on
-// EVENTS, whose notifier stores the condition before each notify.
+// EVENTS, whose notifier stores the condition before each notify.  The wait
+// calls the condition many times with no consume, so the condition holds no
+// linear value by value (HoldsNoLinearValue of foundation/Linear.h).
 template <class Policy, class Ctx, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition>
+          && ::foundation::linear::HoldsNoLinearValue<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) noexcept {
     if constexpr (!Policy::should_park) {
         static_cast<void>(ctx);
@@ -329,11 +334,18 @@ void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) noexcep
     }
 }
 
+// A condition that holds a linear value by value binds to this overload, so
+// the refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <class Policy, class Ctx, class Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && ::foundation::core::LinearBody<Condition>
+void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
 // Waits by POLICY until CONDITION holds or DEADLINE passes.  A deadline needs
 // the park, so POLICY parks.  The result is notified when the condition
-// holds.
+// holds.  The condition holds no linear value by value, as above.
 template <class Policy, class Ctx, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && (Policy::should_park)
+          && ::foundation::linear::HoldsNoLinearValue<Condition>
 [[nodiscard]] EventWaitEnd wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
                                     ::fixy::futex::Deadline const& deadline) noexcept {
     ::foundation::effects::cap::Nondet const nondet =
@@ -350,5 +362,13 @@ template <class Policy, class Ctx, class Condition>
         }
     }
 }
+
+// A condition that holds a linear value by value binds to this overload, so
+// the refusal gives its reason.
+template <class Policy, class Ctx, class Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && (Policy::should_park)
+              && ::foundation::core::LinearBody<Condition>
+void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
+              ::fixy::futex::Deadline const& deadline) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace fixy::concurrent
