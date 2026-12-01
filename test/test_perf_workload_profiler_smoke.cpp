@@ -32,15 +32,30 @@ constexpr ::foundation::effects::cap::Nondet kRead = ::foundation::effects::test
 
 // Every profiler in this test comes from the mint, under a cold init
 // context.
-[[nodiscard]] WorkloadProfiler make_profiler(crucible::perf::ProfiledSenses senses) noexcept {
-    return crucible::perf::mint_workload_profiler(::fixy::ColdInitCtx{::foundation::effects::testing::init()}, senses);
+[[nodiscard]] WorkloadProfiler make_profiler() noexcept {
+    return crucible::perf::mint_workload_profiler(::fixy::ColdInitCtx{::foundation::effects::testing::init()});
 }
 
-// A profiler that borrows senses, so the senses outlive the profiler.
-[[nodiscard]] WorkloadProfiler make_profiler(const crucible::perf::Senses& senses CRUCIBLE_LIFETIMEBOUND) noexcept {
-    return make_profiler(crucible::perf::ProfiledSenses::some(::fixy::erase_brand(::fixy::to(senses))));
+// A Senses that attaches no facade, as a host with no BPF capability gives.
+[[nodiscard]] crucible::perf::Senses load_no_facade() noexcept {
+    return crucible::perf::Senses::load_subset(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
+                                               crucible::perf::SensesMask{});
 }
-WorkloadProfiler make_profiler(const crucible::perf::Senses&&) = delete("a profiler of a temporary Senses dangles");
+
+// A state that holds a Senses and the profiler that reads it, as a keeper
+// of the process holds them.
+struct ProfiledState {
+    crucible::perf::Senses senses;
+    WorkloadProfiler profiler;
+};
+
+// The function builds the state from locals and gives it back by moves.
+[[nodiscard]] ProfiledState build_state() noexcept {
+    crucible::perf::Senses senses = crucible::perf::Senses::load_subset(
+        ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, crucible::perf::SensesMask{.sense_hub = true});
+    WorkloadProfiler profiler = make_profiler();
+    return ProfiledState{.senses = std::move(senses), .profiler = std::move(profiler)};
+}
 
 // The header asserts that the proof of origin carries no storage.
 // Restating it here is the per-translation-unit witness that it keeps
@@ -49,10 +64,9 @@ static_assert(sizeof(ProfiledDecision) == sizeof(ParallelismDecision),
               "ProfiledDecision must collapse to sizeof(ParallelismDecision)");
 
 static_assert(!std::is_copy_constructible_v<WorkloadProfiler>,
-              "WorkloadProfiler holds a borrowed Senses* + per-instance baseline; "
-              "copying produces two profilers racing on the same Senses with "
-              "diverging deltas");
-static_assert(!std::is_copy_assignable_v<WorkloadProfiler>, "see copy ctor rationale");
+              "a profiler holds the baseline of one hub, and a copy would give a second baseline");
+static_assert(!std::is_copy_assignable_v<WorkloadProfiler>,
+              "a profiler holds the baseline of one hub, and a copy would give a second baseline");
 static_assert(std::is_move_constructible_v<WorkloadProfiler>, "moving a profiler into a Keeper state struct must work");
 static_assert(std::is_move_assignable_v<WorkloadProfiler>, "see move-ctor rationale");
 
@@ -69,11 +83,12 @@ int main() {
     int failures = 0;
 
     {
-        WorkloadProfiler profiler = make_profiler(::fixy::none);
+        WorkloadProfiler profiler = make_profiler();
+        crucible::perf::Senses const no_facade = load_no_facade();
 
         // This budget is L3-resident, so the structural rule recommends
-        // parallel.  A profiler with no telemetry must forward that
-        // verbatim.
+        // parallel.  A Senses with no hub gives no telemetry, so the
+        // profiler must forward that verbatim.
         const WorkBudget budget{
             .read_bytes = 8 * 1024 * 1024,
             .write_bytes = 8 * 1024 * 1024,
@@ -81,18 +96,43 @@ int main() {
         };
         const auto bare = ParallelismRule::recommend(budget);
         for (int i = 0; i < 5; ++i) {
-            const auto dec = profiler.recommend_bare(kRead, budget);
+            const auto dec = profiler.recommend_bare(kRead, no_facade, budget);
             if (dec.kind != bare.kind || dec.factor != bare.factor) {
                 ::fixy::report(::fixy::Sink::Err,
-                               "nullptr-Senses pass-through diverged: kind={}/{} "
+                               "the pass-through of a Senses with no hub diverged: kind={}/{} "
                                "factor={}/{} on iteration {}\n",
                                static_cast<int>(dec.kind), static_cast<int>(bare.kind), dec.factor, bare.factor, i);
                 ++failures;
             }
             if (profiler.last_was_demoted()) {
-                ::fixy::report(::fixy::Sink::Err, "nullptr-Senses must never report demotion (i={})\n", i);
+                ::fixy::report(::fixy::Sink::Err, "a Senses with no hub must never give a demotion (i={})\n", i);
                 ++failures;
             }
+        }
+    }
+
+    // A state that holds a Senses and its profiler moves as one value.  The
+    // profiler holds no Senses, so each call reads the Senses of the state
+    // where it lives at that time, and no call reads a Senses that ended.
+    {
+        ProfiledState built = build_state();
+        ProfiledState moved = std::move(built);
+        const WorkBudget budget{
+            .read_bytes = 8 * 1024 * 1024,
+            .write_bytes = 8 * 1024 * 1024,
+            .item_count = 1u << 20,
+        };
+        const auto bare = ParallelismRule::recommend(budget);
+        const auto first = moved.profiler.recommend_bare(kRead, moved.senses, budget);
+        if (first.kind != bare.kind || first.factor != bare.factor || moved.profiler.last_was_demoted()) {
+            ::fixy::report(::fixy::Sink::Err, "the first call of a moved state must give the structural decision\n");
+            ++failures;
+        }
+        const auto second = moved.profiler.recommend_bare(kRead, moved.senses, budget);
+        if (second.factor > first.factor) {
+            ::fixy::report(::fixy::Sink::Err, "a moved state must never grow the factor: first={} second={}\n",
+                           first.factor, second.factor);
+            ++failures;
         }
     }
 
@@ -102,14 +142,14 @@ int main() {
     {
         auto senses = crucible::perf::Senses::load_subset(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
                                                           crucible::perf::SensesMask{.sense_hub = true});
-        WorkloadProfiler profiler = make_profiler(senses);
+        WorkloadProfiler profiler = make_profiler();
 
         const WorkBudget tiny_budget{
             .read_bytes = 1024,  // ~L1d-resident on every modern CPU
             .write_bytes = 1024,
             .item_count = 256,
         };
-        const auto dec = profiler.recommend_bare(kRead, tiny_budget);
+        const auto dec = profiler.recommend_bare(kRead, senses, tiny_budget);
         if (dec.kind != ParallelismDecision::Kind::Sequential) {
             ::fixy::report(::fixy::Sink::Err, "L1-resident must be Sequential; got kind={} factor={}\n",
                            static_cast<int>(dec.kind), dec.factor);
@@ -134,7 +174,7 @@ int main() {
     {
         auto senses = crucible::perf::Senses::load_subset(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
                                                           crucible::perf::SensesMask{.sense_hub = true});
-        WorkloadProfiler profiler = make_profiler(senses);
+        WorkloadProfiler profiler = make_profiler();
 
         const WorkBudget l3_budget{
             .read_bytes = 8 * 1024 * 1024,
@@ -144,7 +184,7 @@ int main() {
 
         // With no baseline yet, the first call can only return the
         // structural decision.
-        const auto first = profiler.recommend_bare(kRead, l3_budget);
+        const auto first = profiler.recommend_bare(kRead, senses, l3_budget);
         if (profiler.last_was_demoted()) {
             ::fixy::report(::fixy::Sink::Err, "first call cannot demote (no baseline) but did\n");
             ++failures;
@@ -153,7 +193,7 @@ int main() {
         // The second call has a baseline, so the deltas fill in when the
         // sense hub is attached.  Without the capability to attach it,
         // both stay at zero.
-        const auto second = profiler.recommend_bare(kRead, l3_budget);
+        const auto second = profiler.recommend_bare(kRead, senses, l3_budget);
         const bool senses_attached = senses.coverage().sense_hub_attached;
         // A process with the BPF capabilities must attach the hub.  A
         // process without them runs the checks of an unattached hub below,
@@ -187,7 +227,7 @@ int main() {
     }
 
     {
-        WorkloadProfiler profiler = make_profiler(::fixy::none);
+        WorkloadProfiler profiler = make_profiler();
         if (profiler.last_was_demoted() || profiler.last_futex_wait_delta() != 0
             || profiler.last_ctx_vol_delta() != 0) {
             ::fixy::report(::fixy::Sink::Err, "fresh profiler diagnostics not at zero\n");
@@ -201,14 +241,15 @@ int main() {
     }
 
     {
-        WorkloadProfiler profiler = make_profiler(::fixy::none);
+        WorkloadProfiler profiler = make_profiler();
+        crucible::perf::Senses const no_facade = load_no_facade();
         const WorkBudget budget{
             .read_bytes = 8 * 1024 * 1024,
             .write_bytes = 8 * 1024 * 1024,
             .item_count = 1u << 20,
         };
-        (void)profiler.recommend_bare(kRead, budget);
-        (void)profiler.recommend_bare(kRead, budget);
+        (void)profiler.recommend_bare(kRead, no_facade, budget);
+        (void)profiler.recommend_bare(kRead, no_facade, budget);
         profiler.reset();
         if (profiler.last_was_demoted() || profiler.last_futex_wait_delta() != 0
             || profiler.last_ctx_vol_delta() != 0) {
@@ -218,14 +259,15 @@ int main() {
     }
 
     {
-        WorkloadProfiler profiler_src = make_profiler(::fixy::none);
+        WorkloadProfiler profiler_src = make_profiler();
         WorkloadProfiler profiler_sink = std::move(profiler_src);
+        crucible::perf::Senses const no_facade = load_no_facade();
         const WorkBudget budget{
             .read_bytes = 1024,
             .write_bytes = 1024,
             .item_count = 256,
         };
-        const auto dec = profiler_sink.recommend_bare(kRead, budget);
+        const auto dec = profiler_sink.recommend_bare(kRead, no_facade, budget);
         if (dec.kind != ParallelismDecision::Kind::Sequential) {
             ::fixy::report(::fixy::Sink::Err,
                            "moved-into profiler should still recommend Sequential "
@@ -239,7 +281,8 @@ int main() {
     // origin carries no storage, so every field of the decision must
     // come through it unchanged.
     {
-        WorkloadProfiler profiler = make_profiler(::fixy::none);
+        WorkloadProfiler profiler = make_profiler();
+        crucible::perf::Senses const no_facade = load_no_facade();
 
         const WorkBudget tiny_budget{
             .read_bytes = 1024,
@@ -247,7 +290,7 @@ int main() {
             .item_count = 256,
         };
 
-        const ProfiledDecision profiled = profiler.recommend(kRead, tiny_budget);
+        const ProfiledDecision profiled = profiler.recommend(kRead, no_facade, tiny_budget);
         if (profiled.value().kind != ParallelismDecision::Kind::Sequential) {
             ::fixy::report(::fixy::Sink::Err,
                            "recommend() on an L1-resident budget must yield a profiled "
@@ -259,7 +302,7 @@ int main() {
         // The reset clears the baseline, so the bare call sees the same
         // structural state the profiled one did.
         profiler.reset();
-        const auto bare = profiler.recommend_bare(kRead, tiny_budget);
+        const auto bare = profiler.recommend_bare(kRead, no_facade, tiny_budget);
         if (bare.kind != profiled.value().kind || bare.factor != profiled.value().factor) {
             ::fixy::report(::fixy::Sink::Err,
                            "recommend() and recommend_bare() must agree on "
@@ -277,7 +320,7 @@ int main() {
         const ::fixy::BgDrainCtx bg_ctx{::foundation::effects::testing::bg()};
         // A fresh decision keeps this check independent of the one
         // above.
-        const ProfiledDecision profiled2 = profiler.recommend(kRead, tiny_budget);
+        const ProfiledDecision profiled2 = profiler.recommend(kRead, no_facade, tiny_budget);
         dispatch_workload_decision(
             bg_ctx, profiled2,
             /*seq_body=*/

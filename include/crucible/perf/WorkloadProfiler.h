@@ -68,24 +68,19 @@ private:
     ::fixy::concurrent::ParallelismDecision value_;
 };
 
-// Building a profiler belongs to process startup.  The profiler borrows
-// a Senses that only a startup load produces, and it takes its baseline
-// on its first call.  The gate reads the Init atom from the row of the
-// context.  The startup load context claims Block on top of the cold
-// init row and still holds Init, so both startup contexts pass, and
-// every background, test and foreground context fails.
+// Building a profiler belongs to process startup, and the profiler takes
+// its baseline on its first call.  The gate reads the Init atom from the
+// row of the context.  The startup load context claims Block on top of
+// the cold init row and still holds Init, so both startup contexts pass,
+// and every background, test and foreground context fails.
 using workload_profiler_required_row = ::foundation::effects::Row<::foundation::effects::Effect::Init>;
 
 template <class Ctx>
 concept CtxFitsWorkloadProfilerMint = ::foundation::effects::CtxAdmits<Ctx, workload_profiler_required_row>;
 
-// The Senses that a profiler borrows, or no Senses.
-using ProfiledSenses = ::fixy::Option<::fixy::Ref<const Senses>>;
-
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsWorkloadProfilerMint<Ctx>
-[[nodiscard]] constexpr WorkloadProfiler mint_workload_profiler(Ctx const&, ProfiledSenses senses,
-                                                                WorkloadProfilerConfig cfg = {}) noexcept;
+[[nodiscard]] constexpr WorkloadProfiler mint_workload_profiler(Ctx const&, WorkloadProfilerConfig cfg = {}) noexcept;
 
 // The structural rule reasons about the working set alone and cannot
 // see the live machine.  A host already saturating its scheduler makes
@@ -93,42 +88,46 @@ template <::foundation::effects::IsExecCtx Ctx>
 // the same scheduler.  This filter reads the kernel counters between
 // calls and demotes a parallel recommendation to sequential when they
 // say the machine is under stress.  It never promotes.
+//
+// The profiler holds no Senses.  Each recommendation borrows the Senses
+// of its caller for one call, so the profiler can move and live in each
+// state, and no profiler outlives or loses its Senses.  The baseline is a
+// snapshot of the hub of the last call.  Open route: a caller that gives
+// two different Senses to one profiler gets a delta of two unrelated
+// hubs.  The product loads one Senses for each process.
 class WorkloadProfiler {
-    // The constructor is private, and the mint is its one friend.  A
-    // profiler with no Senses passes the structural decision through and
-    // demotes nothing, which is the shape on a host without CAP_BPF.
-    constexpr explicit WorkloadProfiler(ProfiledSenses senses, WorkloadProfilerConfig cfg) noexcept
-        : senses_{senses}, cfg_{cfg} {}
+    // The constructor is private, and the mint is its one friend.
+    constexpr explicit WorkloadProfiler(WorkloadProfilerConfig cfg) noexcept : cfg_{cfg} {}
 
     template <::foundation::effects::IsExecCtx Ctx>
         requires CtxFitsWorkloadProfilerMint<Ctx>
-    friend constexpr WorkloadProfiler mint_workload_profiler(Ctx const&, ProfiledSenses senses,
-                                                             WorkloadProfilerConfig cfg) noexcept;
+    friend constexpr WorkloadProfiler mint_workload_profiler(Ctx const&, WorkloadProfilerConfig cfg) noexcept;
 
 public:
     // The result never exceeds the structural recommendation.
     // Sequential stays sequential, and parallel either stays parallel
     // or falls back to sequential.  A demotion reads the live counters of
-    // the hub, so each recommendation takes the bare tag of Nondet.
-    [[nodiscard]] ProfiledDecision recommend(::foundation::effects::cap::Nondet nondet,
+    // the hub, so each recommendation takes the bare tag of Nondet.  A
+    // Senses with no hub passes the structural decision through and
+    // demotes nothing, which is the shape on a host without CAP_BPF.
+    [[nodiscard]] ProfiledDecision recommend(::foundation::effects::cap::Nondet nondet, Senses const& senses,
                                              ::fixy::concurrent::WorkBudget budget) noexcept {
-        return ProfiledDecision{recommend_bare(nondet, budget)};
+        return ProfiledDecision{recommend_bare(nondet, senses, budget)};
     }
 
     // The bare form is for a caller that wants to read the decision
     // without acting on it.  Code that acts on a decision goes through
     // recommend, whose result is the only one the dispatch below takes.
     [[nodiscard]] ::fixy::concurrent::ParallelismDecision
-    recommend_bare([[maybe_unused]] ::foundation::effects::cap::Nondet nondet,
+    recommend_bare([[maybe_unused]] ::foundation::effects::cap::Nondet nondet, [[maybe_unused]] Senses const& senses,
                    ::fixy::concurrent::WorkBudget budget) noexcept {
         const auto decision = ::fixy::concurrent::ParallelismRule::recommend(budget);
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         if (!decision.is_parallel()) return pass_through_(decision);
-        CRUCIBLE_LET_ELSE(senses, ProfiledSenses{senses_}, pass_through_(decision));
 
         // A load that attached only some of its facades still yields a
         // Senses, so the hub can be absent even here.
-        CRUCIBLE_LET_ELSE(hub, senses->sense_hub(), pass_through_(decision));
+        CRUCIBLE_LET_ELSE(hub, senses.sense_hub(), pass_through_(decision));
         const auto current = hub->read(nondet);
         if (first_call_) {
             last_ = current;
@@ -181,10 +180,10 @@ public:
         clear_diagnostics_();
     }
 
-    WorkloadProfiler(const WorkloadProfiler&) = delete("WorkloadProfiler borrows a Senses; copying would "
-                                                       "produce two profilers with diverging last_ snapshots that "
-                                                       "race on the same underlying SenseHub state");
-    WorkloadProfiler& operator=(const WorkloadProfiler&) = delete("see copy ctor rationale");
+    WorkloadProfiler(const WorkloadProfiler&) = delete("a copy of a profiler would hold a second baseline of one hub, "
+                                                       "and the two copies would read deltas of different intervals");
+    WorkloadProfiler& operator=(const WorkloadProfiler&) = delete("a copy of a profiler would hold a second baseline "
+                                                                  "of one hub");
     WorkloadProfiler(WorkloadProfiler&&) noexcept = default;
     WorkloadProfiler& operator=(WorkloadProfiler&&) noexcept = default;
     ~WorkloadProfiler() = default;
@@ -204,7 +203,6 @@ private:
         return decision;
     }
 
-    ProfiledSenses senses_{};
     WorkloadProfilerConfig cfg_{};
     Snapshot last_{};
     bool first_call_ = true;
@@ -215,9 +213,8 @@ private:
 
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsWorkloadProfilerMint<Ctx>
-[[nodiscard]] constexpr WorkloadProfiler mint_workload_profiler(Ctx const&, ProfiledSenses senses,
-                                                                WorkloadProfilerConfig cfg) noexcept {
-    return WorkloadProfiler{senses, cfg};
+[[nodiscard]] constexpr WorkloadProfiler mint_workload_profiler(Ctx const&, WorkloadProfilerConfig cfg) noexcept {
+    return WorkloadProfiler{cfg};
 }
 
 // The parallel arm of a dispatch starts threads, which is background

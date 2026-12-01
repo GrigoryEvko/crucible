@@ -23,7 +23,7 @@ static_assert(!CtxFitsWorkloadDecisionDispatch<::fixy::ColdInitCtx>);
 static_assert(!CtxFitsWorkloadDecisionDispatch<::fixy::InitLoadCtx>);
 static_assert(!CtxFitsWorkloadDecisionDispatch<int>);
 
-static_assert(!std::is_constructible_v<WorkloadProfiler, const Senses*, WorkloadProfilerConfig>,
+static_assert(!std::is_constructible_v<WorkloadProfiler, WorkloadProfilerConfig>,
               "The constructor is private.  A profiler comes only from mint_workload_profiler.");
 static_assert(!std::is_default_constructible_v<WorkloadProfiler>);
 

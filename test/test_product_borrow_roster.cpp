@@ -119,7 +119,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 101;
+constexpr std::size_t kRosterRows = 100;
 
 using enum BorrowForm;
 
@@ -232,9 +232,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::RecipePool", forms_of(stage_handle, through_rows),
               "arena_ is a Ref of the RecipeArena of the owner of the pool, which outlives the pool.  Its slots have "
               "a row of their own."},
-    RosterRow{"crucible::perf::WorkloadProfiler", forms_of(stage_handle),
-              "senses_ borrows the Senses of the caller of mint_workload_profiler, which keeps the Senses past the "
-              "profiler.  No product code calls the mint."},
 
     // Open rows.
     RosterRow{"crucible::cog::CogIdentity", forms_of(open),

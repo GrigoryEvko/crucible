@@ -9,8 +9,7 @@
 #include <foundation/effects/Ctx.h>
 
 int main() {
-    auto profiler = crucible::perf::mint_workload_profiler(::foundation::effects::testing::ForegroundWitness::fg(),
-                                                           /*senses=*/::fixy::none);
+    auto profiler = crucible::perf::mint_workload_profiler(::foundation::effects::testing::ForegroundWitness::fg());
     (void)profiler;
     return 0;
 }

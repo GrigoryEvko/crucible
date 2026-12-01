@@ -9,8 +9,7 @@
 #include <foundation/effects/Effect.h>
 
 int main() {
-    auto profiler = crucible::perf::mint_workload_profiler(::fixy::BgDrainCtx{::foundation::effects::testing::bg()},
-                                                           /*senses=*/::fixy::none);
+    auto profiler = crucible::perf::mint_workload_profiler(::fixy::BgDrainCtx{::foundation::effects::testing::bg()});
     (void)profiler;
     return 0;
 }
