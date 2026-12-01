@@ -1571,6 +1571,16 @@ crucible_neg_compile_test(neg_deadline_watchdog_mint_raw_pointer_source
 #     declared program.
 #   * neg_xdp_program_key_outside_mint: only the door of mint_xdp_program
 #     writes the key of the tag of a program.
+#   * neg_bpf_map_spec_foreign_tag: a map spec under the public source tag is
+#     no declared map spec.
+#   * neg_bpf_map_spec_key_outside_mint: only the door of mint_bpf_map_spec
+#     writes the key of the tag of a map spec.
+crucible_neg_compile_test(neg_bpf_map_spec_foreign_tag
+    "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::BpfMap>. to non-scalar type"
+    "Tagged<\\[\\.\\.\\.\\],crucible::cntp::dataplane::declared::BpfMap>. requested")
+crucible_neg_compile_test(neg_bpf_map_spec_key_outside_mint
+    ".constexpr crucible::cntp::dataplane::detail::BpfMapKey::BpfMapKey\\(\\). is private within this context"
+    "declared private here")
 crucible_neg_compile_test(neg_xdp_program_foreign_tag
     "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Xdp>. to non-scalar type"
     "Tagged<\\[\\.\\.\\.\\],crucible::cntp::dataplane::declared::XdpProgram>. requested")

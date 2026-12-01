@@ -147,8 +147,43 @@ struct XdpProgram {
 
 }  // namespace declared
 
+namespace detail {
+
+class BpfMapDoor;
+
+// The key of the tag of a declared map spec.  It has no public constructor,
+// no copy and no move, and its one friend is the door of mint_bpf_map_spec.
+// So only that door writes it, as a prvalue at the keyed retag.
+class BpfMapKey {
+    constexpr BpfMapKey() noexcept = default;
+    friend class BpfMapDoor;
+
+public:
+    BpfMapKey(BpfMapKey const&) = delete("only the door of mint_bpf_map_spec writes the key, at the retag");
+    BpfMapKey(BpfMapKey&&) = delete("only the door of mint_bpf_map_spec writes the key, at the retag");
+    BpfMapKey& operator=(BpfMapKey const&) = delete("a key holds no value to assign");
+    BpfMapKey& operator=(BpfMapKey&&) = delete("a key holds no value to assign");
+    ~BpfMapKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a map spec that mint_bpf_map_spec built: a keyed tag
+// (fixy/Tagged.h), earned from the source tag of a BPF map.  The mint reads
+// the widths of the key and the value from their types, so no other file tags
+// a spec whose widths are not the widths of its element types.  The source tag
+// stays the tag of a map descriptor of the perf loader.
+struct BpfMap {
+    using retag_key = detail::BpfMapKey;
+    using earned_from = ::fixy::tags::source::BpfMap;
+};
+
+}  // namespace declared
+
 using DeclaredXdpProgram = ::fixy::Tagged<XdpProgramSpec, declared::XdpProgram>;
-using DeclaredBpfMap = ::fixy::Tagged<BpfMapSpec, ::fixy::tags::source::BpfMap>;
+using DeclaredBpfMap = ::fixy::Tagged<BpfMapSpec, declared::BpfMap>;
 
 // An attach plan is start-up work, so its mint takes a context that owns
 // the initialization capability.
@@ -245,11 +280,31 @@ template <::foundation::effects::IsExecCtx Ctx>
     });
 }
 
+template <BpfMapElement Key, BpfMapElement Value>
+[[nodiscard]] constexpr DeclaredBpfMap mint_bpf_map_spec(BpfMapKind kind, PositiveMapEntries entries) noexcept;
+
+namespace detail {
+
+// The door of mint_bpf_map_spec: the one class that writes the key of
+// declared::BpfMap.  Its one member is private, and the mint is its friend.
+// O(1): the retag moves the spec.
+class BpfMapDoor {
+    [[nodiscard]] static constexpr DeclaredBpfMap declare_(BpfMapSpec spec) noexcept {
+        return ::fixy::retag<declared::BpfMap>(::fixy::mint_tagged<::fixy::tags::source::BpfMap>(spec), BpfMapKey{});
+    }
+
+    template <BpfMapElement Key, BpfMapElement Value>
+    friend constexpr DeclaredBpfMap crucible::cntp::dataplane::mint_bpf_map_spec(BpfMapKind kind,
+                                                                                 PositiveMapEntries entries) noexcept;
+};
+
+}  // namespace detail
+
 // Each element has at least one byte, and BpfMapElement bounds its width by
 // the 16-bit field, so the two widths are positive and fit by construction.
 template <BpfMapElement Key, BpfMapElement Value>
 [[nodiscard]] constexpr DeclaredBpfMap mint_bpf_map_spec(BpfMapKind kind, PositiveMapEntries entries) noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::BpfMap>(BpfMapSpec{
+    return detail::BpfMapDoor::declare_(BpfMapSpec{
         .kind = kind,
         .key_bytes = ::fixy::mint_refined<::fixy::positive>(static_cast<std::uint16_t>(sizeof(Key))),
         .value_bytes = ::fixy::mint_refined<::fixy::positive>(static_cast<std::uint16_t>(sizeof(Value))),

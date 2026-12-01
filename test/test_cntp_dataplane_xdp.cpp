@@ -151,7 +151,9 @@ void test_program_caps() {
 void test_map_spec_and_image() {
     dataplane::PositiveMapEntries const entries = take(dataplane::admit_bpf_map_entries(2));
     auto const spec = dataplane::mint_bpf_map_spec<FlowKey, FlowDecision>(dataplane::BpfMapKind::LruHash, entries);
-    static_assert(std::same_as<decltype(spec)::tag_type, source::BpfMap>);
+    static_assert(std::same_as<decltype(spec)::tag_type, dataplane::declared::BpfMap>);
+    static_assert(std::same_as<dataplane::declared::BpfMap::earned_from, source::BpfMap>);
+    static_assert(::fixy::KeyedTag<dataplane::declared::BpfMap>);
     CRUCIBLE_TEST_ASSERT(kTest, spec.value().key_bytes.value() == sizeof(FlowKey));
     CRUCIBLE_TEST_ASSERT(kTest, spec.value().value_bytes.value() == sizeof(FlowDecision));
     CRUCIBLE_TEST_ASSERT(kTest, spec.value().max_entries.value() == 2u);
