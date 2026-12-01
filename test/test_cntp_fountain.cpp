@@ -76,7 +76,9 @@ int main() {
     auto decoder = ci::mint_fountain_decoder<8, 4>(init);
 
     {
-        constexpr auto payload = payload_seed<29>();
+        // The encoder keeps a View of the payload of its start, and the later
+        // blocks use the encoder, so the payload has static storage.
+        static constexpr auto payload = payload_seed<29>();
         CRUCIBLE_TEST_ASSERT(kTest, encoder.start_encoding(payload.view(), key).is_ok());
 
         for (std::uint32_t id = 0; id < 256 && !decoder.complete(); ++id) {
