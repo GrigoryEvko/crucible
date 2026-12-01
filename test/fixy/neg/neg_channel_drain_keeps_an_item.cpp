@@ -17,9 +17,9 @@ struct UserBrand {};
 using Channel =
     ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::wire, int, 8, UserTag, UserBrand>;
 
-[[maybe_unused]] void drain_each(Channel& channel, Channel::DrainClaim& claim) noexcept {
+[[maybe_unused]] void drain_each(Channel::DrainClaim& claim) noexcept {
     ::foundation::core::Option<::foundation::core::View<int const>> kept{::foundation::core::none};
-    channel.drain(claim, [&kept](int const& item) noexcept {
+    claim.drain([&kept](int const& item) noexcept {
         static_cast<void>(item);
         static_cast<void>(kept.is_some());
     });

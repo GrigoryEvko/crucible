@@ -229,9 +229,7 @@ struct LinearAccess {
     void operator()(Wire::RecombinedRing& /*ring*/) const noexcept {}
 };
 template <class Channel, class Drop>
-concept DrainsWith = requires(Channel& channel, typename Channel::DrainClaim& claim, Drop&& drop) {
-    channel.drain(claim, std::move(drop));
-};
+concept DrainsWith = requires(typename Channel::DrainClaim& claim, Drop&& drop) { claim.drain(std::move(drop)); };
 template <class Channel, class Body>
 concept AccessesWith = requires(Channel& channel, typename Channel::recombined_token&& token, Body&& body) {
     channel.with_recombined_access(std::move(token), std::move(body));

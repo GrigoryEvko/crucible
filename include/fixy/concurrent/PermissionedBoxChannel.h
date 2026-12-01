@@ -179,12 +179,12 @@ public:
     ~PermissionedBoxChannel() {
         if constexpr (Form == ChannelForm::wire) {
             typename cell_channel::DrainClaim claim = cells_.claim_drain();
-            cells_.drain(claim, WordDrop{});
+            claim.drain(WordDrop{});
         } else {
             typename cell_channel::producer_lease root = cells_.claim_producer_root_at_rest();
             {
                 typename cell_channel::DrainClaim claim = cells_.claim_drain(root);
-                cells_.drain(claim, WordDrop{});
+                claim.drain(WordDrop{});
             }
             cells_.deposit_producer_root(std::move(root));
         }

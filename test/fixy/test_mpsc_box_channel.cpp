@@ -296,7 +296,7 @@ void drain_refuses_a_live_handle(fixy::TestRunnerCtx const& test) noexcept {
                                  .expect("the root comes out with no producer out");
                 {
                     Channel::DrainClaim claim = channel.claim_drain(lease);
-                    channel.drain(claim, [](std::uint64_t) noexcept {});
+                    claim.drain([](std::uint64_t) noexcept {});
                 }
                 channel.deposit_producer_root(std::move(lease));
                 ::foundation::linear::drop(std::move(consumer));

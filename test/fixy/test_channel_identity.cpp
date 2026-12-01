@@ -165,7 +165,7 @@ void merge_drain_with_the_root_of_another_channel() {
     auto lease = other.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
     {
         Mpsc::DrainClaim claim = channel.claim_drain(lease);
-        channel.drain(claim, [](int) noexcept {});
+        claim.drain([](int) noexcept {});
     }
     other.deposit_producer_root(std::move(lease));
 }

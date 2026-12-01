@@ -29,7 +29,7 @@ using Channel =
                     .expect("the root comes out with no producer out");
     {
         Channel::DrainClaim claim = channel.claim_drain(root);
-        channel.drain(claim, [&count](int) noexcept { ++count; });
+        claim.drain([&count](int) noexcept { ++count; });
     }
     channel.deposit_producer_root(std::move(root));
     return count;

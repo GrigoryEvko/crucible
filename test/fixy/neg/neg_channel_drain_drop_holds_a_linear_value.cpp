@@ -22,6 +22,6 @@ int main() {
     auto tokens = perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(log_root());
     Channel channel{};
     auto claim = channel.claim_drain();
-    channel.drain(claim, [held = std::move(tokens.at(::foundation::core::index<0>()))](int /*item*/) noexcept {});
+    claim.drain([held = std::move(tokens.at(::foundation::core::index<0>()))](int /*item*/) noexcept {});
     return 0;
 }

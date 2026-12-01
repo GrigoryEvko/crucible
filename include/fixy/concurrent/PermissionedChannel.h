@@ -1278,9 +1278,10 @@ public:
         producer_claim_.release();
     }
 
-    // The claim of a drain: the claim of each role of this channel, which a
-    // drain takes as its proof (the proof of a door of foundation/Transfer.h).
-    // The constructor takes the two claims, so a live handle of a role ends
+    // The claim of a drain: the claim of each role of this channel, with the
+    // drain as its door.  The claim is a proof of the channel (the proof of a
+    // door of foundation/Transfer.h), so the check of synchronized{} admits
+    // that door.  The constructor takes the two claims, so a live handle of a role ends
     // the process there, and no handle starts while the claim lives.  Its end
     // gives the two claims back.  The claim belongs to the thread that took
     // it, and no two threads read it, so it states thread_bound{} and
@@ -1321,10 +1322,32 @@ public:
             channel_->producer_claim_.release();
         }
 
-        // True when the claim holds the claims of that one channel.  The
-        // compare reads two addresses of one type.
-        [[nodiscard]] bool is_claim_of(PermissionedChannel const& channel) const noexcept {
-            return channel_ == __builtin_addressof(channel);
+        // Gives each item that the ring of the channel of this claim still
+        // holds to drop, the oldest first.  The claim holds the claims of the
+        // two roles, and the claim of a pooled form came from the lease of its
+        // producer root.  So no handle of a role lives, and no handle starts
+        // while the drain runs.  The drain is a door of the claim, which holds
+        // its channel, so no drain takes the claim of another channel.  Each
+        // producer handle of a merge published the turn word of each of its
+        // items before its end, and the upgrade that gave the lease read that
+        // end with acquire order, so the drain finds each item.  The order of
+        // the items of a merge reads the merge, so its drop holds no state, as
+        // the drain of the MPSC ring asks.  The drain of a lanes channel gives
+        // the items in the order of the turn, and then opens each lane again
+        // for a new stream (the drain of fixy/concurrent/LaneRing.h), so its
+        // drop can hold state.  An owner of items that end only through a door,
+        // such as the cells of a Box channel, calls it at its own end.  The
+        // drain borrows its drop and calls it for each item, so the drop holds
+        // no linear value (HoldsNoLinearValue of foundation/Linear.h).  Each
+        // item is a temporary of the door, so a drop that takes it by
+        // reference stores no borrow outside the call (LentArmStoresNoBorrow
+        // of foundation/core/Choice.h).  Complexity: linear in the count of
+        // the items.
+        template <typename Drop>
+            requires ChannelDrainDrop<Drop, T, Form> && ::foundation::linear::HoldsNoLinearValue<Drop>
+                  && ::foundation::core::LentArmStoresNoBorrow<Drop, T>
+        void drain(Drop&& drop) noexcept {
+            channel_->drain_(std::forward<Drop>(drop));
         }
 
     private:
@@ -1383,55 +1406,6 @@ public:
         return producer_pool_.claim_exclusive_at_rest();
     }
 
-    // Gives each item that the ring still holds to drop, the oldest first.
-    // The claim holds the claims of the two roles, and the claim of a pooled
-    // form came from the lease of its producer root.  So no handle of a role
-    // lives, and no handle starts while the drain runs.  The claim holds the
-    // role of the consumer, so a wire drains with the proof of the one
-    // consumer of its ring (the proven form of fixy/concurrent/SpscRing.h).  A
-    // claim of another channel of the same type ends the process, because only
-    // the identity of a channel tells two such channels apart.  Each producer
-    // handle of a merge published the turn word of each of its items before
-    // its end, and the upgrade that gave the lease read that end with acquire
-    // order, so the drain finds each item.  The order of the items of a merge
-    // reads the merge, so its drop holds no state, as the drain of the MPSC
-    // ring asks.  The drain
-    // of a lanes channel gives the items in the order of the turn, and then
-    // opens each lane again for a new stream (the drain of
-    // fixy/concurrent/LaneRing.h), so its drop can hold state.  An owner of
-    // items that end only through a door, such as the cells of a Box channel,
-    // calls it at its own end.  The drain borrows its drop and calls it for
-    // each item, so the drop holds no linear value (HoldsNoLinearValue of
-    // foundation/Linear.h).  Each item is a temporary of the door, so a drop
-    // that takes it by reference stores no borrow outside the call
-    // (LentArmStoresNoBorrow of foundation/core/Choice.h).  Complexity: linear
-    // in the count of the items.
-    template <typename Drop>
-        requires ChannelDrainDrop<Drop, T, Form> && ::foundation::linear::HoldsNoLinearValue<Drop>
-              && ::foundation::core::LentArmStoresNoBorrow<Drop, T>
-    void drain(DrainClaim& claim, Drop&& drop) noexcept {
-        if (!claim.is_claim_of(*this)) [[unlikely]] {
-            ::foundation::core::fatal("a drain of a channel with the claim of another channel of its type.  Take "
-                                      "the claim of this channel.");
-        }
-        if constexpr (Form == ChannelForm::wire) {
-            // Each popped item goes to drop, and the first empty pop ends the
-            // drain.
-            bool is_popped = true;
-            while (is_popped) {
-                is_popped = side_.ring_.try_pop_proven(prove_consumer_())
-                                .match(
-                                    [&drop](T item) noexcept {
-                                        drop(std::move(item));
-                                        return true;
-                                    },
-                                    [] noexcept { return false; });
-            }
-        } else {
-            side_.ring_.drain(prove_consumer_(), std::forward<Drop>(drop));
-        }
-    }
-
     // The count of the pool shares of a merge or a lanes channel that producer
     // handles hold.
     [[nodiscard]] std::uint64_t outstanding_producers() const noexcept
@@ -1480,6 +1454,30 @@ private:
     // the text of the lanes form.
     [[nodiscard]] static constexpr ::foundation::core::TextView pooled_text_(detail::PooledTexts texts) noexcept {
         return Form == ChannelForm::lanes ? texts.lanes : texts.merge;
+    }
+
+    // The body of DrainClaim::drain, which only a claim of this channel
+    // calls.  The claim holds the role of the consumer, so a wire drains with
+    // the proof of the one consumer of its ring (the proven form of
+    // fixy/concurrent/SpscRing.h).
+    template <typename Drop>
+    void drain_(Drop&& drop) noexcept {
+        if constexpr (Form == ChannelForm::wire) {
+            // Each popped item goes to drop, and the first empty pop ends the
+            // drain.
+            bool is_popped = true;
+            while (is_popped) {
+                is_popped = side_.ring_.try_pop_proven(prove_consumer_())
+                                .match(
+                                    [&drop](T item) noexcept {
+                                        drop(std::move(item));
+                                        return true;
+                                    },
+                                    [] noexcept { return false; });
+            }
+        } else {
+            side_.ring_.drain(prove_consumer_(), std::forward<Drop>(drop));
+        }
     }
 
     // The proofs of the two sides of the ring of a wire (the proven form of

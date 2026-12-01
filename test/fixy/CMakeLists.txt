@@ -5782,6 +5782,11 @@ fixy_neg_compile_test(neg_channel_frame_named_scope_brand
 fixy_neg_compile_test(neg_channel_drain_drop_holds_a_linear_value
   "no matching function for call to"
   "HoldsNoLinearValue")
+# The drain is a door of its claim, which holds its channel, so no drain of
+# one channel takes the claim of another channel of the same type.
+fixy_neg_compile_test(neg_channel_drain_with_the_claim_of_another_channel
+  "neg_channel_drain_with_the_claim_of_another_channel\\.cpp:[0-9]+:[0-9]+: error: "
+  "class fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>.* has no member named .drain.")
 fixy_neg_compile_test(neg_channel_recombined_access_body_holds_a_linear_value
   "no matching function for call to"
   "HoldsNoLinearValue")
@@ -6915,7 +6920,7 @@ fixy_neg_compile_test(neg_mpsc_ring_pop_without_nondet_tag
   "no matching function for call to .fixy::concurrent::MpscRing<int, 8, .anonymous.::Owner>::try_pop\\("
   "candidate expects 2 arguments, 1 provided")
 fixy_neg_compile_test(neg_mpsc_drain_with_state
-  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::drain\\("
+  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::DrainClaim::drain\\("
   "required for the satisfaction of .ChannelDrainDrop<Drop, T, Form>. .with Drop = .*. T = int. Form = fixy::concurrent::ChannelForm::merge.")
 # The claim of a drain of a merge channel takes the lease of the producer
 # root, so a claim with no lease finds no door.
@@ -6938,7 +6943,7 @@ fixy_neg_compile_test(neg_lane_ring_next_ready_keeps_a_lane
   "no matching function for call to .fixy::concurrent::LaneRing<long unsigned int, 4, \\(fixy::concurrent::LaneCount\\)2, .anonymous.::LanesOwner>::is_next_ready\\("
   "required for the satisfaction of .LentArmStoresNoBorrow<Freed, ")
 fixy_neg_compile_test(neg_channel_drain_keeps_an_item
-  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::drain\\("
+  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::DrainClaim::drain\\("
   "required for the satisfaction of .LentArmStoresNoBorrow<Drop, T>.")
 fixy_neg_compile_test(neg_channel_freed_keeps_a_lane
   "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::lanes, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::ConsumerEnd::try_receive_freeing\\("

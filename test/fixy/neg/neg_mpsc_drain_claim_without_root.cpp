@@ -19,7 +19,7 @@ using Channel =
 
 [[maybe_unused]] void attempt(Channel& channel) noexcept {
     Channel::DrainClaim claim = channel.claim_drain();
-    channel.drain(claim, [](int) noexcept {});
+    claim.drain([](int) noexcept {});
 }
 
 }  // namespace

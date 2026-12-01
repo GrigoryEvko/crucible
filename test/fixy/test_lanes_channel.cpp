@@ -217,7 +217,7 @@ void drain_opens_each_lane(::fixy::TestRunnerCtx const& test) noexcept {
     auto lease = channel.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
     {
         Lanes::DrainClaim claim = channel.claim_drain(lease);
-        channel.drain(claim, [&drained](int item) noexcept {
+        claim.drain([&drained](int item) noexcept {
             static_cast<void>(drained.append(item).expect("the drain gives at most four items"));
         });
     }
