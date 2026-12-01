@@ -70,6 +70,10 @@ using PositivePoolSize = ::fixy::Positive<std::uint16_t>;
 using PositiveIdleTimeoutNs = ::fixy::Positive<std::uint64_t>;
 using PositiveConnectionId = ::fixy::Positive<std::uint64_t>;
 
+// A time of the clock of the caller of a pool, in nanoseconds.  A lease
+// records it as the last use of its slot.
+using PoolNanoseconds = ::fixy::Quantity<::fixy::unit::Nanosecond, std::uint64_t>;
+
 struct PoolConfig {
     PositivePoolSize max_per_remote = ::fixy::mint_refined_constant<::fixy::positive, std::uint16_t{65535}>();
     PositiveIdleTimeoutNs max_idle_ns =

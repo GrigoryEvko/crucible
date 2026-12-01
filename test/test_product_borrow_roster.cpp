@@ -49,7 +49,6 @@
 //                                              holds, and their atomic cells
 //   TransactionLog<N, Owner, HolderBrand>      the regions of a transaction
 //   BackgroundThread::Running<Scope>           the handle of a running pipeline
-//   cntp::ConnectionPool<>::LeaseGuard<Ctx>    an Option of a Ref of its pool
 //   observe::SdcDetector<>::CogSlot            a CogIdentity
 //   observe::SyntheticProbeRunner<>::PeerSlot  a CogIdentity
 //   perf::detail::BpfObject<>::HeldLink        a raw bpf_link pointer of libbpf

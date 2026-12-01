@@ -15,7 +15,8 @@ int main() {
 
     cog::CogIdentity remote{};
     remote.uuid = cog::Uuid{1, 2};
-    auto lease = pool.lease(hot, remote);
-    (void)lease;
+    auto leased = pool.with_lease(hot, remote, cntp::PoolNanoseconds{0},
+                                  [](cntp::Connection<cntp::TransportClass::Tcp> const&) noexcept {});
+    (void)leased;
     return 0;
 }

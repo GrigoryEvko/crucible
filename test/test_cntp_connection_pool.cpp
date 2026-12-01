@@ -83,6 +83,9 @@ cntp::PoolError error_of(::fixy::Result<Value, cntp::PoolError> result) {
 
 using MtlsConnection = cntp::LinearConnection<cntp::TransportClass::MtlsTcp>;
 
+// The connection that a lease lends to its body.
+using LentConnection = cntp::Connection<cntp::TransportClass::MtlsTcp>;
+
 cntp::PoolError error_of(::fixy::Result<MtlsConnection, cntp::PoolError> result) {
     return std::move(result).match(
         [](MtlsConnection made) noexcept -> cntp::PoolError {
@@ -157,15 +160,19 @@ void test_lease_return_and_capacity(SocketBank& bank) {
                                     == cntp::PoolError::PoolFull);
     CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 2);
 
-    {
-        auto lease = take(pool.lease(bg, id, 200));
-        CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(lease));
-        CRUCIBLE_TEST_ASSERT(kTest, (*lease).remote_uuid() == id.uuid);
-        CRUCIBLE_TEST_ASSERT(kTest, lease->socket() == bank.socket(10));
-        static_assert(std::is_const_v<std::remove_reference_t<decltype(*lease)>>,
-                      "a lease reads its connection and cannot rewrite it");
-        CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 1);
-    }
+    // The body reads the leased connection while the pool counts its slot as
+    // leased, and the door gives the slot back after the body.
+    auto const& reader = pool;
+    cntp::SocketFd const first_socket = bank.socket(10);
+    std::uint16_t const free_in_body = take(pool.with_lease(
+        bg, id, cntp::PoolNanoseconds{200}, [&reader, bg, id, first_socket](LentConnection const& lent) noexcept {
+            static_assert(std::is_const_v<std::remove_reference_t<decltype(lent)>>,
+                          "a lease reads its connection and cannot rewrite it");
+            CRUCIBLE_TEST_ASSERT(kTest, lent.remote_uuid() == id.uuid);
+            CRUCIBLE_TEST_ASSERT(kTest, lent.socket() == first_socket);
+            return reader.available_count(bg, id);
+        }));
+    CRUCIBLE_TEST_ASSERT(kTest, free_in_body == 1);
     CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 2);
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.event_count(bg) >= 4);
@@ -173,23 +180,23 @@ void test_lease_return_and_capacity(SocketBank& bank) {
     CRUCIBLE_TEST_ASSERT(kTest, take(pool.event_at(bg, 2)).value().kind == cntp::PoolEventKind::Leased);
     CRUCIBLE_TEST_ASSERT(kTest, take(pool.event_at(bg, 3)).value().kind == cntp::PoolEventKind::Returned);
 
-    // An explicit return records the same event as a scope exit.
-    auto lease = take(pool.lease(bg, id, 300));
-    CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 1);
-    pool.return_lease(bg, std::move(lease));
+    // A body that gives void gives Unit, and the door records the same return.
+    pool.with_lease(bg, id, cntp::PoolNanoseconds{300}, [](LentConnection const&) noexcept {})
+        .expect("the lease succeeds in this test");
     CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 2);
     CRUCIBLE_TEST_ASSERT(kTest, take(pool.event_at(bg, pool.event_count(bg) - 1)).value().kind
                                     == cntp::PoolEventKind::Returned);
 
-    // A move assignment gives the slot of the target back, then takes over
-    // the slot of the source, so one slot is free after it.
-    auto held = take(pool.lease(bg, id, 400));
-    auto taken = take(pool.lease(bg, id, 401));
-    CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 0);
-    held = std::move(taken);
-    CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(held));
-    CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 1);
-    held.reset();
+    // A body leases again on the same pool, so two slots are leased at once.
+    // Each door gives its own slot back.
+    std::uint16_t const free_in_inner_body = take(
+        pool.with_lease(bg, id, cntp::PoolNanoseconds{400}, [&pool, &reader, bg, id](LentConnection const&) noexcept {
+            return take(
+                pool.with_lease(bg, id, cntp::PoolNanoseconds{401}, [&reader, bg, id](LentConnection const&) noexcept {
+                    return reader.available_count(bg, id);
+                }));
+        }));
+    CRUCIBLE_TEST_ASSERT(kTest, free_in_inner_body == 0);
     CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 2);
 
     ::fixy::check::pass(kTest, "  test_lease_return_and_capacity: PASSED\n");
@@ -212,12 +219,18 @@ void test_unhealthy_idle_and_quarantine_eviction(SocketBank& bank) {
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 22, id, 22), 100).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 23, id, 23), 100).is_ok());
-    auto lease = take(pool.lease(bg, id, 110));
-    CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 1);
-    pool.drain_quarantined(bg, id);
-    CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 0);
-    lease.reset();
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(pool.lease(bg, id, 120)) == cntp::PoolError::PoolEmpty);
+    // A drain while a lease lives keeps the leased slot, and the return of the
+    // lease drains it.
+    pool.with_lease(bg, id, cntp::PoolNanoseconds{110},
+                    [&pool, bg, id](LentConnection const&) noexcept {
+                        CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 1);
+                        pool.drain_quarantined(bg, id);
+                        CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 0);
+                    })
+        .expect("the lease succeeds in this test");
+    CRUCIBLE_TEST_ASSERT(
+        kTest, error_of(pool.with_lease(bg, id, cntp::PoolNanoseconds{120}, [](LentConnection const&) noexcept {}))
+                   == cntp::PoolError::PoolEmpty);
 
     ::fixy::check::pass(kTest, "  test_unhealthy_idle_and_quarantine_eviction: PASSED\n");
 }
@@ -230,18 +243,57 @@ void test_quarantined_remote_refuses_a_lease(SocketBank& bank) {
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 90, id, 90), 0).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 91, id, 91), 0).is_ok());
-    auto held = take(pool.lease(bg, id, 0));
-    pool.drain_quarantined(bg, id);
+    pool.with_lease(bg, id, cntp::PoolNanoseconds{0},
+                    [&pool, bg, id](LentConnection const&) noexcept {
+                        pool.drain_quarantined(bg, id);
 
-    // The leased slot stays, quarantined, so the remote is still counted and
-    // a new lease for it is refused by name.
-    CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 1u);
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(pool.lease(bg, id, 1)) == cntp::PoolError::RemoteQuarantined);
-
-    held.reset();
+                        // The leased slot stays, quarantined, so the remote is
+                        // still counted and a new lease for it is refused by
+                        // name.
+                        CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 1u);
+                        CRUCIBLE_TEST_ASSERT(kTest, error_of(pool.with_lease(bg, id, cntp::PoolNanoseconds{1},
+                                                                             [](LentConnection const&) noexcept {}))
+                                                        == cntp::PoolError::RemoteQuarantined);
+                    })
+        .expect("the lease succeeds in this test");
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 0u);
 
     ::fixy::check::pass(kTest, "  test_quarantined_remote_refuses_a_lease: PASSED\n");
+}
+
+// A lease that fails runs no body and takes no slot.  A lease that runs its
+// body gives its slot back after the body, each time.
+void test_lease_gives_each_slot_back(SocketBank& bank) {
+    ::fixy::ColdInitCtx init{fe::testing::init()};
+    ::fixy::BgLoadCtx bg{fe::testing::bg()};
+    auto id = remote(5);
+    auto pool = cntp::mint_connection_pool<cntp::TransportClass::MtlsTcp, 2, 2>(init);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 110, id, 110), 0).is_ok());
+
+    int runs = 0;
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(pool.with_lease(bg, remote(6), cntp::PoolNanoseconds{1},
+                                                         [&runs](LentConnection const&) noexcept { ++runs; }))
+                                    == cntp::PoolError::PoolEmpty);
+    cog::CogIdentity const empty{};
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(pool.with_lease(bg, empty, cntp::PoolNanoseconds{2},
+                                                         [&runs](LentConnection const&) noexcept { ++runs; }))
+                                    == cntp::PoolError::InvalidRemoteCog);
+    CRUCIBLE_TEST_ASSERT(kTest, runs == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 1);
+
+    auto const& reader = pool;
+    for (std::uint64_t round = 0; round < 16; ++round) {
+        std::uint16_t const free_in_body = take(pool.with_lease(
+            bg, id, cntp::PoolNanoseconds{round}, [&reader, &runs, bg, id](LentConnection const&) noexcept {
+                ++runs;
+                return reader.available_count(bg, id);
+            }));
+        CRUCIBLE_TEST_ASSERT(kTest, free_in_body == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, pool.available_count(bg, id) == 1);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, runs == 16);
+
+    ::fixy::check::pass(kTest, "  test_lease_gives_each_slot_back: PASSED\n");
 }
 
 void test_configured_per_remote_limit(SocketBank& bank) {
@@ -276,10 +328,11 @@ void test_event_ring_wrap_chronological_order(SocketBank& bank) {
     CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 40, id, 1), 100).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, pool.add_connection(bg, connection(bank, 41, id, 2), 100).is_ok());
     for (int i = 0; i < 4; ++i) {
-        auto lease = take(pool.lease(bg, id, std::uint64_t{200} + std::uint64_t(i)));
-        CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(lease));
-        // The lease returns itself at the end of this scope, and that
-        // is what records the return event.
+        // The door gives the slot back after the body, and that is what
+        // records the return event.
+        pool.with_lease(bg, id, cntp::PoolNanoseconds{std::uint64_t{200} + std::uint64_t(i)},
+                        [](LentConnection const&) noexcept {})
+            .expect("the lease succeeds in this test");
     }
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.event_count(bg) == 8u);
@@ -353,10 +406,10 @@ void test_distinct_remote_counter_parity(SocketBank& bank) {
 
     // A connection marked unhealthy while leased is drained when the
     // lease comes back, and it was the remote's only one.
-    auto lease = take(pool.lease(bg, third, 0));
     cntp::SocketFd const fd70 = bank.socket(70);
-    pool.mark_unhealthy(bg, third, fd70);
-    lease.reset();
+    pool.with_lease(bg, third, cntp::PoolNanoseconds{0},
+                    [&pool, bg, third, fd70](LentConnection const&) noexcept { pool.mark_unhealthy(bg, third, fd70); })
+        .expect("the lease succeeds in this test");
     CRUCIBLE_TEST_ASSERT(kTest, pool.distinct_remote_count(bg) == 1u);
 
     ::fixy::check::pass(kTest, "  test_distinct_remote_counter_parity: PASSED\n");
@@ -379,11 +432,12 @@ void test_concurrent_leases_keep_the_count(SocketBank& bank) {
     std::atomic<int> granted{0};
     auto worker = [&]() noexcept {
         for (int round = 0; round < 2000; ++round) {
-            auto lease = pool.lease(bg, id, static_cast<std::uint64_t>(round));
-            if (lease.is_ok()) {
+            auto leased = pool.with_lease(bg, id, cntp::PoolNanoseconds{static_cast<std::uint64_t>(round)},
+                                          [](LentConnection const&) noexcept {});
+            if (leased.is_ok()) {
                 granted.fetch_add(1, std::memory_order_relaxed);
             } else {
-                CRUCIBLE_TEST_ASSERT(kTest, error_of(std::move(lease)) == cntp::PoolError::PoolEmpty);
+                CRUCIBLE_TEST_ASSERT(kTest, error_of(std::move(leased)) == cntp::PoolError::PoolEmpty);
             }
         }
     };
@@ -436,6 +490,7 @@ int main() {
     test_lease_return_and_capacity(bank);
     test_unhealthy_idle_and_quarantine_eviction(bank);
     test_quarantined_remote_refuses_a_lease(bank);
+    test_lease_gives_each_slot_back(bank);
     test_configured_per_remote_limit(bank);
     test_event_ring_wrap_chronological_order(bank);
     test_distinct_remote_counter_parity(bank);

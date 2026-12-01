@@ -4,8 +4,10 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/SpinLock.h>
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
@@ -79,9 +81,10 @@ class ConnectionPool : public ::foundation::Pinned<ConnectionPool<T, MaxRemotes,
         std::uint16_t distinct_remotes = 0;
     };
 
-    // The slot that a lease took, and a copy of its connection.  The lease
-    // reads the copy, so it reads no slot with no lock.  The connection of a
-    // leased slot does not change until the lease gives the slot back.
+    // The slot that a lease took, and a copy of its connection.  The body of
+    // the lease reads the copy, so it reads no slot with no lock.  The
+    // connection of a leased slot does not change until the lease gives the
+    // slot back.
     struct LeasedSlot {
         SlotIndex index;
         Connection<T> connection;
@@ -197,76 +200,48 @@ class ConnectionPool : public ::foundation::Pinned<ConnectionPool<T, MaxRemotes,
         });
     }
 
-public:
-    // A lease holds one slot until reset() or the destructor gives the slot
-    // back.  It carries the context of the lease call, because the return
-    // takes the lock again and a destructor has no context of its own.  The
-    // access is read-only: the identity of a leased connection is pool
-    // bookkeeping, and a holder that could rewrite it would break the remote
-    // count.  The lease keeps a copy of the connection of its slot, which the
-    // lease call took under the lock, so a read takes no lock.
+    // Takes the first free healthy slot of remote under the lock, marks it
+    // leased at the time now, and gives the slot and a copy of its
+    // connection.  A quarantined slot of the remote refuses the lease by name.
+    // Complexity: O(MaxRemotes * MaxPerRemote).
     template <class Ctx>
-    class [[nodiscard]] LeaseGuard {
-        ::fixy::Option<::fixy::Ref<ConnectionPool>> pool_{};
-        SlotIndex slot_index_{::fixy::index<0>()};
-        Connection<T> connection_;
-        [[no_unique_address]] Ctx ctx_;
-
-        friend class ConnectionPool;
-
-        constexpr LeaseGuard(ConnectionPool& pool, LeasedSlot const& leased, Ctx const& ctx) noexcept
-            : pool_{::fixy::some(::fixy::erase_brand(::fixy::to(pool)))},
-              slot_index_{leased.index},
-              connection_{leased.connection},
-              ctx_{ctx} {}
-
-        // The connection of a live lease.  Each caller tested the lease first.
-        [[nodiscard]] Connection<T> const& live_connection() const noexcept {
-            if (pool_.is_none()) [[unlikely]] {
-                ::fixy::fatal("a read through a lease that gave its slot back");
+    [[nodiscard]] ::fixy::Result<LeasedSlot, PoolError> take_slot(Ctx const& ctx, cog::CogIdentity const& remote,
+                                                                  PoolNanoseconds now) noexcept {
+        if (!is_valid_remote(remote)) {
+            return ::fixy::err(PoolError::InvalidRemoteCog);
+        }
+        const std::uint64_t now_ns = now.raw();
+        return state_.with(ctx, [&remote, now_ns](State& state) noexcept -> ::fixy::Result<LeasedSlot, PoolError> {
+            for (SlotIndex index : state.slots.indices()) {
+                Slot const& slot = state.slots.at(index);
+                if (!holds_remote(slot, remote.uuid)) {
+                    continue;
+                }
+                if (slot.quarantined) {
+                    return ::fixy::err(PoolError::RemoteQuarantined);
+                }
+                if (!slot.healthy) {
+                    continue;
+                }
+                if (!slot.leased) {
+                    state.slots.update(index, [now_ns](Slot& held) noexcept {
+                        held.leased = true;
+                        held.last_used_ns = now_ns;
+                    });
+                    append_event(state, PoolEventKind::Leased, connection_of(slot));
+                    return LeasedSlot{.index = index, .connection = connection_of(slot)};
+                }
             }
-            return connection_;
-        }
+            return ::fixy::err(PoolError::PoolEmpty);
+        });
+    }
 
-    public:
-        LeaseGuard(LeaseGuard const&) = delete("a lease names one holder of a slot; a copy would return it twice");
-        LeaseGuard&
-        operator=(LeaseGuard const&) = delete("a lease names one holder of a slot; a copy would return it twice");
+    // The value that with_lease gives for a body: the result of the body, or
+    // Unit for a body that gives void.
+    template <class Body>
+    using lease_value_t = ::fixy::spin::locked_value_t<std::invoke_result_t<Body&&, Connection<T> const&>>;
 
-        constexpr LeaseGuard(LeaseGuard&& other) noexcept
-            : pool_{::fixy::exchange(other.pool_, ::fixy::none)},
-              slot_index_{other.slot_index_},
-              connection_{other.connection_},
-              ctx_{other.ctx_} {}
-
-        LeaseGuard& operator=(LeaseGuard&& other) noexcept {
-            if (!::fixy::same_object(::fixy::to(*this), ::fixy::to(other))) {
-                reset();
-                pool_ = ::fixy::exchange(other.pool_, ::fixy::none);
-                slot_index_ = other.slot_index_;
-                connection_ = other.connection_;
-                ctx_ = other.ctx_;
-            }
-            return *this;
-        }
-
-        ~LeaseGuard() noexcept { reset(); }
-
-        void reset() noexcept {
-            for (::fixy::Ref<ConnectionPool> held : ::fixy::exchange(pool_, ::fixy::none)) {
-                held->return_index(ctx_, slot_index_);
-            }
-        }
-
-        [[nodiscard]] Connection<T> const& operator*() const noexcept { return live_connection(); }
-
-        [[nodiscard]] ::fixy::Ref<Connection<T> const> operator->() const noexcept {
-            return ::fixy::erase_brand(::fixy::to(live_connection()));
-        }
-
-        [[nodiscard]] explicit constexpr operator bool() const noexcept { return pool_.is_some(); }
-    };
-
+public:
     template <class Ctx>
         requires CtxFitsConnectionPoolRuntime<Ctx>
     [[nodiscard]] ::fixy::Result<::fixy::Unit, PoolError>
@@ -300,46 +275,49 @@ public:
                            });
     }
 
-    template <class Ctx>
-        requires CtxFitsConnectionPoolRuntime<Ctx>
-    [[nodiscard]] CRUCIBLE_HOT ::fixy::Result<LeaseGuard<Ctx>, PoolError>
-    lease(Ctx const& ctx, cog::CogIdentity const& remote, std::uint64_t now_ns = 0) noexcept {
-        if (!is_valid_remote(remote)) {
-            return ::fixy::err(PoolError::InvalidRemoteCog);
+    // A lease of one healthy connection of remote for one body.  The door takes
+    // a free slot of the remote at the time now, lends a copy of its
+    // connection to body, and gives the slot back after body.  It gives the
+    // result of body, or Unit for a body that gives void, or the error of the
+    // lease, and then body does not run.  The lease lives only in this frame,
+    // so no lease outlives its pool, and a body that stores a borrow outside
+    // the frame does not compile.  The body reads the connection and cannot
+    // rewrite it: the identity of a leased connection is pool bookkeeping.
+    // The gate is free while body runs.  Complexity: two takes of the gate,
+    // O(MaxRemotes * MaxPerRemote) under it, and the cost of body.
+    template <class Ctx, class Body>
+        requires CtxFitsConnectionPoolRuntime<Ctx> && ::fixy::spin::LockedBody<Body, Connection<T> const>
+    [[nodiscard]] CRUCIBLE_HOT ::fixy::Result<lease_value_t<Body>, PoolError>
+    with_lease(Ctx const& ctx, cog::CogIdentity const& remote, PoolNanoseconds now, Body&& body) noexcept {
+        CRUCIBLE_TRY(leased, take_slot(ctx, remote, now));
+        Connection<T> const& lent = leased.connection;
+        if constexpr (std::is_void_v<std::invoke_result_t<Body&&, Connection<T> const&>>) {
+            static_cast<Body&&>(body)(lent);
+            return_index(ctx, leased.index);
+            return ::fixy::Unit{};
+        } else {
+            lease_value_t<Body> value = static_cast<Body&&>(body)(lent);
+            return_index(ctx, leased.index);
+            return value;
         }
-
-        CRUCIBLE_TRY(
-            leased, state_.with(ctx, [&remote, now_ns](State& state) noexcept -> ::fixy::Result<LeasedSlot, PoolError> {
-                for (SlotIndex index : state.slots.indices()) {
-                    Slot const& slot = state.slots.at(index);
-                    if (!holds_remote(slot, remote.uuid)) {
-                        continue;
-                    }
-                    if (slot.quarantined) {
-                        return ::fixy::err(PoolError::RemoteQuarantined);
-                    }
-                    if (!slot.healthy) {
-                        continue;
-                    }
-                    if (!slot.leased) {
-                        state.slots.update(index, [now_ns](Slot& held) noexcept {
-                            held.leased = true;
-                            held.last_used_ns = now_ns;
-                        });
-                        append_event(state, PoolEventKind::Leased, connection_of(slot));
-                        return LeasedSlot{.index = index, .connection = connection_of(slot)};
-                    }
-                }
-                return ::fixy::err(PoolError::PoolEmpty);
-            }));
-        return LeaseGuard<Ctx>{*this, leased, ctx};
     }
 
-    template <class Ctx, class LeaseCtx>
-        requires CtxFitsConnectionPoolRuntime<Ctx>
-    CRUCIBLE_HOT void return_lease(Ctx const&, LeaseGuard<LeaseCtx>&& lease) noexcept {
-        lease.reset();
-    }
+    // A body whose result holds a borrow, that holds a linear value by value,
+    // or that stores a borrow outside the frame binds to these overloads, so
+    // the refusal gives its reason.
+    template <class Ctx, class Body>
+        requires ::fixy::spin::LockedBorrowGivingBody<Body, Connection<T> const>
+    void with_lease(Ctx const& ctx, cog::CogIdentity const& remote, PoolNanoseconds now, Body&& body) = delete(
+        "the result of a body of a lease leaves the lease, so it holds no reference and no address: give a plain "
+        "value");
+    template <class Ctx, class Body>
+        requires ::fixy::spin::LockedLinearBody<Body, Connection<T> const>
+    void with_lease(Ctx const& ctx, cog::CogIdentity const& remote, PoolNanoseconds now,
+                    Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Ctx, class Body>
+        requires CtxFitsConnectionPoolRuntime<Ctx> && ::fixy::spin::LockedStoringBody<Body, Connection<T> const>
+    void with_lease(Ctx const& ctx, cog::CogIdentity const& remote, PoolNanoseconds now,
+                    Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <class Ctx>
         requires CtxFitsConnectionPoolRuntime<Ctx>

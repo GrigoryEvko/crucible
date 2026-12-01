@@ -3410,6 +3410,9 @@ crucible_neg_compile_test(neg_backpressure_controller_hot_accept
 #   * neg_connection_pool_hot_ctx_lease, neg_connection_pool_drain_ctx_lease:
 #     a lease needs a context that owns Bg or Test, and Block for the gate.
 #   * neg_connection_pool_lease_rewrite: a lease cannot rewrite its connection.
+#   * neg_connection_pool_lease_storing_body, neg_connection_pool_lease_borrow_result:
+#     a lease lives only in the frame of with_lease, so a body that stores or
+#     gives a borrow of the connection is refused.
 crucible_neg_compile_test(neg_connection_pool_raw_event
   "could not convert .raw. from .crucible::cntp::PoolEvent. to .crucible::cntp::DeclaredPoolEvent. .aka .fixy::Tagged<crucible::cntp::PoolEvent, fixy::tags::source::ConnectionPool>.."
   "Tagged.h:[0-9]+:[0-9]+: note: explicit conversion function was not considered")
@@ -3426,14 +3429,20 @@ crucible_neg_compile_test(neg_connection_pool_direct
   ".constexpr crucible::cntp::ConnectionPool<T, MaxRemotes, MaxPerRemote, MaxEvents>::ConnectionPool.crucible::cntp::PoolConfig. .with crucible::cntp::TransportClass T = crucible::cntp::TransportClass::Tcp.* is private within this context"
   "ConnectionPoolRuntime.h:[0-9]+:[0-9]+: note: declared private here")
 crucible_neg_compile_test(neg_connection_pool_hot_ctx_lease
-  "no matching function for call to .crucible::cntp::ConnectionPool<crucible::cntp::TransportClass::Tcp, 1, 1[^>]*>::lease.fixy::HotFgCtx&"
+  "no matching function for call to .crucible::cntp::ConnectionPool<crucible::cntp::TransportClass::Tcp, 1, 1[^>]*>::with_lease.fixy::HotFgCtx&"
   "required for the satisfaction of .CtxFitsConnectionPoolRuntime<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 crucible_neg_compile_test(neg_connection_pool_drain_ctx_lease
-  "no matching function for call to .crucible::cntp::ConnectionPool<crucible::cntp::TransportClass::Tcp, 1, 1[^>]*>::lease.fixy::BgDrainCtx&"
+  "no matching function for call to .crucible::cntp::ConnectionPool<crucible::cntp::TransportClass::Tcp, 1, 1[^>]*>::with_lease.fixy::BgDrainCtx&"
   "required for the satisfaction of .CtxMayBlock<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >.")
 crucible_neg_compile_test(neg_connection_pool_lease_rewrite
   "passing .const crucible::cntp::Connection<crucible::cntp::TransportClass::Tcp>. as .this. argument discards qualifiers"
   "in call to .constexpr crucible::cntp::Connection<crucible::cntp::TransportClass::Tcp>& crucible::cntp::Connection<crucible::cntp::TransportClass::Tcp>::operator=.const crucible::cntp::Connection<crucible::cntp::TransportClass::Tcp>&..")
+crucible_neg_compile_test(neg_connection_pool_lease_storing_body
+  "use of deleted function .void crucible::cntp::ConnectionPool<T, MaxRemotes, MaxPerRemote, MaxEvents>::with_lease"
+  "a body of a frame door stores no borrow outside the frame: capture a View or a Ref by value or by a const reference")
+crucible_neg_compile_test(neg_connection_pool_lease_borrow_result
+  "use of deleted function .void crucible::cntp::ConnectionPool<T, MaxRemotes, MaxPerRemote, MaxEvents>::with_lease"
+  "the result of a body of a lease leaves the lease, so it holds no reference and no address: give a plain value")
 
 # cntp/Integrity.h end-to-end xxHash64 verification.
 #   * neg_integrity_raw_payload_as_verified: raw bytes cannot satisfy the

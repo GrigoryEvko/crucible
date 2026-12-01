@@ -1,5 +1,5 @@
 // A lease reads its connection and cannot rewrite it.  The identity of a
-// leased connection is pool bookkeeping: a holder that replaced it would move
+// leased connection is pool bookkeeping: a body that replaced it would move
 // the slot to another remote behind the back of the remote count.
 
 #include <crucible/cntp/ConnectionPoolRuntime.h>
@@ -24,9 +24,12 @@ int main() {
     auto other = cntp::mint_connection<cntp::TransportClass::Tcp>(socket, second, id).expect("the remote is valid");
     auto added = pool.add_connection(bg, std::move(held));
     (void)added;
-
-    auto lease = pool.lease(bg, first).expect("the pool holds a connection of the remote");
-    *lease = other.peek();
+    cntp::Connection<cntp::TransportClass::Tcp> const replacement = other.peek();
     drop(std::move(other));
+
+    auto leased = pool.with_lease(
+        bg, first, cntp::PoolNanoseconds{0},
+        [replacement](cntp::Connection<cntp::TransportClass::Tcp> const& lent) noexcept { lent = replacement; });
+    (void)leased;
     return 0;
 }
