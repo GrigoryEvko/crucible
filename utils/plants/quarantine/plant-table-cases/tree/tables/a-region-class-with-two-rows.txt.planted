@@ -1,0 +1,2 @@
+region PROBE: test/ | the first row
+region PROBE: src/ | the second row

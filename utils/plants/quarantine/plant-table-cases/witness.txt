@@ -6,7 +6,7 @@
 
 table-unit plant_std.cpp
 
-table tables/an-unknown-row-kind.txt refused 1 | the row kind is unknown; the kinds are layer, allow, door, admit, quarantine, host, kernel, enforce, language, seal, heavy, light, cite, grant, home, home-args, witness, owner, syscall, primitive, deny, linear-door and size-door
+table tables/an-unknown-row-kind.txt refused 1 | the row kind is unknown; the kinds are layer, allow, door, admit, quarantine, host, kernel, enforce, language, seal, heavy, light, cite, grant, home, home-args, witness, owner, syscall, primitive, deny, linear-door, size-door and region
 table tables/a-host-row-with-no-reason.txt refused 1 | a host row is 'host PATH... \| REASON', with each PATH of a host build tool that links a foreign API, and the reason is necessary
 table tables/a-kernel-row-with-a-path-of-the-build-directory.txt refused 1 | a kernel row is 'kernel PATH... \| REASON', with each PATH of kernel C that a different compiler compiles, and the reason is necessary
 table tables/an-exempt-path-in-the-base.txt refused 2 | the path a/tool/ of an exempt row holds a file of the base, and the base is never exempt
@@ -115,6 +115,13 @@ table tables/a-size-door-that-is-no-qualified-name.txt refused 1 | a size-door r
 table tables/a-size-door-position-that-is-more-than-the-largest-number.txt refused 1 | the number 2147483648 is more than 2147483647, the largest number of a rank, an arity or a position
 table tables/a-size-door-with-two-rows.txt refused 2 | the function planted::sized has a second size-door row, and its first size-door row is on line 1
 table tables/size-door-rows-accepted.txt accepted
+table tables/a-region-row-of-no-class.txt refused 1 | a region row is 'region CLASS PATH... \| REASON', with a CLASS of an opt-out region (ABI:, C-HEADER:, PROBE:, ORACLE: or MEASURE:) and each PATH relative to the source root, and the reason is necessary
+table tables/a-region-row-of-an-unknown-class.txt refused 1 | a region row is 'region CLASS PATH... \| REASON', with a CLASS of an opt-out region (ABI:, C-HEADER:, PROBE:, ORACLE: or MEASURE:) and each PATH relative to the source root, and the reason is necessary
+table tables/a-region-row-with-no-reason.txt refused 1 | a region row is 'region CLASS PATH... \| REASON', with a CLASS of an opt-out region (ABI:, C-HEADER:, PROBE:, ORACLE: or MEASURE:) and each PATH relative to the source root, and the reason is necessary
+table tables/a-region-row-with-no-path.txt refused 1 | a region row is 'region CLASS PATH... \| REASON', with a CLASS of an opt-out region (ABI:, C-HEADER:, PROBE:, ORACLE: or MEASURE:) and each PATH relative to the source root, and the reason is necessary
+table tables/a-region-path-with-a-parent.txt refused 1 | a region row is 'region CLASS PATH... \| REASON', with a CLASS of an opt-out region (ABI:, C-HEADER:, PROBE:, ORACLE: or MEASURE:) and each PATH relative to the source root, and the reason is necessary
+table tables/a-region-class-with-two-rows.txt refused 2 | the class PROBE: has a second region row, and its first region row is on line 1
+table tables/region-rows-accepted.txt accepted
 
 # The table of each white-space character between two words, in a reason, and
 # the carriage return in a comment and in the line ends \r\n.

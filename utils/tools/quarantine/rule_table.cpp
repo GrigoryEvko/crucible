@@ -165,6 +165,22 @@ constexpr const char* kKernelFormat =
     "a kernel row is 'kernel PATH... | REASON', with each PATH of kernel C that a different compiler compiles, and "
     "the reason is necessary";
 
+// The error of a region row that does not obey the format of its words.
+// ruletable.REGION_FORMAT gives the same text.
+constexpr const char* kRegionFormat =
+    "a region row is 'region CLASS PATH... | REASON', with a CLASS of an opt-out region (ABI:, C-HEADER:, PROBE:, "
+    "ORACLE: or MEASURE:) and each PATH relative to the source root, and the reason is necessary";
+
+// True when word is a class of an opt-out region, with its colon.
+bool is_region_class(const std::string& word) {
+    for (const char* region_class : kRegionClasses) {
+        if (word == region_class) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The error of an admit row that does not obey the format of its words.
 constexpr const char* kAdmitFormat =
     "an admit row is 'admit ENTRY [RESTRICTION...] | REASON'.  The restrictions are 'until FAMILY', 'arity N', "
@@ -538,6 +554,7 @@ bool load_rule_table(const std::string& path) {
     crucible_rows::KeyLines deny_lines;  // each name of a deny row, and its line
     crucible_rows::KeyLines linear_door_lines;  // the function of each linear-door row, and its line
     crucible_rows::KeyLines size_door_lines;  // the function of each size-door row, and its line
+    crucible_rows::KeyLines region_lines;  // the class of each region row, and its line
     bool is_valid = true;
     int line_number = 0;
     auto refuse = [&](const std::string& message) {
@@ -908,11 +925,28 @@ bool load_rule_table(const std::string& path) {
                 continue;
             }
             table.size_doors.push_back(std::move(row));
+        } else if (kind == "region") {
+            bool is_valid_row = args.size() >= 2 && !reason.empty() && is_region_class(args[0]);
+            for (std::size_t index = 1; index < args.size(); ++index) {
+                is_valid_row = is_valid_row && is_plain_path(args[index]);
+            }
+            if (!is_valid_row) {
+                refuse(kRegionFormat);
+                continue;
+            }
+            // One row gives the places of a class.  A second row would make
+            // the order of the rows decide the places.
+            if (int first_line = region_lines.add(args[0], line_number); first_line > 0) {
+                refuse("the class " + args[0] + " has a second region row, and its first region row is on line "
+                       + std::to_string(first_line));
+                continue;
+            }
+            table.region_places.push_back(RegionPlaceRow{args[0], {args.begin() + 1, args.end()}});
         } else {
             refuse(
                 "the row kind is unknown; the kinds are layer, allow, door, admit, quarantine, host, kernel, enforce, "
                 "language, seal, heavy, light, cite, grant, home, home-args, witness, owner, syscall, primitive, "
-                "deny, linear-door and size-door");
+                "deny, linear-door, size-door and region");
         }
     }
     for (std::size_t index = 0; index < allow_layers.size(); ++index) {

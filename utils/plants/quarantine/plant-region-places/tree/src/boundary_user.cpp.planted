@@ -1,0 +1,3 @@
+#include <foundation/Boundary.h>
+
+int call_planted_entry() { return planted_entry(1); }

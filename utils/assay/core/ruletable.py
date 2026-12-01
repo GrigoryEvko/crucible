@@ -57,6 +57,13 @@ KERNEL_FORMAT = (
     "a kernel row is 'kernel PATH... | REASON', with each PATH of kernel C that a different compiler compiles, and the "
     "reason is necessary"
 )
+# The classes of an opt-out region, each with its colon, and the error of a region row that does not obey the format
+# of its words.  plugin.h (kRegionClasses) and rule_table.cpp give the same classes and the same text.
+REGION_CLASSES = ("ABI:", "C-HEADER:", "PROBE:", "ORACLE:", "MEASURE:")
+REGION_FORMAT = (
+    "a region row is 'region CLASS PATH... | REASON', with a CLASS of an opt-out region (ABI:, C-HEADER:, PROBE:, "
+    "ORACLE: or MEASURE:) and each PATH relative to the source root, and the reason is necessary"
+)
 ENFORCE_FORMAT = (
     "an enforce row is 'enforce PATH MODE [include]', and MODE is report or error.  The word include limits the mode "
     "to the include kinds"
@@ -85,6 +92,7 @@ ROW_KINDS = (
     "deny",
     "linear-door",
     "size-door",
+    "region",
 )
 # The refusal that the negative fixture of a witness row must see, as the row names it.
 REFUSALS = ("private", "deleted", "no-match")
@@ -369,6 +377,20 @@ class SizeDoor:
     line: int
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class RegionPlace:
+    """One region row: the class of an opt-out region, the paths where a region of the class stands, and the line.
+
+    The quarantine plugin refuses a region of the class in each other file (regions.cpp).  A class with no row has no
+    limit of place.
+    """
+
+    region_class: str
+    paths: tuple[str, ...]
+    reason: str
+    line: int
+
+
 @dataclasses.dataclass(frozen=True)
 class RuleTable:
     """The rows of one rule table, in the order of the file."""
@@ -402,6 +424,8 @@ class RuleTable:
     linear_doors: tuple[LinearDoor, ...] = ()
     # The size-door rows, in the sequence of the file.
     size_doors: tuple[SizeDoor, ...] = ()
+    # The region rows, in the sequence of the file.
+    region_places: tuple[RegionPlace, ...] = ()
 
     def layer_named(self, name: str) -> Layer | None:
         """Return the layer with NAME, or None."""
@@ -785,6 +809,8 @@ def parse(text: str, name: str = TABLE.name) -> RuleTable:
     linear_door_lines: dict[str, int] = {}  # the function of each linear-door row, and its line
     size_doors: list[SizeDoor] = []
     size_door_lines: dict[str, int] = {}  # the function of each size-door row, and its line
+    region_places: list[RegionPlace] = []
+    region_lines: dict[str, int] = {}  # the class of each region row, and its line
     for row in rows:
         number = row.line
         where = f"{name}:{number}"
@@ -1006,6 +1032,15 @@ def parse(text: str, name: str = TABLE.name) -> RuleTable:
                                  f"size-door row is on line {size_door_lines[args[0]]}")
             size_door_lines[args[0]] = number
             size_doors.append(SizeDoor(args[0], position, reason, number))
+        elif kind == "region":
+            if len(args) < 2 or not reason or args[0] not in REGION_CLASSES or not all(map(is_plain_path, args[1:])):
+                raise TableError(f"{where}: {REGION_FORMAT}")
+            # One row gives the places of a class.  A second row would make the order of the rows decide the places.
+            if args[0] in region_lines:
+                raise TableError(f"{where}: the class {args[0]} has a second region row, and its first region row is "
+                                 f"on line {region_lines[args[0]]}")
+            region_lines[args[0]] = number
+            region_places.append(RegionPlace(args[0], tuple(args[1:]), reason, number))
         else:
             if len(args) not in (2, 3) or args[1] not in MODES or (len(args) == 3 and args[2] != INCLUDE_SCOPE):
                 raise TableError(f"{where}: {ENFORCE_FORMAT}")
@@ -1036,7 +1071,8 @@ def parse(text: str, name: str = TABLE.name) -> RuleTable:
     return RuleTable(tuple(layers), tuple(allows), tuple(doors), tuple(admits), tuple(quarantines),
                      tuple(enforces), tuple(languages), tuple(seals), tuple(header_costs), tuple(cites),
                      tuple(grants), tuple(homes), tuple(witnesses), tuple(owners), tuple(syscalls), tuple(primitives),
-                     tuple(denied), tuple(exempts), tuple(door_lines), tuple(linear_doors), tuple(size_doors))
+                     tuple(denied), tuple(exempts), tuple(door_lines), tuple(linear_doors), tuple(size_doors),
+                     tuple(region_places))
 
 
 def load(path: Path = TABLE) -> RuleTable:

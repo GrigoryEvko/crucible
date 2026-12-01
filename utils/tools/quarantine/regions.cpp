@@ -10,8 +10,12 @@
 // also refuses a macro with other code on its line, because a region holds
 // each line from the line of its begin macro to the line of its end macro.  A
 // file of the language holds no region, because each finding there is an
-// error in each build.  A finding inside a region is reported as opted-out and
-// is not an error.  The report gives each region of the unit a line of the
+// error in each build.  A region row of the rule table gives the places of a
+// class, and the plugin refuses a region of the class in each other file (the
+// places).  A finding inside a region is reported as opted-out and is not an
+// error.  Only a region of the class PROBE: covers a finding of the forge
+// route (is_forge_kind), so a region of a different class cannot hide a
+// forged specialization.  The report gives each region of the unit a line of the
 // kind region, and the ledger of the rule quarantine counts the regions of
 // each file and reason.  A unit that writes no report and no section gives
 // each region a note at the use of its begin macro, so that a census of the
@@ -25,8 +29,8 @@ namespace {
 
 constexpr char kBeginPragma[] = "I_KNOW_WHAT_IM_DOING";
 constexpr char kEndPragma[] = "END_I_KNOW_WHAT_IM_DOING";
-// The classes of the reason of a region (CLAUDE.md section XXII, R7).
-constexpr const char* kReasonClasses[] = {"ABI: ", "C-HEADER: ", "PROBE: ", "ORACLE: ", "MEASURE: "};
+// The class of a region that a test of a forge opens.
+constexpr char kProbeClass[] = "PROBE:";
 
 // The expansion point of the macro named macro that made the pragma at location,
 // or UNKNOWN_LOCATION when no such macro made it, or when a quarantined file
@@ -155,22 +159,90 @@ bool is_alone_on_line(location_t expansion, const std::string& call) {
     return true;
 }
 
-// True when reason starts with a reason class and holds a letter or a digit
-// after it.  A class with no word after it gives no reason.
+// The class of reason with its colon, such as "PROBE:", when reason starts
+// with a class of kRegionClasses and a space, or an empty text.
+std::string class_of_reason(const std::string& reason) {
+    for (const char* reason_class : kRegionClasses) {
+        if (has_prefix(reason, std::string(reason_class) + " ")) {
+            return reason_class;
+        }
+    }
+    return std::string{};
+}
+
+// True when reason starts with a reason class and a space, and holds a letter
+// or a digit after it.  A class with no word after it gives no reason.
 bool is_classed_reason(const std::string& reason) {
-    for (const char* reason_class : kReasonClasses) {
-        if (!has_prefix(reason, reason_class)) {
-            continue;
-        }
-        for (std::size_t index = std::strlen(reason_class); index < reason.size(); ++index) {
-            char byte = reason[index];
-            if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')) {
-                return true;
-            }
-        }
+    std::string reason_class = class_of_reason(reason);
+    if (reason_class.empty()) {
         return false;
     }
+    for (std::size_t index = reason_class.size() + 1; index < reason.size(); ++index) {
+        char byte = reason[index];
+        if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')) {
+            return true;
+        }
+    }
     return false;
+}
+
+// The region row of the class of reason, or null when the rule table has no
+// row of the class.  Complexity: O(region rows).
+const RegionPlaceRow* place_row_of(const std::string& reason) {
+    std::string reason_class = class_of_reason(reason);
+    for (const RegionPlaceRow& row : state.table.region_places) {
+        if (row.region_class == reason_class) {
+            return &row;
+        }
+    }
+    return nullptr;
+}
+
+// True when the region row of the class of reason holds the file relative, or
+// the table has no row of the class (the places).  Complexity: O(paths of the
+// row).
+bool is_permitted_place(const std::string& reason, const std::string& relative) {
+    const RegionPlaceRow* row = place_row_of(reason);
+    if (row == nullptr) {
+        return true;
+    }
+    for (const std::string& row_path : row->paths) {
+        if (row_holds(row_path, relative)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The paths of the region row of the class of reason, with a space between
+// two paths, for the error of a region outside its places.
+std::string place_list_of(const std::string& reason) {
+    std::string list;
+    if (const RegionPlaceRow* row = place_row_of(reason); row != nullptr) {
+        for (const std::string& row_path : row->paths) {
+            list += (list.empty() ? "" : " ") + row_path;
+        }
+    }
+    return list;
+}
+
+// True when kind is a kind of the forge route: a specialization of a template
+// of the base outside its home, a declaration in a namespace of the base, or a
+// brand that a caller can name.  Only a region of the class PROBE: covers such
+// a finding (is_opted_out).
+bool is_forge_kind(Kind kind) {
+    switch (kind) {
+        case Kind::specialization_outside_home:
+        case Kind::specialization_orphan:
+        case Kind::specialization_forward_declaration:
+        case Kind::base_namespace_declaration:
+        case Kind::base_namespace_using_directive:
+        case Kind::fresh_deduced_brand:
+        case Kind::fresh_named_brand:
+            return true;
+        default:
+            return false;
+    }
 }
 
 void handle_begin_pragma(cpp_reader*) {
@@ -232,6 +304,16 @@ void handle_begin_pragma(cpp_reader*) {
                  "a file of the language holds no %qs region: each finding there is an error in each build, and no "
                  "region opts it out (CLAUDE.md section XXII)",
                  kBeginMacro);
+        return;
+    }
+    if (!is_permitted_place(reason, place.file->relative)) {
+        std::string reason_class = class_of_reason(reason);
+        std::string places = place_list_of(reason);
+        error_at(expansion,
+                 "a %qs region stands only in the places of its region row of the rule table: %s.  Correct the code "
+                 "that the finding names in place of a region: a forged specialization, a declaration in a namespace "
+                 "of the base or a cast in a region is no fix (CLAUDE.md section XXII)",
+                 reason_class.c_str(), places.c_str());
         return;
     }
     if (!state.regions.empty() && state.regions.back().end_line == 0) {
@@ -299,11 +381,16 @@ void register_pragmas(void*, void*) {
 
 }  // namespace
 
+// True when a region covers finding.  Only a region of the class PROBE:, which
+// its region row keeps in the tests, covers a kind of the forge route
+// (is_forge_kind).  So a region of a different class, such as an ABI region
+// of product code, cannot hide a forged specialization.  Regions do not nest,
+// so the first region that holds the line is the one.  Complexity: O(regions).
 bool is_opted_out(const Finding& finding) {
     for (const Region& region : state.regions) {
         if (region.file == finding.file && region.begin_line <= finding.line
             && (region.end_line == 0 || finding.line <= region.end_line)) {
-            return true;
+            return !is_forge_kind(finding.kind) || class_of_reason(region.reason) == kProbeClass;
         }
     }
     return false;

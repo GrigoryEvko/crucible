@@ -1,0 +1,6 @@
+quarantine plant_std.cpp
+region ABI: bench/ src/perf/Sample.cpp | a planted row of each class
+region C-HEADER: vessel/ | a planted row of each class
+region MEASURE: bench/ test/ct/ | a planted row of each class
+region ORACLE: test/ | a planted row of each class
+region PROBE: test/ @build/test/ | a planted row of each class

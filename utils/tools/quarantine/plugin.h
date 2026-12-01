@@ -1057,6 +1057,18 @@ struct ExemptRow {
     std::vector<std::string> paths;
 };
 
+// The classes of the reason of an opt-out region (CLAUDE.md section XXII,
+// R7), each with its colon.  The reason of a region starts with a class and a
+// space (regions.cpp), and a region row names a class (rule_table.cpp).
+inline constexpr const char* kRegionClasses[] = {"ABI:", "C-HEADER:", "PROBE:", "ORACLE:", "MEASURE:"};
+
+// One region row: the class of an opt-out region, with its colon, and the
+// paths where a region of the class stands (regions.cpp, the places).
+struct RegionPlaceRow {
+    std::string region_class;  // such as "PROBE:"
+    std::vector<std::string> paths;
+};
+
 // The kind of a use that a row with `until FAMILY` admits starts with this
 // text, and the entry of the row as the table spells it follows.
 inline constexpr const char* kPendingKindPrefix = "replace-pending:";
@@ -1282,6 +1294,7 @@ struct RuleTable {
     std::vector<std::string> denied_syscalls;  // each name of a deny row (owner.cpp, the denied calls)
     std::vector<LinearDoorRow> linear_doors;  // each linear-door row, in the order of the file
     std::vector<SizeDoorRow> size_doors;  // each size-door row, in the order of the file
+    std::vector<RegionPlaceRow> region_places;  // each region row, in the order of the file
 };
 
 // The kinds of a finding (the rules and the kinds above).  opted-out and

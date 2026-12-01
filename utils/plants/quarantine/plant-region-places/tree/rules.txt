@@ -1,0 +1,10 @@
+# The rule table of this plant: include/foundation/ is base code, and src/
+# and test/ are quarantined.  The region rows keep a PROBE region in test/ and
+# an ABI region in src/abi/.  A template is at home in the file that defines
+# it.
+layer low 0 include/foundation/
+allow low <foundation/Quarantine.h>
+quarantine src/
+quarantine test/
+region ABI: src/abi/ | the planted boundary of a foreign ABI
+region PROBE: test/ | the planted tests of a forge

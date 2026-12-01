@@ -111,6 +111,12 @@
 #       most.  A change of the mode of a file compiles again only the units
 #       with a finding in that file, and a change of a reason or of a comment
 #       compiles nothing.
+#   region CLASS PATH... | REASON
+#       CLASS is a class of an opt-out region with its colon: ABI:, C-HEADER:,
+#       PROBE:, ORACLE: or MEASURE:.  A region of the class stands only in a
+#       file under a PATH, and the plugin refuses it in each other file
+#       (regions.cpp).  A class with no row has no limit of place.  One CLASS
+#       has one row at most, and a PATH is relative to the source root
 #   language LAYER PATH...
 #       Each base file under a PATH is a file of the language.  It can include
 #       a header outside the source root only if an allow row with no `until`
@@ -482,6 +488,12 @@ enforce test/vigil_neg/ error
 enforce test/warden_neg/ error
 enforce utils/tools/ error
 enforce vessel/ error
+
+region ABI: @build/ bench/ include/crucible/TensorMeta.h include/crucible/ValidatedOp.h include/crucible/Vigil.h include/crucible/perf/detail/ src/perf/ test/ vessel/torch/ | an ABI region holds code at a boundary of a foreign ABI: the C entries and the dispatcher of PyTorch in the vessel, the BPF loader and the PMU sample of perf, the bytes of a BPF object that the embed unit of the build gives to libbpf, a data pointer that the front end gives, and main and the fuzzer entries of the tests and the benches
+region C-HEADER: vessel/torch/ | a C-HEADER region holds declarations that a C caller and ctypes read, so they hold only C types
+region MEASURE: bench/ test/compile_cost/ test/ct/ | a MEASURE region holds a raw measure of a bench, such as an asm fence or a read of the clock, and the compile-cost and constant-time tests measure in the same way
+region ORACLE: test/ | an ORACLE region compares a type of the base with the standard library in a test
+region PROBE: test/ | a PROBE region forges a fact of the base, such as a specialization of a sealed relation, to prove that a gate refuses the forge.  Only a test holds such a forge, and only a PROBE region covers a finding of the forge route: a specialization outside its home, a declaration in a namespace of the base, or a brand that a caller can name
 
 language F0_primitives include/foundation/core/ include/foundation/alloc/Layout.h include/foundation/alloc/ChunkMap.h include/foundation/alloc/Metadata.h include/foundation/alloc/SlabHeap.h src/foundation/alloc/SlabHeap.cpp include/foundation/alloc/HeapState.h src/foundation/core/ include/fixy/Core.h
 

@@ -1,0 +1,33 @@
+# A region row keeps a region of its class in the places of the row.  A
+# PROBE region outside test/ is an error, and so is an ABI region in a base
+# header.  Only a PROBE region covers a finding of the forge route, so a
+# forged specialization in an ABI region of a permitted place stays an error.
+# A PROBE region in test/ covers the forge, as on each tree with no row.
+
+compile probe-outside src/probe_outside.cpp specialization-home=on out=no
+exit probe-outside fail
+error probe-outside src/probe_outside.cpp:6 | a 'PROBE:' region stands only in the places of its region row of the rule table: test/
+error probe-outside {repo}/include/foundation/Quarantine.h:* | 'CRUCIBLE_END_I_KNOW_WHAT_IM_DOING' has no open region
+error probe-outside src/probe_outside.cpp:8 | this file specializes the template 'foundation::plant::is_admitted' outside its home
+
+compile abi-forge src/abi/forge.cpp specialization-home=on out=no
+exit abi-forge fail
+error abi-forge src/abi/forge.cpp:8 | this file specializes the template 'foundation::plant::is_admitted' outside its home
+
+# A class that product code declares in a namespace of the base in an ABI
+# region stays an error, so no class outside the base gets the trust that a
+# walk gives a mark of the base, such as owns_its_storage.
+compile abi-declare src/abi/declare.cpp base-namespace=on out=no
+exit abi-declare fail
+error abi-declare src/abi/declare.cpp:5 | this file declares 'foundation::plant::Storage' in a namespace of the base, outside the base
+
+compile base-abi src/boundary_user.cpp out=no
+exit base-abi fail
+error base-abi include/foundation/Boundary.h:4 | a 'ABI:' region stands only in the places of its region row of the rule table: src/abi/
+error base-abi {repo}/include/foundation/Quarantine.h:* | 'CRUCIBLE_END_I_KNOW_WHAT_IM_DOING' has no open region
+note base-abi src/boundary_user.cpp:3 | quarantine: c-library-call planted_entry (C linkage)
+
+compile probe-test test/probe.cpp specialization-home=on
+exit probe-test pass
+finding probe-test quarantine region test/probe.cpp:6:1 | PROBE: the test forges is_admitted to prove that the gate reads the trait
+finding probe-test quarantine opted-out test/probe.cpp:8:27 | specialization foundation::plant::is_admitted

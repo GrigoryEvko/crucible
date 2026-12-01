@@ -1,0 +1,7 @@
+#include <foundation/Quarantine.h>
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: product code declares a class in a namespace of the base")
+namespace foundation::plant {
+struct Storage {};
+}  // namespace foundation::plant
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

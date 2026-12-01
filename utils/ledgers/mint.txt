@@ -23,7 +23,6 @@
 # row by hand.
 format 1
 rule mint
-include/crucible/cntp/Backpressure.h | - | admit | crucible::cntp::mint_admission_decision(crucible::cntp::AdmissionDecision) | A deficit of the past: the mint has fewer than two negative-compile fixtures in the fixture directories of its layer.  Write the fixtures, and remove the row
 include/crucible/cntp/Backpressure.h | - | admit | crucible::cntp::mint_resource_limit(uint32_t) | A deficit of the past: the mint has fewer than two negative-compile fixtures in the fixture directories of its layer.  Write the fixtures, and remove the row
 include/crucible/cntp/Backpressure.h | - | admit | crucible::cntp::mint_resource_pressure(uint32_t) | A deficit of the past: the mint has fewer than two negative-compile fixtures in the fixture directories of its layer.  Write the fixtures, and remove the row
 include/crucible/cntp/IncastControl.h | - | admit | crucible::cntp::mint_dctcp_incast_config(crucible::cntp::PositiveCreditBytes, crucible::cntp::PositiveRtoMinUsec, crucible::cntp::PositiveSenderCount) | A deficit of the past: the mint has fewer than two negative-compile fixtures in the fixture directories of its layer.  Write the fixtures, and remove the row
