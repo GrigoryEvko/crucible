@@ -249,10 +249,11 @@ public:
     static void* operator new(std::size_t, std::align_val_t) = delete("ScopedView must live on the stack");
     static void* operator new[](std::size_t, std::align_val_t) =
         delete("ScopedView arrays on the heap defeat the lifetime contract");
-    static void operator delete(void*) = delete;
-    static void operator delete[](void*) = delete;
-    static void operator delete(void*, std::align_val_t) = delete;
-    static void operator delete[](void*, std::align_val_t) = delete;
+    static void operator delete(void*) = delete("ScopedView must live on the stack");
+    static void operator delete[](void*) = delete("ScopedView arrays on the heap defeat the lifetime contract");
+    static void operator delete(void*, std::align_val_t) = delete("ScopedView must live on the stack");
+    static void
+    operator delete[](void*, std::align_val_t) = delete("ScopedView arrays on the heap defeat the lifetime contract");
 };
 
 template <typename Tag, typename... Refused, typename Carrier, typename Fresh>

@@ -574,8 +574,8 @@ private:
     // and it is private, so it is no part of the public surface.
     static void* operator new(std::size_t) = delete("a SoleWriter lives in a scope or a handle, not on the heap");
     static void* operator new[](std::size_t) = delete("a SoleWriter lives in a scope or a handle, not on the heap");
-    static void operator delete(void*) = delete;
-    static void operator delete[](void*) = delete;
+    static void operator delete(void*) = delete("a SoleWriter lives in a scope or a handle, not on the heap");
+    static void operator delete[](void*) = delete("a SoleWriter lives in a scope or a handle, not on the heap");
 };
 
 // The writer of a cell: void for a cell that each thread can write, Counter
