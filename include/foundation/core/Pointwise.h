@@ -1266,36 +1266,32 @@ run_tile_plan_(TileClasses<Classes...> /*classes*/, Op const& op, std::index_seq
 }
 
 // Calls next with the classes of the tile inputs from the index Done on, as
-// template arguments.  The tile path has at least one transposed input, so a
-// list of classes with none is not instantiated.  An input of the class
-// General gives next the empty list, so its plan takes the classes at run
-// time.  The lists of k inputs have 3^k - 2^k instances of the full tile:
-// one for one input and five for two.
+// template arguments.  An input of the class General gives next the empty
+// list, so its plan takes the classes at run time.  The tile path has at least
+// one transposed input, so no plan gives a full list with none, and such a
+// list takes the empty list too, which is correct for each list.  The lists
+// of k inputs have 3^k - 2^k instances of the full tile: one for one input
+// and five for two.  The class of an input names one of four tiles, so the
+// match has an arm for each and no other arm.
 template <std::size_t Done, std::size_t Inputs, TileClass... Chosen, class Next>
 CRUCIBLE_INLINE void choose_tile_classes_(TileClass const (&classes)[Inputs], Next const& next) noexcept {
     if constexpr (Done == Inputs) {
         if constexpr (((Chosen == TileClass::Transposed) || ...)) {
             next(TileClasses<Chosen...>{});
         } else {
-            ::foundation::core::unreachable();
+            next(TileClasses<>{});
         }
     } else {
-        switch (classes[Done]) {
-            case TileClass::Transposed:
-                choose_tile_classes_<Done + 1, Inputs, Chosen..., TileClass::Transposed>(classes, next);
-                return;
-            case TileClass::Dense:
-                choose_tile_classes_<Done + 1, Inputs, Chosen..., TileClass::Dense>(classes, next);
-                return;
-            case TileClass::Splat:
-                choose_tile_classes_<Done + 1, Inputs, Chosen..., TileClass::Splat>(classes, next);
-                return;
-            case TileClass::General:
-                next(TileClasses<>{});
-                return;
-            default:
-                ::foundation::core::unreachable();
-        }
+        match_enum(classes[Done], arm<TileClass::Transposed>([&] noexcept {
+                       choose_tile_classes_<Done + 1, Inputs, Chosen..., TileClass::Transposed>(classes, next);
+                   }),
+                   arm<TileClass::Dense>([&] noexcept {
+                       choose_tile_classes_<Done + 1, Inputs, Chosen..., TileClass::Dense>(classes, next);
+                   }),
+                   arm<TileClass::Splat>([&] noexcept {
+                       choose_tile_classes_<Done + 1, Inputs, Chosen..., TileClass::Splat>(classes, next);
+                   }),
+                   arm<TileClass::General>([&] noexcept { next(TileClasses<>{}); }));
     }
 }
 

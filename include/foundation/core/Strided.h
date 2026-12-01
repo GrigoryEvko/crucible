@@ -455,6 +455,14 @@ class StridedViewMut;
 
 namespace detail {
 
+// Whether a view that an operation of a view makes names an element.
+enum class StridedContents : std::uint8_t {
+    // The view names no element.
+    Empty,
+    // The view names one element or more.
+    Filled,
+};
+
 // The plain view of the elements of a unique view, which writes them.  Only
 // the doors of the base that borrow the unique view for one call read it, so
 // the plain view is a part of the one writer.  A const unique view writes
@@ -586,15 +594,25 @@ class[[= ::foundation::transfer::refers{^^T}]] StridedView {
         }
     }
 
+    // True when an axis has no position, so the view names no element.
+    // O(rank) compares.
+    [[nodiscard]] constexpr bool has_no_element_() const noexcept {
+        for (std::size_t axis = 0; axis < rank(); ++axis) {
+            if (lanes_.sizes[axis] == 0) return true;
+        }
+        return false;
+    }
+
     // The view of the lanes with the element at the zero index moved by
-    // shift elements.  A view with no element keeps first_, so no address
-    // past the run is made.
+    // shift elements.  The caller tells if the new view names an element: a
+    // view with no element keeps first_, so no address past the run is made.
+    // The lanes come from an operation that keeps the count at most the count
+    // of this view, so they need no check.
     template <class U, std::size_t OtherRank>
     [[nodiscard]] constexpr StridedView<U, OtherRank> rebuilt_(detail::StridedLanes<OtherRank> const& lanes,
-                                                               std::size_t shift) const noexcept {
-        std::size_t const count =
-            detail::checked_count_(lanes).expect("an operation keeps the count at most max_strided_count");
-        U* const first = count == 0 ? first_ : first_ + shift;
+                                                               std::size_t shift,
+                                                               detail::StridedContents contents) const noexcept {
+        U* const first = contents == detail::StridedContents::Empty ? first_ : first_ + shift;
         return StridedView<U, OtherRank>{first, lanes};
     }
 
@@ -748,7 +766,9 @@ public:
         // so an axis of one position keeps its stride.  The other products are
         // at most the span of the view.
         if (count > 1) lanes.strides[number] = lanes_.strides[number] * step;
-        return Sliced::some(rebuilt_<T, Rank>(lanes, start * lanes_.strides[number]));
+        detail::StridedContents const contents =
+            count == 0 || has_no_element_() ? detail::StridedContents::Empty : detail::StridedContents::Filled;
+        return Sliced::some(rebuilt_<T, Rank>(lanes, start * lanes_.strides[number], contents));
     }
 
     // The view of one position of the axis, of one rank less, or no value
@@ -768,7 +788,12 @@ public:
             lanes.strides[target] = lanes_.strides[source];
             ++target;
         }
-        return Selected::some(rebuilt_<T, detail::rank_below<Rank>>(lanes, position * lanes_.strides[number]));
+        // The position is below the size of its axis, so the view keeps an
+        // element when this view has one.
+        detail::StridedContents const contents =
+            has_no_element_() ? detail::StridedContents::Empty : detail::StridedContents::Filled;
+        return Selected::some(
+            rebuilt_<T, detail::rank_below<Rank>>(lanes, position * lanes_.strides[number], contents));
     }
 
     // The view of the sizes, by the rule of broadcast of numpy, or no value
@@ -802,7 +827,7 @@ public:
             ++axis;
         }
         if (detail::checked_count_(lanes).is_none()) return Broadcast{none};
-        return Broadcast::some(rebuilt_<T const, target_rank>(lanes, 0));
+        return Broadcast::some(StridedView<T const, target_rank>{first_, lanes});
     }
 
     // The view of the same elements in the same row-major order with the new
@@ -831,14 +856,14 @@ public:
         }
         if (old_count == 0) {
             detail::write_row_major_strides_(lanes);
-            return Reshaped{rebuilt_<T, target_rank>(lanes, 0)};
+            return Reshaped{StridedView<T, target_rank>{first_, lanes}};
         }
         if (rank() == 0) {
             // Each new size is one, so each new stride reads the one element.
             for (std::size_t axis = 0; axis < new_rank; ++axis) {
                 lanes.strides[axis] = 1;
             }
-            return Reshaped{rebuilt_<T, target_rank>(lanes, 0)};
+            return Reshaped{StridedView<T, target_rank>{first_, lanes}};
         }
         // The groups of the old axes, from the last axis.  view_axis counts
         // the new axes that remain, from the end.
@@ -864,7 +889,7 @@ public:
             }
         }
         if (view_axis != 0) return Reshaped{err(ReshapeError::NotAView)};
-        return Reshaped{rebuilt_<T, target_rank>(lanes, 0)};
+        return Reshaped{StridedView<T, target_rank>{first_, lanes}};
     }
 
     // The view of the static rank R of this view of a dynamic rank, or no
