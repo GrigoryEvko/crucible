@@ -469,16 +469,12 @@ concept ReadsInsideReverse = requires { typename std::integral_constant<int, rea
 static_assert(ReadsInsideReverse<1> && !ReadsInsideReverse<2> && !ReadsInsideReverse<3>);
 static_assert(read_reverse_after_steps(0) == 8 && read_reverse_after_steps(1) == 7);
 
-// The cursors of the four root stages take their two checks, their step and
-// their compare from one core.  The core holds no state, so each cursor keeps
-// the size of its places, its seal and its closed constructor.
-using ReverseCore = detail::StageCursorCore<detail::ReverseCursor<int>, int*, int&>;
-static_assert(std::is_base_of_v<ReverseCore, detail::ReverseCursor<int>>);
-static_assert(std::is_base_of_v<detail::StageCursorCore<detail::WindowCursor<int, 2>, int*, View<int, 2>>,
-                                detail::WindowCursor<int, 2>>);
-static_assert(std::is_base_of_v<detail::StageCursorCore<detail::ChunkCursor<int, 2>, int*, View<int, 2>>,
-                                detail::ChunkCursor<int, 2>>);
-static_assert(std::is_empty_v<ReverseCore>);
+// The cursors of the four root stages take their end test and their two
+// checks from the places of foundation/core/Cursor.h, a member of each
+// cursor.  Each cursor keeps the size of its two positions, the seal of its
+// places and its closed constructor.
+using ReversePlaces = detail::CursorPlaces<detail::ReverseCursor<int>, int*>;
+static_assert(sizeof(ReversePlaces) == 2 * sizeof(void*));
 static_assert(sizeof(detail::ReverseCursor<int>) == 2 * sizeof(void*));
 static_assert(sizeof(detail::WindowCursor<int, 2>) == 2 * sizeof(void*));
 static_assert(sizeof(detail::ChunkCursor<int, 2>) == 2 * sizeof(void*));
@@ -490,9 +486,8 @@ static_assert(!std::is_constructible_v<detail::ReverseCursor<int>, int*, int*>);
 static_assert(!std::is_constructible_v<detail::WindowCursor<int, 2>, int*, int*>);
 static_assert(!std::is_constructible_v<detail::ChunkCursor<int, 2>, int*, int*>);
 
-// Each operator of the core takes the cursor as its object.  So an object of
-// the core alone has no read, no step and no compare, and a cursor of one
-// stage does not compare with a cursor of a different stage.
+// The places alone have no read and no step, and a cursor of one stage does
+// not compare with a cursor of a different stage.
 template <class Cursor>
 concept ReadsCursor = requires(Cursor const& cursor) { *cursor; };
 template <class Cursor>
@@ -503,22 +498,18 @@ concept ComparesCursors = requires(Left const& left, Right const& right) { left 
 // The cursor of an enumerate loop holds the first element of its View and the
 // two positions.  Its aliases are local to the body, so no fresh brand
 // leaves the scope of its call.
-[[nodiscard]] consteval bool enumerate_cursor_takes_the_core() noexcept {
+[[nodiscard]] consteval bool enumerate_cursor_holds_its_places() noexcept {
     using Cursor = decltype(std::declval<View<int, 4>>().enumerate().begin());
-    using Pair = decltype(*std::declval<Cursor const&>());
-    return std::is_base_of_v<detail::StageCursorCore<Cursor, std::size_t, Pair, detail::StageEndTest::at_or_after>,
-                             Cursor>
-        && sizeof(Cursor) == 3 * sizeof(void*)
+    return sizeof(Cursor) == 3 * sizeof(void*)
         && !std::is_trivially_copyable_v<Cursor> && std::is_trivially_copy_constructible_v<Cursor>
         && !std::is_default_constructible_v<Cursor> && !std::is_constructible_v<Cursor, View<int>, std::size_t>
         && ReadsCursor<Cursor> && StepsCursor<Cursor> && ComparesCursors<Cursor, Cursor>;
 }
-static_assert(enumerate_cursor_takes_the_core());
+static_assert(enumerate_cursor_holds_its_places());
 static_assert(ReadsCursor<detail::ReverseCursor<int>> && StepsCursor<detail::ReverseCursor<int>>);
-static_assert(!ReadsCursor<ReverseCore> && !StepsCursor<ReverseCore>);
+static_assert(!ReadsCursor<ReversePlaces> && !StepsCursor<ReversePlaces>);
 static_assert(ComparesCursors<detail::ReverseCursor<int>, detail::ReverseCursor<int>>);
 static_assert(ComparesCursors<detail::ChunkCursor<int, 2>, detail::ChunkCursor<int, 2>>);
-static_assert(!ComparesCursors<ReverseCore, ReverseCore>);
 static_assert(!ComparesCursors<detail::ReverseCursor<int>, detail::WindowCursor<int, 2>>);
 static_assert(!ComparesCursors<detail::WindowCursor<int, 2>, detail::ChunkCursor<int, 2>>);
 static_assert(!ComparesCursors<detail::ReverseCursor<int>, detail::ReverseCursor<int const>>);

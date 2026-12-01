@@ -2372,122 +2372,58 @@ namespace detail {
 // run that a View proves.  The cursors of the stages obey the rule of a
 // ViewCursor: each cursor knows the end of its loop, a read or a step at the
 // end ends the process in each build, and the optimizer removes the two
-// checks in a loop that compares the cursor with the end first.  The end of
-// a loop is no cursor: it is the End of the core, and the compare of a
-// cursor with it is the end test of the cursor.  A cursor comes only from
-// its stage or from an End, and the seal refuses std::bit_cast and a
-// lifetime start over bytes.
-
-// The end test of the cursor of a root stage.
-enum class StageEndTest : std::uint8_t {
-    // The position is equal to the end.  A cursor of places steps onto its
-    // end, so one compare of two places is the test.
-    equal,
-    // The position is at or after the end.  The order tells the optimizer
-    // that each position that the cursor reads lies below the end.
-    at_or_after,
-};
-
-// The core of the cursor of each root stage: the two checks of a cursor, its
-// step and the compare of two cursors, in one place.  Cursor is the cursor
-// class of a stage, which derives from its core and befriends it.  The
-// cursor holds its position (at_), the end of its loop (end_) and the seal.
-// It gives the read at a position (read_), the position after a position
-// (step_) and the texts of the two fatal exits (read_at_end_ and
-// step_at_end_).  Read is the type of a read.  The core holds no state: the
-// rule view-escape reads the borrow of a class from the members of that
-// class, so the two places stay members of the cursor.  Each operator takes
-// the cursor as its object, so an object of the core alone has no operator.
-// The text of a fatal exit depends on Cursor, so each call of fatal has its
-// qualifier: a dependent call with no qualifier reads each overload that a
-// different file declares (the rule home).  Position is the type of at_ and
-// of end_.
-template <class Cursor, class Position, class Read, StageEndTest Test = StageEndTest::equal>
-class StageCursorCore {
-    [[nodiscard]] static constexpr bool is_at_end_(Cursor const& cursor) noexcept {
-        if constexpr (Test == StageEndTest::equal) {
-            return cursor.at_ == cursor.end_;
-        } else {
-            return cursor.at_ >= cursor.end_;
-        }
-    }
-
-protected:
-    // The end of the loop of a stage: the type of end_() of the stage, and so
-    // of end() of its walk.  It holds the position of the end and gives no
-    // read and no step.  A compare of a cursor with an End is the end test
-    // of the cursor, the test of its two checks, so a loop tests the end one
-    // time for each step.  A cursor converts from an End, and the result is
-    // a cursor at that end, for an adapter that keeps the end of its inner
-    // stage as a cursor.  Each cursor from an End is at its own end.  So an
-    // End that a caller makes gives a cursor that reads nothing, and the
-    // class declares no constructor.  The name is no public member of a
-    // cursor: a caller gets the type from end() of a walk.
-    class End {
-        Position at_{};
-        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
-
-        friend StageCursorCore;
-    };
-
-    // The End of a loop that ends at the position end.
-    [[nodiscard]] static constexpr End end_at_(Position end) noexcept {
-        End result{};
-        result.at_ = end;
-        return result;
-    }
-
-    // The position of an End, for the constructor of a cursor at that end.
-    [[nodiscard]] static constexpr Position place_of_(End end) noexcept { return end.at_; }
-
-public:
-    [[nodiscard]] constexpr Read operator*(this Cursor const& self) noexcept {
-        if (is_at_end_(self)) [[unlikely]] {
-            ::foundation::core::fatal(Cursor::read_at_end_);
-        }
-        return self.read_(self.at_);
-    }
-
-    constexpr Cursor& operator++(this Cursor& self) noexcept {
-        if (is_at_end_(self)) [[unlikely]] {
-            ::foundation::core::fatal(Cursor::step_at_end_);
-        }
-        self.at_ = Cursor::step_(self.at_);
-        return self;
-    }
-
-    [[nodiscard]] constexpr bool operator==(this Cursor const& self, Cursor const& other) noexcept {
-        return self.at_ == other.at_;
-    }
-
-    // True when the cursor is at the end of its own loop.  The compare reads
-    // no part of the End.
-    [[nodiscard]] constexpr bool operator==(this Cursor const& self, End /*end*/) noexcept { return is_at_end_(self); }
-};
+// checks in a loop that compares the cursor with the end first.  Each cursor
+// holds its position and its end in the places of foundation/core/Cursor.h,
+// which hold the end test and the two checks.  The end of a loop is no
+// cursor: it is the End of the places, with the public name Cursor::End,
+// and the compare of a cursor with it is the end test of the cursor.  A
+// cursor converts from an End, for an adapter that keeps the end of its inner
+// stage as a cursor, and it is then at its own end.  A cursor comes only from
+// its stage or from an End, and the seal of the places refuses std::bit_cast
+// and a lifetime start over bytes.
 
 // The cursor of a reverse loop.  Its position is the place after the next
 // element to read, and its end is the first element of the View.
 template <class Element>
-class ReverseCursor : public StageCursorCore<ReverseCursor<Element>, Element*, Element&> {
-    Element* at_ = nullptr;
-    Element* end_ = nullptr;
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+class ReverseCursor final {
+    using Places = CursorPlaces<ReverseCursor, Element*>;
 
-    friend StageCursorCore<ReverseCursor<Element>, Element*, Element&>;
+public:
+    // The End of a reverse loop: it gives no read and no step.
+    using End = typename Places::End;
+
+private:
+    Places places_{nullptr, nullptr};
+
     friend class ReverseStage<Element>;
 
     static constexpr char read_at_end_[] = "a read through the end cursor of a reverse loop over a View";
     static constexpr char step_at_end_[] = "a step past the end cursor of a reverse loop over a View";
 
-    constexpr ReverseCursor(Element* after, Element* first) noexcept : at_{after}, end_{first} {}
-
-    [[nodiscard]] static constexpr Element& read_(Element* after) noexcept { return *(after - 1); }
-    [[nodiscard]] static constexpr Element* step_(Element* after) noexcept { return after - 1; }
+    constexpr ReverseCursor(Element* after, Element* first) noexcept : places_{after, first} {}
 
 public:
     // The cursor at the end of a loop.
-    constexpr ReverseCursor(typename ReverseCursor::End end) noexcept
-        : at_{ReverseCursor::place_of_(end)}, end_{ReverseCursor::place_of_(end)} {}
+    constexpr ReverseCursor(End end) noexcept : places_{end} {}
+
+    [[nodiscard]] constexpr Element& operator*() const noexcept {
+        return *(places_.template at_for_read<read_at_end_>() - 1);
+    }
+
+    constexpr ReverseCursor& operator++() noexcept {
+        places_.template step<step_at_end_, -1>();
+        return *this;
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(ReverseCursor const& left, ReverseCursor const& right) noexcept {
+        return left.places_ == right.places_;
+    }
+
+    // True when the cursor is at the end of its loop.  The compare reads no
+    // part of the End.
+    [[nodiscard]] friend constexpr bool operator==(ReverseCursor const& cursor, End const& /*end*/) noexcept {
+        return cursor.places_.is_at_end();
+    }
 };
 
 // The root stage of reverse(): the elements of a View, from the last
@@ -2550,7 +2486,7 @@ public:
         return ReverseCursor<Element>{first + elements_.size(), first};
     }
     [[nodiscard]] constexpr typename ReverseCursor<Element>::End end_() const noexcept {
-        return ReverseCursor<Element>::end_at_(first_());
+        return ReverseCursor<Element>::Places::end_at(first_());
     }
 };
 
@@ -2558,26 +2494,45 @@ public:
 // first element of the next window, and its end is the place after the
 // first element of the last window.
 template <class Element, std::size_t Width>
-class WindowCursor : public StageCursorCore<WindowCursor<Element, Width>, Element*, View<Element, Width>> {
-    Element* at_ = nullptr;
-    Element* end_ = nullptr;
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+class WindowCursor final {
+    using Places = CursorPlaces<WindowCursor, Element*>;
 
-    friend StageCursorCore<WindowCursor<Element, Width>, Element*, View<Element, Width>>;
+public:
+    // The End of a loop over the windows: it gives no read and no step.
+    using End = typename Places::End;
+
+private:
+    Places places_{nullptr, nullptr};
+
     friend class WindowStage<Element, Width>;
 
     static constexpr char read_at_end_[] = "a read through the end cursor of a loop over the windows of a View";
     static constexpr char step_at_end_[] = "a step past the end cursor of a loop over the windows of a View";
 
-    constexpr WindowCursor(Element* at, Element* end) noexcept : at_{at}, end_{end} {}
-
-    [[nodiscard]] static constexpr View<Element, Width> read_(Element* at) noexcept { return View<Element, Width>{at}; }
-    [[nodiscard]] static constexpr Element* step_(Element* at) noexcept { return at + 1; }
+    constexpr WindowCursor(Element* at, Element* end) noexcept : places_{at, end} {}
 
 public:
     // The cursor at the end of a loop.
-    constexpr WindowCursor(typename WindowCursor::End end) noexcept
-        : at_{WindowCursor::place_of_(end)}, end_{WindowCursor::place_of_(end)} {}
+    constexpr WindowCursor(End end) noexcept : places_{end} {}
+
+    [[nodiscard]] constexpr View<Element, Width> operator*() const noexcept {
+        return View<Element, Width>{places_.template at_for_read<read_at_end_>()};
+    }
+
+    constexpr WindowCursor& operator++() noexcept {
+        places_.template step<step_at_end_>();
+        return *this;
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(WindowCursor const& left, WindowCursor const& right) noexcept {
+        return left.places_ == right.places_;
+    }
+
+    // True when the cursor is at the end of its loop.  The compare reads no
+    // part of the End.
+    [[nodiscard]] friend constexpr bool operator==(WindowCursor const& cursor, End const& /*end*/) noexcept {
+        return cursor.places_.is_at_end();
+    }
 };
 
 // The root stage of windows<Width>(): each run of Width consecutive elements
@@ -2654,7 +2609,7 @@ public:
         return WindowCursor<Element, Width>{first_(), end_of_runs_()};
     }
     [[nodiscard]] constexpr typename WindowCursor<Element, Width>::End end_() const noexcept {
-        return WindowCursor<Element, Width>::end_at_(end_of_runs_());
+        return WindowCursor<Element, Width>::Places::end_at(end_of_runs_());
     }
 };
 
@@ -2662,26 +2617,45 @@ public:
 // first element of the next chunk, and its end is the first element after
 // the last whole chunk.
 template <class Element, std::size_t Width>
-class ChunkCursor : public StageCursorCore<ChunkCursor<Element, Width>, Element*, View<Element, Width>> {
-    Element* at_ = nullptr;
-    Element* end_ = nullptr;
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+class ChunkCursor final {
+    using Places = CursorPlaces<ChunkCursor, Element*>;
 
-    friend StageCursorCore<ChunkCursor<Element, Width>, Element*, View<Element, Width>>;
+public:
+    // The End of a loop over the chunks: it gives no read and no step.
+    using End = typename Places::End;
+
+private:
+    Places places_{nullptr, nullptr};
+
     friend class ChunkStage<Element, Width>;
 
     static constexpr char read_at_end_[] = "a read through the end cursor of a loop over the chunks of a View";
     static constexpr char step_at_end_[] = "a step past the end cursor of a loop over the chunks of a View";
 
-    constexpr ChunkCursor(Element* at, Element* end) noexcept : at_{at}, end_{end} {}
-
-    [[nodiscard]] static constexpr View<Element, Width> read_(Element* at) noexcept { return View<Element, Width>{at}; }
-    [[nodiscard]] static constexpr Element* step_(Element* at) noexcept { return at + Width; }
+    constexpr ChunkCursor(Element* at, Element* end) noexcept : places_{at, end} {}
 
 public:
     // The cursor at the end of a loop.
-    constexpr ChunkCursor(typename ChunkCursor::End end) noexcept
-        : at_{ChunkCursor::place_of_(end)}, end_{ChunkCursor::place_of_(end)} {}
+    constexpr ChunkCursor(End end) noexcept : places_{end} {}
+
+    [[nodiscard]] constexpr View<Element, Width> operator*() const noexcept {
+        return View<Element, Width>{places_.template at_for_read<read_at_end_>()};
+    }
+
+    constexpr ChunkCursor& operator++() noexcept {
+        places_.template step<step_at_end_, static_cast<std::ptrdiff_t>(Width)>();
+        return *this;
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(ChunkCursor const& left, ChunkCursor const& right) noexcept {
+        return left.places_ == right.places_;
+    }
+
+    // True when the cursor is at the end of its loop.  The compare reads no
+    // part of the End.
+    [[nodiscard]] friend constexpr bool operator==(ChunkCursor const& cursor, End const& /*end*/) noexcept {
+        return cursor.places_.is_at_end();
+    }
 };
 
 // The root stage of chunks<Width>(): each run of Width elements of a View,
@@ -2759,7 +2733,7 @@ public:
         return ChunkCursor<Element, Width>{first, first + runs_ * Width};
     }
     [[nodiscard]] constexpr typename ChunkCursor<Element, Width>::End end_() const noexcept {
-        return ChunkCursor<Element, Width>::end_at_(first_() + runs_ * Width);
+        return ChunkCursor<Element, Width>::Places::end_at(first_() + runs_ * Width);
     }
 };
 
@@ -2777,15 +2751,17 @@ public:
 // of the check and removes it.  Each Ref has the brand of the call of
 // enumerate() that made the walk.
 template <class Element, std::size_t Count, class Brand>
-class EnumerateCursor : public StageCursorCore<EnumerateCursor<Element, Count, Brand>, std::size_t,
-                                               Record<Index<Count>, Ref<Element, Brand>>, StageEndTest::at_or_after> {
-    Element* first_ = nullptr;
-    std::size_t at_ = 0;
-    std::size_t end_ = 0;
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+class EnumerateCursor final {
+    using Places = CursorPlaces<EnumerateCursor, std::size_t, CursorEndTest::at_or_after>;
 
-    friend StageCursorCore<EnumerateCursor<Element, Count, Brand>, std::size_t,
-                           Record<Index<Count>, Ref<Element, Brand>>, StageEndTest::at_or_after>;
+public:
+    // The End of an enumerate loop: it gives no read and no step.
+    using End = typename Places::End;
+
+private:
+    Element* first_ = nullptr;
+    Places places_{0, 0};
+
     template <class Other, std::size_t OtherCount, ::foundation::brand::IsBrand OtherBrand, std::size_t Extent>
     friend class EnumerateStage;
 
@@ -2798,20 +2774,33 @@ class EnumerateCursor : public StageCursorCore<EnumerateCursor<Element, Count, B
     // code shows that fact to the optimizer.
     constexpr EnumerateCursor(View<Element> run, std::size_t start) noexcept
         : first_{first_of_(BaseLayerRead{}, run) - start},
-          at_{start},
-          end_{start + run.size() < Count ? start + run.size() : Count} {}
-
-    [[nodiscard]] constexpr Record<Index<Count>, Ref<Element, Brand>> read_(std::size_t at) const noexcept {
-        return {Index<Count>::check(at).expect("the position of an enumerate cursor lies below its count"),
-                RegionRefDoor::lend_<Brand>(first_[at])};
-    }
-    [[nodiscard]] static constexpr std::size_t step_(std::size_t at) noexcept { return at + 1; }
+          places_{start, start + run.size() < Count ? start + run.size() : Count} {}
 
 public:
     // The cursor at the end of a loop.  It holds no element: its position is
     // its end, so no read reaches the first element.
-    constexpr EnumerateCursor(typename EnumerateCursor::End end) noexcept
-        : at_{EnumerateCursor::place_of_(end)}, end_{EnumerateCursor::place_of_(end)} {}
+    constexpr EnumerateCursor(End end) noexcept : places_{end} {}
+
+    [[nodiscard]] constexpr Record<Index<Count>, Ref<Element, Brand>> operator*() const noexcept {
+        std::size_t const at = places_.template at_for_read<read_at_end_>();
+        return {Index<Count>::check(at).expect("the position of an enumerate cursor lies below its count"),
+                RegionRefDoor::lend_<Brand>(first_[at])};
+    }
+
+    constexpr EnumerateCursor& operator++() noexcept {
+        places_.template step<step_at_end_>();
+        return *this;
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(EnumerateCursor const& left, EnumerateCursor const& right) noexcept {
+        return left.places_ == right.places_;
+    }
+
+    // True when the cursor is at the end of its loop.  The compare reads no
+    // part of the End.
+    [[nodiscard]] friend constexpr bool operator==(EnumerateCursor const& cursor, End const& /*end*/) noexcept {
+        return cursor.places_.is_at_end();
+    }
 };
 
 // The root stage of enumerate(): the elements of a View of the fixed extent
@@ -2926,7 +2915,7 @@ public:
         return EnumerateCursor<Element, Count, Brand>{View<Element>{run_}, start_};
     }
     [[nodiscard]] constexpr typename EnumerateCursor<Element, Count, Brand>::End end_() const noexcept {
-        return EnumerateCursor<Element, Count, Brand>::end_at_(end_of_());
+        return EnumerateCursor<Element, Count, Brand>::Places::end_at(end_of_());
     }
 };
 
