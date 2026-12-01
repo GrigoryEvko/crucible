@@ -815,17 +815,20 @@ constexpr void reduce_grains_by_tree_(View<T const> elements, std::size_t first_
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 // The tree sum of each grain of the range into the partials partials from
-// out: the loop of sum_grains_by_tree, its one caller, as
-// reduce_grains_by_tree_ is the loop of reduce_grains_by_tree.
-template <std::size_t Grain, class T>
-void sum_grains_by_tree_(View<T const> elements, std::size_t first_grain, T* out, std::size_t partials) noexcept {
-    std::size_t const count = elements.size();
+// out, over the vector leaves of a run of count leaves (the leaves of
+// tree_vector_run_): the loop of the sum grain doors, as
+// reduce_grains_by_tree_ is the loop of reduce_grains_by_tree.  The leaves of
+// the run of elements give the grains of sum_grains_by_tree.  Each grain is a
+// node of the tree of the run of leaves, so the tree of the partials is the
+// tree of the run.
+template <std::size_t Grain, class T, class Leaves>
+void sum_grains_by_tree_(Leaves leaves, std::size_t count, std::size_t first_grain, T* out,
+                         std::size_t partials) noexcept {
     check_grain_range_<Grain>(count, first_grain, partials);
-    T const* const first = first_of_(BaseLayerRead{}, elements);
     for (std::size_t index = 0; index < partials; ++index) {
         std::size_t const start = (first_grain + index) * Grain;
         std::size_t const size = count - start < Grain ? count - start : Grain;
-        out[index] = fp::canonicalize_nan(sum_run_by_tree_<T, simd::native_lanes<T>>(first + start, size));
+        out[index] = fp::canonicalize_nan(tree_vector_run_<T, simd::native_lanes<T>>(leaves.after(start), size));
     }
 }
 
@@ -843,8 +846,9 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 template <std::size_t Grain, class T, class Brand, std::size_t Extent>
     requires TreeGrain<Grain> && TreeSumElement<T>
 void sum_grains_by_tree(View<T const> elements, std::size_t first_grain, ViewMut<T, Brand, Extent> partials) noexcept {
-    detail::sum_grains_by_tree_<Grain>(elements, first_grain, first_of_(detail::BaseLayerRead{}, partials),
-                                       partials.size());
+    detail::sum_grains_by_tree_<Grain, T>(
+        detail::RunVectorLeaves<T, simd::native_lanes<T>>{first_of_(detail::BaseLayerRead{}, elements)},
+        elements.size(), first_grain, first_of_(detail::BaseLayerRead{}, partials), partials.size());
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET
