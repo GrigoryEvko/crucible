@@ -306,7 +306,8 @@ int main() {
         cntp::NicInterfaceName const eth0 = cntp::NicInterfaceName::from("eth0").expect("eth0 is an interface name");
         return eth0.view().size() < cntp::NicInterfaceName::max_bytes;
     }());
-    static_assert(std::same_as<cntp::DeclaredQdiscConfig::tag_type, ::fixy::tags::source::QdiscConfig>);
+    static_assert(std::same_as<cntp::DeclaredQdiscConfig::tag_type, cntp::declared::Pacing>);
+    static_assert(::fixy::KeyedTag<cntp::declared::Pacing>);
 
     ::fixy::report(::fixy::Sink::Out, "test_cntp_pacing:\n");
     test_interface_name_admission();

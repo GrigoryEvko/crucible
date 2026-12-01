@@ -147,7 +147,42 @@ struct QdiscConfig {
     bool allow_auto_config = false;
 };
 
-using DeclaredQdiscConfig = ::fixy::Tagged<QdiscConfig, ::fixy::tags::source::QdiscConfig>;
+namespace detail {
+
+class QdiscDoor;
+
+// The key of the tag of a declared qdisc config.  It has no public
+// constructor, no copy and no move, and its one friend is the door of the
+// mint of a config.  So only that door writes it, as a prvalue at the keyed
+// retag.
+class QdiscKey {
+    constexpr QdiscKey() noexcept = default;
+    friend class QdiscDoor;
+
+public:
+    QdiscKey(QdiscKey const&) = delete("only the door of the mint of a config writes the key, at the retag");
+    QdiscKey(QdiscKey&&) = delete("only the door of the mint of a config writes the key, at the retag");
+    QdiscKey& operator=(QdiscKey const&) = delete("a key holds no value to assign");
+    QdiscKey& operator=(QdiscKey&&) = delete("a key holds no value to assign");
+    ~QdiscKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a config that mint_bbr_qdisc_config checked: a keyed tag
+// (fixy/Tagged.h), earned from the source tag of a qdisc config.  Only the
+// door of that mint writes its key, so no other file tags a config with a
+// qdisc that BBR cannot pace.
+struct Pacing {
+    using retag_key = detail::QdiscKey;
+    using earned_from = ::fixy::tags::source::QdiscConfig;
+};
+
+}  // namespace declared
+
+using DeclaredQdiscConfig = ::fixy::Tagged<QdiscConfig, declared::Pacing>;
 
 template <Qdisc Q>
 concept BbrCompatibleQdisc = Q == Qdisc::Fq || Q == Qdisc::FqCodel;
@@ -163,8 +198,32 @@ admit_pacing_rate(std::uint64_t bytes_per_second) noexcept {
 template <Qdisc Required>
     requires BbrCompatibleQdisc<Required>
 [[nodiscard]] constexpr DeclaredQdiscConfig mint_bbr_qdisc_config(NicInterfaceName iface, FqConfig fq = {},
-                                                                  bool allow_auto_config = false) noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::QdiscConfig>(QdiscConfig{
+                                                                  bool allow_auto_config = false) noexcept;
+
+namespace detail {
+
+// The door of the mint of a qdisc config: the one class that writes the key
+// of declared::Pacing.  Its one member is private, and the mint is its
+// friend.  O(1): the retag moves the config.
+class QdiscDoor {
+    [[nodiscard]] static constexpr DeclaredQdiscConfig declare_(QdiscConfig config) noexcept {
+        return ::fixy::retag<declared::Pacing>(::fixy::mint_tagged<::fixy::tags::source::QdiscConfig>(config),
+                                               QdiscKey{});
+    }
+
+    template <Qdisc Required>
+        requires BbrCompatibleQdisc<Required>
+    friend constexpr DeclaredQdiscConfig crucible::cntp::mint_bbr_qdisc_config(NicInterfaceName iface, FqConfig fq,
+                                                                               bool allow_auto_config) noexcept;
+};
+
+}  // namespace detail
+
+template <Qdisc Required>
+    requires BbrCompatibleQdisc<Required>
+[[nodiscard]] constexpr DeclaredQdiscConfig mint_bbr_qdisc_config(NicInterfaceName iface, FqConfig fq,
+                                                                  bool allow_auto_config) noexcept {
+    return detail::QdiscDoor::declare_(QdiscConfig{
         .interface = iface,
         .required = Required,
         .fq = fq,

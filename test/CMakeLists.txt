@@ -3063,6 +3063,16 @@ crucible_neg_compile_test(neg_sriov_vf_handle_forged
 #   * neg_pacing_bbr_pfifo_config: BBR pacing config admits only fq/fq_codel.
 #   * neg_pacing_raw_rate: socket pacing requires admitted positive rate.
 #   * neg_pacing_raw_config_ensure: fq verification requires tagged qdisc config.
+#   * neg_pacing_foreign_tag: a config under the public source tag is no
+#     declared qdisc config.
+#   * neg_pacing_key_outside_mint: only the door of the mint writes the key of
+#     the tag of a config.
+crucible_neg_compile_test(neg_pacing_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::QdiscConfig>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cntp::declared::Pacing>. requested")
+crucible_neg_compile_test(neg_pacing_key_outside_mint
+  ".constexpr crucible::cntp::detail::QdiscKey::QdiscKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_pacing_bbr_pfifo_config
   "no matching function for call to .mint_bbr_qdisc_config<crucible::cntp::Qdisc::Pfifo>\\(crucible::cntp::NicInterfaceName&\\)."
   "required for the satisfaction of .BbrCompatibleQdisc<Required>. .with Required = crucible::cntp::Qdisc::Pfifo.")
