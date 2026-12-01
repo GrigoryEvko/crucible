@@ -7,7 +7,7 @@
 // Contract semantic (the rule contract-semantic)
 //     GCC uses the last -fcontract-evaluation-semantic of the command line.
 //     CRUCIBLE_PRE and CRUCIBLE_POST cannot read the semantic.  The macro
-//     CRUCIBLE_CONTRACT_SEMANTIC_IGNORE tells them the semantic (CLAUDE.md
+//     CRUCIBLE_CONTRACT_SEMANTIC_IGNORE tells them the semantic (misc/GUIDE.md
 //     section XII).  With the macro, each precondition gives its condition to
 //     the optimizer as an assumption.  A semantic that does the checks can
 //     call a handler that returns, and the assumption of a condition that does
@@ -19,8 +19,8 @@
 //
 // Fast-math options (the rule fast-math-override)
 //     An optimize attribute and a GCC optimize pragma give a function options
-//     of its own (DECL_FUNCTION_SPECIFIC_OPTIMIZATION).  CLAUDE.md section V
-//     bans each option of the fast-math family and each option that cancels a
+//     of its own (DECL_FUNCTION_SPECIFIC_OPTIMIZATION).  misc/GUIDE.md section
+//     V bans each option of the fast-math family and each option that cancels a
 //     flag of the floor of cmake/FpStrict.cmake.  The rule reads each field
 //     that -ffast-math sets: the eight flags of the family, math-errno, excess
 //     precision and the complex method.  It reads -Ofast and -ffp-contract
