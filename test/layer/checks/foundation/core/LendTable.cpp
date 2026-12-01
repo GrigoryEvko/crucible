@@ -39,6 +39,8 @@
 //                                              place)
 //   Box               *box, box->              none (consume takes an rvalue)  none         flow_kind       agrees
 //   Hole              nothing                  none (consume takes an rvalue)  none         no_borrow       agrees
+//   BoxWord           nothing: borrow(key,     none (claim_box takes an        none         flow_kind       agrees
+//                     body)                    rvalue)
 //   SwissTableBuffer  ctrl, slots              reset                           none         flow_kind       open
 //   Option, plain or  cursor, as_ref(option)   none (take, fill and replace    none         flow_kind       agrees
 //   niche                                      write in place)
@@ -366,6 +368,16 @@ static_assert(holds_row<Boxed>(LendClass::gives_out, StorageMark::bare, LendStep
 static_assert(!GivesBorrowOut<Holed> && !GivesObjectOut<Holed>);
 static_assert(ConsumesAnRvalue<Holed> && !ConsumesAnLvalue<Holed>);
 static_assert(holds_row<Holed>(LendClass::gives_nothing, StorageMark::bare, LendStep::no_borrow, LendRule::agrees));
+
+// A BoxWord lends its object only to the body of borrow, for a member of its
+// authority, and the borrow with no body is deleted.  claim_box takes the
+// word as an rvalue, so no named door of an lvalue word ends the object.  The
+// borrow states borrow_match, so the kind borrow-match refuses a body that
+// claims the word, which it captures by reference, while the object is lent.
+struct WordAuthority final {};
+using Worded = BoxWord<int, WordAuthority>;
+static_assert(!GivesBorrowOut<Worded> && !GivesObjectOut<Worded>);
+static_assert(holds_row<Worded>(LendClass::lends_in_body, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // A SwissTableBuffer gives the Views of ctrl() and slots() beside reset(),
 // which gives the allocation back: an open row.

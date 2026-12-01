@@ -6,9 +6,12 @@
 //
 // Lend rule
 //   An owner gives a View, a Ref, a cursor or a reference out of a call only
-//   when no named door of it, other than its end, a move and an assignment,
-//   frees its storage, gives it away or ends an element.  Each other owner
-//   lends in the call of a body door.
+//   when no named door of it, other than its end, a move, an assignment and
+//   a door that takes the owner as an rvalue, frees its storage, gives it
+//   away or ends an element.  A door that takes an rvalue, such as consume of
+//   a Box, is a move for the flow kinds, so a borrow of the lvalue before it
+//   is a borrow of a moved owner.  Each other owner lends in the call of a
+//   body door.
 //
 // Ladder
 //   "No change of the owner while a borrow lives" has one of the steps of

@@ -1,6 +1,7 @@
 // The compile-time checks of fixy/SharedRegion.h.
 
 #include <fixy/SharedRegion.h>
+#include <foundation/core/LendTable.h>
 
 namespace fixy {
 
@@ -75,6 +76,18 @@ constexpr bool reads_region = requires(Region&& region, Bg const& ctx) { static_
 static_assert(reads_region<Shared&> && !reads_region<Shared&&>);
 static_assert(std::is_same_v<decltype(std::declval<Shared&>().read(std::declval<Bg const&>())),
                              ::foundation::core::Option<SharedRead<int, probe_tag, probe_brand>>>);
+
+// The lend row of a shared region (foundation/core/LendTable.h).  The region
+// gives no View, cursor or element out of a call: each borrow of its run is in
+// a body door of a read.  The count of the pool keeps the region unchanged
+// while a read lives: the upgrade fails while a share is out, and the end of
+// the pool with a share out ends the process.  The class states no storage
+// mark.
+static_assert(!::foundation::core::GivesBorrowOut<Shared>);
+static_assert(::foundation::core::holds_row<Shared>(::foundation::core::LendClass::lends_in_body,
+                                                    ::foundation::core::StorageMark::bare,
+                                                    ::foundation::core::LendStep::run_time_guard,
+                                                    ::foundation::core::LendRule::agrees));
 
 // The two read doors refuse a body that can store a borrow outside the door,
 // and admit the same body with a count.
