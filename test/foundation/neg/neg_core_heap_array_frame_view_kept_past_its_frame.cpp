@@ -1,8 +1,8 @@
 // The body of the frame door with_mut of a HeapArray keeps the View of its
 // ViewMut in a variable that it captures by reference.  The door gives the
 // array back, and the array then ends, so a read through the kept View reads
-// freed storage.  The store check of the door (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h) refuses the body.
+// freed storage.  The store twin of the door (StoringFrameBody of
+// foundation/core/Region.h) refuses the body with its reason.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>

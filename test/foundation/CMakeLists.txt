@@ -3857,14 +3857,34 @@ foundation_neg_compile_test(neg_core_fixed_list_frame_body_holds_a_linear_value
 # are the routes of the poison tests above, so these fixtures prove that the
 # routes are closed.
 foundation_neg_compile_test(neg_core_heap_array_frame_view_kept_past_its_frame
-  "no matching function for call to .with_mut\\(std::remove_reference<foundation::core::HeapArray<int>&>::type"
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_heap_array_element_ref_kept_past_its_frame
-  "no matching function for call to .foundation::core::HeapArray<.anonymous.::Node>::with_element"
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::HeapArray<T, Align>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_masked_array_element_ref_kept_past_its_frame
-  "no matching function for call to .foundation::core::MaskedArray<.anonymous.::Node>::with_masked"
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::MaskedArray<T, Align>::with_masked\\(uint64_t, Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
+# The store twin of each element door and each update door of an array
+# refuses a body that keeps a Ref of its element in a capture.
+foundation_neg_compile_test(neg_core_fixed_array_element_keeps_a_ref
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::with_element\\(this Owner&, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_fixed_array_const_element_keeps_a_ref
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::with_element\\(this const Owner&, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_heap_array_const_element_keeps_a_ref
+  "use of deleted function .void foundation::core::HeapArray<T, Align>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) const &"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_heap_array_update_stores_reference
+  "use of deleted function .void foundation::core::HeapArray<T, Align>::update\\(std::size_t, Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_masked_array_const_element_keeps_a_ref
+  "use of deleted function .void foundation::core::MaskedArray<T, Align>::with_masked\\(uint64_t, Body&&\\) const &"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_masked_array_update_stores_reference
+  "use of deleted function .void foundation::core::MaskedArray<T, Align>::update_masked\\(uint64_t, Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_option_frame_ref_kept_past_its_frame
   "use of deleted function .void foundation::core::Option<T>::with_mut\\(OnSome&&, OnNone&&\\) & \\[with OnSome = main\\(\\)::<lambda\\(auto:[0-9]+\\)>; OnNone = main\\(\\)::<lambda\\(\\)>; Refused = \\{\\}; Fresh = main\\(\\)::<lambda\\(\\)>; T = foundation::core::Box<.anonymous.::Node>\\]."
   "a body of a frame door stores no borrow outside the frame")
@@ -5294,8 +5314,8 @@ foundation_neg_compile_test(neg_core_fixed_array_update_gives_reference
   "no matching function for call to .foundation::core::FixedArray<int, 2>::update\\("
   "HoldsNoBorrow")
 foundation_neg_compile_test(neg_core_fixed_array_update_stores_reference
-  "no matching function for call to .foundation::core::FixedArray<.anonymous.::Node, 2>::update\\("
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::update\\(this Owner&, "
+  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_fixed_array_nested_update
   "this arm of a borrow match writes the sum that the match reads .mutating-call array."
   "the payload that the arm borrows can end while the arm holds its reference")

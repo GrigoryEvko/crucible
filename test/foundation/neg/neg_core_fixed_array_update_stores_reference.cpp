@@ -1,5 +1,7 @@
 // The body of update gets a copy that ends with the call, so the body stores
-// no borrow of it in an object outside the call.
+// no borrow of it in an object outside the call.  The store twin of the door
+// (StoringBody of foundation/core/DoorGates.h) refuses the body with its
+// reason.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>

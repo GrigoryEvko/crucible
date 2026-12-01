@@ -3,8 +3,9 @@
 // the frame, so a move of the array, or of a child owner that the element
 // holds (the child move of test_core_owner_probe.cpp), can end the storage
 // that the Ref names.  The element is a class of Atomic cells, so the door
-// that is not const lends it in place.  The store check of the door
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h) refuses the body.
+// that is not const lends it in place.  The store twin of the door
+// (StoringBody of foundation/core/DoorGates.h) refuses the body with its
+// reason.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>

@@ -1202,6 +1202,9 @@ public:
         requires LinearElementBody<Body, T>
     void update(this Owner& self, Index<N> index, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
+        requires UpdatableElement<T> && StoringElementBody<Body, T>
+    void update(this Owner& self, Index<N> index, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <class Body>
         requires(!CopiedOutElement<T>) && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
     void update(this Owner& self, Index<N> index, Body&& body) = delete(
         "update gives the body a copy of the element and moves the copy back, so the element copies and moves with no "
@@ -1266,6 +1269,9 @@ public:
         requires ::foundation::transfer::Synchronized<T> && LinearElementBody<Body, T>
     void with_element(this Owner& self, Index<N> index, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
+        requires ::foundation::transfer::Synchronized<T> && StoringElementBody<Body, T>
+    void with_element(this Owner& self, Index<N> index, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <class Body>
         requires(!::foundation::transfer::Synchronized<T>)
                  && std::is_invocable_v<Body, T&> && (!std::is_invocable_v<Body, T const&>)
     void with_element(this Owner& self, Index<N> index, Body&& body) = delete(
@@ -1283,6 +1289,9 @@ public:
     template <class Body>
         requires LinearElementBody<Body, T const>
     void with_element(this Owner const& self, Index<N> index, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires StoringElementBody<Body, T const>
+    void with_element(this Owner const& self, Index<N> index, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
     void with_element(this Owner&& self, Index<N> index, Body&& body) =
         delete("a frame door of a temporary array lends an element that the full expression ends");
@@ -2311,6 +2320,22 @@ public:
                   && (!ArmsHoldNoLinearValue<OnSome, OnNone>)
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+    // Arms that hold no linear value, of which one stores a borrow outside
+    // the door, bind to these overloads, so the refusal gives its reason
+    // (ArmsStoreNoBorrowOutside of foundation/core/DoorGates.h).  The capture
+    // facts come before the call.
+    template <class OnSome, class OnNone>
+        requires ::foundation::transfer::Synchronized<T> && ArmsHoldNoLinearValue<OnSome, OnNone>
+                  && (!ArmsStoreNoBorrowOutside<OnSome, OnNone>)
+                  && std::is_invocable_v<OnSome, T&> && std::is_invocable_v<OnNone>
+    void with_element(std::size_t position, OnSome&& on_some,
+                      OnNone&& on_none) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <class OnSome, class OnNone>
+        requires ArmsHoldNoLinearValue<OnSome, OnNone> && (!ArmsStoreNoBorrowOutside<OnSome, OnNone>)
+                  && std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
+    void with_element(std::size_t position, OnSome&& on_some,
+                      OnNone&& on_none) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
     void with_element(std::size_t position, OnSome&& on_some, OnNone&& on_none) && =
         delete("a frame door of a temporary HeapArray lends an element of storage that the full expression frees");
@@ -2388,6 +2413,9 @@ public:
     template <class Body>
         requires LinearElementBody<Body, T>
     void update(std::size_t position, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires HeapUpdatableElement<T> && StoringElementBody<Body, T>
+    void update(std::size_t position, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
         requires UpdatableElement<T> && (!std::is_trivially_copyable_v<T>)
                   && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
@@ -2717,6 +2745,12 @@ public:
         requires LinearElementBody<Body, T const>
     void with_masked(std::uint64_t key, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
+        requires ::foundation::transfer::Synchronized<T> && StoringElementBody<Body, T>
+    void with_masked(std::uint64_t key, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <class Body>
+        requires StoringElementBody<Body, T const>
+    void with_masked(std::uint64_t key, Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <class Body>
     void with_masked(std::uint64_t key, Body&& body) && =
         delete("a frame door of a temporary MaskedArray lends an element of storage that the full expression frees");
     template <class Body>
@@ -2786,6 +2820,9 @@ public:
     template <class Body>
         requires LinearElementBody<Body, T>
     void update_masked(std::uint64_t key, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires HeapUpdatableElement<T> && StoringElementBody<Body, T>
+    void update_masked(std::uint64_t key, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
         requires UpdatableElement<T> && (!std::is_trivially_copyable_v<T>)
                   && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
@@ -2877,6 +2914,12 @@ template <class... Refused, class Owner, class Body, ::foundation::brand::IsBran
     requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner>
               && LinearFrameBody<Body, typename Owner::element_type, Fresh>
 void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+// A body that stores a borrow outside the frame binds to this overload, so
+// the refusal gives its reason (StoringFrameBody of foundation/core/Region.h).
+template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner>
+              && StoringFrameBody<Body, typename Owner::element_type, Fresh>
+void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A named owner stays with the caller while the body runs, so the body could
 // read or write it beside the ViewMut through a capture, or append to a
