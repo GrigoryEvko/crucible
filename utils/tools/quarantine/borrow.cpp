@@ -1099,9 +1099,7 @@ void report_borrow_match(const Finding& finding) {
                "the sum ends or changes the payload that the reference names");
         inform(finding.spelling, "read the payload in a match or in the loop, and change the sum after the end of the "
                                  "loop");
-        inform(finding.spelling,
-               "a test of the write itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region "
-               "of %<foundation/Quarantine.h%>");
+        inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
         return;
     }
     error_at(finding.spelling,
@@ -1115,9 +1113,9 @@ void report_borrow_match(const Finding& finding) {
     inform(finding.spelling,
            "match the rvalue, %<std::move(sum).match(...)%>, which moves the payload out first, or change the sum "
            "after the match");
-    inform(finding.spelling,
-           "a test of the write itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region of "
-           "%<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
+    inform(finding.spelling, "a run-time test of the lend count writes the sum through a second reference, which the "
+                             "rule does not see by design");
 }
 
 void register_borrow_match(const char* plugin_name) {

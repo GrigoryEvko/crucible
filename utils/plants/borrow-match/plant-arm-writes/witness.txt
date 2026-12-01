@@ -71,7 +71,7 @@ error writes src/writes.cpp:196 | this arm of a borrow match writes the sum that
 error writes src/writes.cpp:202 | this body of a loop over a sum writes the sum that the loop reads (assignment held)
 text writes | an assignment, a move or a mutating call of the sum ends or changes the payload
 text writes | the loop gives its body a reference into the sum
-text writes | PROBE: reason
+text writes | a test of this refusal is a fixture that must not compile
 
 compile syntax src/writes.cpp out=no stage=syntax errors=writes notes=writes
 flag syntax -freflection
