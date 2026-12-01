@@ -43,10 +43,12 @@
 //   the parent alone when no body gives a value.  Else it gives a Record of
 //   the value of each body, in child order, with Unit for a body that gives
 //   nothing, and the parent last.  So a body gives its result back and
-//   writes no state of its caller.  A value holds no borrow, and an Option
-//   takes it by assignment, so a linear value is refused.  The arm on
+//   writes no state of its caller.  A value holds no borrow.  The arm on
+//   threads keeps each value in an Option slot until the join, and the slot
+//   takes the value by assignment, so a linear value is refused.  The arm on
 //   threads also asks that each value is Sendable, because the value crosses
-//   from the thread of its body to the caller.
+//   from the thread of its body to the caller.  The inline arm builds the
+//   values in a braced list, in child order, with no slot.
 
 #include <foundation/Brand.h>
 #include <foundation/Platform.h>
@@ -277,8 +279,26 @@ struct fork_result_<Ctx, Parent, Brand, fork_pack_<Children...>, fork_pack_<Bodi
         ::foundation::core::Record<fork_value_t<Bodies, Children, Brand, Ctx>..., Permission<Parent, Brand>>>;
 };
 
-// One lend of a fork whose bodies give values: the value goes into the slot
-// of the body, and the token comes back (the value of a body).
+// One lend of the inline arm of a fork whose bodies give values: the door
+// lends the child to the body, the token goes back into the child, and the
+// value of the body is the result, with Unit for a body that gives nothing
+// (the value of a body).
+template <typename Ctx, typename Tag, typename Brand, typename Body>
+[[nodiscard]] constexpr fork_value_t<Body, Tag, Brand, Ctx> lend_value_(Ctx const& ctx, Permission<Tag, Brand>& child,
+                                                                        Body& body) noexcept {
+    if constexpr (std::is_void_v<lent_result_t<Body, Tag, Brand, Ctx>>) {
+        child = write_view_door::lend(ctx, std::move(child), body);
+        return ::foundation::core::Unit{};
+    } else {
+        auto [value, back] = write_view_door::lend(ctx, std::move(child), body);
+        child = std::move(back);
+        return std::move(value);
+    }
+}
+
+// One lend of the arm on threads of a fork whose bodies give values: the
+// value goes into the slot of the body, which the thread of the body
+// writes, and the token comes back (the value of a body).
 template <typename Ctx, typename Tag, typename Brand, typename Body>
 [[nodiscard]] constexpr Permission<Tag, Brand>
 lend_into_(Ctx const& ctx, Permission<Tag, Brand>&& token, Body& body,
@@ -295,8 +315,9 @@ lend_into_(Ctx const& ctx, Permission<Tag, Brand>&& token, Body& body,
     }
 }
 
-// The Record of a fork whose bodies give values: each value in child order,
-// and the rebuilt parent last.
+// The Record of a fork on threads whose bodies give values: each value in
+// child order, and the rebuilt parent last.  The join of the threads comes
+// before the read of each slot.
 template <typename Result, typename Values, typename Rebuilt, std::size_t... Is>
 [[nodiscard]] constexpr Result fork_values_(Values& values, Rebuilt&& rebuilt,
                                             std::index_sequence<Is...> /*order*/) noexcept {
@@ -390,16 +411,17 @@ mint_permission_fork_inline(Ctx const& ctx, Permission<Parent, Brand>&& parent, 
         // them, and it checks the split and the brand again.
         return mint_permission_combine_n<Parent>(ctx, std::move(child)...);
     } else {
-        ::foundation::core::Record<
-            ::foundation::core::Option<detail::fork_value_t<std::decay_t<Callables>, Children, Brand, Ctx>>...>
-            values{};
         auto& [... child] = children;
         auto& [... body] = bodies;
-        auto& [... slot] = values;
-        // The comma fold runs the bodies in child order, as in the arm above.
-        ((child = detail::lend_into_(ctx, std::move(child), body, slot)), ...);
-        return detail::fork_values_<Result>(values, mint_permission_combine_n<Parent>(ctx, std::move(child)...),
-                                            std::index_sequence_for<Children...>{});
+        // A braced list runs its parts in order, so the bodies run in child
+        // order, as in the arm above.  Each lend gives the token back into
+        // its child, and its value into the Record.
+        ::foundation::core::Record<detail::fork_value_t<std::decay_t<Callables>, Children, Brand, Ctx>...> values{
+            detail::lend_value_(ctx, child, body)...};
+        auto& [... value] = values;
+        // The children never left this frame.  The combine runs after the
+        // move of each value, in the order of the braced list.
+        return Result{std::move(value)..., mint_permission_combine_n<Parent>(ctx, std::move(child)...)};
     }
 }
 
