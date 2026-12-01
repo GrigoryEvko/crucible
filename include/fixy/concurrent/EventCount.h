@@ -12,7 +12,7 @@
 //     2. The waiter tests its condition again.
 //     3. When the condition holds, the waiter ends the scope of the entry,
 //        and the entry leaves the count.
-//     4. Otherwise commit_wait(ctx, entry, deadline) sleeps while the epoch
+//     4. Otherwise entry.commit_wait(ctx, deadline) sleeps while the epoch
 //        holds the epoch of the entry.  The entry then leaves the count at
 //        the end of its scope.
 //   A notifier stores its condition first.  Then notify_one(ctx) or
@@ -49,7 +49,11 @@
 //   The entry cannot copy or move, and its destructor leaves the count.  So
 //   each path of a waiter leaves the count one time, and the end of the scope
 //   of the entry cancels a wait.  A waiter that stays in the count only makes
-//   each notify do a system call for nothing.
+//   each notify do a system call for nothing.  The sleep is a door of the
+//   entry, which holds its count, so no wait reads the epoch of one count
+//   against the entry of another count.  The entry of a temporary has no
+//   sleep door: the test of the condition comes between the entry and the
+//   sleep, and a temporary leaves no place for it.
 //
 // Gate
 //   commit_wait sleeps, so it takes a context that owns Block.  A notify that
@@ -119,6 +123,20 @@ public:
     EventWait& operator=(EventWait&&) = delete("an entry in the count of the waiters belongs to one wait");
     inline ~EventWait();
 
+    // Step 4 of a waiter: sleeps while the epoch of the count of this entry
+    // holds the epoch of the entry, or until DEADLINE.  A signal handler and a
+    // wake with no cause end one sleep, and the wait sleeps again with the same
+    // deadline.
+    template <class Ctx>
+        requires ::fixy::futex::CtxMayUseFutex<Ctx>
+    [[nodiscard]] EventWaitEnd
+    commit_wait(Ctx const& ctx, ::foundation::core::Option<::fixy::futex::Deadline> deadline) const& noexcept;
+    template <class Ctx>
+        requires ::fixy::futex::CtxMayUseFutex<Ctx>
+    void commit_wait(Ctx const& ctx, ::foundation::core::Option<::fixy::futex::Deadline> deadline) const&& =
+        delete("the sleep of a temporary entry skips the test of the condition between the entry and the sleep, so a "
+               "notify before the entry is lost.  Name the entry, test the condition, and then call commit_wait");
+
 private:
     friend class EventCount;
 
@@ -148,26 +166,6 @@ public:
         std::uint32_t const epoch = epoch_.load_acquire();
         ::foundation::core::fence_seq_cst();
         return EventWait{*this, epoch};
-    }
-
-    // Step 4 of a waiter: sleeps while the epoch holds the epoch of ENTRY, or
-    // until DEADLINE.  A signal handler and a wake with no cause end one sleep,
-    // and the wait sleeps again with the same deadline.  ENTRY is an entry of
-    // this count.
-    template <class Ctx>
-        requires ::fixy::futex::CtxMayUseFutex<Ctx>
-    [[nodiscard]] EventWaitEnd commit_wait(Ctx const& ctx, EventWait const& entry,
-                                           ::foundation::core::Option<::fixy::futex::Deadline> deadline) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(entry.events_ == this);
-        while (epoch_.load_acquire() == entry.epoch_) {
-            ::fixy::futex::WaitEnd const end =
-                ::fixy::futex::wait(ctx, epoch_, entry.epoch_, deadline)
-                    .expect("the kernel refused the futex wait of an event count on its own word");
-            if (end == ::fixy::futex::WaitEnd::deadline_passed) {
-                return epoch_.load_acquire() == entry.epoch_ ? EventWaitEnd::deadline_passed : EventWaitEnd::notified;
-            }
-        }
-        return EventWaitEnd::notified;
     }
 
     // Wakes at most one waiter, after the store of the condition of the
@@ -203,6 +201,22 @@ public:
 private:
     friend class EventWait;
 
+    // The sleep of EventWait::commit_wait.  The entry calls it on its own
+    // count, so ENTRY is an entry of this count.
+    template <class Ctx>
+    [[nodiscard]] EventWaitEnd commit_wait_(Ctx const& ctx, EventWait const& entry,
+                                            ::foundation::core::Option<::fixy::futex::Deadline> deadline) noexcept {
+        while (epoch_.load_acquire() == entry.epoch_) {
+            ::fixy::futex::WaitEnd const end =
+                ::fixy::futex::wait(ctx, epoch_, entry.epoch_, deadline)
+                    .expect("the kernel refused the futex wait of an event count on its own word");
+            if (end == ::fixy::futex::WaitEnd::deadline_passed) {
+                return epoch_.load_acquire() == entry.epoch_ ? EventWaitEnd::deadline_passed : EventWaitEnd::notified;
+            }
+        }
+        return EventWaitEnd::notified;
+    }
+
     template <class Ctx>
     CRUCIBLE_COLD void wake_(Ctx const& ctx, WakeCount count) noexcept {
         static_cast<void>(epoch_.fetch_add_acq_rel(1));
@@ -225,6 +239,13 @@ inline EventWait::EventWait(EventCount& events, std::uint32_t epoch) noexcept
     : events_{__builtin_addressof(events)}, epoch_{epoch} {}
 
 inline EventWait::~EventWait() { events_->leave_(); }
+
+template <class Ctx>
+    requires ::fixy::futex::CtxMayUseFutex<Ctx>
+EventWaitEnd EventWait::commit_wait(Ctx const& ctx,
+                                    ::foundation::core::Option<::fixy::futex::Deadline> deadline) const& noexcept {
+    return events_->commit_wait_(ctx, *this, deadline);
+}
 
 // A row of Count event counts, one for each index, such as one for each lane
 // of a channel (the row).
@@ -329,7 +350,7 @@ void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) noexcep
         for (;;) {
             EventWait const entry = events.prepare_wait();
             if (condition()) return;
-            static_cast<void>(events.commit_wait(ctx, entry, ::foundation::core::none));
+            static_cast<void>(entry.commit_wait(ctx, ::foundation::core::none));
         }
     }
 }
@@ -356,7 +377,7 @@ template <class Policy, class Ctx, class Condition>
     for (;;) {
         EventWait const entry = events.prepare_wait();
         if (condition()) return EventWaitEnd::notified;
-        if (events.commit_wait(ctx, entry, ::foundation::core::Option<::fixy::futex::Deadline>::some(deadline))
+        if (entry.commit_wait(ctx, ::foundation::core::Option<::fixy::futex::Deadline>::some(deadline))
             == EventWaitEnd::deadline_passed) {
             return condition() ? EventWaitEnd::notified : EventWaitEnd::deadline_passed;
         }

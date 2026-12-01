@@ -6063,6 +6063,14 @@ fixy_neg_compile_test(neg_event_count_wait_condition_holds_a_linear_value
 fixy_neg_compile_test(neg_event_count_notify_from_the_foreground
   "no matching function for call to .*notify_one"
   "required for the satisfaction of .CtxMayUseFutex<Ctx>.")
+# The sleep is a door of the entry, so no wait pairs the entry of one count
+# with another count, and the entry of a temporary has no sleep door.
+fixy_neg_compile_test(neg_event_count_commit_wait_on_another_count
+  "neg_event_count_commit_wait_on_another_count\\.cpp:[0-9]+:[0-9]+: error: "
+  "class fixy::concurrent::EventCount. has no member named .commit_wait.")
+fixy_neg_compile_test(neg_event_count_commit_wait_of_a_temporary_entry
+  "use of deleted function .void fixy::concurrent::EventWait::commit_wait\\("
+  "the sleep of a temporary entry skips the test of the condition between the entry and the sleep")
 
 # ── The snapshot and the single-writer many-reader channel ────────────
 #

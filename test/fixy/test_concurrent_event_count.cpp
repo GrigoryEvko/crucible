@@ -85,17 +85,17 @@ void test_a_notify_and_a_deadline_end_the_wait(::fixy::BgLoadCtx const& ctx) {
     {
         EventWait const entry = events.prepare_wait();
         events.notify_one(ctx);
-        CRUCIBLE_FATAL_INVARIANT(events.commit_wait(ctx, entry, core::none) == EventWaitEnd::notified);
+        CRUCIBLE_FATAL_INVARIANT(entry.commit_wait(ctx, core::none) == EventWaitEnd::notified);
     }
     {
         EventWait const entry = events.prepare_wait();
         events.notify_all(ctx);
-        CRUCIBLE_FATAL_INVARIANT(events.commit_wait(ctx, entry, core::none) == EventWaitEnd::notified);
+        CRUCIBLE_FATAL_INVARIANT(entry.commit_wait(ctx, core::none) == EventWaitEnd::notified);
     }
     {
         EventWait const entry = events.prepare_wait();
         auto const deadline = core::Option<Deadline>::some(deadline_after(ctx, kMillisecond));
-        CRUCIBLE_FATAL_INVARIANT(events.commit_wait(ctx, entry, deadline) == EventWaitEnd::deadline_passed);
+        CRUCIBLE_FATAL_INVARIANT(entry.commit_wait(ctx, deadline) == EventWaitEnd::deadline_passed);
     }
     CRUCIBLE_FATAL_INVARIANT(!has_waiters(ctx, events));
     // A notify with no waiter makes no call of the kernel and changes nothing.
@@ -121,18 +121,17 @@ void test_each_index_of_a_row_is_its_own_count(::fixy::BgLoadCtx const& ctx) {
                                  && !has_waiters(ctx, const_row.at(kThird)));
         row.at(kFirst).notify_one(ctx);
         row.at(kThird).notify_all(ctx);
-        CRUCIBLE_FATAL_INVARIANT(row.at(kSecond).commit_wait(ctx, second_wait, soon())
-                                 == EventWaitEnd::deadline_passed);
+        CRUCIBLE_FATAL_INVARIANT(second_wait.commit_wait(ctx, soon()) == EventWaitEnd::deadline_passed);
         row.at(kSecond).notify_one(ctx);
-        CRUCIBLE_FATAL_INVARIANT(row.at(kSecond).commit_wait(ctx, second_wait, soon()) == EventWaitEnd::notified);
+        CRUCIBLE_FATAL_INVARIANT(second_wait.commit_wait(ctx, soon()) == EventWaitEnd::notified);
     }
     EventWait const first_wait = row.at(kFirst).prepare_wait();
     EventWait const second_wait = row.at(kSecond).prepare_wait();
     EventWait const third_wait = row.at(kThird).prepare_wait();
     row.notify_each(ctx);
-    CRUCIBLE_FATAL_INVARIANT(row.at(kFirst).commit_wait(ctx, first_wait, soon()) == EventWaitEnd::notified);
-    CRUCIBLE_FATAL_INVARIANT(row.at(kSecond).commit_wait(ctx, second_wait, soon()) == EventWaitEnd::notified);
-    CRUCIBLE_FATAL_INVARIANT(row.at(kThird).commit_wait(ctx, third_wait, soon()) == EventWaitEnd::notified);
+    CRUCIBLE_FATAL_INVARIANT(first_wait.commit_wait(ctx, soon()) == EventWaitEnd::notified);
+    CRUCIBLE_FATAL_INVARIANT(second_wait.commit_wait(ctx, soon()) == EventWaitEnd::notified);
+    CRUCIBLE_FATAL_INVARIANT(third_wait.commit_wait(ctx, soon()) == EventWaitEnd::notified);
 }
 
 // Spin waits on the foreground, and a condition that holds ends each wait
