@@ -1467,7 +1467,7 @@ def built_cases(expect: testing.Expect) -> None:
             and git.message_of(root, verdict.final).count(note) == 1
         )
         label = (
-            f"with THE REDUCE, the last commit holds the written inventory and the lowered ledger, and its message "
+            f"with the reduce, the last commit holds the written inventory and the lowered ledger, and its message "
             f"names the write one time: the gate writes {verdict.built} and folds {verdict.ledgers}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)

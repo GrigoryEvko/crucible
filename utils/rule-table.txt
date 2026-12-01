@@ -6,7 +6,7 @@
 # obey the rows grammar of utils/assay/core/rows.py, and the rule rows-readers
 # compares them.
 #
-# THE FORMAT
+# Format
 #   One row on each line.  A space or a tab divides the words of a row, and a
 #   row holds no other white-space character.  A line that starts with '#' is
 #   a comment, and an empty line is no row.  A row can end with '| REASON'.
@@ -21,7 +21,7 @@
 #   quarantine row and an enforce row can hold it.  A HEADER is a name in
 #   angle brackets, as an #include directive spells it.
 #
-# THE ROWS
+# Rows
 #   layer NAME RANK PATH...
 #       A layer of the base.  Each file under a PATH of the row is a base file
 #       of the layer.  A base file can include a header of its own layer and
@@ -39,7 +39,7 @@
 #       the header HEADER.  The rule door-unit refuses an OWNER that is a
 #       header, and a door file whose include closure holds the Linux UAPI
 #       headers and the headers of the C library (utils/tools/quarantine/
-#       include.cpp, THE DOOR UNITS).  It also refuses a row whose OWNER does
+#       include.cpp, the door units).  It also refuses a row whose OWNER does
 #       not spell an include of HEADER.
 #   admit ENTRY [RESTRICTION...] | REASON
 #       A quarantined file can name the standard library entity ENTRY.  A
@@ -172,7 +172,7 @@
 #       (utils/tools/quarantine/home.cpp): a definition or a specialization of
 #       ENTITY stands only in a file under a PATH.  CLASS selects the sites of
 #       ENTITY and the kind of a site outside its home: federation, owner,
-#       combine, split or trait (THE CLASSES of home.cpp).  ENTITY is a
+#       combine, split or trait (the classes of home.cpp).  ENTITY is a
 #       qualified name, or one name for each namespace of that name.  The row
 #       also governs each declaration inside ENTITY, and the innermost row
 #       decides.  A row with no PATH admits no file, so each declaration
@@ -215,7 +215,7 @@
 #       lifetime-start and outside-door.
 #       A row of the rule owners with the kind door-use, testing-use,
 #       detail-use or unchecked-use reads the names that the source spells,
-#       from the events of the parser (THE NAMES OF THE SOURCE of owner.cpp).
+#       from the events of the parser (the names of the source of owner.cpp).
 #       For such a row, a use is a name, a using form, a member access or a
 #       reflection that names ENTITY or an alias of it.  The ENTITY of a row of
 #       the kind detail-use is a top namespace, and each namespace named
@@ -245,7 +245,7 @@
 #       has one deny row at most, and the reason is necessary
 #   linear-door FUNCTION | REASON
 #       FUNCTION is a door of the rule must-consume: it ends each linear
-#       value of its frame (utils/tools/quarantine/linear.cpp, THE DOORS).
+#       value of its frame (utils/tools/quarantine/linear.cpp, the doors).
 #       FUNCTION is a qualified name with no template arguments, and it
 #       names each overload of that name.  A function with the annotation
 #       drop_door or detach_door of include/foundation/Linear.h is a door
@@ -264,7 +264,7 @@
 #       arguments, and it names each overload of that name.  A FUNCTION has
 #       one size-door row at most, and the reason is necessary
 #
-# THE LONGEST PATH
+# Longest path
 #   When the PATHs of two rows hold one file, the longer PATH decides.  A
 #   layer row, a quarantine row, a host row and a kernel row decide the class
 #   of a file in this way.
