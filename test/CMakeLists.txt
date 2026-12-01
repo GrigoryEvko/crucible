@@ -385,7 +385,7 @@ endif()
 crucible_test(test_mimic_cpu_kernels ${_kernel_units})
 target_compile_definitions(test_mimic_cpu_kernels PRIVATE CRUCIBLE_TEST_HAS_V3_UNIT=${_kernel_has_v3_unit}
                                                           CRUCIBLE_TEST_HAS_V4_UNIT=${_kernel_has_v4_unit})
-# The DetSafe gate CLAUDE.md §XIII names first.  Labelled so it can be run
+# The DetSafe gate misc/GUIDE.md §XIII names first.  Labelled so it can be run
 # on its own against a build whose codegen changed — a profile-guided build
 # is the case that motivated it — and so that the reason a red line matters
 # is attached to the test rather than remembered.  Exit codes, no assertion
@@ -394,7 +394,7 @@ crucible_test(test_bit_exact_replay_invariant)
 set_tests_properties(test_bit_exact_replay_invariant PROPERTIES
   LABELS "determinism;axiom-detsafe")
 # The two serialize tests carry the checkpoint_format_stability gate of
-# CLAUDE.md §XIII.  Measured 2026-09-20: no TrainingCheckpoint type exists
+# misc/GUIDE.md §XIII.  Measured 2026-09-20: no TrainingCheckpoint type exists
 # in the code, so the DAG wire format that serialize_region writes is the
 # only checkpoint format there is.  test_serialize pins the byte count and
 # a golden hash in source, which is the cross-process leg of the gate, and
@@ -5631,8 +5631,9 @@ crucible_plugin_rule_tests()
 
 # affected_tests_self_test — `loop test` (utils/assay/loop/affected.py) builds a tree
 # and runs only the tests whose inputs changed since their last pass.  It is
-# the test command of the inner loop (CLAUDE.md §XV).  CI and the checks before
-# a landing run the full suite.  The self-test plants each kind of input in a
+# the test command of the inner loop (misc/GUIDE.md §XV, rule 14 of "Compile
+# time").  CI and the checks before a landing run the full suite.  The
+# self-test plants each kind of input in a
 # scratch tree with a CTestTestfile.cmake that it writes.  The cases of the read
 # set trace the planted tests, so the launcher does not trace the self-test.
 crucible_script_test(NAME affected_tests_self_test TRACE never

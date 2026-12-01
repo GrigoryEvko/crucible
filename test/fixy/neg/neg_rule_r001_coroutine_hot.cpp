@@ -3,7 +3,7 @@
 // A coroutine frame costs an indirect call plus a state spill at every
 // suspension point, and the frame itself is heap-allocated unless the
 // compiler elides it.  One resume breaches a budget measured in tens of
-// nanoseconds, which is why CLAUDE.md III bans coroutines on the hot path
+// nanoseconds, which is why misc/GUIDE.md section III bans coroutines on the hot path
 // outright rather than bounding them.
 //
 // The cost and refinement atoms are in the pack so the fixture trips

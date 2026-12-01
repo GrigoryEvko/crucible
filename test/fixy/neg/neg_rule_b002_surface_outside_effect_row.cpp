@@ -10,7 +10,7 @@
 //
 // That is the failure this rule exists for: observation that requires an
 // effect the operation does not have is observation that changes
-// behaviour.  CLAUDE.md L15 says Observe "records facts; it does not
+// behaviour.  The Ontology table of misc/GUIDE.md says Observe "records facts; it does not
 // enforce policy", and a passive surface whose declaration can widen the
 // operation is not passive.
 //

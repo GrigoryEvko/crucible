@@ -1,7 +1,7 @@
 // H010: hot x Row<Bg>.
 //
 // A function cannot be both on the foreground hot path and in background
-// context: the two name different threads.  CLAUDE.md IX gives the
+// context: the two name different threads.  misc/GUIDE.md section IX gives the
 // foreground exactly one job, recording at the ring, and the background
 // everything else.
 //

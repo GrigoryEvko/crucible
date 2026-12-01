@@ -3,8 +3,8 @@
 // epoll_wait parks the caller until a descriptor is ready or the timeout
 // expires.  fixy/atoms/Syscall.h files it in the ThreadSync family, and
 // that family lifts to Row<Block>.  W001 reads the row of the binding, so
-// it refuses the call although the pack states no wait strategy.  CLAUDE.md
-// IX lists poll and epoll_wait among the waits that the hot path bans.
+// it refuses the call although the pack states no wait strategy.  Section IX
+// of misc/GUIDE.md lists poll and epoll_wait among the waits that the hot path bans.
 //
 // The cost and refinement atoms are in the pack so that the fixture trips
 // W001 alone.  The row holds Block and no IO, so H003 stands down.

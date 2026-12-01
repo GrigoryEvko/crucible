@@ -1,7 +1,7 @@
 // S001: stdio x hot.
 //
 // Buffered stdio takes a lock and may block on a flush.  Neither belongs
-// on a path budgeted in nanoseconds, which is why CLAUDE.md XII routes
+// on a path budgeted in nanoseconds, which is why misc/GUIDE.md section XII routes
 // hot-path diagnostics through atomic counters and an SPSC ring and
 // leaves the formatting to the background thread.
 //

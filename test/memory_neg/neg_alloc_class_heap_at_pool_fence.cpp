@@ -5,7 +5,7 @@
 // the production hot-path admission gate.
 //
 // The load-bearing rejection for "no malloc on hot path"
-// (CLAUDE.md §VIII).  PoolAllocator::slot_ptr_pinned returns the data
+// (misc/GUIDE.md §VIII).  PoolAllocator::slot_ptr_pinned returns the data
 // address of a slot in the Pool band.  The hot-path consumer requires Pool tier
 // (or stronger).  A heap band coming from jemalloc must be rejected at
 // the call boundary: its setup cost (50-200 ns) is two orders of

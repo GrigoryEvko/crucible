@@ -1,6 +1,6 @@
 // The DetSafe axiom, as a gate: same(inputs) => same(outputs).
 //
-// CLAUDE.md §XIII names this test first among the load-bearing suite and
+// misc/GUIDE.md §XIII names this test first among the load-bearing suite and
 // says that if it reddens, the work stops, because a red line here means
 // hidden state entered the pipeline.  It did not exist.  Every other
 // determinism check in the tree is a negative-compile fixture about a

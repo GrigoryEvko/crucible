@@ -3,7 +3,7 @@
 // A park or a futex wait costs 1-5 us because it is bounded by the
 // scheduler.  A hot path is bounded by the cache-coherence fabric at
 // 10-40 ns intra-socket.  Two orders of magnitude apart, which is why
-// CLAUDE.md IX bans the kernel wait on the hot path outright and the
+// misc/GUIDE.md section IX bans the kernel wait on the hot path outright and the
 // hot-path wait is a spin on an acquire load.
 //
 // W001 reads a tier and the row that the whole pack lifts to.  This

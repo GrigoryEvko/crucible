@@ -2,7 +2,7 @@
 //
 // A sequentially consistent fence drains the store buffer, which is
 // ~30 ns on x86 — the whole of a hot-path budget spent on one
-// instruction.  CLAUDE.md IX's discipline is acquire and release only on
+// instruction.  The discipline of misc/GUIDE.md section IX is acquire and release only on
 // the hot path, and that is what this rule holds.
 //
 // The predicate is "at or above SeqCst", so FullFence trips it too.  The

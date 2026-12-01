@@ -2,8 +2,8 @@
 //
 // The binding states a constant cost, and H003 refuses it all the same.
 // An allocation on the hot path is refused with a bounded cost, because
-// the allocator does not bound a call in nanoseconds.  CLAUDE.md VIII
-// bans an allocation on the hot path: a hot path points into an arena or
+// the allocator does not bound a call in nanoseconds.  misc/GUIDE.md section
+// VIII bans an allocation on the hot path: a hot path points into an arena or
 // a memory plan that a cold path sized first.
 //
 // The cost and refinement atoms are in the pack so that the fixture trips
