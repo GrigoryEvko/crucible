@@ -28,7 +28,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/NoObject.h>
 #include <foundation/Transfer.h>
-#include <foundation/core/CaptureStore.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -77,22 +77,23 @@ concept CtxFitsPermissionFork = ::foundation::permissions::CtxFitsPermissionFork
                              && ::foundation::transfer::Sendable<Ctx>;
 
 // The clause names the gate of the context, the count of the bodies, the
-// body of each child, and the store check of each body (StoresNoBorrowOutside
-// of foundation/core/CaptureStore.h): the fork owns a copy of each body, so a
-// body stores no borrow in an object of the caller that it captures by
-// reference, and the caller reads none after the join.  The body of each
-// child is the test of
-// each_body_takes_its_child of foundation, written as a fold of the
-// concept that that test substitutes, so the clause names no tuple.  A
-// concept cannot be specialized, so no translation unit can admit a body
-// that cannot take its child.  The fold reads the bodies only when the
-// counts agree.
+// body of each child, and the gates of each body (FrameGates of
+// foundation/core/DoorGates.h).  The fork calls its copy of each body with no
+// consume, so a body holds no linear value by value: the fork gives each
+// child its token through the WriteView of its body.  The fork owns a copy of
+// each body, so a body stores no borrow in an object of the caller that it
+// captures by reference, and the caller reads none after the join.  The body
+// of each child is the test of each_body_takes_its_child of foundation,
+// written as a fold of the concept that that test substitutes, so the clause
+// names no tuple.  A concept cannot be specialized, so no translation unit
+// can admit a body that cannot take its child.  The fold reads the bodies
+// only when the counts agree.
 template <typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables>
     requires CtxFitsPermissionFork<Ctx, Parent, Children...> && (sizeof...(Children) == sizeof...(Callables))
           && (::foundation::permissions::detail::PermissionForkBody<Callables, Children, Brand, Ctx> && ...)
           && (detail::ThreadForkValue<::foundation::permissions::detail::lent_result_t<Callables, Children, Brand, Ctx>>
               && ...)
-          && (::foundation::core::StoresNoBorrowOutside<std::decay_t<Callables>> && ...)
+          && (::foundation::core::FrameGates<std::decay_t<Callables>> && ...)
 [[nodiscard]] ::foundation::permissions::fork_result_t<
     Ctx, Parent, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
     ::foundation::permissions::detail::fork_pack_<std::decay_t<Callables>...>>
@@ -113,7 +114,7 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
               && (detail::ThreadForkValue<
                       ::foundation::permissions::detail::lent_result_t<Callables, Children, Brand, Ctx>>
                   && ...)
-              && (::foundation::core::StoresNoBorrowOutside<std::decay_t<Callables>> && ...)
+              && (::foundation::core::FrameGates<std::decay_t<Callables>> && ...)
     friend ::foundation::permissions::fork_result_t<
         Ctx, Parent, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
         ::foundation::permissions::detail::fork_pack_<std::decay_t<Callables>...>>
@@ -217,7 +218,7 @@ template <typename... Children, typename Ctx, typename Parent, typename Brand, t
           && (::foundation::permissions::detail::PermissionForkBody<Callables, Children, Brand, Ctx> && ...)
           && (detail::ThreadForkValue<::foundation::permissions::detail::lent_result_t<Callables, Children, Brand, Ctx>>
               && ...)
-          && (::foundation::core::StoresNoBorrowOutside<std::decay_t<Callables>> && ...)
+          && (::foundation::core::FrameGates<std::decay_t<Callables>> && ...)
 [[nodiscard]] ::foundation::permissions::fork_result_t<
     Ctx, Parent, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
     ::foundation::permissions::detail::fork_pack_<std::decay_t<Callables>...>>
@@ -226,5 +227,28 @@ mint_permission_fork(Ctx const& ctx, ::foundation::permissions::Permission<Paren
     (detail::check_fork_body_<std::remove_cvref_t<Callables>>(), ...);
     return PermissionForkThreads::run_<Children...>(ctx, std::move(parent), std::forward<Callables>(callables)...);
 }
+
+// A fork with a body that holds a linear value by value binds to this
+// overload, so the refusal gives its reason (LinearBody of
+// foundation/core/DoorGates.h), as for the inline fork of
+// foundation/permissions/PermissionFork.h.  The two arms of mint_spawn of
+// fixy/concurrent/Spawn.h then take one set of bodies.
+template <typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables>
+    requires(::foundation::core::LinearBody<std::decay_t<Callables>> || ...)
+             && CtxFitsPermissionFork<Ctx, Parent, Children...> && (sizeof...(Children) == sizeof...(Callables))
+             && (::foundation::permissions::detail::PermissionForkBody<Callables, Children, Brand, Ctx> && ...)
+void mint_permission_fork(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
+                          Callables&&... callables) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A fork whose bodies hold no linear value, with a body that stores a borrow
+// outside its call, binds to this overload, so the refusal gives its reason
+// (StoringBody of foundation/core/DoorGates.h).
+template <typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables>
+    requires ::foundation::core::ArmsHoldNoLinearValue<std::decay_t<Callables>...>
+              && (::foundation::core::StoringBody<std::decay_t<Callables>> || ...)
+              && CtxFitsPermissionFork<Ctx, Parent, Children...> && (sizeof...(Children) == sizeof...(Callables))
+              && (::foundation::permissions::detail::PermissionForkBody<Callables, Children, Brand, Ctx> && ...)
+void mint_permission_fork(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
+                          Callables&&... callables) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace fixy::concurrent

@@ -8612,11 +8612,15 @@ fixy_neg_compile_test(neg_permission_fork_without_bg
   "constraints not satisfied"
   "satisfaction of .CtxFitsPermissionFork<Ctx, Parent, Children \\.\\.\\.>."
   "satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Bg>.")
-# A body of the fork on threads that keeps a View in a capture: the store
-# check of the fork refuses it.
+# A body of the fork on threads that keeps a View in a capture, and a body
+# that holds a token by value: the storing twin and the linear twin of the
+# fork refuse them with their reasons.
 fixy_neg_compile_test(neg_permission_fork_threads_body_stores_a_borrow
-  "no matching function for call to .mint_permission_fork<"
-  "StoresNoBorrowOutside")
+  "use of deleted function .void fixy::concurrent::mint_permission_fork\\("
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_permission_fork_threads_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::mint_permission_fork\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 # The value of a body of the fork on threads is Sendable.
 fixy_neg_compile_test(neg_permission_fork_body_gives_an_owner_thread_value
   "no matching function for call to .mint_permission_fork<"
