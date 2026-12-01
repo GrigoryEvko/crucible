@@ -1615,6 +1615,10 @@ crucible_neg_compile_test(neg_xdp_map_key_without_equality
 #   * neg_tc_ebpf_flow_class_raw_dscp and neg_tc_ebpf_flow_class_raw_classid:
 #     a flow class takes admitted fields.
 #   * neg_tc_ebpf_zero_flow_map: a map holds at least one flow.
+#   * neg_tc_ebpf_foreign_tag: a spec under the public source tag is no
+#     declared program.
+#   * neg_tc_ebpf_key_outside_mint: only the door of the two mints writes the
+#     key of the tag of a program or a flow class.
 crucible_neg_compile_test(neg_tc_ebpf_raw_program_spec
     "invalid initialization of reference of type .const crucible::cntp::dataplane::DeclaredTcProgram&."
     "from expression of type .const crucible::cntp::dataplane::TcProgramSpec.")
@@ -1626,7 +1630,13 @@ crucible_neg_compile_test(neg_tc_ebpf_mint_raw_ifindex
     "cannot convert .11. \\(type .uint32_t. \\{aka .unsigned int.\\}\\) to type .crucible::cntp::dataplane::TcIfIndex.")
 crucible_neg_compile_test(neg_tc_ebpf_raw_flow_class
     "cannot convert .const crucible::cntp::dataplane::TcFlowClass. to .const crucible::cntp::dataplane::DeclaredTcFlowClass&."
-    "fixy::Tagged<crucible::cntp::dataplane::TcFlowClass, fixy::tags::source::TcEbpf>")
+    "fixy::Tagged<crucible::cntp::dataplane::TcFlowClass, crucible::cntp::dataplane::declared::TcEbpf>")
+crucible_neg_compile_test(neg_tc_ebpf_foreign_tag
+    "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::TcEbpf>. to non-scalar type"
+    "Tagged<\\[\\.\\.\\.\\],crucible::cntp::dataplane::declared::TcEbpf>. requested")
+crucible_neg_compile_test(neg_tc_ebpf_key_outside_mint
+    ".constexpr crucible::cntp::dataplane::detail::TcEbpfKey::TcEbpfKey\\(\\). is private within this context"
+    "declared private here")
 crucible_neg_compile_test(neg_tc_ebpf_flow_class_raw_dscp
     "could not convert .46. from .uint8_t. \\{aka .unsigned char.\\} to .crucible::cntp::dataplane::TcDscp."
     "fixy::Refinement<fixy::InRange<0, 63>\\(\\), unsigned char, false>")

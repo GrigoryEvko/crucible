@@ -100,7 +100,8 @@ void test_program_caps() {
 
     auto const program = dataplane::mint_tc_program(init, iface(), ifindex, dataplane::TcAttachPoint::Egress,
                                                     dataplane::TcProgramKind::EgressMark);
-    static_assert(std::same_as<decltype(program)::tag_type, ::fixy::tags::source::TcEbpf>);
+    static_assert(std::same_as<decltype(program)::tag_type, dataplane::declared::TcEbpf>);
+    static_assert(::fixy::KeyedTag<dataplane::declared::TcEbpf>);
     CRUCIBLE_TEST_ASSERT(kTest, program.value().required_features.test(cog::NicFeature::TcEbpf));
     CRUCIBLE_TEST_ASSERT(kTest, program.value().is_direct_action);
     CRUCIBLE_TEST_ASSERT(kTest, dataplane::tc_admit_nic(nic_identity(), tc_caps(), program).is_ok());
@@ -123,7 +124,7 @@ void test_flow_class_map() {
     auto const cls =
         dataplane::mint_tc_flow_class(take(dataplane::admit_tc_dscp(46)), take(dataplane::admit_tc_classid(0x10001)),
                                       take(dataplane::admit_tc_flow_priority(5)), dataplane::TcAction::Shot);
-    static_assert(std::same_as<decltype(cls)::tag_type, ::fixy::tags::source::TcEbpf>);
+    static_assert(std::same_as<decltype(cls)::tag_type, dataplane::declared::TcEbpf>);
 
     dataplane::TcFlowClassMap<2> map{};
     CRUCIBLE_TEST_ASSERT(kTest, map.update(kHttpsFlow, cls).is_ok());

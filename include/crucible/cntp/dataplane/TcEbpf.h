@@ -115,8 +115,43 @@ struct TcFlowClassRecord {
     std::uint8_t pad = 0;
 };
 
-using DeclaredTcProgram = ::fixy::Tagged<TcProgramSpec, ::fixy::tags::source::TcEbpf>;
-using DeclaredTcFlowClass = ::fixy::Tagged<TcFlowClass, ::fixy::tags::source::TcEbpf>;
+namespace detail {
+
+class TcEbpfDoor;
+
+// The key of the tag of a declared program or flow class.  It has no public
+// constructor, no copy and no move, and its one friend is the door of the two
+// mints of this header.  So only that door writes it, as a prvalue at the
+// keyed retag.
+class TcEbpfKey {
+    constexpr TcEbpfKey() noexcept = default;
+    friend class TcEbpfDoor;
+
+public:
+    TcEbpfKey(TcEbpfKey const&) = delete("only the door of the mints of TC eBPF writes the key, at the retag");
+    TcEbpfKey(TcEbpfKey&&) = delete("only the door of the mints of TC eBPF writes the key, at the retag");
+    TcEbpfKey& operator=(TcEbpfKey const&) = delete("a key holds no value to assign");
+    TcEbpfKey& operator=(TcEbpfKey&&) = delete("a key holds no value to assign");
+    ~TcEbpfKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a program and of a flow class that a mint of this header built:
+// a keyed tag (fixy/Tagged.h), earned from the source tag of TC eBPF.  The
+// two payload types differ, so one tag serves the two.  Only the door of
+// mint_tc_program and mint_tc_flow_class writes its key.
+struct TcEbpf {
+    using retag_key = detail::TcEbpfKey;
+    using earned_from = ::fixy::tags::source::TcEbpf;
+};
+
+}  // namespace declared
+
+using DeclaredTcProgram = ::fixy::Tagged<TcProgramSpec, declared::TcEbpf>;
+using DeclaredTcFlowClass = ::fixy::Tagged<TcFlowClass, declared::TcEbpf>;
 
 // An attach plan is start-up work, so its mint takes a context that admits
 // the initialization row.
@@ -139,10 +174,43 @@ concept CtxFitsTcMint =
 
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsTcMint<Ctx>
+[[nodiscard]] constexpr DeclaredTcProgram
+mint_tc_program(Ctx const& ctx, cntp::NicInterfaceName iface, TcIfIndex ifindex, TcAttachPoint attach_point,
+                TcProgramKind kind, TcAction default_action = TcAction::Ok) noexcept;
+
+[[nodiscard]] constexpr DeclaredTcFlowClass mint_tc_flow_class(TcDscp dscp, TcClassId classid, TcFlowPriority priority,
+                                                               TcAction action = TcAction::Ok) noexcept;
+
+namespace detail {
+
+// The door of the two mints of TC eBPF: the one class that writes the key of
+// declared::TcEbpf.  Its one member is private, and the two mints are its
+// friends.  O(1): the retag moves the payload.
+class TcEbpfDoor {
+    template <class Payload>
+    [[nodiscard]] static constexpr ::fixy::Tagged<Payload, declared::TcEbpf> declare_(Payload payload) noexcept {
+        return ::fixy::retag<declared::TcEbpf>(::fixy::mint_tagged<::fixy::tags::source::TcEbpf>(payload), TcEbpfKey{});
+    }
+
+    template <::foundation::effects::IsExecCtx Ctx>
+        requires CtxFitsTcMint<Ctx>
+    friend constexpr DeclaredTcProgram
+    crucible::cntp::dataplane::mint_tc_program(Ctx const& ctx, cntp::NicInterfaceName iface, TcIfIndex ifindex,
+                                               TcAttachPoint attach_point, TcProgramKind kind,
+                                               TcAction default_action) noexcept;
+    friend constexpr DeclaredTcFlowClass crucible::cntp::dataplane::mint_tc_flow_class(TcDscp dscp, TcClassId classid,
+                                                                                       TcFlowPriority priority,
+                                                                                       TcAction action) noexcept;
+};
+
+}  // namespace detail
+
+template <::foundation::effects::IsExecCtx Ctx>
+    requires CtxFitsTcMint<Ctx>
 [[nodiscard]] constexpr DeclaredTcProgram mint_tc_program(Ctx const&, cntp::NicInterfaceName iface, TcIfIndex ifindex,
                                                           TcAttachPoint attach_point, TcProgramKind kind,
-                                                          TcAction default_action = TcAction::Ok) noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::TcEbpf>(TcProgramSpec{
+                                                          TcAction default_action) noexcept {
+    return detail::TcEbpfDoor::declare_(TcProgramSpec{
         .interface = iface,
         .ifindex = ifindex,
         .attach_point = attach_point,
@@ -155,8 +223,8 @@ template <::foundation::effects::IsExecCtx Ctx>
 
 // Each field comes refined, so the class needs no check of its own.
 [[nodiscard]] constexpr DeclaredTcFlowClass mint_tc_flow_class(TcDscp dscp, TcClassId classid, TcFlowPriority priority,
-                                                               TcAction action = TcAction::Ok) noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::TcEbpf>(TcFlowClass{
+                                                               TcAction action) noexcept {
+    return detail::TcEbpfDoor::declare_(TcFlowClass{
         .dscp = dscp,
         .classid = classid,
         .priority = priority,
@@ -209,17 +277,15 @@ public:
     }
 
     // update is the one writer of the image, and it stores the fields of an
-    // admitted class, so each checked mint below holds.
+    // admitted class, so each checked mint below holds.  The class comes from
+    // the mint of a flow class, which is the one door of its tag.
     [[nodiscard]] constexpr ::fixy::Option<DeclaredTcFlowClass> lookup(NetFlowKey const& key) const noexcept {
         return map_.lookup(key).match(
             [](TcFlowClassRecord record) noexcept {
                 return ::fixy::Option<DeclaredTcFlowClass>::some(
-                    ::fixy::mint_tagged<::fixy::tags::source::TcEbpf>(TcFlowClass{
-                        .dscp = ::fixy::mint_refined<tc_dscp_range>(record.dscp),
-                        .classid = ::fixy::mint_refined<::fixy::positive>(record.classid),
-                        .priority = ::fixy::mint_refined<tc_flow_priority_range>(record.priority),
-                        .action = record.action,
-                    }));
+                    mint_tc_flow_class(::fixy::mint_refined<tc_dscp_range>(record.dscp),
+                                       ::fixy::mint_refined<::fixy::positive>(record.classid),
+                                       ::fixy::mint_refined<tc_flow_priority_range>(record.priority), record.action));
             },
             []() noexcept { return ::fixy::Option<DeclaredTcFlowClass>{::fixy::none}; });
     }
