@@ -6998,6 +6998,11 @@ fixy_neg_compile_test(neg_os_sched_apply_affinity_to_mask_test_ctx
 fixy_test(test_os_mmap)
 fixy_test(test_os_stdio)
 fixy_test(test_os_io)
+# A step of a reader of lines that holds a token by value: the linear twin of
+# next_line_with_ refuses it at the call with its reason.
+fixy_neg_compile_test(neg_os_line_reader_step_holds_a_linear_value
+  "use of deleted function .void fixy::os::LineReader<Capacity>::next_line_with_\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 
 # The ring mint: a context without Block, a submission count that is not
 # a power of two, and one ring flag named two times.

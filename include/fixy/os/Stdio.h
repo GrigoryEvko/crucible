@@ -32,8 +32,10 @@
 //   each part of the input that the kernel gives.
 
 #include <fixy/os/Fd.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
@@ -157,8 +159,11 @@ public:
     // Each pass searches the unread bytes for a newline.  A newline ends a
     // line, or the dropped rest of a long line.  With no newline, the end of
     // the input ends the last line, a full buffer is a long line, and each
-    // other case reads more bytes after the unread ones.
+    // other case reads more bytes after the unread ones.  The reader calls step
+    // many times with no consume, so step holds no linear value by value
+    // (HoldsNoLinearValue of foundation/Linear.h).
     template <class Step>
+        requires ::foundation::linear::HoldsNoLinearValue<Step>
     [[nodiscard]] LineResult next_line_with_(Step step) & noexcept {
         while (true) {
             std::size_t position = first_;
@@ -198,6 +203,12 @@ public:
             }
         }
     }
+
+    // A step that holds a linear value by value binds to this overload, so the
+    // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+    template <class Step>
+        requires ::foundation::core::LinearBody<Step>
+    void next_line_with_(Step step) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 };
 
 }  // namespace fixy::os
