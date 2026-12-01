@@ -23,7 +23,7 @@ Readers
 
 Format
     The module reads ELF64 with the low byte first, as each target of the
-    tree is (CLAUDE.md section XIV).  A file of a different class or byte
+    tree is (misc/GUIDE.md section XIV).  A file of a different class or byte
     sequence is an ElfError.  The module reads the extended numbering of a
     file with 65,280 sections or more.  When e_shnum is 0, section 0 holds
     the count.  When e_shstrndx is SHN_XINDEX, section 0 holds the index of

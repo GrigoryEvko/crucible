@@ -175,7 +175,7 @@ class Architecture(Value):
         super().__init__(audit, seccomp, calls)
 
 
-# The architectures of the tree (CLAUDE.md section XIV).  aarch64 has no open and no getdents.
+# The architectures of the tree (misc/GUIDE.md section XIV).  aarch64 has no open and no getdents.
 ARCHITECTURES = {
     "x86_64": Architecture(
         0xC000003E,

@@ -94,7 +94,7 @@ PROGRAM = "loop derive mint-inventory"
 CHECK = "derived-files"
 INVENTORY = "misc/mint-inventory.md"
 DEFAULT_BUILD = "build"
-# The HS14 floor (CLAUDE.md section XVIII): two negative-compile fixtures for each mint.
+# The HS14 floor (misc/GUIDE.md section XVIII): two negative-compile fixtures for each mint.
 HS14_FLOOR = 2
 # The cell of an axis that does not apply to the row.  "-" is a shortfall.
 NOT_APPLICABLE = "·"
