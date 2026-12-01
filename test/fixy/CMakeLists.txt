@@ -4913,14 +4913,6 @@ fixy_test(test_session_hold_loan_of_another_run_aborts)
 # A hold keeps the brand of each token, so a token leaves the hold with the
 # brand of its root, and a singleton root leaves as the same root.
 fixy_test(test_session_hold_keeps_the_brand)
-# A token of a brand that leaves a hold or crosses a session is no singleton
-# root, so the release of a singleton root refuses it.
-fixy_neg_compile_test(neg_sess_hold_token_is_no_singleton_root
-  "no matching function for call to .release_singleton_root\\(std::remove_reference<foundation::permissions::Permission<neg_sess_hold_token_is_no_singleton_root_tags::Region, "
-  "mismatched types .foundation::brand::DefaultBrand. and ")
-fixy_neg_compile_test(neg_sess_received_token_is_no_singleton_root
-  "no matching function for call to .release_singleton_root\\(std::remove_reference<foundation::permissions::Permission<neg_sess_received_token_is_no_singleton_root_tags::Region, "
-  "mismatched types .foundation::brand::DefaultBrand. and ")
 # A marker moves the token of the brand that it names, so a protocol that
 # names another brand of the tag of the token of a session does not close.
 fixy_neg_compile_test(neg_sess_send_marker_of_another_brand

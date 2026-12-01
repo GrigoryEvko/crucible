@@ -24,7 +24,10 @@ struct Region {
 };
 // The token on the erased identity, on which the slots keep each token of a
 // set.
-using Token = decltype(::foundation::permissions::mint_singleton_root<Region>());
+using Token = ::foundation::permissions::ErasedPermission<Region>;
+// A token off the wire.  The fixture never links, so the function needs no
+// body, and the refusal of the session is the one error.
+[[nodiscard]] Token received_token() noexcept;
 struct Wire {
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
@@ -36,8 +39,7 @@ int main() {
     using namespace neg_sess_recv_token_to_the_caller_types;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto receiver = s::mint_session<s::Recv<Token, s::End>>(ctx, Wire{});
-    auto [token, done] =
-        std::move(receiver).recv([](Wire&) noexcept { return ::fixy::some(fp::mint_singleton_root<Region>()); });
+    auto [token, done] = std::move(receiver).recv([](Wire&) noexcept { return ::fixy::some(received_token()); });
     ::foundation::linear::drop(std::move(token));
     static_cast<void>(std::move(done).close());
     return 0;

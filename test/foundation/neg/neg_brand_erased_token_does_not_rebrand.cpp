@@ -19,8 +19,12 @@ struct HeldBrand {};
 using namespace neg_brand_erased_token_does_not_rebrand_types;
 
 int main() {
-    ::foundation::permissions::Permission<Region> erased = ::foundation::permissions::mint_singleton_root<Region>();
-    ::foundation::permissions::Permission<Region, HeldBrand> rebranded{std::move(erased)};
-    (void)rebranded;
+    ::foundation::permissions::with_singleton_root<Region>(
+        [](::foundation::permissions::ErasedPermission<Region>&& root) noexcept {
+            ::foundation::permissions::Permission<Region> erased = std::move(root);
+            ::foundation::permissions::Permission<Region, HeldBrand> rebranded{std::move(erased)};
+            (void)rebranded;
+            return ::foundation::permissions::ErasedPermission<Region>{std::move(erased)};
+        });
     return 0;
 }

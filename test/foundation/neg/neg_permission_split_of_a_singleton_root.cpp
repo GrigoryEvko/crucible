@@ -30,7 +30,11 @@ struct Right {
 using namespace neg_permission_split_of_a_singleton_root_types;
 
 int main() {
-    [[maybe_unused]] auto halves = ::foundation::permissions::mint_permission_split<Left, Right>(
-        ::foundation::permissions::mint_singleton_root<Whole>());
+    ::foundation::permissions::with_singleton_root<Whole>(
+        [](::foundation::permissions::ErasedPermission<Whole>&& root) noexcept {
+            [[maybe_unused]] auto halves =
+                ::foundation::permissions::mint_permission_split<Left, Right>(std::move(root));
+            return std::move(root);
+        });
     return 0;
 }

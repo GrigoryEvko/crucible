@@ -16,9 +16,9 @@
 // exclusive's.  foundation/Brand.h states the three facts a brand
 // rests on.  A spelling that names no brand is the erased identity
 // DefaultBrand, under which each token of one tag is one type.  So only a
-// root that is the one live root of its tag can be on it: mint_singleton_root
-// gives such a root, and a second live singleton root of one tag ends the
-// process.  A root of mint_permission_root keeps its brand, and no
+// root that is the one live root of its tag can be on it: with_singleton_root
+// lends such a root to a body, and a second live singleton root of one tag
+// ends the process.  A root of mint_permission_root keeps its brand, and no
 // conversion drops a brand.  A session hold keeps the brand of each token
 // that it takes (fixy/session/Flow.h).  The rule erased-brand
 // (utils/assay/guard/engines/tsast/erased_brand.py) counts each spelling on
@@ -886,12 +886,36 @@ template <typename Tag, typename Brand>
 template <typename Tag>
 using ErasedPermission = Permission<Tag>;
 
-// The root of a tag on the erased identity, which the singleton root
-// section below the class Permission defines.  It takes the live count of
-// the tag, so it is no constant expression.
-template <typename Tag, typename... Args>
-    requires SingletonRootArgs<Tag, Args...>
-[[nodiscard]] ErasedPermission<Tag> mint_singleton_root(Args const&...) noexcept;
+// True when the result of a body of a claim gives the root back: the root
+// alone, or a Record of a value and the root.  The call of the generic
+// lambda deduces the value from a Record of two whose last part is the root.
+// A concept has no specialization, so no unit calls a value a root.
+template <typename Given, typename Root>
+concept GivesSingletonRootBack = std::is_same_v<Given, Root> || requires(Given& given) {
+    []<typename Value>(::foundation::core::Record<Value, Root>&) noexcept {}(given);
+};
+
+// The body of a claim of the singleton root of Tag: it takes the root as an
+// rvalue, throws nothing, and gives the root back, alone or after its value
+// in a Record of two (the singleton root, below the class Permission).
+template <typename Body, typename Tag>
+concept SingletonRootBody =
+    std::is_nothrow_invocable_v<Body, ErasedPermission<Tag>&&>
+    && GivesSingletonRootBack<std::invoke_result_t<Body, ErasedPermission<Tag>&&>, ErasedPermission<Tag>>;
+
+// The claim of the root of a tag on the erased identity, for the call of a
+// body, which the singleton root section below the class Permission
+// defines.  It takes the live count of the tag, so it is no constant
+// expression.  The first form takes no context, and the second one takes a
+// context that admits the row of the tag.
+template <typename Tag, typename Body>
+    requires SingletonRootArgs<Tag> && SingletonRootBody<Body, Tag> && ::foundation::linear::HoldsNoLinearValue<Body>
+auto with_singleton_root(Body&& body) noexcept;
+
+template <typename Tag, typename Ctx, typename Body>
+    requires SingletonRootArgs<Tag, Ctx> && SingletonRootBody<Body, Tag>
+          && ::foundation::linear::HoldsNoLinearValue<Body>
+auto with_singleton_root(Ctx const& ctx, Body&& body) noexcept;
 
 template <typename L, typename R, typename... Args>
     requires PermissionSplitArgs<L, R, Args...>
@@ -965,9 +989,15 @@ private:
         requires ScopePermissionArgs<Tag, Brand>
     friend constexpr Permission<Tag, Brand> mint_scope_permission(scope_mint_key<Tag> const& key) noexcept;
 
-    template <typename Tag, typename... Args>
-        requires SingletonRootArgs<Tag, Args...>
-    friend ErasedPermission<Tag> mint_singleton_root(Args const&...) noexcept;
+    template <typename Tag, typename Body>
+        requires SingletonRootArgs<Tag> && SingletonRootBody<Body, Tag>
+              && ::foundation::linear::HoldsNoLinearValue<Body>
+    friend auto with_singleton_root(Body&& body) noexcept;
+
+    template <typename Tag, typename Ctx, typename Body>
+        requires SingletonRootArgs<Tag, Ctx> && SingletonRootBody<Body, Tag>
+              && ::foundation::linear::HoldsNoLinearValue<Body>
+    friend auto with_singleton_root(Ctx const& ctx, Body&& body) noexcept;
 
     template <typename L, typename R, typename... Args>
         requires PermissionSplitArgs<L, R, Args...>
@@ -1106,7 +1136,7 @@ public:
 // that runs two times gives two live roots of one brand (fact 2 of
 // foundation/Brand.h), and each root is sound while its holder does not
 // alias it.  Code that needs one type for each tag, before a root exists,
-// mints its root with mint_singleton_root below.
+// claims its root for the call of a body with with_singleton_root below.
 template <typename Tag, typename... Args, typename Brand>
     requires PermissionRootArgs<Tag, Args...>
 [[nodiscard]] constexpr Permission<Tag, ::foundation::brand::undeducible_brand_t<Brand>>
@@ -1156,13 +1186,15 @@ template <typename Tag, typename Brand>
 // DefaultBrand, under which each token of the tag is one type.  So the erased
 // identity is sound only for the one live root of its tag.
 //
-// mint_singleton_root gives that root.  It records the tag as taken in the
-// live count of the tag, and a second live singleton root of one tag ends the
-// process.  release_singleton_root consumes the root and clears the count, so
-// a later mint takes the tag again.  A token is an empty class with a trivial
-// destructor, so its end is no run-time event.  A holder that drops a
-// singleton root with no release keeps the tag taken, and the next singleton
-// mint of the tag ends the process.
+// with_singleton_root gives that root to a body, for the call of the body.
+// It records the tag as taken in the live count of the tag, and a second live
+// singleton root of one tag ends the process.  The body takes the root as an
+// rvalue and gives it back: its result is the root alone, or a Record of a
+// value and the root.  The door then ends the root, clears the count, and
+// gives the value.  The only token of the erased identity of a tag is the
+// root that the body holds, so a body cannot drop the root and still give a
+// root back, and a nested claim of the tag ends the process at its take.  So
+// no path of a caller leaves the tag taken.
 //
 // A split and a combine refuse a token on the erased identity (the mints
 // below).  The children of a split would be erased tokens of other tags, and
@@ -1199,9 +1231,9 @@ inline constexpr std::uint32_t singleton_slot_published = 2;
 // its singleton root lives.  A thread that claims a free slot writes the key
 // and then publishes the slot with release, so a reader that sees the slot
 // published with acquire sees the key.  Each thread can take and release a
-// live count, and mint_singleton_root and release_singleton_root are its only
-// writers.  The exchange of a take acquires what the last release released,
-// so a new holder sees each write of the last one.
+// live count, and the take and the end of a claim of with_singleton_root are
+// its only writers.  The exchange of a take acquires what the last release
+// released, so a new holder sees each write of the last one.
 struct SingletonRootRegistry {
     ::foundation::core::Atomic<std::uint32_t> states[singleton_root_slot_count]{};
     ::foundation::core::Atomic<std::uint64_t> type_ids[singleton_root_slot_count]{};
@@ -1280,7 +1312,10 @@ template <typename Tag>
 // static string (foundation/reflect/Anchor.h).
 template <typename Text>
 [[nodiscard]] consteval ::foundation::core::TextView static_text_view_(Text const& text) {
-    return ::foundation::core::mint_static_text(std::define_static_string(text), text.size());
+    // The static string ends with a zero, and a display string holds none
+    // before it, so the builtin gives the count of its characters.
+    return ::foundation::core::mint_static_text(std::define_static_string(text),
+                                                __builtin_strlen(std::define_static_string(text)));
 }
 
 // The name of the tag, for the report of a refused take or release.
@@ -1290,57 +1325,111 @@ inline constexpr ::foundation::core::TextView singleton_tag_name =
 
 [[noreturn]] CRUCIBLE_COLD inline void singleton_root_taken_abort_(::foundation::core::TextView tag) noexcept {
     ::foundation::core::fatal("LinearityViolation: a second live singleton root of the permission tag {} was "
-                              "minted.  The erased identity of the tag is one type, so two live roots would be two "
-                              "owners of one region.  Release the first root with release_singleton_root before "
-                              "the next mint, or keep the brand of mint_permission_root.",
+                              "claimed.  The erased identity of the tag is one type, so two live roots would be two "
+                              "owners of one region.  Give the root back from the body of the first claim before "
+                              "the next claim, or keep the brand of mint_permission_root.",
                               tag);
 }
 
-[[noreturn]] CRUCIBLE_COLD inline void singleton_root_free_abort_(::foundation::core::TextView tag) noexcept {
-    ::foundation::core::fatal("LinearityViolation: a token of the permission tag {} went to release_singleton_root, "
-                              "but no singleton root of the tag lives.  The token came from a door other than "
-                              "mint_singleton_root.  Give release_singleton_root only the root that "
-                              "mint_singleton_root gave.",
-                              tag);
-}
-
-}  // namespace detail
-
-// Takes the live count of the tag and gives its root on the erased
-// identity.  A second call while the first root lives ends the process.
-// The context rule is the rule of mint_permission_root.
-template <typename Tag, typename... Args>
-    requires SingletonRootArgs<Tag, Args...>
-[[nodiscard]] ErasedPermission<Tag> mint_singleton_root(Args const&...) noexcept {
-    constexpr detail::rows_facts facts =
-        sizeof...(Args) == 0 ? detail::rows_facts_of({^^Tag}) : detail::rows_facts_of({});
+// The rows of the tag of a claim with CtxCount contexts.  A tag with no row,
+// and an effectful tag with no context, are refused with the reason.
+template <typename Tag, std::size_t CtxCount>
+consteval void check_singleton_rows_() noexcept {
+    constexpr rows_facts facts = CtxCount == 0 ? rows_facts_of({^^Tag}) : rows_facts_of({});
     if constexpr (!facts.declared) {
-        static_assert(has_permission_row(^^Tag), "mint_singleton_root<Tag>: no effect row is declared for Tag, so "
+        static_assert(has_permission_row(^^Tag), "with_singleton_root<Tag>: no effect row is declared for Tag, so "
                                                  "nothing says which contexts may own its region.  Declare a "
                                                  "permission_row member on the tag.  A pure tag declares Row<> "
                                                  "explicitly.");
     } else if constexpr (!facts.empty) {
-        static_assert(!has_permission_row(^^Tag) || sizeof...(Args) == 1 || permission_row_empty(^^Tag),
-                      "mint_singleton_root<Tag>() without an ExecCtx is only valid for permission_row<Tag> == "
-                      "Row<>.  Mint an effectful tag with mint_singleton_root<Tag>(ctx) so Ctx admits the row.");
+        static_assert(!has_permission_row(^^Tag) || CtxCount == 1 || permission_row_empty(^^Tag),
+                      "with_singleton_root<Tag>(body) without an ExecCtx is only valid for permission_row<Tag> == "
+                      "Row<>.  Claim an effectful tag with with_singleton_root<Tag>(ctx, body) so Ctx admits the "
+                      "row.");
     }
-    // The check stands for fact 2 of foundation/Brand.h, because no type tells two runs of one site apart.
-    if (detail::singleton_live_of_<Tag>().exchange_acq_rel(true)) [[unlikely]] {
-        detail::singleton_root_taken_abort_(detail::singleton_tag_name<Tag>);
-    }
-    return ErasedPermission<Tag>{perm_mint_key{}};
 }
 
-// Consumes the singleton root of the tag and clears its live count.  A
-// token on the erased identity that no singleton mint gave ends the process.
+// Takes the live count of the tag.  A take while a claim of the tag lives
+// ends the process.
 template <typename Tag>
-    requires SingletonRootTag<Tag>
-void release_singleton_root(ErasedPermission<Tag>&& root) noexcept {
-    ::foundation::linear::drop(std::move(root));
-    if (!detail::singleton_live_of_<Tag>().exchange_acq_rel(false)) [[unlikely]] {
-        detail::singleton_root_free_abort_(detail::singleton_tag_name<Tag>);
+void take_singleton_root_() noexcept {
+    // The check stands for fact 2 of foundation/Brand.h, because no type tells two runs of one site apart.
+    if (singleton_live_of_<Tag>().exchange_acq_rel(true)) [[unlikely]] {
+        singleton_root_taken_abort_(singleton_tag_name<Tag>);
     }
 }
+
+// Calls the body with the root, ends the root that the body gives back, and
+// clears the live count of the tag.  It gives the value of the body, or
+// nothing for a body that gives the root alone.
+template <typename Tag, typename Body>
+auto run_singleton_claim_(Body&& body, ErasedPermission<Tag>&& root) noexcept {
+    using Given = std::invoke_result_t<Body, ErasedPermission<Tag>&&>;
+    if constexpr (std::is_same_v<Given, ErasedPermission<Tag>>) {
+        ::foundation::linear::drop(static_cast<Body&&>(body)(std::move(root)));
+        singleton_live_of_<Tag>().store_release(false);
+    } else {
+        auto [value, back] = static_cast<Body&&>(body)(std::move(root));
+        ::foundation::linear::drop(std::move(back));
+        singleton_live_of_<Tag>().store_release(false);
+        return std::move(value);
+    }
+}
+
+}  // namespace detail
+
+// Claims the singleton root of the tag for the call of body (the singleton
+// root).  The body takes the root as an rvalue and gives it back, alone or
+// after its value in a Record of two.  The door gives the value, or nothing
+// for a body that gives the root alone.  A claim of the tag while another
+// claim of it lives ends the process.  The context rule is the rule of
+// mint_permission_root: this form takes no context, so the row of the tag is
+// empty.
+template <typename Tag, typename Body>
+    requires SingletonRootArgs<Tag> && SingletonRootBody<Body, Tag> && ::foundation::linear::HoldsNoLinearValue<Body>
+auto with_singleton_root(Body&& body) noexcept {
+    detail::check_singleton_rows_<Tag, 0>();
+    detail::take_singleton_root_<Tag>();
+    return detail::run_singleton_claim_<Tag>(static_cast<Body&&>(body), ErasedPermission<Tag>{perm_mint_key{}});
+}
+
+// The claim of an effectful tag, under a context that admits the row of the
+// tag.
+template <typename Tag, typename Ctx, typename Body>
+    requires SingletonRootArgs<Tag, Ctx> && SingletonRootBody<Body, Tag>
+          && ::foundation::linear::HoldsNoLinearValue<Body>
+auto with_singleton_root(Ctx const& ctx, Body&& body) noexcept {
+    static_cast<void>(ctx);
+    detail::check_singleton_rows_<Tag, 1>();
+    detail::take_singleton_root_<Tag>();
+    return detail::run_singleton_claim_<Tag>(static_cast<Body&&>(body), ErasedPermission<Tag>{perm_mint_key{}});
+}
+
+// A body that holds a linear value by value binds to these overloads, so the
+// refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+template <typename Tag, typename Body>
+    requires SingletonRootArgs<Tag> && SingletonRootBody<Body, Tag> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+void with_singleton_root(Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <typename Tag, typename Ctx, typename Body>
+    requires SingletonRootArgs<Tag, Ctx> && SingletonRootBody<Body, Tag>
+              && (!::foundation::linear::HoldsNoLinearValue<Body>)
+void with_singleton_root(Ctx const& ctx, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A body that does not give the root back binds to these overloads, so the
+// refusal gives its reason.  A body that keeps the root, or drops it, would
+// leave the claim with no end.
+template <typename Tag, typename Body>
+    requires SingletonRootArgs<Tag> && std::is_nothrow_invocable_v<Body, ErasedPermission<Tag>&&>
+              && (!SingletonRootBody<Body, Tag>)
+void with_singleton_root(Body&& body) =
+    delete("the body of with_singleton_root gives the root back: return the root alone, or a Record of a value "
+           "and the root, so the door ends the claim");
+template <typename Tag, typename Ctx, typename Body>
+    requires SingletonRootArgs<Tag, Ctx> && std::is_nothrow_invocable_v<Body, ErasedPermission<Tag>&&>
+              && (!SingletonRootBody<Body, Tag>)
+void with_singleton_root(Ctx const& ctx, Body&& body) =
+    delete("the body of with_singleton_root gives the root back: return the root alone, or a Record of a value "
+           "and the root, so the door ends the claim");
 
 template <typename Tag, typename Brand, ::foundation::effects::IsExecCtx Ctx>
     requires CtxAdmitsPermission<Tag, Ctx>

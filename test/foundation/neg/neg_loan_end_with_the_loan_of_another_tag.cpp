@@ -36,10 +36,18 @@ using namespace neg_loan_end_with_the_loan_of_another_tag_types;
 int main() {
     namespace fp = ::foundation::permissions;
     // The two singleton roots share the erased identity, so only the tags
-    // differ.
-    auto [region_loan, region_lent] = fp::mint_read_loan(fp::mint_singleton_root<Region>());
-    auto [other_loan, other_lent] = fp::mint_read_loan(fp::mint_singleton_root<Other>());
-    auto token = fp::mint_permission_after_loan(std::move(region_lent), std::move(other_loan));
-    (void)token;
+    // differ.  The body of the inner claim lends each root, and ends the loan
+    // of one tag with the loan of the other.  The two bodies state their
+    // results, so the refused end is the one error.
+    using Roots = ::foundation::core::Record<fp::ErasedPermission<Region>, fp::ErasedPermission<Other>>;
+    fp::with_singleton_root<Region>([](fp::ErasedPermission<Region>&& region) noexcept -> fp::ErasedPermission<Region> {
+        return fp::with_singleton_root<Other>([&region](fp::ErasedPermission<Other>&& other) noexcept -> Roots {
+            auto [region_loan, region_lent] = fp::mint_read_loan(std::move(region));
+            auto [other_loan, other_lent] = fp::mint_read_loan(std::move(other));
+            static_cast<void>(fp::mint_permission_after_loan(std::move(region_lent), std::move(other_loan)));
+            return Roots{fp::mint_permission_after_loan(std::move(region_lent), std::move(region_loan)),
+                         fp::mint_permission_after_loan(std::move(other_lent), std::move(other_loan))};
+        });
+    });
     return 0;
 }

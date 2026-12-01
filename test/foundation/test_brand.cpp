@@ -151,11 +151,14 @@ concept LendsByMove = requires(P&& p) { perm::with_read_view(std::move(p), [](au
     using test_brand_singleton::ErasedRegion;
     auto branded = perm::mint_permission_root<ErasedRegion>();
     static_assert(sizeof(branded) == 1, "a brand costs no bytes");
-    auto erased = perm::mint_singleton_root<ErasedRegion>();
-    static_assert(brand::IsErased<decltype(erased)>);
-    static_assert(!std::is_constructible_v<decltype(branded), decltype(erased)&&>, "no brand from the erased spelling");
-    static_assert(!std::is_constructible_v<decltype(erased), decltype(branded)&&>, "no erasure of a branded root");
-    perm::release_singleton_root(std::move(erased));
+    using Branded = decltype(branded);
+    perm::with_singleton_root<ErasedRegion>([](perm::ErasedPermission<ErasedRegion>&& erased) noexcept {
+        using Erased = std::remove_cvref_t<decltype(erased)>;
+        static_assert(brand::IsErased<Erased>);
+        static_assert(!std::is_constructible_v<Branded, Erased&&>, "no brand from the erased spelling");
+        static_assert(!std::is_constructible_v<Erased, Branded&&>, "no erasure of a branded root");
+        return std::move(erased);
+    });
     ::foundation::linear::drop(std::move(branded));
     return 0;
 }

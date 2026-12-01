@@ -22,7 +22,9 @@ struct Wire {};
 struct Region {
     using permission_row = foundation::effects::Row<>;
 };
-[[nodiscard]] inline auto mint_region_root() noexcept { return fp::mint_singleton_root<Region>(); }
+// A root of the erased identity of the tag.  The fixture never links, so the
+// function needs no body, and the refusal of the session is the one error.
+[[nodiscard]] fp::ErasedPermission<Region> mint_region_root() noexcept;
 using Message = s::Transferable<int, Region, foundation::brand::brand_of_t<decltype(mint_region_root())>>;
 using Sends = s::Send<Message, s::End>;
 [[nodiscard]] inline ::fixy::Option<Message> put_message(Wire&, Message&& message) noexcept {

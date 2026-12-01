@@ -64,7 +64,7 @@
 //       - EndpointClaim::take of foundation/ChannelBinding.h
 //       - expect_writer_ of fixy/session/VigilModeCell.h and of
 //         foundation/core/Atomic.h
-//       - the live root of a tag in mint_singleton_root of
+//       - the live root of a tag in with_singleton_root of
 //         foundation/permissions/Permission.h
 //       - the dispatch window of fixy/concurrent/Dispatch.h
 //       - is_lease_of of foundation/permissions/SharedPermission.h

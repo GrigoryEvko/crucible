@@ -308,18 +308,22 @@ template <class Tag, int MaxLinks, ::foundation::effects::IsExecCtx Ctx>
                                          "the bytes of the map, rounded up to whole pages, do not fit in size_t"));
     // The mapping is on the erased identity of its tag, because a facade
     // names the type of its mapping member before the root exists.  So the
-    // root is the singleton root of the tag.  The map door only reads it,
-    // and the root goes back right after the map, so two loads of one facade
-    // at one time end the process.  Nothing discards the pages of the
-    // mapping, and it has no pool, so no door asks for the root later.
-    ::foundation::permissions::ErasedPermission<bpf_map_region<Tag>> owner =
-        ::foundation::permissions::mint_singleton_root<bpf_map_region<Tag>>();
-    // The map door refuses a negative descriptor with ebadf.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: libbpf opened the descriptor of the BPF map, and the map door maps it")
-    ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno> mapped = ReadOnlyMapping<Tag>::map_foreign_region(
-        ctx, owner, ::fixy::mmap::ForeignDescriptor{map_descriptor.value()}, length, ::fixy::fs::FileOffset{0});
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-    ::foundation::permissions::release_singleton_root(std::move(owner));
+    // root is the singleton root of the tag, claimed for the call of the map.
+    // The map door only reads it, and the body gives it back right after the
+    // map, so two loads of one facade at one time end the process.  Nothing
+    // discards the pages of the mapping, and it has no pool, so no door asks
+    // for the root later.
+    using Owner = ::foundation::permissions::ErasedPermission<bpf_map_region<Tag>>;
+    auto const map_with = [&ctx, &map_descriptor, length](Owner&& owner) noexcept {
+        // The map door refuses a negative descriptor with ebadf.
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: libbpf opened the descriptor of the BPF map, and the map door maps it")
+        ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno> map = ReadOnlyMapping<Tag>::map_foreign_region(
+            ctx, owner, ::fixy::mmap::ForeignDescriptor{map_descriptor.value()}, length, ::fixy::fs::FileOffset{0});
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+        return ::foundation::core::Record{std::move(map), std::move(owner)};
+    };
+    ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno> mapped =
+        ::foundation::permissions::with_singleton_root<bpf_map_region<Tag>>(map_with);
     for (::foundation::os::Errno const error : mapped.err()) {
         report_unavailable(facade, map_name.text,
                            "mmap failed (apply CAP_BPF; BPF_F_MMAPABLE needs CAP_BPF or kernel 5.5 or later)",

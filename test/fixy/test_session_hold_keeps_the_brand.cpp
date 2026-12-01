@@ -1,11 +1,9 @@
 // A session hold keeps the brand of each token that it takes, so a token that
 // leaves the hold is the token that entered it.  The token of a root of
 // mint_permission_root leaves with the brand of its root.  A singleton root
-// leaves on the erased identity as the same root, so its release clears the
-// live count of its tag, and the next singleton mint of the tag takes the tag
-// again.  The fixtures neg_sess_hold_token_is_no_singleton_root and
-// neg_sess_received_token_is_no_singleton_root refuse the release of a token
-// of a brand that comes out of a hold or out of a session.
+// leaves on the erased identity as the same root, so the body of its claim
+// gives it back, the end of the claim clears the live count of its tag, and
+// the next claim of the tag takes the tag again.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -60,13 +58,17 @@ void roots_through_a_hold() {
     ::foundation::linear::drop(std::move(other_token));
 }
 
+// The body of a claim gives the root through a hold, and the root comes out
+// of the hold on the erased identity, so the body gives it back.  The next
+// claim of the tag succeeds.
 void singleton_root_through_a_hold() {
-    auto hold = sess::mint_permission_hold(fp::mint_singleton_root<Region>());
-    auto [root] = std::move(hold).into_permissions();
-    static_assert(::foundation::brand::IsErased<decltype(root)>, "a singleton root stays on the erased identity");
-    fp::release_singleton_root(std::move(root));
-    auto again = fp::mint_singleton_root<Region>();
-    fp::release_singleton_root(std::move(again));
+    fp::with_singleton_root<Region>([](fp::ErasedPermission<Region>&& claimed) noexcept {
+        auto hold = sess::mint_permission_hold(std::move(claimed));
+        auto [root] = std::move(hold).into_permissions();
+        static_assert(::foundation::brand::IsErased<decltype(root)>, "a singleton root stays on the erased identity");
+        return std::move(root);
+    });
+    fp::with_singleton_root<Region>([](fp::ErasedPermission<Region>&& again) noexcept { return std::move(again); });
 }
 
 }  // namespace

@@ -122,14 +122,16 @@ void test_door_lends_the_view_of_the_source_brand(::fixy::TestRunnerCtx const& t
     auto [branded, back] = with_read_view(std::move(perm), [](auto const& view) noexcept {
         return std::is_same_v<std::remove_cvref_t<decltype(view)>, ReadView<ConfigData, Brand>>;
     });
-    auto [erased, erased_back] =
-        with_read_view(mint_singleton_root<test_read_view_singleton::ErasedData>(), [](auto const& view) noexcept {
+    using test_read_view_singleton::ErasedData;
+    bool const erased = with_singleton_root<ErasedData>([](ErasedPermission<ErasedData>&& root) noexcept {
+        auto [is_erased, erased_back] = with_read_view(std::move(root), [](auto const& view) noexcept {
             return ::foundation::brand::IsErased<std::remove_cvref_t<decltype(view)>>;
         });
+        return ::foundation::core::Record{is_erased, std::move(erased_back)};
+    });
     CRUCIBLE_TEST_ASSERT(test, branded);
     CRUCIBLE_TEST_ASSERT(test, erased);
     ::foundation::linear::drop(std::move(back));
-    release_singleton_root(std::move(erased_back));
 }
 
 namespace fork_tags {

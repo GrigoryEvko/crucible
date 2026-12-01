@@ -1,12 +1,14 @@
 // The singleton root of a permission tag: the one live root of the tag on
-// the erased identity.  A release clears the live count of the tag, so a
-// later mint takes the tag again.  The count of one tag says nothing about
-// another tag.  A second live singleton root of one tag ends the process,
-// and that mint runs in a child process through expect_dies of the Check
-// family.
+// the erased identity, which with_singleton_root lends to a body for its
+// call.  The body gives the root back, and the end of the claim clears the
+// live count of the tag, so a later claim takes the tag again.  The count of
+// one tag says nothing about another tag.  A claim of a tag inside a claim of
+// the same tag ends the process, and that claim runs in a child process
+// through expect_dies of the Check family.
 
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
@@ -46,65 +48,77 @@ struct InternalRegion {
 };
 static_assert(fp::SingletonRootTag<Region> && !fp::SingletonRootTag<InternalRegion>);
 
-// The root is on the erased identity of its tag, and a release clears the
-// count, so the next mint of the tag succeeds.
-void release_clears_the_count() {
-    auto first = fp::mint_singleton_root<Region>();
-    static_assert(::foundation::brand::IsErased<decltype(first)>);
-    static_assert(fp::IsPermissionFor<decltype(first), Region>);
-    fp::release_singleton_root(std::move(first));
-    auto second = fp::mint_singleton_root<Region>();
-    fp::release_singleton_root(std::move(second));
+// The root is on the erased identity of its tag.  The end of a claim clears
+// the count, so the next claim of the tag succeeds.
+void a_claim_ends_with_its_body() {
+    fp::with_singleton_root<Region>([](fp::ErasedPermission<Region>&& root) noexcept {
+        static_assert(::foundation::brand::IsErased<std::remove_cvref_t<decltype(root)>>);
+        static_assert(fp::IsPermissionFor<std::remove_cvref_t<decltype(root)>, Region>);
+        return std::move(root);
+    });
+    fp::with_singleton_root<Region>([](fp::ErasedPermission<Region>&& root) noexcept { return std::move(root); });
 }
 
-// Each tag has its own count, so a live root of one tag does not stop the
-// mint of another.
+// A body that gives a value gives it beside the root, and the door gives the
+// value.
+void a_claim_gives_the_value_of_its_body(::fixy::TestRunnerCtx const& test) {
+    int const value = fp::with_singleton_root<Region>(
+        [](fp::ErasedPermission<Region>&& root) noexcept { return ::foundation::core::Record{42, std::move(root)}; });
+    CRUCIBLE_TEST_ASSERT(test, value == 42);
+}
+
+// Each tag has its own count, so a live claim of one tag does not stop the
+// claim of another.
 void tags_count_apart() {
-    auto region = fp::mint_singleton_root<Region>();
-    auto other = fp::mint_singleton_root<Other>();
-    fp::release_singleton_root(std::move(other));
-    fp::release_singleton_root(std::move(region));
+    fp::with_singleton_root<Region>([](fp::ErasedPermission<Region>&& region) noexcept {
+        fp::with_singleton_root<Other>([](fp::ErasedPermission<Other>&& other) noexcept { return std::move(other); });
+        return std::move(region);
+    });
 }
 
-// An effectful tag mints its singleton root under a context that admits its
+// An effectful tag claims its singleton root under a context that admits its
 // row, as the plain root mint does.
 void ctx_admits_the_row(::fixy::TestRunnerCtx const& ctx) {
-    auto io = fp::mint_singleton_root<IoRegion>(ctx);
-    fp::release_singleton_root(std::move(io));
+    fp::with_singleton_root<IoRegion>(ctx,
+                                      [](fp::ErasedPermission<IoRegion>&& root) noexcept { return std::move(root); });
 }
 
 // A plain root of the tag does not take the count, so it lives beside the
 // singleton root, on a brand of its own.
 void plain_root_keeps_its_brand() {
     auto plain = fp::mint_permission_root<Region>();
-    auto single = fp::mint_singleton_root<Region>();
-    static_assert(!std::is_same_v<decltype(plain), decltype(single)>);
-    fp::release_singleton_root(std::move(single));
+    using Plain = decltype(plain);
+    fp::with_singleton_root<Region>([](fp::ErasedPermission<Region>&& single) noexcept {
+        static_assert(!std::is_same_v<Plain, std::remove_cvref_t<decltype(single)>>);
+        return std::move(single);
+    });
     ::foundation::linear::drop(std::move(plain));
 }
 
-void mint_two_live_roots() {
-    auto first = fp::mint_singleton_root<Region>();
-    auto second = fp::mint_singleton_root<Region>();
-    fp::release_singleton_root(std::move(second));
-    fp::release_singleton_root(std::move(first));
+void claim_inside_a_claim_of_one_tag() {
+    fp::with_singleton_root<Region>([](fp::ErasedPermission<Region>&& first) noexcept {
+        fp::with_singleton_root<Region>(
+            [](fp::ErasedPermission<Region>&& second) noexcept { return std::move(second); });
+        return std::move(first);
+    });
 }
 
 }  // namespace
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    release_clears_the_count();
+    a_claim_ends_with_its_body();
+    a_claim_gives_the_value_of_its_body(test);
     tags_count_apart();
     ctx_admits_the_row(test);
     plain_root_keeps_its_brand();
 
     ::fixy::check::expect_dies(
-        test, mint_two_live_roots,
+        test, claim_inside_a_claim_of_one_tag,
         ::foundation::core::TextView{"LinearityViolation: a second live singleton root of the permission tag"});
-    // The count stays clear in this process, because the second mint ran in
+    // The count stays clear in this process, because the second claim ran in
     // the child.
-    release_clears_the_count();
+    a_claim_ends_with_its_body();
     ::fixy::check::pass(test, "test_singleton_root: OK\n");
     return 0;
 }

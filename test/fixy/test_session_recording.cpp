@@ -416,7 +416,7 @@ int check_fresh_brand_recording() {
     using Message = s::Transferable<int, RecordedRegion, Brand>;
     // The singleton root of a tag has the erased brand, and its type has a
     // stable id.
-    using SingletonToken = decltype(::foundation::permissions::mint_singleton_root<RecordedRegion>());
+    using SingletonToken = ::foundation::permissions::ErasedPermission<RecordedRegion>;
     using ErasedMessage = s::Transferable<int, RecordedRegion, ::foundation::brand::brand_of_t<SingletonToken>>;
     static_assert(!::foundation::reflect::HasStableIdentity<Message>,
                   "the brand of a root site is a closure, which has no stable id");
@@ -477,7 +477,7 @@ int check_fresh_brand_share() {
         ::foundation::brand::brand_of_t<decltype(::foundation::permissions::mint_permission_root<RecordedRegion>())>;
     using Share = s::SharedReader<RecordedRegion, Brand>;
     // The singleton root of a tag has the erased brand.
-    using SingletonToken = decltype(::foundation::permissions::mint_singleton_root<RecordedRegion>());
+    using SingletonToken = ::foundation::permissions::ErasedPermission<RecordedRegion>;
     using ErasedShare = s::SharedReader<RecordedRegion, ::foundation::brand::brand_of_t<SingletonToken>>;
     using Carried = s::Send<Share, s::End>;
     using ErasedCarried = s::Send<ErasedShare, s::End>;

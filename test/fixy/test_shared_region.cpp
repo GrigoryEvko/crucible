@@ -279,15 +279,17 @@ void test_the_erased_brand_reads_its_region(TestRunnerCtx const& test) {
     BgCtx ctx{eff::testing::bg()};
 
     using test_shared_region_singleton::ErasedCache;
-    ::fixy::SharedRegion<std::uint64_t, ErasedCache> shared{::fixy::OwnedRegion<std::uint64_t, ErasedCache>::adopt(
-        test_alloc(), arena, std::size_t{2}, perm::mint_singleton_root<ErasedCache>())};
-    {
-        auto read = shared.read(ctx).expect("an idle region lends a read");
-        static_assert(::foundation::brand::IsErased<decltype(read)>);
-        CRUCIBLE_TEST_ASSERT(test, read.size() == 2 && read_at(read, 1) == 0);
-    }
-    auto owned = shared.try_upgrade(ctx).expect("no share is out, so the upgrade gives the region");
-    perm::release_singleton_root(std::move(owned).release());
+    perm::with_singleton_root<ErasedCache>([&](perm::ErasedPermission<ErasedCache>&& root) noexcept {
+        ::fixy::SharedRegion<std::uint64_t, ErasedCache> shared{::fixy::OwnedRegion<std::uint64_t, ErasedCache>::adopt(
+            test_alloc(), arena, std::size_t{2}, std::move(root))};
+        {
+            auto read = shared.read(ctx).expect("an idle region lends a read");
+            static_assert(::foundation::brand::IsErased<decltype(read)>);
+            CRUCIBLE_TEST_ASSERT(test, read.size() == 2 && read_at(read, 1) == 0);
+        }
+        auto owned = shared.try_upgrade(ctx).expect("no share is out, so the upgrade gives the region");
+        return std::move(owned).release();
+    });
 }
 
 // A brand names a mint site, so two regions built by one statement are

@@ -1708,7 +1708,7 @@ foundation_neg_compile_test(neg_brand_root_mint_address
 # Erasure runs one way.
 foundation_neg_compile_test(neg_brand_erased_token_does_not_rebrand
   "no matching function for call to .foundation::permissions::Permission<neg_brand_erased_token_does_not_rebrand_types::Region, neg_brand_erased_token_does_not_rebrand_types::HeldBrand>::Permission\\("
-  "no known conversion for argument 1 from .std::remove_reference<foundation::permissions::Permission<neg_brand_erased_token_does_not_rebrand_types::Region>&>::type.")
+  "no known conversion for argument 1 from .std::remove_reference<foundation::permissions::Permission<neg_brand_erased_token_does_not_rebrand_types::Region(, foundation::brand::DefaultBrand)?>&>::type.")
 
 # ── The row relation is closed ───────────────────────────────────────
 
@@ -1814,20 +1814,26 @@ foundation_neg_compile_test(neg_permission_root_ctx_refuses_federated_peer
 
 # ── The singleton root ───────────────────────────────────────────────
 #
-# The singleton root mint refuses a federation peer tag and a context that
-# does not admit the row of the tag, as the plain root mint does.  Only a
-# singleton root goes back through release_singleton_root, so no door takes a
-# plain branded root to the erased identity.  A split and a combine refuse a
-# token on the erased identity.
+# The claim of a singleton root refuses a federation peer tag and a context
+# that does not admit the row of the tag, as the plain root mint does.  The
+# body of a claim gives the root of its own tag back, so the door ends the
+# claim on each path.  A split and a combine refuse a token on the erased
+# identity.
 foundation_neg_compile_test(neg_singleton_root_refuses_federated_peer
-  "no matching function for call to .mint_singleton_root<foundation::permissions::tag::FederatedPeer<\\{anonymous\\}::PeerOrg> >\\(\\)."
+  "no matching function for call to .with_singleton_root<\\{anonymous\\}::Peer>\\("
   "required for the satisfaction of .RootMintableTag<Tag>. \\[with Tag = foundation::permissions::tag::FederatedPeer<<unnamed>::PeerOrg>\\]")
 foundation_neg_compile_test(neg_singleton_root_outside_the_ctx_row
-  "no matching function for call to .mint_singleton_root<neg_singleton_root_outside_the_ctx_row_types::IoRegion>\\(\\{anonymous\\}::BgOnlyCtx&\\)."
+  "no matching function for call to .with_singleton_root<neg_singleton_root_outside_the_ctx_row_types::IoRegion>\\(\\{anonymous\\}::BgOnlyCtx&, "
   "required for the satisfaction of .PermissionRootArgs<Tag, Args \\.\\.\\.>. \\[with Tag = neg_singleton_root_outside_the_ctx_row_types::IoRegion. Args = \\{foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\}\\]")
-foundation_neg_compile_test(neg_singleton_release_of_a_branded_root
-  "no matching function for call to .release_singleton_root\\(foundation::permissions::Permission<\\{anonymous\\}::Region, foundation::permissions::<lambda\\(\\)> >\\)."
-  "mismatched types .foundation::brand::DefaultBrand. and .foundation::permissions::<lambda\\(\\)>.")
+foundation_neg_compile_test(neg_singleton_root_body_gives_no_root_back
+  "use of deleted function"
+  "the body of with_singleton_root gives the root back")
+foundation_neg_compile_test(neg_singleton_root_body_gives_a_root_of_another_tag
+  "use of deleted function"
+  "the body of with_singleton_root gives the root back")
+foundation_neg_compile_test(neg_singleton_root_body_holds_a_linear_value
+  "use of deleted function"
+  "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_permission_split_of_a_singleton_root
   "static assertion failed: mint_permission_split<L, R>: the parent is on the erased identity DefaultBrand"
   "the expression .!\\(is_same_v<B, foundation::brand::DefaultBrand>\\) \\[with B = foundation::brand::DefaultBrand\\]. evaluated to .false.")

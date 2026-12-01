@@ -27,7 +27,10 @@ using Anonymous = fixy::atom::mmap::with_share<fixy::mmap::share::Anonymous>;
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
-    [[maybe_unused]] auto refused = fixy::mmap::mint_locked_mmap_anon<WriteAnon, Anonymous>(
-        ctx, eff::testing::test().alloc, perm::mint_singleton_root<MappedRegion>(), foundation::core::ByteCount{4096});
+    perm::with_singleton_root<MappedRegion>(ctx, [&ctx](perm::ErasedPermission<MappedRegion>&& root) noexcept {
+        [[maybe_unused]] auto refused = fixy::mmap::mint_locked_mmap_anon<WriteAnon, Anonymous>(
+            ctx, eff::testing::test().alloc, std::move(root), foundation::core::ByteCount{4096});
+        return std::move(root);
+    });
     return 0;
 }

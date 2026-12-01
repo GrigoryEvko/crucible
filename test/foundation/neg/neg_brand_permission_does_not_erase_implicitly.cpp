@@ -25,7 +25,7 @@ int main() {
     using neg_brand_permission_does_not_erase_implicitly::Region;
     auto branded = fp::mint_permission_root<Region>();
     // The erased token of the tag, the type of its singleton root.
-    using Erased = decltype(fp::mint_singleton_root<Region>());
+    using Erased = fp::ErasedPermission<Region>;
     Erased erased = std::move(branded);
     ::foundation::linear::drop(std::move(erased));
     return 0;

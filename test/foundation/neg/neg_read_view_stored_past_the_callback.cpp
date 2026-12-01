@@ -27,9 +27,11 @@ using neg_read_view_stored_past_the_callback_types::Region;
 
 int main() {
     std::optional<::foundation::permissions::ReadView<Region>> kept;
-    auto back = ::foundation::permissions::with_read_view(
-        ::foundation::permissions::mint_singleton_root<Region>(),
-        [&kept](::foundation::permissions::ReadView<Region> const& view) noexcept { kept.emplace(view); });
-    (void)back;
+    ::foundation::permissions::with_singleton_root<Region>(
+        [&kept](::foundation::permissions::ErasedPermission<Region>&& root) noexcept {
+            return ::foundation::permissions::with_read_view(
+                std::move(root),
+                [&kept](::foundation::permissions::ReadView<Region> const& view) noexcept { kept.emplace(view); });
+        });
     return 0;
 }

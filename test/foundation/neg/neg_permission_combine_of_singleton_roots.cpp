@@ -30,8 +30,12 @@ struct Right {
 using namespace neg_permission_combine_of_singleton_roots_types;
 
 int main() {
-    [[maybe_unused]] auto whole = ::foundation::permissions::mint_permission_combine<Whole>(
-        ::foundation::permissions::mint_singleton_root<Left>(),
-        ::foundation::permissions::mint_singleton_root<Right>());
+    namespace fp = ::foundation::permissions;
+    fp::with_singleton_root<Left>([](fp::ErasedPermission<Left>&& left) noexcept {
+        return fp::with_singleton_root<Right>([&left](fp::ErasedPermission<Right>&& right) noexcept {
+            [[maybe_unused]] auto whole = fp::mint_permission_combine<Whole>(std::move(left), std::move(right));
+            return ::foundation::core::Record{std::move(left), std::move(right)};
+        });
+    });
     return 0;
 }

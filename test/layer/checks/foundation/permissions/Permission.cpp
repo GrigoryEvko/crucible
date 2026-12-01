@@ -367,15 +367,36 @@ static_assert(token_is_sound<seplog_test_tag, brand_a>(), "a branded token keeps
 // The singleton root is the token of its tag on the erased identity, and no
 // branded root converts to it.  A federation peer tag has no singleton root,
 // and neither has a tag with no stable identity, which the registry of the
-// live counts cannot key.  neg_singleton_release_of_a_branded_root shows that
-// the release takes no branded root.
+// live counts cannot key.
 [[nodiscard]] consteval bool singleton_root_is_erased() noexcept {
     struct local_tag {};
-    using Root = decltype(mint_singleton_root<seplog_test_tag>());
-    return std::is_same_v<Root, ErasedPermission<seplog_test_tag>>
+    using Root = ErasedPermission<seplog_test_tag>;
+    return ::foundation::brand::IsErased<Root>
         && !std::is_constructible_v<Root, decltype(mint_permission_root<seplog_test_tag>())&&>
         && SingletonRootTag<seplog_test_tag> && !SingletonRootTag<seplog_peer_tag> && !SingletonRootTag<local_tag>;
 }
+
+// A body of a claim takes the root as an rvalue and gives it back, alone or
+// after its value in a Record of two.  The door refuses a body that gives no
+// root back and a body that gives a root of another tag.  The function has no
+// body: the checks below name it only in a type.
+[[nodiscard]] ErasedPermission<seplog_peer_tag> peer_root_of_no_claim() noexcept;
+template <class Body>
+constexpr bool claims_with = requires(Body body) { with_singleton_root<seplog_test_tag>(static_cast<Body&&>(body)); };
+using GivesRoot = decltype([](ErasedPermission<seplog_test_tag>&& root) noexcept { return std::move(root); });
+using GivesValueAndRoot = decltype([](ErasedPermission<seplog_test_tag>&& root) noexcept {
+    return ::foundation::core::Record{1, std::move(root)};
+});
+using GivesValue = decltype([](ErasedPermission<seplog_test_tag>&& root) noexcept {
+    ::foundation::linear::drop(std::move(root));
+    return 1;
+});
+using GivesOtherRoot = decltype([](ErasedPermission<seplog_test_tag>&& root) noexcept {
+    ::foundation::linear::drop(std::move(root));
+    return peer_root_of_no_claim();
+});
+static_assert(claims_with<GivesRoot> && claims_with<GivesValueAndRoot>);
+static_assert(!claims_with<GivesValue> && !claims_with<GivesOtherRoot>);
 
 }  // namespace detail::seplog_roster
 

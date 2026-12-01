@@ -1,9 +1,11 @@
-// The singleton root mint takes the context rule of the plain root mint.
-// The row of the tag names IO, and the context admits no IO, so the context
-// does not own the region of the tag, and the mint refuses it.
+// The claim of a singleton root takes the context rule of the plain root
+// mint.  The row of the tag names IO, and the context admits no IO, so the
+// context does not own the region of the tag, and the claim refuses it.
 
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
+
+#include <utility>
 
 namespace eff = ::foundation::effects;
 
@@ -22,6 +24,7 @@ using BgOnlyCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
 int main() {
     BgOnlyCtx ctx{eff::testing::bg()};
-    [[maybe_unused]] auto token = ::foundation::permissions::mint_singleton_root<IoRegion>(ctx);
+    ::foundation::permissions::with_singleton_root<IoRegion>(
+        ctx, [](::foundation::permissions::ErasedPermission<IoRegion>&& token) noexcept { return std::move(token); });
     return 0;
 }

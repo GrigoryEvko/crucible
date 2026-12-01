@@ -45,12 +45,13 @@ using RegionToken = fp::Permission<RegionTag>;
 using PureOverPermission = fe::Computation<fe::Row<>, RegionToken>;
 
 int main() {
-    RegionToken token = fp::mint_singleton_root<RegionTag>();
-    PureOverPermission pure = PureOverPermission::mint_computation(std::move(token));
+    fp::with_singleton_root<RegionTag>([](RegionToken&& token) noexcept -> RegionToken {
+        PureOverPermission pure = PureOverPermission::mint_computation(std::move(token));
 
-    // The load-bearing line: must fail to compile.  A pure-typed carrier
-    // must not hand out the region authority it is carrying.
-    auto escaped = pure.extract();
-    (void)escaped;
+        // The load-bearing line: must fail to compile.  A pure-typed carrier
+        // must not hand out the region authority it is carrying.
+        auto escaped = pure.extract();
+        return escaped;
+    });
     return 0;
 }
