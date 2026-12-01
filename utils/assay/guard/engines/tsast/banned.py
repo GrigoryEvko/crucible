@@ -16,9 +16,10 @@ Seven kinds
                     C++ file stream or file buffer (`FILE_STREAMS`), with or
                     without a namespace before it.  It also reads each
                     `#include <fstream>`.  A member name does not count.
-    process-start   CLAUDE.md section IX bans a raw process start in
-                    production code, because the child holds no Permission and
-                    no effect row.  The kind reads each reference to a C
+    process-start   CLAUDE.md, "New code uses the base", bans a raw process
+                    start in production code: outside the base no line calls
+                    the C library, and only the door files include a system
+                    header.  The child holds no Permission and no effect row.  The kind reads each reference to a C
                     library function that makes a process, replaces its image
                     or reaps a child.  Examples are `fork`, `clone`, the exec
                     family, `posix_spawn`, `system`, `popen` and the wait
@@ -390,8 +391,8 @@ RESERVE_MESSAGE = (
     "std::inplace_vector, a sized constructor, or arena storage"
 )
 START_MESSAGE = (
-    "`{entity}` starts a raw process, which CLAUDE.md section IX bans in production code.  The child "
-    "holds no Permission and no effect row.  Use std::jthread with permission_fork"
+    "`{entity}` starts a raw process, which CLAUDE.md, 'New code uses the base', bans in production code.  The "
+    "child holds no Permission and no effect row.  Start a thread through mint_permission_fork or the pipeline mints"
 )
 STREAM_MESSAGE = (
     "`{entity}` uses a C++ file stream in a runtime directory, which opens a file only through a fixy "
