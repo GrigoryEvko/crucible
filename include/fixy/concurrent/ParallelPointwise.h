@@ -18,8 +18,9 @@
 // Split
 //   Shard s writes the positions [start(s), start(s + 1)) of the first axis
 //   of out, by the cut of mint_split (fixy::detail::shard_start), and it
-//   reads the same positions of each input.  out is a unique view, so no two
-//   indexes of out name one element, and no two shards write one element.
+//   reads the same positions of each input.  The form reborrows out, and
+//   split_at of foundation/core/Strided.h cuts the lent view into the unique
+//   rows of each shard, so no two shards write one element by their types.
 //   Each shard runs the body of write_pointwise over its positions.  The
 //   walk computes each element alone from the input elements at its index
 //   (the lanes of Pointwise.h), so the cut changes no bit.  A first axis of
@@ -36,7 +37,8 @@
 //   of zero, a view with no element and a first axis of one position do not
 //   split either.  The shards write out through the rows that a region lends
 //   them, so the compare of the inputs of mint_parallel_for sees the region
-//   and not out, and this plan is the proof of out (PointwiseRows).
+//   and not out, and this plan is the proof of the reads of the shards
+//   (PointwiseRows).
 //
 // Threads
 //   The coupling and the count of shards pass to mint_parallel_for of
@@ -92,33 +94,55 @@ read_only_(::foundation::core::StridedView<T, Rank> const& view) noexcept {
     return ::foundation::core::StridedView<T const, Rank>{view};
 }
 
-// The rows of out of one shard on the first axis: the writer of the elements
-// of the positions of the shard, or no rows for a shard with no position.
+// The rows of out of one shard on the first axis: the unique view of the
+// positions of the shard, or no rows for a shard with no position.
 //
 // The class states sendable{} (foundation/Transfer.h), so a region of rows
 // enters mint_parallel_for with compared inputs (design note 6 of
-// fixy/concurrent/Spawn.h).  The proof is of the one maker of the rows, the
-// body of the walk:
-//   - out is a unique view, and the rows of two shards hold different
-//     positions of its first axis, so no two rows share an element.
-//   - The body takes the plan of the walk over the whole views before it makes
-//     a row, and an input that can name an element of out at a different index
-//     stays on the calling thread.  So a shard reads no element that another
-//     shard writes.
-template <class T, std::size_t Rank>
+// fixy/concurrent/Spawn.h).  The writes are a fact of the type: the rows are
+// a StridedViewMut, the one writer of its elements, and split_rows_by_shards_
+// cuts the rows of each shard out of one unique view of out with split_at of
+// foundation/core/Strided.h, so no two rows share an element.  The proof of
+// the reads is of the one maker of the rows, the body of the walk: it takes
+// the plan of the walk over the whole views before it cuts the rows, and an
+// input that can name an element of out at a different index stays on the
+// calling thread.  So a shard reads no element that another shard writes.
+template <class T, std::size_t Rank, class Brand>
 class[[= ::foundation::transfer::sendable{}]] PointwiseRows final {
-    using View = ::foundation::core::StridedView<T, Rank>;
+    using Rows = ::foundation::core::StridedViewMut<T, Rank, Brand>;
 
-    ::foundation::core::Option<View> rows_{::foundation::core::none};
+    ::foundation::core::Option<Rows> rows_{::foundation::core::none};
 
 public:
     // Puts the rows of a shard into an object that holds none.
-    void hold(View rows) noexcept { rows_ = ::foundation::core::Option<View>::some(std::move(rows)); }
+    void hold(Rows&& rows) noexcept { rows_ = ::foundation::core::Option<Rows>::some(std::move(rows)); }
 
     // Gives the rows, or no value for a shard with no position.  The object
     // holds no rows after the call.
-    [[nodiscard]] ::foundation::core::Option<View> take() noexcept { return rows_.take(); }
+    [[nodiscard]] ::foundation::core::Option<Rows> take() noexcept { return rows_.take(); }
 };
+
+// Gives the elements of parts the rows of out at the cut of the shards: part
+// s holds the positions [start(s), start(s + 1)) of the first axis of out, by
+// the cut of mint_split (fixy::detail::shard_start), and a part of no position
+// holds no rows.  Complexity: O(Shards * rank).
+template <std::size_t Shards, class T, std::size_t Rank, class Brand, class PartsBrand>
+void split_rows_by_shards_(::foundation::core::ViewMut<PointwiseRows<T, Rank, Brand>, PartsBrand, Shards> parts,
+                           ::foundation::core::StridedViewMut<T, Rank, Brand> out) noexcept {
+    ::foundation::core::Index<Rank> const first_axis{::foundation::core::index<0>()};
+    std::size_t const positions = out.size(first_axis);
+    std::size_t begin = 0;
+    std::size_t shard = 0;
+    for (PointwiseRows<T, Rank, Brand>& part : parts) {
+        ++shard;
+        std::size_t const end = ::fixy::detail::shard_start(positions, Shards, shard);
+        auto [own, next] = ::foundation::core::split_at(std::move(out), first_axis, end - begin)
+                               .expect("the cut of a shard lies inside the positions that are left");
+        if (end > begin) part.hold(std::move(own));
+        out = std::move(next);
+        begin = end;
+    }
+}
 
 // The tag of the region of the shards of one walk: one slot for each shard,
 // which holds the rows of out of the shard on the first axis, or no rows.
@@ -185,17 +209,8 @@ write_pointwise_in_parallel_body_(Launch const& launch, ::foundation::core::Stri
         // with no positions gets no rows.  No body holds the whole view of
         // out, which writes.  The door gives each body a view of const
         // elements of each input, because an input can be a view that writes.
-        using Rows = detail::PointwiseRows<T, Rank>;
-        auto parts = core::mint_keyed(core::fixed_array_owner<Rows, Shards>);
-        for (std::size_t shard = 0; shard < Shards; ++shard) {
-            std::size_t const first = ::fixy::detail::shard_start(positions, Shards, shard);
-            std::size_t const count = ::fixy::detail::shard_start(positions, Shards, shard + 1) - first;
-            if (count == 0) continue;
-            auto const rows =
-                whole.slice(first_axis, first, count, 1).expect("the positions of a shard lie inside out");
-            parts.with_element(core::Index<Shards>::check(shard).expect("each shard has a part"),
-                               [rows](Rows& part) noexcept { part.hold(rows); });
-        }
+        using Rows = detail::PointwiseRows<T, Rank, Brand>;
+        using Unique = core::StridedViewMut<T, Rank, Brand>;
         auto const shard_body = [ruled = core::detail::ruled_op_<T>(op), apart, first_axis,
                                  positions](auto shard, auto place, auto const&... reads) noexcept {
             std::size_t const index = place.index().raw();
@@ -205,7 +220,7 @@ write_pointwise_in_parallel_body_(Launch const& launch, ::foundation::core::Stri
             std::size_t const count = ::fixy::detail::shard_start(positions, Shards, index + 1) - first;
             bool const is_written =
                 core::detail::write_pointwise_(
-                    ruled, Sequence{}, apart, rows,
+                    ruled, Sequence{}, apart, core::detail::writable_view_of_(rows),
                     reads.slice(first_axis, first, count, 1)
                         .expect("an input has the sizes of out, so the positions of a shard lie inside it")...)
                     .is_ok();
@@ -213,15 +228,28 @@ write_pointwise_in_parallel_body_(Launch const& launch, ::foundation::core::Stri
                 core::fatal("shard {} of a parallel pointwise walk got rows of different sizes", index);
             }
         };
-        // The region of the parts lives in the frame of the parts: the frame
-        // door of the parts lends their run, and the region scope door covers
-        // it.
-        parts.with_mut([&launch, budget, &shard_body,
-                        ... reads = detail::read_only_(core::detail::plain_view_of_(inputs))](auto run) noexcept {
-            static_cast<void>(::fixy::with_region<detail::ParallelPointwiseShards>(
-                std::move(run), [&launch, budget, &shard_body, reads...](auto region) noexcept {
-                    return launch(budget, std::move(region), shard_body, reads...);
-                }));
+        // The form reborrows out, and the reborrow of the parts cuts the lent
+        // view into the rows of the shards.  The parts and their region live
+        // in the frame of the reborrow of out: the frame door of the parts
+        // lends their run, and the region scope door covers it.  The maker of
+        // the parts is a value of this call, because its type names the brand
+        // of out, and no object of static storage holds a value of a scope
+        // brand.  The body of the reborrow holds a copy of the body of the
+        // shards, so the view that the door gives back to out holds no borrow
+        // of a local of this frame.
+        out = core::reborrow(std::move(out), [&launch, budget, shard_body,
+                                              ... reads = detail::read_only_(core::detail::plain_view_of_(inputs))](
+                                                 Unique lent_out) noexcept {
+            auto parts = core::mint_keyed(core::FixedArrayOwner<Rows, Shards>{});
+            parts.with_mut([&launch, budget, &shard_body, &lent_out, reads...](auto run) noexcept {
+                run = core::reborrow(std::move(run), [&lent_out](auto lent) noexcept {
+                    detail::split_rows_by_shards_<Shards>(std::move(lent), std::move(lent_out));
+                });
+                static_cast<void>(::fixy::with_region<detail::ParallelPointwiseShards>(
+                    std::move(run), [&launch, budget, &shard_body, reads...](auto region) noexcept {
+                        return launch(budget, std::move(region), shard_body, reads...);
+                    }));
+            });
         });
         return core::Unit{};
     }
