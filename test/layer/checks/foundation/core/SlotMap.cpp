@@ -270,8 +270,8 @@ static_assert(are_brands_of_two_mints_apart());
 
 // The surface of the map and its walk is closed over the shared verbs and
 // the names of the family.
-inline constexpr TextView slot_map_names{"element_type key_type insert remove is_empty expect_empty capacity "
-                                         "for_each_value for_each_key admit word_type word"};
+inline constexpr TextView slot_map_names{"element_type key_type insert insert_with_key remove is_empty expect_empty "
+                                         "capacity for_each_value for_each_key admit word_type word"};
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleMap<int>);
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleKey);
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleMap<LinearToken, std::uint8_t>);

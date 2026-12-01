@@ -113,6 +113,67 @@ void test_linear_values() {
     std::move(map).expect_empty("the test took each token out of the map");
 }
 
+// A table whose values hold the key of their own slot.  A value names its key
+// type, so the map takes a member tag, which a value can name.
+struct KeyedTable {
+    struct[[= ::foundation::brand::arena_member_brand{}]] MapTag final {};
+    using Key = ::foundation::core::SlotKey<HandleTag, MapTag>;
+    struct Value final {
+        Key own;
+        int payload = 0;
+    };
+    ::foundation::core::SlotMap<Value, HandleTag, MapTag> map =
+        ::foundation::core::mint_member_slot_map<Value, HandleTag, MapTag>(kAlloc, Capacity{2});
+};
+
+// The build of a value of the payload for the key of its slot.
+[[nodiscard]] auto build_keyed(int payload) noexcept {
+    return [payload](KeyedTable::Key key) noexcept { return KeyedTable::Value{.own = key, .payload = payload}; };
+}
+
+// insert_with_key gives the build the key that the door gives back, so the
+// value holds its own key, and get of that key finds the value.  The build of a
+// full map does not run, and the door gives NoFreeSlot.  A slot that a remove
+// freed gives the next build a key of a new generation.
+void test_insert_with_key() {
+    using Key = KeyedTable::Key;
+    KeyedTable table{};
+    Key const first = table.map.insert_with_key(build_keyed(10)).expect("the map has a free slot");
+    Key const second = table.map.insert_with_key(build_keyed(20)).expect("the map has a free slot");
+    CRUCIBLE_FATAL_INVARIANT(index_of(first) == 0 && index_of(second) == 1 && generation_of(first) == 1);
+    CRUCIBLE_FATAL_INVARIANT(table.map.get(first).expect("the key is live")->own == first);
+    CRUCIBLE_FATAL_INVARIANT(table.map.get(second).expect("the key is live")->payload == 20);
+    int builds = 0;
+    auto const refused = table.map.insert_with_key([&builds](Key key) noexcept {
+        ++builds;
+        return KeyedTable::Value{.own = key, .payload = 30};
+    });
+    CRUCIBLE_FATAL_INVARIANT(builds == 0 && table.map.size() == 2);
+    CRUCIBLE_FATAL_INVARIANT(refused.is_err_and([](::foundation::core::NoFreeSlot why) noexcept {
+        return why == ::foundation::core::NoFreeSlot::each_slot_holds_a_value;
+    }));
+    static_cast<void>(table.map.remove(first).expect("the key is live"));
+    Key const reused = table.map.insert_with_key(build_keyed(40)).expect("the remove freed a slot");
+    CRUCIBLE_FATAL_INVARIANT(index_of(reused) == 0 && generation_of(reused) == 3 && !(reused == first));
+    CRUCIBLE_FATAL_INVARIANT(table.map.get(first).is_none());
+    CRUCIBLE_FATAL_INVARIANT(table.map.get(reused).expect("the key is live")->own == reused);
+}
+
+// insert_with_key puts a linear value in place, and a full map runs no build,
+// so no linear value is lost.
+void test_insert_with_key_of_a_linear_value() {
+    auto map = mint_slot_map<Token, HandleTag>(kAlloc, Capacity{1});
+    using MapKey = decltype(map)::key_type;
+    MapKey const key =
+        map.insert_with_key([](MapKey /*key*/) noexcept { return Token{5}; }).expect("the map has a free slot");
+    CRUCIBLE_FATAL_INVARIANT(map.insert_with_key([](MapKey /*key*/) noexcept { return Token{6}; }).is_err()
+                             && map.size() == 1);
+    Token kept = map.remove(key).expect("the key is live");
+    CRUCIBLE_FATAL_INVARIANT(kept.id == 5);
+    ::foundation::linear::drop(std::move(kept));
+    std::move(map).expect_empty("the test took the token out of the map");
+}
+
 // A word from outside is a claim, and admit checks it: an index past the used
 // slots, an even generation, the word of a removed value, a generation past
 // the word of the generation, and the empty value of an Option are each
@@ -747,6 +808,8 @@ int main() {
     test_insert_get_remove();
     test_full_map();
     test_linear_values();
+    test_insert_with_key();
+    test_insert_with_key_of_a_linear_value();
     test_admitted_words();
     test_last_generation_retires_the_slot();
     test_each_key_has_a_live_generation();

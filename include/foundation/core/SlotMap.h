@@ -76,6 +76,12 @@
 //   insert(value)       puts value in a free slot, and gives its key, or
 //                       Full<T> when no slot is free.  No allocation: the mint
 //                       took the storage of each slot
+//   insert_with_key(build)
+//                       puts the value that build gives for the key of its
+//                       slot in a free slot, and gives the key, or NoFreeSlot.
+//                       So a value can hold its own key.  build runs only when
+//                       a slot is free, and its gate keeps each change of the
+//                       map out of it (the walks)
 //   get(key)            the value of key as an Option of a Ref with the fresh
 //                       brand of the call, or no value for a key of a
 //                       different map and for a key of a value that the map
@@ -667,6 +673,27 @@ concept SlotValueBody = requires(Body& body, Value& value) {
     { body(value) } noexcept -> std::same_as<void>;
 };
 
+// A build of insert_with_key: it takes the key of the slot of the value with
+// no throw, and it gives the value as a prvalue, which the door puts in the
+// slot with no move.
+template <class Build, class Key, class T>
+concept SlotKeyBuild = requires(Build&& build, Key key) {
+    { static_cast<Build&&>(build)(key) } noexcept -> std::same_as<T>;
+};
+
+// The error of insert_with_key: each slot holds a value.  The build did not
+// run, so the error holds no value.
+enum class NoFreeSlot : std::uint8_t {
+    each_slot_holds_a_value = 1,
+};
+
+// The reason of the reach twin of insert_with_key: the build reaches a map of
+// the slots of its map, or an erased object (SlotWalkReach).
+#define CRUCIBLE_SLOT_BUILD_REACH_REFUSAL                                                                        \
+    "a build of insert_with_key reaches a SlotMap of the same value type and generation word, or an erased "     \
+    "object, so code in the build could insert, remove, assign or move the map while the slot of the build has " \
+    "no value: capture only what the build reads, and change the map before or after the insert"
+
 // The reason of the reach twin of a walk of a SlotMap: the body reaches a map
 // of the slots of its map, or an erased object (SlotWalkReach).
 #define CRUCIBLE_SLOT_WALK_BODY_REFUSAL                                                                           \
@@ -872,6 +899,58 @@ public:
         return SlotKey<Tag, Brand>{state.identity, index, generation};
     }
     void insert(T) && = delete("an insert into a temporary SlotMap gives a key of a map that the full expression ends");
+
+    // Puts the value that build gives for the key of its slot in a free slot
+    // (the free slots), and gives that key, or NoFreeSlot when each slot
+    // holds a value.  So a value can hold its own key.  build runs one time,
+    // and only when a slot is free, so the error holds no value, also for a
+    // linear T.  The slot leaves the free slots before build runs, and it gets
+    // its live generation after the value is in place (the code of a value).
+    // The gate refuses a build that reaches a map of the slots of this map or
+    // an erased object, so no code of build changes the map.  build holds no
+    // linear value by value: the door does not call it when no slot is free,
+    // and a linear capture would end with no consume.  The key holds the
+    // three facts of its invariant, as the key of insert does.  No allocation
+    // and no search.
+    template <class Build>
+        requires SlotKeyBuild<Build, SlotKey<Tag, Brand>, T> && ::foundation::linear::HoldsNoLinearValue<Build>
+              && SlotWalkReach<Build, T, Generation>
+    [[nodiscard]] constexpr Result<SlotKey<Tag, Brand>, NoFreeSlot> insert_with_key(Build&& build) & noexcept {
+        State& state = this->state_;
+        std::uint32_t index = 0;
+        if (state.free_count != 0) {
+            --state.free_count;
+            index = state.free_stack[state.free_count];
+        } else if (state.used != state.capacity) {
+            index = state.used;
+            state.generations[index] = FreeGeneration<Generation>{}.raw();
+            ++state.used;
+        } else [[unlikely]] {
+            return err(NoFreeSlot::each_slot_holds_a_value);
+        }
+        // The slot is free, and this read is a read of own data, as in insert.
+        LiveGeneration<Generation> const generation =
+            SlotGeneration<Generation>::of_own_word(state.generations[index]).free_of_own_slot().started();
+        SlotKey<Tag, Brand> const key{state.identity, index, generation};
+        detail::unpoison_slots_(state.values + index, 1);
+        {
+            [[maybe_unused]] auto const lend = state.lends.lend();
+            ::new(static_cast<void*>(state.values + index)) T(static_cast<Build&&>(build)(key));
+        }
+        state.generations[index] = generation.raw();
+        ++state.live;
+        return key;
+    }
+    template <class Build>
+        requires SlotKeyBuild<Build, SlotKey<Tag, Brand>, T> && (!::foundation::linear::HoldsNoLinearValue<Build>)
+    void insert_with_key(Build&& /*build*/) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Build>
+        requires SlotKeyBuild<Build, SlotKey<Tag, Brand>, T> && ::foundation::linear::HoldsNoLinearValue<Build>
+                  && (!SlotWalkReach<Build, T, Generation>)
+    void insert_with_key(Build&& /*build*/) & = delete(CRUCIBLE_SLOT_BUILD_REACH_REFUSAL);
+    template <class Build>
+    void insert_with_key(Build&& /*build*/) && = delete("an insert into a temporary SlotMap gives a key of a map that "
+                                                        "the full expression ends");
 
     // The value of key, as an Option of a Ref with the fresh brand of the
     // call, or no value when the slot of key does not hold the value of key

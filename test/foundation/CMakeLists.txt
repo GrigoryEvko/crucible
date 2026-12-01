@@ -5899,6 +5899,19 @@ foundation_neg_compile_test(neg_core_slot_map_value_walk_keeps_a_borrow
 foundation_neg_compile_test(neg_core_slot_map_value_walk_value_reaches_its_map
   "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::for_each_value\\(Body&&\\) &"
   "the value of a SlotMap reaches a SlotMap of the same value type and generation word")
+# insert_with_key runs its build while the slot of the build has no value, so
+# its gate refuses a build that reaches the map.  An insert into a temporary
+# map gives a key of a map that the full expression ends.  A build that holds a
+# linear value would end it with no consume when no slot is free.
+foundation_neg_compile_test(neg_core_slot_map_build_holds_a_linear_value
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::insert_with_key\\(Build&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_slot_map_build_reaches_its_map
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::insert_with_key\\(Build&&\\) &"
+  "a build of insert_with_key reaches a SlotMap of the same value type and generation word")
+foundation_neg_compile_test(neg_core_slot_map_build_into_temporary_map
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::insert_with_key\\(Build&&\\) &&"
+  "an insert into a temporary SlotMap gives a key of a map that the full expression ends")
 
 # A SmallList appends its first Inline elements with no allocation, spills to
 # the heap past them, doubles its storage up to its maximum, lends its
