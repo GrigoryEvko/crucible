@@ -3482,6 +3482,16 @@ crucible_neg_compile_test(neg_integrity_non_contiguous_wrap
 #     a raw topic key.
 #   * neg_gossip_multicast_zero_neighbors: the shape of the plan refuses a
 #     list of zero neighbors.
+#   * neg_gossip_multicast_foreign_tag: a topic key under the public source
+#     tag is no declared topic.
+#   * neg_gossip_multicast_key_outside_mint: only a mint of the header writes
+#     the key of its tag.
+crucible_neg_compile_test(neg_gossip_multicast_foreign_tag
+    "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::GossipMulticast>. to non-scalar type"
+    "Tagged<\\[\\.\\.\\.\\],crucible::cntp::declared::GossipMulticast>. requested")
+crucible_neg_compile_test(neg_gossip_multicast_key_outside_mint
+    ".constexpr crucible::cntp::detail::GossipMulticastKey::GossipMulticastKey\\(\\). is private within this context"
+    "declared private here")
 crucible_neg_compile_test(neg_gossip_multicast_mint_bg_ctx
     "no matching function for call to .mint_gossip_multicast_plan<4, 4>\\(fixy::BgDrainCtx&"
     "required for the satisfaction of .CtxFitsGossipMulticastMint<Ctx, MaxTopics, MaxNeighbors>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")
@@ -3490,7 +3500,7 @@ crucible_neg_compile_test(neg_gossip_multicast_raw_plan
     "from expression of type .const crucible::cntp::GossipMulticastSpec.")
 crucible_neg_compile_test(neg_gossip_multicast_raw_topic
     "cannot convert .const crucible::cntp::GossipTopicKey. to .const crucible::cntp::DeclaredGossipTopic&."
-    "fixy::Tagged<crucible::cntp::GossipTopicKey, fixy::tags::source::GossipMulticast>")
+    "fixy::Tagged<crucible::cntp::GossipTopicKey, crucible::cntp::declared::GossipMulticast>")
 crucible_neg_compile_test(neg_gossip_multicast_zero_neighbors
     "no matching function for call to .mint_gossip_multicast_plan<4, 0>"
     "required for the satisfaction of .GossipNeighborShape<MaxNeighbors>. .with MaxNeighbors = 0.")

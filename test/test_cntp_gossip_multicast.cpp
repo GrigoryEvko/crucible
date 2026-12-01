@@ -20,7 +20,6 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 namespace cntp = crucible::cntp;
 namespace cog = crucible::cog;
 namespace dataplane = crucible::cntp::dataplane;
-namespace source = ::fixy::tags::source;
 
 namespace {
 
@@ -130,7 +129,8 @@ void test_plan_registration_and_publish() {
         });
     static_assert(!std::copy_constructible<decltype(plan)>);
     static_assert(!std::move_constructible<decltype(plan)>);
-    static_assert(std::same_as<std::remove_cvref_t<decltype(plan.spec())>::tag_type, source::GossipMulticast>);
+    static_assert(std::same_as<std::remove_cvref_t<decltype(plan.spec())>::tag_type, cntp::declared::GossipMulticast>);
+    static_assert(::fixy::KeyedTag<cntp::declared::GossipMulticast>);
 
     auto const xdp = cntp::gossip_multicast_xdp_program(plan.spec());
     CRUCIBLE_TEST_ASSERT(kTest, xdp.value().kind == dataplane::XdpProgramKind::GossipMulticast);

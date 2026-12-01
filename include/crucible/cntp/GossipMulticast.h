@@ -52,7 +52,42 @@ struct GossipTopicKey {
     [[nodiscard]] friend constexpr bool operator==(GossipTopicKey const&, GossipTopicKey const&) noexcept = default;
 };
 
-using DeclaredGossipTopic = ::fixy::Tagged<GossipTopicKey, ::fixy::tags::source::GossipMulticast>;
+namespace detail {
+
+class GossipMulticastDoor;
+
+// The key of the tag of a checked topic or plan.  It has no public
+// constructor, no copy and no move, and its one friend is the door of the
+// mints of this header.  So only that door writes it, as a prvalue at the
+// keyed retag.
+class GossipMulticastKey {
+    constexpr GossipMulticastKey() noexcept = default;
+    friend class GossipMulticastDoor;
+
+public:
+    GossipMulticastKey(GossipMulticastKey const&) = delete("only the door of the mints writes the key, at the retag");
+    GossipMulticastKey(GossipMulticastKey&&) = delete("only the door of the mints writes the key, at the retag");
+    GossipMulticastKey& operator=(GossipMulticastKey const&) = delete("a key holds no value to assign");
+    GossipMulticastKey& operator=(GossipMulticastKey&&) = delete("a key holds no value to assign");
+    ~GossipMulticastKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a topic and of a plan that a mint of this header checked: a
+// keyed tag (fixy/Tagged.h), earned from the source tag of the gossip
+// multicast.  Only the door of the three mints of this header writes its key,
+// so no other file tags a raw topic key or a raw plan.
+struct GossipMulticast {
+    using retag_key = detail::GossipMulticastKey;
+    using earned_from = ::fixy::tags::source::GossipMulticast;
+};
+
+}  // namespace declared
+
+using DeclaredGossipTopic = ::fixy::Tagged<GossipTopicKey, declared::GossipMulticast>;
 
 // A neighbor list is a map value, and a map value is a byte record: the
 // kernel copies it, and BpfMapImage copies it too.  A refined member would
@@ -162,7 +197,7 @@ struct GossipMulticastSpec {
     GossipMulticastConfig config{};
 };
 
-using DeclaredGossipMulticastPlan = ::fixy::Tagged<GossipMulticastSpec, ::fixy::tags::source::GossipMulticast>;
+using DeclaredGossipMulticastPlan = ::fixy::Tagged<GossipMulticastSpec, declared::GossipMulticast>;
 
 // The replication of one packet: each neighbor of the topic gets a copy, and
 // the program then ends the packet with the terminal action.
@@ -205,12 +240,55 @@ namespace detail {
 
 }  // namespace detail
 
+template <std::uint32_t MaxTopics, std::uint16_t MaxNeighbors>
+    requires GossipMulticastShape<MaxTopics, MaxNeighbors>
+class GossipMulticastPlan;
+
+[[nodiscard]] constexpr ::fixy::Result<DeclaredGossipTopic, GossipMulticastError>
+admit_gossip_topic_hash(std::uint64_t hash) noexcept;
+
+[[nodiscard]] inline ::fixy::Result<DeclaredGossipTopic, GossipMulticastError>
+admit_gossip_topic(::fixy::TextView topic) noexcept;
+
+template <std::uint32_t MaxTopics, std::uint16_t MaxNeighbors, ::foundation::effects::IsExecCtx Ctx>
+    requires CtxFitsGossipMulticastMint<Ctx, MaxTopics, MaxNeighbors>
+[[nodiscard]] constexpr GossipMulticastPlan<MaxTopics, MaxNeighbors>
+mint_gossip_multicast_plan(Ctx const& ctx, NicInterfaceName iface, dataplane::XdpIfIndex ifindex,
+                           GossipMulticastConfig config = {},
+                           dataplane::XdpMode mode = dataplane::XdpMode::Native) noexcept;
+
+namespace detail {
+
+// The door of the three mints of this header: the one class that writes the
+// key of declared::GossipMulticast.  Its one member is private, and the three
+// mints are its friends.  O(1): the retag moves the payload.
+class GossipMulticastDoor {
+    template <class Payload>
+    [[nodiscard]] static constexpr ::fixy::Tagged<Payload, declared::GossipMulticast>
+    declare_(Payload payload) noexcept {
+        return ::fixy::retag<declared::GossipMulticast>(
+            ::fixy::mint_tagged<::fixy::tags::source::GossipMulticast>(payload), GossipMulticastKey{});
+    }
+
+    friend constexpr ::fixy::Result<DeclaredGossipTopic, GossipMulticastError>
+    crucible::cntp::admit_gossip_topic_hash(std::uint64_t hash) noexcept;
+    friend ::fixy::Result<DeclaredGossipTopic, GossipMulticastError>
+    crucible::cntp::admit_gossip_topic(::fixy::TextView topic) noexcept;
+    template <std::uint32_t MaxTopics, std::uint16_t MaxNeighbors, ::foundation::effects::IsExecCtx Ctx>
+        requires CtxFitsGossipMulticastMint<Ctx, MaxTopics, MaxNeighbors>
+    friend constexpr GossipMulticastPlan<MaxTopics, MaxNeighbors>
+    crucible::cntp::mint_gossip_multicast_plan(Ctx const& ctx, NicInterfaceName iface, dataplane::XdpIfIndex ifindex,
+                                               GossipMulticastConfig config, dataplane::XdpMode mode) noexcept;
+};
+
+}  // namespace detail
+
 [[nodiscard]] constexpr ::fixy::Result<DeclaredGossipTopic, GossipMulticastError>
 admit_gossip_topic_hash(std::uint64_t hash) noexcept {
     if (hash == 0) {
         return ::fixy::err(GossipMulticastError::InvalidTopicHash);
     }
-    return ::fixy::mint_tagged<::fixy::tags::source::GossipMulticast>(GossipTopicKey{.hash = hash});
+    return detail::GossipMulticastDoor::declare_(GossipTopicKey{.hash = hash});
 }
 
 // The key of a topic is the xxHash64 of the characters of its name.
@@ -222,7 +300,7 @@ admit_gossip_topic(::fixy::TextView topic) noexcept {
     using Admitted = ::fixy::Result<DeclaredGossipTopic, GossipMulticastError>;
     return detail::hash_text(topic).match(
         [](IntegrityHash hash) noexcept -> Admitted {
-            return ::fixy::mint_tagged<::fixy::tags::source::GossipMulticast>(GossipTopicKey{.hash = hash.value()});
+            return detail::GossipMulticastDoor::declare_(GossipTopicKey{.hash = hash.value()});
         },
         [](IntegrityError) noexcept -> Admitted { return ::fixy::err(GossipMulticastError::IntegrityHashFailed); });
 }
@@ -314,16 +392,13 @@ template <std::uint32_t MaxTopics, std::uint16_t MaxNeighbors, ::foundation::eff
     requires CtxFitsGossipMulticastMint<Ctx, MaxTopics, MaxNeighbors>
 [[nodiscard]] constexpr GossipMulticastPlan<MaxTopics, MaxNeighbors>
 mint_gossip_multicast_plan(Ctx const& ctx, NicInterfaceName iface, dataplane::XdpIfIndex ifindex,
-                           GossipMulticastConfig config = {},
-                           dataplane::XdpMode mode = dataplane::XdpMode::Native) noexcept {
-    return GossipMulticastPlan<MaxTopics, MaxNeighbors>{
-        ::fixy::mint_tagged<::fixy::tags::source::GossipMulticast>(GossipMulticastSpec{
-            .program =
-                dataplane::mint_xdp_program(ctx, iface, ifindex, dataplane::XdpProgramKind::GossipMulticast, mode),
-            .neighbor_map = dataplane::mint_bpf_map_spec<GossipTopicKey, GossipNeighborList<MaxNeighbors>>(
-                dataplane::BpfMapKind::LruHash, ::fixy::mint_refined<::fixy::positive>(MaxTopics)),
-            .config = config,
-        })};
+                           GossipMulticastConfig config, dataplane::XdpMode mode) noexcept {
+    return GossipMulticastPlan<MaxTopics, MaxNeighbors>{detail::GossipMulticastDoor::declare_(GossipMulticastSpec{
+        .program = dataplane::mint_xdp_program(ctx, iface, ifindex, dataplane::XdpProgramKind::GossipMulticast, mode),
+        .neighbor_map = dataplane::mint_bpf_map_spec<GossipTopicKey, GossipNeighborList<MaxNeighbors>>(
+            dataplane::BpfMapKind::LruHash, ::fixy::mint_refined<::fixy::positive>(MaxTopics)),
+        .config = config,
+    })};
 }
 
 }  // namespace crucible::cntp
