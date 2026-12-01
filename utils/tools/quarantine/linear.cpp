@@ -63,7 +63,7 @@
 //         a capture of a lambda.
 //     A call of a function that does not return ends its path, and so does a
 //     throw.  The rule reads no exception path, because the tree does not
-//     throw (CLAUDE.md section XII).
+//     throw (misc/GUIDE.md section XII).
 //
 // Uses after a consume
 //     A use of a tracked object that a path consumed is the kind
