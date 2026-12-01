@@ -6,6 +6,7 @@
 #include <fixy/Federation.h>
 #include <fixy/Stale.h>
 #include <fixy/Tagged.h>
+#include <foundation/Linear.h>
 #include <foundation/core/StableIdentity.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -106,10 +107,22 @@ using RFull = eff::Row<eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, 
 // under a context that admits IO.
 using IoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
 
-const auto& local_cipher_permission() {
-    static const auto permission =
-        ::foundation::permissions::mint_permission_root<::fixy::federation::LocalCipherTag>(IoCtx{eff::testing::bg()});
-    return permission;
+// Each use mints its own root and ends it with the drop door after the call,
+// so no token lives in an object of static storage duration.
+[[nodiscard]] auto mint_local_cipher_permission() noexcept {
+    return ::foundation::permissions::mint_permission_root<::fixy::federation::LocalCipherTag>(
+        IoCtx{eff::testing::bg()});
+}
+
+// Serializes one entry of FnPtr, Row and Args into the run of a build, with a
+// local cipher permission of its own.
+template <auto FnPtr, typename Row, typename... Args, typename Run, typename Payload>
+[[nodiscard]] auto serialize_with_local_cipher(Run run, Payload payload) noexcept {
+    auto permission = mint_local_cipher_permission();
+    auto written = fed::serialize_computation_cache_federation_entry<FnPtr, Row, Args...>(permission, test_hash_key(),
+                                                                                          std::move(run), payload);
+    ::foundation::linear::drop(std::move(permission));
+    return written;
 }
 
 // True when the text appears in the bytes.  Complexity: the product of
@@ -242,8 +255,7 @@ static void test_t10_codec_round_trip() {
 
     auto const [written, buf] =
         ::foundation::core::build_fixed_array<std::byte, kHeader + 16>([&body](auto run) noexcept {
-            return fed::serialize_computation_cache_federation_entry<&t_unary, R0, int>(
-                local_cipher_permission(), test_hash_key(), std::move(run), body.view());
+            return serialize_with_local_cipher<&t_unary, R0, int>(std::move(run), body.view());
         });
     ASSERT_TRUE(written.is_ok());
 
@@ -261,20 +273,16 @@ static void test_t10_codec_round_trip() {
 // because the key differs, so a receiver cannot confuse two rows.
 static void test_t11_cross_row_on_wire_distinct() {
     auto const [w0, buf_r0] = ::foundation::core::build_fixed_array<std::byte, kHeader>([](auto run) noexcept {
-        return fed::serialize_computation_cache_federation_entry<&t_unary, R0, int>(
-            local_cipher_permission(), test_hash_key(), std::move(run), ::fixy::View<std::byte const>{});
+        return serialize_with_local_cipher<&t_unary, R0, int>(std::move(run), ::fixy::View<std::byte const>{});
     });
     auto const [wb, buf_rbg] = ::foundation::core::build_fixed_array<std::byte, kHeader>([](auto run) noexcept {
-        return fed::serialize_computation_cache_federation_entry<&t_unary, RBg, int>(
-            local_cipher_permission(), test_hash_key(), std::move(run), ::fixy::View<std::byte const>{});
+        return serialize_with_local_cipher<&t_unary, RBg, int>(std::move(run), ::fixy::View<std::byte const>{});
     });
     auto const [wi, buf_rio] = ::foundation::core::build_fixed_array<std::byte, kHeader>([](auto run) noexcept {
-        return fed::serialize_computation_cache_federation_entry<&t_unary, RIO, int>(
-            local_cipher_permission(), test_hash_key(), std::move(run), ::fixy::View<std::byte const>{});
+        return serialize_with_local_cipher<&t_unary, RIO, int>(std::move(run), ::fixy::View<std::byte const>{});
     });
     auto const [wbi, buf_rbgio] = ::foundation::core::build_fixed_array<std::byte, kHeader>([](auto run) noexcept {
-        return fed::serialize_computation_cache_federation_entry<&t_unary, RBgIO, int>(
-            local_cipher_permission(), test_hash_key(), std::move(run), ::fixy::View<std::byte const>{});
+        return serialize_with_local_cipher<&t_unary, RBgIO, int>(std::move(run), ::fixy::View<std::byte const>{});
     });
     ASSERT_TRUE(w0.is_ok());
     ASSERT_TRUE(wb.is_ok());
@@ -308,8 +316,9 @@ static void test_t12_key_never_sentinel_or_zero() {
 }
 
 static void test_t14_header_smoke_test() {
-    const bool is_smoke_green =
-        fed::computation_cache_federation_smoke_test(local_cipher_permission(), test_hash_key());
+    auto permission = mint_local_cipher_permission();
+    const bool is_smoke_green = fed::computation_cache_federation_smoke_test(permission, test_hash_key());
+    ::foundation::linear::drop(std::move(permission));
     CRUCIBLE_TEST_ASSERT(kTest, is_smoke_green);
     ::fixy::check::pass(kTest, "  T14 header_smoke_test:                       PASSED\n");
 }
@@ -320,8 +329,7 @@ static void test_t15_payload_aliases_input() {
     const auto body = bytes_of(1, 2, 3, 4, 5, 6, 7, 8);
     auto const [written, buf] =
         ::foundation::core::build_fixed_array<std::byte, kHeader + 16>([&body](auto run) noexcept {
-            return fed::serialize_computation_cache_federation_entry<&t_unary, R0, int>(
-                local_cipher_permission(), test_hash_key(), std::move(run), body.view());
+            return serialize_with_local_cipher<&t_unary, R0, int>(std::move(run), body.view());
         });
     ASSERT_TRUE(written.is_ok());
 
@@ -349,16 +357,14 @@ static void test_t16_content_addressed_payload_elision() {
 
     auto const [full_written, full_buf] =
         ::foundation::core::build_fixed_array<std::byte, kHeader + 16>([&body](auto run) noexcept {
-            return fed::serialize_computation_cache_federation_entry<&t_unary, R0, int>(
-                local_cipher_permission(), test_hash_key(), std::move(run), Payload{body.view()});
+            return serialize_with_local_cipher<&t_unary, R0, int>(std::move(run), Payload{body.view()});
         });
     ASSERT_TRUE(full_written.is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, value_of(full_written) == fed::FEDERATION_HEADER_BYTES + body.size());
 
     auto const [hash_only_written, hash_only_buf] =
         ::foundation::core::build_fixed_array<std::byte, kHeader + 16>([](auto run) noexcept {
-            return fed::serialize_computation_cache_federation_entry<&t_unary, R0, int>(
-                local_cipher_permission(), test_hash_key(), std::move(run), Payload::hash_only());
+            return serialize_with_local_cipher<&t_unary, R0, int>(std::move(run), Payload::hash_only());
         });
     ASSERT_TRUE(hash_only_written.is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, value_of(hash_only_written) == fed::FEDERATION_HEADER_BYTES);
@@ -380,8 +386,7 @@ static void test_wire_byte_offset_stability() {
     const fed::FederationKey key = fed::federation_key<&t_unary, RBgIO, int>(test_hash_key());
 
     auto const [written, buf] = ::foundation::core::build_fixed_array<std::byte, kHeader>([](auto run) noexcept {
-        return fed::serialize_computation_cache_federation_entry<&t_unary, RBgIO, int>(
-            local_cipher_permission(), test_hash_key(), std::move(run), ::fixy::View<std::byte const>{});
+        return serialize_with_local_cipher<&t_unary, RBgIO, int>(std::move(run), ::fixy::View<std::byte const>{});
     });
     ASSERT_TRUE(written.is_ok());
     ASSERT_TRUE(value_of(written) == fed::FEDERATION_HEADER_BYTES);  // empty payload
@@ -412,8 +417,7 @@ static void test_cross_universe_cardinality_rejection() {
 
     auto const [written, buf] =
         ::foundation::core::build_fixed_array<std::byte, kHeader + 16>([&body](auto run) noexcept {
-            return fed::serialize_computation_cache_federation_entry<&t_unary, RFull, int>(
-                local_cipher_permission(), test_hash_key(), std::move(run), body.view());
+            return serialize_with_local_cipher<&t_unary, RFull, int>(std::move(run), body.view());
         });
     ASSERT_TRUE(written.is_ok());
 
@@ -443,13 +447,11 @@ static void test_row_permutation_byte_invariance() {
 
     auto const [wa, buf_bgio] =
         ::foundation::core::build_fixed_array<std::byte, kHeader + 16>([&body](auto run) noexcept {
-            return fed::serialize_computation_cache_federation_entry<&t_unary, RBgIO, int>(
-                local_cipher_permission(), test_hash_key(), std::move(run), body.view());
+            return serialize_with_local_cipher<&t_unary, RBgIO, int>(std::move(run), body.view());
         });
     auto const [wb, buf_iobg] =
         ::foundation::core::build_fixed_array<std::byte, kHeader + 16>([&body](auto run) noexcept {
-            return fed::serialize_computation_cache_federation_entry<&t_unary, RIOBg, int>(
-                local_cipher_permission(), test_hash_key(), std::move(run), body.view());
+            return serialize_with_local_cipher<&t_unary, RIOBg, int>(std::move(run), body.view());
         });
     ASSERT_TRUE(wa.is_ok());
     ASSERT_TRUE(wb.is_ok());
@@ -469,8 +471,7 @@ static void test_saturation_row_round_trip() {
     const auto body = bytes_of(0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE, 0x01, 0x02, 0x03, 0x04);
     auto const [written, buf] =
         ::foundation::core::build_fixed_array<std::byte, kHeader + 16>([&body](auto run) noexcept {
-            return fed::serialize_computation_cache_federation_entry<&t_unary, RFull, int>(
-                local_cipher_permission(), test_hash_key(), std::move(run), body.view());
+            return serialize_with_local_cipher<&t_unary, RFull, int>(std::move(run), body.view());
         });
     ASSERT_TRUE(written.is_ok());
 
