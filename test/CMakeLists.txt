@@ -2942,6 +2942,16 @@ crucible_neg_compile_test(neg_observe_mint_canopy_metrics_reader_ctx_without_non
 #     provide a constexpr kernel congestion-control name.
 #   * neg_congestion_control_custom_invalid_name: that name must also be
 #     a valid kernel name, which has no uppercase letter.
+#   * neg_congestion_control_foreign_tag: a selection under the public source
+#     tag is no declared choice.
+#   * neg_congestion_control_key_outside_mint: only a mint of a choice writes
+#     the key of its tag.
+crucible_neg_compile_test(neg_congestion_control_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::CcAlgorithm>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cntp::declared::CcChoice>. requested")
+crucible_neg_compile_test(neg_congestion_control_key_outside_mint
+  ".constexpr crucible::cntp::detail::CcChoiceKey::CcChoiceKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_congestion_control_raw_algorithm_apply
   "no matching function for call to .set_cc_for_socket\\(fixy::InitLoadCtx&, crucible::cntp::SocketFd&, crucible::cntp::CcAlgorithm\\)."
   "cannot convert .crucible::cntp::CcAlgorithm::Cubic. \\(type .crucible::cntp::CcAlgorithm.\\) to type .crucible::cntp::DeclaredCcChoice.")

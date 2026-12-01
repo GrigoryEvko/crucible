@@ -242,7 +242,8 @@ int main() {
     static_assert(std::is_trivially_copy_constructible_v<cntp::KernelCcName>);
     static_assert(std::is_trivially_copy_constructible_v<cntp::CcSelection>);
     static_assert(std::is_trivially_destructible_v<cntp::CcSelection>);
-    static_assert(std::same_as<cntp::DeclaredCcChoice::tag_type, ::fixy::tags::source::CcAlgorithm>);
+    static_assert(std::same_as<cntp::DeclaredCcChoice::tag_type, cntp::declared::CcChoice>);
+    static_assert(::fixy::KeyedTag<cntp::declared::CcChoice>);
 
     CRUCIBLE_TEST_ASSERT(kTest, cntp::cc_algorithm_name(cntp::CcAlgorithm::Bbr3) == "bbr3");
     CRUCIBLE_TEST_ASSERT(kTest, cntp::link_class_name(cntp::LinkClass::PublicInternet) == "public-internet");

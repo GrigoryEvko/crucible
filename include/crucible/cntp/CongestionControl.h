@@ -110,7 +110,41 @@ struct CcSelection {
     KernelCcName kernel_name{};
 };
 
-using DeclaredCcChoice = ::fixy::Tagged<CcSelection, ::fixy::tags::source::CcAlgorithm>;
+namespace detail {
+
+class CcChoiceDoor;
+
+// The key of the tag of a checked choice.  It has no public constructor, no
+// copy and no move, and its one friend is the door of the two mints of a
+// choice.  So only that door writes it, as a prvalue at the keyed retag.
+class CcChoiceKey {
+    constexpr CcChoiceKey() noexcept = default;
+    friend class CcChoiceDoor;
+
+public:
+    CcChoiceKey(CcChoiceKey const&) = delete("only the door of the mints of a choice writes the key, at the retag");
+    CcChoiceKey(CcChoiceKey&&) = delete("only the door of the mints of a choice writes the key, at the retag");
+    CcChoiceKey& operator=(CcChoiceKey const&) = delete("a key holds no value to assign");
+    CcChoiceKey& operator=(CcChoiceKey&&) = delete("a key holds no value to assign");
+    ~CcChoiceKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a choice that a mint of this header checked: a keyed tag
+// (fixy/Tagged.h), earned from the source tag of an algorithm.  Only the door
+// of the two mints of a choice writes its key, so no other file tags a raw
+// selection.
+struct CcChoice {
+    using retag_key = detail::CcChoiceKey;
+    using earned_from = ::fixy::tags::source::CcAlgorithm;
+};
+
+}  // namespace declared
+
+using DeclaredCcChoice = ::fixy::Tagged<CcSelection, declared::CcChoice>;
 
 struct CcAvailability {
     CcAlgorithmMask algorithms{};
@@ -154,8 +188,37 @@ concept CustomCcModule = requires { Module::congestion_control_name(); }
 
 template <CcAlgorithm Algorithm, LinkClass Link>
     requires CcCompatible<Algorithm, Link>
+[[nodiscard]] constexpr DeclaredCcChoice mint_cc_choice() noexcept;
+
+template <class Module, LinkClass Link>
+    requires CustomCcModule<Module>
+[[nodiscard]] constexpr DeclaredCcChoice mint_custom_cc_choice() noexcept;
+
+namespace detail {
+
+// The door of the two mints of a choice: the one class that writes the key of
+// declared::CcChoice.  Its one member is private, and the two mints are its
+// friends.  O(1): the retag moves the selection.
+class CcChoiceDoor {
+    [[nodiscard]] static constexpr DeclaredCcChoice declare_(CcSelection selection) noexcept {
+        return ::fixy::retag<declared::CcChoice>(::fixy::mint_tagged<::fixy::tags::source::CcAlgorithm>(selection),
+                                                 CcChoiceKey{});
+    }
+
+    template <CcAlgorithm Algorithm, LinkClass Link>
+        requires CcCompatible<Algorithm, Link>
+    friend constexpr DeclaredCcChoice crucible::cntp::mint_cc_choice() noexcept;
+    template <class Module, LinkClass Link>
+        requires CustomCcModule<Module>
+    friend constexpr DeclaredCcChoice crucible::cntp::mint_custom_cc_choice() noexcept;
+};
+
+}  // namespace detail
+
+template <CcAlgorithm Algorithm, LinkClass Link>
+    requires CcCompatible<Algorithm, Link>
 [[nodiscard]] constexpr DeclaredCcChoice mint_cc_choice() noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::CcAlgorithm>(CcSelection{
+    return detail::CcChoiceDoor::declare_(CcSelection{
         .algorithm = Algorithm,
         .kernel_name = kernel_name_for(Algorithm).expect("each algorithm other than Custom has a kernel name"),
     });
@@ -165,7 +228,7 @@ template <class Module, LinkClass Link>
     requires CustomCcModule<Module>
 [[nodiscard]] constexpr DeclaredCcChoice mint_custom_cc_choice() noexcept {
     static_cast<void>(Link);
-    return ::fixy::mint_tagged<::fixy::tags::source::CcAlgorithm>(CcSelection{
+    return detail::CcChoiceDoor::declare_(CcSelection{
         .algorithm = CcAlgorithm::Custom,
         .kernel_name = KernelCcName::from(Module::congestion_control_name())
                            .expect("the constraint CustomCcModule admits the name"),
