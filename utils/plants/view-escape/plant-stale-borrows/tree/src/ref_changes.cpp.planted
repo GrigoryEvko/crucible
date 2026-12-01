@@ -1,0 +1,48 @@
+// A callee replaces an array through a unique Ref, and the caller reads a View
+// of the elements that it took before the call: a Ref by value, a Ref by a
+// forwarding reference, and a write through operator-> of a Ref of a holder.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Holder {
+    Items items{};
+};
+
+void reset_by_value(fc::Ref<Items> ref) noexcept { *ref = Items{}; }
+
+unsigned long view_past_a_change_through_a_ref_by_value() noexcept {
+    Items items{};
+    View const view = items.view();
+    reset_by_value(fc::erase_brand(fc::to(items)));
+    return view.size();
+}
+
+template <class Borrow>
+void reset_through(Borrow&& ref) noexcept {
+    *ref = Items{};
+}
+
+unsigned long view_past_a_change_through_a_forwarded_ref() noexcept {
+    Items items{};
+    View const view = items.view();
+    reset_through(fc::to(items));
+    return view.size();
+}
+
+void reset_a_member(fc::Ref<Holder> holder) noexcept { holder->items = Items{}; }
+
+unsigned long view_past_a_change_through_an_arrow() noexcept {
+    Holder holder{};
+    View const view = holder.items.view();
+    reset_a_member(fc::erase_brand(fc::to(holder)));
+    return view.size();
+}
+
+}  // namespace planted

@@ -160,6 +160,11 @@
 # by a forwarding reference beside a View (30), a named Ref by a forwarding reference
 # beside a View (47), a Ref by value beside a View of the elements (63), and a temporary
 # Ref by a forwarding reference beside a shared Ref (80).
+#
+# In the unit ref_changes a callee replaces the array through a unique Ref, and a
+# read of a View of the elements after the call is stale: a Ref by value (24), a Ref
+# by a forwarding reference (36), and a write through operator-> of a Ref of a holder
+# (45).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -621,3 +626,13 @@ error lends src/lends.cpp:30 | this use reads a borrow of holder.items in an arg
 error lends src/lends.cpp:47 | this use reads a borrow of holder.items in an argument of the call after a call of planted::lend_a_named_ref with holder, which lends the object to a closure under a unique borrow
 error lends src/lends.cpp:63 | this use reads a borrow of holder.items in an argument of the call after a call of planted::lend_a_ref_by_value with holder, which lends the object to a closure under a unique borrow
 error lends src/lends.cpp:80 | this use reads a borrow of holder.items in an argument of the call after a call of planted::lend_a_temporary_ref_beside with holder, which lends the object to a closure under a unique borrow
+
+compile ref_changes src/ref_changes.cpp
+flag ref_changes -freflection
+exit ref_changes fail
+finding ref_changes view-escape stale-borrow src/ref_changes.cpp:24:12 | borrow of items in view after a call of planted::reset_by_value with items
+finding ref_changes view-escape stale-borrow src/ref_changes.cpp:36:12 | borrow of items in view after a call of planted::reset_through with items
+finding ref_changes view-escape stale-borrow src/ref_changes.cpp:45:12 | borrow of holder.items in view after a call of planted::reset_a_member with holder
+error ref_changes src/ref_changes.cpp:24 | this use reads a borrow of items in view after a call of planted::reset_by_value with items
+error ref_changes src/ref_changes.cpp:36 | this use reads a borrow of items in view after a call of planted::reset_through with items
+error ref_changes src/ref_changes.cpp:45 | this use reads a borrow of holder.items in view after a call of planted::reset_a_member with holder
