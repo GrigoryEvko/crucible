@@ -46,9 +46,7 @@
 //   RegionMemoryOf<Record>                     the parts own the arena, and the
 //                                              queued node and the record name it
 //   QueuePush<Key>                             the QueuedRegion of one push
-//   HeldRegions<Owner>                         the regions that the foreground
-//                                              holds, and their atomic cells
-//   BackgroundThread::Running<Scope>           the handle of a running pipeline
+//   BackgroundThread::Running<Scope>          the handle of a running pipeline
 //   observe::SdcDetector<>::CogSlot            a CogIdentity
 //   observe::SyntheticProbeRunner<>::PeerSlot  a CogIdentity
 //   perf::detail::BpfObject<>::HeldLink        a raw bpf_link pointer of libbpf
@@ -158,9 +156,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "node ends with the arena of the parts."},
     RosterRow{"crucible::RecipePool::Slot", forms_of(link_in_region),
               "The recipe is a Ref of RecipeArena, in the arena of the pool."},
-    RosterRow{"crucible::Vigil::LoadedRegion", forms_of(link_in_region),
-              "The Box of the arena is its first member, and the region names that arena.  A move moves the Box, "
-              "and the arena stays on the heap."},
 
     // A view of the first member.
     RosterRow{"crucible::PoolAllocator", forms_of(first_member_view, stage_handle),
@@ -202,15 +197,24 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     // Handles across stages, threads or objects.
     RosterRow{"crucible::BackgroundThread", forms_of(stage_handle, link_in_region, through_rows),
               "ring_ and meta_log_ name the rings of the Vigil, and region_ready_ and region_marks_ name the calls "
-              "of its holder, which outlive the thread.  active_region_ and last_published_ name regions of its own "
-              "region store, and owner_mailbox_ names a job in the frame of a caller that waits for it.  The region "
-              "store and the uncompiled queue have rows of their own.  Open work: a generation for each long-lived "
-              "non-owning handle, so a read after the end of its object fails."},
+              "of its holder, which outlive the thread.  owner_mailbox_ names a job in the frame of a caller that "
+              "waits for it.  last_published_ is a key of its own region store.  The region store and the "
+              "uncompiled queue have rows of their own."},
     RosterRow{"crucible::Vigil", forms_of(stage_handle, through_rows),
-              "pending_region_, taken_region_ and pending_activation_ name regions of the region store of its "
-              "background thread, which it holds as its last member.  Its replay state, region cache, held regions, "
-              "transaction log, loads and background thread have rows of their own.  Open work: a generation for "
-              "each long-lived non-owning handle, so a read after the end of its object fails."},
+              "pending_region_ names the record of a region of the region store of its background thread, which it "
+              "holds as its last member.  The store keeps the record of the slot as the handed region, and the take "
+              "copies the record out.  Its holders hold keys of its table of leases.  Its replay state, region "
+              "cache, table of leases, transaction log, loads and background thread have rows of their own."},
+    RosterRow{"crucible::Vigil::TakenRecord", forms_of(stage_handle),
+              "A copy of the record of the publication slot for the call of a take.  The region takes its lease in "
+              "the first write of the leases after the take, before any other lease changes."},
+    RosterRow{"crucible::HeldRegions", forms_of(stage_handle, through_rows),
+              "Its table of leases holds the region of each lease.  Its cells hold store words, which name no "
+              "memory.  The lease has a row of its own."},
+    RosterRow{"crucible::HeldRegions::Lease", forms_of(stage_handle),
+              "The region of a lease lives in the region store of the pipeline or in the arena of a load of the "
+              "Vigil.  The sweep frees no region whose store word a cell holds, and a load ends only when no lease "
+              "names its slot."},
     RosterRow{"crucible::CrucibleContext", forms_of(stage_handle, through_rows),
               "active_region_ names a region that the Vigil holds while the context is in compiled mode.  Its "
               "engine and its pool have rows of their own.  Open work: a generation for each long-lived "
@@ -219,10 +223,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "cursor_ and current_ name entries of the active region of the context that owns the engine, and the "
               "context binds them again at each activation.  Open work: a generation for each long-lived "
               "non-owning handle, so a read after the end of its object fails."},
-    RosterRow{"crucible::RegionCache", forms_of(stage_handle),
-              "Each cell names a region of the region store across calls, with no expiry.  The Vigil owns the cache "
-              "and the store.  Open work: a generation for each long-lived non-owning handle, so a read after the "
-              "end of its object fails."},
     RosterRow{"crucible::KernelCache::KernelCacheSlot", forms_of(stage_handle),
               "kernel_ names a compiled kernel of KernelArena.  The arena of kernels owns the kernel and outlives "
               "the cache."},
@@ -274,9 +274,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "The metadata records of one op, from a View of the caller, for one append to the log."},
     RosterRow{"crucible::DagDiff", forms_of(call_value),
               "The result of one diff of two DAGs: the two nodes where the walks part, in the arenas of the caller."},
-    RosterRow{"crucible::BackgroundThread::RegionMarks", forms_of(call_value),
-              "The result of one marks call: the regions that the holder names, for one sweep of the publish "
-              "stage."},
     RosterRow{"crucible::BackgroundThread::Setup", forms_of(call_value),
               "The argument of the start of a BackgroundThread: the two calls of the holder, which outlive the "
               "thread."},

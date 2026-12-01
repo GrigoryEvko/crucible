@@ -191,9 +191,9 @@ static void test_region_hashes_under_the_numerics_of_the_config() {
     crucible::test::flush_and_wait_region_published(kTest, ordered);
 
     const crucible::DagRef<const crucible::RegionNode> strict_region =
-        strict.active_region().expect("the flush published a region");
+        strict.active_region(strict.mint_producer_context()).expect("the flush published a region");
     const crucible::DagRef<const crucible::RegionNode> ordered_region =
-        ordered.active_region().expect("the flush published a region");
+        ordered.active_region(ordered.mint_producer_context()).expect("the flush published a region");
     crucible::NumericsPolicy strict_policy{};
     strict_policy.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
     CRUCIBLE_TEST_ASSERT(
@@ -306,7 +306,7 @@ static void test_eager_word_change_is_a_divergence() {
     CRUCIBLE_TEST_ASSERT(kTest,
                          vigil.context().is_compiled() && "the foreground replays the region of the attach word");
     const crucible::ContentHash attach_hash =
-        vigil.active_region().expect("the flush published a region")->content_hash;
+        vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region")->content_hash;
     const uint64_t diverged = vigil.diverged_count();
 
     vigil.observe_eager_numerics(fg, crucible::EagerNumerics{});
@@ -323,7 +323,7 @@ static void test_eager_word_change_is_a_divergence() {
     divrig::feed_one_region(vigil, 4);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
     const crucible::DagRef<const crucible::RegionNode> flushed =
-        vigil.active_region().expect("the pipeline published a region after the change");
+        vigil.active_region(vigil.mint_producer_context()).expect("the pipeline published a region after the change");
     CRUCIBLE_TEST_ASSERT(kTest,
                          flushed->numerics == crucible::compute_numerics_hash(crucible::NumericsPolicy{}, flushing)
                              && "the region after the change holds the hash of the new word");
@@ -390,7 +390,7 @@ int main() {
 
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.is_compiled());
     CRUCIBLE_TEST_ASSERT(kTest, vigil.current_step() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.active_region().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.active_region(vigil.mint_producer_context()).is_none());
 
     // Fifteen ops, as three repeats of the same five schema hashes. The
     // detector needs a signature of five, then a first match, then a second
@@ -419,10 +419,10 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, vigil.has_pending_region());
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.is_compiled() && "publication alone must not report a replay");
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled());
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.active_region().is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.active_region(vigil.mint_producer_context()).is_some());
     CRUCIBLE_TEST_ASSERT(kTest, vigil.current_step() >= 1);
     const crucible::DagRef<const crucible::RegionNode> active_region =
-        vigil.active_region().expect("the flush published a region");
+        vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region");
     const auto object_path = object_path_for(dir, active_region->content_hash);
     CRUCIBLE_TEST_ASSERT(kTest, !std::filesystem::exists(object_path)
                                     && "background Vigil callback must not pre-store Cipher objects");
@@ -458,8 +458,10 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, replayed && "replay() must return true for a linear region");
     CRUCIBLE_TEST_ASSERT(kTest,
                          region_exec_count == 1 && "RegionExec must be called exactly once for a single-region DAG");
-    CRUCIBLE_TEST_ASSERT(kTest, exec_region_ptr == &*vigil.active_region().expect("the flush published a region")
-                                    && "replay() must execute the active region");
+    CRUCIBLE_TEST_ASSERT(
+        kTest,
+        exec_region_ptr == &*vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region")
+            && "replay() must execute the active region");
 
     // The stored region has no memory plan: its tensors have no data.  A load
     // of it while the context replays a different region stops that replay,
@@ -478,9 +480,10 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, vigil.load(::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
                                            ::foundation::effects::testing::test().alloc)
                                     && "load() must find the stored head");
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         vigil.active_region().expect("the load made a region active")->content_hash == stored_hash
-                             && "load() must make the stored region active");
+    CRUCIBLE_TEST_ASSERT(
+        kTest, vigil.active_region(vigil.mint_producer_context()).expect("the load made a region active")->content_hash
+                       == stored_hash
+                   && "load() must make the stored region active");
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled()
                                     && "the context replays a region that is not the active region");
     CRUCIBLE_TEST_ASSERT(kTest,

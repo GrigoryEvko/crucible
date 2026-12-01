@@ -63,7 +63,8 @@ int main() {
     flush_and_wait_region_published(kTest, vigil);
 
     ::fixy::report(::fixy::Sink::Out, "\n   >>> Iteration boundary detected! <<<\n");
-    const DagRef<const RegionNode> region = vigil.active_region().expect("the flush published a region");
+    const DagRef<const RegionNode> region =
+        vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region");
     ::fixy::report(::fixy::Sink::Out, "   BackgroundThread built RegionNode with {} ops\n", region->num_ops());
 
     CRUCIBLE_TEST_ASSERT(kTest, region->plan.is_some());

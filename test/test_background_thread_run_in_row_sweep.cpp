@@ -42,9 +42,11 @@ using Count = ::fixy::Quantity<::fixy::unit::Element, uint32_t>;
 using RecordLink = ::fixy::Option<::fixy::Ref<BackgroundThread::PublishedRegion const>>;
 using Key = BackgroundThread::RegionKey;
 
-// What an owner of a test has: a foreground, or none.
+// What an owner of a test has: a foreground that writes the cells of the test,
+// a foreground that holds the table of leases of a Vigil, or none.
 enum class OwnerKind : uint8_t {
     WithForeground,
+    WithLeases,
     WithNoForeground,
 };
 
@@ -56,15 +58,62 @@ enum class OnPublish : uint8_t {
     FillsTheSlot,
 };
 
+// The cells of the holders of the foreground of a test: the store words of
+// the keys of the holders in a sequence lock of one writer, as the cells of
+// crucible/HeldRegions.h.  The cells of a Vigil close each write in the door
+// that opens it, and a test here holds a write open while the publish stage
+// sweeps.  A read inside an open write gives no words.  The empty cell holds
+// the word zero, which names no slot.
+class Cells final {
+public:
+    static constexpr uint32_t CAP = crucible::HeldRegions::CAP;
+    using Position = ::fixy::Index<CAP>;
+
+    // The words of one write, and the generation of that write.
+    struct Read {
+        ::fixy::FixedArray<uint64_t, CAP> words{};
+        uint64_t generation = 0;
+    };
+
+    // The words of the last write, or none while a write stands open.
+    [[nodiscard]] ::fixy::Option<Read> try_read() const noexcept {
+        const uint64_t before = sequence_.load_acquire();
+        if ((before & 1u) != 0) return ::fixy::none;
+        Read read{.generation = before / 2};
+        for (const Position position : cells_.indices())
+            read.words.set(position, cells_.at(position).load_acquire());
+        if (sequence_.load_acquire() != before) return ::fixy::none;
+        return ::fixy::some(read);
+    }
+
+    // Opens a write, gives the body a call that stores the word of a key, or
+    // the word zero for none, into one cell, and ends the write after the body.
+    template <class Body>
+    void with_write(Body&& body) noexcept {
+        const uint64_t before = sequence_.load_acquire();
+        sequence_.store_release(before + 1);
+        std::forward<Body>(body)([this](Position position, ::fixy::Option<Key> key) noexcept {
+            const uint64_t word =
+                key.match([](Key held) noexcept { return held.word().raw(); }, [] noexcept { return uint64_t{0}; });
+            cells_.with_element(position,
+                                [word](::fixy::Atomic<uint64_t>& cell) noexcept { cell.store_release(word); });
+        });
+        sequence_.store_release(before + 2);
+    }
+
+private:
+    ::fixy::Atomic<uint64_t> sequence_{};
+    ::fixy::FixedArray<::fixy::Atomic<uint64_t>, CAP> cells_{};
+};
+
 // The owner of a pipeline and its foreground, in one object.  The foreground
-// writes its holders in cells, as the foreground of a Vigil does, and the marks
-// call reads them on the publish stage.  The slot holds the record of the region
-// that the owner can still give to its foreground, as the slot of a Vigil does.
-// The log holds the keys of regions beside the foreground, as the transaction
-// log of a Vigil does.
+// writes the keys of its holders in cells, as the foreground of a Vigil does,
+// and the marks call reads their words on the publish stage.  The slot holds
+// the record of the region that the owner can still give to its foreground, as
+// the slot of a Vigil does.  The log holds the keys of regions beside the
+// foreground, as the transaction log of a Vigil does.
 class Foreground final {
 public:
-    using Holders = crucible::HeldRegions<Foreground>;
     using Marks = BackgroundThread::RegionMarks;
     static constexpr uint32_t LOG_REGIONS = 3;
 
@@ -93,10 +142,24 @@ public:
         for (const ::fixy::Option<Key>& kept : log_)
             kept.match([&marks](Key key) noexcept { marks.keep(key); }, [] noexcept {});
         if (kind_ == OwnerKind::WithNoForeground) return marks;
+        if (kind_ == OwnerKind::WithLeases) {
+            leases_.try_read().match(
+                [&marks](crucible::HeldRegions::Read read) noexcept {
+                    for (const ::fixy::Index<Cells::CAP> position : ::fixy::IndexRange<Cells::CAP>{}) {
+                        if (position.raw() >= read.count) break;
+                        marks.hold(read.words.at(position).word);
+                    }
+                    marks.foreground = Marks::Foreground::Read;
+                    marks.foreground_generation = read.generation;
+                },
+                [&marks] noexcept { marks.foreground = Marks::Foreground::Writing; });
+            return marks;
+        }
         held_.try_read().match(
-            [&marks](Holders::Read read) noexcept {
-                for (const ConstRegionLink& region : read.regions)
-                    marks.hold(region);
+            [&marks](Cells::Read read) noexcept {
+                for (const uint64_t word : read.words) {
+                    if (word != 0) marks.hold(BackgroundThread::RegionWord{word});
+                }
                 marks.foreground = Marks::Foreground::Read;
                 marks.foreground_generation = read.generation;
             },
@@ -111,13 +174,17 @@ public:
     // Opens a write of the holders for the time of the body.
     template <class Body>
     void write(Body&& body) noexcept {
-        held_.with_write_(std::forward<Body>(body));
+        held_.with_write(std::forward<Body>(body));
     }
 
-    // Writes one region into the first cell, and ends the write.
-    void hold(ConstRegionLink region) noexcept {
-        write([region](auto store_cell) noexcept { store_cell(::fixy::index<0>(), region); });
+    // Writes the key of one region into the first cell, and ends the write.
+    void hold(::fixy::Option<Key> key) noexcept {
+        write([key](auto store_cell) noexcept { store_cell(::fixy::index<0>(), key); });
     }
+
+    // The table of leases of an owner of the kind WithLeases.  The thread of
+    // the test is its one writer.
+    [[nodiscard]] crucible::HeldRegions& leases() & noexcept { return leases_; }
 
     // Puts the record of a region into the slot, or takes the record out of it.
     // The test puts in only the record of a region that the store holds, and
@@ -134,7 +201,8 @@ public:
 private:
     OwnerKind kind_;
     OnPublish on_publish_;
-    Holders held_{};
+    Cells held_{};
+    crucible::HeldRegions leases_{::foundation::effects::testing::test().alloc};
     ::fixy::Atomic<RecordLink> slot_{};
     ::fixy::FixedArray<::fixy::Option<Key>, LOG_REGIONS> log_{};
     ConstRegionLink newest_{};
@@ -461,8 +529,8 @@ private:
     // True when the queue or the marks name the region.
     [[nodiscard]] bool holds(Marks const& marks, WalkedRegion const& walked) const noexcept {
         if (pushes_ - walked.pushes_before - 1 < queue_) return true;
-        for (const auto& held : marks.held) {
-            if (::fixy::same_target(walked.region, ConstRegionLink::some(held))) return true;
+        for (const BackgroundThread::RegionWord held : marks.held) {
+            if (walked.key.is_some_and([held](Key key) noexcept { return key.word() == held; })) return true;
         }
         for (const Key kept : marks.kept) {
             if (is_same_key(walked.key, ::fixy::some(kept))) return true;
@@ -483,8 +551,8 @@ private:
 // Writes a random choice of the regions of the store into the cells.
 void write_random_holders(Foreground& foreground, WalkOracle const& oracle, crucible::test::PhiloxStream& draws) {
     foreground.write([&oracle, &draws](auto store_cell) noexcept {
-        for (const Foreground::Holders::Position position : ::fixy::IndexRange<Foreground::Holders::CAP>{})
-            store_cell(position, draws.below(3) == 0 ? oracle.draw_live(draws).region : ConstRegionLink{});
+        for (const Cells::Position position : ::fixy::IndexRange<Cells::CAP>{})
+            store_cell(position, draws.below(3) == 0 ? oracle.draw_live(draws).key : ::fixy::Option<Key>{});
     });
 }
 
@@ -556,7 +624,7 @@ void run_at_random(Stopped& stopped, crucible::MetaLog const& log, Foreground& f
             foreground.write([&stopped, &log, &foreground, &oracle, &counts, number](auto store_cell) noexcept {
                 store_cell(::fixy::index<0>(), ::fixy::none);
                 publish_and_compare(stopped, log, foreground, oracle, number, counts);
-                store_cell(::fixy::index<1>(), foreground.newest());
+                store_cell(::fixy::index<1>(), foreground.newest_key());
             });
             continue;
         }
@@ -698,7 +766,7 @@ static void check_region_handed_again(Handle& handle, sweep_rig::Foreground& for
                                       sweep_rig::BuiltRegions& built) noexcept {
     using namespace sweep_rig;
     publish(handle, built.take(0));
-    const ConstRegionLink handed = foreground.newest();
+    const ::fixy::Option<Key> handed = foreground.newest_key();
     const RecordLink handed_record = foreground.newest_record();
     // Region 0 leaves the view at generation 0.
     publish(handle, built.take(1));
@@ -732,7 +800,7 @@ static void check_queued_region_handed_again(Handle& handle, sweep_rig::Foregrou
                                              sweep_rig::BuiltRegions& built) noexcept {
     using namespace sweep_rig;
     publish(handle, built.take(0));
-    const ConstRegionLink handed = foreground.newest();
+    const ::fixy::Option<Key> handed = foreground.newest_key();
     const RecordLink handed_record = foreground.newest_record();
     // Region 0 leaves the view at generation 0, and the queue holds it.
     publish(handle, built.take(1));
@@ -784,7 +852,6 @@ static void check_kept_region(Handle& handle, sweep_rig::Foreground& foreground,
                               sweep_rig::BuiltRegions& built) noexcept {
     using namespace sweep_rig;
     publish(handle, built.take(0));
-    const ConstRegionLink kept = foreground.newest();
     const Key kept_key = foreground.newest_key().expect("the store holds the first region");
     // Region 0 leaves the view at generation 0, and the write of generation 1
     // lets it go.
@@ -795,7 +862,7 @@ static void check_kept_region(Handle& handle, sweep_rig::Foreground& foreground,
     CRUCIBLE_TEST_ASSERT(kTest, read_counts(handle) == StoreCounts({.stored = 3, .dropped = 0})
                                     && "the sweep released a region that the owner kept");
     // The write of generation 2 names region 0, and region 1 goes.
-    foreground.hold(kept);
+    foreground.hold(::fixy::some(kept_key));
     publish(handle, built.take(3));
     CRUCIBLE_TEST_ASSERT(kTest, read_counts(handle) == StoreCounts({.stored = 3, .dropped = 0}));
     // The write of generation 3 names no region, so regions 0 and 2 go.
@@ -811,6 +878,62 @@ void test_kept_region_keeps_no_old_mark() {
         check_kept_region(stopped, foreground, built);
     });
     ::fixy::check::pass(kTest, "  kept_region_keeps_no_old_mark:             PASSED\n");
+}
+
+// True when the store holds the region of the key.
+template <class Handle>
+[[nodiscard]] static bool has_region(Handle& handle, sweep_rig::Key key) noexcept {
+    bool is_held = false;
+    handle.run_on_publish_stage([&is_held, key](BackgroundThread::PublishStageView& owner,
+                                                BackgroundThread::PublishStage const& stage) noexcept {
+        is_held = owner.region_of(stage, key).is_some();
+    });
+    return is_held;
+}
+
+// A lease of the table of a Vigil keeps its region in the store while other
+// writes of the leases come, and the end of the lease lets the region go: its
+// key then gives no value.
+template <class Handle>
+static void check_lease_keeps_region(Handle& handle, sweep_rig::Foreground& foreground,
+                                     sweep_rig::BuiltRegions& built) noexcept {
+    using namespace sweep_rig;
+    using Holder = crucible::HeldRegions::Holder;
+    crucible::HeldRegions& leases = foreground.leases();
+    publish(handle, built.take(0));
+    const Key first = foreground.newest_key().expect("the store holds the first region");
+    Holder holder{};
+    leases.hold_new(holder, crucible::HeldRegions::Origin{first.word()},
+                    ConstRegionLink{foreground.newest()}.expect("the store holds the first region"));
+    // Region 0 leaves the view at generation 1, the write of its lease.
+    publish(handle, built.take(1));
+    const Key second = foreground.newest_key().expect("the store holds the second region");
+    // Two later writes name region 0, so the sweep keeps it.
+    Holder other{};
+    leases.hold_new(other, crucible::HeldRegions::Origin{second.word()},
+                    ConstRegionLink{foreground.newest()}.expect("the store holds the second region"));
+    leases.drop(other);
+    publish(handle, built.take(2));
+    CRUCIBLE_TEST_ASSERT(kTest, has_region(handle, first) && "the sweep released a region that a lease holds");
+    // The end of the lease is a write that names no region, so region 0 goes.
+    leases.drop(holder);
+    publish(handle, built.take(3));
+    CRUCIBLE_TEST_ASSERT(kTest, !has_region(handle, first) && "the key of a released region gives no value");
+}
+
+void test_lease_keeps_region_until_its_end() {
+    using namespace sweep_rig;
+    crucible::PipelineLimits limits{};
+    limits.region_store = Count{4};
+    limits.uncompiled_queue = Count{1};
+    crucible::test::RigLog metalog{};
+    Foreground foreground{OwnerKind::WithLeases};
+    with_foreground(metalog, foreground, limits,
+                    [](crucible::MetaLog const& log, Foreground& held, auto stopped) noexcept {
+                        BuiltRegions built{stopped, log};
+                        check_lease_keeps_region(stopped, held, built);
+                    });
+    ::fixy::check::pass(kTest, "  lease_keeps_region_until_its_end:          PASSED\n");
 }
 
 // The sweep reads only the regions that it can change, and it must do what a walk

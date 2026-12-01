@@ -125,8 +125,22 @@ namespace {
     });
 }
 
+// The origin of a test region in the region store: the word of the slot index
+// with the first live generation.
+[[nodiscard]] HeldRegions::Origin origin_at(uint32_t index) noexcept {
+    return HeldRegions::Origin{HeldRegions::RegionWord{(uint64_t{1} << 32) | index}};
+}
+
+// The region of the entry of a slot, or none.
+[[nodiscard]] ConstRegionLink region_in(RegionCache const& cache, HeldRegions const& held,
+                                        ::fixy::Option<RegionCache::Slot> slot) noexcept {
+    return slot.match([&cache, &held](RegionCache::Slot found) noexcept { return cache.region_of(held, found); },
+                      [] noexcept -> ConstRegionLink { return ::fixy::none; });
+}
+
 void test_cache_dedup_and_cap() {
     auto test = ::foundation::effects::testing::test();
+    HeldRegions held{test.alloc};
     RegionCache cache;
 
     CRUCIBLE_TEST_ASSERT(kTest, cache.size() == 0);
@@ -136,26 +150,31 @@ void test_cache_dedup_and_cap() {
         ::fixy::mint_bump_arena<DagArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
     const DagRef<RegionNode> region = make_hashed_region(test.alloc, arena, ContentHash{0x1234});
 
-    cache.insert(*region);
+    cache.insert(held, origin_at(0), region);
     CRUCIBLE_TEST_ASSERT(kTest, cache.size() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == 1);
 
-    // One content hash occupies one slot however often it is inserted.
-    cache.insert(*region);
+    // One content hash occupies one slot however often it is inserted, and
+    // takes no second lease.
+    cache.insert(held, origin_at(0), region);
     CRUCIBLE_TEST_ASSERT(kTest, cache.size() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == 1);
 
     for (uint32_t i = 1; i < RegionCache::CAP; i++) {
         const DagRef<RegionNode> r = make_hashed_region(test.alloc, arena, ContentHash{0x1234 + i});
-        cache.insert(*r);
+        cache.insert(held, origin_at(i), r);
     }
     CRUCIBLE_TEST_ASSERT(kTest, cache.size() == RegionCache::CAP);
 
     // Insertion past the capacity evicts the oldest entry instead of
-    // growing.
+    // growing, and the oldest entry ends its lease.
     const DagRef<RegionNode> overflow = make_hashed_region(test.alloc, arena, ContentHash{0xFFFF});
-    cache.insert(*overflow);
+    cache.insert(held, origin_at(RegionCache::CAP), overflow);
     CRUCIBLE_TEST_ASSERT(kTest, cache.size() == RegionCache::CAP);
+    CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == RegionCache::CAP);
 
-    CRUCIBLE_TEST_ASSERT(kTest, cache.find(ContentHash{0xFFFF}).is_some());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, ::fixy::same_target(region_in(cache, held, cache.find(ContentHash{0xFFFF})), ::fixy::some(overflow)));
 
     // 0x1234 went in first, so it is the one that leaves.
     CRUCIBLE_TEST_ASSERT(kTest, cache.find(ContentHash{0x1234}).is_none());
@@ -180,13 +199,14 @@ void test_cache_dedup_and_cap() {
 // entries can be silently unfindable: insert is public and takes any region.
 void test_find_alternate_tracks_live_plan() {
     auto test = ::foundation::effects::testing::test();
+    HeldRegions held{test.alloc};
     RegionCache cache;
     ::fixy::BumpArena<DagArena> arena =
         ::fixy::mint_bump_arena<DagArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 14});
 
     // One frame on the arena builds the region and, after the insert, its
     // plan.
-    ::foundation::core::with_arena_frame(arena, [alloc = test.alloc, &cache](auto& frame) noexcept {
+    ::foundation::core::with_arena_frame(arena, [alloc = test.alloc, &cache, &held](auto& frame) noexcept {
         auto ops_run = crucible::make_op_run(alloc, frame, 2);
         // A plain View of an arena run: the View carries no brand of its arena.
         ::fixy::View<TraceEntry, 2> const ops = ops_run.view().template window<2>(0).expect("the run holds two ops");
@@ -201,15 +221,16 @@ void test_find_alternate_tracks_live_plan() {
         const DagRef<RegionNode> region = made.weaken();
         CRUCIBLE_TEST_ASSERT(kTest, region->plan.is_none());
 
-        cache.insert(*region);
+        cache.insert(held, origin_at(0), region);
         CRUCIBLE_TEST_ASSERT(kTest, cache.size() == 1);
-        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(cache.find(region->content_hash), ::fixy::some(region))
-                                        && "a planless region is still cached and still findable by hash");
+        CRUCIBLE_TEST_ASSERT(
+            kTest, ::fixy::same_target(region_in(cache, held, cache.find(region->content_hash)), ::fixy::some(region))
+                       && "a planless region is still cached and still findable by hash");
 
         // Not eligible to switch to: without a plan the context cannot enter
         // compiled mode, so offering it would strand the caller.
-        CRUCIBLE_TEST_ASSERT(kTest, cache.find_alternate(0, op0.schema_hash, op0.shape_hash).is_none());
-        CRUCIBLE_TEST_ASSERT(kTest, cache.find_alternate(1, op1.schema_hash, op1.shape_hash).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, cache.find_alternate(held, 0, op0.schema_hash, op0.shape_hash).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, cache.find_alternate(held, 1, op1.schema_hash, op1.shape_hash).is_none());
 
         // The plan arrives after the insert. No second call into the cache.
         auto slots_run = frame.array(alloc, std::size_t{1}, TensorSlot{});
@@ -227,21 +248,26 @@ void test_find_alternate_tracks_live_plan() {
         frame.store(made, &RegionNode::plan, plan);
 
         CRUCIBLE_TEST_ASSERT(
-            kTest, ::fixy::same_target(cache.find_alternate(0, op0.schema_hash, op0.shape_hash), ::fixy::some(region))
-                       && "a region cached before its plan existed stayed unfindable after the plan "
-                          "arrived: find_alternate is reading an insert-time snapshot again, and the "
-                          "repair path for it has no caller");
+            kTest,
+            ::fixy::same_target(region_in(cache, held, cache.find_alternate(held, 0, op0.schema_hash, op0.shape_hash)),
+                                ::fixy::some(region))
+                && "a region cached before its plan existed stayed unfindable after the plan "
+                   "arrived: find_alternate is reading an insert-time snapshot again, and the "
+                   "repair path for it has no caller");
         CRUCIBLE_TEST_ASSERT(
-            kTest, ::fixy::same_target(cache.find_alternate(1, op1.schema_hash, op1.shape_hash), ::fixy::some(region)));
+            kTest,
+            ::fixy::same_target(region_in(cache, held, cache.find_alternate(held, 1, op1.schema_hash, op1.shape_hash)),
+                                ::fixy::some(region)));
 
         // The position bound now means one thing: how many ops the region has.
-        CRUCIBLE_TEST_ASSERT(kTest, cache.find_alternate(2, op1.schema_hash, op1.shape_hash).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, cache.find_alternate(held, 2, op1.schema_hash, op1.shape_hash).is_none());
         // A matching position with the wrong shape is still a miss.
-        CRUCIBLE_TEST_ASSERT(kTest, cache.find_alternate(0, op0.schema_hash, ShapeHash{0xDEAD}).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, cache.find_alternate(held, 0, op0.schema_hash, ShapeHash{0xDEAD}).is_none());
         // And exclude still excludes.
         CRUCIBLE_TEST_ASSERT(
-            kTest, cache.find_alternate(0, op0.schema_hash, op0.shape_hash, ConstRegionLink::some(::fixy::to(*region)))
-                       .is_none());
+            kTest,
+            cache.find_alternate(held, 0, op0.schema_hash, op0.shape_hash, ConstRegionLink::some(::fixy::to(*region)))
+                .is_none());
     });
 
     ::fixy::check::pass(kTest, "  test_find_alternate_tracks_live_plan: PASSED\n");

@@ -69,7 +69,7 @@ void test_region_keeps_the_depth_of_each_op() {
     crucible::test::flush_and_wait_region_published(kTest, vigil);
 
     const crucible::DagRef<const crucible::RegionNode> region =
-        vigil.active_region().expect("the flush published a region");
+        vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region");
     CRUCIBLE_TEST_ASSERT(kTest, region->num_ops() == NUM_OPS);
     for (uint32_t op = 0; op < NUM_OPS; ++op) {
         CRUCIBLE_TEST_ASSERT(kTest, region->op_at(op).schema_hash == divrig::SCHEMA[op]);
@@ -106,7 +106,7 @@ void test_region_keeps_the_depth_past_a_growth_of_the_held_ops() {
     crucible::test::flush_and_wait_region_published(kTest, vigil);
 
     const crucible::DagRef<const crucible::RegionNode> region =
-        vigil.active_region().expect("the flush published a region");
+        vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region");
     CRUCIBLE_TEST_ASSERT(kTest, region->num_ops() == kLongPeriod);
     for (uint32_t op = 0; op < kLongPeriod; ++op) {
         CRUCIBLE_TEST_ASSERT(kTest, region->op_at(op).schema_hash == crucible::SchemaHash{0x10000 + op});
@@ -260,7 +260,8 @@ void test_unrecorded_nest_keeps_the_loop_eager() {
         CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
         CRUCIBLE_TEST_ASSERT(kTest,
                              vigil.flush_complete() && "flush() returned but bg thread did not finish processing");
-        CRUCIBLE_TEST_ASSERT(kTest, !vigil.has_pending_region() && vigil.active_region().is_none()
+        CRUCIBLE_TEST_ASSERT(kTest, !vigil.has_pending_region()
+                                        && vigil.active_region(vigil.mint_producer_context()).is_none()
                                         && "a region that holds the closing entry of a nest must not build");
     }
     {
@@ -374,7 +375,8 @@ void test_replay_diverges_at_the_close_of_a_nest() {
 
     loop.give_iterations_until_replay();
     CRUCIBLE_TEST_ASSERT(kTest, loop.vigil.is_compiled() && "the loop replays again after the divergence");
-    const crucible::DagRef<const crucible::RegionNode> region = loop.vigil.active_region().expect("a region replays");
+    const crucible::DagRef<const crucible::RegionNode> region =
+        loop.vigil.active_region(loop.vigil.mint_producer_context()).expect("a region replays");
     CRUCIBLE_TEST_ASSERT(kTest, region->num_ops() == NUM_OPS && "the region holds the ops of one iteration");
     for (uint32_t op = 0; op < NUM_OPS; ++op) {
         CRUCIBLE_TEST_ASSERT(kTest,

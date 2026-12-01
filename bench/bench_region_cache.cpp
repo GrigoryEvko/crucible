@@ -73,19 +73,19 @@ struct TestFixture {
     [[nodiscard]] RegionNode& region(RegionIndex r) noexcept { return *regions.at(r); }
 };
 
-// Inserts the first Count regions of the fixture, from region 0.
-template <std::size_t Count>
-void insert_first(RegionCache& cache, TestFixture& fix) noexcept {
-    for (::fixy::Index<Count> const r : ::fixy::IndexRange<Count>{})
-        cache.insert(fix.region(r));
+// The origin of region r of the fixture in a region store: the word of slot r
+// with the first live generation.
+[[nodiscard]] HeldRegions::Origin origin_of(RegionIndex r) noexcept {
+    return HeldRegions::Origin{HeldRegions::RegionWord{(uint64_t{1} << 32) | r.raw()}};
 }
 
-// The state of a row in its home (bench::RowHome): a fixture of its own, a
-// cache, and the query of the row.  The distance from the state to the frame
-// of the timed loop then depends only on the code of the row.  A row fills
-// the cache and the query after the build of its home.
+// The state of a row in its home (bench::RowHome): a fixture of its own, the
+// table of leases, a cache, and the query of the row.  The distance from the
+// state to the frame of the timed loop then depends only on the code of the
+// row.  A row fills the cache and the query after the build of its home.
 struct CacheRow {
     TestFixture fix{};
+    HeldRegions held{::foundation::effects::testing::test().alloc};
     RegionCache cache{};
     uint32_t pos = 5;
     SchemaHash schema{};
@@ -100,7 +100,17 @@ struct CacheRow {
         shape = fix.region(source).op_at(pos).shape_hash;
         excl = crucible::ConstRegionLink::some(::fixy::to(fix.region(excluded)));
     }
+
+    // Inserts region r of the fixture into the cache.
+    void insert(RegionIndex r) noexcept { cache.insert(held, origin_of(r), fix.regions.at(r)); }
 };
+
+// Inserts the first Count regions of the fixture, from region 0.
+template <std::size_t Count>
+void insert_first(CacheRow& row) noexcept {
+    for (::fixy::Index<Count> const r : ::fixy::IndexRange<Count>{})
+        row.insert(r);
+}
 
 // The home of a row with the step step.
 template <typename Step>
@@ -120,37 +130,38 @@ int main() {
 
     // The step of each row of find_alternate with the query of its state.
     auto const find_asked = [](CacheRow& row) noexcept {
-        auto r = row.cache.find_alternate(row.pos, row.schema, row.shape, row.excl);
+        auto r = row.cache.find_alternate(row.held, row.pos, row.schema, row.shape, row.excl);
         bench::do_not_optimize(r);
     };
     // The step of each row of find_alternate that misses.
     auto const find_missing = [](CacheRow& row) noexcept {
-        auto r = row.cache.find_alternate(5, SchemaHash{0xDEADBEEF}, ShapeHash{0xCAFEBABE});
+        auto r = row.cache.find_alternate(row.held, 5, SchemaHash{0xDEADBEEF}, ShapeHash{0xCAFEBABE});
         bench::do_not_optimize(r);
     };
 
     ::fixy::FixedArray<bench::Report, 10> reports{
         // ── insert ────────────────────────────────────────────────────
-        // Cold: every body call starts from an empty cache. Auto-batch
-        // runs the body many times per timed region; each invocation
-        // re-constructs the cache so state doesn't accumulate.
+        // Cold: every body call starts from an empty cache and an empty table
+        // of leases, so no lease of an earlier call fills the table.  The row
+        // also counts the allocation and the end of the table.
         [] {
             auto home = make_cache_row([](CacheRow& row) noexcept {
+                HeldRegions held{row.fix.test.alloc};
                 RegionCache cache;
-                cache.insert(row.fix.region(::fixy::index<0>()));
+                cache.insert(held, origin_of(::fixy::index<0>()), row.fix.regions.at(::fixy::index<0>()));
                 bench::do_not_optimize(cache);
             });
-            return bench::run("insert: cold (empty cache)", *home);
+            return bench::run("insert: cold (new table and cache)", *home);
         }(),
 
         // Dedup: insert the same region repeatedly; first slot hit
         // short-circuits the scan.
         [] {
             auto home = make_cache_row([](CacheRow& row) noexcept {
-                row.cache.insert(row.fix.region(::fixy::index<0>()));
+                row.insert(::fixy::index<0>());
                 bench::do_not_optimize(row.cache);
             });
-            home->state.cache.insert(home->state.fix.region(::fixy::index<0>()));
+            home->state.insert(::fixy::index<0>());
             return bench::run("insert: dedup (same region)", *home);
         }(),
 
@@ -159,11 +170,11 @@ int main() {
         // iteration to keep size stable across auto-batch.
         [] {
             auto home = make_cache_row([](CacheRow& row) noexcept {
-                row.cache.insert(row.fix.region(::fixy::index<8>()));
+                row.insert(::fixy::index<8>());
                 bench::do_not_optimize(row.cache);
-                row.cache.insert(row.fix.region(::fixy::index<0>()));
+                row.insert(::fixy::index<0>());
             });
-            insert_first<RegionCache::CAP>(home->state.cache, home->state.fix);
+            insert_first<RegionCache::CAP>(home->state);
             return bench::run("insert: steady (8 entries, new)", *home);
         }(),
 
@@ -171,7 +182,7 @@ int main() {
         // MRU hit (scan stops at i=0).
         [&find_asked] {
             auto home = make_cache_row(find_asked);
-            insert_first<RegionCache::CAP>(home->state.cache, home->state.fix);
+            insert_first<RegionCache::CAP>(home->state);
             home->state.ask_for(::fixy::index<7>(), ::fixy::index<6>());
             return bench::run("find_alternate: hit MRU (i=0)", *home);
         }(),
@@ -179,7 +190,7 @@ int main() {
         // LRU hit (scan walks all 8 before matching).
         [&find_asked] {
             auto home = make_cache_row(find_asked);
-            insert_first<RegionCache::CAP>(home->state.cache, home->state.fix);
+            insert_first<RegionCache::CAP>(home->state);
             home->state.ask_for(::fixy::index<0>(), ::fixy::index<7>());
             return bench::run("find_alternate: hit LRU (i=7)", *home);
         }(),
@@ -187,7 +198,7 @@ int main() {
         // Full miss — all 8 entries scanned, no match.
         [&find_missing] {
             auto home = make_cache_row(find_missing);
-            insert_first<RegionCache::CAP>(home->state.cache, home->state.fix);
+            insert_first<RegionCache::CAP>(home->state);
             return bench::run("find_alternate: miss (all 8 checked)", *home);
         }(),
 
@@ -195,14 +206,14 @@ int main() {
         // only a few regions are warm.
         [&find_missing] {
             auto home = make_cache_row(find_missing);
-            insert_first<2>(home->state.cache, home->state.fix);
+            insert_first<2>(home->state);
             return bench::run("find_alternate: miss (2 entries)", *home);
         }(),
 
         // 2-entry hit with exclude (skip MRU → match LRU).
         [&find_asked] {
             auto home = make_cache_row(find_asked);
-            insert_first<2>(home->state.cache, home->state.fix);
+            insert_first<2>(home->state);
             home->state.ask_for(::fixy::index<0>(), ::fixy::index<1>());
             return bench::run("find_alternate: hit (2 entries, excl MRU)", *home);
         }(),
@@ -213,7 +224,7 @@ int main() {
                 auto r = row.cache.find(row.hash);
                 bench::do_not_optimize(r);
             });
-            insert_first<RegionCache::CAP>(home->state.cache, home->state.fix);
+            insert_first<RegionCache::CAP>(home->state);
             home->state.hash = home->state.fix.region(::fixy::index<7>()).content_hash;
             return bench::run("find: hit MRU", *home);
         }(),
@@ -223,7 +234,7 @@ int main() {
                 auto r = row.cache.find(ContentHash{0xDEADDEAD});
                 bench::do_not_optimize(r);
             });
-            insert_first<RegionCache::CAP>(home->state.cache, home->state.fix);
+            insert_first<RegionCache::CAP>(home->state);
             return bench::run("find: miss (all 8 checked)", *home);
         }(),
     };

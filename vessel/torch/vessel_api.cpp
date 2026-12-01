@@ -658,7 +658,8 @@ uint32_t crucible_observe_eager_numerics(CrucibleHandle h, uint32_t eager_numeri
 
 uint32_t crucible_active_content_hash(CrucibleHandle h, uint64_t* out) noexcept {
     return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint64_t {
-        for (const crucible::DagRef<const crucible::RegionNode> region : vigil.active_region()) {
+        for (const crucible::DagRef<const crucible::RegionNode> region :
+             vigil.active_region(vigil.mint_producer_context())) {
             return region->content_hash.raw();
         }
         return 0;
@@ -773,7 +774,8 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
     const auto vigil = ::fixy::to(held);
     if (vigil->flush(io).is_err()) return 0;
 
-    ::fixy::Option<crucible::DagRef<const crucible::RegionNode>> active = vigil->active_region();
+    ::fixy::Option<crucible::DagRef<const crucible::RegionNode>> active =
+        vigil->active_region(vigil->mint_producer_context());
     if (active.is_none()) return 0;
     const crucible::DagRef<const crucible::RegionNode> region =
         static_cast<::fixy::Option<crucible::DagRef<const crucible::RegionNode>>&&>(active).expect(
@@ -918,7 +920,8 @@ uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path, uint32_t* o
 
 uint32_t crucible_active_num_ops(CrucibleHandle h, uint32_t* out) noexcept {
     return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint32_t {
-        for (const crucible::DagRef<const crucible::RegionNode> region : vigil.active_region()) {
+        for (const crucible::DagRef<const crucible::RegionNode> region :
+             vigil.active_region(vigil.mint_producer_context())) {
             return region->num_ops();
         }
         return 0;
@@ -937,7 +940,8 @@ uint32_t crucible_active_region_slots(CrucibleHandle h, CrucibleSlot* out, uint3
     if (checked_out.is_none()) return CRUCIBLE_HANDLE_REFUSED;
     CrucibleSlot* const first = std::move(checked_out).expect("the test above found the out array").value();
     return answer(h, out_count, [first, capacity](crucible::Vigil& vigil) noexcept -> uint32_t {
-        for (const crucible::DagRef<const crucible::RegionNode> region : vigil.active_region()) {
+        for (const crucible::DagRef<const crucible::RegionNode> region :
+             vigil.active_region(vigil.mint_producer_context())) {
             for (const crucible::DagRef<crucible::MemoryPlan const> plan : region->plan) {
                 uint32_t written = 0;
                 for (const crucible::TensorSlot& slot : plan->slots.view()) {
@@ -980,7 +984,8 @@ uint32_t crucible_bound_scalars(CrucibleHandle h, CrucibleBoundScalar* out, uint
 
 uint32_t crucible_active_pool_bytes(CrucibleHandle h, uint64_t* out) noexcept {
     return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint64_t {
-        for (const crucible::DagRef<const crucible::RegionNode> region : vigil.active_region()) {
+        for (const crucible::DagRef<const crucible::RegionNode> region :
+             vigil.active_region(vigil.mint_producer_context())) {
             for (const crucible::DagRef<crucible::MemoryPlan const> plan : region->plan) {
                 return plan->pool_bytes;
             }

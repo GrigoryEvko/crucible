@@ -850,8 +850,8 @@ BackgroundThread::SweepStep BackgroundThread::find_sweep_step_(PublishStage cons
     if (has_read_foreground && memory.left_generation == RegionMemory::NOT_LEFT) return SweepStep::MarkLeft;
     if (uncompiled_regions_.holds(stage, memory.queued)) return SweepStep::Settle;
     if (has_read_foreground && marks.foreground_generation <= memory.left_generation) return SweepStep::Wait;
-    for (DagRef<RegionNode const> const held : marks.held) {
-        if (::fixy::same_object(memory.published.region, held)) return SweepStep::Wait;
+    for (RegionWord const held : marks.held) {
+        if (key.word() == held) return SweepStep::Wait;
     }
     for (RegionKey const kept : marks.kept) {
         if (is_key(kept)) return SweepStep::Wait;

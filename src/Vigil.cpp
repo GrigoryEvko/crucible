@@ -28,6 +28,7 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<ward
           ::fixy::concurrent::mint_held_spsc_split<MetaLog, VigilLogSides>(startup.cap().alloc, startup.cap().alloc)},
       tx_log_{},
       replay_{startup.cap().alloc, compute_numerics_hash(cfg_.numerics, cfg_.eager)},
+      held_regions_{startup.cap().alloc},
       allocation_{startup.cap().alloc},
       region_ready_{BackgroundThread::RegionReadyCall::bind<&Vigil::on_region_ready>(*this)},
       region_marks_{BackgroundThread::RegionMarksCall::bind<&Vigil::read_region_marks_>(*this)},
@@ -106,15 +107,26 @@ ContentHash Vigil::head_hash() const noexcept {
         []() noexcept { return ContentHash{}; });
 }
 
+namespace {
+
+// The region that a rollback restores: its word in the region store, and the
+// region, which no code writes.
+struct RestoredRegion {
+    BackgroundThread::RegionWord word;
+    ::fixy::handle::Published<RegionNode, DagArena> region;
+};
+
+}  // namespace
+
 bool Vigil::rollback() {
     const VigilFgCtx fg = assert_producer_thread_();
     // No op reaches the ring while this thread rolls back, so this is the
     // point of the rollback.
     const uint64_t ops_before = ring_total_produced();
-    const ::fixy::Option<::fixy::handle::Published<RegionNode, DagArena>> restored =
-        bg_.run_on_publish_stage([&tx_log = tx_log_, ops_before](BackgroundThread::PublishStageView& bg,
-                                                                 BackgroundThread::PublishStage const& stage) noexcept
-                                     -> ::fixy::Option<::fixy::handle::Published<RegionNode, DagArena>> {
+    const ::fixy::Option<RestoredRegion> restored = bg_.run_on_publish_stage(
+        [&tx_log = tx_log_,
+         ops_before](BackgroundThread::PublishStageView& bg,
+                     BackgroundThread::PublishStage const& stage) noexcept -> ::fixy::Option<RestoredRegion> {
             if (!tx_log.rollback(stage)) return ::fixy::none;
             // The job runs between two publications, so each publication after
             // it reads the mark, and none gives the foreground a region cut
@@ -132,33 +144,36 @@ bool Vigil::rollback() {
             const DagRef<RegionNode const> restored_region =
                 bg.region_of(stage, key).expect("the marks of the log keep each region of the log in the store");
             // The foreground gets the region outside the publication slot, so
-            // the store keeps it until the foreground writes its holders again
+            // the store keeps it until the foreground writes its leases again
             // (the life of a region of BackgroundThread.h).
             bg.keep_region(stage, key);
-            return ::fixy::some(::fixy::handle::mint_published(stage, restored_region));
+            return ::fixy::some(
+                RestoredRegion{.word = key.word(), .region = ::fixy::handle::mint_published(stage, restored_region)});
         });
     return restored.match(
-        [this, &fg](::fixy::handle::Published<RegionNode, DagArena> region) {
-            adopt_region_(fg, region.get());
+        [this, &fg](RestoredRegion region) {
+            adopt_region_(fg, Origin{region.word}, region.region.get());
             return true;
         },
         []() { return false; });
 }
 
-void Vigil::adopt_region_(VigilFgCtx const& fg, RegionNode const& region) {
+void Vigil::adopt_region_(VigilFgCtx const& fg, Origin origin, RegionNode const& region) {
+    // The region takes its lease before any other lease changes, so the first
+    // write of the leases after the get names it (the life of a region of
+    // crucible/HeldRegions.h).
+    held_regions_.hold_new(taken_, origin, ::fixy::to(region));
     // No op reached the ring after the mark, so the pipeline cut each region
     // that the slot can hold before the mark.
     cache_pending_region_();
-    pending_activation_ = ::fixy::none;
+    held_regions_.drop(pending_activation_);
     alignment_pos_ = alignment_pos_at(0);
     alignment_ops_ = 0;
-    taken_region_.store_release(::fixy::some(::fixy::to(region)));
-    if (replay_.activate(region)) {
+    if (replay_.activate(held_regions_, taken_)) {
         // A rollback or a load resumes the replay at the first op.
         register_inputs_from_region_(fg, region, 0);
-        region_cache_.insert(region);
+        region_cache_.insert(held_regions_, taken_);
     }
-    publish_held_regions_();
 }
 
 void Vigil::refuse_call_outside_replay_() noexcept {
@@ -225,17 +240,19 @@ void Vigil::on_region_ready(::foundation::effects::Bg const& bg, BackgroundThrea
 }
 
 // The slot holds the region that the foreground did not get, the cells of
-// held_regions_ hold the regions of the foreground, and the transaction log
-// holds each region that a rollback can restore.
+// held_regions_ hold the store words of the leases of the foreground, and the
+// transaction log holds each region that a rollback can restore.
 BackgroundThread::RegionMarks Vigil::read_region_marks_(BackgroundThread::PublishStage const& stage) noexcept {
     BackgroundThread::RegionMarks marks{};
     const PendingRegion handed = pending_region_.load_acquire();
     for (const auto& record : handed)
         marks.handed = ::fixy::some(record->key);
     held_regions_.try_read().match(
-        [&marks](Holders::Read read) noexcept {
-            for (const ConstRegionLink& region : read.regions)
-                marks.hold(region);
+        [&marks](HeldRegions::Read read) noexcept {
+            for (const ::fixy::Index<HeldRegions::CAP> position : ::fixy::IndexRange<HeldRegions::CAP>{}) {
+                if (position.raw() >= read.count) break;
+                marks.hold(read.words.at(position).word);
+            }
             marks.foreground = BackgroundThread::RegionMarks::Foreground::Read;
             marks.foreground_generation = read.generation;
         },

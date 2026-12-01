@@ -80,8 +80,8 @@ public:
 //                     counts
 //
 // With the default limits, the holders of the regions name at most 64 + 16 +
-// 11 + 2 regions: the uncompiled queue, the transaction log of a Vigil, the
-// holders of its foreground, and the last published region with the handed
+// 12 + 2 regions: the uncompiled queue, the transaction log of a Vigil, the
+// leases of its foreground, and the last published region with the handed
 // region.  The store of 128 regions keeps a margin above that count.
 struct PipelineLimits {
     static constexpr uint32_t DEFAULT_REGION_STORE = 128;
@@ -696,6 +696,13 @@ struct[[= ::foundation::transfer::synchronized{}]] BackgroundThread {
     // store, so only a door that takes its proof looks a key up.
     using RegionKey = ::fixy::SlotKey<RegionStoreSlots, RegionStoreMember>;
 
+    // The word of a key of a region: the index of its slot and its generation,
+    // with no identity of the store.  A thread that does not own the store,
+    // such as the foreground, names a region of the store by its word, and
+    // the sweep compares the word of each key with the words that the owner
+    // holds.
+    using RegionWord = RegionKey::word_type;
+
     // A region that the publish stage gives to its owner: its key in the
     // store, its node, and the point of the last reset that the detect stage
     // applied before the first op of the region.  Only a publish builds one,
@@ -862,10 +869,12 @@ public:
             Read,
         };
 
-        // The regions that the owner holds.  The sweep looks for a region that
-        // left the queue in this order, so an owner names the holders of its
-        // foreground first, which can hold a region for a long time.
-        ::fixy::FixedList<DagRef<RegionNode const>, CAP> held{};
+        // The words of the regions that the owner holds.  The sweep looks for
+        // a region that left the queue in this order, so an owner names the
+        // holders of its foreground first, which can hold a region for a long
+        // time.  A word holds the generation of its slot, so the word of a
+        // released region names no later region of the same slot.
+        ::fixy::FixedList<RegionWord, CAP> held{};
         // The keys of the regions that the owner keeps on the publish stage,
         // such as the regions of its transaction log, which a rollback can
         // make active again.
@@ -878,13 +887,10 @@ public:
         Foreground foreground = Foreground::Absent;
         uint64_t foreground_generation = 0;
 
-        // Adds a region to the held regions.  An empty reference adds
-        // nothing.
-        void hold(ConstRegionLink region) noexcept {
-            for (DagRef<RegionNode const> const node : region) {
-                static_cast<void>(held.append(node).expect(
-                    "the region marks of the pipeline are full: raise BackgroundThread::RegionMarks::CAP"));
-            }
+        // Adds the word of a region to the held regions.
+        void hold(RegionWord word) noexcept {
+            static_cast<void>(held.append(word).expect(
+                "the region marks of the pipeline are full: raise BackgroundThread::RegionMarks::CAP"));
         }
 
         // Adds the key of a region to the kept regions.
@@ -1029,9 +1035,9 @@ private:
     //     generation of the foreground, which a later write of the holders of
     //     the foreground gives.
     //   - The foreground writes no holder between the end of the job and
-    //     adopt_region_.  adopt_region_ stores taken_region_ before
-    //     publish_held_regions_, which reads taken_region_ into its third
-    //     cell.  So the first write of the holders after the job names the
+    //     adopt_region_, and adopt_region_ takes the lease of the region
+    //     before it changes any other holder (crucible/HeldRegions.h).  So
+    //     the first write of the holders after the job names the word of the
     //     region.
     //   - The log also holds the region for two more publications: begin_tx
     //     keeps the slot of the active transaction and of the rollback target.

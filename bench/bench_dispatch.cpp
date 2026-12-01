@@ -952,16 +952,22 @@ int main() {
                 });
             static_cast<void>(regions.append(region).expect("the list holds NR regions"));
         }
+        // The table of leases of the cache.  Each region takes the word of a
+        // slot of its own, with the first live generation.
+        HeldRegions held{::foundation::effects::testing::test().alloc};
         RegionCache cache;
-        for (DagRef<RegionNode> const region : regions)
-            cache.insert(*region);
+        uint64_t slot = 0;
+        for (DagRef<RegionNode> const region : regions) {
+            cache.insert(held, HeldRegions::Origin{HeldRegions::RegionWord{(uint64_t{1} << 32) | slot}}, region);
+            ++slot;
+        }
 
         SchemaHash tgt_schema = SCHEMA.at(::fixy::index<3>());
         ShapeHash tgt_shape{SHAPE.at(::fixy::index<3>()).raw() + 2 * 0x100};
         RegionNode const& first_region = **regions.get(0).expect("the list holds the first region");
         const crucible::ConstRegionLink excluded = crucible::ConstRegionLink::some(::fixy::to(first_region));
         return bench::run("RegionCache::find_alternate (4 entries)", [&] {
-            auto found = cache.find_alternate(3, tgt_schema, tgt_shape, excluded);
+            auto found = cache.find_alternate(held, 3, tgt_schema, tgt_shape, excluded);
             bench::do_not_optimize(found);
         });
     }());

@@ -1,106 +1,211 @@
 #pragma once
 
-// The regions that the foreground of a Vigil holds, in cells that one thread
-// writes and the publish stage reads.
+// The regions that the foreground of a Vigil holds: a table of leases on the
+// producer thread, and the cells of their store words, which the publish stage
+// reads for each sweep of the region store.
 //
-// The cells and their sequence are a sequence lock of one writer.  A write
-// makes the sequence odd, stores each cell and makes the sequence even again,
-// so each write adds two.  The generation of a write is the half of the
-// sequence after it.
+// Leases
+//   Each holder of a region on the foreground holds one lease of the table in
+//   a Holder.  A lease holds the origin of its region, which is the word of
+//   the region in the region store of the pipeline or the slot of a load, and
+//   the node of the region.  A Holder has no copy, no move and no assignment,
+//   and only the doors of the table change it.  So no holder loses its lease
+//   with no end of it, and the table has a slot for each holder.  The key of
+//   a lease is a key of a SlotMap, so the key of an ended lease gives no
+//   value at a lookup.
 //
-// A read loads the sequence, then each cell, and then the sequence again.  Two
-// equal even values give the cells of one write.  Two other values give no
-// regions: a write stood open at the read.  So the read takes no lock, waits
-// for nothing and ends after CAP + 2 loads.
+// Cells
+//   Each insert and each remove of a lease writes the cells: the store word of
+//   each lease of a region of the pipeline, their count, and the generation of
+//   the write.  A lease of a loaded region has no store word.  The cells are
+//   an AtomicSnapshot, a sequence lock of one writer, so the publish stage
+//   reads the words of one finished write, or none while a write stands open,
+//   and it waits for nothing.  Only the doors of the table that change a
+//   lease make the proof of the writer, and the owner of the table calls them
+//   on its one producer thread.  So the table is the one writer of the cells.
 //
-// Order of the loads.  Each store is a release and each load is an acquire, so
-// the read needs no fence:
-//   - The first load reads the even value that the write of generation G
-//     stored at its end.  That store comes after each cell store of the write,
-//     so each cell load of the read gives the value of the write G or of a
-//     later write.
-//   - A cell load that gives the value of a later write reads a store that
-//     comes after the odd value of that write.  The second load of the
-//     sequence comes after the cell load, so it gives that odd value or a
-//     later value, which is not the value of the first load.
-// So a read that gives regions gives the cells of the write G.
+// Life of a region
+//   The sweep of the region store frees no slot whose store word a cell holds.
+//   It frees a region only after a write of the cells that came after the
+//   sweep that found the region out of the view of the foreground
+//   (BackgroundThread::RegionMarks).  So the foreground keeps two rules:
+//   - A holder takes its new lease before it ends its old lease.  An end
+//     first gives a write that names neither region, and a sweep at that
+//     generation can free the region that the holder takes next.  So the table
+//     has one slot more than the holders.
+//   - A region that the foreground gets from outside its leases, from the
+//     publication slot, a rollback or a load, gets its lease in the first write
+//     of the cells after the get.  The write before the get can name no such
+//     region, so only a later write tells the sweep about it.
+//   The foreground reads a region only while a lease holds it.
 
+#include <crucible/BackgroundThread.h>
 #include <crucible/MerkleDag.h>
-#include <crucible/RegionCache.h>
 #include <fixy/Core.h>
+#include <fixy/concurrent/AtomicSnapshot.h>
+#include <foundation/SoleWriterProof.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstdint>
-#include <utility>
 
 namespace crucible {
 
-// The cells that the Owner writes.  Only the Owner opens a write, on its one
-// producer thread, and each thread can read.
-template <class Owner>
+// The word of one cell of HeldRegions: the store word of a lease, or the word
+// zero.  The word zero has the generation zero, which no key has, so it names
+// no slot of the store.
+struct HeldRegionWord {
+    BackgroundThread::RegionWord word{0};
+};
+
 class HeldRegions final {
 public:
-    // The region of the alignment walk, the region of the replay context, the
-    // region that the producer took last, and each age of the region cache.
-    static constexpr uint32_t CAP = 3 + RegionCache::CAP;
-    using Position = ::fixy::Index<CAP>;
+    // The holders of a Vigil: the region of the alignment walk, the region of
+    // the replay context, the region that the producer took last, and each
+    // entry of the region cache (RegionCache::CAP).  The check of Vigil.h
+    // states the sum.
+    static constexpr uint32_t HOLDERS = 11;
+    // A slot for each holder, and one for the new lease of a holder before it
+    // ends its old lease (the life of a region).
+    static constexpr uint32_t CAP = HOLDERS + 1;
+    // The arenas of the loads: one for each holder, and one for a new load.
+    // The holders name at most HOLDERS loads at a load, so a new load finds a
+    // free slot.
+    static constexpr uint32_t LOAD_SLOTS = HOLDERS + 1;
 
-    // The regions of one write, and the generation of that write.
+    using RegionWord = BackgroundThread::RegionWord;
+    using LoadSlot = ::fixy::Index<LOAD_SLOTS>;
+    // Where the region of a lease lives: in the region store of the pipeline,
+    // under its word, or in the arena of a load, in its slot.
+    using Origin = ::fixy::OneOf<RegionWord, LoadSlot>;
+
+    using CellWord = HeldRegionWord;
+
+    // The words of one write: the first count cells hold the store words of
+    // the leases, and generation counts the writes up to this one.
     struct Read {
-        ::fixy::FixedArray<ConstRegionLink, CAP> regions{};
+        ::fixy::FixedArray<CellWord, CAP> words{};
+        uint64_t count = 0;
         uint64_t generation = 0;
     };
 
-    HeldRegions() noexcept = default;
+private:
+    // The region of a lease and its origin.
+    struct Lease {
+        Origin origin;
+        DagRef<RegionNode const> region;
+    };
+
+    // The domain of the keys of the leases.
+    struct LeaseSlots final {};
+
+public:
+    // The member tag of the table of leases (leases_), its one member.
+    struct[[= ::foundation::brand::arena_member_brand{}]] LeaseMember final {};
+
+    using LeaseKey = ::fixy::SlotKey<LeaseSlots, LeaseMember>;
+
+    // One holder of a region on the foreground: the key of its lease, or no
+    // lease.  Only the doors of the table change it, so a holder never drops
+    // a lease that the table still holds.  The test of a lease is one compare
+    // of the word of the key (the niche of a SlotKey).
+    class Holder final {
+    public:
+        constexpr Holder() noexcept = default;
+        Holder(Holder const&) = delete("a holder ends its lease through the table, so a copy holds a lease that no "
+                                       "door ends: take a second lease with HeldRegions::hold");
+        Holder& operator=(Holder const&) = delete("a holder ends its lease through the table: change it with "
+                                                  "HeldRegions::hold, hold_new or drop");
+        Holder(Holder&&) = delete("a holder ends its lease through the table, so a moved holder holds a lease that "
+                                  "no door ends");
+        Holder& operator=(Holder&&) = delete("a holder ends its lease through the table: change it with "
+                                             "HeldRegions::hold, hold_new or drop");
+        ~Holder() = default;
+
+        [[nodiscard]] constexpr bool is_held() const noexcept { return lease_.is_some(); }
+
+    private:
+        friend class HeldRegions;
+
+        ::fixy::Option<LeaseKey> lease_{};
+    };
+
+    // The empty table of CAP slots, in one allocation.
+    explicit HeldRegions(::foundation::effects::Alloc allocation) noexcept
+        : leases_{::foundation::core::mint_member_slot_map<Lease, LeaseSlots, LeaseMember>(
+              allocation, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{CAP})} {}
+
     HeldRegions(HeldRegions const&) = delete("the publish stage reads the cells at one address");
     HeldRegions& operator=(HeldRegions const&) = delete("the publish stage reads the cells at one address");
     HeldRegions(HeldRegions&&) = delete("the publish stage reads the cells at one address");
     HeldRegions& operator=(HeldRegions&&) = delete("the publish stage reads the cells at one address");
     ~HeldRegions() = default;
 
-    // The regions of the last write, or none while a write stands open.  It
-    // waits for nothing.  Complexity: O(CAP).
-    [[nodiscard]] ::fixy::Option<Read> try_read() const noexcept {
-        const uint64_t before = sequence_.load_acquire();
-        if ((before & 1u) != 0) return ::fixy::none;
-        Read read{.generation = before / 2};
-        for (const Position position : cells_.indices()) {
-            read.regions.set(position, cells_.at(position).load_acquire());
-        }
-        if (sequence_.load_acquire() != before) return ::fixy::none;
-        return ::fixy::some(read);
-    }
+    // The words of the last write, or none while a write stands open.  Each
+    // thread can read.  It waits for nothing.  Complexity: O(CAP).
+    // The bodies of the doors below are in src/HeldRegions.cpp.  Each door is
+    // on a cold path of the producer thread or of the publish stage, so a
+    // unit that includes this header compiles none of them.
+    [[nodiscard]] ::fixy::Option<Read> try_read() const noexcept;
 
-    // True when a cell names the region.  Only the producer thread asks: it
-    // writes the cells at the end of each cold path that changes a holder, so
-    // on that thread the cells name each region that the foreground holds.
+    // The holder takes a lease of the region of origin, and then ends its old
+    // lease.  Each end and each take writes the cells.  Complexity: O(CAP).
+    [[gnu::cold]] void hold_new(Holder& holder, Origin origin, DagRef<RegionNode const> region) noexcept;
+
+    // The holder takes a second lease of the region of source, and then ends
+    // its old lease.  A source with no lease leaves the holder with no lease.
     // Complexity: O(CAP).
-    [[nodiscard]] bool holds(ConstRegionLink region) const noexcept {
-        for (const ::fixy::Atomic<ConstRegionLink>& cell : cells_) {
-            if (::fixy::same_target(cell.load_acquire(), region)) return true;
-        }
-        return false;
-    }
+    [[gnu::cold]] void hold(Holder& holder, Holder const& source) noexcept;
+
+    // The holder ends its lease.  A holder with no lease changes nothing.
+    // Complexity: O(CAP).
+    [[gnu::cold]] void drop(Holder& holder) noexcept;
+
+    // The region of the lease of a holder, or none for a holder with no
+    // lease.  Complexity: two compares.
+    [[nodiscard]] ConstRegionLink region_of(Holder const& holder) const noexcept;
+
+    // True when a lease names the load of the slot.  Complexity: O(CAP).
+    [[nodiscard]] bool names_load(LoadSlot slot) const noexcept;
+
+    // The count of the leases.
+    [[nodiscard]] uint32_t lease_count() const noexcept;
 
 private:
-    friend Owner;
+    // The entries of the region cache hold keys in place of holders, because
+    // a holder of an array cannot change in place.  The cache keeps its keys
+    // private and changes them only through the key doors below, in the
+    // order of the life of a region: the new lease first, then the end of the
+    // old one.
+    friend struct RegionCache;
 
-    // Opens a write, gives the body a call that stores one cell, and ends the
-    // write after the body.  Each cell is an Atomic, and the publish stage
-    // reads the cells at the same time, so each store goes through the element
-    // door in place.
-    template <class Body>
-    void with_write_(Body&& body) noexcept {
-        const uint64_t before = sequence_.load_acquire();
-        sequence_.store_release(before + 1);
-        std::forward<Body>(body)([this](Position position, ConstRegionLink region) noexcept {
-            cells_.with_element(
-                position, [region](::fixy::Atomic<ConstRegionLink>& cell) noexcept { cell.store_release(region); });
-        });
-        sequence_.store_release(before + 2);
-    }
+    // The role of the one writer of the cells.
+    struct CellsRole final {};
+    using CellsWriter = ::foundation::SoleWriterProof<HeldRegions, CellsRole>;
 
-    ::fixy::Atomic<uint64_t> sequence_{};
-    ::fixy::FixedArray<::fixy::Atomic<ConstRegionLink>, CAP> cells_{};
+    // Puts a lease in a free slot, writes the cells, and gives its key.  Each
+    // holder and each entry of the cache holds at most one lease, so a full
+    // table is a defect of the holders, and the process ends.
+    [[nodiscard, gnu::cold]] LeaseKey insert_(Lease lease) noexcept;
+
+    // A second lease of the region of source, or none for none.
+    [[nodiscard, gnu::cold]] ::fixy::Option<LeaseKey> lease_again_(::fixy::Option<LeaseKey> source) noexcept;
+    [[nodiscard, gnu::cold]] ::fixy::Option<LeaseKey> lease_again_(Holder const& source) noexcept;
+
+    // Ends the lease of key, and writes the cells.  None ends nothing.
+    [[gnu::cold]] void end_(::fixy::Option<LeaseKey> key) noexcept;
+
+    // The region of the lease of key, or none.
+    [[nodiscard]] ConstRegionLink region_of_(::fixy::Option<LeaseKey> key) const noexcept;
+
+    // Gives the holder the lease of key, and then ends its old lease.
+    [[gnu::cold]] void replace_(Holder& holder, ::fixy::Option<LeaseKey> key) noexcept;
+
+    // Writes the store word of each lease into the cells, in the order of the
+    // slots of the table.  Complexity: O(CAP).
+    [[gnu::cold]] void write_cells_() noexcept;
+
+    ::fixy::SlotMap<Lease, LeaseSlots, LeaseMember> leases_;
+    ::fixy::concurrent::AtomicSnapshot<Read, CellsWriter> cells_{};
 };
 
 }  // namespace crucible

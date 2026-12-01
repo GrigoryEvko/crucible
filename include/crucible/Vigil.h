@@ -336,7 +336,7 @@ public:
         // visible here.  A relaxed load could miss the store for one op and
         // record it instead of aligning, which costs an extra op before
         // alignment completes.
-        if (pending_region_.load_acquire().is_some() || pending_activation_.is_some()) [[unlikely]]
+        if (pending_region_.load_acquire().is_some() || pending_activation_.is_held()) [[unlikely]]
             return dispatch_transition_(fg, op, scope_hash, callsite_hash, depth);
 
         (void)record_proven_(fg, op, scope_hash, callsite_hash, depth);
@@ -472,9 +472,13 @@ public:
     // A caller can read the region while the slot holds it or the producer
     // has it.  After that, the caller can read it until the producer thread
     // next gets a region, diverges, does a rollback or loads.  Each of those
-    // writes the regions that the foreground holds, and the publish stage can
-    // then release the region.  No region before the first publication.
-    [[nodiscard]] ::fixy::Option<DagRef<const RegionNode>> active_region() const noexcept { return newest_region_(); }
+    // can end the lease of the region (crucible/HeldRegions.h), and the
+    // publish stage can then release the region.  No region before the first
+    // publication.  The leases belong to the producer thread, so the read
+    // takes the context of the producer claim.
+    [[nodiscard]] ::fixy::Option<DagRef<const RegionNode>> active_region(VigilFgCtx const& fg) const noexcept {
+        return newest_region_(fg);
+    }
 
     // Advanced only by the background thread, once per region transition.
     [[nodiscard]] uint64_t current_step() const noexcept { return step_.get(); }
@@ -534,9 +538,11 @@ public:
     // guard and returns the currently observed value; exec_region executes
     // one region and reports success.  Returns true when replay finished
     // with no guard mismatch.
+    // The newest region belongs to the leases of the producer thread, so the
+    // call claims the thread, as dispatch_op does.
     template <typename GuardEval, typename RegionExec>
     [[nodiscard]] bool replay(GuardEval&& eval_guard, RegionExec&& exec_region) {
-        for (const DagRef<const RegionNode> region : newest_region_()) {
+        for (const DagRef<const RegionNode> region : newest_region_(assert_producer_thread_())) {
             return crucible::replay(*region, std::forward<GuardEval>(eval_guard),
                                     std::forward<RegionExec>(exec_region));
         }
@@ -557,9 +563,11 @@ public:
         // The body takes the step and the active region as values, and no
         // part of the Vigil.  The store is made only from open(), so holding
         // one proves that it is open, and one mint of the open view serves
-        // the store of the region and the record of its event.
+        // the store of the region and the record of its event.  The active
+        // region belongs to the leases of the producer thread, so the call
+        // claims the thread, as load does.
         uint64_t const step = current_step();
-        ::fixy::Option<DagRef<const RegionNode>> const active = active_region();
+        ::fixy::Option<DagRef<const RegionNode>> const active = active_region(assert_producer_thread_());
         return cipher_.with_mut(
             [&ctx, active, step](auto cipher) noexcept {
                 auto& store = **cipher;
@@ -584,7 +592,7 @@ public:
     // The row is the row that an open view of the store requires.
     //
     // Each load puts its region in an arena of its own.  Before the load, the
-    // Vigil ends the arena of each earlier load whose region no holder of the
+    // Vigil ends the arena of each earlier load whose region no lease of the
     // foreground names (release_unheld_loads_).  So repeated loads keep only
     // the regions that the foreground can still read.
     //
@@ -616,10 +624,13 @@ public:
         const DagRef<RegionNode> region =
             arena->at(std::move(head_position).expect("the test above found the position of the head"))
                 .expect("a position of the arena of the load names its head region");
-        // Each region cut before the load holds ops that ran before it.
+        // Each region cut before the load holds ops that ran before it.  The
+        // lease of the region names a free slot of loads_, and the arena goes
+        // to that slot after the lease.
         bg_.shared().request_mark(ring_total_produced());
-        adopt_region_(fg, *region);
-        keep_load_(std::move(arena), ConstRegionLink::some(region));
+        const LoadSlot slot = free_load_slot_();
+        adopt_region_(fg, slot, *region);
+        loads_.set(slot, ::fixy::some(LoadedRegion{.arena = std::move(arena)}));
         return true;
     }
 
@@ -866,6 +877,13 @@ public:
     // from the region-ready callback.
 
 private:
+    // The origin of a region that the foreground holds: its word in the region
+    // store, or the slot of its load (crucible/HeldRegions.h).
+    using Origin = HeldRegions::Origin;
+    using RegionWord = HeldRegions::RegionWord;
+    using LoadSlot = HeldRegions::LoadSlot;
+    using Holder = HeldRegions::Holder;
+
     // Ends the process for a call of register_external while the context
     // records.  A front end calls it only after dispatch_op gave COMPILED, so
     // such a call is a defect of the caller.  The body is in src/Vigil.cpp, so
@@ -902,14 +920,17 @@ private:
 
     // The body of active_region.  The producer thread is the one writer of
     // the requested reset, so on that thread the comparison cannot race it.
-    [[nodiscard]] ::fixy::Option<DagRef<const RegionNode>> newest_region_() const noexcept {
+    // The store keeps the region of a record in the slot as the handed region
+    // (BackgroundThread::RegionMarks), and the lease of taken_ keeps the
+    // region that the producer took.
+    [[nodiscard]] ::fixy::Option<DagRef<const RegionNode>> newest_region_(VigilFgCtx const& /*fg*/) const noexcept {
         const PendingRegion pending = pending_region_.load_acquire();
         for (const auto& published : pending) {
             // The foreground reads a region of the pipeline only as const.
             if (published->reset_point == bg_.shared().requested_reset())
                 return ConstRegionLink::some(published->region);
         }
-        return taken_region_.load_acquire();
+        return held_regions_.region_of(taken_);
     }
 
     // The store part of load.  The store is a template parameter, so each
@@ -966,58 +987,40 @@ private:
     read_region_marks_(BackgroundThread::PublishStage const& stage) noexcept;
 
     // Makes a region from outside the pipeline active: the region of a
-    // rollback or of a load.  The caller first requests a mark at the
-    // current point, so each region that the pipeline cut before it is
-    // stale.  The region in the slot goes to the cache, the alignment walk
-    // closes, and the context replays the region, or records when the region
-    // has no memory plan.  The body is in src/Vigil.cpp.
-    [[gnu::cold]] void adopt_region_(VigilFgCtx const& fg, RegionNode const& region);
+    // rollback or of a load, from the store word of the region or the slot
+    // of its load.  The caller first requests a mark at the current point, so
+    // each region that the pipeline cut before it is stale.  The region takes
+    // the lease of taken_ before any other holder changes, so the first write
+    // of the leases after the get names it (the life of a region of
+    // crucible/HeldRegions.h).  Then the region in the slot goes to the cache,
+    // the alignment walk closes, and the context replays the region, or
+    // records when the region has no memory plan.  The body is in
+    // src/Vigil.cpp.  The lease of the Vigil keeps a Ref of the region, so the
+    // region carries the mark.
+    [[gnu::cold]] void adopt_region_(VigilFgCtx const& fg, Origin origin,
+                                     RegionNode const& region CRUCIBLE_LIFETIMEBOUND);
+    void adopt_region_(VigilFgCtx const& fg, Origin origin, RegionNode const&& region) =
+        delete("the Vigil keeps a Ref of the region, and a temporary region ends at the end of the call");
 
-    // Writes the regions that the foreground holds into held_regions_: the
-    // region of the alignment walk, the region of the replay context, the
-    // region that the producer took last and the regions of the cache.
-    // After the call, the foreground reads no other region than these and
-    // the last published region.  Runs on the producer thread at the end of
-    // each cold path that can change one of these holders.
-    [[gnu::cold]] void publish_held_regions_() noexcept {
-        held_regions_.with_write_([this](auto store_cell) noexcept {
-            store_cell(::fixy::index<0>(), pending_activation_);
-            store_cell(::fixy::index<1>(), replay_.context().active_region());
-            store_cell(::fixy::index<2>(), taken_region_.load_acquire());
-            for (uint32_t age = 0; age < RegionCache::CAP; ++age) {
-                store_cell(Holders::Position::check(3 + age).expect("the cells hold each age of the cache"),
-                           region_cache_.region_at(age));
-            }
-        });
-    }
-
-    // Ends the arena of each load whose region no holder of the foreground
+    // Ends the arena of each load whose slot no lease of the foreground
     // names.  Runs on the producer thread before each load.  Complexity:
-    // O(LOAD_SLOTS * Holders::CAP).
+    // O(LOAD_SLOTS * HeldRegions::CAP).
     [[gnu::cold]] void release_unheld_loads_() noexcept {
-        // The test reads only the cells of the holders, through a const
-        // reference, and no other part of the Vigil.
-        Holders const& held = held_regions_;
-        for (const auto slot : loads_.indices()) {
-            const bool is_unheld = loads_.at(slot).is_some_and(
-                [&held](const LoadedRegion& kept) noexcept { return !held.holds(kept.region); });
-            if (is_unheld) loads_.set(slot, ::fixy::none);
+        for (const LoadSlot slot : loads_.indices()) {
+            if (loads_.at(slot).is_some() && !held_regions_.names_load(slot)) loads_.set(slot, ::fixy::none);
         }
     }
 
-    // Keeps the arena of a load beside its region, in a free slot.  The
-    // holders name at most Holders::CAP regions, and the release before
-    // the load left a slot only for a region that a holder names.  So one
-    // slot of LOAD_SLOTS is free for the new load.
-    [[gnu::cold]] void keep_load_(::fixy::Box<::fixy::BumpArena<DagArena>>&& arena, ConstRegionLink region) noexcept {
-        for (const auto slot : loads_.indices()) {
-            if (loads_.at(slot).is_some()) continue;
-            loads_.set(slot, ::fixy::some(LoadedRegion{.arena = std::move(arena), .region = region}));
-            return;
+    // A slot of loads_ that holds no arena.  The leases name at most
+    // HeldRegions::HOLDERS loads, and the release before the load left an
+    // arena only for a slot that a lease names.  So one slot of LOAD_SLOTS is
+    // free for the new load.
+    [[nodiscard, gnu::cold]] LoadSlot free_load_slot_() const noexcept {
+        for (const LoadSlot slot : loads_.indices()) {
+            if (loads_.at(slot).is_none()) return slot;
         }
-        ::fixy::fatal(
-            "a load of a Vigil found no free slot for its arena, although the holders name at most {} regions",
-            Holders::CAP);
+        ::fixy::fatal("a load of a Vigil found no free slot for its arena, although the leases name at most {} loads",
+                      HeldRegions::HOLDERS);
     }
 
     // The data slots of the active region, in the order of the ops, and the
@@ -1147,21 +1150,23 @@ private:
         // while a walk is open: an alignment closes its walk when it
         // activates, and adopt_region_ closes it for a rollback or a load.
         // The reset here keeps that rule local to this function.
-        pending_activation_ = ::fixy::none;
+        held_regions_.drop(pending_activation_);
         alignment_pos_ = alignment_pos_at(0);
         alignment_ops_ = 0;
 
-        // The context is compiled, so it replays a region.
+        // The context is compiled, so it replays a region, and the lease of
+        // the replay holds it.
         const ConstRegionLink diverged = replay_.context().active_region();
-        region_cache_.insert(*ConstRegionLink{diverged}.expect("a compiled context replays a region"));
+        region_cache_.insert(held_regions_, replay_.replayed());
 
         // Look for a cached region that matches at the divergence position,
         // excluding the current one.
-        const ConstRegionLink alt = region_cache_.find_alternate(div_pos, schema_hash, shape_hash, diverged);
+        const ::fixy::Option<RegionCache::Slot> alt =
+            region_cache_.find_alternate(held_regions_, div_pos, schema_hash, shape_hash, diverged);
 
         bool is_switched = false;
-        for (const DagRef<const RegionNode>& region : alt)
-            is_switched = try_switch_region_(fg, *region, div_pos);
+        for (const RegionCache::Slot slot : alt)
+            is_switched = try_switch_region_(fg, slot, div_pos);
         if (is_switched) {
             // The switch leaves the context compiled, so advance past the
             // divergent op.
@@ -1171,14 +1176,11 @@ private:
                                             return replay_op_(scope, schema_hash, shape_hash, live, bound);
                                         })
                                         .expect("a switch of region leaves the context compiled");
-            if (step.status() != ReplayStatus::DIVERGED) {
-                publish_held_regions_();
-                return compiled_result_(step);
-            }
+            if (step.status() != ReplayStatus::DIVERGED) return compiled_result_(step);
             // Diverging twice in a row falls through to the reset below.
         }
 
-        replay_.deactivate();
+        replay_.deactivate(held_regions_);
         // The reset applies at the point of the divergence: each op in the
         // ring was recorded before it, and the next op comes after it.  A
         // restart refutes the period of the region that diverged, and it
@@ -1193,7 +1195,6 @@ private:
         } else {
             bg_.shared().request_restart(ring_total_produced(), schema_hash, shape_hash);
         }
-        publish_held_regions_();
         // The divergent op is deliberately not recorded: it would poison the
         // background thread's iteration detector.
         return {.action = DispatchResult::Action::RECORD,
@@ -1223,7 +1224,7 @@ private:
         // An alignment that completes activates the region, and the next op
         // is the first op that replays: the front end reads its eager word.
         bool enters_region = false;
-        if (pending_activation_.is_some()) {
+        if (pending_activation_.is_held()) {
             // Nothing is recorded during alignment, because it would create
             // false iteration boundaries in the background detector.  The
             // bound of try_align_ ends an alignment that finds no match.
@@ -1232,7 +1233,6 @@ private:
         } else {
             (void)record_proven_(fg, op, scope_hash, callsite_hash, depth);
         }
-        publish_held_regions_();
 
         return {.action = DispatchResult::Action::RECORD,
                 .status = ReplayStatus::MATCH,
@@ -1251,24 +1251,55 @@ private:
         eager_ = live;
         const NumericsHash numerics = compute_numerics_hash(cfg_.numerics, live);
         cache_pending_region_();
-        for (const DagRef<const RegionNode>& walked : pending_activation_)
-            region_cache_.insert(*walked);
-        pending_activation_ = ::fixy::none;
+        region_cache_.insert(held_regions_, pending_activation_);
+        held_regions_.drop(pending_activation_);
         alignment_pos_ = alignment_pos_at(0);
         alignment_ops_ = 0;
-        const ConstRegionLink replayed = replay_.context().active_region();
-        if (replay_.change_numerics(numerics))
-            region_cache_.insert(*ConstRegionLink{replayed}.expect("a replay that changes its numerics has a region"));
+        // The cache takes its lease of a replayed region before the replay
+        // ends its own lease.
+        if (replay_.context().is_compiled()) region_cache_.insert(held_regions_, replay_.replayed());
+        replay_.change_numerics(held_regions_, numerics);
         bg_.shared().request_numerics(ring_total_produced(), numerics);
-        publish_held_regions_();
+    }
+
+    // The record of the publication slot, copied out at the take: the store
+    // word of the region, its node and its reset point.  The foreground keeps
+    // no Ref of the record after the take.
+    struct TakenRecord {
+        RegionWord word;
+        DagRef<RegionNode const> region;
+        StreamPoint reset_point{};
+    };
+
+    // Takes the record out of the publication slot, or none.  The record is
+    // alive at the exchange: the slot holds the record of the last region
+    // that the region callback gave, because each callback replaces it.  So
+    // at the exchange the region is the last published region, or a later
+    // publish made it leave that place after the exchange.  The store frees
+    // such a region only after a later write of the leases of the foreground
+    // that does not name it (BackgroundThread::RegionMarks).  The caller
+    // copies the record before its next write of the leases, and that write
+    // takes the lease of the region (take_published_region_ and
+    // cache_pending_region_).
+    [[nodiscard]] ::fixy::Option<TakenRecord> take_record_() noexcept {
+        const PendingRegion taken = pending_region_.exchange_acq_rel(::fixy::none);
+        return taken.match(
+            [](::fixy::Ref<const BackgroundThread::PublishedRegion> const& record) noexcept {
+                return ::fixy::Option<TakenRecord>::some(TakenRecord{
+                    .word = record->key.word(), .region = record->region, .reset_point = record->reset_point});
+            },
+            [] noexcept { return ::fixy::Option<TakenRecord>{::fixy::none}; });
     }
 
     // Moves the region in the slot to the cache, for a caller that knows that
-    // each region the slot can hold is stale.
+    // each region the slot can hold is stale.  The lease of the cache is the
+    // first write of the leases after the take.
     [[gnu::cold]] void cache_pending_region_() {
-        const PendingRegion stale = pending_region_.exchange_acq_rel(::fixy::none);
-        for (const auto& published : stale)
-            region_cache_.insert(*published->region);
+        take_record_().match(
+            [this](TakenRecord stale) noexcept {
+                region_cache_.insert(held_regions_, Origin{stale.word}, stale.region);
+            },
+            [] noexcept {});
     }
 
     // Moves the published region into foreground-only alignment state.  It
@@ -1282,30 +1313,31 @@ private:
     // this read cannot race it.  A region that is not stale is the region
     // that the producer took last (active_region).
     [[gnu::cold]] void consume_pending_region_() {
-        const PendingRegion consumed = pending_region_.exchange_acq_rel(::fixy::none);
-        for (const auto& published : consumed)
-            take_published_region_(*published);
+        take_record_().match([this](TakenRecord taken) noexcept { take_published_region_(taken); }, [] noexcept {});
     }
 
-    [[gnu::cold]] void take_published_region_(BackgroundThread::PublishedRegion const& published) {
-        const RegionNode& region = *published.region;
-        if (published.reset_point != bg_.shared().requested_reset()) {
-            region_cache_.insert(region);
+    // The first change of a lease after the take is the lease of the taken
+    // region: the lease of the cache for a stale region, or the lease of
+    // taken_.
+    [[gnu::cold]] void take_published_region_(TakenRecord const& taken) noexcept {
+        if (taken.reset_point != bg_.shared().requested_reset()) {
+            region_cache_.insert(held_regions_, Origin{taken.word}, taken.region);
             return;
         }
-        const ConstRegionLink taken = ConstRegionLink::some(::fixy::to(region));
-        taken_region_.store_release(taken);
+        held_regions_.hold_new(taken_, Origin{taken.word}, taken.region);
+        const RegionNode& region = *taken.region;
         if (region.num_ops() == 0) return;
 
         // A newer region that holds the ops of an open walk takes the walk
         // over, and the walk keeps its position.  The background publishes
         // a region at each iteration boundary of a backlog, and each one has
         // the same ops, so a restart at each one would lose the matched ops.
-        const bool continues_walk = pending_activation_.is_some_and(
-            [&region, position = alignment_pos_.value()](DagRef<const RegionNode> const& walked) noexcept {
-                return holds_walk_(*walked, region, position);
-            });
-        pending_activation_ = taken;
+        const bool continues_walk = held_regions_.region_of(pending_activation_)
+                                        .is_some_and([&region, position = alignment_pos_.value()](
+                                                         DagRef<const RegionNode> const& walked) noexcept {
+                                            return holds_walk_(*walked, region, position);
+                                        });
+        held_regions_.hold(pending_activation_, taken_);
         if (continues_walk) return;
         alignment_pos_ = alignment_pos_at(0);
         alignment_ops_ = 0;
@@ -1336,9 +1368,10 @@ private:
     [[gnu::cold]] void try_align_(VigilFgCtx const& fg, SchemaHash schema, ShapeHash shape) {
         // The single caller reaches this helper from inside a branch that
         // tested pending_activation_.  expect() checks it again in each
-        // build, with one branch on this cold path.
+        // build, with one branch on this cold path.  The lease of
+        // pending_activation_ holds the region until the last use below.
         const RegionNode& region =
-            *ConstRegionLink{pending_activation_}.expect("the caller tested the region of the alignment");
+            *held_regions_.region_of(pending_activation_).expect("the caller tested the region of the alignment");
         ++alignment_ops_;
 
         const uint8_t pos = alignment_pos_.value();
@@ -1355,15 +1388,15 @@ private:
         const uint32_t threshold = (region.num_ops() < ALIGNMENT_K) ? region.num_ops() : ALIGNMENT_K;
 
         if (uint32_t{alignment_pos_.value()} >= threshold) {
-            if (!replay_.activate(region)) {
+            if (!replay_.activate(held_regions_, pending_activation_)) {
                 // A region with no memory plan, or with other numerics than
                 // the run, cannot replay.
-                pending_activation_ = ::fixy::none;
+                held_regions_.drop(pending_activation_);
                 return;
             }
 
             register_inputs_from_region_(fg, region, uint32_t{alignment_pos_.value()});
-            region_cache_.insert(region);
+            region_cache_.insert(held_regions_, pending_activation_);
 
             // The matched ops already executed eagerly, so the engine has
             // to skip them for the next op to check against the right entry.
@@ -1386,7 +1419,8 @@ private:
                     })
                     .expect("an activation that gave true leaves the context compiled"));
 
-            pending_activation_ = ::fixy::none;
+            // The lease of the replay holds the region from here.
+            held_regions_.drop(pending_activation_);
             return;
         }
 
@@ -1402,8 +1436,8 @@ private:
         // the two.  So the ops that the alignment did not record cannot put
         // into a region a sequence that the stream does not hold.
         if (alignment_ops_ >= alignment_bound(region.num_ops())) {
-            region_cache_.insert(region);
-            pending_activation_ = ::fixy::none;
+            region_cache_.insert(held_regions_, pending_activation_);
+            held_regions_.drop(pending_activation_);
             alignment_pos_ = alignment_pos_at(0);
         }
     }
@@ -1528,8 +1562,12 @@ private:
 
     // Verifies the prefix match, then delegates the pool detach, the slot
     // migration and the engine advance.  Returns true when the switch
-    // succeeded and the engine sits at div_pos.
-    [[nodiscard, gnu::cold]] bool try_switch_region_(VigilFgCtx const& fg, const RegionNode& alt, uint32_t div_pos) {
+    // succeeded and the engine sits at div_pos.  The entry of the cache in
+    // slot leases the alternative region, and the lease of the replay takes a
+    // second lease of it at the switch.
+    [[nodiscard, gnu::cold]] bool try_switch_region_(VigilFgCtx const& fg, RegionCache::Slot slot, uint32_t div_pos) {
+        const RegionNode& alt = *region_cache_.region_of(held_regions_, slot)
+                                     .expect("the cache gives the slot of an entry that holds a lease");
         if (alt.plan.is_none()) return false;
 
         // Every op before the divergence point must carry an identical
@@ -1549,7 +1587,7 @@ private:
             }
         }
 
-        if (!replay_.switch_region(alt, div_pos)) return false;
+        if (!replay_.switch_region(held_regions_, region_cache_, slot, div_pos)) return false;
         register_inputs_from_region_(fg, alt, div_pos);
         // This holds only on the success path; every failure returns above.
         // Pinning it here catches a refactor that skips the publication or
@@ -1591,11 +1629,10 @@ private:
     ::foundation::effects::host::ProducerClaim<Vigil> producer_claim_;
     ::fixy::AtomicMonotonic<uint64_t> step_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
-    // The arena of one load, and the region that the load put in it.  The
-    // arena holds each byte of the region.
+    // The arena of one load, which holds each byte of the region of the load.
+    // A lease of the region names the slot of the arena (HeldRegions::Origin).
     struct LoadedRegion {
         ::fixy::Box<::fixy::BumpArena<DagArena>> arena;
-        ConstRegionLink region{};
     };
     // The arena of a load, and the position of its head region in it: the
     // owned data that the frame of the store gives out (load).
@@ -1604,14 +1641,11 @@ private:
     // The bytes of the first block of the arena of a load.  A larger region
     // takes a block of its own size.
     static constexpr ::fixy::Quantity<::fixy::unit::Byte, size_t> LOAD_BLOCK_BYTES{size_t{1} << 16};
-    // The regions that the foreground holds.  The holders name at most
-    // Holders::CAP regions, so a load always finds a free slot.
-    using Holders = HeldRegions<Vigil>;
-    static constexpr uint32_t LOAD_SLOTS = Holders::CAP + 1;
-    // The arenas of the loads whose region a holder of the foreground named
-    // at the last load.  Only the producer thread reads or writes them.  The
-    // member stands before the holders of the regions, so it ends after them.
-    ::fixy::FixedArray<::fixy::Option<LoadedRegion>, LOAD_SLOTS> loads_{};
+    // The arenas of the loads whose slot a lease of the foreground named at
+    // the last load (HeldRegions::LOAD_SLOTS).  Only the producer thread reads
+    // or writes them.  The member stands before the table of the leases, so
+    // it ends after them.
+    ::fixy::FixedArray<::fixy::Option<LoadedRegion>, HeldRegions::LOAD_SLOTS> loads_{};
 
     // The publication slot: the region that the publish stage gave to the
     // foreground and that the foreground did not take yet.  The store is
@@ -1620,16 +1654,17 @@ private:
     // visible after the load.  It is a reusable latest-wins slot rather than
     // a publish-once cell because divergence recovery publishes several
     // regions over one process lifetime.  The slot holds the record of the
-    // region in the region store, which carries its reset point.  It has its
-    // own cache line, because the publish stage writes it while the
-    // foreground reads its neighbours.
+    // region in the region store, which carries its reset point.  The
+    // foreground copies the record out at the take and keeps no Ref of it
+    // (take_record_).  The slot has its own cache line, because the publish
+    // stage writes it while the foreground reads its neighbours.
     using PendingRegion = ::fixy::Option<::fixy::Ref<const BackgroundThread::PublishedRegion>>;
     alignas(64)::fixy::Atomic<PendingRegion> pending_region_{};
-    // The region that the producer thread took last (active_region).  Only
-    // the producer thread writes it, and a reader on another thread loads it.
-    ::fixy::Atomic<ConstRegionLink> taken_region_{};
-    // The five below are foreground-only.
-    ConstRegionLink pending_activation_{};
+    // The six below are foreground-only.  The lease of the region that the
+    // producer thread took last (active_region), and the lease of the region
+    // of the alignment walk.
+    Holder taken_{};
+    Holder pending_activation_{};
     AlignmentPos alignment_pos_ = alignment_pos_at(0);
     // The ops that the alignment of pending_activation_ read (alignment_bound).
     uint32_t alignment_ops_ = 0;
@@ -1671,43 +1706,59 @@ private:
         [[nodiscard]] const CrucibleContext& context() const noexcept { return ctx_; }
         [[nodiscard]] Mode mode() const noexcept { return mode_.load(); }
 
-        // Replays region from its first op.  The context records when the
-        // region has no memory plan, or when its numerics are not the
-        // numerics of the run.  Returns true when the context replays.
-        [[nodiscard]] bool activate(const RegionNode& region) {
+        // The lease of the region that the context replays, or no lease while
+        // the context records.  Each door below changes the context and this
+        // lease in one call, so the lease holds each region that the context
+        // reads.
+        [[nodiscard]] Holder const& replayed() const noexcept { return replayed_; }
+
+        // Replays the region of source from its first op, and takes a lease
+        // of it.  The context records when the region has no memory plan, or
+        // when its numerics are not the numerics of the run.  Returns true
+        // when the context replays.
+        [[nodiscard]] bool activate(HeldRegions& held, Holder const& source) {
+            const RegionNode& region = *held.region_of(source).expect("a region that the context replays has a lease");
             if (!(region.numerics == numerics_) || !ctx_.activate(region)) {
-                deactivate();
+                deactivate(held);
                 return false;
             }
+            held.hold(replayed_, source);
             mode_.publish_compiled(mode_writer_);
             return true;
         }
 
-        // Records from the next op.
-        void deactivate() {
+        // Records from the next op, and ends the lease of the region.
+        void deactivate(HeldRegions& held) {
             if (!ctx_.is_compiled()) return;
             ctx_.deactivate();
+            held.drop(replayed_);
             mode_.publish_recording_after_divergence(mode_writer_);
         }
 
-        // Moves the replay to alt at div_pos.  The context stays compiled,
-        // so the mode does not change.  A region of other numerics gives
-        // false, and the context stays on its region.
-        [[nodiscard]] bool switch_region(const RegionNode& alt, uint32_t div_pos) {
-            if (!(alt.numerics == numerics_)) return false;
-            return ctx_.switch_region(alt, div_pos);
+        // Moves the replay to the region of the entry of the cache in slot at
+        // div_pos, and takes a lease of it before the lease of the old region
+        // ends.  The context stays compiled, so the mode does not change.  A
+        // region of other numerics gives false, and the context stays on its
+        // region.
+        [[nodiscard]] bool switch_region(HeldRegions& held, RegionCache const& cache, RegionCache::Slot slot,
+                                         uint32_t div_pos) {
+            const RegionNode& region =
+                *cache.region_of(held, slot).expect("a region that the context replays has a lease");
+            if (!(region.numerics == numerics_)) return false;
+            if (!ctx_.switch_region(region, div_pos)) return false;
+            cache.lend(held, slot, replayed_);
+            return true;
         }
 
         // The numerics of the run become numerics.  A region that replays
-        // under the old numerics stops, the context counts a divergence, and
-        // it records from the next op.  Returns true when the context
-        // replayed.
-        bool change_numerics(NumericsHash numerics) {
+        // under the old numerics stops, the context counts a divergence, it
+        // records from the next op, and the lease of the region ends.
+        void change_numerics(HeldRegions& held, NumericsHash numerics) {
             numerics_ = numerics;
-            if (!ctx_.is_compiled()) return false;
+            if (!ctx_.is_compiled()) return;
             ctx_.deactivate_on_divergence();
+            held.drop(replayed_);
             mode_.publish_recording_after_divergence(mode_writer_);
-            return true;
         }
 
         // Lends the compiled scope of the context to body while the context
@@ -1733,6 +1784,7 @@ private:
 
     private:
         CrucibleContext ctx_;
+        Holder replayed_{};
         NumericsHash numerics_{};
         // The one writer of the mode cell.  The producer thread holds it, so
         // only the producer thread publishes a mode.  It stands before the
@@ -1752,11 +1804,15 @@ private:
     // (BoundScalars).
     BoundScalars bound_scalars_{};
 
-    // The regions that the foreground holds, for the sweep of the region
-    // store on the publish stage (crucible/HeldRegions.h).  The foreground
-    // writes the cells at the end of each cold path that can change one of its
-    // holders, and never on the replay path.
-    Holders held_regions_;
+    // The leases of the regions that the foreground holds, and their cells,
+    // which the sweep of the region store reads on the publish stage
+    // (crucible/HeldRegions.h).  Each holder above holds one lease: taken_,
+    // pending_activation_, the lease of replay_ and each entry of
+    // region_cache_.  Only the producer thread changes a lease, on a cold
+    // path, and never on the replay path.  The holders keep keys and no
+    // memory of the table, so the order of their ends with the table does not
+    // matter.
+    HeldRegions held_regions_;
 
     // The watchdog owns its telemetry source, the Senses, so the two end
     // together.  wd_ must precede bg_.  The background thread's region-ready

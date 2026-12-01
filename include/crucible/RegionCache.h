@@ -8,7 +8,11 @@
 // thread, and each carries the attribute that tells a thread-safety analyzer
 // so. A new entry point has to carry it too, or the analyzer demands a lock
 // this class deliberately does not have.
+//
+// The bodies of the doors are in src/HeldRegions.cpp, beside the doors of the
+// table of leases.  Each door is on a cold path of the producer thread.
 
+#include <crucible/HeldRegions.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
 #include <fixy/Cyclic.h>
@@ -28,30 +32,26 @@ struct RegionCache {
     static constexpr uint32_t CAP = 8;
     static_assert((CAP & (CAP - 1)) == 0, "CAP must be a power of 2");
 
+    // The slot of an entry.
+    using Slot = ::fixy::Index<CAP>;
+
     RegionCache() = default;
     RegionCache(const RegionCache&) = delete("embedded in Vigil; no reason to copy");
     RegionCache& operator=(const RegionCache&) = delete("embedded in Vigil; no reason to copy");
     RegionCache(RegionCache&&) = delete("embedded in Vigil; no reason to move");
     RegionCache& operator=(RegionCache&&) = delete("embedded in Vigil; no reason to move");
 
-    // A region of a content hash that the cache holds already takes no
-    // second slot.  A full cache drops its oldest entry.
-    void insert(const RegionNode& region) CRUCIBLE_NO_THREAD_SAFETY {
-        const ContentHash hash = region.content_hash;
+    // Takes a second lease of the region of source for a new entry.  A region
+    // of a content hash that the cache holds already takes no second slot.  A
+    // full cache drops its oldest entry: the new entry takes its lease before
+    // the oldest entry ends its lease (the life of a region of
+    // crucible/HeldRegions.h).  A source with no lease adds nothing.
+    [[gnu::cold]] void insert(HeldRegions& held, HeldRegions::Holder const& source) CRUCIBLE_NO_THREAD_SAFETY;
 
-        for (uint32_t i = 0; i < count_.get(); i++) {
-            if (content_hashes_.at(prove_slot_(head_.index_back(i))) == hash) return;
-        }
-
-        const Slot slot = prove_slot_(head_.index());
-        regions_.set(slot, ::fixy::some(::fixy::to(region)));
-        content_hashes_.set(slot, hash);
-        head_.advance();
-        // The counter does not saturate on its own. Its increment carries a
-        // precondition that the value is below the bound, so this guard is
-        // what keeps a full cache from tripping it.
-        if (count_.get() < CAP) count_.bump();
-    }
+    // Takes a lease of a region that no holder holds, such as a stale region
+    // of the publication slot, for a new entry, as insert above does.
+    [[gnu::cold]] void insert(HeldRegions& held, HeldRegions::Origin origin, DagRef<RegionNode const> region)
+        CRUCIBLE_NO_THREAD_SAFETY;
 
     // The excluded region is the one that just diverged. The scan runs from
     // the most recently inserted entry backwards, because a shape that
@@ -64,60 +64,53 @@ struct RegionCache {
     // not off a snapshot of the insert.  So a region whose plan is built
     // after it was cached becomes eligible on its own.
     //
-    // The region store of the pipeline owns each region, and the cache only
-    // points at it.  The store keeps each region that the cache holds.
-    [[nodiscard]] ConstRegionLink find_alternate(uint32_t pos, SchemaHash schema, ShapeHash shape,
-                                                 ConstRegionLink exclude = {}) const CRUCIBLE_NO_THREAD_SAFETY {
-        for (uint32_t i = 0; i < count_.get(); i++) {
-            const ConstRegionLink candidate = regions_.at(prove_slot_(head_.index_back(i)));
-            if (::fixy::same_target(candidate, exclude)) continue;
-            const bool is_match =
-                candidate.is_some_and([pos, schema, shape](DagRef<const RegionNode> const& region) noexcept {
-                    return region->plan.is_some() && pos < region->num_ops() && region->op_at(pos).schema_hash == schema
-                        && region->op_at(pos).shape_hash == shape;
-                });
-            if (is_match) return candidate;
-        }
-        return ::fixy::none;
-    }
+    // The result is the slot of the entry: region_of reads its region, and
+    // lend gives a holder a second lease of it.
+    [[nodiscard]] ::fixy::Option<Slot> find_alternate(HeldRegions const& held, uint32_t pos, SchemaHash schema,
+                                                      ShapeHash shape, ConstRegionLink exclude = {}) const
+        CRUCIBLE_NO_THREAD_SAFETY;
 
-    [[nodiscard]] ConstRegionLink find(ContentHash hash) const CRUCIBLE_NO_THREAD_SAFETY {
-        for (uint32_t i = 0; i < count_.get(); i++) {
-            const Slot slot = prove_slot_(head_.index_back(i));
-            if (content_hashes_.at(slot) == hash) return regions_.at(slot);
-        }
-        return ::fixy::none;
-    }
+    // The slot of the entry of a content hash, or none.
+    [[nodiscard]] ::fixy::Option<Slot> find(ContentHash hash) const CRUCIBLE_NO_THREAD_SAFETY;
+
+    // The region of the entry of a slot, or none for a slot that holds no
+    // entry.  Complexity: two compares.
+    [[nodiscard]] ConstRegionLink region_of(HeldRegions const& held, Slot slot) const CRUCIBLE_NO_THREAD_SAFETY;
+
+    // The holder takes a second lease of the region of the entry of a slot,
+    // and then ends its old lease.  Complexity: O(HeldRegions::CAP).
+    [[gnu::cold]] void lend(HeldRegions& held, Slot slot, HeldRegions::Holder& holder) const CRUCIBLE_NO_THREAD_SAFETY;
 
     [[nodiscard]] uint32_t size() const { return count_.get(); }
     [[nodiscard]] bool empty() const { return count_.get() == 0; }
 
     // The region of the entry of the given age, where age 0 is the newest
-    // entry, or an empty reference past the count.  The foreground gives
-    // these regions to the region store of the pipeline, which keeps each
-    // region that the cache holds.
-    [[nodiscard]] ConstRegionLink region_at(uint32_t age) const CRUCIBLE_NO_THREAD_SAFETY {
-        if (age >= count_.get()) return ::fixy::none;
-        return regions_.at(prove_slot_(head_.index_back(age)));
-    }
+    // entry, or none past the count.
+    [[nodiscard]] ConstRegionLink region_at(HeldRegions const& held, uint32_t age) const CRUCIBLE_NO_THREAD_SAFETY;
 
 private:
     // The slot of a masked cursor.  The mask of the cursor keeps it below
     // CAP, so the optimizer removes the check.
-    using Slot = ::fixy::Index<CAP>;
     [[nodiscard]] static Slot prove_slot_(uint32_t masked) noexcept {
         return Slot::check(masked).expect("a masked cursor of the region cache is below CAP");
     }
 
+    // True when an entry holds a region of the hash.
+    [[nodiscard]] bool holds_hash_(ContentHash hash) const noexcept;
+
+    // Puts the lease of key in the entry at the head, and then ends the lease
+    // of the entry that the slot held before.
+    void add_entry_(HeldRegions& held, ::fixy::Option<HeldRegions::LeaseKey> key, ContentHash hash) noexcept;
+
     // One array per field rather than one array of records, so that the
     // dedup scan of an insert and the scan of find read only the hashes.
     //
-    // A slot holds a region the region store owns and this cache does not.
-    // The slot type makes that explicit and keeps the identity read behind
-    // an accessor that can report an empty slot.
-    // The region store of the pipeline owns each region, so a slot holds its
-    // region on the erased brand.
-    ::fixy::FixedArray<ConstRegionLink, CAP> regions_{};
+    // The region store of the pipeline owns each region of a pipeline, and
+    // the Vigil owns each loaded region.  An entry holds the key of a lease of
+    // the table of the foreground (crucible/HeldRegions.h), so the sweep of
+    // the store keeps each region that an entry names.  The keys are private,
+    // and only the key doors of the table change their leases.
+    ::fixy::FixedArray<::fixy::Option<HeldRegions::LeaseKey>, CAP> leases_{};
     ::fixy::FixedArray<ContentHash, CAP> content_hashes_{};
 
     // A free-running counter. index() is the next slot to write and

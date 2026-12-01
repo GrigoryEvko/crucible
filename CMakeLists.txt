@@ -831,11 +831,13 @@ set_property(SOURCE src/perf/Senses.cpp APPEND PROPERTY
 # without an extra `target_link_libraries` call.
 target_link_libraries(crucible PUBLIC crucible_perf)
 
-# ── The Vigil runtime: src/Vigil.cpp, src/BackgroundThread*.cpp, src/TraceGraph.cpp ──
+# ── The Vigil runtime: src/Vigil.cpp, src/HeldRegions.cpp, src/BackgroundThread*.cpp, src/TraceGraph.cpp ──
 #
-# The cold bodies of crucible/Vigil.h, crucible/BackgroundThread.h and
-# crucible/TraceGraph.h: the construction of a Vigil, the background
-# pipeline, the trace graph build and the memory plan.  A translation unit
+# The cold bodies of crucible/Vigil.h, crucible/HeldRegions.h,
+# crucible/RegionCache.h, crucible/BackgroundThread.h and
+# crucible/TraceGraph.h: the construction of a Vigil, the leases of its
+# foreground, the background pipeline, the trace graph build and the memory
+# plan.  A translation unit
 # that includes the three headers then compiles no part of the pipeline.
 # The pipeline, the trace graph build and the memory plan are three units,
 # so each compiles beside the others and stays below the limit of one
@@ -858,6 +860,7 @@ add_library(crucible_vigil STATIC
   src/BackgroundThread.cpp
   src/BackgroundThreadMemoryPlan.cpp
   src/BackgroundThreadTraceBuild.cpp
+  src/HeldRegions.cpp
   src/TraceGraph.cpp
   src/Vigil.cpp)
 target_include_directories(crucible_vigil PUBLIC include/)
