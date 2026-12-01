@@ -64,8 +64,10 @@
 // is src/fixy/os/SpinBudget.cpp.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/SpinHint.h>
@@ -200,10 +202,12 @@ private:
 // Spins with the plain arm of the process until predicate gives true, or
 // until deadline passes.  True when the predicate gave true.  The predicate
 // runs before each check of the deadline, so a predicate that holds at the
-// start gives true with each deadline.  Complexity: one call of the
+// start gives true with each deadline.  The spin calls the predicate many
+// times with no consume, so the predicate holds no linear value by value
+// (HoldsNoLinearValue of foundation/Linear.h).  Complexity: one call of the
 // predicate and one read of the counter for each turn of the arm.
 template <class Predicate>
-    requires std::is_nothrow_invocable_r_v<bool, Predicate&>
+    requires std::is_nothrow_invocable_r_v<bool, Predicate&> && ::foundation::linear::HoldsNoLinearValue<Predicate>
 [[nodiscard]] bool spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate) noexcept {
     ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
     for (;;) {
@@ -212,5 +216,12 @@ template <class Predicate>
         ::foundation::os::spin_turn(arm);
     }
 }
+
+// A predicate that holds a linear value by value binds to this overload, so
+// the refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <class Predicate>
+    requires std::is_nothrow_invocable_r_v<bool, Predicate&> && ::foundation::core::LinearBody<Predicate>
+void spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline,
+                Predicate&& predicate) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace fixy::time
