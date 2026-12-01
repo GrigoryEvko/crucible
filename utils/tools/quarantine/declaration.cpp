@@ -53,7 +53,7 @@
 //     One declaration then gives one finding line in each unit.
 //     record_library_object and record_raw_object give each such entity.
 //
-// Rule mint (CLAUDE.md section XXI)
+// Rule mint (misc/GUIDE.md section XXI)
 //     A mint is a function whose name starts with mint_ and does not end with
 //     an underscore, which is not deleted.  A function that only a friend
 //     declaration declares is no mint: its definition is the mint.  Each mint
@@ -99,14 +99,14 @@
 //     otherwise.  The entity of each line is the qualified name of the mint
 //     with the types of its parameters (function_signature).
 //
-// Rule permission-storage (CLAUDE.md section IX)
+// Rule permission-storage (misc/GUIDE.md section IX)
 //     A data member whose type names the class template Permission, also
 //     through a template argument, with no [[no_unique_address]], and each
 //     static data member whose type names it.  A pointer or a reference member
 //     holds no token, and it is none.  The entity is the qualified name of
 //     the member.
 //
-// Rule escape-doors (CLAUDE.md section XVI)
+// Rule escape-doors (misc/GUIDE.md section XVI)
 //     A public function of a base file that returns a reference or a raw
 //     pointer is a door.  A return of decltype(auto), of a dependent decltype
 //     or of a member type of a template that names a reference or a pointer
@@ -151,7 +151,7 @@
 //     at the class or at the using-declaration.  The entity of an unread base
 //     is CLASS : TYPE, and of an unread using-declaration CLASS using NAME.
 //
-// Rule stub-discipline (CLAUDE.md section XVIII)
+// Rule stub-discipline (misc/GUIDE.md section XVIII)
 //     An honesty marker is a constexpr bool with the value false whose name
 //     ends with _implemented, _attached or _ready.  A stub deprecation is the
 //     attribute deprecated with a reason that starts with CRUCIBLE_STUB:.  A
@@ -160,7 +160,7 @@
 //     its first deprecation.  The walk reads each declaration of a file, so
 //     the pair holds in the file.
 //
-// Rule process-wide-state (CLAUDE.md section XV)
+// Rule process-wide-state (misc/GUIDE.md section XV)
 //     An object is a variable with static or thread storage duration that
 //     can change: not constexpr, not const and no reference, and a definition.
 //     A constexpr or const variable whose type holds a mutable data member, in
@@ -257,7 +257,7 @@
 //     must-consume, which refuses one whose type is or holds a linear sum
 //     (check_static_linear_sum, the sum holders of linear.cpp).
 //
-// Rule lifetime-twin (CLAUDE.md section XVI)
+// Rule lifetime-twin (misc/GUIDE.md section XVI)
 //     The macro CRUCIBLE_LIFETIMEBOUND gives the attribute
 //     quarantine::lifetimebound, which this plugin registers on a parameter.
 //     Its handler notes the place of each marked parameter, and a marker on
@@ -316,7 +316,7 @@
 //     would refuse a temporary.  C++ has no such parameter, so this kind
 //     holds the fact until a type of the base can.
 //
-// Rule witness-roster (CLAUDE.md section XXI)
+// Rule witness-roster (misc/GUIDE.md section XXI)
 //     A class of a base file with a door shape attests to a fact that it
 //     cannot see, and a witness row of the rule table names it.  A class with
 //     a door shape and no witness row is the kind unrostered-witness.  A
@@ -343,7 +343,7 @@
 //     preprocessor arm that no build selects gives no finding (decision 5 of
 //     misc/01_10_2026_quarantine.md).
 //
-// Rule padded-list (CLAUDE.md section XV, "Compile time", rule 7)
+// Rule padded-list (misc/GUIDE.md section XV, "Compile time", rule 7)
 //     With -ftrivial-auto-var-init=zero, GCC writes one store for each
 //     padding hole of each element of a fixed list in an automatic object,
 //     with no loop.  A fixed list is an array of a class or a union, or such
@@ -3601,7 +3601,8 @@ const attribute_spec kPropertyAttributes[] = {
 };
 
 // The namespace is the name of the plugin, and no layer of the tree has the
-// name, so a base header can spell it (CLAUDE.md section XVI, the layer rule).
+// name, so a base header can spell it (misc/GUIDE.md section XVI, the layer
+// rule).
 const scoped_attribute_specs kPropertyAttributeSpecs = {"quarantine", {kPropertyAttributes}};
 
 void on_register_attributes(void*, void*) { register_scoped_attributes(kPropertyAttributeSpecs); }
