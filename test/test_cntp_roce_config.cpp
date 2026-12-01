@@ -107,21 +107,11 @@ void test_config_minting_and_validation() {
     CRUCIBLE_TEST_ASSERT(kTest, config.value().dcqcn.alpha_ppm.value() == 500000);
     CRUCIBLE_TEST_ASSERT(kTest, config.value().dcqcn.target_packets.value() == 5);
 
-    CRUCIBLE_TEST_ASSERT(kTest, cntp::validate_roce_config(config).is_ok());
-
     CRUCIBLE_TEST_ASSERT(kTest, error_of(cntp::apply_roce_config(config)) == cntp::RoceError::PrivilegedApplyDeferred);
 
     auto privileged = cntp::mint_roce_config<0b00001000, 26>(iface, cntp::DcqcnParams{}, true);
     CRUCIBLE_TEST_ASSERT(kTest,
                          error_of(cntp::apply_roce_config(privileged)) == cntp::RoceError::VendorBackendUnavailable);
-
-    // A value that entered through the trusted door skips the predicate.
-    // The validation reads the predicate again and refuses it.
-    cntp::RoceConfig forged{.interface = iface};
-    forged.roce_dscp =
-        ::fixy::mint_refined_trusted<cntp::roce_dscp_bits>(::fixy::mint_trusted_refinement_key(), std::uint8_t{64});
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(cntp::validate_roce_config(::fixy::mint_tagged<src::RoceConfig>(forged)))
-                                    == cntp::RoceError::InvalidDscp);
 
     ::fixy::check::pass(kTest, "  test_config_minting_and_validation: PASSED\n");
 }
@@ -234,7 +224,9 @@ int main() {
     static_assert(cntp::ValidRoceDscp<26>);
     static_assert(cntp::ValidRoceDscp<63>);
     static_assert(!cntp::ValidRoceDscp<64>);
-    static_assert(std::same_as<cntp::DeclaredRoceConfig::tag_type, src::RoceConfig>);
+    static_assert(std::same_as<cntp::DeclaredRoceConfig::tag_type, cntp::declared::Roce>);
+    static_assert(std::same_as<cntp::declared::Roce::earned_from, src::RoceConfig>);
+    static_assert(::fixy::KeyedTag<cntp::declared::Roce>);
     static_assert(std::is_trivially_copy_constructible_v<cntp::DcqcnParams>
                   && std::is_trivially_destructible_v<cntp::DcqcnParams>);
     static_assert(std::is_trivially_copy_constructible_v<cntp::RoceConfig>

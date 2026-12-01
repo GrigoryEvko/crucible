@@ -39,10 +39,9 @@ enum class RoceError : std::uint8_t {
     DcqcnStatusUnavailable,
 };
 
-// The bounds, stated once.  The refined types, the admission doors, the
-// template clauses of mint_roce_config and validate_roce_config all read
-// these predicates, so a bound cannot change in one place and not the
-// others.  A PFC mask must select a priority, a DSCP is a 6-bit value, and
+// The bounds, stated once.  The refined types, the admission doors and the
+// template clauses of mint_roce_config all read these predicates, so a bound
+// cannot change in one place and not the others.  A PFC mask must select a priority, a DSCP is a 6-bit value, and
 // the DCQCN alpha is a fraction in parts per million that is not zero.
 inline constexpr auto pfc_priority_mask = ::fixy::non_zero;
 inline constexpr auto roce_dscp_bits = ::fixy::bounded_above<std::uint8_t{63}>;
@@ -79,7 +78,41 @@ struct RoceConfig {
     bool allow_privileged_apply = false;
 };
 
-using DeclaredRoceConfig = ::fixy::Tagged<RoceConfig, ::fixy::tags::source::RoceConfig>;
+namespace detail {
+
+class RoceDoor;
+
+// The key of the tag of a declared config.  It has no public constructor, no
+// copy and no move, and its one friend is the door of the mint of a config.
+// So only that door writes it, as a prvalue at the keyed retag.
+class RoceKey {
+    constexpr RoceKey() noexcept = default;
+    friend class RoceDoor;
+
+public:
+    RoceKey(RoceKey const&) = delete("only the door of the mint of a config writes the key, at the retag");
+    RoceKey(RoceKey&&) = delete("only the door of the mint of a config writes the key, at the retag");
+    RoceKey& operator=(RoceKey const&) = delete("a key holds no value to assign");
+    RoceKey& operator=(RoceKey&&) = delete("a key holds no value to assign");
+    ~RoceKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a config that mint_roce_config checked: a keyed tag
+// (fixy/Tagged.h), earned from the source tag of a RoCE config.  The mint
+// takes the PFC mask and the DSCP as template arguments that the bounds
+// admit, so each declared config holds its bounds by construction.
+struct Roce {
+    using retag_key = detail::RoceKey;
+    using earned_from = ::fixy::tags::source::RoceConfig;
+};
+
+}  // namespace declared
+
+using DeclaredRoceConfig = ::fixy::Tagged<RoceConfig, declared::Roce>;
 
 struct PfcPauseStats {
     std::uint64_t rx_pause_frames = 0;
@@ -172,8 +205,34 @@ admit_dcqcn_ce_threshold_bytes(std::uint32_t bytes) noexcept {
 template <std::uint8_t PfcPriorities = 0b00001000, std::uint8_t Dscp = 26>
     requires ValidPfcPriorityMask<PfcPriorities> && ValidRoceDscp<Dscp>
 [[nodiscard]] constexpr DeclaredRoceConfig mint_roce_config(NicInterfaceName iface, DcqcnParams dcqcn = {},
-                                                            bool allow_privileged_apply = false) noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::RoceConfig>(RoceConfig{
+                                                            bool allow_privileged_apply = false) noexcept;
+
+namespace detail {
+
+// The door of the mint of a config: the one class that writes the key of
+// declared::Roce.  Its one member is private, and the mint is its friend.
+// O(1): the retag moves the config.
+class RoceDoor {
+    [[nodiscard]] static constexpr DeclaredRoceConfig declare_(RoceConfig config) noexcept {
+        return ::fixy::retag<declared::Roce>(::fixy::mint_tagged<::fixy::tags::source::RoceConfig>(config), RoceKey{});
+    }
+
+    template <std::uint8_t PfcPriorities, std::uint8_t Dscp>
+        requires ValidPfcPriorityMask<PfcPriorities> && ValidRoceDscp<Dscp>
+    friend constexpr DeclaredRoceConfig crucible::cntp::mint_roce_config(NicInterfaceName iface, DcqcnParams dcqcn,
+                                                                         bool allow_privileged_apply) noexcept;
+};
+
+}  // namespace detail
+
+// The two bounds come as template arguments that ValidPfcPriorityMask and
+// ValidRoceDscp admit, so each declared config holds them.  No door reads
+// them again at run time.
+template <std::uint8_t PfcPriorities, std::uint8_t Dscp>
+    requires ValidPfcPriorityMask<PfcPriorities> && ValidRoceDscp<Dscp>
+[[nodiscard]] constexpr DeclaredRoceConfig mint_roce_config(NicInterfaceName iface, DcqcnParams dcqcn,
+                                                            bool allow_privileged_apply) noexcept {
+    return detail::RoceDoor::declare_(RoceConfig{
         .interface = iface,
         .enable_pfc = true,
         .pfc_priorities = ::fixy::mint_refined<pfc_priority_mask>(PfcPriorities),
@@ -186,21 +245,6 @@ template <std::uint8_t PfcPriorities = 0b00001000, std::uint8_t Dscp = 26>
     });
 }
 
-// The refined fields already hold these bounds.  The check reads the same
-// predicates again, so a value that entered through mint_refined_trusted is
-// still refused here.
-[[nodiscard]] constexpr ::fixy::Result<::fixy::Unit, RoceError>
-validate_roce_config(DeclaredRoceConfig const& config) noexcept {
-    auto const& raw = config.value();
-    if (raw.enable_pfc && !pfc_priority_mask(raw.pfc_priorities.value())) {
-        return ::fixy::err(RoceError::InvalidPfcPriorityMask);
-    }
-    if (!roce_dscp_bits(raw.roce_dscp.value())) {
-        return ::fixy::err(RoceError::InvalidDscp);
-    }
-    return ::fixy::Unit{};
-}
-
 // Carries [[deprecated]] not because it is going away but because the
 // attribute makes every call site warn, so a stub cannot be reached without
 // notice at compile time.  The pause-counter functions below are real and
@@ -208,7 +252,6 @@ validate_roce_config(DeclaredRoceConfig const& config) noexcept {
 [[nodiscard, deprecated("CRUCIBLE_STUB: no sysfs or vendor tool installs RoCEv2 "
                         "policy. Returns PrivilegedApplyDeferred or VendorBackendUnavailable")]]
 constexpr ::fixy::Result<::fixy::Unit, RoceError> apply_roce_config(DeclaredRoceConfig const& config) noexcept {
-    CRUCIBLE_TRY(_, validate_roce_config(config));
     if (!config.value().allow_privileged_apply) {
         return ::fixy::err(RoceError::PrivilegedApplyDeferred);
     }

@@ -3217,6 +3217,10 @@ crucible_neg_compile_test(neg_incast_credit_fg_ctx
 #   * neg_roce_dscp_above_max: a DSCP is a 6-bit value.
 #   * neg_roce_raw_config_apply: the apply path takes a config from the mint.
 #   * neg_roce_config_wrong_source: a config of another source is refused.
+#   * neg_roce_foreign_tag: a config under the public source tag, with PFC
+#     off, is no declared config.
+#   * neg_roce_key_outside_mint: only the door of the mint writes the key of
+#     the tag of a config.
 #   * neg_roce_pause_counters_without_block: the counter read needs Block.
 #   * neg_roce_pause_counters_hot_ctx: the hot context reads no counter.
 crucible_neg_compile_test(neg_roce_zero_pfc_mask
@@ -3230,7 +3234,13 @@ crucible_neg_compile_test(neg_roce_raw_config_apply
   "in passing argument 1 of .constexpr foundation::core::Result<foundation::core::Unit, crucible::cntp::RoceError> crucible::cntp::apply_roce_config\\(const DeclaredRoceConfig&\\).")
 crucible_neg_compile_test(neg_roce_config_wrong_source
   "invalid initialization of reference of type .const crucible::cntp::DeclaredRoceConfig&. .* from expression of type .fixy::Tagged<crucible::cntp::RoceConfig, fixy::tags::source::External>."
-  "in passing argument 1 of .constexpr foundation::core::Result<foundation::core::Unit, crucible::cntp::RoceError> crucible::cntp::validate_roce_config\\(const DeclaredRoceConfig&\\).")
+  "in passing argument 1 of .constexpr foundation::core::Result<foundation::core::Unit, crucible::cntp::RoceError> crucible::cntp::apply_roce_config\\(const DeclaredRoceConfig&\\).")
+crucible_neg_compile_test(neg_roce_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::RoceConfig>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cntp::declared::Roce>. requested")
+crucible_neg_compile_test(neg_roce_key_outside_mint
+  ".constexpr crucible::cntp::detail::RoceKey::RoceKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_roce_pause_counters_without_block
   "no matching function for call to .query_pfc_pause_counters\\(fixy::ColdInitCtx&, crucible::cntp::NicInterfaceName&\\)."
   "required for the satisfaction of .CtxFitsFileMint<Ctx, fixy::atom::fs::mode<fixy::fs::open_mode::ReadOnly> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\]")
