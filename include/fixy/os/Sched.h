@@ -189,21 +189,21 @@ using ProofRef = ::foundation::core::Ref<Proof const, Brand>;
 template <class Body, class Proof, class Brand>
 using frame_result_t = std::invoke_result_t<Body&&, ProofRef<Proof, Brand>>;
 
-// A body of a frame: it takes the borrow of the proof, it does not throw, it
-// holds no linear value by value (HoldsNoLinearValue of foundation/Linear.h),
-// and it stores no borrow outside the frame (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h).  The proof ends with the frame, so a
-// borrow of it in a capture would name an object that no longer exists.
+// A body of a frame: it takes the borrow of the proof, it does not throw, and
+// it passes the gates of a body (FrameGates of foundation/core/DoorGates.h):
+// it holds no linear value by value, and it stores no borrow outside the
+// frame.  The proof ends with the frame, so a borrow of it in a capture would
+// name an object that no longer exists.
 template <class Body, class Proof, class Brand>
 concept SchedFrameBody =
-    std::is_nothrow_invocable_v<Body&&, ProofRef<Proof, Brand>> && ::foundation::linear::HoldsNoLinearValue<Body>
-    && ::foundation::core::StoresNoBorrowOutside<Body>;
+    std::is_nothrow_invocable_v<Body&&, ProofRef<Proof, Brand>> && ::foundation::core::FrameGates<Body>;
 
-// A body of a frame that holds a linear value by value: the linear twin of
-// each frame mint binds to it.
+// A body of a frame that holds a linear value by value (LinearBody of
+// foundation/core/DoorGates.h): the linear twin of each frame mint binds to
+// it.
 template <class Body, class Proof, class Brand>
 concept SchedLinearFrameBody =
-    (!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, ProofRef<Proof, Brand>>;
+    ::foundation::core::LinearBody<Body> && std::is_invocable_v<Body&&, ProofRef<Proof, Brand>>;
 
 // A body whose result leaves the frame: void, or a value that holds no
 // borrow, names no brand of the frame, and a Result holds.
@@ -343,8 +343,7 @@ template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t R
           std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsSchedPolicyMint<Ctx, Policy> && ::foundation::core::NamesNoArgument<Refused...>
-              && RealTimePriorityFits<Policy, RtPriority> && ::foundation::linear::HoldsNoLinearValue<Body>
-              && ::foundation::core::StoresNoBorrowOutside<Body>
+              && RealTimePriorityFits<Policy, RtPriority> && ::foundation::core::FrameGates<Body>
 void mint_scheduler_policy(Ctx const&, Body&& body) =
     delete("a body of a scheduling frame takes the borrow of the proof with no throw, and the result of a scheduling "
            "frame leaves the frame, so it holds no reference and no address, and it names no brand of the frame: the "
@@ -353,7 +352,7 @@ void mint_scheduler_policy(Ctx const&, Body&& body) =
 template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+              && ::foundation::core::FrameGates<Body>
 void mint_priority(Ctx const&, Body&& body) =
     delete("a body of a scheduling frame takes the borrow of the proof with no throw, and the result of a scheduling "
            "frame leaves the frame, so it holds no reference and no address, and it names no brand of the frame: the "
