@@ -11,7 +11,8 @@
 int main() {
     crucible::HeldRegions held{::foundation::effects::testing::test().alloc};
     crucible::CrucibleContext context{::foundation::effects::testing::test().alloc, held};
-    const crucible::TensorData data{::fixy::mint_foreign_run_address(&context).expect("a context has an address"),
+    unsigned char byte = 0;
+    const crucible::TensorData data{::fixy::mint_foreign_run_address(&byte).expect("a byte of the stack is not null"),
                                     crucible::kHostDevice};
     auto given = context.with_compiled(
         [data](crucible::CompiledScope& scope) noexcept { scope.register_external(crucible::SlotId{1}, data); });

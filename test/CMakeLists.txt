@@ -5051,7 +5051,7 @@ crucible_neg_compile_test(neg_crucible_context_unchecked_register_of_a_slot_id
   "neg_crucible_context_unchecked_register_of_a_slot_id\\.cpp:18:")
 crucible_neg_compile_test(neg_crucible_context_register_external_unread_refusal
   "ignoring return value of .*crucible::CompiledScope::register_external\\(crucible::SlotId, crucible::TensorData"
-  "neg_crucible_context_register_external_unread_refusal\\.cpp:17:")
+  "neg_crucible_context_register_external_unread_refusal\\.cpp:18:")
 
 # A context holds the key of its doors, and no door takes a key.  A door that
 # changes the mode or reads an address takes a mutable name of the context,
