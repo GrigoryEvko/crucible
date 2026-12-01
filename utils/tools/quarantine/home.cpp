@@ -73,7 +73,8 @@
 //     macro.  A site in a header
 //     outside the source root is no site.  The check file of a header,
 //     test/layer/checks/LAYER/PATH.cpp, stands where include/LAYER/PATH.h
-//     stands, because it holds the checks of that header (CLAUDE.md section XV).
+//     stands, because it holds the checks of that header (misc/GUIDE.md
+//     section XV, "Compile time", rule 1).
 //
 // Arguments
 //     A specialization of a home-args row is beside its arguments when each
