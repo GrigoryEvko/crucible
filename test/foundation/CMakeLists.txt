@@ -6345,8 +6345,9 @@ foundation_neg_compile_test(neg_core_sort_less_linear_capture
 # combine of a tree or a scan store no borrow outside the door: each can read
 # a value that ends in the door (StoresNoBorrowOutside of
 # foundation/core/CaptureStore.h).  The store twin of each adapter and each
-# terminal of a walk, and of each sort and each search, gives the reason
-# (StoringBody of foundation/core/DoorGates.h).
+# terminal of a walk, of each sort and each search, and of each door of a
+# tree and of a scan gives the reason (StoringBody of
+# foundation/core/DoorGates.h).
 foundation_neg_compile_test(neg_core_walk_map_keeps_an_element
   "use of deleted function .void foundation::core::Walk<Stage>::map\\(Fn\\) &&"
   "a body of a frame door stores no borrow outside the frame")
@@ -6378,8 +6379,32 @@ foundation_neg_compile_test(neg_core_sort_stably_less_keeps_an_element
   "use of deleted function .void foundation::core::sort_stably\\(ViewMut<T, Brand, Extent>, "
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_reduce_combine_keeps_an_operand
-  "no matching function for call to .reduce_by_tree\\("
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::reduce_by_tree\\(View<T, Extent>, Combine\\)"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_reduce_segments_combine_keeps_an_operand
+  "use of deleted function .void foundation::core::reduce_segments_by_tree\\(View<const T>, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_reduce_grains_combine_keeps_an_operand
+  "use of deleted function .void foundation::core::reduce_grains_by_tree\\(View<const T>, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_tree_plan_combine_keeps_an_operand
+  "use of deleted function .void foundation::core::evaluate_tree_plan\\(View<const TreeStep>, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_scan_inclusive_combine_keeps_an_operand
+  "use of deleted function .void foundation::core::scan_inclusive\\(View<const T>, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_scan_exclusive_combine_keeps_an_operand
+  "use of deleted function .void foundation::core::scan_exclusive\\(View<const T>, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_scan_inclusive_grains_combine_keeps_an_operand
+  "use of deleted function .void foundation::core::scan_inclusive_grains\\(View<const T>, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_scan_exclusive_grains_combine_keeps_an_operand
+  "use of deleted function .void foundation::core::scan_exclusive_grains\\(View<const T>, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_scan_plan_combine_keeps_an_operand
+  "use of deleted function .void foundation::core::evaluate_scan_plan\\(View<const TreeStep>, "
+  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_walk_chain_step_keeps_a_link
   "use of deleted function .void foundation::core::walk_chain\\(Option<T>, Step\\)"
   "a body of a frame door stores no borrow outside the frame")

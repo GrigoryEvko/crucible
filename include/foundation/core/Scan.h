@@ -115,6 +115,7 @@
 #include <foundation/Simd.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
@@ -224,13 +225,18 @@ template <class T, class Brand, std::size_t Extent, class Combine>
     return Unit{};
 }
 
-// A combine that holds a linear value by value binds to this overload, and to
-// the same twin of each other scan, so the refusal gives its reason
-// (LinearTreeCombine of foundation/core/Reduce.h).
+// A combine that holds a linear value by value binds to the first overload,
+// and a combine that stores a borrow outside the door to the second, and so
+// to the same twins of each other scan, so each refusal gives its reason
+// (LinearTreeCombine and StoringTreeCombine of foundation/core/Reduce.h).
 template <class T, class Brand, std::size_t Extent, class Combine>
     requires LinearTreeCombine<Combine, T>
 void scan_inclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
                     Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class Combine>
+    requires StoringTreeCombine<Combine, T>
+void scan_inclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
+                    Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // The exclusive scan of in into out, by the order: out[0] is empty, and
 // out[k] combines in[0] to in[k - 1].  The two runs hold one count, and two
@@ -251,6 +257,10 @@ template <class T, class Brand, std::size_t Extent, class Combine>
     requires LinearTreeCombine<Combine, T>
 void scan_exclusive(View<T const> in, ViewMut<T, Brand, Extent> out, T const& empty,
                     Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class Combine>
+    requires StoringTreeCombine<Combine, T>
+void scan_exclusive(View<T const> in, ViewMut<T, Brand, Extent> out, T const& empty,
+                    Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // ── The sum scans with SIMD lanes ───────────────────────────────────────
 
@@ -478,6 +488,10 @@ template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Com
     requires LinearTreeCombine<Combine, T>
 void scan_inclusive_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
                            ViewMut<T, Brand, Extent> out, Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
+    requires StoringTreeCombine<Combine, T>
+void scan_inclusive_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
+                           ViewMut<T, Brand, Extent> out, Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // The exclusive scan of the grains of the range, with the outputs and the
 // carries of scan_inclusive_grains.  out[0] of the run is empty.
@@ -494,6 +508,11 @@ template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Com
 void scan_exclusive_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
                            ViewMut<T, Brand, Extent> out, T const& empty,
                            Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
+    requires StoringTreeCombine<Combine, T>
+void scan_exclusive_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
+                           ViewMut<T, Brand, Extent> out, T const& empty,
+                           Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
@@ -681,5 +700,10 @@ template <class T, class ScratchBrand, std::size_t ScratchExtent, class OutBrand
 void evaluate_scan_plan(View<TreeStep const> steps, View<PlanNode const> outputs, View<T const> leaves,
                         ViewMut<T, ScratchBrand, ScratchExtent> scratch, ViewMut<T, OutBrand, OutExtent> out,
                         T const& empty, Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, class ScratchBrand, std::size_t ScratchExtent, class OutBrand, std::size_t OutExtent, class Combine>
+    requires StoringTreeCombine<Combine, T>
+void evaluate_scan_plan(View<TreeStep const> steps, View<PlanNode const> outputs, View<T const> leaves,
+                        ViewMut<T, ScratchBrand, ScratchExtent> scratch, ViewMut<T, OutBrand, OutExtent> out,
+                        T const& empty, Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::core

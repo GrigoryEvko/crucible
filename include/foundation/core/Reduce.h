@@ -126,6 +126,7 @@
 #include <foundation/core/Bits.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Float.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Region.h>
@@ -145,21 +146,24 @@ concept TreeValue = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const
                  && std::is_nothrow_destructible_v<T>;
 
 // A combine of a tree: it takes the left operand and the right operand, gives
-// a value of the same type, does not throw, and holds no linear value by value
-// (HoldsNoLinearValue of foundation/Linear.h).  A door calls the combine many
-// times and ends it, and a call is no consume.  The combine stores no borrow
-// outside the door (StoresNoBorrowOutside of foundation/core/CaptureStore.h):
-// an operand can be a partial value of the tree, which ends in the door.
+// a value of the same type, does not throw, and passes the gates of a body
+// (FrameGates of foundation/core/DoorGates.h).  It holds no linear value by
+// value: a door calls the combine many times and ends it, and a call is no
+// consume.  It stores no borrow outside the door: an operand can be a partial
+// value of the tree, which ends in the door.
 template <class Combine, class T>
 concept TreeCombine = std::is_nothrow_invocable_v<Combine&, T const&, T const&>
-                   && std::same_as<std::invoke_result_t<Combine&, T const&, T const&>, T>
-                   && ::foundation::linear::HoldsNoLinearValue<Combine> && StoresNoBorrowOutside<Combine>;
+                   && std::same_as<std::invoke_result_t<Combine&, T const&, T const&>, T> && FrameGates<Combine>;
 
 // A combine that holds a linear value by value: the deleted twin of each
 // door of a tree and of a scan binds to it.
 template <class Combine, class T>
-concept LinearTreeCombine =
-    (!::foundation::linear::HoldsNoLinearValue<Combine>) && std::is_invocable_v<Combine&, T const&, T const&>;
+concept LinearTreeCombine = LinearBody<Combine> && std::is_invocable_v<Combine&, T const&, T const&>;
+
+// A combine that holds no linear value by value and stores a borrow outside
+// the door: the store twin of each door of a tree and of a scan binds to it.
+template <class Combine, class T>
+concept StoringTreeCombine = StoringBody<Combine> && std::is_invocable_v<Combine&, T const&, T const&>;
 
 // An element of sum_by_tree: a float or a double.
 template <class T>
@@ -403,12 +407,16 @@ template <class T, std::size_t Extent, class Combine>
     return Option<Value>::some(detail::tree_of_run_<detail::TreeLeaves::Blocked>(first, elements.size(), combine));
 }
 
-// A combine that holds a linear value by value binds to this overload, and to
-// the same twin of each other door of a tree and of a scan, so the refusal
-// gives its reason (LinearTreeCombine).
+// A combine that holds a linear value by value binds to the first overload,
+// and a combine that stores a borrow outside the door to the second, and so
+// to the same twins of each other door of a tree and of a scan, so each
+// refusal gives its reason (LinearTreeCombine and StoringTreeCombine).
 template <class T, std::size_t Extent, class Combine>
     requires LinearTreeCombine<Combine, std::remove_const_t<T>>
 void reduce_by_tree(View<T, Extent> elements, Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, std::size_t Extent, class Combine>
+    requires StoringTreeCombine<Combine, std::remove_const_t<T>>
+void reduce_by_tree(View<T, Extent> elements, Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
@@ -637,6 +645,10 @@ template <class T, class Brand, std::size_t Extent, class Combine>
     requires LinearTreeCombine<Combine, T>
 void reduce_segments_by_tree(View<T const> elements, View<std::size_t const> offsets, ViewMut<T, Brand, Extent> results,
                              T const& empty, Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class Combine>
+    requires StoringTreeCombine<Combine, T>
+void reduce_segments_by_tree(View<T const> elements, View<std::size_t const> offsets, ViewMut<T, Brand, Extent> results,
+                             T const& empty, Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // ── The split into grains ───────────────────────────────────────────────
 
@@ -729,6 +741,10 @@ template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Com
     requires LinearTreeCombine<Combine, T>
 void reduce_grains_by_tree(View<T const> elements, std::size_t first_grain, ViewMut<T, Brand, Extent> partials,
                            Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
+    requires StoringTreeCombine<Combine, T>
+void reduce_grains_by_tree(View<T const> elements, std::size_t first_grain, ViewMut<T, Brand, Extent> partials,
+                           Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // ── The plan of the tree ────────────────────────────────────────────────
 
@@ -855,5 +871,9 @@ template <class T, class Brand, std::size_t Extent, class Combine>
     requires LinearTreeCombine<Combine, T>
 void evaluate_tree_plan(View<TreeStep const> steps, View<T const> leaves, ViewMut<T, Brand, Extent> scratch,
                         Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class Combine>
+    requires StoringTreeCombine<Combine, T>
+void evaluate_tree_plan(View<TreeStep const> steps, View<T const> leaves, ViewMut<T, Brand, Extent> scratch,
+                        Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::core

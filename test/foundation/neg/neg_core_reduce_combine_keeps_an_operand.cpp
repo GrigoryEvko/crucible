@@ -1,8 +1,8 @@
 // The combine of a reduction by a tree keeps a Ref of an operand in a
 // variable that it captures by reference.  An operand can be a partial value
 // of the tree, which ends in the door, so the kept Ref would name an object
-// that no longer exists.  The store check of the combine
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h) refuses it.
+// that no longer exists.  The store twin of the door (StoringTreeCombine of
+// foundation/core/Reduce.h) refuses the combine with its reason.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
