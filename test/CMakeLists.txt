@@ -1567,6 +1567,16 @@ crucible_neg_compile_test(neg_deadline_watchdog_mint_raw_pointer_source
 #   * neg_xdp_map_oversized_value: a map element fits the 16-bit width field.
 #   * neg_xdp_map_key_without_equality: a map image finds a key by its
 #     equality, not by an accident of its bytes.
+#   * neg_xdp_program_foreign_tag: a spec under the public source tag is no
+#     declared program.
+#   * neg_xdp_program_key_outside_mint: only the door of mint_xdp_program
+#     writes the key of the tag of a program.
+crucible_neg_compile_test(neg_xdp_program_foreign_tag
+    "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Xdp>. to non-scalar type"
+    "Tagged<\\[\\.\\.\\.\\],crucible::cntp::dataplane::declared::XdpProgram>. requested")
+crucible_neg_compile_test(neg_xdp_program_key_outside_mint
+    ".constexpr crucible::cntp::dataplane::detail::XdpProgramKey::XdpProgramKey\\(\\). is private within this context"
+    "declared private here")
 crucible_neg_compile_test(neg_xdp_raw_program_spec
     "invalid initialization of reference of type .const crucible::cntp::dataplane::DeclaredXdpProgram&."
     "from expression of type .const crucible::cntp::dataplane::XdpProgramSpec.")

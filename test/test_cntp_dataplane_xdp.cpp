@@ -125,7 +125,8 @@ void test_program_caps() {
 
     auto const native = dataplane::mint_xdp_program(init, iface(), ifindex, dataplane::XdpProgramKind::FlowFilter,
                                                     dataplane::XdpMode::Native);
-    static_assert(std::same_as<decltype(native)::tag_type, source::Xdp>);
+    static_assert(std::same_as<decltype(native)::tag_type, dataplane::declared::XdpProgram>);
+    static_assert(::fixy::KeyedTag<dataplane::declared::XdpProgram>);
     CRUCIBLE_TEST_ASSERT(kTest, native.value().required_features.test(cog::NicFeature::XdpNative));
     CRUCIBLE_TEST_ASSERT(kTest, dataplane::xdp_admit_nic(nic_identity(), native_caps(), native).is_ok());
 

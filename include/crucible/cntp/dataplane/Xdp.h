@@ -112,7 +112,42 @@ struct BpfMapSpec {
     PositiveMapEntries max_entries = ::fixy::mint_refined_constant<::fixy::positive, std::uint32_t{1}>();
 };
 
-using DeclaredXdpProgram = ::fixy::Tagged<XdpProgramSpec, ::fixy::tags::source::Xdp>;
+namespace detail {
+
+class XdpProgramDoor;
+
+// The key of the tag of a declared XDP program.  It has no public
+// constructor, no copy and no move, and its one friend is the door of
+// mint_xdp_program.  So only that door writes it, as a prvalue at the keyed
+// retag.
+class XdpProgramKey {
+    constexpr XdpProgramKey() noexcept = default;
+    friend class XdpProgramDoor;
+
+public:
+    XdpProgramKey(XdpProgramKey const&) = delete("only the door of mint_xdp_program writes the key, at the retag");
+    XdpProgramKey(XdpProgramKey&&) = delete("only the door of mint_xdp_program writes the key, at the retag");
+    XdpProgramKey& operator=(XdpProgramKey const&) = delete("a key holds no value to assign");
+    XdpProgramKey& operator=(XdpProgramKey&&) = delete("a key holds no value to assign");
+    ~XdpProgramKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a program that mint_xdp_program built: a keyed tag
+// (fixy/Tagged.h), earned from the source tag of XDP.  The mint takes a
+// context that owns Init and derives the NIC features from the mode, so no
+// other file tags a program whose features do not match its mode.
+struct XdpProgram {
+    using retag_key = detail::XdpProgramKey;
+    using earned_from = ::fixy::tags::source::Xdp;
+};
+
+}  // namespace declared
+
+using DeclaredXdpProgram = ::fixy::Tagged<XdpProgramSpec, declared::XdpProgram>;
 using DeclaredBpfMap = ::fixy::Tagged<BpfMapSpec, ::fixy::tags::source::BpfMap>;
 
 // An attach plan is start-up work, so its mint takes a context that owns
@@ -172,10 +207,36 @@ admit_bpf_map_element_bytes(std::uint16_t bytes) noexcept {
 
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsXdpMint<Ctx>
+[[nodiscard]] constexpr DeclaredXdpProgram mint_xdp_program(Ctx const& ctx, cntp::NicInterfaceName iface,
+                                                            XdpIfIndex ifindex, XdpProgramKind kind,
+                                                            XdpMode mode = XdpMode::Native) noexcept;
+
+namespace detail {
+
+// The door of mint_xdp_program: the one class that writes the key of
+// declared::XdpProgram.  Its one member is private, and the mint is its
+// friend.  O(1): the retag moves the spec.
+class XdpProgramDoor {
+    [[nodiscard]] static constexpr DeclaredXdpProgram declare_(XdpProgramSpec spec) noexcept {
+        return ::fixy::retag<declared::XdpProgram>(::fixy::mint_tagged<::fixy::tags::source::Xdp>(spec),
+                                                   XdpProgramKey{});
+    }
+
+    template <::foundation::effects::IsExecCtx Ctx>
+        requires CtxFitsXdpMint<Ctx>
+    friend constexpr DeclaredXdpProgram
+    crucible::cntp::dataplane::mint_xdp_program(Ctx const& ctx, cntp::NicInterfaceName iface, XdpIfIndex ifindex,
+                                                XdpProgramKind kind, XdpMode mode) noexcept;
+};
+
+}  // namespace detail
+
+template <::foundation::effects::IsExecCtx Ctx>
+    requires CtxFitsXdpMint<Ctx>
 [[nodiscard]] constexpr DeclaredXdpProgram mint_xdp_program(Ctx const&, cntp::NicInterfaceName iface,
                                                             XdpIfIndex ifindex, XdpProgramKind kind,
-                                                            XdpMode mode = XdpMode::Native) noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::Xdp>(XdpProgramSpec{
+                                                            XdpMode mode) noexcept {
+    return detail::XdpProgramDoor::declare_(XdpProgramSpec{
         .interface = iface,
         .ifindex = ifindex,
         .mode = mode,
