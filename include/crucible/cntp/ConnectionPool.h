@@ -11,6 +11,7 @@
 #include <fixy/Tagged.h>
 #include <fixy/Tags.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -145,7 +146,46 @@ struct PoolEvent {
     std::uint64_t sequence = 0;
 };
 
-using DeclaredPoolEvent = ::fixy::Tagged<PoolEvent, ::fixy::tags::source::ConnectionPool>;
+template <TransportClass T, std::size_t MaxRemotes, std::size_t MaxPerRemote, std::size_t MaxEvents>
+    requires PoolTransportClass<T>
+class ConnectionPool;
+
+namespace detail {
+
+// The key of the tag of a declared pool event.  It has no public constructor,
+// no copy and no move, and its one friend is the pool
+// (crucible/cntp/ConnectionPoolRuntime.h), the one writer of its events.  So
+// only a pool writes it, as a prvalue at the keyed retag of an event that it
+// recorded.
+class PoolEventKey {
+    constexpr PoolEventKey() noexcept = default;
+    template <TransportClass T, std::size_t MaxRemotes, std::size_t MaxPerRemote, std::size_t MaxEvents>
+        requires PoolTransportClass<T>
+    friend class crucible::cntp::ConnectionPool;
+
+public:
+    PoolEventKey(PoolEventKey const&) = delete("only a pool writes the key, at the retag of its own event");
+    PoolEventKey(PoolEventKey&&) = delete("only a pool writes the key, at the retag of its own event");
+    PoolEventKey& operator=(PoolEventKey const&) = delete("a key holds no value to assign");
+    PoolEventKey& operator=(PoolEventKey&&) = delete("a key holds no value to assign");
+    ~PoolEventKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of an event that a pool recorded: a keyed tag (fixy/Tagged.h),
+// earned from the source tag of a pool.  Only a pool writes its key, so no
+// other file tags a raw event as a lease audit record.
+struct Pool {
+    using retag_key = detail::PoolEventKey;
+    using earned_from = ::fixy::tags::source::ConnectionPool;
+};
+
+}  // namespace declared
+
+using DeclaredPoolEvent = ::fixy::Tagged<PoolEvent, declared::Pool>;
 
 [[nodiscard]] constexpr ::fixy::Result<PositivePoolSize, PoolError> admit_pool_size(std::uint16_t size) noexcept {
     return ::fixy::admit_refined<::fixy::positive>(size, PoolError::InvalidPoolSize);

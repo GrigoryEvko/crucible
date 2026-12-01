@@ -1,4 +1,4 @@
-// A pool event crosses the runtime boundary under the ConnectionPool tag.  A
+// A pool event crosses the runtime boundary under the keyed tag of a pool.  A
 // bare PoolEvent has no conversion to the tagged event.
 
 #include <crucible/cntp/ConnectionPool.h>

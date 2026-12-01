@@ -473,7 +473,8 @@ int main() {
     static_assert(sizeof(cntp::PositivePoolSize) == sizeof(std::uint16_t));
     static_assert(sizeof(cntp::PositiveIdleTimeoutNs) == sizeof(std::uint64_t));
     static_assert(sizeof(cntp::DeclaredPoolEvent) == sizeof(cntp::PoolEvent));
-    static_assert(std::same_as<cntp::DeclaredPoolEvent::tag_type, ::fixy::tags::source::ConnectionPool>);
+    static_assert(std::same_as<cntp::DeclaredPoolEvent::tag_type, cntp::declared::Pool>);
+    static_assert(::fixy::KeyedTag<cntp::declared::Pool>);
     static_assert(!std::copy_constructible<cntp::LinearConnection<cntp::TransportClass::MtlsTcp>>);
     static_assert(!std::is_default_constructible_v<cntp::Connection<cntp::TransportClass::MtlsTcp>>);
     static_assert(!std::is_default_constructible_v<cntp::ConnectionPool<cntp::TransportClass::MtlsTcp, 2, 2>>);

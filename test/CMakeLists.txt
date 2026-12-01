@@ -3499,7 +3499,12 @@ crucible_neg_compile_test(neg_backpressure_controller_hot_accept
 
 # cntp/ConnectionPool.h and cntp/ConnectionPoolRuntime.h: the pool of
 # established connections.
-#   * neg_connection_pool_raw_event: a pool event carries the ConnectionPool tag.
+#   * neg_connection_pool_raw_event: a pool event carries the keyed tag of a
+#     pool.
+#   * neg_connection_pool_event_foreign_tag: an event under the public source
+#     tag is no declared event.
+#   * neg_connection_pool_event_key_outside_pool: only a pool writes the key
+#     of the tag of an event.
 #   * neg_connection_pool_invalid_transport: the connection mint takes an
 #     enumerated transport class.
 #   * neg_connection_direct: the connection mint is the only door.
@@ -3513,8 +3518,14 @@ crucible_neg_compile_test(neg_backpressure_controller_hot_accept
 #     a lease lives only in the frame of with_lease, so a body that stores or
 #     gives a borrow of the connection is refused.
 crucible_neg_compile_test(neg_connection_pool_raw_event
-  "could not convert .raw. from .crucible::cntp::PoolEvent. to .crucible::cntp::DeclaredPoolEvent. .aka .fixy::Tagged<crucible::cntp::PoolEvent, fixy::tags::source::ConnectionPool>.."
+  "could not convert .raw. from .crucible::cntp::PoolEvent. to .crucible::cntp::DeclaredPoolEvent. .aka .fixy::Tagged<crucible::cntp::PoolEvent, crucible::cntp::declared::Pool>.."
   "Tagged.h:[0-9]+:[0-9]+: note: explicit conversion function was not considered")
+crucible_neg_compile_test(neg_connection_pool_event_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::ConnectionPool>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cntp::declared::Pool>. requested")
+crucible_neg_compile_test(neg_connection_pool_event_key_outside_pool
+  ".constexpr crucible::cntp::detail::PoolEventKey::PoolEventKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_connection_pool_invalid_transport
   "no matching function for call to .mint_connection<.crucible::cntp::TransportClass.255>"
   "required for the satisfaction of .PoolTransportClass<T>. .with T = .crucible::cntp::TransportClass.255.")

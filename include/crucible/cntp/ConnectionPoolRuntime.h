@@ -452,7 +452,9 @@ public:
             const std::size_t base = (state.next_event.raw() + MaxEvents - state.event_count) % MaxEvents;
             const EventIndex physical =
                 EventIndex::check((base + index) % MaxEvents).expect("a position modulo the ring size is in it");
-            return ::fixy::mint_tagged<::fixy::tags::source::ConnectionPool>(state.events.at(physical));
+            return ::fixy::retag<declared::Pool>(
+                ::fixy::mint_tagged<::fixy::tags::source::ConnectionPool>(state.events.at(physical)),
+                detail::PoolEventKey{});
         });
     }
 };
