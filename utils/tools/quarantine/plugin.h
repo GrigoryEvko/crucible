@@ -312,6 +312,13 @@
 //                           borrows, with no mark and no overload that takes a
 //                           temporary there (declaration.cpp, the borrowed
 //                           parameters)
+//     unmarked-store        a parameter with no mark whose borrow the body of a
+//                           function stores in the object of a different
+//                           parameter or of this, when a caller can lack the
+//                           body (live.cpp, the stores of a borrow)
+//     mark-mismatch         a parameter that the mark marks on one declaration of
+//                           a function and not on its definition (declaration.cpp,
+//                           the rule lifetime-twin)
 //     The rule view-escape (escape.cpp, the finding, in each mode):
 //     escaped-borrow        a return of a borrow of a local, of a parameter by
 //                           value or of a temporary
@@ -1339,6 +1346,8 @@ enum class Kind : std::uint8_t {
     loan_key_static,
     missing_twin,
     missing_mark,
+    unmarked_store,
+    mark_mismatch,
     escaped_borrow,
     stored_borrow,
     static_borrow,
@@ -1695,6 +1704,10 @@ inline const char* kind_name(Kind kind) {
             return "missing-twin";
         case Kind::missing_mark:
             return "missing-mark";
+        case Kind::unmarked_store:
+            return "unmarked-store";
+        case Kind::mark_mismatch:
+            return "mark-mismatch";
         case Kind::escaped_borrow:
             return "escaped-borrow";
         case Kind::stored_borrow:
@@ -1969,6 +1982,8 @@ inline Rule rule_of(Kind kind) {
             return Rule::process_wide_state;
         case Kind::missing_twin:
         case Kind::missing_mark:
+        case Kind::unmarked_store:
+        case Kind::mark_mismatch:
             return Rule::lifetime_twin;
         case Kind::escaped_borrow:
         case Kind::stored_borrow:
@@ -2307,6 +2322,8 @@ inline constexpr RuleKind kRuleKinds[] = {
     {"process-wide-state", "loan-key-static"},
     {"lifetime-twin", "missing-twin"},
     {"lifetime-twin", "missing-mark"},
+    {"lifetime-twin", "unmarked-store"},
+    {"lifetime-twin", "mark-mismatch"},
     {"view-escape", "escaped-borrow"},
     {"view-escape", "stored-borrow"},
     {"view-escape", "static-borrow"},

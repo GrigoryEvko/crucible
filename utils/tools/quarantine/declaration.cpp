@@ -267,13 +267,27 @@
 //     ends with a pack, and that takes at index I an rvalue reference to the
 //     type of the parameter, or to a template parameter.  A definition keeps
 //     the attributes of an earlier declaration of its parameters, so only the
-//     noted places count.  A declaration that is no template gives its
+//     noted places count.  A parameter that an earlier declaration marks makes
+//     no claim, as in a definition of a source file that spells the mark of its
+//     header (the kind mark-mismatch): the claim and its deleted twin stay at
+//     the earlier declaration.  A declaration that is no template gives its
 //     parameters at PLUGIN_FINISH_DECL.  The definition of a template gives
 //     the parameters of an earlier declaration at PLUGIN_START_PARSE_FUNCTION,
 //     before GCC merges the two.  A definition gives its own parameters at
 //     PLUGIN_FINISH_PARSE_FUNCTION, and the walk gives the parameters of the
 //     pattern of each template.  The entity is the function_signature of F
-//     and the number of the parameter.
+//     and the number of the parameter.  A marked parameter by value, as a View,
+//     copies its argument, and a temporary argument names a live object, so
+//     it needs no twin.
+//
+// Marks of the declarations (the rule lifetime-twin, the kind mark-mismatch)
+//     A caller with no body of a function reads the marks of the declaration
+//     that it sees (the verified mark of live.cpp).  So a definition of a
+//     function that is no template spells the marks of its earlier
+//     declaration.  The end of each declaration keeps its spelled marks by the
+//     DECL_UID of the function: PLUGIN_FINISH_DECL, and PLUGIN_FINISH_TYPE for
+//     each member function of a class.  The end of the parse of the definition
+//     compares them, and each parameter that differs is a finding.
 //
 // Borrowed parameters (the rule lifetime-twin, the kind missing-mark)
 //     A temporary binds a parameter by a const reference, and it ends with the
@@ -3197,9 +3211,13 @@ std::string lifetime_entity(tree function) {
     return qualified_name(owner) + "::" + simple_name(TYPE_NAME(owner)) + signature.substr(name.size());
 }
 
+bool is_marked_earlier(tree function, int index);
+
 // The claim of each marked parameter of FUNCTION that has no claim (the rule
 // lifetime-twin).  The places of the marked parameters bound the test of a
-// place before the hash lookup.  Complexity: O(parameters).
+// place before the hash lookup.  A parameter that an earlier declaration of
+// FUNCTION marks makes no claim: the claim and its deleted twin stay at that
+// declaration.  Complexity: O(parameters).
 void note_lifetime_claims(tree function) {
     if (lifetime_bound_parameters.empty() || function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL
         || is_from_instantiation(function)) {
@@ -3209,8 +3227,12 @@ void note_lifetime_claims(tree function) {
     for (tree parameter = FUNCTION_FIRST_USER_PARM(function); parameter != NULL_TREE;
          parameter = DECL_CHAIN(parameter), ++index) {
         location_t location = DECL_SOURCE_LOCATION(parameter);
+        // A parameter by value, as a View, copies its argument, and its mark names
+        // the object that the argument borrows.  A temporary argument then names
+        // a live object, so the parameter needs no twin.
         if (location < first_lifetime_bound || location > last_lifetime_bound
-            || lifetime_bound_parameters.count(location) == 0 || lifetime_claims.count(location) != 0) {
+            || lifetime_bound_parameters.count(location) == 0 || lifetime_claims.count(location) != 0
+            || !is_indirect_type(TREE_TYPE(parameter)) || is_marked_earlier(function, index)) {
             continue;
         }
         LifetimeClaim claim;
@@ -3305,6 +3327,84 @@ void report_lifetime_claims() {
         }
         if (!is_refused) {
             record_property(Kind::missing_twin, claim->place, claim->entity);
+        }
+    }
+}
+
+// ── The marks of the declarations ───────────────────────────────────────
+
+// A caller with no body of a function reads the mark of its parameters from the
+// declaration that it sees, and the body of the function proves the mark (the
+// verified mark of live.cpp).  So each declaration of a function that is no
+// template has the same marks.  A definition replaces the parameters of an earlier
+// declaration, so the end of each declaration keeps the marks that it spells, by
+// the DECL_UID of the function, and the end of the parse of the definition
+// compares them.  A mark of a parameter past the 64th one is not kept.
+std::unordered_map<unsigned, std::uint64_t> declared_marks;
+
+// The marks that the parameters of FUNCTION spell, one bit for each parameter, the
+// implicit object parameter too.
+std::uint64_t spelled_marks(tree function) {
+    std::uint64_t marks = 0;
+    int index = 0;
+    for (tree parameter = DECL_ARGUMENTS(function); parameter != NULL_TREE && index < 64;
+         parameter = DECL_CHAIN(parameter), ++index) {
+        if (lifetime_bound_parameters.count(DECL_SOURCE_LOCATION(parameter)) != 0) {
+            marks |= std::uint64_t{1} << index;
+        }
+    }
+    return marks;
+}
+
+// True for a function that is no template, no instance and no member of a
+// template, in a file that is no system header.
+bool reads_declared_marks(tree function) {
+    return function != NULL_TREE && TREE_CODE(function) == FUNCTION_DECL && processing_template_decl == 0
+        && !is_from_instantiation(function) && !in_system_header_at(DECL_SOURCE_LOCATION(function))
+        && !(DECL_LANG_SPECIFIC(function) != nullptr && DECL_TEMPLATE_INFO(function) != NULL_TREE);
+}
+
+// True when an earlier declaration of FUNCTION, which is no template, marks
+// the parameter at INDEX of the parameters that the code spells.  A
+// definition in a source file then spells the mark of its header, and the
+// deleted twin of the header refuses a temporary for each declaration.
+bool is_marked_earlier(tree function, int index) {
+    if (!reads_declared_marks(function)) {
+        return false;
+    }
+    auto const found = declared_marks.find(DECL_UID(function));
+    if (found == declared_marks.end()) {
+        return false;
+    }
+    int const position = index + (DECL_IOBJ_MEMBER_FUNCTION_P(function) ? 1 : 0);
+    return position < 64 && (found->second >> position & 1U) != 0;
+}
+
+// Keeps the marks of the first declaration of FUNCTION that is no definition.
+void note_declared_marks(tree function) {
+    if (reads_declared_marks(function) && DECL_INITIAL(function) == NULL_TREE) {
+        declared_marks.emplace(DECL_UID(function), spelled_marks(function));
+    }
+}
+
+// The definition FUNCTION and its earlier declaration spell different marks: the
+// kind mark-mismatch at each such parameter of the definition.
+void check_mark_mismatch(tree function) {
+    if (!reads_declared_marks(function)) {
+        return;
+    }
+    auto const found = declared_marks.find(DECL_UID(function));
+    if (found == declared_marks.end()) {
+        return;
+    }
+    std::uint64_t const differ = found->second ^ spelled_marks(function);
+    int index = 0;
+    bool const has_object = DECL_IOBJ_MEMBER_FUNCTION_P(function);
+    for (tree parameter = DECL_ARGUMENTS(function); parameter != NULL_TREE && index < 64;
+         parameter = DECL_CHAIN(parameter), ++index) {
+        if ((differ >> index & 1U) != 0) {
+            record_property(Kind::mark_mismatch, property_place(DECL_SOURCE_LOCATION(parameter)),
+                            qualified_name(function) + "() parameter " + std::to_string(index + (has_object ? 0 : 1)));
         }
     }
 }
@@ -3511,6 +3611,21 @@ void on_finish_lifetime_declaration(void* gcc_data, void*) {
     tree decl = static_cast<tree>(gcc_data);
     if (decl != NULL_TREE && TREE_CODE(decl) == FUNCTION_DECL) {
         note_lifetime_claims(decl);
+        note_declared_marks(decl);
+    }
+}
+
+// The member functions of a class keep the marks of their declarations, before an
+// out-of-line definition replaces their parameters (the marks of the declarations).
+void on_finish_lifetime_type(void* gcc_data, void*) {
+    tree type = static_cast<tree>(gcc_data);
+    if (type == NULL_TREE || type == error_mark_node || !CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type)) {
+        return;
+    }
+    for (tree member = TYPE_FIELDS(type); member != NULL_TREE; member = DECL_CHAIN(member)) {
+        if (TREE_CODE(member) == FUNCTION_DECL) {
+            note_declared_marks(member);
+        }
     }
 }
 
@@ -3537,6 +3652,7 @@ void on_finish_function_property(void* gcc_data, void*) {
     if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || is_from_instantiation(function)) {
         return;
     }
+    check_mark_mismatch(function);
     note_lifetime_claims(function);
     check_static_locals(function, processing_template_decl != 0);
 }
@@ -4360,6 +4476,7 @@ void register_declarations(const char* plugin_name) {
     register_callback(plugin_name, PLUGIN_START_PARSE_FUNCTION, on_start_function_property, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_PARSE_FUNCTION, on_finish_function_property, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_TYPE, on_finish_witness_type, nullptr);
+    register_callback(plugin_name, PLUGIN_FINISH_TYPE, on_finish_lifetime_type, nullptr);
 }
 
 }  // namespace crucible_plugin

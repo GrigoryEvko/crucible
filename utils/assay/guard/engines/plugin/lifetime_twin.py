@@ -19,6 +19,15 @@ Rule
                      function borrows through a door of the base, with no
                      marker and no overload that takes an rvalue at its index
                      (declaration.cpp, the borrowed parameters)
+      unmarked-store a parameter with no marker whose borrow the body of its
+                     function stores in the object of a different parameter
+                     or of this, when a caller can lack the body: a function
+                     of external linkage with no inline body and no template
+                     (live.cpp, the stores of a borrow).  A caller with no
+                     body reads the marker alone
+      mark-mismatch  a parameter that the marker marks on one declaration of
+                     a function and not on its definition
+                     (declaration.cpp, the marks of the declarations)
     A marker on a declaration that is no parameter is a compile error in
     each build.  The rule reads the lines in the scope of its row of
     utils/registry.txt.
@@ -46,11 +55,16 @@ ACTIONS = {
     "missing-mark": "is a parameter by a const reference that a return borrows, so a temporary argument ends before "
     "the result.  Mark the parameter with CRUCIBLE_LIFETIMEBOUND and declare its deleted twin, or return a value "
     "that owns its storage",
+    "unmarked-store": "is a parameter whose borrow the body stores in a different object, and a caller in a second "
+    "unit cannot see that store.  Mark the parameter with CRUCIBLE_LIFETIMEBOUND on each declaration, for this as an "
+    "explicit object parameter `this Self& self CRUCIBLE_LIFETIMEBOUND`, or store a value that owns its storage",
+    "mark-mismatch": "has CRUCIBLE_LIFETIMEBOUND on one declaration of the function and not on its definition, and a "
+    "caller reads the declaration that it sees.  Give each declaration the same marks",
 }
 
 
 def findings(context: runner.PluginContext) -> list[check_report.Finding]:
-    """Give one error for each finding of the two kinds, and each problem of the census.
+    """Give one error for each finding of the four kinds, and each problem of the census.
 
     Raises:
         NotApplicable: If the rule does not apply to the build

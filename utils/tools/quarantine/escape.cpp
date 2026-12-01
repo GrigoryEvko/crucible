@@ -732,10 +732,16 @@ public:
                 return;
             }
             case INDIRECT_REF: {
-                // A read through the address of a local, or through a local
-                // reference, has the origins of the object that it reads.
+                // A read through the address of a local, through a local reference,
+                // or through std::move of a local, has the origins of the object that
+                // it reads.  The front end gives a trivial move as such a read.
                 tree operand = strip_conversions(TREE_OPERAND(expression, 0));
-                if (operand != NULL_TREE && TREE_CODE(operand) == ADDR_EXPR) {
+                tree const moved = operand != NULL_TREE && TREE_CODE(operand) == CALL_EXPR
+                                     ? standard_reference_object(operand)
+                                     : NULL_TREE;
+                if (moved != NULL_TREE) {
+                    add_origins(moved, out, depth + 1);
+                } else if (operand != NULL_TREE && TREE_CODE(operand) == ADDR_EXPR) {
                     add_origins(TREE_OPERAND(operand, 0), out, depth + 1);
                 } else if (operand != NULL_TREE && VAR_P(operand) && TREE_CODE(TREE_TYPE(operand)) == REFERENCE_TYPE) {
                     auto found = reference_objects_.find(DECL_UID(operand));
