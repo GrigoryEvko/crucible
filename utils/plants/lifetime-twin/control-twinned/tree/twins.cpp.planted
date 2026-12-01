@@ -1,4 +1,14 @@
 #include <fixy/Twins.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+
+int control::defined_in_the_unit(control::Carrier const& carrier CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return sizeof(carrier) > 0 ? 1 : 0;
+}
+
+int control::Member::defined_in_the_unit(control::Carrier const& carrier CRUCIBLE_LIFETIMEBOUND) const noexcept {
+    return sizeof(carrier) > 0 ? 1 : 0;
+}
 
 namespace quarantined {
 
@@ -6,5 +16,17 @@ struct Arena {};
 
 int control(Arena& arena CRUCIBLE_LIFETIMEBOUND) noexcept;
 int control(Arena&&) = delete("the twin");
+
+struct Kept {
+    ::foundation::core::Option<::foundation::core::Ref<Arena>> arena{};
+};
+
+void keep(Kept& kept, Arena& arena CRUCIBLE_LIFETIMEBOUND) noexcept;
+void keep(Kept&, Arena&&) = delete("the twin");
+
+void keep(Kept& kept, Arena& arena CRUCIBLE_LIFETIMEBOUND) noexcept {
+    kept.arena = ::foundation::core::Option<::foundation::core::Ref<Arena>>::some(
+        ::foundation::core::erase_brand(::foundation::core::to(arena)));
+}
 
 }  // namespace quarantined

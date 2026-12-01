@@ -52,4 +52,6 @@ inline int defined_later(Carrier const& carrier) noexcept { return sizeof(carrie
 
 int twin_in_other_file(Carrier const& carrier CRUCIBLE_LIFETIMEBOUND) noexcept;
 
+int defined_in_the_unit(Carrier const& carrier CRUCIBLE_LIFETIMEBOUND) noexcept;
+
 }  // namespace plant

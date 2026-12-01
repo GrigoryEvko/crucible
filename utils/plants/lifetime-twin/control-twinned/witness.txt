@@ -1,8 +1,14 @@
 # Each marked parameter has a deleted twin: of a constructor, a template with
 # a forwarding twin, a parameter at the second index, a twin with a pack, a
 # friend of a class, an operator, a reference to an array, and a template
-# with a declaration and a definition.  The unit compiles in the mode error,
-# with no finding of the rule lifetime-twin.
+# with a declaration and a definition.  A function that a caller can lack
+# stores a borrow of its marked parameter in its first argument, and its
+# declaration and its definition spell the same mark.  A function and a member
+# function have the marked declaration and the twin in the header, and a
+# definition in the unit that spells the mark.  The twin of the header serves
+# the definition too.  The unit compiles in the mode error, with no finding of
+# the rule lifetime-twin.
 compile error twins.cpp mode=error
 flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Twins.h
+flag error -freflection
 exit error pass

@@ -1,8 +1,6 @@
 // A Ref of an object of a linear class lives until the move of the object, so a
-// read before the move gives no line.  A move of an owner that is no linear
-// class keeps the object, so a Ref of the moved-from owner gives no line either.
-// A linear class whose member owns a heap block keeps the block at its move, so a
-// View of the block lives on.
+// read before the move gives no line.  A linear class whose member owns a heap
+// block keeps the block at its move, so a View of the block lives on.
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/core/Array.h>
@@ -30,13 +28,6 @@ int read_before_a_move() noexcept {
     int const total = read + moved.read();
     ::foundation::linear::drop(std::move(moved));
     return total;
-}
-
-unsigned long read_after_a_move_of_an_owner() noexcept {
-    ::foundation::core::HeapArray<int> items{};
-    auto const alias = ::foundation::core::to(items);
-    ::foundation::core::HeapArray<int> const moved{std::move(items)};
-    return alias->size() + moved.size();
 }
 
 struct [[= ::foundation::linear::linear{}]] Outside {

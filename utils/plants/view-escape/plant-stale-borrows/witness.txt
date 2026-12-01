@@ -109,7 +109,9 @@
 # In the unit linear_moves a move of an object of a linear class leaves it empty, so
 # a Ref of the object from to() is stale after the move (28).  The move changes the
 # address of each member too: a View of an inline FixedArray member (48), a View that
-# a door of the class gives from that member (60), and a Ref of the member (71).
+# a door of the class gives from that member (60), and a Ref of the member (71).  A
+# Ref of an owner that is no linear class names the moved-from owner after its move,
+# so it is stale too (82).
 #
 # In the unit part_moves a part that std::get lends and a member of the same
 # std::pair can name one object.  A move of the member takes the borrow of the part
@@ -145,6 +147,13 @@
 # the part, so a move out of it takes the borrow of the member along to the new
 # owner, whose end ends the borrow (21).  An assignment of the pair ends a borrow of
 # its member too (28).
+#
+# In the unit stores a call stores a borrow of one argument in the object of a
+# different argument, so the local of that object gets a loan of the borrow.  A
+# read of the object after an assignment of the borrowed array is stale: a free
+# function that keeps a View in its first argument (28), a member function that
+# keeps a View in a member of its object (45), and a function with no body in
+# the unit whose mark states the store (55).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -497,10 +506,12 @@ finding linear_moves view-escape stale-borrow src/linear_moves.cpp:28:22 | borro
 finding linear_moves view-escape stale-borrow src/linear_moves.cpp:48:27 | borrow of token.items in all after a move of token
 finding linear_moves view-escape stale-borrow src/linear_moves.cpp:60:27 | borrow of token in all after a move of token
 finding linear_moves view-escape stale-borrow src/linear_moves.cpp:71:33 | borrow of token.items in items after a move of token
+finding linear_moves view-escape stale-borrow src/linear_moves.cpp:82:12 | borrow of items in alias after a move of items
 error linear_moves src/linear_moves.cpp:28 | this use reads a borrow of token in alias after a move of token
 error linear_moves src/linear_moves.cpp:48 | this use reads a borrow of token.items in all after a move of token
 error linear_moves src/linear_moves.cpp:60 | this use reads a borrow of token in all after a move of token
 error linear_moves src/linear_moves.cpp:71 | this use reads a borrow of token.items in items after a move of token
+error linear_moves src/linear_moves.cpp:82 | this use reads a borrow of items in alias after a move of items
 
 compile holders src/holders.cpp
 flag holders -freflection
@@ -581,3 +592,13 @@ finding named_part_moves view-escape stale-borrow src/named_part_moves.cpp:21:12
 finding named_part_moves view-escape stale-borrow src/named_part_moves.cpp:28:12 | borrow of pair.first in view after an assignment of pair
 error named_part_moves src/named_part_moves.cpp:21 | this use reads a borrow of pair.first in view after the end of the scope of moved
 error named_part_moves src/named_part_moves.cpp:28 | this use reads a borrow of pair.first in view after an assignment of pair
+
+compile stores src/stores.cpp
+flag stores -freflection
+exit stores fail
+finding stores view-escape stale-borrow src/stores.cpp:28:12 | borrow of items in kept after an assignment of items
+finding stores view-escape stale-borrow src/stores.cpp:45:12 | borrow of items in cursor after an assignment of items
+finding stores view-escape stale-borrow src/stores.cpp:55:12 | borrow of items in kept after an assignment of items
+error stores src/stores.cpp:28 | this use reads a borrow of items in kept after an assignment of items
+error stores src/stores.cpp:45 | this use reads a borrow of items in cursor after an assignment of items
+error stores src/stores.cpp:55 | this use reads a borrow of items in kept after an assignment of items

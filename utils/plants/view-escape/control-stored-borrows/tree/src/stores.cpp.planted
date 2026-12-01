@@ -5,7 +5,8 @@
 // builds from a list of its caller, and an assignment operator of namespace
 // scope.  One more store is the form of fixy/SharedRegion.h: a View of the
 // run of a region that a constructor consumes.  The run lives in the storage
-// of the arena, not in the region.
+// of the arena, not in the region.  The mark on the list of keep_of_caller
+// states the store of its body, and a deleted twin refuses a temporary list.
 #include <fixy/OwnedRegion.h>
 #include <foundation/Brand.h>
 #include <foundation/Platform.h>
@@ -22,9 +23,10 @@ namespace fc = ::foundation::core;
 using IntView = fc::View<int const>;
 using IntList = fc::FixedList<int, 4>;
 
-void keep_of_caller(fc::Option<IntView>& out, IntList const& list) noexcept {
+void keep_of_caller(fc::Option<IntView>& out, IntList const& list CRUCIBLE_LIFETIMEBOUND) noexcept {
     out = fc::Option<IntView>::some(list.view());
 }
+void keep_of_caller(fc::Option<IntView>&, IntList const&&) = delete("a View of a temporary list dangles");
 
 int count_of_local() noexcept {
     IntList const local{};

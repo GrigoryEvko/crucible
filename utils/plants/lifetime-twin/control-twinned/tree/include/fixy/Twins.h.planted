@@ -63,4 +63,12 @@ int defined_twice(T& value CRUCIBLE_LIFETIMEBOUND) noexcept {
     return sizeof(value) > 0 ? 1 : 0;
 }
 
+int defined_in_the_unit(Carrier const& carrier CRUCIBLE_LIFETIMEBOUND) noexcept;
+int defined_in_the_unit(Carrier const&&) = delete;
+
+struct Member {
+    int defined_in_the_unit(Carrier const& carrier CRUCIBLE_LIFETIMEBOUND) const noexcept;
+    int defined_in_the_unit(Carrier const&&) const = delete;
+};
+
 }  // namespace control

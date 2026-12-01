@@ -48,6 +48,7 @@ void uses_alternatives(Alternative<Token>& token, Alternative<Ticket>& ticket, A
     sealed.end_value();
 }
 
-void uses_slots(Slots<Token>& slots, Token& first) { assign_pointers<Token>(slots, &first); }
+void uses_slots(Slots<Token>& slots, Token& first CRUCIBLE_LIFETIMEBOUND) { assign_pointers<Token>(slots, &first); }
+void uses_slots(Slots<Token>&, Token&&) = delete("the slots keep the address of the token");
 
 }  // namespace planted

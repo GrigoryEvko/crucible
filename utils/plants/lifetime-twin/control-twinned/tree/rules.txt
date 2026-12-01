@@ -1,4 +1,7 @@
 # The rule table of the control of the rule lifetime-twin: include/fixy/ is
-# base code, and twins.cpp is quarantined.
+# base code, and twins.cpp is quarantined.  The headers of the repository are
+# outside the root of the control, so the table admits the names of the base
+# that the marked store uses.
 layer low 0 include/fixy/
+admit foundation::core | the Option and the Ref of the marked store
 quarantine twins.cpp

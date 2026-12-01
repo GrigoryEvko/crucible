@@ -1,0 +1,41 @@
+// Each function can be absent from the unit of its caller, and its body stores
+// a borrow of a parameter with no mark in the object of a different parameter.
+// A caller with no body then sees no store: a member function that keeps a Ref
+// of its argument in its object, a free function that keeps a Ref in its first
+// argument, and a member function that keeps a Ref of its own object in its
+// argument.  The implicit object parameter takes no mark, so the last line is
+// at the function, and its fix is an explicit object parameter with the mark.
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct RefHolder;
+
+struct Pool {
+    int value = 7;
+    void lend_to(RefHolder& holder) noexcept;
+};
+
+struct RefHolder {
+    fc::Option<fc::Ref<Pool>> kept{};
+};
+
+struct Holder {
+    fc::Option<fc::Ref<Pool>> kept{};
+    void take(Pool& pool) noexcept;
+};
+
+void Holder::take(Pool& pool) noexcept { kept = fc::Option<fc::Ref<Pool>>::some(fc::erase_brand(fc::to(pool))); }
+
+void store_into(RefHolder& holder, Pool& pool) noexcept {
+    holder.kept = fc::Option<fc::Ref<Pool>>::some(fc::erase_brand(fc::to(pool)));
+}
+
+void Pool::lend_to(RefHolder& holder) noexcept {
+    holder.kept = fc::Option<fc::Ref<Pool>>::some(fc::erase_brand(fc::to(*this)));
+}
+
+}  // namespace planted

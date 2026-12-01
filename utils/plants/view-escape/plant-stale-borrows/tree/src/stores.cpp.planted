@@ -1,0 +1,58 @@
+// A call that stores a borrow of one argument in the object of a different
+// argument gives the local of that object a loan of the borrow.  A read of the
+// object after an assignment of the borrowed array is stale: a free function
+// that keeps a View in its first argument, a member function that keeps a View
+// in a member of its object, and a function with no body in the unit whose mark
+// states the store.
+#include <foundation/Platform.h>
+#include <foundation/core/Array.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Kept {
+    View view{};
+};
+
+void keep(Kept& kept, View view CRUCIBLE_LIFETIMEBOUND) noexcept { kept.view = view; }
+
+unsigned long keep_in_a_different_argument() noexcept {
+    Kept kept{};
+    Items items{};
+    keep(kept, items.view());
+    items = Items{};
+    return kept.view.size();
+}
+
+class Cursor {
+public:
+    void start(Items const& items) noexcept { view_ = items.view(); }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    View view_{};
+};
+
+unsigned long borrow_in_a_member() noexcept {
+    Cursor cursor{};
+    Items items{};
+    cursor.start(items);
+    items = Items{};
+    return cursor.count();
+}
+
+void keep_elsewhere(Kept& kept, View view CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+unsigned long keep_in_a_function_with_no_body() noexcept {
+    Kept kept{};
+    Items items{};
+    keep_elsewhere(kept, items.view());
+    items = Items{};
+    return kept.view.size();
+}
+
+}  // namespace planted

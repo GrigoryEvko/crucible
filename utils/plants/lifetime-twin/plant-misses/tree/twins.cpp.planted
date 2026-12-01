@@ -9,3 +9,7 @@ struct Arena {};
 int plant(Arena& arena CRUCIBLE_LIFETIMEBOUND) noexcept;
 
 }  // namespace quarantined
+
+int plant::defined_in_the_unit(plant::Carrier const& carrier CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return sizeof(carrier) > 0 ? 1 : 0;
+}

@@ -73,4 +73,13 @@ unsigned long read_a_member_after_a_move() noexcept {
     return count;
 }
 
+// A Ref of an owner that is no linear class names the moved-from owner after
+// its move, so it is stale too.
+unsigned long read_after_a_move_of_an_owner() noexcept {
+    ::foundation::core::HeapArray<int> items{};
+    auto const alias = ::foundation::core::to(items);
+    ::foundation::core::HeapArray<int> const moved{std::move(items)};
+    return alias->size() + moved.size();
+}
+
 }  // namespace planted

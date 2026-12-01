@@ -3,8 +3,13 @@
 # is a finding of the kind missing-mark: a View of a list, both parameters of
 # a reference to the smaller int, a member, the instance of a template, a
 # function whose deleted twin takes an lvalue, and a function whose deleted
-# twin takes a pack of const references.  In the mode error each finding is
-# an error.
+# twin takes a pack of const references.  In the unit stores a function that a
+# caller can lack stores a borrow of a parameter with no mark in the object of
+# a different parameter, a finding of the kind unmarked-store: a member function
+# that keeps its argument in its object (31), a free function that keeps its
+# second argument in its first (33), and a member function that keeps its own
+# object in its argument (37).  The implicit object parameter takes no mark, so
+# the last line is at the function.  In the mode error each finding is an error.
 compile report src/borrows.cpp
 flag report -freflection
 exit report pass
@@ -25,3 +30,15 @@ error error src/borrows.cpp:20 | quarantine: missing-mark planted::Table::row_of
 error error src/borrows.cpp:24 | quarantine: missing-mark planted::generic_view_of() parameter 1;
 error error src/borrows.cpp:28 | quarantine: missing-mark planted::lvalue_twin() parameter 1;
 error error src/borrows.cpp:31 | quarantine: missing-mark planted::packed_twin() parameter 1;
+compile stores src/stores.cpp
+flag stores -freflection
+exit stores pass
+finding stores lifetime-twin unmarked-store src/stores.cpp:31:25 | planted::Holder::take() parameter 1 into this
+finding stores lifetime-twin unmarked-store src/stores.cpp:33:42 | planted::store_into() parameter 2 into parameter 1
+finding stores lifetime-twin unmarked-store src/stores.cpp:37:6 | planted::Pool::lend_to() this into parameter 1
+compile stores_error src/stores.cpp mode=error findings=stores
+flag stores_error -freflection
+exit stores_error fail
+error stores_error src/stores.cpp:31 | quarantine: unmarked-store planted::Holder::take() parameter 1 into this;
+error stores_error src/stores.cpp:33 | quarantine: unmarked-store planted::store_into() parameter 2 into parameter 1;
+error stores_error src/stores.cpp:37 | quarantine: unmarked-store planted::Pool::lend_to() this into parameter 1;
