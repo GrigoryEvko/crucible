@@ -99,27 +99,26 @@ concept NamesNoArgument = sizeof...(Named) == 0;
 template <class Owner>
 concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
 
-// The reason of the refused twin of a frame door: the body does not take the
-// ViewMut, it can throw, or its result does not leave the frame.
-#define CRUCIBLE_FRAME_BODY_REFUSAL                                                                                    \
-    "the body of a frame door takes the ViewMut and throws nothing, and the result of a frame door leaves the frame, " \
-    "so it holds no reference and no address, and it names no brand of the frame: give a plain value"
-
 // The reason of the result twin of a frame door: the result does not leave
 // the frame (FrameResult of foundation/core/Choice.h).  The window doors of
 // foundation/core/WindowStack.h and of foundation/AlignedBytes.h give it.
+// The two reasons below end with this text, so one place holds it.
 #define CRUCIBLE_FRAME_RESULT_REFUSAL                                                                              \
     "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand " \
     "of the frame: give a plain value"
+
+// The reason of the refused twin of a frame door: the body does not take the
+// ViewMut, it can throw, or its result does not leave the frame.
+#define CRUCIBLE_FRAME_BODY_REFUSAL \
+    "the body of a frame door takes the ViewMut and throws nothing, and " CRUCIBLE_FRAME_RESULT_REFUSAL
 
 // The reason of the gates-alone twin of the frame door of a sum: the arms pass
 // the gates, and an arm does not take the RefMut of its part, an arm can
 // throw, the arms give two types, or the result does not leave the frame.
 // The frame doors of an Option, a Result and a OneOf give it.
-#define CRUCIBLE_SUM_FRAME_ARM_REFUSAL                                                                                \
-    "an arm of the frame door of a sum takes the RefMut of its part and throws nothing, the arms give one type, and " \
-    "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand "    \
-    "of the frame: give a plain value"
+#define CRUCIBLE_SUM_FRAME_ARM_REFUSAL                                                                      \
+    "an arm of the frame door of a sum takes the RefMut of its part and throws nothing, the arms give one " \
+    "type, and " CRUCIBLE_FRAME_RESULT_REFUSAL
 
 // The reason of the erasure twin of a door of a keyed holder: the body reaches
 // an erased object (ReachesNoErasedObject of foundation/core/Frame.h).
