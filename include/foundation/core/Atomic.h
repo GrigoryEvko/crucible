@@ -387,6 +387,9 @@ struct atomic_storage<T> {
     using type = typename atomic_word<option_payload_t<T>>::word_type;
 };
 
+template <class T, class Codec>
+class AtomicWordCell;
+
 // The word of a value, and the value of a word.  Each value round-trips
 // through its word.  The members are private, and only the cells of this
 // family call them, so only a cell makes a key and a value from a word.
@@ -394,8 +397,8 @@ template <class T>
 class atomic_codec {
     using storage_type = typename atomic_storage<T>::type;
 
-    template <AtomicValue U, class Writer>
-    friend class ::foundation::core::Atomic;
+    template <class U, class Codec>
+    friend class AtomicWordCell;
 
     [[nodiscard]] static constexpr storage_type to_storage_(T const& value) noexcept {
         if constexpr (HasAtomicWord<T>) {
@@ -440,6 +443,129 @@ class atomic_codec {
             }
         }
         return word;
+    }
+};
+
+// The codec of a count: an integer is its own word.
+template <class T>
+class atomic_count_codec {
+    using storage_type = T;
+
+    template <class U, class Codec>
+    friend class AtomicWordCell;
+
+    [[nodiscard]] static constexpr T to_storage_(T value) noexcept { return value; }
+    [[nodiscard]] static constexpr T from_storage_(T word) noexcept { return word; }
+};
+
+// The memory order of a read-modify-write door of a cell.  A fetch of an
+// extreme reads the cell first with acquire order for acq_rel, and with
+// relaxed order for relaxed.
+enum class AtomicOrder : int {
+    relaxed = __ATOMIC_RELAXED,
+    acq_rel = __ATOMIC_ACQ_REL,
+};
+
+// The two kinds of a compare-and-swap (Atomic::cas_acq_rel and
+// Atomic::cas_weak_acq_rel).
+enum class CasStrength : unsigned char {
+    strong,
+    weak,
+};
+
+// The value that a fetch of an extreme keeps: the larger or the smaller.
+enum class AtomicExtreme : unsigned char {
+    max,
+    min,
+};
+
+// The storage word of a cell of this family, and its raw doors.  Each form of
+// Atomic holds one as its member cell_, and each public door of a form is one
+// call into it.  The cell is a member and no base, because the escape walk
+// reads no base class.  Codec gives the word of a value and the value of a
+// word.  Each door is one atomic instruction, and the fetch of an extreme is
+// one loop of compare-and-swap operations, as the fallback of std::atomic is.
+template <class T, class Codec>
+class AtomicWordCell {
+    using storage_type = typename Codec::storage_type;
+
+    alignas(sizeof(storage_type)) storage_type word_{};
+
+public:
+    constexpr AtomicWordCell() noexcept
+        requires std::is_nothrow_default_constructible_v<T>
+        : word_{Codec::to_storage_(T{})} {}
+
+    explicit constexpr AtomicWordCell(T initial) noexcept : word_{Codec::to_storage_(initial)} {}
+
+    [[nodiscard]] T load_acquire() const noexcept {
+        return Codec::from_storage_(__atomic_load_n(&word_, __ATOMIC_ACQUIRE));
+    }
+
+    [[nodiscard]] T load_relaxed() const noexcept {
+        return Codec::from_storage_(__atomic_load_n(&word_, __ATOMIC_RELAXED));
+    }
+
+    void store_release(T value) noexcept { __atomic_store_n(&word_, Codec::to_storage_(value), __ATOMIC_RELEASE); }
+
+    [[nodiscard]] T exchange_acq_rel(T value) noexcept {
+        return Codec::from_storage_(__atomic_exchange_n(&word_, Codec::to_storage_(value), __ATOMIC_ACQ_REL));
+    }
+
+    // A failure reads the cell with acquire order, and its error holds the
+    // value that it read.
+    template <CasStrength Strength>
+    [[nodiscard]] Result<Unit, CasRefusal<T>> cas_acq_rel(T expected, T desired) noexcept {
+        storage_type observed = Codec::to_storage_(expected);
+        if (__atomic_compare_exchange_n(&word_, &observed, Codec::to_storage_(desired), Strength == CasStrength::weak,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return Unit{};
+        }
+        return err(CasRefusal<T>{Codec::from_storage_(observed)});
+    }
+
+    // Unsigned arithmetic wraps, and signed arithmetic of an atomic operation
+    // wraps too.  An integer is its own word, so these doors take no codec.
+    template <AtomicOrder Order>
+        requires std::same_as<storage_type, T>
+    [[nodiscard]] T fetch_add(T delta) noexcept {
+        return __atomic_fetch_add(&word_, delta, static_cast<int>(Order));
+    }
+
+    template <AtomicOrder Order>
+        requires std::same_as<storage_type, T>
+    [[nodiscard]] T fetch_sub(T delta) noexcept {
+        return __atomic_fetch_sub(&word_, delta, static_cast<int>(Order));
+    }
+
+    template <AtomicOrder Order>
+        requires std::same_as<storage_type, T>
+    [[nodiscard]] T fetch_or(T bits) noexcept {
+        return __atomic_fetch_or(&word_, bits, static_cast<int>(Order));
+    }
+
+    template <AtomicOrder Order>
+        requires std::same_as<storage_type, T>
+    [[nodiscard]] T fetch_and(T bits) noexcept {
+        return __atomic_fetch_and(&word_, bits, static_cast<int>(Order));
+    }
+
+    template <AtomicOrder Order>
+        requires std::same_as<storage_type, T>
+    [[nodiscard]] T fetch_xor(T bits) noexcept {
+        return __atomic_fetch_xor(&word_, bits, static_cast<int>(Order));
+    }
+
+    // GCC has no builtin for a maximum or a minimum.  A value that does not
+    // change the cell writes nothing, and the door is then one load.
+    template <AtomicOrder Order, AtomicExtreme Kind>
+        requires std::same_as<storage_type, T>
+    [[nodiscard]] T fetch_extreme(T value) noexcept {
+        constexpr int read_order = Order == AtomicOrder::acq_rel ? __ATOMIC_ACQUIRE : __ATOMIC_RELAXED;
+        T observed = __atomic_load_n(&word_, read_order);
+        while ((Kind == AtomicExtreme::max ? observed < value : value < observed)
+               && !__atomic_compare_exchange_n(&word_, &observed, value, true, static_cast<int>(Order), read_order)) {}
+        return observed;
     }
 };
 
@@ -592,46 +718,28 @@ class[[= ::foundation::transfer::payload_cell{}]] Atomic : ::foundation::Pinned<
                   "count that each thread adds to, SoleWriter<Role, Brand>, for a cell of one writer, or "
                   "SoleWriterProof<Owner, Role>, for the cell of an owner.");
 
-    using codec_type = detail::atomic_codec<T>;
-    using storage_type = typename detail::atomic_storage<T>::type;
-
-    alignas(sizeof(storage_type)) storage_type value_{};
-
-    [[nodiscard]] static constexpr storage_type to_storage_(T const& value) noexcept {
-        return codec_type::to_storage_(value);
-    }
-
-    [[nodiscard]] static constexpr T from_storage_(storage_type word) noexcept {
-        return codec_type::from_storage_(word);
-    }
+    detail::AtomicWordCell<T, detail::atomic_codec<T>> cell_{};
 
 public:
     using value_type = T;
 
     constexpr Atomic() noexcept
         requires std::is_nothrow_default_constructible_v<T>
-        : value_{to_storage_(T{})} {}
+        : cell_{} {}
 
-    explicit constexpr Atomic(T initial) noexcept : value_{to_storage_(initial)} {}
+    explicit constexpr Atomic(T initial) noexcept : cell_{initial} {}
 
-    [[nodiscard]] T load_acquire() const noexcept { return from_storage_(__atomic_load_n(&value_, __ATOMIC_ACQUIRE)); }
+    [[nodiscard]] T load_acquire() const noexcept { return cell_.load_acquire(); }
 
-    void store_release(T value) noexcept { __atomic_store_n(&value_, to_storage_(value), __ATOMIC_RELEASE); }
+    void store_release(T value) noexcept { cell_.store_release(value); }
 
-    [[nodiscard]] T exchange_acq_rel(T value) noexcept {
-        return from_storage_(__atomic_exchange_n(&value_, to_storage_(value), __ATOMIC_ACQ_REL));
-    }
+    [[nodiscard]] T exchange_acq_rel(T value) noexcept { return cell_.exchange_acq_rel(value); }
 
     // A strong compare-and-swap: it fails only when the cell holds a value
     // other than expected.  A failure reads the cell with acquire order, and
     // its error holds the value that it read.
     [[nodiscard]] Result<Unit, CasRefusal<T>> cas_acq_rel(T expected, T desired) noexcept {
-        storage_type observed = to_storage_(expected);
-        if (__atomic_compare_exchange_n(&value_, &observed, to_storage_(desired), false, __ATOMIC_ACQ_REL,
-                                        __ATOMIC_ACQUIRE)) {
-            return Unit{};
-        }
-        return err(CasRefusal<T>{from_storage_(observed)});
+        return cell_.template cas_acq_rel<detail::CasStrength::strong>(expected, desired);
     }
 
     // A weak compare-and-swap: it can fail when the cell holds expected, so
@@ -639,12 +747,7 @@ public:
     // the same lock cmpxchg as the strong form.  On aarch64 it is one pair of
     // exclusive load and store, with no loop of its own.
     [[nodiscard]] Result<Unit, CasRefusal<T>> cas_weak_acq_rel(T expected, T desired) noexcept {
-        storage_type observed = to_storage_(expected);
-        if (__atomic_compare_exchange_n(&value_, &observed, to_storage_(desired), true, __ATOMIC_ACQ_REL,
-                                        __ATOMIC_ACQUIRE)) {
-            return Unit{};
-        }
-        return err(CasRefusal<T>{from_storage_(observed)});
+        return cell_.template cas_acq_rel<detail::CasStrength::weak>(expected, desired);
     }
 
     // Unsigned arithmetic wraps, and signed arithmetic of an atomic
@@ -652,53 +755,45 @@ public:
     [[nodiscard]] T fetch_add_acq_rel(T delta) noexcept
         requires AtomicCount<T>
     {
-        return __atomic_fetch_add(&value_, delta, __ATOMIC_ACQ_REL);
+        return cell_.template fetch_add<detail::AtomicOrder::acq_rel>(delta);
     }
 
     [[nodiscard]] T fetch_sub_acq_rel(T delta) noexcept
         requires AtomicCount<T>
     {
-        return __atomic_fetch_sub(&value_, delta, __ATOMIC_ACQ_REL);
+        return cell_.template fetch_sub<detail::AtomicOrder::acq_rel>(delta);
     }
 
     [[nodiscard]] T fetch_or_acq_rel(T bits) noexcept
         requires AtomicBits<T>
     {
-        return __atomic_fetch_or(&value_, bits, __ATOMIC_ACQ_REL);
+        return cell_.template fetch_or<detail::AtomicOrder::acq_rel>(bits);
     }
 
     [[nodiscard]] T fetch_and_acq_rel(T bits) noexcept
         requires AtomicBits<T>
     {
-        return __atomic_fetch_and(&value_, bits, __ATOMIC_ACQ_REL);
+        return cell_.template fetch_and<detail::AtomicOrder::acq_rel>(bits);
     }
 
     [[nodiscard]] T fetch_xor_acq_rel(T bits) noexcept
         requires AtomicBits<T>
     {
-        return __atomic_fetch_xor(&value_, bits, __ATOMIC_ACQ_REL);
+        return cell_.template fetch_xor<detail::AtomicOrder::acq_rel>(bits);
     }
 
-    // GCC has no builtin for a maximum or a minimum, so each one is a loop
-    // of compare-and-swap operations, as the fallback of std::atomic is.
-    // A value that does not change the cell writes nothing, and the
-    // operation is then an acquire load.
+    // A value that does not change the cell writes nothing, and the operation
+    // is then an acquire load.
     [[nodiscard]] T fetch_max_acq_rel(T value) noexcept
         requires AtomicCount<T>
     {
-        T observed = __atomic_load_n(&value_, __ATOMIC_ACQUIRE);
-        while (observed < value
-               && !__atomic_compare_exchange_n(&value_, &observed, value, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
-        return observed;
+        return cell_.template fetch_extreme<detail::AtomicOrder::acq_rel, detail::AtomicExtreme::max>(value);
     }
 
     [[nodiscard]] T fetch_min_acq_rel(T value) noexcept
         requires AtomicCount<T>
     {
-        T observed = __atomic_load_n(&value_, __ATOMIC_ACQUIRE);
-        while (value < observed
-               && !__atomic_compare_exchange_n(&value_, &observed, value, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
-        return observed;
+        return cell_.template fetch_extreme<detail::AtomicOrder::acq_rel, detail::AtomicExtreme::min>(value);
     }
 };
 
@@ -738,10 +833,7 @@ class[[= ::foundation::transfer::payload_cell{}]]
                   "Atomic<T, SoleWriter<Role, Brand>>: the brand is the identity of one writer.  DefaultBrand would "
                   "give each writer of the role one type, so the writer of one cell could write a different cell.");
 
-    using codec_type = detail::atomic_codec<T>;
-    using storage_type = typename detail::atomic_storage<T>::type;
-
-    alignas(sizeof(storage_type)) storage_type value_{};
+    detail::AtomicWordCell<T, detail::atomic_codec<T>> cell_{};
     // The run-time id of the writer that the constructor took.
     std::uint64_t writer_identity_ = 0;
 
@@ -782,27 +874,25 @@ public:
 
     explicit constexpr Atomic(SoleWriter<Role, Identity> const& writer) noexcept
         requires std::is_nothrow_default_constructible_v<T>
-        : value_{codec_type::to_storage_(T{})}, writer_identity_{builder_identity_(writer)} {}
+        : cell_{}, writer_identity_{builder_identity_(writer)} {}
 
     constexpr Atomic(SoleWriter<Role, Identity> const& writer, T initial) noexcept
-        : value_{codec_type::to_storage_(initial)}, writer_identity_{builder_identity_(writer)} {}
+        : cell_{initial}, writer_identity_{builder_identity_(writer)} {}
 
     // A read on each thread, with acquire order.  It pairs with each
     // store_release of the writer.
-    [[nodiscard]] T load_acquire() const noexcept {
-        return codec_type::from_storage_(__atomic_load_n(&value_, __ATOMIC_ACQUIRE));
-    }
+    [[nodiscard]] T load_acquire() const noexcept { return cell_.load_acquire(); }
 
     // The read of the writer.  Each value of the cell is a value that the
     // holder of the proof stored, so the read needs no order.
     [[nodiscard]] T load_owned(SoleWriter<Role, Identity> const& writer) const noexcept {
         expect_writer_(writer);
-        return codec_type::from_storage_(__atomic_load_n(&value_, __ATOMIC_RELAXED));
+        return cell_.load_relaxed();
     }
 
     void store_release(SoleWriter<Role, Identity> const& writer, T value) noexcept {
         expect_writer_(writer);
-        __atomic_store_n(&value_, codec_type::to_storage_(value), __ATOMIC_RELEASE);
+        cell_.store_release(value);
     }
 };
 
@@ -813,36 +903,28 @@ public:
 template <AtomicValue T, class Owner, class Role>
 class[[= ::foundation::transfer::payload_cell{}]] Atomic<T, ::foundation::SoleWriterProof<Owner, Role>>
     : ::foundation::Pinned<Atomic<T, ::foundation::SoleWriterProof<Owner, Role>>> {
-    using codec_type = detail::atomic_codec<T>;
-    using storage_type = typename detail::atomic_storage<T>::type;
     using proof_type = ::foundation::SoleWriterProof<Owner, Role>;
 
-    alignas(sizeof(storage_type)) storage_type value_{};
+    detail::AtomicWordCell<T, detail::atomic_codec<T>> cell_{};
 
 public:
     using value_type = T;
 
     constexpr Atomic() noexcept
         requires std::is_nothrow_default_constructible_v<T>
-        : value_{codec_type::to_storage_(T{})} {}
+        : cell_{} {}
 
-    explicit constexpr Atomic(T initial) noexcept : value_{codec_type::to_storage_(initial)} {}
+    explicit constexpr Atomic(T initial) noexcept : cell_{initial} {}
 
     // A read on each thread, with acquire order.  It pairs with each
     // store_release of the owner.
-    [[nodiscard]] T load_acquire() const noexcept {
-        return codec_type::from_storage_(__atomic_load_n(&value_, __ATOMIC_ACQUIRE));
-    }
+    [[nodiscard]] T load_acquire() const noexcept { return cell_.load_acquire(); }
 
     // The read of the owner.  Each value of the cell is a value that the
     // owner stored, so the read needs no order.
-    [[nodiscard]] T load_owned(proof_type const& /*proof*/) const noexcept {
-        return codec_type::from_storage_(__atomic_load_n(&value_, __ATOMIC_RELAXED));
-    }
+    [[nodiscard]] T load_owned(proof_type const& /*proof*/) const noexcept { return cell_.load_relaxed(); }
 
-    void store_release(proof_type const& /*proof*/, T value) noexcept {
-        __atomic_store_n(&value_, codec_type::to_storage_(value), __ATOMIC_RELEASE);
-    }
+    void store_release(proof_type const& /*proof*/, T value) noexcept { cell_.store_release(value); }
 };
 
 // The cell of a count (the count).  An integer is its own word, so the cell
@@ -853,37 +935,35 @@ class[[= ::foundation::transfer::payload_cell{}]] Atomic<T, Counter> : ::foundat
     static_assert(AtomicCount<T>, "Atomic<T, Counter>: a count is an integer that is not bool, because only an "
                                   "integer has an addition.");
 
-    alignas(sizeof(T)) T value_{};
+    detail::AtomicWordCell<T, detail::atomic_count_codec<T>> cell_{};
 
 public:
     using value_type = T;
 
     constexpr Atomic() noexcept = default;
 
-    explicit constexpr Atomic(T initial) noexcept : value_{initial} {}
+    explicit constexpr Atomic(T initial) noexcept : cell_{initial} {}
 
-    [[nodiscard]] T load_acquire() const noexcept { return __atomic_load_n(&value_, __ATOMIC_ACQUIRE); }
+    [[nodiscard]] T load_acquire() const noexcept { return cell_.load_acquire(); }
 
     // Unsigned arithmetic wraps, and signed arithmetic of an atomic
     // operation wraps too.
-    [[nodiscard]] T fetch_add_relaxed(T delta) noexcept { return __atomic_fetch_add(&value_, delta, __ATOMIC_RELAXED); }
+    [[nodiscard]] T fetch_add_relaxed(T delta) noexcept {
+        return cell_.template fetch_add<detail::AtomicOrder::relaxed>(delta);
+    }
 
-    [[nodiscard]] T fetch_sub_relaxed(T delta) noexcept { return __atomic_fetch_sub(&value_, delta, __ATOMIC_RELAXED); }
+    [[nodiscard]] T fetch_sub_relaxed(T delta) noexcept {
+        return cell_.template fetch_sub<detail::AtomicOrder::relaxed>(delta);
+    }
 
     // A loop of weak compare-and-swap operations, as fetch_max_acq_rel is.
     // A value that does not change the count writes nothing.
     [[nodiscard]] T fetch_max_relaxed(T value) noexcept {
-        T observed = __atomic_load_n(&value_, __ATOMIC_RELAXED);
-        while (observed < value
-               && !__atomic_compare_exchange_n(&value_, &observed, value, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
-        return observed;
+        return cell_.template fetch_extreme<detail::AtomicOrder::relaxed, detail::AtomicExtreme::max>(value);
     }
 
     [[nodiscard]] T fetch_min_relaxed(T value) noexcept {
-        T observed = __atomic_load_n(&value_, __ATOMIC_RELAXED);
-        while (value < observed
-               && !__atomic_compare_exchange_n(&value_, &observed, value, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
-        return observed;
+        return cell_.template fetch_extreme<detail::AtomicOrder::relaxed, detail::AtomicExtreme::min>(value);
     }
 };
 
