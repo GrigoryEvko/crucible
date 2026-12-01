@@ -4522,7 +4522,7 @@ foundation_neg_compile_test(neg_core_view_beside_a_named_unique_ref_given_to_a_b
   "which lends the object to a closure under a unique borrow")
 foundation_neg_compile_test(neg_core_view_beside_a_unique_ref_by_value
   "neg_core_view_beside_a_unique_ref_by_value\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of holder.items"
-  "which lends the object to a closure under a unique borrow")
+  "after a call of .*lend_a_ref with holder")
 foundation_neg_compile_test(neg_core_ref_beside_a_unique_ref_given_to_a_body
   "neg_core_ref_beside_a_unique_ref_given_to_a_body\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of holder.items"
   "which lends the object to a closure under a unique borrow")

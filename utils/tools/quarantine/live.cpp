@@ -25,6 +25,9 @@
 //     places overlap when one path starts with the other one.  A reference local
 //     and a pointer local name the place of their initializer, until a different
 //     store.  std::move, std::forward and std::as_const give their argument back.
+//     A door of a borrow class that gives a reference or a pointer to its target,
+//     as operator* and operator-> of a Ref, names the dereference of the place of
+//     the borrow, so a body that writes through a Ref parameter ends its target.
 //
 // Parts
 //     A door of a part gives a reference to one part of a product type at the
@@ -268,9 +271,10 @@
 //     runs before the move.  A lend records the lent types and no place, so a lend
 //     of a member meets a borrow of a different member of the same type (fail
 //     closed, the plant plant-live-limits).  A borrow by a reference that writes
-//     it lends its object only to a body, so it reads as a move or a write of the
-//     borrow for each other callee, and the ends of that callee go through its
-//     own judge.  The borrowed object gives no erased type to the lent types,
+//     it lends its object to a body, and it ends the other borrows of its object
+//     only when a body that the call reaches ends them, so a function of a
+//     different unit with a parameter such as Ref<T>&& ends none (fail open).
+//     The borrowed object gives no erased type to the lent types,
 //     because an erased type meets each borrow, so a borrow of an object in raw
 //     bytes of the lent object meets the lend only when the borrow is erased
 //     too (fail open).  A closure that ends an owner whose
@@ -635,6 +639,7 @@ struct JudgedEnd {
     std::string text;
     Taking taking;
     TypeSet types;  // the owners of the route and the targets that the call must end
+    bool is_body_only = false;  // only a body that the call reaches ends the borrow (a borrow by reference)
 };
 
 // A use of a name whose loan has an end (the use).
@@ -752,6 +757,7 @@ struct End {
     tree callee = NULL_TREE;
     bool is_closure = false;
     bool is_own_bytes = false;  // a move or an assignment ends a borrow of the own bytes of the object
+    bool is_body_only = false;  // only a body that the call reaches ends the borrow (a borrow by reference)
     Taking taking;
     TypeSet types;
 };
@@ -1119,7 +1125,10 @@ private:
             return place_of_lvalue(TREE_OPERAND(node, 0));
         }
         if (TREE_CODE(node) == CALL_EXPR) {
-            return identity_call(node) != NULL_TREE ? place_of_pointee(CALL_EXPR_ARG(node, 0)) : kNoPlace;
+            if (identity_call(node) != NULL_TREE) {
+                return place_of_pointee(CALL_EXPR_ARG(node, 0));
+            }
+            return is_target_door(node) ? places_.dereference(place_of_pointee(CALL_EXPR_ARG(node, 0))) : kNoPlace;
         }
         if ((VAR_P(node) || TREE_CODE(node) == PARM_DECL) && !DECL_HAS_VALUE_EXPR_P(node)) {
             auto found = state_.names.find(static_cast<int>(DECL_UID(node)));
@@ -1128,6 +1137,22 @@ private:
             }
         }
         return is_indirect_type(TREE_TYPE(node)) ? places_.dereference(place_of_lvalue(node)) : kNoPlace;
+    }
+
+    // True for a call of a member of a borrow class whose result is a reference or
+    // a pointer to the target of the class, as operator* and operator-> of a Ref.
+    // The result names the object behind the borrow that the object of the call
+    // holds (the targets of a borrow).
+    static bool is_target_door(tree call) {
+        tree const callee = cp_get_callee_fndecl_nofold(call);
+        if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL || DECL_LANG_SPECIFIC(callee) == nullptr
+            || !DECL_OBJECT_MEMBER_FUNCTION_P(callee) || call_expr_nargs(call) < 1) {
+            return false;
+        }
+        tree const target = borrow_target(DECL_CONTEXT(callee));
+        tree const result = TREE_TYPE(TREE_TYPE(callee));
+        return target != NULL_TREE && is_indirect_type(result)
+            && element_class(TREE_TYPE(result)) == element_class(target);
     }
 
     // The call whose result NODE names through its members and dereferences, or
@@ -2171,8 +2196,9 @@ private:
         for (std::size_t index = 0; index < ends_.size(); ++index) {
             const End& known = ends_[index];
             if (known.kind == end.kind && known.location == end.location && known.place == end.place
-                && known.callee == end.callee && known.is_own_bytes == end.is_own_bytes && known.types == end.types
-                && !(known.taking < end.taking) && !(end.taking < known.taking)) {
+                && known.callee == end.callee && known.is_own_bytes == end.is_own_bytes
+                && known.is_body_only == end.is_body_only && known.types == end.types && !(known.taking < end.taking)
+                && !(end.taking < known.taking)) {
                 return static_cast<int>(index);
             }
         }
@@ -2488,7 +2514,8 @@ private:
         use.store = loans_[loan].store;
         for (int index : ends) {
             const End& end = ends_[index];
-            use.ends.push_back(JudgedEnd{end.kind, end.location, end_text(end), end.taking, end.types});
+            use.ends.push_back(
+                JudgedEnd{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only});
         }
         reading_.uses.push_back(std::move(use));
     }
@@ -3422,7 +3449,8 @@ private:
                 use.location = location_;
                 use.borrow = "borrow of " + places_.text(place) + " in a closure of "
                            + (callee != NULL_TREE ? qualified_name(callee) : std::string("a call"));
-                use.ends.push_back(JudgedEnd{end.kind, end.location, end_text(end), end.taking, end.types});
+                use.ends.push_back(
+                    JudgedEnd{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only});
                 use.is_holder = true;
                 use.store = loan.store;
                 use.lender = taking_of_parameter(callee, other_index, other.held);
@@ -3730,11 +3758,15 @@ private:
         if (!argument.is_write) {
             return;
         }
-        // A body that gets a borrow by a reference that writes it, as the rvalue
-        // reference of a forwarding parameter, gets the object of each unique
-        // loan of the borrow too.  The body can also write or move the borrow.
-        if (facts.is_body_call && is_borrow_by_reference(argument)) {
-            lend_borrowed_objects(argument);
+        // A callee that gets a borrow by a reference that writes it, as the rvalue
+        // reference of a forwarding parameter, gets the object of each unique loan
+        // of the borrow too: it can end that object, and a body call lends it.
+        // The callee can also write or move the borrow.
+        if (is_borrow_by_reference(argument)) {
+            end_borrowed_objects(facts, argument, index);
+            if (facts.is_body_call) {
+                lend_borrowed_objects(argument);
+            }
         }
         if (argument.is_rvalue && !facts.is_constructor && !facts.is_assignment) {
             check_taken_together(facts, arguments, index);
@@ -3811,6 +3843,40 @@ private:
         tree const held = element_class(argument.held);
         return !argument.is_closure && is_indirect_type(argument.parameter) && held != NULL_TREE && CLASS_TYPE_P(held)
             && holds_borrow(held);
+    }
+
+    // The callee can end the object of each unique loan of ARGUMENT through the
+    // borrow, so each other loan of that object ends when a body that the call
+    // reaches ends a class of the loan.  A function with no body in the unit
+    // ends none of them here, because most such callees only move or keep the
+    // borrow, as a constructor of a holder does.  A forwarding reference is a
+    // template, so its body is in the unit.  The route that stays open is a
+    // function of a different unit with a parameter such as Ref<T>&&, which
+    // can end the object through it (fail open).
+    void end_borrowed_objects(const CallFacts& facts, const Argument& argument, std::size_t index) {
+        if (!state_.is_reachable) {
+            return;
+        }
+        for (int loan : argument.loans) {
+            if (!loans_[loan].is_unique || loans_[loan].place == kNoPlace
+                || loans_[loan].source == LoanSource::capture) {
+                continue;
+            }
+            int const place = loans_[loan].place;
+            End end = make_end(EndKind::call, place);
+            end.callee = facts.callee;
+            end.taking = taking_of_parameter(facts.callee, index, argument.held);
+            end.is_body_only = true;
+            for (std::size_t other = 0; other < loans_.size(); ++other) {
+                int const ended = static_cast<int>(other);
+                End made = end;
+                if (std::find(argument.loans.begin(), argument.loans.end(), ended) == argument.loans.end()
+                    && places_.overlaps(loans_[other].place, place)
+                    && ends_loan(loans_[other], place, made, places_.type(place))) {
+                    end_loan(ended, made);
+                }
+            }
+        }
     }
 
     // A frame door lends the object of each unique loan of ARGUMENT to its body.
@@ -4534,6 +4600,9 @@ std::string judged_text(const JudgedEnd& end) {
         case CallEnd::body:
             return end.text;
         case CallEnd::unseen:
+            if (end.is_body_only) {
+                break;
+            }
             return end.text + ", which reaches a function with no body in this unit";
         case CallEnd::none:
             break;
@@ -4565,7 +4634,7 @@ std::string judged_through_text(const StaleUse& use, const JudgedEnd& end) {
     // A function with no body in the unit that gets the object and the closure can
     // lend one to the other.  A call through a pointer names no function, and after
     // an error of the unit a function with no record can have a body.
-    if (seen_error()) {
+    if (seen_error() || end.is_body_only) {
         return std::string();
     }
     const std::set<unsigned>& closure_callees = ends_of(use.closure).unseen_callees;
