@@ -4733,9 +4733,9 @@ void report_stale_borrow(const Finding& finding) {
     }
     inform(finding.spelling, "take the borrow again after the change, or change the owner after the last use of the "
                              "borrow");
-    inform(finding.spelling,
-           "a test of the use itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region of "
-           "%<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
+    inform(finding.spelling, "a run-time test of a stale borrow takes a route that the plugin does not see by design, "
+                             "such as a number word");
 }
 
 void report_two_names(const Finding& finding) {
@@ -4743,9 +4743,7 @@ void report_two_names(const Finding& finding) {
     inform(finding.spelling, "the object is linear or a unique borrow, so the callee can write or move it under one "
                              "name and then use it under the other name");
     inform(finding.spelling, "give the object once, or give the two parts that the callee needs");
-    inform(finding.spelling,
-           "a test of the call itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region of "
-           "%<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 
 void register_live_borrows(const char* plugin_name) {

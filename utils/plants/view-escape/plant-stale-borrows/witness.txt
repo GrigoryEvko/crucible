@@ -210,7 +210,8 @@ error stale src/stale.cpp:228 | this use reads a borrow of items in view after a
 error stale src/stale.cpp:239 | this use reads a borrow of list in items after a call of foundation::core::FixedList::clear with list
 text stale | the borrowed object can end here, so the use reads dead storage
 text stale | take the borrow again after the change, or change the owner after the last use of the borrow
-text stale | PROBE: reason
+text stale | a test of this refusal is a fixture that must not compile
+text stale | a run-time test of a stale borrow takes a route that the plugin does not see by design, such as a number word
 
 compile syntax src/stale.cpp out=no stage=syntax errors=stale notes=stale
 flag syntax -freflection
