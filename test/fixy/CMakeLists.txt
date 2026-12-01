@@ -6372,6 +6372,11 @@ fixy_neg_compile_test(neg_spawn_child_without_test_context
 fixy_neg_compile_test(neg_exit_now_without_test_context
   "no matching function for call to .exit_now"
   "CtxFitsChildProcess")
+# A visit of trace_within that holds a token by value: the linear twin of the
+# trace refuses it at the call with its reason.
+fixy_neg_compile_test(neg_trace_within_visit_holds_a_linear_value
+  "use of deleted function .void fixy::process::trace_within\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 # The child reset of fixy/os/Signal.h: a reset of a signal action from a
 # context with no Test capability, and a proof of a child that the test
 # builds itself.

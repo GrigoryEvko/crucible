@@ -128,6 +128,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
@@ -808,10 +809,12 @@ wait_within(TracedChild&& child, WaitLimit limit) noexcept {
 // Runs the traced child to its end for at most limit, as wait_within does,
 // and stops it at each entry and each exit of a system call.  visit gets each
 // stop, while the child stays in it.  The empty TracedChild gives echild
-// with no system call.  Complexity: two stops for each system call of the
+// with no system call.  The run calls visit for each stop with no consume, so
+// visit holds no linear value by value (HoldsNoLinearValue of
+// foundation/Linear.h).  Complexity: two stops for each system call of the
 // child.
 template <typename Visit>
-    requires std::is_invocable_v<Visit&, SyscallStop const&>
+    requires std::is_invocable_v<Visit&, SyscallStop const&> && ::foundation::linear::HoldsNoLinearValue<Visit>
 [[nodiscard]] ::foundation::core::Result<ChildReport, ::foundation::os::Errno>
 trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) noexcept {
     detail::ChildParts const parts = detail::ChildDoor::take(child);
@@ -828,6 +831,12 @@ trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) noexcept {
     }
     return detail::end_trace_(run);
 }
+
+// A visit that holds a linear value by value binds to this overload, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <typename Visit>
+    requires std::is_invocable_v<Visit&, SyscallStop const&> && ::foundation::core::LinearBody<Visit>
+void trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // Ends the calling process with code (the child door).  No exit hook and no
 // static destructor runs, so a child ends with no effect on the state that it
