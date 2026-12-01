@@ -101,11 +101,11 @@
 //   prove the invariant of the stage: a View, an inner stage, a function or a
 //   count that only limits.  at_(key, position) reads no bound of its own,
 //   because its caller proves the position below size_().  So at_ takes the
-//   key StageKey, which only the map and the zip stages build.  A zip reads
-//   its two stages at one position, so only a walk
-//   builds a zip: zip proves the two counts equal in the type, and try_zip
-//   compares them.  A cursor of an adapter holds the address of its stage,
-//   so only its stage builds it.
+//   key StageKey, which only the zip stage builds.  A map stage passes the
+//   key of its caller to its inner stage.  A zip reads its two stages at one
+//   position, so only a walk builds a zip: zip proves the two counts equal in
+//   the type, and try_zip compares them.  A cursor of an adapter holds the
+//   address of its stage, so only its stage builds it.
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
@@ -216,19 +216,16 @@ concept CursorStage = requires(Stage const& stage) {
     stage.end_();
 };
 
-template <class Inner, class Fn>
-class MapStage;
 template <class First, class Second, class Brand>
 class ZipStage;
 
 // The key of at_(key, position) of each stage (the stages).  at_ reads no
-// bound of its own, so only the map and the zip stages, which prove the
-// position below size_(), build the key.  The friends are in this header,
-// and the root stages of foundation/core/Region.h take the key with no
-// friend line of their own.
+// bound of its own, so only the zip stage, which proves the position below
+// size_(), builds the key.  A map stage reads its inner stage with the key of
+// its caller, so it is no friend.  The friend is in this header, and the root
+// stages of foundation/core/Region.h take the key with no friend line of
+// their own.
 class [[nodiscard]] StageKey final {
-    template <class Inner, class Fn>
-    friend class MapStage;
     template <class First, class Second, class Brand>
     friend class ZipStage;
 
