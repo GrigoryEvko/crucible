@@ -5479,16 +5479,16 @@ fixy_neg_compile_test(neg_spsc_ends_ref_alias
   "a split lends its producer end only with the producer token of its mint: call with_producer")
 fixy_neg_compile_test(neg_spsc_ends_body_gives_its_end_out
   "use of deleted function .void fixy::concurrent::with_producer\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, Body&&\\)"
-  "the result of a frame door of a split leaves the frame, so it holds no reference and no address")
+  "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand of the frame")
 # A side token does not copy, only the door of the mint builds one, the
 # token of one side opens no other side, the token of one split opens no
 # other split, the member door of an end takes the key of the frame doors,
 # and the door of the two ends takes the token of each side.
 fixy_neg_compile_test(neg_spsc_ends_token_copy
-  "use of deleted function .fixy::concurrent::SpscSplit<Owner, Brand>::producer_token::producer_token\\(const fixy::concurrent::SpscSplit<Owner, Brand>::producer_token&\\)"
+  "use of deleted function .fixy::concurrent::SpscSideToken<Owner, Brand, Side>::SpscSideToken\\(const fixy::concurrent::SpscSideToken<Owner, Brand, Side>&\\) .with Owner = .anonymous.::Owner. Brand = .*. fixy::concurrent::SpscSide Side = fixy::concurrent::SpscSide::producer."
   "a side token is the authority over one side: a copy would give a second holder of the side")
 fixy_neg_compile_test(neg_spsc_ends_second_token
-  ".constexpr fixy::concurrent::SpscSplit<Owner, Brand>::producer_token::producer_token\\(foundation::core::Identity\\) .with Owner = .anonymous.::Owner"
+  ".constexpr fixy::concurrent::SpscSideToken<Owner, Brand, Side>::SpscSideToken\\(foundation::core::Identity\\) .with Owner = .anonymous.::Owner. Brand = .*. fixy::concurrent::SpscSide Side = fixy::concurrent::SpscSide::producer."
   "is private within this context")
 fixy_neg_compile_test(neg_spsc_ends_consumer_token_at_the_producer_door
   "no matching function for call to .with_producer\\(fixy::concurrent::SpscSplit<.anonymous.::Owner, "
@@ -5551,7 +5551,7 @@ fixy_neg_compile_test(neg_spsc_end_pair_held_nested_door
   "a body of the pair door of a held split reaches a side of its proofs through a borrow")
 fixy_neg_compile_test(neg_spsc_ends_held_body_gives_its_end_out
   "use of deleted function .void fixy::concurrent::SpscHeldSide<Owner, Side, Proof>::with_end\\(const Proof&, Body&&\\) &"
-  "the result of the door of a side leaves the frame, so it holds no reference and no address")
+  "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand of the frame")
 fixy_neg_compile_test(neg_spsc_ends_side_of_a_temporary_held_split
   "use of deleted function .fixy::concurrent::SpscHeldSplit<Owner, Brand>::consumer_side_type& fixy::concurrent::SpscHeldSplit<Owner, Brand>::consumer_side\\(\\) &&"
   "a temporary held split ends at the end of the statement, and its side with it")

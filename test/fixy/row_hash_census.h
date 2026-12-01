@@ -1698,6 +1698,9 @@ inline constexpr StatedZero kZeros[] = {
      "call of the door"},
     {^^::fixy::concurrent::SpscSplitParts,
      "the result of the split mint: the split and the token of each side, which a binding takes apart at once"},
+    {^^::fixy::concurrent::SpscSideToken,
+     "the token of one side of a split: the Identity of its mint, a linear authority that a frame door takes and "
+     "never a kernel signature argument"},
     {^^::fixy::concurrent::DequeBottom,
      "the role of the bottom cell of a work-stealing deque: an empty class that the proof of its writer names"},
     {^^::fixy::concurrent::DequeEndBrand,

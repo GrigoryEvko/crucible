@@ -32,8 +32,9 @@
 //
 // Side tokens
 //   A side token (SpscSplit::producer_token and SpscSplit::consumer_token) is
-//   the authority over one side of one split.  It is a nested class of the
-//   split, and the brand of the split is a brand of one mint site (fact 2 of
+//   the authority over one side of one split.  Each is an instance of the
+//   one class template SpscSideToken over the side, and the
+//   brand of the split is a brand of one mint site (fact 2 of
 //   foundation/Brand.h).  Two runs of one site, such as two turns of a loop,
 //   give two splits of one type, and their tokens have one type.  So each
 //   mint makes an Identity (foundation/core/Identity.h), and the split and
@@ -448,6 +449,12 @@ concept SpscLinearEndBody =
 template <class Body, class End, class Token>
 concept SpscTokenReachingBody = std::is_nothrow_invocable_v<Body&&, End&> && !ReachesNoSideToken<Body, Token>;
 
+// The reason of the token twin of each door of a side of a split
+// (SpscTokenReachingBody).
+#define CRUCIBLE_SPSC_TOKEN_REACHING_BODY_REFUSAL                                                                     \
+    "a body of a frame door of a split reaches the token of its side, so code in the body could open a second frame " \
+    "of that side: capture only what the body reads, and keep the token with the caller"
+
 // A body of a frame door of one end whose result holds a borrow: the refused
 // twin of the door binds to it.  A body that also holds a linear value binds
 // to the linear twin alone, so one twin gives the refusal.  The two twins of
@@ -578,6 +585,38 @@ public:
 // only a frame door lends an end, and only to its body.
 class SpscFrameKey;
 
+// The token of one side of the splits of one type (side tokens).  It holds the
+// Identity of the mint that made it.  The constructor is private.  The door of
+// the mint builds a token, and the split reads the Identity, so both are
+// friends.  The token states no shared write, so a friend of it is no friend
+// of the split.  The two sides are two instances, so the token of one side is
+// no token of the other side.  The template stands beside the split and not
+// in it: a split of a Synchronized owner states synchronized{}, and such a
+// class has no nested class template (the nested classes of
+// foundation/Transfer.h).
+template <class Owner, class Brand, SpscSide Side>
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
+                   [[= ::foundation::linear::scope_end_door{}]][[= ::foundation::transfer::not_shareable{}]]
+                   [[= ::foundation::core::loan_key_mark{}]] SpscSideToken final {
+    friend struct detail::SpscSplitDoor<Owner, Brand>;
+    friend class SpscSplit<Owner, Brand>;
+
+    constexpr explicit SpscSideToken(::foundation::core::Identity split) noexcept : split_{split} {}
+
+    // The Identity of the split of the mint, which no code builds from bytes
+    // (its seal).  A move of the token empties it, so the old name of a moved
+    // token opens no side.
+    ::foundation::core::UniqueIdentity split_;
+
+public:
+    SpscSideToken(SpscSideToken const&) = delete("a side token is the authority over one side: a copy would give a "
+                                                 "second holder of the side");
+    SpscSideToken& operator=(SpscSideToken const&) = delete("a side token is the authority over one side");
+    constexpr SpscSideToken(SpscSideToken&&) noexcept = default;
+    constexpr SpscSideToken& operator=(SpscSideToken&&) noexcept = default;
+    ~SpscSideToken() = default;
+};
+
 // The split of an owner: the owner in a Box and its two ends.  The Box is the
 // first member, so the two ends end before it.  The split does not move, so
 // the Box stays in it.  A mint of a fresh brand gives the split and the two
@@ -593,52 +632,11 @@ public:
     using owner_type = Owner;
     using brand_type = Brand;
 
-    // The token of the producer side of the splits of this type (side
-    // tokens).  It holds the Identity of the mint that made it.  The
-    // constructor is private.  The door of the mint builds a token, and the
-    // split reads the Identity, so both are friends.  The token states no
-    // shared write, so a friend of it is no friend of the split.
-    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
-                       [[= ::foundation::linear::scope_end_door{}]][[= ::foundation::transfer::not_shareable{}]]
-                       [[= ::foundation::core::loan_key_mark{}]] producer_token final {
-        friend struct detail::SpscSplitDoor<Owner, Brand>;
-        friend class SpscSplit;
-
-        constexpr explicit producer_token(::foundation::core::Identity split) noexcept : split_{split} {}
-
-        // The Identity of the split of the mint, which no code builds from
-        // bytes (its seal).  A move of the token empties it, so the old name
-        // of a moved token opens no side.
-        ::foundation::core::UniqueIdentity split_;
-
-    public:
-        producer_token(producer_token const&) = delete("a side token is the authority over one side: a copy would "
-                                                       "give a second holder of the side");
-        producer_token& operator=(producer_token const&) = delete("a side token is the authority over one side");
-        constexpr producer_token(producer_token&&) noexcept = default;
-        constexpr producer_token& operator=(producer_token&&) noexcept = default;
-        ~producer_token() = default;
-    };
-
-    // The token of the consumer side, in the form of the producer token.
-    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
-                       [[= ::foundation::linear::scope_end_door{}]][[= ::foundation::transfer::not_shareable{}]]
-                       [[= ::foundation::core::loan_key_mark{}]] consumer_token final {
-        friend struct detail::SpscSplitDoor<Owner, Brand>;
-        friend class SpscSplit;
-
-        constexpr explicit consumer_token(::foundation::core::Identity split) noexcept : split_{split} {}
-
-        ::foundation::core::UniqueIdentity split_;
-
-    public:
-        consumer_token(consumer_token const&) = delete("a side token is the authority over one side: a copy would "
-                                                       "give a second holder of the side");
-        consumer_token& operator=(consumer_token const&) = delete("a side token is the authority over one side");
-        constexpr consumer_token(consumer_token&&) noexcept = default;
-        constexpr consumer_token& operator=(consumer_token&&) noexcept = default;
-        ~consumer_token() = default;
-    };
+    // The names of the two roles (side tokens).  They are the public words of
+    // the split, and SpscSideToken is the one body behind them, so they are no
+    // second name of a type that went away.
+    using producer_token = SpscSideToken<Owner, Brand, SpscSide::producer>;
+    using consumer_token = SpscSideToken<Owner, Brand, SpscSide::consumer>;
 
     SpscSplit(SpscSplit const&) = delete("a split holds the one end of each side of its owner: a copy would give a "
                                          "second end of each side");
@@ -658,17 +656,17 @@ public:
         return SpscSplit{std::move(owner), ref, identity};
     }
 
-    // The producer end, for a frame door, which holds the key of the frame
-    // doors and the producer token of this split.  Complexity: O(1), one
-    // compare of a word.
+    // The end of the side of the token, for a frame door, which holds the key
+    // of the frame doors and the token of that side of this split.  The type
+    // of the token picks the overload.  Each is a function and no template,
+    // because the check of synchronized{} of foundation/Transfer.h cannot read
+    // the proof of a member template.  Complexity: O(1), one compare of a word.
     // The check stands for fact 2 of foundation/Brand.h, because no type tells two runs of one site apart.
-    [[nodiscard]] constexpr producer_end& producer_end_(SpscFrameKey const& /*key*/, producer_token& token) & noexcept {
+    [[nodiscard]] constexpr producer_end& end_(SpscFrameKey const& /*key*/, producer_token& token) & noexcept {
         CRUCIBLE_FATAL_INVARIANT(token.split_.names(identity_));
         return producer_;
     }
-
-    // The consumer end, for a frame door, in the form of the producer end.
-    [[nodiscard]] constexpr consumer_end& consumer_end_(SpscFrameKey const& /*key*/, consumer_token& token) & noexcept {
+    [[nodiscard]] constexpr consumer_end& end_(SpscFrameKey const& /*key*/, consumer_token& token) & noexcept {
         CRUCIBLE_FATAL_INVARIANT(token.split_.names(identity_));
         return consumer_;
     }
@@ -856,6 +854,39 @@ class SpscFrameKey final {
     friend constexpr auto with_owner(SpscSplit<Owner, Brand> const& split, Body&& body) noexcept
         -> std::invoke_result_t<Body&&, Owner const&>;
 
+    // The body of the move form of the door of each side (with_producer and
+    // with_consumer): the frame holds the token while the body runs, so no
+    // name of the caller opens the side, and the door gives the token back.
+    // It is private, so only the doors, which gate the body, call it.
+    template <SpscSide Side, class Owner, class Brand, class Body>
+    [[gnu::always_inline]] static constexpr auto
+    lend_end_moved_(SpscSplit<Owner, Brand>& split, SpscSideToken<Owner, Brand, Side>&& token, Body&& body) noexcept
+        -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, SpscEnd<Owner, Side>&>,
+                                                      SpscSideToken<Owner, Brand, Side>> {
+        using Token = SpscSideToken<Owner, Brand, Side>;
+        using Given = std::invoke_result_t<Body&&, SpscEnd<Owner, Side>&>;
+        SpscFrameKey const key{};
+        Token held{std::move(token)};
+        SpscEnd<Owner, Side>& end = split.end_(key, held);
+        if constexpr (std::is_void_v<Given>) {
+            static_cast<Body&&>(body)(end);
+            return held;
+        } else {
+            return ::foundation::core::detail::frame_return_t<Given, Token>{static_cast<Body&&>(body)(end),
+                                                                            std::move(held)};
+        }
+    }
+
+    // The body of the borrow form of the door of each side: the token stays
+    // with the caller, and the door gives the result of body.
+    template <SpscSide Side, class Owner, class Brand, class Body>
+    [[gnu::always_inline]] static constexpr auto
+    lend_end_(SpscSplit<Owner, Brand>& split, SpscSideToken<Owner, Brand, Side>& token, Body&& body) noexcept
+        -> std::invoke_result_t<Body&&, SpscEnd<Owner, Side>&> {
+        SpscFrameKey const key{};
+        return static_cast<Body&&>(body)(split.end_(key, token));
+    }
+
 public:
     SpscFrameKey(SpscFrameKey const&) = delete("a key of the frame doors lives in the frame of one door call");
     SpscFrameKey& operator=(SpscFrameKey const&) = delete("a key of the frame doors does not change");
@@ -867,27 +898,14 @@ template <class Owner, class Brand, class Body>
 constexpr auto with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>&& token, Body&& body) noexcept
     -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, ProducerEnd<Owner>&>,
                                                   ProducerToken<Owner, Brand>> {
-    using Given = std::invoke_result_t<Body&&, ProducerEnd<Owner>&>;
-    SpscFrameKey const key{};
-    // The frame holds the token while the body runs, so no name of the caller
-    // opens the side.
-    ProducerToken<Owner, Brand> held{std::move(token)};
-    ProducerEnd<Owner>& end = split.producer_end_(key, held);
-    if constexpr (std::is_void_v<Given>) {
-        static_cast<Body&&>(body)(end);
-        return held;
-    } else {
-        return ::foundation::core::detail::frame_return_t<Given, ProducerToken<Owner, Brand>>{
-            static_cast<Body&&>(body)(end), std::move(held)};
-    }
+    return SpscFrameKey::lend_end_moved_<SpscSide::producer>(split, std::move(token), static_cast<Body&&>(body));
 }
 
 template <class Owner, class Brand, class Body>
     requires SpscEndBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
 constexpr auto with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& token, Body&& body) noexcept
     -> std::invoke_result_t<Body&&, ProducerEnd<Owner>&> {
-    SpscFrameKey const key{};
-    return static_cast<Body&&>(body)(split.producer_end_(key, token));
+    return SpscFrameKey::lend_end_<SpscSide::producer>(split, token, static_cast<Body&&>(body));
 }
 
 template <class Owner, class Brand, class Body>
@@ -895,25 +913,14 @@ template <class Owner, class Brand, class Body>
 constexpr auto with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>&& token, Body&& body) noexcept
     -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, ConsumerEnd<Owner>&>,
                                                   ConsumerToken<Owner, Brand>> {
-    using Given = std::invoke_result_t<Body&&, ConsumerEnd<Owner>&>;
-    SpscFrameKey const key{};
-    ConsumerToken<Owner, Brand> held{std::move(token)};
-    ConsumerEnd<Owner>& end = split.consumer_end_(key, held);
-    if constexpr (std::is_void_v<Given>) {
-        static_cast<Body&&>(body)(end);
-        return held;
-    } else {
-        return ::foundation::core::detail::frame_return_t<Given, ConsumerToken<Owner, Brand>>{
-            static_cast<Body&&>(body)(end), std::move(held)};
-    }
+    return SpscFrameKey::lend_end_moved_<SpscSide::consumer>(split, std::move(token), static_cast<Body&&>(body));
 }
 
 template <class Owner, class Brand, class Body>
     requires SpscEndBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
 constexpr auto with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token, Body&& body) noexcept
     -> std::invoke_result_t<Body&&, ConsumerEnd<Owner>&> {
-    SpscFrameKey const key{};
-    return static_cast<Body&&>(body)(split.consumer_end_(key, token));
+    return SpscFrameKey::lend_end_<SpscSide::consumer>(split, token, static_cast<Body&&>(body));
 }
 
 template <class Owner, class Brand, class Body>
@@ -923,8 +930,7 @@ constexpr auto with_ends(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Br
                          ConsumerToken<Owner, Brand>& consumer_token, Body&& body) noexcept
     -> std::invoke_result_t<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&> {
     SpscFrameKey const key{};
-    return static_cast<Body&&>(body)(split.producer_end_(key, producer_token),
-                                     split.consumer_end_(key, consumer_token));
+    return static_cast<Body&&>(body)(split.end_(key, producer_token), split.end_(key, consumer_token));
 }
 
 template <class Owner, class Brand, class Body>
@@ -933,7 +939,7 @@ constexpr auto with_end_pair(SpscSplit<Owner, Brand>& split, ProducerToken<Owner
                              ConsumerToken<Owner, Brand>& consumer_token, Body&& body) noexcept
     -> std::invoke_result_t<Body&&, SpscEndPair<Owner>&> {
     SpscFrameKey const key{};
-    SpscEndPair<Owner> pair{split.producer_end_(key, producer_token), split.consumer_end_(key, consumer_token)};
+    SpscEndPair<Owner> pair{split.end_(key, producer_token), split.end_(key, consumer_token)};
     return static_cast<Body&&>(body)(pair);
 }
 
@@ -1024,47 +1030,40 @@ void with_consumer(SpscSplit<Owner, Brand>& split, Body&& body) =
 // refusal gives its reason.
 template <class Owner, class Brand, class Body>
     requires SpscTokenReachingBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
-void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>&& token, Body&& body) = delete(
-    "a body of a frame door of a split reaches the token of its side, so code in the body could open a second frame "
-    "of that side: capture only what the body reads, and keep the token with the caller");
+void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>&& token,
+                   Body&& body) = delete(CRUCIBLE_SPSC_TOKEN_REACHING_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
     requires SpscTokenReachingBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
-void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& token, Body&& body) = delete(
-    "a body of a frame door of a split reaches the token of its side, so code in the body could open a second frame "
-    "of that side: capture only what the body reads, and keep the token with the caller");
+void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& token,
+                   Body&& body) = delete(CRUCIBLE_SPSC_TOKEN_REACHING_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
     requires SpscTokenReachingBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
-void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>&& token, Body&& body) = delete(
-    "a body of a frame door of a split reaches the token of its side, so code in the body could open a second frame "
-    "of that side: capture only what the body reads, and keep the token with the caller");
+void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>&& token,
+                   Body&& body) = delete(CRUCIBLE_SPSC_TOKEN_REACHING_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
     requires SpscTokenReachingBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
-void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token, Body&& body) = delete(
-    "a body of a frame door of a split reaches the token of its side, so code in the body could open a second frame "
-    "of that side: capture only what the body reads, and keep the token with the caller");
+void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token,
+                   Body&& body) = delete(CRUCIBLE_SPSC_TOKEN_REACHING_BODY_REFUSAL);
 
 // A body whose result holds a borrow binds to these overloads, so the refusal
-// gives its reason.
+// gives its reason, the reason of a result of a frame door of
+// foundation/core/DoorGates.h.
 template <class Owner, class Brand, class Body>
     requires SpscBorrowGivingBody<Body, ProducerEnd<Owner>>
-void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>&& token, Body&& body) = delete(
-    "the result of a frame door of a split leaves the frame, so it holds no reference and no address: give a plain "
-    "value");
+void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>&& token,
+                   Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 template <class Owner, class Brand, class Body>
     requires SpscBorrowGivingBody<Body, ProducerEnd<Owner>>
-void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& token, Body&& body) = delete(
-    "the result of a frame door of a split leaves the frame, so it holds no reference and no address: give a plain "
-    "value");
+void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& token,
+                   Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 template <class Owner, class Brand, class Body>
     requires SpscBorrowGivingBody<Body, ConsumerEnd<Owner>>
-void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>&& token, Body&& body) = delete(
-    "the result of a frame door of a split leaves the frame, so it holds no reference and no address: give a plain "
-    "value");
+void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>&& token,
+                   Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 template <class Owner, class Brand, class Body>
     requires SpscBorrowGivingBody<Body, ConsumerEnd<Owner>>
-void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token, Body&& body) = delete(
-    "the result of a frame door of a split leaves the frame, so it holds no reference and no address: give a plain "
-    "value");
+void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token,
+                   Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
 // One side of a held split (the held split): the end of the side, which opens
 // only with the proof of the side.  The held split builds each side in place,
@@ -1183,9 +1182,7 @@ public:
         "body could open a second frame of that side: capture only what the body reads");
     template <class Body>
         requires SpscBorrowGivingBody<Body, end_type>
-    void with_end(Proof const& proof, Body&& body) & = delete(
-        "the result of the door of a side leaves the frame, so it holds no reference and no address: give a plain "
-        "value");
+    void with_end(Proof const& proof, Body&& body) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
     template <class Body>
         requires std::is_invocable_v<Body&&, end_type&> && ::foundation::core::LinearBody<Body>
     void with_end(Proof const& proof, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);

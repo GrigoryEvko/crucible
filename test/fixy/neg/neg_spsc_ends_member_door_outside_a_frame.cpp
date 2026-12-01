@@ -23,6 +23,6 @@ struct Owner final {
 int main() {
     auto minted = ::fixy::concurrent::mint_spsc_split<Owner>(::foundation::effects::testing::test().alloc);
     ::fixy::concurrent::SpscFrameKey const key{};
-    [[maybe_unused]] auto& kept = minted.split.producer_end_(key, minted.producer_token);
+    [[maybe_unused]] auto& kept = minted.split.end_(key, minted.producer_token);
     return 0;
 }
