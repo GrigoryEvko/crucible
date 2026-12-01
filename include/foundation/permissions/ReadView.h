@@ -63,6 +63,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Identity.h>
 #include <foundation/core/Record.h>
 #include <foundation/diag/RowHash.h>
@@ -278,12 +279,13 @@ struct read_view_door {
 
 // Lends the source to the body and hands it back.  A body that returns
 // nothing gives the source back.  A body that returns a value gives a
-// Record of that value and the source.  The body stores no borrow outside
-// the frame.
+// Record of that value and the source.  The body holds no linear value by
+// value, and it stores no borrow outside the frame (FrameGates of
+// foundation/core/DoorGates.h).
 template <typename Source, typename Body>
     requires ReadViewSource<Source> && ReadViewNeedsNoCtx<typename Source::tag_type>
           && ReadViewBody<Body, typename Source::tag_type, typename Source::brand_type>
-          && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+          && ::foundation::core::FrameGates<Body>
 [[nodiscard]] constexpr auto with_read_view(Source&& source,
                                             Body&& body) noexcept(detail::read_view_door_nothrow_v<Source, Body>) {
     return detail::read_view_door::lend(std::move(source), std::forward<Body>(body));
@@ -303,12 +305,22 @@ constexpr void with_read_view(Source&&, Body&&) =
            "std::move, and keep the source that the call returns");
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <typename Source, typename Body>
     requires ReadViewSource<Source> && ReadViewNeedsNoCtx<typename Source::tag_type>
               && ReadViewBody<Body, typename Source::tag_type, typename Source::brand_type>
-              && (!::foundation::linear::HoldsNoLinearValue<Body>)
+              && ::foundation::core::LinearBody<Body>
 constexpr void with_read_view(Source&&, Body&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A body that stores a borrow outside the frame binds to this overload, so
+// the refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
+// A Ref of the view in an object of the caller would name the frame of the
+// door after the door returns.
+template <typename Source, typename Body>
+    requires ::foundation::core::StoringBody<Body> && ReadViewSource<Source>
+              && ReadViewNeedsNoCtx<typename Source::tag_type>
+              && ReadViewBody<Body, typename Source::tag_type, typename Source::brand_type>
+constexpr void with_read_view(Source&&, Body&&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // ── The view ─────────────────────────────────────────────────────────
 
