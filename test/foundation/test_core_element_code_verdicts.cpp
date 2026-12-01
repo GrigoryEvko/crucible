@@ -26,6 +26,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/SegmentList.h>
+#include <foundation/core/Seat.h>
 #include <foundation/core/SmallList.h>
 #include <foundation/core/UniqueValue.h>
 
@@ -302,6 +303,36 @@ static_assert(by_predicates<EndsWithCode>()
                           .takes_long_arm = true,
                           .claims_segment_tail = true,
                           .closes_lazy_gate = true});
+
+// ── The verdicts against the headers ───────────────────────────────────────
+
+// by_predicates holds a copy of the formula of each place.  Where a public
+// trait or a size of a header shows the verdict of the place, the row of each
+// element above is checked against the header too, so a change of a header
+// that moves a boundary fails here.  PutBackElement of Array.h is public, and
+// the size of a Seat shows its turn.  The checks of a FixedList, the arm of
+// take_last, the claim of a SegmentList, the arm of an exchange and the gate of
+// a Lazy are private, and no size shows them, so only the copy reads them.
+template <class T>
+concept PutsBackAsTheHeader =
+    core::PutBackElement<T> == (std::is_nothrow_move_assignable_v<T> || by_predicates<T>().is_put_back);
+template <class... Ts>
+concept EachPutsBackAsTheHeader = (PutsBackAsTheHeader<Ts> && ...);
+static_assert(EachPutsBackAsTheHeader<int, unsigned long, double, PlainRecord, core::FixedArray<int, 4>, WritesEach,
+                                      AssignsWithCode, MovesWithCode, core::ViewMut<int, CheckBrand>,
+                                      core::FixedList<core::Box<int>, 2>, WritesEachAndAssignsNothing>);
+static_assert(
+    EachPutsBackAsTheHeader<Sealed, core::Ref<int, CheckBrand>, core::Ref<int const, CheckBrand>, core::View<int const>,
+                            core::Index<4096>, core::Box<int>, core::Box<unsigned long>, core::HeapArray<int>,
+                            core::SegmentList<int>, core::SmallList<int, 2>>);
+static_assert(EachPutsBackAsTheHeader<HoldsOwners, HoldsAnOwnerAndAConst, core::Option<core::Box<int>>,
+                                      core::UniqueValue<int>, AssignsNothing, LinearToken, EndsWithCode>);
+// The turn of a Seat is a byte beside the payload when the step runs code over
+// free storage.
+template <class T>
+concept HasSeatTurnAsTheHeader = (sizeof(core::Seat<T>) > sizeof(T)) == by_predicates<T>().has_seat_turn;
+static_assert(HasSeatTurnAsTheHeader<WritesEachAndAssignsNothing> && HasSeatTurnAsTheHeader<HoldsAnOwnerAndAConst>);
+static_assert(HasSeatTurnAsTheHeader<PlainRecord> && HasSeatTurnAsTheHeader<core::Box<int>>);
 
 }  // namespace
 
