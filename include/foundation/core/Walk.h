@@ -110,9 +110,9 @@
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/NoObject.h>
-#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Cursor.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Record.h>
@@ -175,39 +175,35 @@ template <class Stage>
 using walk_value_t = std::remove_cvref_t<typename Stage::element_reference>;
 
 // A function of map: it takes an element and gives a value, with no throw.
-// Each function of a walk holds no linear value by value
-// (HoldsNoLinearValue of foundation/Linear.h): the walk calls it and ends it
-// with the walk, and a call is no consume.  Each function also stores no
-// borrow outside the walk (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h): an element of a map, a filter or a flat
-// map can be a value of the walk, which ends at the next element.
+// Each function of a walk passes the gates of a body (FrameGates of
+// foundation/core/DoorGates.h).  It holds no linear value by value: the walk
+// calls it and ends it with the walk, and a call is no consume.  It stores no
+// borrow outside the walk: an element of a map, a filter or a flat map can be
+// a value of the walk, which ends at the next element.
 template <class Fn, class Element>
 concept WalkMapping =
     std::is_nothrow_invocable_v<Fn const&, Element> && !std::is_void_v<std::invoke_result_t<Fn const&, Element>>
-    && std::is_nothrow_move_constructible_v<Fn> && ::foundation::linear::HoldsNoLinearValue<Fn>
-    && StoresNoBorrowOutside<Fn>;
+    && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
 
 // A test of filter, any_of and all_of: it reads an element through a const
 // reference and gives a bool, with no throw.
 template <class Fn, class Value>
-concept WalkPredicate =
-    std::is_nothrow_invocable_v<Fn const&, Value const&>
-    && std::same_as<std::invoke_result_t<Fn const&, Value const&>, bool> && std::is_nothrow_move_constructible_v<Fn>
-    && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
+concept WalkPredicate = std::is_nothrow_invocable_v<Fn const&, Value const&>
+                     && std::same_as<std::invoke_result_t<Fn const&, Value const&>, bool>
+                     && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
 
 // A function of flat_map: it takes an element and gives a walk, with no
 // throw.
 template <class Fn, class Element>
 concept WalkExpansion = std::is_nothrow_invocable_v<Fn const&, Element>
                      && ::foundation::reflect::IsInstanceOf<std::invoke_result_t<Fn const&, Element>, ^^Walk>
-                     && std::is_nothrow_move_constructible_v<Fn> && ::foundation::linear::HoldsNoLinearValue<Fn>
-                     && StoresNoBorrowOutside<Fn>;
+                     && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
 
-// A function of a walk that holds a linear value by value: the deleted twin
-// of each adapter and each terminal binds to it.
+// A function of a walk that holds a linear value by value (LinearBody of
+// foundation/core/DoorGates.h): the deleted twin of each adapter and each
+// terminal binds to it.
 template <class Fn, class... Arguments>
-concept LinearWalkFunction =
-    (!::foundation::linear::HoldsNoLinearValue<Fn>) && std::is_invocable_v<Fn const&, Arguments...>;
+concept LinearWalkFunction = LinearBody<Fn> && std::is_invocable_v<Fn const&, Arguments...>;
 
 // A stage that gives the cursor of `for (x : walk)`.
 template <class Stage>
@@ -710,14 +706,14 @@ concept ChainLink = std::is_object_v<Link> && std::is_nothrow_copy_constructible
                  && std::is_nothrow_copy_assignable_v<Link> && ChoicePayload<Link>;
 
 // A step of walk_chain: it reads a link and gives the next link of the chain,
-// or no link at the end of the chain, with no throw.  It holds no linear
-// value by value and stores no borrow outside the walk, as each function of
-// a walk does: the link that it reads is a value of the walk.
+// or no link at the end of the chain, with no throw.  It passes the gates of
+// a body, as each function of a walk does (FrameGates of
+// foundation/core/DoorGates.h): the link that it reads is a value of the walk.
 template <class Fn, class Link>
-concept ChainStep = std::is_nothrow_invocable_v<Fn const&, Link const&>
-                 && std::same_as<std::invoke_result_t<Fn const&, Link const&>, Option<Link>>
-                 && std::is_nothrow_copy_constructible_v<Fn> && std::is_nothrow_move_constructible_v<Fn>
-                 && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
+concept ChainStep =
+    std::is_nothrow_invocable_v<Fn const&, Link const&>
+    && std::same_as<std::invoke_result_t<Fn const&, Link const&>, Option<Link>>
+    && std::is_nothrow_copy_constructible_v<Fn> && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
 
 // The links of a chain: the first link, and then the link that the step gives
 // for each link, up to the first step that gives no link.  The count is not
@@ -955,7 +951,7 @@ public:
     template <class Accumulator, class Step>
         requires std::is_nothrow_invocable_r_v<Accumulator, Step const&, Accumulator&&, Element>
               && std::is_nothrow_move_constructible_v<Accumulator> && std::is_nothrow_move_assignable_v<Accumulator>
-              && ::foundation::linear::HoldsNoLinearValue<Step> && StoresNoBorrowOutside<Step>
+              && FrameGates<Step>
     [[nodiscard]] constexpr Accumulator fold(Accumulator init, Step step) && noexcept {
         Accumulator acc = static_cast<Accumulator&&>(init);
         auto folded = [&acc, &step] [[gnu::always_inline]] (Element element) noexcept {
