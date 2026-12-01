@@ -445,10 +445,13 @@ template <class Body, class End, class Token>
 concept SpscTokenReachingBody = std::is_nothrow_invocable_v<Body&&, End&> && !ReachesNoSideToken<Body, Token>;
 
 // A body of a frame door of one end whose result holds a borrow: the refused
-// twin of the door binds to it.
+// twin of the door binds to it.  A body that also holds a linear value binds
+// to the linear twin alone, so one twin gives the refusal.  The two twins of
+// a body that reaches a side of a held split state the same.
 template <class Body, class End>
 concept SpscBorrowGivingBody =
-    std::is_nothrow_invocable_v<Body&&, End&> && !std::is_void_v<std::invoke_result_t<Body&&, End&>>
+    ::foundation::linear::HoldsNoLinearValue<Body> && std::is_nothrow_invocable_v<Body&&, End&>
+    && !std::is_void_v<std::invoke_result_t<Body&&, End&>>
     && !::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, End&>>;
 
 // The result of a call of a store twin of a door of one end: void, or a value
@@ -488,7 +491,8 @@ concept SpscHeldEndBody =
 // A body of the door of a side that reaches a side of the proof through a
 // borrow: the refused twin of the door binds to it.
 template <class Body, class End, class Proof>
-concept SpscHeldSideReachingBody = std::is_nothrow_invocable_v<Body&&, End&> && SpscReachesHeldSide<Body, Proof>;
+concept SpscHeldSideReachingBody = ::foundation::linear::HoldsNoLinearValue<Body>
+                                && std::is_nothrow_invocable_v<Body&&, End&> && SpscReachesHeldSide<Body, Proof>;
 
 // A body of the door of a side that stores a borrow outside the frame and
 // reaches no side of the proof: the store twin of the door binds to it, as
@@ -519,7 +523,7 @@ concept SpscHeldEndPairBody =
 // through a borrow: the refused twin of the door binds to it.
 template <class Body, class Owner, class ProducerProof, class ConsumerProof>
 concept SpscHeldPairReachingBody =
-    std::is_nothrow_invocable_v<Body&&, SpscEndPair<Owner>&>
+    ::foundation::linear::HoldsNoLinearValue<Body> && std::is_nothrow_invocable_v<Body&&, SpscEndPair<Owner>&>
     && (SpscReachesHeldSide<Body, ProducerProof> || SpscReachesHeldSide<Body, ConsumerProof>);
 
 // A body of the pair door of a held split that stores a borrow outside the

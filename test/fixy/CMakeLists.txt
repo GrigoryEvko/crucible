@@ -9020,6 +9020,19 @@ fixy_neg_compile_test(neg_locked_guard_body_holds_a_linear_value
 fixy_neg_compile_test(neg_locked_guard_body_keeps_a_ref_of_the_data
   "use of deleted function .void fixy::spin::LockedGuard<Data, Lock>::with\\(Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
+# A body that holds a linear value and gives a borrow, or that holds a linear
+# value and reaches a held side, gets the reason of the linear twin alone: the
+# twin of the result and the twin of the side state that the body holds no
+# linear value, so no call meets two twins.
+fixy_neg_compile_test(neg_locked_linear_body_gives_the_data_out
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_ends_linear_body_gives_its_end_out
+  "use of deleted function .void fixy::concurrent::with_producer\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_ends_held_linear_body_reaches_a_side
+  "use of deleted function .void fixy::concurrent::SpscHeldSide<Owner, Side, Proof>::with_end\\(const Proof&, Body&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
 # A body of a Locked that keeps a Ref of the data in a capture binds to the
 # store twin: the Ref would name the data after the unlock.
 fixy_neg_compile_test(neg_locked_body_keeps_a_ref_of_the_data

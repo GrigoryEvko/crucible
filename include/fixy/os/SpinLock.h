@@ -446,10 +446,12 @@ concept LockedBody = std::is_nothrow_invocable_v<Body&&, Data&>
                   && ::foundation::core::FrameGates<Body>;
 
 // A body of a door of a lock whose result holds a borrow: the refused twin of
-// the door binds to it.
+// the door binds to it.  A body that also holds a linear value binds to the
+// linear twin alone, so one twin gives the refusal.
 template <class Body, class Data>
 concept LockedBorrowGivingBody =
-    std::is_nothrow_invocable_v<Body&&, Data&> && !std::is_void_v<std::invoke_result_t<Body&&, Data&>>
+    ::foundation::linear::HoldsNoLinearValue<Body> && std::is_nothrow_invocable_v<Body&&, Data&>
+    && !std::is_void_v<std::invoke_result_t<Body&&, Data&>>
     && !::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Data&>>;
 
 // A body of a door of a lock that holds a linear value by value (LinearBody
