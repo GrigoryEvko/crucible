@@ -40,6 +40,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
@@ -631,10 +632,11 @@ struct region_scope_value<::foundation::core::Record<Value, Region>, Region> {
 
 // A body of a region scope door: it takes the region by value with no throw,
 // gives the region back alone, or after a value that holds no borrow and
-// names no brand of the frame in a Record, and stores no borrow outside the
-// frame (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  A View
-// of the elements in a capture would be a second writer of the storage after
-// the door gives the storage back.
+// names no brand of the frame in a Record.  It holds no linear value by
+// value, because the door calls it with no consume, and it stores no borrow
+// outside the frame (FrameGates of foundation/core/DoorGates.h).  A View of
+// the elements in a capture would be a second writer of the storage after the
+// door gives the storage back.
 template <typename Body, typename T, typename Tag, typename Brand>
 concept RegionScopeBody =
     std::is_nothrow_invocable_v<Body&&, OwnedRegion<T, Tag, Brand>&&>
@@ -645,7 +647,7 @@ concept RegionScopeBody =
             typename detail::region_scope_value<std::invoke_result_t<Body&&, OwnedRegion<T, Tag, Brand>&&>,
                                                 OwnedRegion<T, Tag, Brand>>::type,
             Brand>)
-    && ::foundation::core::StoresNoBorrowOutside<Body>;
+    && ::foundation::core::FrameGates<Body>;
 
 // The region scope door over a HeapArray, declared here for the friend of the
 // door below.  The pack refuses each explicit argument after the tag.
@@ -659,6 +661,35 @@ template <typename Tag, class... Refused, typename T, typename RunBrand, std::si
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && RegionScopeTag<Tag> && RegionScopeBody<Body, T, Tag, Fresh>
 [[nodiscard]] auto with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& body) noexcept;
+
+// A body that holds a linear value by value binds to these overloads, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::LinearBody<Body> && (sizeof...(Refused) == 0)
+              && RegionScopeTag<Tag> && std::is_invocable_v<Body&&, OwnedRegion<T, Tag, Fresh>&&>
+void with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::LinearBody<Body> && (sizeof...(Refused) == 0)
+              && RegionScopeTag<Tag> && std::is_invocable_v<Body&&, OwnedRegion<T, Tag, Fresh>&&>
+void with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run,
+                 Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A body that stores a borrow outside the frame binds to these overloads, so
+// the refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
+template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::StoringBody<Body> && (sizeof...(Refused) == 0)
+              && RegionScopeTag<Tag> && std::is_invocable_v<Body&&, OwnedRegion<T, Tag, Fresh>&&>
+void with_region(::foundation::core::HeapArray<T, Align>&& storage,
+                 Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::StoringBody<Body> && (sizeof...(Refused) == 0)
+              && RegionScopeTag<Tag> && std::is_invocable_v<Body&&, OwnedRegion<T, Tag, Fresh>&&>
+void with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run,
+                 Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 class RegionScopeDoor final : ::foundation::NoObject<RegionScopeDoor> {
     template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,

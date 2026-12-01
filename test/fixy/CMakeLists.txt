@@ -9255,8 +9255,11 @@ fixy_neg_compile_test(neg_region_scope_storage_by_name
   "no matching function for call to .with_region<\\{anonymous\\}::Slots>\\(foundation::core::HeapArray<int, 4>&,"
   "cannot bind rvalue reference of type .foundation::core::HeapArray<int, 4>&&. to lvalue")
 fixy_neg_compile_test(neg_region_scope_body_keeps_a_view
-  "no matching function for call to .with_region<\\{anonymous\\}::Slots>"
-  "StoresNoBorrowOutside")
+  "use of deleted function .void fixy::with_region\\("
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_region_scope_body_holds_a_linear_value
+  "use of deleted function .void fixy::with_region\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 fixy_neg_compile_test(neg_region_scope_body_drops_the_region
   "no matching function for call to .with_region<\\{anonymous\\}::Slots>"
   "required for the satisfaction of .RegionScopeBody<Body, T, Tag, Fresh>."
