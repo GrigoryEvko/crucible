@@ -21,9 +21,13 @@ namespace forge {
 // construction, so no fixture links, and neither stand-in has a body.
 template <class T> T& lvalue() noexcept;
 template <class T> T&& rvalue() noexcept;
+
+// The brand that the expression names.  It is empty, which is all that
+// foundation::brand::IsBrand asks of a brand.
+struct brand {};
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::SharedRead<int, foundation::permissions::tag::HugePageTag>{fixy::detail::shared_read_mint_t{}, foundation::core::View<int const>{}};
+    [[maybe_unused]] auto forged = fixy::SharedRead<int, foundation::permissions::tag::HugePageTag, forge::brand>{forge::rvalue<foundation::permissions::SharedPermissionGuard<foundation::permissions::tag::HugePageTag, forge::brand>>(), foundation::core::View<int const>{}};
     return 0;
 }

@@ -96,12 +96,6 @@ template <typename Region>
     });
 }
 
-// The question each cell below asks of the mint, written once.
-template <typename Ctx, typename Guard, typename Region>
-concept CanRead = requires(Ctx const& ctx, Guard const& guard, Region const& region) {
-    ::fixy::mint_shared_read(ctx, guard, region);
-};
-
 // The value that no cell of these tests holds.
 constexpr std::uint64_t kNoCell = ~std::uint64_t{0};
 
@@ -122,9 +116,8 @@ void test_a_read_sees_the_region(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, shared.size() == 6);
         CRUCIBLE_TEST_ASSERT(test, !shared.empty());
         {
-            auto guard = shared.lend(ctx).expect("an idle region lends a share");
-
-            auto read = ::fixy::mint_shared_read(ctx, guard, shared);
+            auto read = shared.read(ctx).expect("an idle region lends a read");
+            CRUCIBLE_TEST_ASSERT(test, shared.outstanding() == 1);
             CRUCIBLE_TEST_ASSERT(test, read.size() == 6);
             CRUCIBLE_TEST_ASSERT(test, read_at(read, 0) == 10);
             CRUCIBLE_TEST_ASSERT(test, read_at(read, 5) == 15);
@@ -143,10 +136,11 @@ void test_a_read_sees_the_region(TestRunnerCtx const& test) {
             CRUCIBLE_TEST_ASSERT(test, read_at(read, read.size()) == kNoCell);
             CRUCIBLE_TEST_ASSERT(test, read_at(read, read.size() + 1) == kNoCell);
 
-            // The read names the instance it was taken against, and the
-            // share it stands on is the guard's.
-            static_assert(::foundation::brand::SameBrand<decltype(read), decltype(guard)>);
+            // The read names the region that made it, and it holds a share
+            // of the pool of that region.
+            static_assert(::foundation::brand::SameBrand<decltype(read), decltype(shared)>);
         }
+        CRUCIBLE_TEST_ASSERT(test, shared.outstanding() == 0);
         return shared.try_upgrade(ctx).expect("no share is out, so the upgrade gives the region");
     });
     CRUCIBLE_TEST_ASSERT(test, storage.size() == 6);
@@ -188,12 +182,9 @@ void test_two_readers_hold_one_region(TestRunnerCtx const& test) {
     auto const storage = ::fixy::with_region<ScopedCache>(storage_from(7, 3), [&test, &ctx](auto region) noexcept {
         ::fixy::SharedRegion shared{std::move(region)};
         {
-            auto first = shared.lend(ctx).expect("an idle region lends a share");
-            auto second = shared.lend(ctx).expect("a region lends a second share");
+            auto read_a = shared.read(ctx).expect("an idle region lends a read");
+            auto read_b = shared.read(ctx).expect("a region lends a second read");
             CRUCIBLE_TEST_ASSERT(test, shared.outstanding() == 2);
-
-            auto read_a = ::fixy::mint_shared_read(ctx, first, shared);
-            auto read_b = ::fixy::mint_shared_read(ctx, second, shared);
             CRUCIBLE_TEST_ASSERT(test, read_a.size() == 3 && read_b.size() == 3);
             CRUCIBLE_TEST_ASSERT(test, read_at(read_a, 1) == 8 && read_at(read_b, 1) == 8);
             // The two reads lend one run: the run of each lies inside the
@@ -212,10 +203,9 @@ void test_two_readers_hold_one_region(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, storage.size() == 3);
 }
 
-// The composition, as a type question.  Two regions of one tag minted at
-// two sites are two brands, so the guard of the first does not read the
-// second even though the share and the row are both in order.
-void test_a_share_of_another_region_does_not_read_this_one(TestRunnerCtx const& test) {
+// Two regions of one tag minted at two sites are two brands, and the read
+// of each region names its own brand and reads its own run.
+void test_each_region_reads_its_own_run(TestRunnerCtx const& test) {
     Arena arena;
     BgCtx ctx{eff::testing::bg()};
 
@@ -229,45 +219,62 @@ void test_a_share_of_another_region_does_not_read_this_one(TestRunnerCtx const& 
     ::fixy::SharedRegion shared_a{std::move(region_a)};
     ::fixy::SharedRegion shared_b{std::move(region_b)};
 
-    auto guard_a = shared_a.lend(ctx).expect("an idle region lends a share");
-
-    using GuardA = decltype(guard_a);
-    using SharedA = std::remove_cvref_t<decltype(shared_a)>;
-    using SharedB = std::remove_cvref_t<decltype(shared_b)>;
-
-    static_assert(CanRead<BgCtx, GuardA, SharedA>, "the share of this region reads this region");
-    static_assert(!CanRead<BgCtx, GuardA, SharedB>, "and reads no other region of the same tag");
-
-    // The share and the row are both in order for the region it belongs
-    // to, which is what makes the refusal the composition's and not one
-    // axis's.
-    auto read = ::fixy::mint_shared_read(ctx, guard_a, shared_a);
-    CRUCIBLE_TEST_ASSERT(test, read_at(read, 1) == 2);
+    auto read_a = shared_a.read(ctx).expect("an idle region lends a read");
+    auto read_b = shared_b.read(ctx).expect("an idle region lends a read");
+    static_assert(::foundation::brand::SameBrand<decltype(read_a), decltype(shared_a)>);
+    static_assert(!::foundation::brand::SameBrand<decltype(read_a), decltype(read_b)>);
+    CRUCIBLE_TEST_ASSERT(test, read_at(read_a, 0) == 1 && read_at(read_a, 1) == 2);
+    CRUCIBLE_TEST_ASSERT(test, read_at(read_b, 0) == 3 && read_at(read_b, 1) == 4);
+    CRUCIBLE_TEST_ASSERT(test, shared_a.outstanding() == 1 && shared_b.outstanding() == 1);
 }
 
-// The effect axis, in the same shape.  A context that does not admit the
-// tag's row cannot take the read at all, whatever the share says.
+// The effect axis.  A context that does not admit the tag's row cannot take
+// the read at all, and a context with no Nondet cannot lend.
 void test_a_context_that_refuses_the_row_refuses_the_read(TestRunnerCtx const& test) {
-    using FgCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
-    using IoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
+    using PureCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
+    using IoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Nondet>>;
+    using FixedCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
-    struct cell_brand {};
-    static_assert(::fixy::CtxFitsSharedRead<std::uint64_t, Cache, cell_brand, FgCtx>);
-    static_assert(!::fixy::CtxFitsSharedRead<std::uint64_t, Spilled, cell_brand, FgCtx>,
-                  "a foreground context does not admit a region whose tag says IO");
-    static_assert(::fixy::CtxFitsSharedRead<std::uint64_t, Spilled, cell_brand, IoCtx>,
-                  "and a context that carries IO does");
+    static_assert(::fixy::CtxFitsSharedRead<std::uint64_t, Cache, PureCtx>);
+    static_assert(!::fixy::CtxFitsSharedRead<std::uint64_t, Spilled, PureCtx>,
+                  "a context with no IO does not admit a region whose tag says IO");
+    static_assert(::fixy::CtxFitsSharedRead<std::uint64_t, Spilled, IoCtx>, "and a context that carries IO does");
+    static_assert(!::fixy::CtxFitsSharedRead<std::uint64_t, Cache, FixedCtx>,
+                  "a lend reads the schedule, so a context with no Nondet takes no read");
 
     // The cell is a compile-time claim, so the runtime half only proves
     // the claim was instantiated.
     CRUCIBLE_TEST_ASSERT(test, true);
 }
 
-// On the erased brand every region of the tag is one type, so the
-// deduction would pair any guard with any region.  The gate refuses it.  The
-// region holds the singleton root of the tag, and the root goes back when no
-// share is out.
-void test_the_erased_brand_reads_nothing(TestRunnerCtx const& test) {
+// A read holds a share of its pool, so the upgrade waits for the end of the
+// read.  A move takes the share, so the count stays one.
+void test_a_read_holds_its_share(TestRunnerCtx const& test) {
+    Arena arena;
+    BgCtx ctx{eff::testing::bg()};
+    ::fixy::SharedRegion shared{
+        write_from(5, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, std::size_t{2},
+                                                               perm::mint_permission_root<Cache>()))};
+    {
+        auto read = shared.read(ctx).expect("an idle region lends a read");
+        auto moved = std::move(read);
+        CRUCIBLE_TEST_ASSERT(test, shared.outstanding() == 1);
+        CRUCIBLE_TEST_ASSERT(test, moved.size() == 2 && read_at(moved, 1) == 6);
+        const bool is_upgraded_under_a_read = shared.try_upgrade(ctx).match(
+            [](auto owned) noexcept {
+                ::foundation::linear::drop(std::move(owned));
+                return true;
+            },
+            []() noexcept { return false; });
+        CRUCIBLE_TEST_ASSERT(test, !is_upgraded_under_a_read);
+    }
+    CRUCIBLE_TEST_ASSERT(test, shared.outstanding() == 0);
+}
+
+// The erased brand reads its own region too, because the region pairs its
+// own pool with its own run.  The region holds the singleton root of the
+// tag, and the root goes back when no share is out.
+void test_the_erased_brand_reads_its_region(TestRunnerCtx const& test) {
     Arena arena;
     BgCtx ctx{eff::testing::bg()};
 
@@ -275,26 +282,24 @@ void test_the_erased_brand_reads_nothing(TestRunnerCtx const& test) {
     ::fixy::SharedRegion<std::uint64_t, ErasedCache> shared{::fixy::OwnedRegion<std::uint64_t, ErasedCache>::adopt(
         test_alloc(), arena, std::size_t{2}, perm::mint_singleton_root<ErasedCache>())};
     {
-        auto guard = shared.lend(ctx).expect("an idle region lends a share");
-        using Guard = decltype(guard);
-        using Shared = std::remove_cvref_t<decltype(shared)>;
-        static_assert(!CanRead<BgCtx, Guard, Shared>, "a share on the erased brand reads nothing");
+        auto read = shared.read(ctx).expect("an idle region lends a read");
+        static_assert(::foundation::brand::IsErased<decltype(read)>);
+        CRUCIBLE_TEST_ASSERT(test, read.size() == 2 && read_at(read, 1) == 0);
     }
     auto owned = shared.try_upgrade(ctx).expect("no share is out, so the upgrade gives the region");
     perm::release_singleton_root(std::move(owned).release());
-    CRUCIBLE_TEST_ASSERT(test, true);
 }
 
 // A brand names a mint site, so two regions built by one statement are
-// one type, and so are their guards.  The mint asks the guard at run time
-// which pool it holds a share of.  Each region takes a fresh run of the arena,
-// and its elements hold first and first + 1.
+// one type, and so are their reads.  Each read comes from the pool of its
+// own region, so the two read apart, with no check at run time.  Each region
+// takes a fresh run of the arena, and its elements hold first and first + 1.
 auto region_at_one_site(Arena& arena, std::uint64_t first) {
     return write_from(first, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, std::size_t{2},
                                                                       perm::mint_permission_root<Cache>()));
 }
 
-void test_a_share_of_a_region_of_the_same_site_aborts(TestRunnerCtx const& test) {
+void test_two_regions_of_one_site_read_apart(TestRunnerCtx const& test) {
     Arena arena;
     BgCtx ctx{eff::testing::bg()};
 
@@ -302,14 +307,12 @@ void test_a_share_of_a_region_of_the_same_site_aborts(TestRunnerCtx const& test)
     ::fixy::SharedRegion shared_b{region_at_one_site(arena, 9)};
     static_assert(std::is_same_v<decltype(shared_a), decltype(shared_b)>, "one site is one brand");
 
-    auto guard_a = shared_a.lend(ctx).expect("an idle region lends a share");
-    auto read = ::fixy::mint_shared_read(ctx, guard_a, shared_a);
-    CRUCIBLE_TEST_ASSERT(test, read_at(read, 0) == 7);
-    // The read of the other region runs in a child through expect_dies of the
-    // Check family.
-    ::fixy::check::expect_dies(
-        test, [&] noexcept { (void)::fixy::mint_shared_read(ctx, guard_a, shared_b); },
-        ::fixy::TextView{"foundation: fatal invariant failed: guard.is_share_of(region.pool_)"});
+    auto read_a = shared_a.read(ctx).expect("an idle region lends a read");
+    auto read_b = shared_b.read(ctx).expect("an idle region lends a read");
+    static_assert(std::is_same_v<decltype(read_a), decltype(read_b)>, "one site is one brand");
+    CRUCIBLE_TEST_ASSERT(test, read_at(read_a, 0) == 7 && read_at(read_a, 1) == 8);
+    CRUCIBLE_TEST_ASSERT(test, read_at(read_b, 0) == 9 && read_at(read_b, 1) == 10);
+    CRUCIBLE_TEST_ASSERT(test, shared_a.outstanding() == 1 && shared_b.outstanding() == 1);
 }
 
 // The door takes the base and the count out of the region it consumes.
@@ -341,14 +344,16 @@ int main() {
     pass(test, "  test_an_upgrade_waits_for_every_share: PASSED\n");
     test_two_readers_hold_one_region(test);
     pass(test, "  test_two_readers_hold_one_region: PASSED\n");
-    test_a_share_of_another_region_does_not_read_this_one(test);
-    pass(test, "  test_a_share_of_another_region_does_not_read_this_one: PASSED\n");
+    test_each_region_reads_its_own_run(test);
+    pass(test, "  test_each_region_reads_its_own_run: PASSED\n");
     test_a_context_that_refuses_the_row_refuses_the_read(test);
     pass(test, "  test_a_context_that_refuses_the_row_refuses_the_read: PASSED\n");
-    test_the_erased_brand_reads_nothing(test);
-    pass(test, "  test_the_erased_brand_reads_nothing: PASSED\n");
-    test_a_share_of_a_region_of_the_same_site_aborts(test);
-    pass(test, "  test_a_share_of_a_region_of_the_same_site_aborts: PASSED\n");
+    test_a_read_holds_its_share(test);
+    pass(test, "  test_a_read_holds_its_share: PASSED\n");
+    test_the_erased_brand_reads_its_region(test);
+    pass(test, "  test_the_erased_brand_reads_its_region: PASSED\n");
+    test_two_regions_of_one_site_read_apart(test);
+    pass(test, "  test_two_regions_of_one_site_read_apart: PASSED\n");
     pass(test, "test_shared_region: ALL PASSED\n");
     return 0;
 }

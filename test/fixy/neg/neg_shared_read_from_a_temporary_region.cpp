@@ -1,9 +1,7 @@
-// A region that dies at the end of the statement leaves the read pointing
-// into storage that is gone.  The guard here is live and names the same
-// brand as the temporary region, because one function makes both regions
-// and one call site mints one brand.  Only the deleted rvalue twin refuses
-// the call, because the lifetime annotation alone carries no weight on
-// this compiler.
+// A region that dies at the end of the statement ends its pool with the
+// share of the read out, and leaves the read pointing into storage that is
+// gone.  The deleted rvalue twin of read refuses the call, and gives its
+// reason.
 
 #include <fixy/SharedRegion.h>
 #include <foundation/effects/Effect.h>
@@ -34,9 +32,7 @@ int main() {
     test_owned_region::UncheckedArena arena{};
     BgCtx ctx{::foundation::effects::testing::bg()};
 
-    auto shared = region_over(arena);
-    auto guard = shared.lend(ctx).expect("an idle region lends a share");
-    auto read = ::fixy::mint_shared_read(ctx, guard, region_over(arena));
+    auto read = region_over(arena).read(ctx);
     (void)read;
     return 0;
 }

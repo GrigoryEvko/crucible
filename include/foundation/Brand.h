@@ -67,7 +67,6 @@
 //       - the live root of a tag in mint_singleton_root of
 //         foundation/permissions/Permission.h
 //       - the dispatch window of fixy/concurrent/Dispatch.h
-//       - mint_shared_read of fixy/SharedRegion.h
 //       - is_lease_of of foundation/permissions/SharedPermission.h
 //       - the frame-door ends of an SPSC split in fixy/concurrent/SpscEnds.h
 //       - mint_permission_after_loan of foundation/permissions/ReadView.h.

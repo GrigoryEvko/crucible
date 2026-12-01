@@ -9158,24 +9158,11 @@ fixy_neg_compile_test(neg_refined_mint_predicate_not_comparable
 # ── The three axes as one surface ─────────────────────────────────────
 #
 # A brand names one instance, a share names a live fraction, and an
-# effect row names what the caller may do at all.  Each refuses
-# something the other two cannot see, and the read is where all three
-# have to agree.  Each fixture below names one of the three refusals,
-# and each was proven live by a mutant that removes its mechanism.
+# effect row names what the caller may do at all.  The read of a region
+# holds a share of the pool of that region and the View of its run, so
+# no door pairs a share with a region.  Each fixture below names one
+# refusal of the read.
 fixy_test(test_shared_region)
-
-# The composition's own refusal: the share is outstanding, the context
-# admits the row, and the region is the wrong instance of the tag.
-fixy_neg_compile_test(neg_shared_read_of_another_region
-  "no matching function for call to .mint_shared_read\\(\\{anonymous\\}::BgCtx&"
-  "deduced conflicting types for parameter .Brand.")
-
-# The erased brand reads nothing.  On the erased brand every region of
-# the tag is one type, so the gate asks for a fresh brand.  The fixture
-# builds the region through the erased door.
-fixy_neg_compile_test(neg_shared_read_on_the_erased_brand
-  "no matching function for call to .mint_shared_read\\(\\{anonymous\\}::BgCtx&"
-  "required for the satisfaction of .IsFreshBrand<Brand>. \\[with Brand = foundation::brand::DefaultBrand\\]")
 
 # A branded region does not erase, so no region of one instance becomes a
 # region of the erased identity.
@@ -9200,34 +9187,17 @@ fixy_neg_compile_test(neg_owned_region_read_only_arena
   "no matching function for call to .mint_owned_region<int>\\("
   "required for the satisfaction of .ArrayArena<Allocator, T>. \\[with Allocator = <unnamed>::ReadOnlyArena; T = int\\]")
 
-# The fractional axis: no guard, no read.
-fixy_neg_compile_test(neg_shared_read_without_a_share
-  "no matching function for call to .mint_shared_read\\(\\{anonymous\\}::BgCtx&"
-  "candidate expects 3 arguments, 2 provided")
-
 # The effect axis, inside the composition rather than beside it.
 fixy_neg_compile_test(neg_shared_read_ctx_refuses_the_row
   "required for the satisfaction of .CtxAdmitsPermission<Tag, Ctx>."
-  "required for the satisfaction of .CtxFitsSharedRead<T, Tag, Brand, Ctx>."
+  "required for the satisfaction of .CtxFitsSharedRead<T, Tag, Ctx>."
   "is_subrow\\(.*\\^\\^ typename Ctx::row_type\\) .with Tag = <unnamed>::Spilled. Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, .*evaluated to .false.")
-
-# The share a read stands on has to outlive it.
-fixy_neg_compile_test(neg_shared_read_from_a_temporary_share
-  "use of deleted function"
-  "mint_shared_read\\(const Ctx&, const foundation::permissions::SharedPermissionGuard<Tag, Brand>&&"
-  "the guard is released at the end of the full expression")
 
 # The region a read points into has to outlive it.
 fixy_neg_compile_test(neg_shared_read_from_a_temporary_region
   "use of deleted function"
-  "mint_shared_read\\(const Ctx&, const foundation::permissions::SharedPermissionGuard<Tag, Brand>&, const SharedRegion<T, Tag, Brand>&&"
+  "fixy::SharedRegion<T, Tag, Brand>::read\\(const Ctx&\\) &&"
   "the region is destroyed at the end of the full expression")
-
-# A read does not copy and does not move, so no Option keeps it past the
-# scope of its guard.
-fixy_neg_compile_test(neg_shared_read_kept_past_its_guard
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
-  "SharedRead<int, \\{anonymous\\}::Cache")
 # The result of a read door holds no borrow, so no View of the elements
 # outlives the call.
 fixy_neg_compile_test(neg_shared_read_view_leaves_its_door

@@ -4,8 +4,8 @@
 # `python3 utils/bin/guard write --rule erased-brand` in the commit that removes a site.
 # `python3 utils/bin/guard explain erased-brand` tells the rule and gives the branded templates.
 #
-# The erased brand opens no door that trusts a brand to skip a check.  mint_shared_read refuses the erased brand,
-# and it asks the guard for its pool at run time.  So a site here is work to drain, and no hole.  The rows of the
+# The erased brand opens no door that trusts a brand to skip a check.  SharedRegion::read takes the share from the
+# pool of its own region, so it pairs nothing by brand.  So a site here is work to drain, and no hole.  The rows of the
 # directories neg/ count the sites of the negative-compile fixtures, which no build compiles.
 format 1
 rule erased-brand

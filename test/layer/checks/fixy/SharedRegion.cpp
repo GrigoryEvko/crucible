@@ -13,29 +13,42 @@ struct io_tag {
     using permission_row = ::foundation::effects::Row<::foundation::effects::Effect::IO>;
 };
 
-using Fg = ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
+// A lend of a pool reads the schedule, so a context of a read holds Nondet.
+using Bg = ::foundation::effects::ExecCtx<
+    ::foundation::effects::Bg,
+    ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Nondet>>;
+using BgNoNondet = ::foundation::effects::ExecCtx<::foundation::effects::Bg,
+                                                  ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 using Erased = ::foundation::brand::DefaultBrand;
 struct probe_brand {};
 
-// The gate admits a pure tag under a foreground context and refuses an
+// The gate admits a pure tag under a context that holds Nondet and refuses an
 // IO tag there, which is the effect axis on its own.
-static_assert(CtxFitsSharedRead<int, probe_tag, probe_brand, Fg>);
-static_assert(!CtxFitsSharedRead<int, probe_tag, Erased, Fg>, "the erased brand pairs any guard with any region");
-static_assert(!CtxFitsSharedRead<int, io_tag, probe_brand, Fg>, "a foreground context does not admit an IO region");
-static_assert(!CtxFitsSharedRead<int, probe_tag, probe_brand, int>, "a context is a context, not any type");
-static_assert(!CtxFitsSharedRead<void, probe_tag, probe_brand, Fg>, "a region of void has no elements to read");
+static_assert(CtxFitsSharedRead<int, probe_tag, Bg>);
+static_assert(!CtxFitsSharedRead<int, io_tag, Bg>, "a context with no IO does not admit an IO region");
+static_assert(!CtxFitsSharedRead<int, probe_tag, BgNoNondet>, "a lend reads the schedule, so the context holds Nondet");
+static_assert(!CtxFitsSharedRead<int, probe_tag, int>, "a context is a context, not any type");
+static_assert(!CtxFitsSharedRead<void, probe_tag, Bg>, "a region of void has no elements to read");
 
-// The read is a View and nothing else: the 16 bytes of the span that it held
-// before.  It lends its elements only to a body, and it lives only where its
-// mint made it.
+// The read holds the share of its pool and the View of the run: a pointer to
+// the pool and the 16 bytes of the span.  It lends its elements only to a
+// body.  A move takes the share, and it leaves the source with no share and
+// an empty run.
 using Read = SharedRead<int, probe_tag>;
-static_assert(sizeof(Read) == sizeof(::foundation::core::View<int const>) && sizeof(Read) == 16);
+static_assert(sizeof(Read)
+                  == sizeof(::foundation::permissions::SharedPermissionGuard<probe_tag, probe_brand>)
+                         + sizeof(::foundation::core::View<int const>)
+              && sizeof(Read) == 24);
 static_assert(alignof(Read) == alignof(::foundation::core::View<int const>) && alignof(Read) == alignof(int*));
-static_assert(!std::is_default_constructible_v<Read>, "a read nobody minted proves nothing");
+static_assert(!std::is_default_constructible_v<Read>, "a read that no region made proves nothing");
 static_assert(!std::is_copy_constructible_v<Read> && !std::is_copy_assignable_v<Read>,
-              "a copy of a read could outlive the share of its guard");
-static_assert(!std::is_move_constructible_v<Read> && !std::is_move_assignable_v<Read>,
-              "a move of a read could carry it past the share of its guard");
+              "a copy of a read would read with no share of its own");
+static_assert(std::is_nothrow_move_constructible_v<Read> && !std::is_move_assignable_v<Read>,
+              "a move takes the share, and an assignment would end the share of the target with no door");
+static_assert(!std::is_constructible_v<SharedRead<int, probe_tag, probe_brand>,
+                                       ::foundation::permissions::SharedPermissionGuard<probe_tag, probe_brand>&&,
+                                       ::foundation::core::View<int const>>,
+              "only the region builds a read, from its own pool and its own run");
 static_assert(!std::is_trivially_copyable_v<Read> && !::foundation::lifetime::ImplicitLifetimeThroughout<Read>,
               "std::bit_cast and std::start_lifetime_as must not build a read that no share stands behind");
 static_assert(std::is_same_v<Read::brand_type, Erased>);
@@ -53,6 +66,15 @@ static_assert(std::is_constructible_v<Shared, OwnedRegion<int, probe_tag, probe_
               "the door consumes the exclusive");
 static_assert(!std::is_constructible_v<Shared, OwnedRegion<int, probe_tag, probe_brand>&>,
               "and consumes it, rather than borrowing");
+
+// The read of a region gives a read of that region, or no value while the
+// exclusive is out.  A region that ends at the end of the full expression
+// would end its pool with the share of the read out, so the twin refuses it.
+template <class Region>
+constexpr bool reads_region = requires(Region&& region, Bg const& ctx) { static_cast<Region&&>(region).read(ctx); };
+static_assert(reads_region<Shared&> && !reads_region<Shared&&>);
+static_assert(std::is_same_v<decltype(std::declval<Shared&>().read(std::declval<Bg const&>())),
+                             ::foundation::core::Option<SharedRead<int, probe_tag, probe_brand>>>);
 
 // The two read doors refuse a body that can store a borrow outside the door,
 // and admit the same body with a count.

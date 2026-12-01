@@ -1276,10 +1276,11 @@ witness <fixy/OwnedRegion.h> private | fixy::OwnedRegion<int, foundation::permis
 # offers the region without surrendering it, which is what a forger who
 # wanted to keep reading it exclusively would write.
 witness <fixy/SharedRegion.h> deleted | fixy::SharedRegion<int, foundation::permissions::tag::HugePageTag> | fixy::SharedRegion<int, foundation::permissions::tag::HugePageTag, forge::brand>{forge::lvalue<fixy::OwnedRegion<int, foundation::permissions::tag::HugePageTag, forge::brand>>()}
-# The read the three axes agreed on.  Its constructor is private behind
-# a key only mint_shared_read holds, because a read built beside the
-# mint would carry a brand, a share and a row that nobody weighed.
-witness <fixy/SharedRegion.h> private | fixy::SharedRead<int, foundation::permissions::tag::HugePageTag> | fixy::SharedRead<int, foundation::permissions::tag::HugePageTag>{fixy::detail::shared_read_mint_t{}, foundation::core::View<int const>{}}
+# The read the three axes agreed on.  Its constructor is private, and
+# only SharedRegion::read builds a read, from the pool and the run of its
+# own region.  A read built beside it would pair a share of one region
+# with the run of another.
+witness <fixy/SharedRegion.h> private | fixy::SharedRead<int, foundation::permissions::tag::HugePageTag> | fixy::SharedRead<int, foundation::permissions::tag::HugePageTag, forge::brand>{forge::rvalue<foundation::permissions::SharedPermissionGuard<foundation::permissions::tag::HugePageTag, forge::brand>>(), foundation::core::View<int const>{}}
 # A borrow that names what has to be presented before it can be read.
 # The obligation is the whole value of the type, so a carrier assembled
 # beside the mint carries one nobody weighed.  The key is handed over in

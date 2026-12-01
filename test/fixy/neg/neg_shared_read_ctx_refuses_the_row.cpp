@@ -1,7 +1,7 @@
-// The effect axis inside the composition.  The share is outstanding and
-// the region is the right one, and a foreground context still cannot
-// read a region whose tag says IO, because CtxAdmitsPermission is a
-// conjunct of the mint's one concept.
+// The effect axis inside the composition.  The region lends a share under
+// a context that carries IO, and a foreground context still cannot read a
+// region whose tag says IO, because CtxAdmitsPermission is a conjunct of
+// the one concept of the read.
 
 #include <fixy/SharedRegion.h>
 #include <foundation/effects/Effect.h>
@@ -33,7 +33,7 @@ int main() {
     ::fixy::SharedRegion shared{std::move(region)};
     auto guard = shared.lend(io).expect("an idle region lends a share");
 
-    auto read = ::fixy::mint_shared_read(fg, guard, shared);
+    auto read = shared.read(fg);
     (void)read;
     return 0;
 }

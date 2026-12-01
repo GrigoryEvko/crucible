@@ -6,57 +6,37 @@
 // Each axis already refuses something on its own, and each is blind to
 // what the other two see.
 //
-//   The brand names one instance.  Two regions of one tag minted at two
+//   The brand names one mint site.  Two regions of one tag minted at two
 //   sites are two types, so a borrow of the first cannot stand in for
 //   the second.  It says nothing about whether anyone may read now.
 //
 //   The fractional axis names a live share.  A SharedPermissionGuard is
 //   outstanding exactly while its share is, and the pool's upgrade
-//   cannot take the exclusive back while one is out.  It says nothing
-//   about WHICH region the share is of, beyond the tag, and a tag is a
-//   kind rather than an instance.
+//   cannot take the exclusive back while one is out.
 //
 //   The effect row names what the caller is allowed to do at all.
-//   CtxAdmitsPermission weighs the tag's row against the context's, so
-//   a foreground context cannot touch a region whose tag says IO.  It
-//   says nothing about instances or shares.
+//   PoolCtx weighs the tag's row against the context's, so a foreground
+//   context cannot touch a region whose tag says IO.  It says nothing
+//   about instances or shares.
 //
-// What the composition refuses that no single axis does.  A read that
-// is fractionally legitimate and effect-legitimate and still wrong: two
-// pools over two regions of one tag, a guard genuinely outstanding on
-// the first, a context that genuinely admits the tag's row, and the
-// read taken against the second region.  Every axis alone says yes.
-// mint_shared_read says no, because the guard and the region are one
-// Brand parameter and the two brands do not agree, and the compiler
-// reports it as a deduction conflict rather than as a rule.
-//
-// The other two refusals come out of the same signature.  Without a
-// guard there is no read at all, because the guard is a parameter and
-// nothing else produces the read.  Under a context that does not admit
-// the tag's row the mint is not viable, because CtxAdmitsPermission is
-// in its one concept.
+// The one door of a read is SharedRegion::read.  It takes a share of the
+// pool of the region and the View of the run of the same region, and it
+// gives the two in one value, a SharedRead.  So no door pairs a share of
+// one region with another region: the region pairs its own pool with its
+// own run, also for two regions of one mint site, which are one type
+// (fact 2 of foundation/Brand.h).  No check at run time compares the two.
+// The read holds its share, and its end gives the share back.  A move of
+// a read takes the share and leaves the source with an empty run, so a
+// moved-from read reads no element.
 //
 // What this does not catch, stated rather than implied.
 //
-//   A read handle that a function returns past its share.  The handle does
-//   not copy and does not move, and it lends its elements only to a body
-//   whose result holds no borrow.  So a handle kept in a longer-lived name
-//   after the scope of the guard ends does not compile, and no View of its
-//   elements outlives a call of its doors.  The guard parameter carries the
-//   lifetime annotation and its rvalue twin refuses a guard that dies at
-//   the end of the statement.  A function that returns the read that its
-//   mint gives, while the guard is a local of that function, meets the rule
-//   view-escape (the kind escaped-borrow): the result names a borrow of a
-//   local, and the plugin refuses the return.
-//
-//   Nothing about two regions a compiler cannot tell apart, at compile
-//   time.  A brand names a mint SITE, not a mint CALL, per fact 2 of
-//   foundation/Brand.h, so two regions built by one statement in a loop
-//   are one type and so are their pools and their guards.  The mint
-//   therefore also asks the guard at run time whether it holds a share
-//   of this region's pool, and a guard of the other region aborts.  The
-//   erased brand would make every region of the tag one type, so the
-//   gate refuses it and a read needs a region of a fresh brand.
+//   A read that outlives its region.  The read holds a share of the pool
+//   of the region, and the pool refuses to end while a share is out, so
+//   the end of a region beside a live read ends the process
+//   (shared_permission_pool_outlived_abort_ of
+//   foundation/permissions/SharedPermission.h).  The deleted twin of read
+//   refuses a region that ends at the end of the full expression.
 //
 //   What the context claims.  A context is a type minted behind its own
 //   door, and the read weighs that claim without re-checking it at run
@@ -67,10 +47,8 @@
 
 #include <fixy/OwnedRegion.h>
 #include <foundation/Brand.h>
-#include <foundation/Lifetime.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
-#include <foundation/contracts/Pre.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/SharedPermission.h>
@@ -80,13 +58,6 @@
 #include <utility>
 
 namespace fixy {
-
-namespace detail {
-
-// The one door to a shared read.  Only mint_shared_read holds it.
-struct shared_read_mint_t {};
-
-}  // namespace detail
 
 // The claims the carriers in this header make that no lattice grades.
 // foundation/diag/RowHash.h folds each identity, so every carrier here
@@ -103,45 +74,15 @@ template <typename T, typename Tag, typename Brand = ::foundation::brand::Defaul
 class SharedRegion;
 
 // The one gate of the read, as §XXI asks: one concept, every conjunct
-// inside it.  Brand agreement is not a conjunct here because it is not
-// a predicate: the guard and the region name one Brand parameter, so a
-// mismatch is a deduction conflict before any constraint is checked.
-// The brand must be fresh.  On the erased brand every region of the tag
-// is one type, so the deduction would pair any guard with any region.
-template <typename T, typename Tag, typename Brand, typename Ctx>
+// inside it.  The elements are objects, and the context fits the lend of
+// the pool (PoolCtx of foundation/permissions/SharedPermission.h): it
+// admits the row of the tag, and it holds Nondet, because a lend fails
+// while the exclusive is out.  The brand is no conjunct: the read takes
+// its share from the pool of its own region, so no deduction pairs a share
+// with a region, and the erased brand reads its own region too.
+template <typename T, typename Tag, typename Ctx>
 concept CtxFitsSharedRead =
-    std::is_object_v<T> && ::foundation::brand::IsFreshBrand<Brand> && ::foundation::effects::IsExecCtx<Ctx>
-    && ::foundation::permissions::CtxAdmitsPermission<Tag, Ctx>;
-
-template <typename T, typename Tag, typename Brand, typename Ctx>
-    requires CtxFitsSharedRead<T, Tag, Brand, Ctx>
-[[nodiscard]] constexpr SharedRead<T, Tag, Brand>
-mint_shared_read(Ctx const& ctx,
-                 ::foundation::permissions::SharedPermissionGuard<Tag, Brand> const& guard CRUCIBLE_LIFETIMEBOUND,
-                 SharedRegion<T, Tag, Brand> const& region CRUCIBLE_LIFETIMEBOUND) noexcept;
-
-// A guard that dies at the end of the statement proves a share that is
-// already released by the time the read is used, so the twin refuses it
-// rather than letting the annotation carry the whole claim.
-template <typename T, typename Tag, typename Brand, typename Ctx>
-    requires CtxFitsSharedRead<T, Tag, Brand, Ctx>
-constexpr SharedRead<T, Tag, Brand>
-mint_shared_read(Ctx const&, ::foundation::permissions::SharedPermissionGuard<Tag, Brand> const&&,
-                 SharedRegion<T, Tag, Brand> const&) =
-    delete("the guard is released at the end of the full expression, so the read would outlive the share it "
-           "stands on; bind the guard to a name that outlives the read");
-
-// A region that dies at the end of the statement leaves the read pointing
-// into storage that is gone, so this twin refuses an rvalue region.  A
-// guard and a region that are both rvalues match the two twins equally,
-// and the call is ambiguous, which refuses it too.
-template <typename T, typename Tag, typename Brand, typename Ctx>
-    requires CtxFitsSharedRead<T, Tag, Brand, Ctx>
-constexpr SharedRead<T, Tag, Brand>
-mint_shared_read(Ctx const&, ::foundation::permissions::SharedPermissionGuard<Tag, Brand> const&,
-                 SharedRegion<T, Tag, Brand> const&&) =
-    delete("the region is destroyed at the end of the full expression, so the read would point into storage "
-           "that is gone; bind the region to a name that outlives the read");
+    std::is_object_v<T> && ::foundation::effects::IsExecCtx<Ctx> && ::foundation::permissions::PoolCtx<Tag, Ctx>;
 
 // A region whose exclusive permission is parked in a pool, so several
 // readers may hold a share of it at once.  It is Pinned twice over: the
@@ -165,12 +106,6 @@ class SharedRegion : public ::foundation::Pinned<SharedRegion<T, Tag, Brand>> {
         auto const taken = region.take_state_();
         return ::foundation::core::View<T>{OwnedRegion<T, Tag, Brand>::run_key_(), taken.base, taken.count};
     }
-
-    template <typename U, typename UTag, typename UBrand, typename Ctx>
-        requires CtxFitsSharedRead<U, UTag, UBrand, Ctx>
-    friend constexpr SharedRead<U, UTag, UBrand>
-    mint_shared_read(Ctx const& ctx, ::foundation::permissions::SharedPermissionGuard<UTag, UBrand> const& guard,
-                     SharedRegion<U, UTag, UBrand> const& region) noexcept;
 
 public:
     using value_type = T;
@@ -215,6 +150,26 @@ public:
         return pool_.lend(ctx);
     }
 
+    // A read of the region: a share of the pool of this region and the View
+    // of the run of this region, in one value, or no value while the
+    // exclusive is out.  Complexity: the lend of the pool, one
+    // compare-exchange when no other thread races it.
+    template <typename Ctx>
+        requires CtxFitsSharedRead<T, Tag, Ctx>
+    [[nodiscard]] ::foundation::core::Option<SharedRead<T, Tag, Brand>> read(Ctx const& ctx) & noexcept {
+        using Read = ::foundation::core::Option<SharedRead<T, Tag, Brand>>;
+        CRUCIBLE_TRY(share, pool_.lend(ctx));
+        return Read::some(SharedRead<T, Tag, Brand>{std::move(share), ::foundation::core::View<T const>{run_}});
+    }
+
+    // A region that ends at the end of the full expression ends its pool
+    // with the share of the read out, so this twin refuses an rvalue region.
+    template <typename Ctx>
+        requires CtxFitsSharedRead<T, Tag, Ctx>
+    void read(Ctx const& ctx) && = delete("the region is destroyed at the end of the full expression, so the read "
+                                          "would point into storage that is gone; bind the region to a name that "
+                                          "outlives the read");
+
     // The inverse of the constructor: when no share is outstanding the
     // exclusive comes back, and with it the region it covered.
     template <typename Ctx>
@@ -232,37 +187,36 @@ public:
 template <typename T, typename Tag, typename Brand>
 SharedRegion(OwnedRegion<T, Tag, Brand>&&) -> SharedRegion<T, Tag, Brand>;
 
-// A read the three axes agreed on.  It is a View and nothing else: the
-// share it stands on is the guard's, and the instance it names is in
-// its own type.
+// A read the three axes agreed on: a share of the pool of one region and
+// the View of the run of that region.  The instance it names is in its own
+// type, and only SharedRegion::read builds one, from its own pool and its
+// own run.
 //
 // The read lends its elements only to a body, for the time of the call, and
 // the result of the body holds no borrow (HoldsNoBorrow of
 // foundation/core/Choice.h).  So no View and no reference of an element
-// outlives the call.  The read itself does not copy and does not move, so
-// it lives only where its mint made it, beside a guard that is alive at the
-// mint.  A read kept in a longer-lived name, such as an Option outside the
-// scope of the guard, does not compile.  The return of a read from a
-// function whose guard is a local of that function is a returned borrow of a
-// local, and the rule view-escape (the kind escaped-borrow) refuses it.
+// outlives the call.  The read does not copy.  A move takes the share and
+// the run, and leaves the source with no share and an empty run, so the
+// source reads no element.  The end of the read gives its share back.
 template <typename T, typename Tag, typename Brand>
 class [[nodiscard]] SharedRead {
     static_assert(::foundation::brand::IsBrand<Brand>, "SharedRead<T, Tag, Brand>: Brand must be an empty class "
                                                        "type: the brand of the region read, or DefaultBrand.");
 
+    // The share of the pool of the region, which the end of the read gives
+    // back.
+    ::foundation::permissions::SharedPermissionGuard<Tag, Brand> share_;
+
     // The run of the shared region, which holds the View that its region
     // made, so the read mints no View of its own.  The seal of the View
-    // refuses each byte route, so no byte route builds a read, and a read
-    // names only a region that its mint paired with a live share.
+    // refuses each byte route, so no byte route builds a read.
     ::foundation::core::View<T const> run_{};
 
-    constexpr SharedRead(detail::shared_read_mint_t, ::foundation::core::View<T const> run) noexcept : run_{run} {}
+    constexpr SharedRead(::foundation::permissions::SharedPermissionGuard<Tag, Brand>&& share,
+                         ::foundation::core::View<T const> run) noexcept
+        : share_{std::move(share)}, run_{run} {}
 
-    template <typename U, typename UTag, typename UBrand, typename Ctx>
-        requires CtxFitsSharedRead<U, UTag, UBrand, Ctx>
-    friend constexpr SharedRead<U, UTag, UBrand>
-    mint_shared_read(Ctx const& ctx, ::foundation::permissions::SharedPermissionGuard<UTag, UBrand> const& guard,
-                     SharedRegion<U, UTag, UBrand> const& region) noexcept;
+    friend class SharedRegion<T, Tag, Brand>;
 
 public:
     using element_type = T const;
@@ -273,14 +227,18 @@ public:
 
     SharedRead() = delete;
     SharedRead(SharedRead const&) = delete(
-        "a read stands on the share of its guard: a copy could outlive the guard, and "
-        "read the region after the pool gives the exclusive back");
-    SharedRead& operator=(SharedRead const&) = delete("a read stands on the share of its guard: a copy could outlive "
-                                                      "the guard");
-    SharedRead(SharedRead&&) = delete("a read stands on the share of its guard: a move could carry it past the guard, "
-                                      "and read the region after the pool gives the exclusive back");
-    SharedRead& operator=(SharedRead&&) = delete("a read stands on the share of its guard: a move could carry it past "
-                                                 "the guard");
+        "a read holds one share of its pool: a copy would read with no share of its own, after the pool gives "
+        "the exclusive back");
+    SharedRead& operator=(SharedRead const&) = delete("a read holds one share of its pool: a copy would read with no "
+                                                      "share of its own");
+
+    // The move takes the share and the run, and the source keeps an empty
+    // run, so the source reads no element.
+    constexpr SharedRead(SharedRead&& other) noexcept : share_{std::move(other.share_)}, run_{other.run_} {
+        other.run_ = ::foundation::core::View<T const>{};
+    }
+    SharedRead& operator=(SharedRead&&) = delete("a read binds one share for its whole life: an assignment would end "
+                                                 "the share of the target with no door");
     ~SharedRead() = default;
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return run_.size(); }
@@ -304,7 +262,7 @@ public:
         requires std::is_invocable_v<Body, ::foundation::core::View<T const>>
                   && (!::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body, ::foundation::core::View<T const>>>)
     void with_view(Body&& body) const = delete("the result of a read door holds no borrow: a borrow of an element "
-                                               "would outlive the share of the guard.  Give a value with no "
+                                               "would outlive the share of the read.  Give a value with no "
                                                "reference and no address");
 
     // A body that holds a linear value by value binds to these overloads, so
@@ -356,20 +314,5 @@ public:
         return static_cast<OnSome&&>(on_some)(first_of_(::foundation::core::detail::BaseLayerRead{}, run_)[position]);
     }
 };
-
-template <typename T, typename Tag, typename Brand, typename Ctx>
-    requires CtxFitsSharedRead<T, Tag, Brand, Ctx>
-[[nodiscard]] constexpr SharedRead<T, Tag, Brand>
-mint_shared_read(Ctx const& /*ctx*/,
-                 ::foundation::permissions::SharedPermissionGuard<Tag, Brand> const& guard CRUCIBLE_LIFETIMEBOUND,
-                 SharedRegion<T, Tag, Brand> const& region CRUCIBLE_LIFETIMEBOUND) noexcept {
-    // The context is read by the constraint on the declaration.  The
-    // guard is read once, here: two regions minted at one site share a
-    // brand, so the type cannot tell their guards apart, and one pointer
-    // comparison can.  After the mint the read runs at the speed of a View.
-    // The check stands for fact 2 of foundation/Brand.h, because no type tells two runs of one site apart.
-    CRUCIBLE_FATAL_INVARIANT(guard.is_share_of(region.pool_));
-    return SharedRead<T, Tag, Brand>{detail::shared_read_mint_t{}, ::foundation::core::View<T const>{region.run_}};
-}
 
 }  // namespace fixy
