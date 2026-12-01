@@ -5533,6 +5533,15 @@ fixy_neg_compile_test(neg_spsc_ends_held_ends_of_one_side_type
 fixy_neg_compile_test(neg_spsc_ends_held_ends_body_reaches_a_side
   "no matching function for call to .with_held_ends\\(fixy::concurrent::SpscHeldSplit<.anonymous.::Owner, .anonymous.::HeldBrand>::producer_side_type&"
   "SpscReachesHeldSide")
+# A body of the door of two held sides that keeps a Ref of an end in a
+# capture, or that holds a linear token by value: the store twin and the
+# linear twin of the door refuse it with their reasons.
+fixy_neg_compile_test(neg_spsc_ends_held_ends_body_keeps_an_end
+  "use of deleted function .void fixy::concurrent::with_held_ends\\("
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spsc_ends_held_ends_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::with_held_ends\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 # The end of the channel ends each object that its ring holds, so the channel
 # holds no linear payload.
 fixy_neg_compile_test(neg_spsc_box_channel_of_linear_payload

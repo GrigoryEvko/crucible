@@ -1245,12 +1245,30 @@ constexpr auto with_held_ends(SpscHeldSide<FirstOwner, FirstSide, FirstProof>& f
 }
 
 // One side type given two times binds to this overload, so the refusal gives
-// its reason.
+// its reason.  The overload is more specialized than each twin below, so it
+// wins for each body.
 template <class Owner, SpscSide Side, class Proof, class Body>
 void with_held_ends(SpscHeldSide<Owner, Side, Proof>& first, Proof const& first_proof,
                     SpscHeldSide<Owner, Side, Proof>& second, Proof const& second_proof, Body&& body) =
     delete("the door of two held sides takes two sides of one type, so the two can be one side, and the body would "
            "hold two writers of one end: give two sides of two types");
+
+// A body that holds a linear value by value, or that stores a borrow outside
+// the frame, binds to these overloads, so the refusal gives its reason.
+template <class FirstOwner, SpscSide FirstSide, class FirstProof, class SecondOwner, SpscSide SecondSide,
+          class SecondProof, class Body>
+    requires std::is_invocable_v<Body&&, SpscEnd<FirstOwner, FirstSide>&, SpscEnd<SecondOwner, SecondSide>&>
+              && ::foundation::core::LinearBody<Body>
+void with_held_ends(SpscHeldSide<FirstOwner, FirstSide, FirstProof>& first, FirstProof const& first_proof,
+                    SpscHeldSide<SecondOwner, SecondSide, SecondProof>& second, SecondProof const& second_proof,
+                    Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class FirstOwner, SpscSide FirstSide, class FirstProof, class SecondOwner, SpscSide SecondSide,
+          class SecondProof, class Body>
+    requires ::foundation::core::StoringBody<Body>
+              && std::is_invocable_v<Body&&, SpscEnd<FirstOwner, FirstSide>&, SpscEnd<SecondOwner, SecondSide>&>
+void with_held_ends(SpscHeldSide<FirstOwner, FirstSide, FirstProof>& first, FirstProof const& first_proof,
+                    SpscHeldSide<SecondOwner, SecondSide, SecondProof>& second, SecondProof const& second_proof,
+                    Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // The held split of an owner (the held split): the owner in a Box and its two
 // sides.  The Box is the first member, so the two sides end before it.  The
