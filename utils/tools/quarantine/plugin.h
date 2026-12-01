@@ -1057,7 +1057,7 @@ struct ExemptRow {
     std::vector<std::string> paths;
 };
 
-// The classes of the reason of an opt-out region (CLAUDE.md section XXII,
+// The classes of the reason of an opt-out region (misc/GUIDE.md section XXII,
 // R7), each with its colon.  The reason of a region starts with a class and a
 // space (regions.cpp), and a region row names a class (rule_table.cpp).
 inline constexpr const char* kRegionClasses[] = {"ABI:", "C-HEADER:", "PROBE:", "ORACLE:", "MEASURE:"};
