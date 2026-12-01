@@ -34,7 +34,6 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
-#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Id.h>
@@ -939,10 +938,9 @@ void with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket,
                         Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the frame binds to this overload, so
-// the refusal gives its reason (StreamHalvesBody).
+// the refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
 template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Body>
-    requires(sizeof...(Refused) == 0 && CtxFitsStreamHalves<Ctx, Kind, Rights>
-             && ::foundation::linear::HoldsNoLinearValue<Body> && !::foundation::core::StoresNoBorrowOutside<Body>)
+    requires(sizeof...(Refused) == 0 && CtxFitsStreamHalves<Ctx, Kind, Rights> && ::foundation::core::StoringBody<Body>)
 void with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket,
                         Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
