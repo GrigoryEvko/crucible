@@ -4,8 +4,8 @@
 // statements into one FMA, which rounds once where the source rounds
 // twice.  Which pairs get fused depends on the optimiser's view of the
 // whole function, so the rounding sequence differs between builds, and a
-// build is a replay.  Contraction within one expression is deliberately
-// admitted: CLAUDE.md V pins -ffp-contract=on for exactly that reason.
+// build is a replay.  The rule admits OnInExpr, a contraction within one expression.  The
+// build fuses nothing: cmake/FpStrict.cmake sets -ffp-contract=off (misc/GUIDE.md section V).
 
 #include <fixy/Bands.h>
 #include <fixy/Fn.h>

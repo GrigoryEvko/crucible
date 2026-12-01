@@ -25,7 +25,7 @@
 //
 // ─── Why a custom harness rather than rapidcheck / fuzztest? ───────
 //
-// Crucible's no-external-deps discipline (CLAUDE.md §I).  Property-
+// The harness uses no library from outside the tree.  Property-
 // based testing here means: deterministic per-iteration RNG + an
 // invariant + a reproducible input.  None of that needs a library.
 // Hand-rolling keeps the test layer GCC-16-only just like the rest

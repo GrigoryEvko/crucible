@@ -2,9 +2,9 @@
 // prop_memory_plan_no_overlap.cpp — liveness-correctness fuzzer for
 // BackgroundThread::compute_memory_plan (L3 Memory).
 //
-// CLAUDE.md L3 states the load-bearing invariant of the static
-// memory planner: "Two slots whose live ranges intersect must not"
-// share byte ranges, while two dead-and-reused slots may.  The
+// The static memory planner holds one invariant: two slots whose live
+// ranges intersect share no byte, and two slots whose live ranges do
+// not intersect can reuse the same bytes.  The
 // existing unit test (test/test_memory_plan.cpp) exercises one
 // hand-built liveness configuration (4 slots).  That proves the
 // happy path but cannot find the planner bug class that only shows
