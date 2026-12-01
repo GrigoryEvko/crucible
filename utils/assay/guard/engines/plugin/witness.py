@@ -332,7 +332,8 @@ SCOPE_ERRORS = {
     "epoch-static": "an object of static or thread storage duration holds an epoch brand",
 }
 # The rule must-consume, and the start of the error of each of its kinds that is an error in each mode: the end of a
-# linear sum with its payload (the sums of utils/tools/quarantine/linear.cpp).  Its other kinds are lines of a ledger.
+# linear sum with its payload, and a static linear value (the sums and the sum holders of
+# utils/tools/quarantine/linear.cpp).  Its other kinds are lines of a ledger.
 MUST_CONSUME_RULE = "must-consume"
 SUM_ERRORS = {
     "option-unconsumed": "a linear sum can end with a payload that no consumer took: {entity}",
@@ -340,6 +341,8 @@ SUM_ERRORS = {
     "option-known-full": "a door that needs an empty linear sum runs on a sum that each path shows full: {entity}",
     "option-known-empty": "a door that needs a full linear sum runs on a sum that each path shows empty: {entity}",
     "option-static": "an object of static or thread storage duration holds a linear sum, and the end of the process "
+    "or of the thread ends it with no consume: {entity}",
+    "static-linear": "an object of static or thread storage duration holds a linear value, and the end of the process "
     "or of the thread ends it with no consume: {entity}",
 }
 # The rule process-wide-state, and the start of the error of each of its kinds that are errors in each mode: an object

@@ -1108,10 +1108,11 @@ void report(bool can_add_dependencies) {
             is_include_kind(finding.kind) ? finding.file->is_include_error_mode : finding.file->is_error_mode;
         bool is_error = state.is_error_mode || is_file_error || is_language;
         // The contract rule, the unit facts, the rules specialization-home and
-        // base-namespace, the escapes of a scope brand, a self-move and the
-        // end of a linear sum with a payload give an error in each mode.  The
-        // self-move comes before the other kinds of must-consume, whose report
-        // reads only the kinds of a linear sum.
+        // base-namespace, the escapes of a scope brand, a self-move, the end
+        // of a linear sum with a payload and a static linear value give an
+        // error in each mode.  The self-move comes before the other kinds of
+        // must-consume, whose report reads only the kinds of a linear sum and
+        // of a static linear value.
         if (finding.kind == Kind::contract_specifier && !is_out) {
             report_contract(finding);
         } else if (finding.kind == Kind::binding_hook && !is_out) {

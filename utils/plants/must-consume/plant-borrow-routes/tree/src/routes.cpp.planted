@@ -3,10 +3,10 @@
 // value of one value: a move through a reference that a function gives back
 // (line 42), through a class that refers to the value and holds no linear
 // part (47), through a dereference of a pointer (51), through a local
-// reference to a field (57), and out of a static (61).  A function outside
-// the base with the annotation moves_own_storage keeps its lines: a move in
-// its body (64), and a move through a call of it (69).  The plugin of main
-// gave none of these lines.
+// reference to a field (57), and out of a static reference (61).  A function
+// outside the base with the annotation moves_own_storage keeps its lines: a
+// move in its body (64), and a move through a call of it (69).  A static token
+// is the kind static-linear.  The plugin of main gave none of these lines.
 #include <foundation/Linear.h>
 
 namespace planted {
@@ -33,7 +33,7 @@ struct Alias {
     Token& get() const noexcept { return target; }
 };
 
-Token kept{};
+extern Token& kept;
 
 [[= ::foundation::linear::moves_own_storage{}]] Token& stored_in(Holder& holder) noexcept;
 

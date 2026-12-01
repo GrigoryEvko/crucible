@@ -5772,6 +5772,19 @@ fixy_neg_compile_test(neg_channel_frame_handle_in_a_static_slot
 fixy_neg_compile_test(neg_merge_frame_handle_in_a_static_slot
   "static or thread storage duration holds a value of a scope brand"
   "slot_of")
+# An object of static storage duration holds no linear value of a session: the
+# two slots of the two ends of a cycle of two sessions, and a static data
+# member of a token of a payload.  No path of a body consumes such a value, and
+# no check of a cycle sees an end in a slot, so the kind static-linear of the
+# rule must-consume refuses each object.  The kind loan-key-static of the rule
+# process-wide-state refuses each slot too.
+fixy_neg_compile_test(neg_session_static_slots_of_a_cycle
+  "neg_session_static_slots_of_a_cycle\\.cpp:44:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume: .anonymous namespace.::g_cycle_end_a"
+  "neg_session_static_slots_of_a_cycle\\.cpp:44:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume: .anonymous namespace.::g_cycle_end_b"
+  "neg_session_static_slots_of_a_cycle\\.cpp:44:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const")
+fixy_neg_compile_test(neg_session_static_member_of_a_transferable
+  "neg_session_static_member_of_a_transferable\\.cpp:19:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume"
+  "HoldsStatic::token .fixy::session::Transferable<int, .anonymous.::Region, .anonymous.::RegionBrand>")
 # A frame door owns its body and calls it one time, so a named body is
 # refused with its reason.
 fixy_neg_compile_test(neg_channel_frame_named_body
@@ -8691,7 +8704,9 @@ fixy_neg_compile_test(neg_thread_run_joined_body_gives_an_owner_thread_value
 # pointer, a Ref or a member of a captured object, meets the gate of the
 # frame.  A holder of static storage duration, which a body reaches with no
 # capture, meets the plugin.  So no door opens a second frame of a holder whose
-# frame is open (the holders of a body of fixy/os/ThreadTasks.h).
+# frame is open (the holders of a body of fixy/os/ThreadTasks.h).  The holder
+# holds the linear key of its frames, so the kind static-linear of the rule
+# must-consume refuses the static holder too.
 foreach(holder_frame_route joined_borrow joined_pointer dispatch_borrow dispatch_ref dispatch_member stage_member)
   fixy_neg_compile_test(neg_holder_frame_${holder_frame_route}
     "neg_holder_frame_${holder_frame_route}\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
@@ -8700,7 +8715,8 @@ endforeach()
 foreach(holder_frame_route joined_static dispatch_static)
   fixy_neg_compile_test(neg_holder_frame_${holder_frame_route}
     "neg_holder_frame_${holder_frame_route}\\.cpp:[0-9]+:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const"
-    "so a body with no capture reaches it: .anonymous namespace.::kept_holder\\(\\)::kept")
+    "so a body with no capture reaches it: .anonymous namespace.::kept_holder\\(\\)::kept"
+    "neg_holder_frame_${holder_frame_route}\\.cpp:[0-9]+:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume: .anonymous namespace.::kept_holder\\(\\)::kept")
 endforeach()
 # The handle of a stage that holds a reference to a holder of the caller that
 # is not const does not move to another thread, so no stage writes a holder

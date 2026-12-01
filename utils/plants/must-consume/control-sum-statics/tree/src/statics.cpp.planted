@@ -1,9 +1,9 @@
-// The objects of static or thread storage duration that hold no linear sum by
-// value (the sum holders of linear.cpp): a token, and a const reference to an
-// Option.  The kind option-static names none of them: a static token ends with
-// the process too, but no run-time end of a sum is at stake there.  The
-// reference is const, because the kind loan-key-static refuses a static that
-// reaches an owning Option through a path that is not const.
+// An object of static storage duration that holds no linear sum by value (the
+// sum holders of linear.cpp): a const reference to an Option.  The kind
+// option-static does not name it.  The reference is const, because the kind
+// loan-key-static refuses a static that reaches an owning Option through a
+// path that is not const.  A static token is the kind static-linear
+// (plant-static-values).
 #include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
 
@@ -25,12 +25,9 @@ struct [[= ::foundation::linear::linear{}]] Token {
 [[nodiscard]] Option<Token>& slot() noexcept;
 [[nodiscard]] int look(Option<Token> const& held) noexcept;
 
-Token global_token{1};
-
 int read_statics() {
-    thread_local Token thread_token{2};
     static Option<Token> const& alias = slot();
-    return global_token.handle + thread_token.handle + look(alias);
+    return look(alias);
 }
 
 }  // namespace planted

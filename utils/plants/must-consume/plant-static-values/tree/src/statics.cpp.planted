@@ -1,0 +1,59 @@
+// The objects of static or thread storage duration that are or hold a linear
+// value and hold no linear sum (the sum holders of linear.cpp).  The end of the
+// process or of the thread ends each one with no consume, so each one is an
+// error of the kind static-linear.
+#include <foundation/Linear.h>
+#include <foundation/core/Ref.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+using Alloc = ::foundation::effects::Alloc;
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    int handle = 0;
+    constexpr explicit Token(int value) noexcept : handle{value} {}
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    Token(const Token&) = delete;
+};
+
+// A class that holds a token, so it is linear by its part.
+struct Holder {
+    Token token;
+};
+
+// A class that holds a token and cannot move, so it is not linear itself, as a
+// slot with a lock is not.
+struct Pinned {
+    Token token;
+    constexpr explicit Pinned(Token&& value) noexcept : token{std::move(value)} {}
+    Pinned(Pinned&&) = delete;
+};
+
+// A token at namespace scope, an array of tokens, and a static data member.
+Token global_token{1};
+Token global_tokens[2]{Token{2}, Token{3}};
+struct Statics {
+    static inline Token member_token{4};
+};
+
+// A static local, a thread_local local, a holder, a holder that cannot move, a
+// Box of a token, and a closure that holds a token by value.
+int read_statics(Alloc alloc) noexcept {
+    static Token local_token{5};
+    thread_local Token thread_token{6};
+    static Holder holder{Token{7}};
+    static Pinned pinned{Token{8}};
+    static ::foundation::core::Box<Token> boxed = ::foundation::core::mint_box<Token>(alloc, 9);
+    static auto const reader = [token = Token{10}]() noexcept { return token.handle; };
+    return global_token.handle + Statics::member_token.handle + local_token.handle + thread_token.handle
+         + holder.token.handle + pinned.token.handle + reader();
+}
+
+}  // namespace planted

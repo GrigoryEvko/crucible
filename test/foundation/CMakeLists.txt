@@ -579,10 +579,13 @@ foundation_neg_compile_test(neg_exec_ctx_in_row_widens_the_init_row
 # The passkey constructor is the only one Permission declares, so a
 # translation unit that cannot make a key cannot make a token.  The
 # second regex proves the rejection is on Permission's own constructor
-# and not on the fixture's tag type.
+# and not on the fixture's tag type.  The token has static storage duration,
+# so the kind static-linear of the rule must-consume refuses it too (the
+# third regex).
 foundation_neg_compile_test(neg_permission_forged_without_key
   "no matching function for call to"
-  "Permission<.*ForgedTag>::Permission")
+  "Permission<.*ForgedTag>::Permission"
+  "neg_permission_forged_without_key\\.cpp:16:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume: .anonymous namespace.::forged")
 
 # The fork keeps the child tokens and lends each body a view, so the
 # parent it combines after the join exists beside no live child.  A body
@@ -7209,10 +7212,35 @@ foundation_neg_compile_test(neg_core_mint_keyed_cycle_reaches_first_call
   "neg_core_mint_keyed_cycle_reaches_first_call\\.cpp:32:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
 # A holder with static storage duration: a body of its door reaches it with no
-# capture, and the kind loan-key-static refuses the object.
+# capture, and the kind loan-key-static refuses the object.  The holder holds
+# the linear key of its frames, so the kind static-linear of the rule
+# must-consume refuses it too.
 foundation_neg_compile_test(neg_core_keyed_static_holder
   "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const, so a body with no capture reaches it: planted::g_holder"
-  "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error")
+  "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error"
+  "neg_core_keyed_static_holder\\.cpp:14:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume: planted::g_holder")
+# An object of static or thread storage duration that is or holds a linear
+# value with no sum: a token at namespace scope, a static holder of a token, a
+# thread_local token, a static Box of a token and a static closure that holds
+# a token by value.  No path of a body consumes such a value, so the kind
+# static-linear of the rule must-consume refuses each object.  The kind
+# loan-key-static of the rule process-wide-state refuses the Box too.
+foundation_neg_compile_test(neg_linear_static_token
+  "neg_linear_static_token\\.cpp:14:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume"
+  ".anonymous namespace.::g_token .foundation::permissions::Permission<.anonymous.::StaticTag")
+foundation_neg_compile_test(neg_linear_static_holder
+  "neg_linear_static_holder\\.cpp:21:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume"
+  "main\\(\\)::holder ..anonymous.::Holder<foundation::permissions::Permission<.anonymous.::HolderTag")
+foundation_neg_compile_test(neg_linear_thread_local_token
+  "neg_linear_thread_local_token\\.cpp:16:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume"
+  "main\\(\\)::token .foundation::permissions::Permission<.anonymous.::ThreadTag")
+foundation_neg_compile_test(neg_linear_static_box
+  "neg_linear_static_box\\.cpp:24:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume"
+  "main\\(\\)::boxed .foundation::core::Box<foundation::permissions::Permission<.anonymous.::BoxTag"
+  "neg_linear_static_box\\.cpp:24:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const, so a body with no capture reaches it: main\\(\\)::boxed")
+foundation_neg_compile_test(neg_linear_static_closure
+  "neg_linear_static_closure\\.cpp:16:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume"
+  "main\\(\\)::reader .main\\(\\)::<lambda\\(\\)>")
 # A value read of a holder copies an element by its bytes, so an element with
 # an end of its own has none.  The read door gives no View out: a body that
 # gives its View back, and a body that writes it into a holder of Views, are

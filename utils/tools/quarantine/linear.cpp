@@ -194,7 +194,10 @@
 //                          sum that each path shows empty (the sums)
 //     option-static        an object of static or thread storage duration that
 //                          is or holds a linear sum (the sum holders)
-//     borrow-move-out      a consume of a lent object that a path keeps to
+//     static-linear        an object of static or thread storage duration that
+//                          is or holds a linear value and holds no linear sum
+//                          (the sum holders)
+//     borrow-move-out     a consume of a lent object that a path keeps to
 //                          an exit (the lent parameters), and a move out of
 //                          a place that no frame of the function owns (the
 //                          moves through a borrow)
@@ -311,14 +314,22 @@
 //         a static or thread_local local (check_static_linear_sum, from the
 //         static walks of declaration.cpp).  The end of the process or of the
 //         thread ends it, and no path of a body reaches that end.  A variable
-//         whose type names a template parameter is read in no instance.  A
-//         static linear value that holds no sum, such as a token, gives no
-//         line of this kind.
+//         whose type names a template parameter is read in no instance.
+//     Such an object that is or holds a linear value with no sum, such as a
+//     token, a session handle, a Box of a token or a closure that holds one by
+//     value, gives the kind static-linear, an error in each mode, at the same
+//     declarations (check_static_linear_value).  Its value has one owner that
+//     ends it on a path, but the object has no frame: no path of a body
+//     consumes it, and a fork tree does not show it.  So a static slot can
+//     carry an end of a channel past each check of a cycle.  The walk reads
+//     each part by value, also of a class that cannot move and so is not
+//     linear itself, such as a slot with a lock (holds_linear_part).
 //     A named end door of a sum, which takes the reason of the end, and which
 //     the drop door, the body of a door and a destructor call for each sum
 //     that they end, retires the first two lines: the rule then reads each
 //     such end as a call of that door.  C++ states no storage duration in a
-//     type, so no type of the base retires the kind option-static.
+//     type, so no type of the base retires the kind option-static or the kind
+//     static-linear.
 //
 // Lent parameters
 //     A parameter of a reference that is not const to a linear class is a
@@ -1287,6 +1298,25 @@ bool reaches_linear_sum(tree type, ReachWalk& walk, int depth) {
 bool holds_linear_sum(tree type) {
     ReachWalk walk(sum_holders);
     return reaches_linear_sum(type, walk, 0);
+}
+
+// True when TYPE is linear or holds a linear part by value: the element of an
+// array, a base, or a data member that is no reference, at each depth up to
+// kTypeDepth.  The walk reads the parts of a class that cannot move too,
+// because linearity_of gives such a holder no linearity of its own.  A
+// pointer and a reference hold nothing.  Complexity: linear in the parts that
+// the type reaches, and linearity_of caches each class.
+bool holds_linear_part(tree type, int depth) {
+    tree const complete = complete_class_of(type);
+    if (complete == NULL_TREE || depth > kTypeDepth) {
+        return false;
+    }
+    if (is_linear_type(complete)) {
+        return true;
+    }
+    bool holds = false;
+    each_value_part(complete, [&](tree part) { holds = holds || holds_linear_part(part, depth + 1); });
+    return holds;
 }
 
 // True when a part of the complete class TYPE is or holds a linear sum: a
@@ -7837,6 +7867,25 @@ void check_static_linear_sum(tree decl, const std::string& entity) {
     add_finding(Kind::linear_option_static, nullptr, place, entity + " (" + linear_type_text(TREE_TYPE(decl)) + ")");
 }
 
+// An object of static or thread storage duration, from the static walks of
+// declaration.cpp: the kind static-linear when its type is or holds a linear
+// value and holds no linear sum, which the kind option-static names (the sum
+// holders).
+void check_static_linear_value(tree decl, const std::string& entity) {
+    if (!linear_mode.checks_must_consume || decl == NULL_TREE) {
+        return;
+    }
+    tree const type = TREE_TYPE(decl);
+    if (holds_linear_sum(type) || !holds_linear_part(type, 0)) {
+        return;
+    }
+    Place place = place_of(DECL_SOURCE_LOCATION(decl), Scope::quarantine);
+    if (place.file == nullptr) {
+        return;
+    }
+    add_finding(Kind::linear_static_value, nullptr, place, entity + " (" + linear_type_text(type) + ")");
+}
+
 // The error of one finding of the kinds of the scope brands and the arena
 // brands that no region opts out.
 void report_scope_escape(const Finding& finding) {
@@ -7887,10 +7936,10 @@ void report_scope_escape(const Finding& finding) {
 }
 
 // The error of one finding of the kinds option-unconsumed, option-discarded,
-// option-known-full and option-known-empty (the sums), option-static (the sum
-// holders) and borrow-move-out (the lent parameters), of the rule
-// must-consume that no region opts out.  The message does not start with
-// "quarantine: ", so a regex of a negative fixture reads it.
+// option-known-full and option-known-empty (the sums), option-static and
+// static-linear (the sum holders) and borrow-move-out (the lent parameters),
+// of the rule must-consume that no region opts out.  The message does not
+// start with "quarantine: ", so a regex of a negative fixture reads it.
 void report_option_end(const Finding& finding) {
     if (finding.kind == Kind::linear_option_unconsumed) {
         error_at(finding.spelling, "a linear sum can end with a payload that no consumer took: %s",
@@ -7928,6 +7977,16 @@ void report_option_end(const Finding& finding) {
                "of the sum there");
         inform(finding.spelling,
                "hold the sum in an object of automatic storage duration, or in an owner that a consumer ends");
+    } else if (finding.kind == Kind::linear_static_value) {
+        error_at(finding.spelling,
+                 "an object of static or thread storage duration holds a linear value, and the end of the process or "
+                 "of the thread ends it with no consume: %s",
+                 finding.entity.c_str());
+        inform(finding.spelling,
+               "a linear value has one owner that ends it on a path, and no path of a body reaches the end of the "
+               "process, so no rule sees its end");
+        inform(finding.spelling,
+               "hold the value in an object of automatic storage duration, or in an owner that a consumer ends");
     } else if (finding.kind == Kind::linear_borrow_move_out) {
         error_at(finding.spelling,
                  "a function moves a linear value out of a parameter that its caller lends, and a path leaves the "

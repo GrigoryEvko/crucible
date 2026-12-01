@@ -257,6 +257,12 @@
 //     must-consume, which refuses one whose type is or holds a linear sum
 //     (check_static_linear_sum, the sum holders of linear.cpp).
 //
+// Statics of a linear value (the rule must-consume)
+//     The same walk gives each such variable to the kind static-linear of the
+//     rule must-consume, which refuses one whose type is or holds a linear
+//     value and holds no sum, such as a token, a session handle or a holder
+//     of one (check_static_linear_value, the sum holders of linear.cpp).
+//
 // Rule lifetime-twin (misc/GUIDE.md section XVI)
 //     The macro CRUCIBLE_LIFETIMEBOUND gives the attribute
 //     quarantine::lifetimebound, which this plugin registers on a parameter.
@@ -3028,8 +3034,8 @@ void check_loan_key_reach(tree decl, tree type, const std::string& entity) {
 // states thread_bound{}, and a variable with static or thread storage
 // duration whose type reaches a loan key, a keyed owner or an owner of the
 // base with an end (the thread-bound statics, the loan-key statics, the owner
-// statics), or holds a linear sum (the statics of a linear sum).  ENTITY names
-// it.
+// statics), or holds a linear sum or a linear value (the statics of a linear
+// sum, the statics of a linear value).  ENTITY names it.
 void check_static_reach(tree decl, const std::string& entity) {
     tree const type = static_object_type(decl);
     if (type == NULL_TREE) {
@@ -3040,6 +3046,7 @@ void check_static_reach(tree decl, const std::string& entity) {
     }
     check_loan_key_reach(decl, type, entity);
     check_static_linear_sum(decl, entity);
+    check_static_linear_value(decl, entity);
     check_static_borrow(decl, entity);
 }
 

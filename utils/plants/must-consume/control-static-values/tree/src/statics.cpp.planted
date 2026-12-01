@@ -1,0 +1,51 @@
+// The objects of static or thread storage duration that hold no linear value
+// by value, and the linear values that no such object holds (the sum holders
+// of linear.cpp).  The kind static-linear names none of them.
+#include <foundation/Linear.h>
+
+#include <utility>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    int handle = 0;
+    constexpr explicit Token(int value) noexcept : handle{value} {}
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    Token(const Token&) = delete;
+};
+
+// A class with no linear part.
+struct Plain {
+    int word = 0;
+};
+
+[[nodiscard]] Token& slot() noexcept;
+[[nodiscard]] int end_token(Token&& token) noexcept;
+
+// A static of a class with no linear part, and the type of a closure that
+// holds a token, with no object of it.
+Plain global_plain{};
+using Reader = decltype([token = Token{1}]() noexcept { return token.handle; });
+
+// A static whose type names a template parameter, in a template that no code
+// instantiates.
+template <class T>
+int read_kept() noexcept {
+    static T kept{2};
+    return kept.handle;
+}
+
+// A static const reference to a token, a static closure that holds a
+// reference to a token, and a token in a body, which a consumer takes.
+int read_statics(Token& lent) noexcept {
+    static Token const& alias = slot();
+    static auto const look = [&lent]() noexcept { return lent.handle; };
+    Token local{3};
+    return global_plain.word + alias.handle + look() + end_token(std::move(local));
+}
+
+}  // namespace planted

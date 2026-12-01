@@ -494,9 +494,13 @@
 //                           linear.cpp)
 //     option-static         an object of static or thread storage duration
 //                           whose type is or holds a linear sum by value (the
-//                           sum holders of linear.cpp).  Each finding of the
-//                           five option kinds is an error in each mode
-//                           (is_each_mode_kind)
+//                           sum holders of linear.cpp)
+//     static-linear         an object of static or thread storage duration
+//                           whose type is or holds a linear value by value and
+//                           holds no linear sum, such as a token (the sum
+//                           holders of linear.cpp).  Each finding of the five
+//                           option kinds and of static-linear is an error in
+//                           each mode (is_each_mode_kind)
 //     borrow-move-out       a function that moves a linear value out of a
 //                           parameter that its caller lends, a reference that
 //                           is not const or the object of a plain member
@@ -1429,6 +1433,7 @@ enum class Kind : std::uint8_t {
     linear_option_known_full,
     linear_option_known_empty,
     linear_option_static,
+    linear_static_value,
     linear_borrow_move_out,
     linear_closure_move_out,
     linear_capture_unconsumed,
@@ -1849,6 +1854,8 @@ inline const char* kind_name(Kind kind) {
             return "option-known-empty";
         case Kind::linear_option_static:
             return "option-static";
+        case Kind::linear_static_value:
+            return "static-linear";
         case Kind::linear_borrow_move_out:
             return "borrow-move-out";
         case Kind::linear_closure_move_out:
@@ -2070,6 +2077,7 @@ inline Rule rule_of(Kind kind) {
         case Kind::linear_option_known_full:
         case Kind::linear_option_known_empty:
         case Kind::linear_option_static:
+        case Kind::linear_static_value:
         case Kind::linear_borrow_move_out:
         case Kind::linear_closure_move_out:
         case Kind::linear_capture_unconsumed:
@@ -2135,8 +2143,9 @@ inline Rule rule_of(Kind kind) {
 // the rules binding-hook and borrow-match, the unit facts, the findings of the
 // rules specialization-home, base-namespace and fresh-brand, the escapes of a
 // scope brand of the rule brand-escape (the scope brands of linear.cpp), the
-// end of a linear sum with a payload of the rule must-consume (the sums of
-// linear.cpp), a bit copy into the tag of a sum (the closed tags of
+// end of a linear sum with a payload and a static linear value of the rule
+// must-consume (the sums and the sum holders of linear.cpp), a bit copy into
+// the tag of a sum (the closed tags of
 // library.cpp), and each finding of the rule view-escape: a return or a store
 // of a borrow of an object that ends with the frame (escape.cpp), and a use of
 // a stale borrow (live.cpp), and the kind downcast of the rule proof-routes, a
@@ -2160,6 +2169,7 @@ inline bool is_each_mode_kind(Kind kind) {
         case Kind::linear_option_known_full:
         case Kind::linear_option_known_empty:
         case Kind::linear_option_static:
+        case Kind::linear_static_value:
         case Kind::specialization_outside_home:
         case Kind::specialization_orphan:
         case Kind::specialization_forward_declaration:
@@ -2401,6 +2411,7 @@ inline constexpr RuleKind kRuleKinds[] = {
     {"must-consume", "option-known-full"},
     {"must-consume", "option-known-empty"},
     {"must-consume", "option-static"},
+    {"must-consume", "static-linear"},
     {"must-consume", "borrow-move-out"},
     {"must-consume", "closure-move-out"},
     {"must-consume", "capture-unconsumed"},
@@ -2475,6 +2486,7 @@ inline bool is_name_kind(Kind kind) {
         case Kind::linear_option_known_full:
         case Kind::linear_option_known_empty:
         case Kind::linear_option_static:
+        case Kind::linear_static_value:
         case Kind::fresh_deduced_brand:
         case Kind::fresh_named_brand:
             return true;
@@ -3922,11 +3934,13 @@ void check_linear_alias(tree decl);
 // linear.cpp: the rule brand-reentry at the end of the unit, from the walks of
 // plugin.cpp after the parse.
 void finish_linear_rules();
-// linear.cpp: the kind option-static of the rule must-consume at the variable
-// DECL of static or thread storage duration and of a type that no template
-// parameter names, which the static walks of declaration.cpp give with its
-// name ENTITY (the sum holders).
+// linear.cpp: the kinds option-static and static-linear of the rule
+// must-consume at the variable DECL of static or thread storage duration and
+// of a type that no template parameter names, which the static walks of
+// declaration.cpp give with its name ENTITY (the sum holders).  The first
+// names a linear sum, and the second a linear value with no sum.
 void check_static_linear_sum(tree decl, const std::string& entity);
+void check_static_linear_value(tree decl, const std::string& entity);
 // linear.cpp: true for a linear class, which states linear{} or holds a linear
 // value, and true for a function of a base file with the annotation
 // two_names_door of foundation/Linear.h.  The kind two-names of live.cpp reads

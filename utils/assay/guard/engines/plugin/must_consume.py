@@ -89,9 +89,13 @@ Sums
                             sum that each path shows empty
       option-static         an object of static or thread storage duration
                             that is or holds a linear sum (linear.cpp, the
-                            sum holders).  A static linear value that holds
-                            no sum, such as a token, gives no line of it
-    The plugin makes each line of the five kinds a compile error in each build
+                            sum holders)
+    One more kind names the statics of a linear value with no sum:
+      static-linear         an object of static or thread storage duration
+                            that is or holds a linear value and holds no
+                            linear sum, such as a token or a holder of one
+                            (linear.cpp, the sum holders)
+    The plugin makes each line of the six kinds a compile error in each build
     and each mode, so no object holds one.  No ledger row admits such a line,
     and a write refuses a build that holds one.
 
@@ -179,6 +183,9 @@ ACTIONS = {
     "option-static": "an object of static or thread storage duration holds a linear sum, and the end of the process "
     "ends it with no consume.  Hold the sum in an object of automatic storage duration, or in an owner that a "
     "consumer ends",
+    "static-linear": "an object of static or thread storage duration holds a linear value, and the end of the process "
+    "ends it with no consume.  Hold the value in an object of automatic storage duration, or in an owner that a "
+    "consumer ends",
     "borrow-move-out": "the function moves the value out of a parameter that its caller lends, and a path leaves it "
     "spent.  Take the value with foundation::linear::exchange, give the parameter a value again on each path, or take "
     "it by value.  For the object this of a member function, give the function the qualifier &&",
@@ -188,8 +195,16 @@ ACTIONS = {
     "on a path, so the end of the closure drops it.  Consume each such capture on each path of the body, or capture "
     "the value by reference and consume it in the caller",
 }
-# The kinds of the sums.  Each line is a compile error, and no ledger row admits one.
-SUM_KINDS = ("option-unconsumed", "option-discarded", "option-known-full", "option-known-empty", "option-static")
+# The kinds of the sums and of the statics of a linear value.  Each line is a compile error in each mode, and no ledger
+# row admits one.
+SUM_KINDS = (
+    "option-unconsumed",
+    "option-discarded",
+    "option-known-full",
+    "option-known-empty",
+    "option-static",
+    "static-linear",
+)
 
 
 def stale_doors(root: Path, records: set[str]) -> list[check_report.Finding]:
@@ -236,7 +251,8 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
 def build_counts(rule: rule_registry.Rule, context: runner.PluginContext) -> Counter[rule_ledger.Key]:
     """Return the count of each key of the lines of the rule in the build of the context (the write).
 
-    A line of a kind of SUM_KINDS is a problem of the build, so the write refuses the build (the sums).
+    A line of a kind of SUM_KINDS is a problem of the build, so the write refuses the build (the sums, and the
+    statics of a linear value).
 
     Raises:
         NotApplicable: If the rule does not apply to the build
