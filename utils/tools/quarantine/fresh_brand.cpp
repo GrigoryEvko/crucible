@@ -53,8 +53,8 @@
 //     Each finding is a compile error in each build and each mode
 //     (is_each_mode_kind of plugin.h), at the first declaration of the
 //     template.  The message does not start with "quarantine: ", so a regex of
-//     a negative fixture reads it.  A test of an open route puts the template
-//     in an opt-out region of the reason class PROBE:.
+//     a negative fixture reads it.  A test of this refusal is a fixture that
+//     must not compile.
 //
 // Activation
 //     The argument fresh-brand=on turns on the rule (plugin.cpp), and
@@ -408,9 +408,7 @@ void report_fresh_brand(const Finding& finding) {
         default:
             return;
     }
-    inform(finding.spelling,
-           "a test of an open route puts the template in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> "
-           "region of %<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 
 void register_fresh_brand(const char* plugin_name) {
