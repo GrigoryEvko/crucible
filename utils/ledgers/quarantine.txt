@@ -181,7 +181,7 @@ include/fixy/ | replace-pending:<bit> | 2 | - | -
 include/fixy/ | replace-pending:<expected> | 2 | - | -
 include/fixy/ | replace-pending:<functional> | 1 | - | -
 include/fixy/ | replace-pending:<limits> | 2 | - | -
-include/fixy/ | replace-pending:<optional> | 4 | - | -
+include/fixy/ | replace-pending:<optional> | 3 | - | -
 include/fixy/ | replace-pending:<span> | 2 | - | -
 include/fixy/ | replace-pending:<string> | 4 | - | -
 include/fixy/ | replace-pending:<string_view> | 9 | - | -
@@ -290,9 +290,8 @@ include/foundation/effects/ | replace-pending:<bit> | 2 | - | -
 include/foundation/effects/ | replace-pending:<string_view> | 2 | - | -
 include/foundation/effects/ | replace-pending:<vector> | 3 | - | code that reads reflections has no other type: std::meta::template_arguments_of gives a std::vector of std::meta::info, and std::meta::substitute takes such a range. Row.h walks the arguments of a row in AtomSet::add_atoms_of (7 entities of one range-for) and builds a row with std::vector::push_back in AtomSet::row (the decision of 2026-11-29 on the row algebra)
 include/foundation/permissions/ | base-std-entity | 113 | - | -
-include/foundation/permissions/ | base-std-object | 30 | - | -
+include/foundation/permissions/ | base-std-object | 29 | - | -
 include/foundation/permissions/ | replace-pending:<array> | 2 | - | -
-include/foundation/permissions/ | replace-pending:<optional> | 1 | - | -
 include/foundation/permissions/ | replace-pending:<string_view> | 2 | - | -
 include/foundation/permissions/ | replace-pending:<tuple> | 2 | - | -
 include/foundation/permissions/ | replace-pending:<vector> | 3 | - | -
@@ -502,7 +501,7 @@ test/fixy/ | std-entity | 1910 | - | -
 test/fixy/ | std-object | 615 | - | -
 test/fixy/neg/ | c-array-object | 25 | - | -
 test/fixy/neg/ | c-library-call | 2 | - | -
-test/fixy/neg/ | detail-use | 356 | - | each fixture uses a private name of the base for its probe, such as a check, a private constructor, the context witness, the state of an owner core in the witness of the core, or a name of fixy::mmap::detail that a gate of a map reads: the classes region_gates_, atom_parts_ and modifier_parts_, the list region_modifiers and the function region_modifiers_of_, which the six fixtures neg_os_mmap_forged_region_gate, neg_os_mmap_forged_file_region_gate, neg_os_mmap_forged_pack_prot, neg_os_mmap_forged_pack_share, neg_os_mmap_forged_pack_modifier and neg_os_mmap_forged_pack_modifier_list name because an explicit specialization names what it forges
+test/fixy/neg/ | detail-use | 355 | - | each fixture uses a private name of the base for its probe, such as a check, a private constructor, the context witness, the state of an owner core in the witness of the core, or a name of fixy::mmap::detail that a gate of a map reads: the classes region_gates_, atom_parts_ and modifier_parts_, the list region_modifiers and the function region_modifiers_of_, which the six fixtures neg_os_mmap_forged_region_gate, neg_os_mmap_forged_file_region_gate, neg_os_mmap_forged_pack_prot, neg_os_mmap_forged_pack_share, neg_os_mmap_forged_pack_modifier and neg_os_mmap_forged_pack_modifier_list name because an explicit specialization names what it forges
 test/fixy/neg/ | enum-cast | 1 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
 test/fixy/neg/ | lifetime-start | 2 | - | the fixture forges an object with std::start_lifetime_as over raw bytes, and its probe shows that the type refuses it
 test/fixy/neg/ | opted-out | 1 | ABI: the fixture stands for a buffer that a foreign caller gives | the two fixtures of the foreign region door stand in an ABI region, as each call of that door does
