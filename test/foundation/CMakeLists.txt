@@ -4526,6 +4526,14 @@ foundation_neg_compile_test(neg_core_view_beside_a_unique_ref_by_value
 foundation_neg_compile_test(neg_core_ref_beside_a_unique_ref_given_to_a_body
   "neg_core_ref_beside_a_unique_ref_given_to_a_body\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of holder.items"
   "which lends the object to a closure under a unique borrow")
+# A callee that replaces an object through a unique Ref, by value or by a
+# forwarding reference, ends each borrow of the object that the caller holds.
+foundation_neg_compile_test(neg_core_view_past_a_change_through_a_ref_by_value
+  "neg_core_view_past_a_change_through_a_ref_by_value\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of items in view"
+  "after a call of .*reset_by_value")
+foundation_neg_compile_test(neg_core_view_past_a_change_through_a_forwarded_ref
+  "neg_core_view_past_a_change_through_a_forwarded_ref\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of items in view"
+  "after a call of .*reset_through")
 foundation_neg_compile_test(neg_core_box_borrow_of_temporary
   "use of deleted function .T& foundation::core::Box<T>::operator\\*\\(\\) && \\[with T = int\\]."
   "a borrow of a temporary Box dangles at the end of the full expression")
