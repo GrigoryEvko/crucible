@@ -90,12 +90,24 @@ class FixedText;
 
 namespace detail {
 
-// The consteval constructor of a TextView, of a CText and of a FixedText
-// calls one of these functions when a literal breaks a rule.  No function has
-// a definition, so the call is no constant expression, and the error of the
-// compiler names the rule.
+// check_text_literal_ calls one of these functions when a literal breaks a
+// rule.  No function has a definition, so the call is no constant expression,
+// and the error of the compiler names the rule.
 void text_literal_has_no_terminating_zero() noexcept;
 void text_literal_holds_a_zero_byte_before_its_end() noexcept;
+
+// The rule of a string literal of a text: the literal ends with its zero and
+// holds no zero before it, because a reader that stops at a zero would cut
+// the text there.  The consteval constructor of a TextView, of a CText, of a
+// FixedText and of a StaticText calls it.  Complexity: linear in the length,
+// at compile time only.
+template <std::size_t Length>
+consteval void check_text_literal_(char const (&literal)[Length]) noexcept {
+    if (literal[Length - 1] != '\0') text_literal_has_no_terminating_zero();
+    for (std::size_t index = 0; index + 1 < Length; ++index) {
+        if (literal[index] == '\0') text_literal_holds_a_zero_byte_before_its_end();
+    }
+}
 
 // The reads of the base of the parts of a text.  A read makes no text.  The
 // rule owners keeps each caller outside the base out.
@@ -186,10 +198,7 @@ public:
     // the call.
     template <std::size_t Length>
     consteval TextView(char const (&literal)[Length]) noexcept : first_{literal}, size_{Length - 1} {
-        if (literal[Length - 1] != '\0') detail::text_literal_has_no_terminating_zero();
-        for (std::size_t index = 0; index + 1 < Length; ++index) {
-            if (literal[index] == '\0') detail::text_literal_holds_a_zero_byte_before_its_end();
-        }
+        detail::check_text_literal_(literal);
     }
 
     // Each door gives the characters of one object, and GCC bounds the size
@@ -282,10 +291,7 @@ public:
     // and the build stops at it.
     template <std::size_t Length>
     consteval CText(char const (&literal)[Length]) noexcept : first_{literal}, size_{Length - 1} {
-        if (literal[Length - 1] != '\0') detail::text_literal_has_no_terminating_zero();
-        for (std::size_t index = 0; index + 1 < Length; ++index) {
-            if (literal[index] == '\0') detail::text_literal_holds_a_zero_byte_before_its_end();
-        }
+        detail::check_text_literal_(literal);
     }
 
     // The count of the characters, without the zero.
@@ -344,11 +350,9 @@ public:
     template <std::size_t Length>
         requires(Length - 1 <= Capacity)
     consteval explicit FixedText(char const (&literal)[Length]) noexcept : size_{Length - 1} {
-        if (literal[Length - 1] != '\0') detail::text_literal_has_no_terminating_zero();
-        for (std::size_t index = 0; index + 1 < Length; ++index) {
-            if (literal[index] == '\0') detail::text_literal_holds_a_zero_byte_before_its_end();
+        detail::check_text_literal_(literal);
+        for (std::size_t index = 0; index + 1 < Length; ++index)
             bytes_[index] = literal[index];
-        }
     }
 
     [[nodiscard]] constexpr std::size_t size() const noexcept {

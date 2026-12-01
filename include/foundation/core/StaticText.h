@@ -27,14 +27,6 @@ namespace foundation::core {
 
 class StaticText;
 
-namespace detail {
-
-// Has no constant definition.  A call to it stops the constant evaluation,
-// and the diagnostic names it.
-void static_text_holds_a_zero_before_its_end() noexcept;
-
-}  // namespace detail
-
 // The door of a StaticText to the raw constructor of a TextView (the doors
 // of a text of foundation/core/Text.h).  Its one member is private, and
 // StaticText is its one friend.  The invariant: a StaticText names a run of
@@ -83,7 +75,7 @@ public:
     // its end stops the build, and an array of a frame is no constant result.
     template <std::size_t Count>
     consteval StaticText(char const (&literal)[Count]) noexcept : first_{literal} {
-        if (mint_static_text(literal).size() + 1 != Count) detail::static_text_holds_a_zero_before_its_end();
+        detail::check_text_literal_(literal);
     }
 
     // The file of a site.  The constructor of a Site is consteval, so its

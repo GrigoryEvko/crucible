@@ -7263,7 +7263,7 @@ fixy_neg_compile_test(neg_static_text_from_a_pointer
   "a pointer of the run time can name a text that ends before the program")
 fixy_neg_compile_test(neg_static_text_with_a_zero_before_its_end
   "in .constexpr. expansion of .*foundation::core::StaticText::StaticText<5>"
-  "call to non-.constexpr. function .void foundation::core::detail::static_text_holds_a_zero_before_its_end\\(\\).")
+  "call to non-.constexpr. function .void foundation::core::detail::text_literal_holds_a_zero_byte_before_its_end\\(\\).")
 
 # ── The imports of fixy::copy ────────────────────────────────────────
 #

@@ -4,7 +4,7 @@
 // before its end would lose the characters after that zero.  The literal
 // form is consteval, so such a literal stops the build.
 //
-// Expected diagnostic: the call of static_text_holds_a_zero_before_its_end.
+// Expected diagnostic: the call of text_literal_holds_a_zero_byte_before_its_end.
 
 #include <foundation/core/StaticText.h>
 
