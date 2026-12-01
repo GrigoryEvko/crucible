@@ -28,6 +28,7 @@
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/ClassFamily.h>
 #include <foundation/core/Compare.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/DataAddress.h>
@@ -203,6 +204,17 @@ using ::foundation::core::same_object;
 using ::foundation::core::same_target;
 using ::foundation::core::StaticStorageBrand;
 using ::foundation::core::to;
+
+// A class family with a tag, and its doors (foundation/core/ClassFamily.h).
+using ::foundation::core::ClassFamily;
+using ::foundation::core::expect_member;
+using ::foundation::core::family_base;
+using ::foundation::core::family_member;
+using ::foundation::core::FamilyMemberOf;
+using ::foundation::core::FamilyRole;
+using ::foundation::core::mint_family_role;
+using ::foundation::core::StatesClassFamily;
+using ::foundation::core::try_member;
 
 // The door foreign_pointer of a RunAddress stays in foundation::core, as
 // foreign_c_str does.

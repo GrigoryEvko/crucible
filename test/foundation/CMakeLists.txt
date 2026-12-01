@@ -6564,6 +6564,24 @@ foundation_neg_compile_test(neg_core_side_from_payload
 foundation_neg_compile_test(neg_core_side_compare
   "no match for .operator==. \\(operand types are .const foundation::core::Side<Count, int>. and"
   "neg_core_side_compare.cpp")
+
+# The doors of a class family take only a member class of a base whose
+# statement holds, and the role of a build takes only a class of the family.
+foundation_neg_compile_test(neg_core_class_family_door_of_no_family
+  "no matching function for call to .try_member<.anonymous.::Derived>\\(.anonymous.::Plain&\\)."
+  "the expression .states_class_family_v<Base> \\[with Base = <unnamed>::Plain\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_class_family_door_of_a_class_outside_the_statement
+  "no matching function for call to .expect_member<.anonymous.::Stray>\\(.anonymous.::Shape&\\)."
+  "names_member<Member> \\[with Base = <unnamed>::Shape; Member = <unnamed>::Stray\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_class_family_statement_outside_its_class
+  "no matching function for call to .try_member<.anonymous.::Sum>\\(.anonymous.::Wrapper&\\)."
+  "the expression .states_class_family_v<Base> \\[with Base = <unnamed>::Wrapper\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_class_family_role_of_a_class_outside_the_statement
+  "no matching function for call to .mint_family_role<.anonymous.::Shape>\\(const foundation::core::ArenaBuildKey<.anonymous.::Family, .anonymous.::Stray>&\\)."
+  "required for the satisfaction of .FamilyRoleKey<Member, Base, Refused ...>. \\[with Member = <unnamed>::Stray; Base = <unnamed>::Shape")
+foundation_neg_compile_test(neg_core_class_family_role_of_a_base_with_no_family
+  "no matching function for call to .mint_family_role<.anonymous.::Plain>\\(const foundation::core::ArenaBuildKey<.anonymous.::Family, .anonymous.::Derived>&\\)."
+  "the expression .states_class_family_v<Base> \\[with Base = <unnamed>::Plain\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_pointwise_nan_rule_of_bool
   "cannot convert .const bool. to .foundation::core::NanRule. in return"
   "CanonicalNanOp<\\{anonymous\\}::Copy, float>")

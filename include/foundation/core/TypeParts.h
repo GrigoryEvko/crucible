@@ -19,8 +19,9 @@
 //                          the reflection of that variable for a type
 //   parts.run()            the parts in their order: each type argument, then
 //                          the type of each value argument, then each base,
-//                          and then each data member.  A borrow and an owner
-//                          give their arguments alone
+//                          then each data member, and then each member class
+//                          of a family that the class states (family_base).
+//                          A borrow and an owner give their arguments alone
 //   is_plain_class_(type)  true for a plain class or union, with a read that
 //                          costs less than a read of the parts
 //
@@ -91,6 +92,24 @@ struct synchronized_by_proof final {};
 // each other void* stays a borrow with no type, as in a CallRef or an
 // Option<void*>.
 struct stated_address final {};
+
+// The statement of a class family with a tag (foundation/core/ClassFamily.h).
+// The base class of the family states the mark family_base{}, and in its own
+// body the member alias class_family, a ClassFamily: the pointer to its tag
+// member, the tag of an object of the base class itself, and one
+// family_member for each class that derives from it, with the tag of an object
+// of that class.  A reference, a pointer or a borrow of the base can name an
+// object of each member class, so the kept parts of the base list each member
+// class (list_family_members_), and each walk that reaches the base reaches
+// the parts of each one.  The door of foundation/core/ClassFamily.h checks the
+// rest of the statement.
+struct family_base final {};
+
+template <auto TagMember, auto OwnTag, class... Rows>
+struct ClassFamily final {};
+
+template <auto Tag, class Member>
+struct family_member final {};
 
 }  // namespace foundation::core
 
@@ -261,6 +280,10 @@ struct TypeParts {
     // the argument, so a class with raw words that states no ownership stops
     // the build when its parts are read (refuse_unstated_raw_words_).
     bool holds_raw_words = false;
+    // A class that states family_base{}: the base class of a class family,
+    // whose parts end with each member class of its family.  Such a class is
+    // no plain class.
+    bool states_class_family = false;
     bool is_plain = false;
 
     // The parts in their order.  The parts of a class with more than
@@ -412,6 +435,38 @@ consteval bool refuse_unstated_raw_words_of_() {
 
 template <class Class>
 inline constexpr bool refuses_unstated_raw_words_v = refuse_unstated_raw_words_of_<Class>();
+
+// The refusal of a class that states family_base{} with no statement that the
+// read takes (list_family_members_).  Only the list of such a class
+// instantiates it.  The condition depends on Class and is false for each class.
+template <class Class>
+consteval bool refuse_unread_family_statement_() {
+    static_assert(sizeof(Class) == 0,
+                  "this class states family_base{}, and its own member alias class_family is no ClassFamily whose "
+                  "rows each name a class that derives from it: state using class_family = ClassFamily<&Class::tag, "
+                  "the own tag, family_member<tag, Derived>...> in the body of the class "
+                  "(foundation/core/ClassFamily.h)");
+    return false;
+}
+
+template <class Class>
+inline constexpr bool refuses_unread_family_statement_v = refuse_unread_family_statement_<Class>();
+
+// The refusal of a read of a family base before each member class of its
+// family is complete.  The kept parts of the base would miss the parts of
+// that class in the whole unit.  The condition depends on Class and is false
+// for each class.
+template <class Class>
+consteval bool refuse_family_read_before_its_members_() {
+    static_assert(sizeof(Class) == 0,
+                  "a walk reads this family base before the definition of each member class of its family, so its "
+                  "kept parts would miss a member class: define each class of the family before a gate reads the "
+                  "base (foundation/core/ClassFamily.h)");
+    return false;
+}
+
+template <class Class>
+inline constexpr bool refuses_family_read_before_its_members_v = refuse_family_read_before_its_members_<Class>();
 
 // The list of the parts of one class.  The rows keep the first Room parts, and
 // size counts each one.
@@ -742,7 +797,8 @@ consteval void list_arguments_(TypeParts& parts, PartList<Room>& list, std::meta
 // Reads the marks of the class that a walk reads: is_borrow, borrow_target
 // and gives_const_access, is_storage_owner and the marks of an owner, the key
 // mark, keeps_own_borrows, refers_static, is_share, the statement of
-// synchronized_by_proof, owner_brand and states_stated_address.
+// synchronized_by_proof, owner_brand, states_stated_address and
+// states_class_family.
 consteval void read_marks_(TypeParts& parts, std::meta::info type) {
     namespace tr = ::foundation::transfer;
     bool states_owner = false;
@@ -784,6 +840,8 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
             names_owner = true;
         } else if (mark == ^^stated_address) {
             states_address = true;
+        } else if (mark == ^^family_base) {
+            parts.states_class_family = true;
         }
     }
     if (parts.is_borrow) {
@@ -909,6 +967,56 @@ template <std::size_t Room>
     return is_plain;
 }
 
+// Stops the build with the refusal of the variable template for the class.
+consteval void stop_at_family_base_(std::meta::info refusal, std::meta::info type) {
+    std::meta::info const arguments[] = {type};
+    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(refusal, arguments)));
+}
+
+// Adds each member class of the family that the class states to the list
+// (family_base).  A reference, a pointer or a borrow of the base can name an
+// object of each member class, so a walk that reaches the base reaches the
+// parts of each one, in the place and with the const of the base: the part
+// has no fact.  The part has no kept parts either: the walk opens the member
+// class itself, so the kept parts of the base wait on no kept parts of a
+// member class, whose kept parts list the base.  The read takes the public
+// alias that the class itself declares, so an alias that a derived class
+// inherits states no family of it.  The doors of foundation/core/ClassFamily.h
+// read the same alias from outside the class, so it is public there too.  A
+// statement that the read cannot take, and a member class that is not complete
+// at the read, stop the build.  Complexity: linear in the members of the class
+// and in the rows of its statement.
+template <std::size_t Room>
+consteval void list_family_members_(PartList<Room>& list, std::meta::info type) {
+    std::meta::info const alias =
+        ::foundation::reflect::member_named_in(type, std::meta::access_context::unprivileged(), "class_family");
+    bool const has_alias = alias != std::meta::info{} && std::meta::is_type_alias(alias);
+    std::meta::info const statement = has_alias ? std::meta::dealias(alias) : std::meta::info{};
+    if (!has_alias || !std::meta::has_template_arguments(statement)
+        || std::meta::template_of(statement) != ^^ClassFamily) {
+        stop_at_family_base_(^^refuses_unread_family_statement_v, type);
+        return;
+    }
+    std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(statement);
+    for (std::size_t index = 2; index < arguments.size(); ++index) {
+        std::meta::info const row = std::meta::dealias(arguments[index]);
+        if (!std::meta::has_template_arguments(row) || std::meta::template_of(row) != ^^family_member) {
+            stop_at_family_base_(^^refuses_unread_family_statement_v, type);
+            return;
+        }
+        std::meta::info const member = std::meta::dealias(std::meta::template_arguments_of(row)[1]);
+        if (!std::meta::is_class_type(member) || !std::meta::is_complete_type(member)) {
+            stop_at_family_base_(^^refuses_family_read_before_its_members_v, type);
+            return;
+        }
+        if (member == type || !std::meta::is_base_of_type(type, member)) {
+            stop_at_family_base_(^^refuses_unread_family_statement_v, type);
+            return;
+        }
+        list.push(member, std::meta::info{}, 0);
+    }
+}
+
 // Lists the parts of the class, and reads its facts.  The class is complete.
 // For the read of each part, a borrow and an owner that are specializations
 // give their arguments and no member, because a walk that asks for their parts
@@ -941,6 +1049,7 @@ consteval void list_parts_(TypeParts& parts, PartList<Room>& list, std::meta::in
     if (parts.hides_members && !lists_held_alone) return;
     bool const has_plain_bases = list_bases_(list, bases);
     bool const has_plain_members = list_members_(parts, list, members);
+    if (parts.states_class_family) list_family_members_(list, type);
     for (std::size_t index = 0; index < bases.size() && !parts.holds_raw_words; ++index) {
         parts.holds_raw_words = holds_raw_words_(::foundation::reflect::bare_type(std::meta::type_of(bases[index])));
     }
@@ -956,7 +1065,8 @@ consteval void list_parts_(TypeParts& parts, PartList<Room>& list, std::meta::in
     // A class that states synchronized_by_proof{} is no plain class, so each
     // walk that reaches it runs the check of the mark.
     parts.is_plain = has_plain_bases && has_plain_members && !parts.is_unreadable && !parts.hides_members
-                  && (!parts.holds_bytes || parts.argument_count == 0) && !parts.states_synchronized_by_proof;
+                  && (!parts.holds_bytes || parts.argument_count == 0) && !parts.states_synchronized_by_proof
+                  && !parts.states_class_family;
 }
 
 template <std::size_t Room, PartRead Read>

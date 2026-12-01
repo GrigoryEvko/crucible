@@ -468,6 +468,9 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
     {^^::fixy::concurrent::spsc_ends_witness,
      "the owner and the brand that the witness rows of the split of an SPSC owner name: no code builds one, and they "
      "are no carriers"},
+    {^^::foundation::core::class_family_witness,
+     "the base and the tag that the witness row of the role of a class family names: no code builds one, and they "
+     "are no carriers"},
     {^^::fixy::concurrent::drain_claim_witness,
      "the tag and the brand that the witness row of the drain claim of a channel names: no code builds a channel of "
      "them, and they are no carriers"},
@@ -1201,6 +1204,14 @@ inline constexpr StatedZero kZeros[] = {
      "nothing"},
     {^^::foundation::core::stated_address,
      "the mark of a class whose void* is an address that no reader follows: an empty tag that holds nothing"},
+    {^^::foundation::core::family_base,
+     "the mark of the base class of a class family: an empty tag that holds nothing"},
+    {^^::foundation::core::ClassFamily,
+     "the statement of a class family as a type: a member alias of its base names it, and it is never a value"},
+    {^^::foundation::core::family_member, "one row of the statement of a class family as a type: it is never a value"},
+    {^^::foundation::core::FamilyRole,
+     "the tag of a class of a family for the constructor of its base: it lives for one build, and it is never a "
+     "value in a kernel signature"},
     {^^::foundation::core::names_data_bytes,
      "the statement of a class whose own pointers to void name bytes of data and no object: an empty tag that "
      "holds nothing"},
