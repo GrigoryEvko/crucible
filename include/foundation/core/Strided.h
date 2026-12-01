@@ -1449,10 +1449,10 @@ template <class Body, class... Ts>
 concept LinearWalkBody = LinearBody<Body> && std::is_invocable_v<Body&, Ts&...>;
 
 // A body of a walk that stores a borrow of an element outside the walk: the
-// store twin of each walk binds to it.
+// store twin of each walk binds to it (StoringBody of
+// foundation/core/DoorGates.h).  The capture facts come before the call.
 template <class Body, class... Ts>
-concept StoringWalkBody = ::foundation::linear::HoldsNoLinearValue<Body> && std::is_invocable_v<Body&, Ts&...>
-                       && (!StoresNoBorrowOutside<Body>);
+concept StoringWalkBody = StoringBody<Body> && std::is_invocable_v<Body&, Ts&...>;
 
 namespace detail {
 
@@ -1831,11 +1831,13 @@ template <class... Refused, class T, std::size_t Rank, class Body,
 void mint_strided_scope(StridedView<T, Rank> view, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
-// the refusal gives its reason.
+// the refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
+// The capture facts come before the call, so the twin makes no instance of an
+// admitted generic body with its own brand.
 template <class... Refused, class T, std::size_t Rank, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && ::foundation::linear::HoldsNoLinearValue<Body>
-             && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>> && (!StoresNoBorrowOutside<Body>)
+    requires NamesNoArgument<Refused...> && StoringBody<Body>
+              && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>>
 void mint_strided_scope(StridedView<T, Rank> view, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // Calls body with the branded view of the elements of the unique view view,
@@ -1862,11 +1864,11 @@ template <class... Refused, class T, std::size_t Rank, ::foundation::brand::IsBr
 void mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
-// the refusal gives its reason.
+// the refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
 template <class... Refused, class T, std::size_t Rank, ::foundation::brand::IsBrand Brand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && ::foundation::linear::HoldsNoLinearValue<Body>
-             && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>> && (!StoresNoBorrowOutside<Body>)
+    requires NamesNoArgument<Refused...> && StoringBody<Body>
+              && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>>
 void mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A const unique view writes nothing, so it gives no writer to a scope.  A

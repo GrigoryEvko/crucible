@@ -82,10 +82,11 @@ template <class Function, class T>
 concept LinearElementFunction = LinearBody<Function> && std::is_invocable_v<Function&, T const&>;
 
 // A predicate or a key function that stores a borrow of an element outside the
-// scan: the deleted twin of find_if and of find_lower_bound_by_key binds to it.
+// scan: the deleted twin of find_if and of find_lower_bound_by_key binds to it
+// (StoringBody of foundation/core/DoorGates.h).  The capture facts come before
+// the call.
 template <class Function, class T>
-concept StoringElementFunction = ::foundation::linear::HoldsNoLinearValue<Function>
-                              && std::is_invocable_v<Function&, T const&> && (!StoresNoBorrowOutside<Function>);
+concept StoringElementFunction = StoringBody<Function> && std::is_invocable_v<Function&, T const&>;
 
 // A key of an ordered search: an integer or an enumeration, so the order of
 // the keys is total.  A floating key is refused, because a NaN is in no
