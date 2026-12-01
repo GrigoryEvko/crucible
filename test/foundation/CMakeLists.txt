@@ -6879,6 +6879,11 @@ foundation_neg_compile_test(neg_core_keyed_linear_element
 foundation_neg_compile_test(neg_core_keyed_arm_captures_its_holder
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
+# An arm that reaches its holder and holds a linear value binds to the key
+# twin alone: the linear twin states that each arm reaches no key.
+foundation_neg_compile_test(neg_core_keyed_heap_linear_arm_reaches_its_holder
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
 foundation_neg_compile_test(neg_core_keyed_frame_body_captures_its_holder
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")

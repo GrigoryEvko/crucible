@@ -544,6 +544,7 @@ public:
                       OnNone&& on_none) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires HoldsHeapArray<Owner> && std::is_invocable_v<OnSome&&, T&> && (!ArmsHoldNoLinearValue<OnSome, OnNone>)
+                  && ReachesNoLoanKey<OnSome, key_brand> && ReachesNoLoanKey<OnNone, key_brand>
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
