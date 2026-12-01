@@ -7271,8 +7271,10 @@ fixy_test(test_core_region)
 # ── The static text ──────────────────────────────────────────────────
 #
 # A StaticText names a text of static storage in one word.  Only a literal
-# and the site door of the base make one, so no pointer of the run time and
-# no literal with a zero before its end reaches it.
+# and the site door of the base make one, so no pointer of the run time, no
+# literal with a zero before its end, and no array with no terminating zero
+# reaches it.  neg_core_c_text_no_terminating_zero of test/foundation pins the
+# last case with the array of the CText case.
 fixy_test(test_static_text)
 fixy_neg_compile_test(neg_static_text_from_a_pointer
   "use of deleted function .consteval foundation::core::StaticText::StaticText\\(Pointer&&\\) \\[with Pointer = const char\\*\\]."
@@ -7280,7 +7282,6 @@ fixy_neg_compile_test(neg_static_text_from_a_pointer
 fixy_neg_compile_test(neg_static_text_with_a_zero_before_its_end
   "in .constexpr. expansion of .*foundation::core::StaticText::StaticText<5>"
   "call to non-.constexpr. function .void foundation::core::detail::text_literal_holds_a_zero_byte_before_its_end\\(\\).")
-
 # ── The imports of fixy::copy ────────────────────────────────────────
 #
 # A fixed copy of at most 64 bytes compiles to loads and stores in each

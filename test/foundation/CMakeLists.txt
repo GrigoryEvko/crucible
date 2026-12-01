@@ -2664,6 +2664,7 @@ foundation_neg_compile_test(neg_core_static_text_no_terminating_zero
   "mint_static_text")
 foundation_neg_compile_test(neg_core_c_text_no_terminating_zero
   "in .constexpr. expansion of .*foundation::core::CText::CText<3>\\(letters\\)."
+  "in .constexpr. expansion of .*foundation::core::StaticText::StaticText<3>\\(letters\\)."
   "call to non-.constexpr. function .void foundation::core::detail::text_literal_has_no_terminating_zero\\(\\).")
 foundation_neg_compile_test(neg_core_c_text_zero_before_its_end
   "in .constexpr. expansion of .*foundation::core::CText::CText<19>\\(.*\\)."
