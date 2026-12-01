@@ -374,13 +374,12 @@ public:
               && ::foundation::core::LentArmStoresNoBorrow<Drop, T>
     void drain(ConsumerProof const& /*proof*/, Drop&& drop) noexcept {
         while (!turn_.is_empty()) {
-            ::foundation::core::Option<T> item = pop_lane_of_turn_();
-            if (item.is_some()) {
-                step_turn_();
-                drop(static_cast<::foundation::core::Option<T>&&>(item).expect("the test above found an item"));
-            } else {
-                leave_turn_();
-            }
+            pop_lane_of_turn_().match(
+                [this, &drop](T item) noexcept {
+                    step_turn_();
+                    drop(static_cast<T&&>(item));
+                },
+                [this] noexcept { leave_turn_(); });
         }
         open_each_lane_();
     }

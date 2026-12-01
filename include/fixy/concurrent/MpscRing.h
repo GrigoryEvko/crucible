@@ -190,8 +190,16 @@ public:
         requires(__is_empty(__remove_cvref(Drop))) && (__is_nothrow_invocable(Drop&, T))
              && ::foundation::linear::HoldsNoLinearValue<Drop>
     void drain(consumer_proof const& /*proof*/, Drop&& drop) noexcept {
-        for (::foundation::core::Option<T> item = pop_one_(); item.is_some(); item = pop_one_()) {
-            drop(static_cast<::foundation::core::Option<T>&&>(item).expect("the test of the loop found an item"));
+        // Each popped item goes to drop, and the first empty pop ends the
+        // drain.
+        bool is_popped = true;
+        while (is_popped) {
+            is_popped = pop_one_().match(
+                [&drop](T item) noexcept {
+                    drop(static_cast<T&&>(item));
+                    return true;
+                },
+                [] noexcept { return false; });
         }
     }
 
