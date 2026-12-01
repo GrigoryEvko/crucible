@@ -1,6 +1,6 @@
 // Tests of the strided views of the Region family (foundation/core/Strided.h):
-// the door, the operations on the shape, the walk, the scope and the split of
-// a unique view.
+// the door, the operations on the shape, the walk, the scope, and the split
+// and the reborrow of a unique view.
 //
 // The properties compare each view with a naive model.  The model holds a
 // layout: the rank, the sizes, the strides and the offset.  It gives the
@@ -778,6 +778,37 @@ void split_at_the_ends(::fixy::TestRunnerCtx const& test) noexcept {
     pass(test, "  split_at_the_ends: PASSED\n");
 }
 
+// A reborrow lends the body a unique view of the same elements, and gives the
+// parent back with each element.  The body of the second reborrow splits the
+// lent view and writes each part, and its result is a plain count.
+void reborrow_lends_the_elements(::fixy::TestRunnerCtx const& test) noexcept {
+    auto values = ::fixy::mint_keyed(::fixy::fixed_array_owner<int, 12>,
+                                     ::fixy::FixedArray<int, 12>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11});
+    ::fixy::FixedArray<std::size_t, 2> const sizes{3, 4};
+    ::fixy::FixedArray<std::size_t, 2> const strides{4, 1};
+    bool const is_written = values.with_mut([&sizes, &strides](auto run) noexcept {
+        auto unique = ::fixy::mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0)
+                          .expect("a dense matrix has no overlap");
+        unique = ::fixy::reborrow(std::move(unique), [](auto lent) noexcept {
+            static_cast<void>(::fixy::walk([](int& element) noexcept { element += 1; }, lent));
+        });
+        auto [low_count, back] = ::fixy::reborrow(std::move(unique), [](auto lent) noexcept {
+            auto [low, high] = ::fixy::split_at(std::move(lent), ::fixy::index<0>(), 2).expect("two rows fit");
+            static_cast<void>(::fixy::walk([](int& element) noexcept { element *= 10; }, low));
+            static_cast<void>(::fixy::walk([](int& element) noexcept { element *= 100; }, high));
+            return low.count();
+        });
+        bool const is_whole = back.count() == 12 && back.rank() == 2 && back.is_dense();
+        bool const is_walked = ::fixy::walk([](int& element) noexcept { element += 5; }, back).is_ok();
+        return low_count == 8 && is_whole && is_walked;
+    });
+    ::fixy::FixedArray<int, 12> const expected{15, 25, 35, 45, 55, 65, 75, 85, 905, 1005, 1105, 1205};
+    bool const is_equal =
+        values.with_view([&expected](auto run) noexcept { return ::fixy::equal(run, expected.view()); });
+    CRUCIBLE_TEST_ASSERT(test, is_written && is_equal);
+    pass(test, "  reborrow_lends_the_elements: PASSED\n");
+}
+
 // Gives door one unique view of a 3 x 4 matrix through two parameters, so the
 // rule use-after-move does not see that the second one moved.  The sizes and
 // the strides of a fixed extent give a view of rank 2, and the ones of a
@@ -1346,6 +1377,7 @@ int main() {
     erased_writer_writes(test);
     split_parts_write_their_positions(test);
     split_at_the_ends(test);
+    reborrow_lends_the_elements(test);
     old_name_of_a_unique_view(test);
     expect_dies(test, read_past_the_end,
                 ::fixy::TextView{"a read through the end cursor of a loop over the indexes of a strided view"});

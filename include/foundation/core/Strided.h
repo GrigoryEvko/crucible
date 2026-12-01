@@ -112,6 +112,12 @@
 //                       the brand of unique, or no value past the size.  The
 //                       door consumes unique, so the two parts are the
 //                       writers of its elements, and they share none
+//   reborrow(std::move(unique), body)
+//                       calls body with a unique view of the elements of
+//                       unique, with its layout and brand, and gives unique
+//                       back after the body.  The body can consume the lent
+//                       view, such as with split_at, and its result holds no
+//                       part of it
 //
 // Walk
 //   walk(body, views...)
@@ -544,6 +550,12 @@ template <class T, std::size_t Rank, class Brand>
 template <class T, std::size_t Rank, class Brand>
 [[nodiscard]] constexpr auto split_view_mut_(StridedViewMut<T, Rank, Brand>&& whole, strided_axis_t<Rank> axis,
                                              std::size_t offset) noexcept;
+
+// The unique view of the same elements with the brand of the parent, which
+// the reborrow below lends to its body while its frame holds the parent.  The
+// reborrow is its one caller (the definition below).
+template <class T, std::size_t Rank, class Brand>
+[[nodiscard]] constexpr StridedViewMut<T, Rank, Brand> lent_view_mut_(StridedViewMut<T, Rank, Brand>& held) noexcept;
 
 }  // namespace detail
 
@@ -1120,6 +1132,10 @@ class [[nodiscard]][[= ::foundation::transfer::refers_unique{^^T}]] StridedViewM
     friend constexpr auto detail::split_view_mut_(StridedViewMut<U, OtherRank, OtherBrand>&& whole,
                                                   detail::strided_axis_t<OtherRank> axis, std::size_t offset) noexcept;
 
+    template <class U, std::size_t OtherRank, class OtherBrand>
+    friend constexpr StridedViewMut<U, OtherRank, OtherBrand>
+    detail::lent_view_mut_(StridedViewMut<U, OtherRank, OtherBrand>& held) noexcept;
+
     // The unique view of view, with no check (the doors of the parts).  The
     // mint proves that no two indexes of view name one element and that the
     // run of view belongs to the frame of Brand.  erase_brand takes the parts
@@ -1329,6 +1345,113 @@ template <class T, std::size_t Rank, ::foundation::brand::IsBrand Brand>
     requires(Rank != dynamic_rank && Rank > 0)
 void split_at(StridedViewMut<T, Rank, Brand> const&, detail::strided_axis_t<Rank>,
               std::size_t) = delete("a const StridedViewMut writes nothing, so it gives no writer of a part");
+
+// ── The reborrow ────────────────────────────────────────────────────────
+//
+// reborrow(std::move(unique), body) gives body a unique view of the elements
+// of unique, with its layout and its brand, and gives unique back after the
+// body: alone for a body that gives void, and after the result in a Record
+// for each other body, as the reborrow of a ViewMut of
+// foundation/core/Region.h does.  The parent moves into the frame of the
+// door, so the caller holds no name for it while the body runs.  So the body
+// holds the one writer of the elements, and it can give that writer to a door
+// that consumes a unique view, such as split_at.  The result of the body
+// leaves the frame under the rule of each frame door (FrameResult of
+// foundation/core/Choice.h), so no part of the lent view leaves the body.
+
+namespace detail {
+
+template <class T, std::size_t Rank, class Brand>
+constexpr StridedViewMut<T, Rank, Brand> lent_view_mut_(StridedViewMut<T, Rank, Brand>& held) noexcept {
+    return StridedViewMut<T, Rank, Brand>{held.view_};
+}
+
+}  // namespace detail
+
+// A body of a reborrow that reaches no place of a type that names the brand of
+// the parent and that it can write, through a capture by reference, a
+// pointer or a borrow (ReachesNoWriterOf of foundation/core/TypeWalk.h with
+// the brand as its second target), such as a unique view of the type of the
+// parent or a part of its split.  The lent view has the brand of the parent.
+// The store gate of the frame doors reads a slot of a scope brand as no
+// borrow slot (foundation/core/CaptureStore.h), so a body that could write
+// such a slot could keep the lent view in it, beside the parent that the door
+// gives back.  A slot of each other brand is a borrow slot of that gate
+// already, so the walk runs only for a scope brand.
+template <class Body, class T, std::size_t Rank, class Brand>
+concept KeepsNoLentStridedView = (!detail::is_scope_brand_(^^Brand))
+                              || ReachesNoWriterOf<std::remove_cvref_t<Body>, StridedViewMut<T, Rank, Brand>, Brand>;
+
+// The body of a reborrow of a unique strided view: it takes the unique view
+// of the brand of the parent with no throw, its result leaves the frame, it
+// passes the gates (FrameGates of foundation/core/DoorGates.h), and it keeps
+// no lent view.
+template <class Body, class T, std::size_t Rank, class Brand>
+concept StridedFrameBody = FrameGates<Body> && KeepsNoLentStridedView<Body, T, Rank, Brand>
+                        && std::is_nothrow_invocable_v<Body&&, StridedViewMut<T, Rank, Brand>>
+                        && FrameResult<detail::body_result_t<Body&&, StridedViewMut<T, Rank, Brand>>, Brand>;
+
+// A body that passes the gates, keeps no lent view, and whose result does not
+// leave the frame: the result twin of the reborrow binds to it.
+template <class Body, class T, std::size_t Rank, class Brand>
+concept RefusedStridedFrameBody = FrameGates<Body> && KeepsNoLentStridedView<Body, T, Rank, Brand>
+                               && std::is_nothrow_invocable_v<Body&&, StridedViewMut<T, Rank, Brand>>
+                               && (!FrameResult<detail::body_result_t<Body&&, StridedViewMut<T, Rank, Brand>>, Brand>);
+
+// A body that passes the gates and reaches a unique view of the type of the
+// parent that it can write: the keep twin of the reborrow binds to it.
+template <class Body, class T, std::size_t Rank, class Brand>
+concept KeepingStridedFrameBody = FrameGates<Body> && (!KeepsNoLentStridedView<Body, T, Rank, Brand>)
+                               && std::is_invocable_v<Body&&, StridedViewMut<T, Rank, Brand>>;
+
+template <class T, std::size_t Rank, class Brand, class Body>
+    requires StridedFrameBody<Body, T, Rank, Brand>
+[[= ::foundation::linear::two_names_door{}]] [[nodiscard]] constexpr detail::frame_return_t<
+    detail::body_result_t<Body&&, StridedViewMut<T, Rank, Brand>>, StridedViewMut<T, Rank, Brand>>
+    reborrow(StridedViewMut<T, Rank, Brand>&& view, Body&& body) noexcept {
+    // The frame holds the parent while the body runs, so no name of the caller
+    // reaches the elements in that time.  The door gives the held parent and
+    // the lent view of its elements to one call, so it states two_names_door.
+    using Unique = StridedViewMut<T, Rank, Brand>;
+    using Given = detail::body_result_t<Body&&, Unique>;
+    Unique held{std::move(view)};
+    if constexpr (std::is_void_v<Given>) {
+        static_cast<Body&&>(body)(detail::lent_view_mut_(held));
+        return held;
+    } else {
+        return detail::frame_return_t<Given, Unique>{static_cast<Body&&>(body)(detail::lent_view_mut_(held)),
+                                                     std::move(held)};
+    }
+}
+
+template <class T, std::size_t Rank, class Brand, class Body>
+    requires RefusedStridedFrameBody<Body, T, Rank, Brand>
+void reborrow(StridedViewMut<T, Rank, Brand>&&, Body&&) = delete(
+    "the result of a reborrow leaves the frame: give a value with no reference, no address and no brand of the frame");
+
+template <class T, std::size_t Rank, class Brand, class Body>
+    requires KeepingStridedFrameBody<Body, T, Rank, Brand>
+void reborrow(StridedViewMut<T, Rank, Brand>&&, Body&&) =
+    delete("a body of a reborrow reaches a StridedViewMut of the parent type that it can write, so it could keep the "
+           "lent view beside the parent: give the body no such reference, and consume the lent view in the body");
+
+template <class T, std::size_t Rank, class Brand, class Body>
+    requires LinearBody<Body> && std::is_invocable_v<Body&&, StridedViewMut<T, Rank, Brand>>
+void reborrow(StridedViewMut<T, Rank, Brand>&&, Body&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+template <class T, std::size_t Rank, class Brand, class Body>
+    requires StoringBody<Body> && std::is_invocable_v<Body&&, StridedViewMut<T, Rank, Brand>>
+void reborrow(StridedViewMut<T, Rank, Brand>&&, Body&&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// A named unique view stays with the caller, so the unique view of the body
+// would be a second writer of its elements.  A const unique view writes
+// nothing.
+template <class T, std::size_t Rank, class Brand, class Body>
+void reborrow(StridedViewMut<T, Rank, Brand>&,
+              Body&&) = delete("a reborrow takes the StridedViewMut by move: pass std::move(view)");
+template <class T, std::size_t Rank, class Brand, class Body>
+void reborrow(StridedViewMut<T, Rank, Brand> const&,
+              Body&&) = delete("a const StridedViewMut writes nothing, so it gives no writer to a body");
 
 // ── The walk ────────────────────────────────────────────────────────────
 

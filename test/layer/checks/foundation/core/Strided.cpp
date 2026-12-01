@@ -268,6 +268,52 @@ static_assert(split_sum() == 66 + 4 * 100 + 8 * 1000);
 [[nodiscard]] consteval bool splits_at_the_ends() noexcept { return split_count(4) == 1200 && split_count(5) == 999; }
 static_assert(splits_at_the_ends());
 
+// The reborrow of a unique view gives the parent back alone for a body that
+// gives void, and after the result in a Record for each other body.  The
+// fixtures neg_core_strided_reborrow_named, neg_core_strided_reborrow_const,
+// neg_core_strided_reborrow_gives_part and neg_core_strided_reborrow_keeps_part
+// hold the refusal of a named view, a const view, a result that holds a part
+// and a body that stores a part outside.
+struct WritesNothing final {
+    template <class Unique>
+    constexpr void operator()(Unique lent) const noexcept {
+        static_cast<void>(lent.count());
+    }
+};
+struct GivesCountOf final {
+    template <class Unique>
+    constexpr std::size_t operator()(Unique lent) const noexcept {
+        return lent.count();
+    }
+};
+static_assert(std::is_same_v<decltype(::foundation::core::reborrow(std::declval<StridedViewMut<int, 2, CheckBrand>&&>(),
+                                                                   WritesNothing{})),
+                             StridedViewMut<int, 2, CheckBrand>>);
+static_assert(std::is_same_v<decltype(::foundation::core::reborrow(std::declval<StridedViewMut<int, 2, CheckBrand>&&>(),
+                                                                   GivesCountOf{})),
+                             Record<std::size_t, StridedViewMut<int, 2, CheckBrand>>>);
+
+// A reborrow lends the elements of the matrix: the body splits the lent view
+// and writes each part, and a walk of the parent after the door reads each
+// write.
+[[nodiscard]] consteval int reborrow_sum() noexcept {
+    auto values = mint_keyed(fixed_array_owner<int, 12>, FixedArray<int, 12>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11});
+    FixedArray<std::size_t, 2> const sizes{3, 4};
+    FixedArray<std::size_t, 2> const strides{4, 1};
+    return values.with_mut([&sizes, &strides](auto run) noexcept {
+        auto unique = mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0).expect("the matrix fits");
+        unique = reborrow(std::move(unique), [](auto lent) noexcept {
+            auto [head, tail] = split_at(std::move(lent), index<1>(), 2).expect("two columns fit");
+            static_cast<void>(walk([](int& element) noexcept { element += 100; }, head));
+            static_cast<void>(walk([](int& element) noexcept { element += 1000; }, tail));
+        });
+        int total = 0;
+        if (walk([&total](int const& element) noexcept { total += element; }, unique.view()).is_err()) return -1;
+        return unique.count() == 12 ? total : -1;
+    });
+}
+static_assert(reborrow_sum() == 66 + 6 * 100 + 6 * 1000);
+
 // A strided view refers to its elements (the transfer).  A walk writes each
 // element through a const view of int, so a const view of
 // elements that are not const is no shared read.  A view of const elements

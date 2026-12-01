@@ -6806,6 +6806,20 @@ foundation_neg_compile_test(neg_core_strided_split_named
 foundation_neg_compile_test(neg_core_strided_split_const
   "use of deleted function .void foundation::core::split_at\\(const StridedViewMut<T, Rank, Brand>&,"
   "a const StridedViewMut writes nothing, so it gives no writer of a part")
+# The reborrow of a unique view takes it by move, its body gives a result
+# that holds no part of the lent view, and its body stores no part outside.
+foundation_neg_compile_test(neg_core_strided_reborrow_named
+  "use of deleted function .void foundation::core::reborrow\\(StridedViewMut<T, Rank, Brand>&, Body&&\\)"
+  "a reborrow takes the StridedViewMut by move: pass std::move\\(view\\)")
+foundation_neg_compile_test(neg_core_strided_reborrow_const
+  "use of deleted function .void foundation::core::reborrow\\(const StridedViewMut<T, Rank, Brand>&, Body&&\\)"
+  "a const StridedViewMut writes nothing, so it gives no writer to a body")
+foundation_neg_compile_test(neg_core_strided_reborrow_gives_part
+  "use of deleted function .void foundation::core::reborrow\\(StridedViewMut<T, Rank, Brand>&&, Body&&\\)"
+  "the result of a reborrow leaves the frame: give a value with no reference, no address and no brand of the frame")
+foundation_neg_compile_test(neg_core_strided_reborrow_keeps_part
+  "use of deleted function .void foundation::core::reborrow\\(StridedViewMut<T, Rank, Brand>&&, Body&&\\)"
+  "a body of a reborrow reaches a StridedViewMut of the parent type that it can write")
 # erase_brand of a ViewMut consumes the one writer of the run too, so it
 # refuses a named and a const ViewMut.  The erased view takes no brand back,
 # so it enters no door that names the brand of another run.
