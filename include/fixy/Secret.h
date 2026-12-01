@@ -30,6 +30,7 @@
 #include <foundation/algebra/Graded.h>
 #include <foundation/algebra/lattices/ConfLattice.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Zeroize.h>
 #include <foundation/diag/FailClosed.h>
 #include <foundation/reflect/Instance.h>
@@ -102,9 +103,10 @@ concept LengthDeclassification =
 template <typename Policy>
 concept PayloadDeclassification = AdmittedDeclassification<Policy> && !LengthDeclassification<Policy>;
 
-// The four rules transform() places on its callable.  Each is its
-// own concept, so a refusal names the rule that was broken instead of
-// the bare fact that constraints were not satisfied.
+// The rules transform() places on its callable.  Each is its own
+// concept, so a refusal names the rule that was broken instead of the
+// bare fact that constraints were not satisfied.  The fifth rule, no
+// linear value by value, is HoldsNoLinearValue of foundation/Linear.h.
 //
 // A reference return would alias the payload.  The storage is moved
 // from by the time the caller reads the alias, and the alias carries
@@ -201,9 +203,12 @@ template <typename F>
 concept TransformWritesNoOuterObject =
     !detail::reaches_writable_object_(^^std::remove_cvref_t<F>, detail::transform_walk_depth);
 
+// The callable also holds no linear value by value, because transform calls
+// it and a call is no consume.
 template <typename F, typename T>
-concept SecretTransformer = std::invocable<F, T&&> && TransformReturnsByValue<F, T> && TransformReturnsNonVoid<F, T>
-                         && TransformTakesPayloadByReference<F, T> && TransformWritesNoOuterObject<F>;
+concept SecretTransformer =
+    std::invocable<F, T&&> && ::foundation::linear::HoldsNoLinearValue<F> && TransformReturnsByValue<F, T>
+    && TransformReturnsNonVoid<F, T> && TransformTakesPayloadByReference<F, T> && TransformWritesNoOuterObject<F>;
 
 // The rules of derive() on its callable, which reads the payload by
 // reference to const: the rules of transform() over T const&.  The callable
@@ -236,16 +241,24 @@ template <typename T, typename... Args>
 // throw, and that the mint calls one time as an rvalue, with no argument
 // and no throw.  The call gives a prvalue of an object type with no cv
 // qualifier, which becomes the payload in its place.  A call that gives a
-// reference would copy an object that stays outside the Secret.
+// reference would copy an object that stays outside the Secret.  The call
+// holds no linear value by value, because the mint calls it and a call is no
+// consume: a linear payload is built in the call, as mint_linear does.
 template <typename Make>
-concept SecretPayloadCall =
-    std::is_object_v<Make> && !std::is_const_v<Make> && std::is_nothrow_move_constructible_v<Make>
-    && std::is_nothrow_invocable_v<Make&&> && std::is_object_v<std::invoke_result_t<Make&&>>
-    && std::same_as<std::invoke_result_t<Make&&>, std::remove_cv_t<std::invoke_result_t<Make&&>>>
-    && SecretPayload<std::invoke_result_t<Make&&>>;
+concept SecretPayloadCall = std::is_object_v<Make> && !std::is_const_v<Make>
+                         && ::foundation::linear::HoldsNoLinearValue<Make> && std::is_nothrow_move_constructible_v<Make>
+                         && std::is_nothrow_invocable_v<Make&&> && std::is_object_v<std::invoke_result_t<Make&&>>
+                         && std::same_as<std::invoke_result_t<Make&&>, std::remove_cv_t<std::invoke_result_t<Make&&>>>
+                         && SecretPayload<std::invoke_result_t<Make&&>>;
 
 template <SecretPayloadCall Make>
 [[nodiscard]] constexpr Secret<std::invoke_result_t<Make&&>> mint_secret_from_call(Make make) noexcept;
+
+// A call that holds a linear value by value binds to this overload, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <typename Make>
+    requires std::is_object_v<Make> && ::foundation::core::LinearBody<Make> && std::is_invocable_v<Make&&>
+void mint_secret_from_call(Make make) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 template <typename T>
     requires SecretPayload<T>
@@ -427,12 +440,20 @@ public:
                          }};
     }
 
+    // A callable that holds a linear value by value binds to this overload,
+    // so the refusal gives its reason (LinearBody of
+    // foundation/core/DoorGates.h).  The two twins below hold no such
+    // callable, so it gets this reason alone.
+    template <typename F>
+        requires std::invocable<F, T&&> && ::foundation::core::LinearBody<F>
+    void transform(F&& f) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
     // A callable that takes the payload by value or by reference to a
     // different type, or whose parameter reflection cannot read, binds to
     // this overload, so the refusal gives its reason.
     template <typename F>
-        requires std::invocable<F, T&&> && TransformReturnsByValue<F, T> && TransformReturnsNonVoid<F, T>
-                  && (!TransformTakesPayloadByReference<F, T>)
+        requires std::invocable<F, T&&> && ::foundation::linear::HoldsNoLinearValue<F> && TransformReturnsByValue<F, T>
+                  && TransformReturnsNonVoid<F, T> && (!TransformTakesPayloadByReference<F, T>)
     void transform(F&& f) && = delete("[Secret_TransformCopiesPayload] the callable of transform() takes the payload "
                                       "by value or by reference to a different type, and nothing zeroizes that copy "
                                       "at the end of the call.  Take the payload by reference, as T const& or T&&, "
@@ -442,8 +463,9 @@ public:
     // write an object outside it binds to this overload, so the refusal
     // gives its reason.
     template <typename F>
-        requires std::invocable<F, T&&> && TransformReturnsByValue<F, T> && TransformReturnsNonVoid<F, T>
-                  && TransformTakesPayloadByReference<F, T> && (!TransformWritesNoOuterObject<F>)
+        requires std::invocable<F, T&&> && ::foundation::linear::HoldsNoLinearValue<F> && TransformReturnsByValue<F, T>
+                  && TransformReturnsNonVoid<F, T> && TransformTakesPayloadByReference<F, T>
+                  && (!TransformWritesNoOuterObject<F>)
     void transform(F&& f) && = delete("[Secret_TransformWritesOutside] the callable of transform() holds a reference "
                                       "or a pointer through which it can write an object outside it, so the payload "
                                       "could leave with no declassify<Policy>().  Capture each input by value or by "

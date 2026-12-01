@@ -1338,6 +1338,11 @@ fixy_neg_compile_test(neg_secret_transform_writes_reference_capture
 fixy_neg_compile_test(neg_secret_transform_writes_this_capture
   "neg_secret_transform_writes_this_capture\\.cpp:14:[0-9]+: error: use of deleted function .void fixy::Secret<T>::transform\\(F&&\\) && \\[with F = .anonymous.::Session::rotate\\(fixy::Secret<int>&&\\)::<lambda\\(const int&\\)>. T = int\\]."
   "Secret_TransformWritesOutside")
+# A callable that holds a token by value meets the linear twin of transform,
+# and no other twin.
+fixy_neg_compile_test(neg_secret_transform_holds_a_linear_value
+  "use of deleted function .void fixy::Secret<T>::transform\\(F&&\\) && \\[with F = main\\(\\)::<lambda\\(int&&\\)>. T = int\\]."
+  "the body holds a linear value by value, and the door calls it with no consume")
 
 # The combinatorial half, as one walk over the atom catalog.
 # Registered as a positive test: the claims are static_asserts, so the
@@ -2023,6 +2028,11 @@ fixy_neg_compile_test(neg_secret_mint_from_call_reference_result
 fixy_neg_compile_test(neg_secret_mint_from_call_throwing_call
   "no matching function for call to .mint_secret_from_call"
   "the expression .is_nothrow_invocable_v<Make&&> .with Make = .* evaluated to .false.")
+# A call that holds a token by value: the linear twin of the mint refuses it
+# at the call with its reason.
+fixy_neg_compile_test(neg_secret_mint_from_call_holds_a_linear_value
+  "use of deleted function .void fixy::mint_secret_from_call\\(Make\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
 
 # A Secret holds only a payload that it can clear after a move and at its
 # end (ClearsOnEnd of foundation/core/Zeroize.h).  A payload with an owner
