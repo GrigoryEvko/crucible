@@ -52,7 +52,10 @@ struct[[= linear_when<IsLinear>]] Conditional {
 
 [[= drop_door{}]] constexpr void end_token(Token&& token) noexcept { static_cast<void>(token); }
 
-inline constexpr auto captures_token = [token = Token{}] { static_cast<void>(token); };
+// The type of a closure that captures a token by value, with no object: an
+// object of static storage duration that holds a token is the kind
+// static-linear of the rule must-consume.
+using CapturesToken = decltype([token = Token{}] { static_cast<void>(token); });
 
 // A linear class with a number, so a check reads which value an object holds.
 // Its move leaves zero in the source.
@@ -147,7 +150,7 @@ static_assert(!::foundation::reflect::carries_annotation(^^lc::end_token, ^^deta
 
 // A closure that holds a linear value by copy is linear: the sixth GCC
 // patch shows the field of the capture, and the trait reads it as a member.
-static_assert(is_linear_v<decltype(lc::captures_token)>);
+static_assert(is_linear_v<lc::CapturesToken>);
 
 // The drop door takes a linear value as an rvalue only.
 static_assert(LinearValue<lc::Token>);
