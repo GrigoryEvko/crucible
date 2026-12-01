@@ -441,32 +441,33 @@ static_assert(!std::is_copy_constructible_v<SharedPermissionGuard<detail::seplog
 static_assert(std::is_move_constructible_v<SharedPermissionGuard<detail::seplog_test_tag>>,
               "SharedPermissionGuard<Tag> must be move-constructible");
 static_assert(sizeof(SharedPermissionGuard<detail::seplog_test_tag>) == sizeof(void*),
-              "SharedPermissionGuard<Tag> must be exactly one pointer (the Pool*)");
+              "SharedPermissionGuard<Tag> must be exactly one word (the Option of the Ref of the state of its pool)");
 static_assert(!detail::seplog_roster::heap_new_reaches_v<
                   SharedPermissionGuard<detail::seplog_test_tag, detail::seplog_roster::brand_a>>,
               "a new-expression must not put a SharedPermissionGuard on the heap");
 static_assert(detail::seplog_roster::heap_new_reaches_v<detail::seplog_roster::brand_a>,
               "the heap check must admit a plain movable class, or its refusals prove nothing");
 
-// A guard holds the address of its pool, which it does not own, so the walk of
-// foundation/core/TypeParts.h reads it as a share and as no owner of storage,
-// although its mark by_arguments<0>{} states how it moves.  So the guard holds a
-// borrow, and a body that captures one by reference stores no borrow into it.
-// The guard still moves between threads as its tag does.
+// A guard holds a Ref of the state of its pool, which it does not own, so the
+// walk of foundation/core/TypeParts.h reads it as a share and as no owner of
+// storage.  So the guard holds a borrow, and a body that captures one by
+// reference stores no borrow into it.  The guard states sendable{} and
+// shareable{}, so it moves between threads and two threads read it, as its
+// tag does.
 using PinnedGuard = SharedPermissionGuard<detail::seplog_test_tag, detail::seplog_roster::brand_a>;
 static_assert(::foundation::core::detail::type_parts_v<PinnedGuard>.is_share);
 static_assert(!::foundation::core::detail::type_parts_v<PinnedGuard>.is_storage_owner);
 static_assert(!::foundation::core::HoldsNoBorrow<PinnedGuard>);
-static_assert(::foundation::transfer::Sendable<PinnedGuard>);
+static_assert(::foundation::transfer::Sendable<PinnedGuard> && ::foundation::transfer::Shareable<PinnedGuard>);
 
 static_assert(!std::is_copy_constructible_v<SharedPermissionPool<detail::seplog_test_tag>>,
               "SharedPermissionPool<Tag> must be Pinned (non-copyable)");
 static_assert(!std::is_move_constructible_v<SharedPermissionPool<detail::seplog_test_tag>>,
               "SharedPermissionPool<Tag> must be Pinned (non-movable)");
 
-// The Identity and the parked token share the first cache line, and the
-// state keeps a line of its own.  The parked token is an empty member, so
-// it takes no byte, and the bit of the state says where the token is.
+// The state keeps the first cache line, and the Identity and the parked token
+// share the second line.  The parked token is an empty member, so it takes no
+// byte, and the bit of the state says where the token is.
 namespace detail::pool_layout {
 struct PoolBrand {};
 using Pool = SharedPermissionPool<seplog_test_tag, PoolBrand>;

@@ -4489,6 +4489,15 @@ foundation_neg_compile_test(neg_core_view_stored_into_the_cursor_past_an_assignm
 foundation_neg_compile_test(neg_core_ref_stored_into_an_argument_past_its_end
   "neg_core_ref_stored_into_an_argument_past_its_end\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of pool in holder"
   "after the end of the scope of pool")
+# A guard of a share holds a Ref of the state of its pool, so a guard does not
+# outlive the scope of its pool, and no function gives back a guard of a local
+# pool.
+foundation_neg_compile_test(neg_shared_permission_guard_past_the_scope_of_its_pool
+  "neg_shared_permission_guard_past_the_scope_of_its_pool\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of pool"
+  "in kept after the end of the scope of pool")
+foundation_neg_compile_test(neg_shared_permission_guard_of_a_local_pool
+  "neg_shared_permission_guard_of_a_local_pool\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the"
+  "local pool, and that object ends with the frame of the function")
 # A move of an object that holds its elements in its own bytes ends each borrow
 # of those bytes, because the borrow then names the moved-from source.
 foundation_neg_compile_test(neg_core_fixed_array_view_past_a_move

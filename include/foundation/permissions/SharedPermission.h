@@ -31,6 +31,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Identity.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Text.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Ctx.h>
@@ -151,23 +152,73 @@ public:
     }
 };
 
+namespace detail {
+
+// The count of the shares of a pool and its exclusive-out bit, on a line of
+// their own.  The pool derives from this class, and a guard holds a Ref of
+// it.  A Ref of the whole pool would complete the pool inside the guard, and
+// the doors of the pool name an Option of the guard, so each class would
+// complete the other.  The class states the brand of its pool, so the Ref of
+// a guard carries that brand.  The state gates nothing: only a pool makes a
+// guard, and only the pool and its guards reach the state of the pool.  So
+// its constructor is public, and its destructor is protected, so no object
+// of it lives outside a pool.
+template <typename Tag, typename Brand>
+class SharedPoolState {
+public:
+    using brand_type = Brand;
+
+    constexpr SharedPoolState() noexcept = default;
+    SharedPoolState(SharedPoolState const&) = delete("the state of a pool lives in its pool, whose address names it");
+    SharedPoolState& operator=(SharedPoolState const&) = delete("the state of a pool lives in its pool");
+
+protected:
+    // The destructor is user-provided, so the class is not trivially copyable
+    // and no byte route, such as std::bit_cast, builds a state.
+    ~SharedPoolState() {}
+
+    // The count of the shares and the exclusive-out bit.  It is mutable, so a
+    // guard gives its share back through its Ref to const, which reaches no
+    // other part of the pool.
+    alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> state_{std::uint64_t{0}};
+
+    friend class SharedPermissionGuard<Tag, Brand>;
+};
+
+}  // namespace detail
+
 // The destructor gives the share back to the pool, so the end of the scope
 // of a guard is its named door.
-// A guard points at its pool, which each thread that holds a share writes
-// with atomic steps by design, so it moves between threads as its tag does
-// (foundation/Transfer.h, rule 6).  The guard conveys the authority of its
-// share, and it does not copy.  Many holders hold a share at one time, so the
-// guard states shares{}: it proves no door that writes the plain parts of a
-// class, and only the result of a claim door keeps it (the share of
+// A guard holds a Ref of the state of its pool, which each thread that holds
+// a share writes with atomic steps by design.  So the guard moves between
+// threads, and two threads read it at once, as its tag does: it states
+// sendable{} and shareable{} (foundation/Transfer.h, rule 5).  The Ref is a
+// borrow of the pool, so the rule view-escape refuses a use of a guard after
+// the scope of its pool, and a guard that a function gives back from a frame
+// that owns the pool.  The guard conveys the authority of its share, and it
+// does not copy.  Many holders hold a share at one time, so the guard states
+// shares{}: it proves no door that writes the plain parts of a class, and
+// only the result of a claim door keeps it (the share of
 // foundation/Transfer.h).
 template <typename Tag, typename Brand>
-class [[nodiscard]][[= ::foundation::linear::scope_end_door{}]][[= ::foundation::transfer::by_arguments<0>{}]]
-                   [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::shares{}]] SharedPermissionGuard {
-    // The pool, through a pointer to const: the guard writes only the count
-    // of the pool, a mutable atomic cell, and never the parked permission.
-    SharedPermissionPool<Tag, Brand> const* pool_ = nullptr;
+class [[nodiscard]][[= ::foundation::linear::scope_end_door{}]][[= ::foundation::transfer::sendable{}]]
+                   [[= ::foundation::transfer::shareable{}]][[= ::foundation::linear::authority{}]]
+                   [[= ::foundation::transfer::shares{}]] SharedPermissionGuard {
+    using StateRef = ::foundation::core::Ref<detail::SharedPoolState<Tag, Brand> const, Brand>;
 
-    constexpr explicit SharedPermissionGuard(SharedPermissionPool<Tag, Brand>& p) noexcept : pool_{&p} {}
+    // The state of the pool, through a Ref to const: the guard writes only
+    // the count, a mutable atomic cell, and never the parked permission.  A
+    // move leaves no state in the source.
+    ::foundation::core::Option<StateRef> pool_state_{::foundation::core::none};
+
+    // The guard is a friend of its pool, so it reaches the private base of the
+    // pool that holds the state.  The parameter is a reference that is not
+    // const: a move of a guard then finds no conversion to a pool to test, so
+    // the pool and the Option of a guard in its doors do not complete each
+    // other.
+    constexpr explicit SharedPermissionGuard(SharedPermissionPool<Tag, Brand>& pool) noexcept
+        : pool_state_{::foundation::core::Option<StateRef>::some(
+              ::foundation::core::to(static_cast<detail::SharedPoolState<Tag, Brand> const&>(pool)))} {}
     friend class SharedPermissionPool<Tag, Brand>;
 
 public:
@@ -178,8 +229,7 @@ public:
         delete("RAII guard owns one outstanding share — copy would double-count");
     SharedPermissionGuard& operator=(const SharedPermissionGuard&) =
         delete("RAII guard owns one outstanding share — assignment would double-count");
-    constexpr SharedPermissionGuard(SharedPermissionGuard&& other) noexcept
-        : pool_{std::exchange(other.pool_, nullptr)} {}
+    constexpr SharedPermissionGuard(SharedPermissionGuard&& other) noexcept : pool_state_{other.pool_state_.take()} {}
     SharedPermissionGuard& operator=(SharedPermissionGuard&&) =
         delete("RAII guard's lifetime is fixed at construction; reassignment would double-decrement");
 
@@ -229,7 +279,7 @@ public:
         "a share proof minted from a temporary guard outlives the share; bind the guard to a name that "
         "outlives the token");
 
-    [[nodiscard]] constexpr bool holds_share() const noexcept { return pool_ != nullptr; }
+    [[nodiscard]] constexpr bool holds_share() const noexcept { return pool_state_.is_some(); }
 
     // True when this guard holds a share of that one pool.  A door that
     // pairs a guard with the region of a pool asks this, so a guard of one
@@ -237,7 +287,10 @@ public:
     // are one type when they share a brand, as two pools minted at one
     // site or two pools on the erased brand do.
     [[nodiscard]] constexpr bool is_share_of(SharedPermissionPool<Tag, Brand> const& pool) const noexcept {
-        return pool_ == &pool;
+        detail::SharedPoolState<Tag, Brand> const& state = pool;
+        ::foundation::core::Option<StateRef> const named =
+            ::foundation::core::Option<StateRef>::some(::foundation::core::to(state));
+        return ::foundation::core::same_target(pool_state_, named);
     }
 };
 
@@ -321,10 +374,13 @@ public:
 // tag SharedPermissionPoolSaturated, and only that file reads the tag.
 [[noreturn]] CRUCIBLE_COLD void shared_permission_pool_saturated_abort_() noexcept;
 
-// Each guard keeps a pointer into its pool, and its destructor writes
+// Each guard keeps a Ref of the state of its pool, and its destructor writes
 // the pool's count.  A pool that ends while a guard lives would take that
-// write into freed memory, so the pool refuses to end while a share is
-// out.  The body is in src/foundation/SharedPermission.cpp.
+// write into freed memory.  The rule view-escape refuses a guard used after
+// the scope of its pool, but it does not follow a guard that a member door of
+// a holder stores, and the holder can outlive the pool.  So the pool still
+// refuses to end while a share is out.  The body is in
+// src/foundation/SharedPermission.cpp.
 [[noreturn]] CRUCIBLE_COLD void shared_permission_pool_outlived_abort_() noexcept;
 
 // A claim of the exclusive of a pool at rest found a share or the lease out.
@@ -352,7 +408,8 @@ concept PoolCtx = CtxAdmitsPermission<Tag, Ctx>
 // shares are shares of that region and its upgrade hands that region
 // back.  `SharedPermissionPool pool{std::move(exc)};` deduces both.
 template <typename Tag, typename Brand>
-class SharedPermissionPool : public ::foundation::Pinned<SharedPermissionPool<Tag, Brand>> {
+class SharedPermissionPool : public ::foundation::Pinned<SharedPermissionPool<Tag, Brand>>,
+                             private detail::SharedPoolState<Tag, Brand> {
 public:
     using tag_type = Tag;
     using brand_type = Brand;
@@ -360,9 +417,10 @@ public:
     static constexpr std::uint64_t EXCLUSIVE_OUT_BIT = std::uint64_t{1} << 63;
     static constexpr std::uint64_t COUNT_MASK = EXCLUSIVE_OUT_BIT - std::uint64_t{1};
 
-    // Complexity: O(1), one atomic add for the Identity of the pool.
+    // Complexity: O(1), one atomic add for the Identity of the pool.  The
+    // state starts at zero: no share and no lease is out.
     explicit SharedPermissionPool(Permission<Tag, Brand>&& exc) noexcept
-        : identity_{::foundation::core::mint_identity()}, parked_{std::move(exc)}, state_{std::uint64_t{0}} {}
+        : identity_{::foundation::core::mint_identity()}, parked_{std::move(exc)} {}
 
     ~SharedPermissionPool() {
         if ((state_.load_acquire() & COUNT_MASK) != 0) [[unlikely]] {
@@ -518,10 +576,15 @@ private:
     friend class SharedPermissionGuard<Tag, Brand>;
     friend class ExclusiveLease<Tag, Brand>;
 
+    // The count of the shares and the exclusive-out bit, on the first line of
+    // the pool (detail::SharedPoolState).
+    using detail::SharedPoolState<Tag, Brand>::state_;
+
     // The Identity of this pool, which its lease holds while it is out.  It
-    // shares the first cache line with the parked permission, and the state
-    // keeps a line of its own, so the pool keeps its size.
-    ::foundation::core::Identity identity_;
+    // shares the second cache line with the parked permission, and the state
+    // keeps the first line, so the pool keeps its size.  The base of the state
+    // has padding at its end, so the alignment keeps the Identity out of it.
+    alignas(64)::foundation::core::Identity identity_;
 
     // The exclusive token of the region while no lease is out.  The
     // exclusive-out bit of state_ is the one statement of where the token
@@ -529,23 +592,18 @@ private:
     // is the source of that move.  A token keeps no record of a move, so the
     // member needs no byte of its own.
     [[no_unique_address]] Permission<Tag, Brand> parked_;
-
-    // The count of the shares and the exclusive-out bit.  It is mutable, so a
-    // guard gives its share back through its pointer to const, which reaches
-    // no other part of the pool.
-    alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> state_;
 };
 
 template <typename Tag, typename Brand>
 SharedPermissionPool(Permission<Tag, Brand>&&) -> SharedPermissionPool<Tag, Brand>;
 
 // Acquire-release, so the compare-exchange in try_upgrade observes this
-// decrement.
+// decrement.  A guard that a move emptied gives nothing back.
 template <typename Tag, typename Brand>
 inline SharedPermissionGuard<Tag, Brand>::~SharedPermissionGuard() {
-    if (pool_ != nullptr) {
-        static_cast<void>(pool_->state_.fetch_sub_acq_rel(std::uint64_t{1}));
-    }
+    pool_state_.match(
+        [](StateRef state) noexcept { static_cast<void>((*state).state_.fetch_sub_acq_rel(std::uint64_t{1})); },
+        [] noexcept {});
 }
 
 // Converts an exclusive permission into an untracked share.  With no
