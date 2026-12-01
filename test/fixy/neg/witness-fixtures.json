@@ -662,6 +662,11 @@
       "constructor": "(?<!~)\\bErasedAddress\\("
     },
     {
+      "name": "neg_witness_core_familyrole_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bFamilyRole\\("
+    },
+    {
       "name": "neg_witness_core_fixedheaparray_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bFixedHeapArray\\("
@@ -2446,6 +2451,10 @@
     {
       "type": "foundation::core::ArenaBuildKey<forge::brand, int>",
       "header": "foundation/core/Ref.h"
+    },
+    {
+      "type": "foundation::core::FamilyRole<foundation::core::class_family_witness::WitnessBase>",
+      "header": "foundation/core/ClassFamily.h"
     },
     {
       "type": "foundation::core::Address",

@@ -145,6 +145,7 @@ foundation/core/Atomic.cpp | unmeasured | ::foundation::transfer::door_probe_con
 foundation/core/BumpArena.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/CaptureStore.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Choice.cpp | unmeasured | unknown
+foundation/core/ClassFamily.cpp | unmeasured | unknown
 foundation/core/Immortal.cpp | unmeasured | unknown
 foundation/core/KeyWalk.cpp | unmeasured | unknown
 foundation/core/Keyed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
