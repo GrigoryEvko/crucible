@@ -19,6 +19,8 @@
 #include <fixy/session/Protocol.h>
 #include <fixy/session/Stepping.h>
 
+#include <foundation/core/CaptureStore.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/permissions/PermSet.h>
 #include <foundation/permissions/Permission.h>
 
@@ -117,6 +119,37 @@ mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent
         ctx, std::move(parent), std::forward<ResourceSelf>(self_resource), std::forward<ResourcePeer>(peer_resource),
         std::move(self_body), std::move(peer_body), site);
 }
+
+// A body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// thread of a side calls its body with no consume.
+template <typename Proto, typename SelfTag, typename PeerTag, AbandonmentPolicy Policy = DefaultAbandonmentPolicy,
+          typename Ctx, typename Parent, typename Brand, typename ResourceSelf, typename ResourcePeer,
+          typename SelfBody, typename PeerBody>
+    requires CtxFitsForkedChannel<Ctx, Proto, Parent, SelfTag, PeerTag> && PlainSessionResource<ResourceSelf>
+              && PlainSessionResource<ResourcePeer> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
+              && (::foundation::core::LinearBody<SelfBody> || ::foundation::core::LinearBody<PeerBody>)
+              && detail::ForkedEndpointCall<SelfBody, Proto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
+              && detail::ForkedEndpointCall<PeerBody, dual_of_t<Proto>, ResourcePeer, Policy, PeerTag, Brand, Ctx>
+void mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
+                         ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body, PeerBody peer_body,
+                         MintSite site = {}) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// Bodies that hold no linear value, with a body that stores a borrow outside
+// its call, bind to this overload, so the refusal gives its reason
+// (StoringBody of foundation/core/DoorGates.h).
+template <typename Proto, typename SelfTag, typename PeerTag, AbandonmentPolicy Policy = DefaultAbandonmentPolicy,
+          typename Ctx, typename Parent, typename Brand, typename ResourceSelf, typename ResourcePeer,
+          typename SelfBody, typename PeerBody>
+    requires CtxFitsForkedChannel<Ctx, Proto, Parent, SelfTag, PeerTag> && PlainSessionResource<ResourceSelf>
+              && PlainSessionResource<ResourcePeer> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
+              && ::foundation::core::ArmsHoldNoLinearValue<SelfBody, PeerBody>
+              && (::foundation::core::StoringBody<SelfBody> || ::foundation::core::StoringBody<PeerBody>)
+              && detail::ForkedEndpointCall<SelfBody, Proto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
+              && detail::ForkedEndpointCall<PeerBody, dual_of_t<Proto>, ResourcePeer, Policy, PeerTag, Brand, Ctx>
+void mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
+                         ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body, PeerBody peer_body,
+                         MintSite site = {}) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // The two ends of one channel to one caller, for a test that drives the
 // two sides on one thread.  The context gate, CtxFitsTestChannel of

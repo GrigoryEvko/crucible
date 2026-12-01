@@ -3568,6 +3568,15 @@ fixy_neg_compile_test(neg_sess_forked_channel_body_stops_early
   "no matching function for call to .mint_forked_channel"
   "ForkedEndpointBody<PeerBody"
   "the required expression .std::move\\(handle\\).close\\(\\). is invalid")
+# A body of a forked channel that holds a token by value, and one that
+# captures a View by reference: the linear twin and the store twin of the
+# mint refuse them at the call with their reasons, as the threads fork does.
+fixy_neg_compile_test(neg_sess_forked_channel_body_holds_a_linear_value
+  "use of deleted function .void fixy::session::mint_forked_channel\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_forked_channel_body_stores_a_borrow
+  "use of deleted function .void fixy::session::mint_forked_channel\\("
+  "a body of a frame door stores no borrow outside the frame")
 # One context runs the two sides of a channel, so each channel mint reads
 # the row gate of a session for each side (CtxAdmitsChannelRow).  A
 # payload whose row the context does not hold is refused.
