@@ -22,7 +22,7 @@ that the check does not compare: a record with that prose must hold the
 fields around it.
 
 Each probe runs with a soft core limit of one byte, so an abort writes no
-core dump (CLAUDE.md section XIII, rule 7), and each probe has ten seconds.
+core dump (misc/GUIDE.md section XIII, rule 7), and each probe has ten seconds.
 Exit 0 when each check passes, 1 when one fails, 2 on a usage error.
 """
 
