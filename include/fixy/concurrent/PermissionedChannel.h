@@ -139,6 +139,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
@@ -1206,14 +1207,14 @@ public:
     // of foundation/Linear.h).  The ring of the access is a local of the door,
     // and the claims end with it, so the body stores no borrow outside the
     // access (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  The
-    // access and the drain have no deleted twin: the channel states
+    // two are the gates of a body (FrameGates of foundation/core/DoorGates.h).
+    // The access and the drain have no deleted twin: the channel states
     // synchronized{}, and the door check of foundation/Transfer.h finds no
     // specialization of a deleted member template for its probe body, so it
     // would refuse the channel.  A body that the gates refuse meets the failed
     // constraint, which names the gate.
     template <typename Body>
-        requires RecombinedAccessBody<Body, RecombinedRing> && ::foundation::linear::HoldsNoLinearValue<Body>
-              && ::foundation::core::StoresNoBorrowOutside<Body>
+        requires RecombinedAccessBody<Body, RecombinedRing> && ::foundation::core::FrameGates<Body>
     [[nodiscard]] recombined_token
     with_recombined_access(recombined_token&& token,
                            Body&& body) noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
