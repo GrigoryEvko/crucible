@@ -1,5 +1,6 @@
 // Tests of the strided views of the Region family (foundation/core/Strided.h):
-// the door, the operations on the shape, the walk and the scope.
+// the door, the operations on the shape, the walk, the scope and the split of
+// a unique view.
 //
 // The properties compare each view with a naive model.  The model holds a
 // layout: the rank, the sizes, the strides and the offset.  It gives the
@@ -183,12 +184,12 @@ void view_of(Run const&&, Layout const&) = delete("the view borrows the run, and
     });
 }
 
-// A layout of at most kMaxCount elements and of rank at most kLanes.  One
-// third of the layouts have the strides of the row-major order, so the dense
-// loop of the walk and the merge of axes get runs too.
-[[nodiscard]] Layout draw_shape(Draw& draw) noexcept {
+// A layout of at most kMaxCount elements and of the rank.  One third of the
+// layouts have the strides of the row-major order, so the dense loop of the
+// walk and the merge of axes get runs too.
+[[nodiscard]] Layout draw_shape_of_rank(Draw& draw, std::size_t rank) noexcept {
     Layout layout{};
-    layout.rank = draw.integer<std::size_t>(0, kLanes);
+    layout.rank = rank;
     std::size_t count = 1;
     for (std::size_t axis = 0; axis < layout.rank; ++axis) {
         std::size_t size = draw.integer<std::size_t>(0, 4);
@@ -207,11 +208,21 @@ void view_of(Run const&&, Layout const&) = delete("the view borrows the run, and
     return layout;
 }
 
-// A layout whose elements lie inside the run.
-[[nodiscard]] Layout draw_fitting_layout(Draw& draw) noexcept {
-    Layout layout = draw_shape(draw);
+// A layout of at most kMaxCount elements and of rank at most kLanes.
+[[nodiscard]] Layout draw_shape(Draw& draw) noexcept {
+    return draw_shape_of_rank(draw, draw.integer<std::size_t>(0, kLanes));
+}
+
+// A layout of the rank whose elements lie inside the run.
+[[nodiscard]] Layout draw_fitting_layout_of_rank(Draw& draw, std::size_t rank) noexcept {
+    Layout layout = draw_shape_of_rank(draw, rank);
     layout.offset = draw.integer<std::size_t>(0, kRun - 1 - span_of(layout));
     return layout;
+}
+
+// A layout whose elements lie inside the run.
+[[nodiscard]] Layout draw_fitting_layout(Draw& draw) noexcept {
+    return draw_fitting_layout_of_rank(draw, draw.integer<std::size_t>(0, kLanes));
 }
 
 // True when the view gives the sequence of the model on each path: the walk,
@@ -694,6 +705,79 @@ void erased_writer_writes(::fixy::TestRunnerCtx const& test) noexcept {
     pass(test, "  erased_writer_writes: PASSED\n");
 }
 
+// A split cuts a unique view into two unique views of the same brand.  Each
+// part writes only its own positions: row 0, then columns 0 to 2 and column 3
+// of rows 1 and 2.  The parts keep the strides of the whole, so a split of
+// the transpose cuts the columns of the matrix.
+void split_parts_write_their_positions(::fixy::TestRunnerCtx const& test) noexcept {
+    auto values = ::fixy::mint_keyed(::fixy::fixed_array_owner<int, 12>,
+                                     ::fixy::FixedArray<int, 12>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11});
+    ::fixy::FixedArray<std::size_t, 2> const sizes{3, 4};
+    ::fixy::FixedArray<std::size_t, 2> const strides{4, 1};
+    bool const is_written = values.with_mut([&sizes, &strides](auto run) noexcept {
+        auto [is_cut, back] = ::fixy::reborrow(std::move(run), [&sizes, &strides](auto lent) noexcept {
+            auto unique = ::fixy::mint_strided_view_mut(std::move(lent), sizes.view(), strides.view(), 0)
+                              .expect("a dense matrix has no overlap");
+            auto [head, rest] = ::fixy::split_at(std::move(unique), ::fixy::index<0>(), 1).expect("one row fits");
+            auto [left, right] = ::fixy::split_at(std::move(rest), ::fixy::index<1>(), 3).expect("three columns fit");
+            bool const is_shaped = head.size(::fixy::index<0>()) == 1 && head.size(::fixy::index<1>()) == 4
+                                && left.size(::fixy::index<0>()) == 2 && left.size(::fixy::index<1>()) == 3
+                                && right.size(::fixy::index<1>()) == 1 && right.stride(::fixy::index<0>()) == 4
+                                && head.is_dense() && !left.is_dense() && !right.is_dense();
+            bool const is_walked = ::fixy::walk([](int& element) noexcept { element += 100; }, head).is_ok()
+                                && ::fixy::walk([](int& element) noexcept { element += 1000; }, left).is_ok()
+                                && ::fixy::walk([](int& element) noexcept { element += 10000; }, right).is_ok();
+            return is_shaped && is_walked;
+        });
+        // Columns 1 and 2 of the transpose of the matrix are its rows 1 and 2.
+        auto rows = ::fixy::mint_strided_view_mut(std::move(back), sizes.view(), strides.view(), 0)
+                        .expect("a dense matrix has no overlap");
+        auto columns = std::move(rows).transpose(::fixy::index<0>(), ::fixy::index<1>());
+        auto [first, later] = ::fixy::split_at(std::move(columns), ::fixy::index<1>(), 1).expect("one column fits");
+        bool const is_added = ::fixy::walk([](int& element) noexcept { element *= 2; }, later).is_ok();
+        return is_cut && is_added && first.count() == 4 && later.count() == 8 && later.stride(::fixy::index<1>()) == 4;
+    });
+    ::fixy::FixedArray<int, 12> const expected{100, 101, 102, 103, 2008, 2010, 2012, 20014, 2016, 2018, 2020, 20022};
+    bool const is_equal =
+        values.with_view([&expected](auto run) noexcept { return ::fixy::equal(run, expected.view()); });
+    CRUCIBLE_TEST_ASSERT(test, is_written && is_equal);
+    pass(test, "  split_parts_write_their_positions: PASSED\n");
+}
+
+// A split at 0 or at the size of the axis gives one part of no element and
+// one part of each element.  A split past the size gives no value.
+void split_at_the_ends(::fixy::TestRunnerCtx const& test) noexcept {
+    auto values = ::fixy::mint_keyed(::fixy::fixed_array_owner<int, 12>);
+    ::fixy::FixedArray<std::size_t, 2> const sizes{3, 4};
+    ::fixy::FixedArray<std::size_t, 2> const strides{4, 1};
+    // The counts of the two parts of a split of an axis at offset, as
+    // 100 * low + high, or 999 for no value.  A part of no element also
+    // gives a plain view of no element.
+    auto const split_counts = [&values, &sizes, &strides]<std::size_t Axis>(std::size_t offset) noexcept {
+        return values.with_mut([&sizes, &strides, offset](auto run) noexcept {
+            auto unique = ::fixy::mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0)
+                              .expect("a dense matrix has no overlap");
+            return ::fixy::split_at(std::move(unique), ::fixy::index<Axis>(), offset)
+                .match(
+                    [](auto parts) noexcept {
+                        auto const& [low, high] = parts;
+                        bool const is_counted =
+                            low.view().count() == low.count() && high.view().count() == high.count();
+                        return is_counted ? low.count() * 100 + high.count() : std::size_t{888};
+                    },
+                    [] noexcept { return std::size_t{999}; });
+        });
+    };
+    CRUCIBLE_TEST_ASSERT(test, split_counts.template operator()<0>(0) == 12);
+    CRUCIBLE_TEST_ASSERT(test, split_counts.template operator()<0>(3) == 1200);
+    CRUCIBLE_TEST_ASSERT(test, split_counts.template operator()<0>(1) == 408);
+    CRUCIBLE_TEST_ASSERT(test, split_counts.template operator()<0>(4) == 999);
+    CRUCIBLE_TEST_ASSERT(test, split_counts.template operator()<1>(0) == 12);
+    CRUCIBLE_TEST_ASSERT(test, split_counts.template operator()<1>(4) == 1200);
+    CRUCIBLE_TEST_ASSERT(test, split_counts.template operator()<1>(5) == 999);
+    pass(test, "  split_at_the_ends: PASSED\n");
+}
+
 // Gives door one unique view of a 3 x 4 matrix through two parameters, so the
 // rule use-after-move does not see that the second one moved.  The sizes and
 // the strides of a fixed extent give a view of rank 2, and the ones of a
@@ -752,6 +836,10 @@ void old_name_of_a_unique_view(::fixy::TestRunnerCtx const& test) noexcept {
     };
     check_old_name<2>(erase);
     check_old_name<::fixy::dynamic_extent>(erase);
+    check_old_name<2>([&test](auto& view, auto& old_name) noexcept {
+        auto [head, tail] = ::fixy::split_at(std::move(view), ::fixy::index<0>(), 1).expect("one row fits");
+        CRUCIBLE_TEST_ASSERT(test, head.count() == 4 && tail.count() == 8 && old_name.count() == 0);
+    });
 
     static_cast<void>(::fixy::build_fixed_array<int, 12>([&test](auto run) noexcept {
         ::fixy::View<int const> const elements = run.view();
@@ -1189,6 +1277,58 @@ void unique_door_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
     CRUCIBLE_TEST_ASSERT(test, outcomes.accepted >= kOutcomeFloor && outcomes.refused >= kOutcomeFloor);
 }
 
+// A split of a unique view of rank three gives the two parts of the model:
+// the positions [0, offset) and [offset, size) of the axis, each with the
+// strides of the whole, so the two walks visit the sequences of the two
+// models.  The split gives no value exactly when the offset is past the size.
+// The other outcome counts the splits with a part of no element.
+void split_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
+    constexpr std::size_t kRank = 3;
+    Outcomes outcomes{};
+    property(test, kSeed + 7, kRuns, [&outcomes](Draw& draw) noexcept {
+        Layout const layout = draw_fitting_layout_of_rank(draw, kRank);
+        std::size_t const axis = draw.integer<std::size_t>(0, kRank - 1);
+        std::size_t const size = lane(layout.sizes, axis);
+        std::size_t const offset = draw.integer<std::size_t>(0, size + 1);
+        if (!passes_sorted_strides(layout)) return true;
+        bool const fits = offset <= size;
+        Layout low = layout;
+        set_lane(low.sizes, axis, fits ? offset : 0);
+        Layout high = layout;
+        set_lane(high.sizes, axis, fits ? size - offset : 0);
+        high.offset = layout.offset + (fits ? offset : 0) * lane(layout.strides, axis);
+        ::fixy::FixedArray<std::size_t, kRank> const shape{lane(layout.sizes, 0), lane(layout.sizes, 1),
+                                                           lane(layout.sizes, 2)};
+        ::fixy::FixedArray<std::size_t, kRank> const steps{lane(layout.strides, 0), lane(layout.strides, 1),
+                                                           lane(layout.strides, 2)};
+        Run const source = make_run();
+        auto fresh = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::uint32_t, kRun>);
+        fresh.with_mut([&source](auto run) noexcept { ::fixy::copy(std::move(run), source.view()); });
+        bool const is_agreed = fresh.with_mut([&](auto run) noexcept {
+            auto unique = ::fixy::mint_strided_view_mut(std::move(run), shape.view(), steps.view(), layout.offset)
+                              .expect("the layout passes the test of the mint");
+            ::fixy::Index<kRank> const cut = ::fixy::Index<kRank>::check(axis).expect("the axis is below the rank");
+            return ::fixy::split_at(std::move(unique), cut, offset)
+                .match(
+                    [&](auto parts) noexcept {
+                        auto const& [head, tail] = parts;
+                        ++(head.count() == 0 || tail.count() == 0 ? outcomes.other : outcomes.accepted);
+                        return fits && same_sequence(walk_sequence(head.view()), model_sequence(low))
+                            && same_sequence(walk_sequence(tail.view()), model_sequence(high));
+                    },
+                    [&] noexcept {
+                        ++outcomes.refused;
+                        return !fits;
+                    });
+        });
+        return is_agreed;
+    });
+    pass(test, "  split_agrees_with_model: {} splits, {} with an empty part, {} refusals\n", outcomes.accepted,
+         outcomes.other, outcomes.refused);
+    CRUCIBLE_TEST_ASSERT(test, outcomes.accepted >= kOutcomeFloor && outcomes.refused >= kOutcomeFloor
+                                   && outcomes.other >= kOutcomeFloor);
+}
+
 }  // namespace
 
 int main() {
@@ -1204,6 +1344,8 @@ int main() {
     unique_door_cases(test);
     unique_view_writes(test);
     erased_writer_writes(test);
+    split_parts_write_their_positions(test);
+    split_at_the_ends(test);
     old_name_of_a_unique_view(test);
     expect_dies(test, read_past_the_end,
                 ::fixy::TextView{"a read through the end cursor of a loop over the indexes of a strided view"});
@@ -1216,6 +1358,7 @@ int main() {
     broadcast_agrees_with_model(test);
     reshape_agrees_with_oracle(test);
     unique_door_agrees_with_model(test);
+    split_agrees_with_model(test);
     pass(test, "test_strided_view: all tests passed\n");
     return 0;
 }

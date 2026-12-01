@@ -106,6 +106,12 @@
 //                       fixed kernel ABI that cannot name the brand of a
 //                       frame.  The door consumes unique, so the erased view
 //                       stays the one writer
+//   split_at(std::move(unique), axis, offset)
+//                       the unique views of the positions [0, offset) and
+//                       [offset, size) of one axis of a static rank, with
+//                       the brand of unique, or no value past the size.  The
+//                       door consumes unique, so the two parts are the
+//                       writers of its elements, and they share none
 //
 // Walk
 //   walk(body, views...)
@@ -501,11 +507,12 @@ inline constexpr std::size_t minted_rank = SizesExtent != dynamic_extent ? Sizes
 //   A view and a unique view of raw parts check nothing, so their
 //   constructors from parts are private.  The friends that make a view are
 //   the two mints below, which check the parts, detail::erased_view_mut_, the
-//   body of erase_brand, which takes the parts of a unique view, and the
-//   views themselves, whose operations keep
-//   the invariant.  A reader of the parts of a view makes no view.  The
-//   friends are declared here, with the mints, so no header outside this one
-//   names them.
+//   body of erase_brand, which takes the parts of a unique view,
+//   detail::split_view_mut_, the body of split_at, which cuts the parts of a
+//   unique view, and the views themselves, whose operations keep the
+//   invariant.  A reader of the parts of a view makes no view.  The friends
+//   are declared here, with the mints, so no header outside this one names
+//   them.
 template <class T, std::size_t RunExtent, class S, std::size_t SizesExtent, class D, std::size_t StridesExtent>
     requires CanMintStridedView<S, SizesExtent, D, StridesExtent>
 [[nodiscard]] constexpr Option<StridedView<T, detail::minted_rank<SizesExtent, StridesExtent>>>
@@ -519,12 +526,24 @@ template <class T, class Brand, std::size_t RunExtent, class S, std::size_t Size
 mint_strided_view_mut(ViewMut<T, Brand, RunExtent> run, View<S, SizesExtent> sizes, View<D, StridesExtent> strides,
                       std::size_t offset) noexcept;
 
+// The split of a unique view on one axis (the definition below).
+template <class T, std::size_t Rank, ::foundation::brand::IsBrand Brand>
+    requires(Rank != dynamic_rank && Rank > 0)
+[[nodiscard]] constexpr Option<Record<StridedViewMut<T, Rank, Brand>, StridedViewMut<T, Rank, Brand>>>
+split_at(StridedViewMut<T, Rank, Brand>&& whole, detail::strided_axis_t<Rank> axis, std::size_t offset) noexcept;
+
 namespace detail {
 
 // The unique view of the same elements on DefaultBrand: the body of
 // erase_brand below, which is its one caller (the definition below).
 template <class T, std::size_t Rank, class Brand>
 [[nodiscard]] constexpr auto erased_view_mut_(StridedViewMut<T, Rank, Brand>&& view) noexcept;
+
+// The two parts of a unique view on one axis, or no value past the size: the
+// body of split_at below, which is its one caller (the definition below).
+template <class T, std::size_t Rank, class Brand>
+[[nodiscard]] constexpr auto split_view_mut_(StridedViewMut<T, Rank, Brand>&& whole, strided_axis_t<Rank> axis,
+                                             std::size_t offset) noexcept;
 
 }  // namespace detail
 
@@ -1097,11 +1116,42 @@ class [[nodiscard]][[= ::foundation::transfer::refers_unique{^^T}]] StridedViewM
     friend constexpr StridedView<U, OtherRank>
     detail::writable_view_of_(StridedViewMut<U, OtherRank, OtherBrand>& view) noexcept;
 
+    template <class U, std::size_t OtherRank, class OtherBrand>
+    friend constexpr auto detail::split_view_mut_(StridedViewMut<U, OtherRank, OtherBrand>&& whole,
+                                                  detail::strided_axis_t<OtherRank> axis, std::size_t offset) noexcept;
+
     // The unique view of view, with no check (the doors of the parts).  The
     // mint proves that no two indexes of view name one element and that the
     // run of view belongs to the frame of Brand.  erase_brand takes the parts
-    // of a unique view, so its result keeps that proof of the elements.
+    // of a unique view, and split_at cuts them, so each result keeps that
+    // proof of the elements.
     constexpr explicit StridedViewMut(StridedView<T, Rank> view) noexcept : view_{view} {}
+
+    // The unique views of the positions [0, offset) and [offset, size) of
+    // the axis of view, for an offset at most the size of the axis: the body
+    // of split_at.  The indexes of a part are indexes of view, so no two of
+    // them name one element, and the two parts hold different indexes, so they
+    // share no element.  A part names an element only when it holds a
+    // position and view names one, so no address past the run is made.  The
+    // return type is deduced, so the Record is named only where this class is
+    // complete.  O(rank).
+    [[nodiscard]] static constexpr auto split_parts_(StridedView<T, Rank> const& view, Axis axis,
+                                                     std::size_t offset) noexcept {
+        std::size_t const number = StridedView<T, Rank>::axis_number_(axis);
+        std::size_t const size = view.lanes_.sizes[number];
+        bool const is_empty = view.has_no_element_();
+        detail::StridedLanes<Rank> head = view.lanes_;
+        head.sizes[number] = offset;
+        detail::StridedLanes<Rank> tail = view.lanes_;
+        tail.sizes[number] = size - offset;
+        detail::StridedContents const head_contents =
+            is_empty || offset == 0 ? detail::StridedContents::Empty : detail::StridedContents::Filled;
+        detail::StridedContents const tail_contents =
+            is_empty || offset == size ? detail::StridedContents::Empty : detail::StridedContents::Filled;
+        return Record<StridedViewMut, StridedViewMut>{
+            StridedViewMut{view.template rebuilt_<T, Rank>(head, 0, head_contents)},
+            StridedViewMut{view.template rebuilt_<T, Rank>(tail, offset * view.lanes_.strides[number], tail_contents)}};
+    }
 
     // The plain view, which this view gives up.
     [[nodiscard]] constexpr StridedView<T, Rank> take_view_() noexcept {
@@ -1235,6 +1285,50 @@ void erase_brand(StridedViewMut<T, Rank, Brand>& view) =
 template <class T, std::size_t Rank, ::foundation::brand::IsFreshBrand Brand>
 void erase_brand(StridedViewMut<T, Rank, Brand> const& view) =
     delete("a const StridedViewMut writes nothing, so it gives no writer to erase_brand");
+
+// ── The split ───────────────────────────────────────────────────────────
+
+// The unique views of the positions [0, offset) and [offset, size) of the
+// axis of whole, by the split, or no value when the offset is past the size
+// of the axis.  Each part keeps the other axes of whole, its strides and its
+// brand.  The door consumes whole, as the split of a ViewMut does, so the two
+// parts are the writers of its elements, and no two indexes of the parts name
+// one element.  A part of no position names no element, so a split at 0 or
+// at the size gives one empty part.  The axis has a static rank, so an axis
+// past the rank does not compile.  O(rank).
+namespace detail {
+
+template <class T, std::size_t Rank, class Brand>
+constexpr auto split_view_mut_(StridedViewMut<T, Rank, Brand>&& whole, strided_axis_t<Rank> axis,
+                               std::size_t offset) noexcept {
+    using Parts = Record<StridedViewMut<T, Rank, Brand>, StridedViewMut<T, Rank, Brand>>;
+    StridedView<T, Rank> const view = whole.take_view_();
+    if (offset > view.size(axis)) [[unlikely]] {
+        return Option<Parts>{none};
+    }
+    return Option<Parts>::some(StridedViewMut<T, Rank, Brand>::split_parts_(view, axis, offset));
+}
+
+}  // namespace detail
+
+template <class T, std::size_t Rank, ::foundation::brand::IsBrand Brand>
+    requires(Rank != dynamic_rank && Rank > 0)
+[[nodiscard]] constexpr Option<Record<StridedViewMut<T, Rank, Brand>, StridedViewMut<T, Rank, Brand>>>
+split_at(StridedViewMut<T, Rank, Brand>&& whole, detail::strided_axis_t<Rank> axis, std::size_t offset) noexcept {
+    return detail::split_view_mut_(std::move(whole), axis, offset);
+}
+
+// A named unique view stays with the caller, so the parts of its split would
+// be second writers of its elements.  A const unique view writes nothing, so
+// it gives no writer of a part.
+template <class T, std::size_t Rank, ::foundation::brand::IsBrand Brand>
+    requires(Rank != dynamic_rank && Rank > 0)
+void split_at(StridedViewMut<T, Rank, Brand>&, detail::strided_axis_t<Rank>,
+              std::size_t) = delete("a split takes the StridedViewMut by move: pass std::move(view)");
+template <class T, std::size_t Rank, ::foundation::brand::IsBrand Brand>
+    requires(Rank != dynamic_rank && Rank > 0)
+void split_at(StridedViewMut<T, Rank, Brand> const&, detail::strided_axis_t<Rank>,
+              std::size_t) = delete("a const StridedViewMut writes nothing, so it gives no writer of a part");
 
 // ── The walk ────────────────────────────────────────────────────────────
 

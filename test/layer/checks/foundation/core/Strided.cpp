@@ -213,6 +213,61 @@ static_assert(scope_sum() == 66);
 }
 static_assert(erased_scope_sum() == 78);
 
+// split_at takes a unique view of a static rank by move, and it gives two
+// unique views of its rank and brand.  The fixtures
+// neg_core_strided_split_named and neg_core_strided_split_const hold the
+// refusal of a named and of a const unique view, with the reason of each.
+using SplitParts = decltype(::foundation::core::split_at(std::declval<StridedViewMut<int, 2, CheckBrand>&&>(),
+                                                         index<0>(), std::size_t{1}));
+static_assert(
+    std::is_same_v<SplitParts, Option<Record<StridedViewMut<int, 2, CheckBrand>, StridedViewMut<int, 2, CheckBrand>>>>);
+
+// A split of the rows of the same matrix: the head adds 100 to row 0, and
+// the tail adds 1000 to rows 1 and 2.  A walk of each part reads its writes,
+// and the two parts hold each element one time.
+[[nodiscard]] consteval int split_sum() noexcept {
+    auto values = mint_keyed(fixed_array_owner<int, 12>, FixedArray<int, 12>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11});
+    FixedArray<std::size_t, 2> const sizes{3, 4};
+    FixedArray<std::size_t, 2> const strides{4, 1};
+    return values.with_mut([&sizes, &strides](auto run) noexcept {
+        auto unique = mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0).expect("the matrix fits");
+        auto [head, tail] = split_at(std::move(unique), index<0>(), 1).expect("one row fits");
+        int total = 0;
+        auto const add = [&total](int amount) noexcept {
+            return [&total, amount](int& element) noexcept {
+                element += amount;
+                total += element;
+            };
+        };
+        if (walk(add(100), head).is_err() || walk(add(1000), tail).is_err()) return -1;
+        return head.count() == 4 && tail.count() == 8 ? total : -1;
+    });
+}
+static_assert(split_sum() == 66 + 4 * 100 + 8 * 1000);
+
+// The counts of the two parts of a split of the columns of the matrix at
+// offset, as 100 * low + high, or 999 for no value.
+[[nodiscard]] consteval std::size_t split_count(std::size_t offset) noexcept {
+    auto values = mint_keyed(fixed_array_owner<int, 12>);
+    FixedArray<std::size_t, 2> const sizes{3, 4};
+    FixedArray<std::size_t, 2> const strides{4, 1};
+    return values.with_mut([&sizes, &strides, offset](auto run) noexcept {
+        auto unique = mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0).expect("the matrix fits");
+        return split_at(std::move(unique), index<1>(), offset)
+            .match(
+                [](auto parts) noexcept {
+                    auto const& [low, high] = parts;
+                    return low.count() * 100 + high.count();
+                },
+                [] noexcept { return std::size_t{999}; });
+    });
+}
+
+// A split at the size of the axis gives an empty tail, and a split past it
+// gives no value.
+[[nodiscard]] consteval bool splits_at_the_ends() noexcept { return split_count(4) == 1200 && split_count(5) == 999; }
+static_assert(splits_at_the_ends());
+
 // A strided view refers to its elements (the transfer).  A walk writes each
 // element through a const view of int, so a const view of
 // elements that are not const is no shared read.  A view of const elements

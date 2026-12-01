@@ -6798,6 +6798,14 @@ foundation_neg_compile_test(neg_core_strided_erase_brand_named
 foundation_neg_compile_test(neg_core_strided_erase_brand_const
   "use of deleted function .void foundation::core::erase_brand\\(const StridedViewMut<T, Rank, Brand>&\\)"
   "a const StridedViewMut writes nothing, so it gives no writer to erase_brand")
+# split_at consumes the one writer of a unique view, so it refuses a named
+# and a const unique view.
+foundation_neg_compile_test(neg_core_strided_split_named
+  "use of deleted function .void foundation::core::split_at\\(StridedViewMut<T, Rank, Brand>&,"
+  "a split takes the StridedViewMut by move: pass std::move\\(view\\)")
+foundation_neg_compile_test(neg_core_strided_split_const
+  "use of deleted function .void foundation::core::split_at\\(const StridedViewMut<T, Rank, Brand>&,"
+  "a const StridedViewMut writes nothing, so it gives no writer of a part")
 # erase_brand of a ViewMut consumes the one writer of the run too, so it
 # refuses a named and a const ViewMut.  The erased view takes no brand back,
 # so it enters no door that names the brand of another run.
