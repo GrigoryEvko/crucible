@@ -578,10 +578,10 @@ namespace detail {
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
-// The tree sums of the segments into the count sums from out.  The kernel of
-// sum_segments_by_tree on a raw run, which a parallel form calls for the run of
-// a shard of its region.  The raw run stays until a region has a frame door
-// that gives a ViewMut.
+// The tree sums of the segments into the count sums from out: the loop of
+// sum_segments_by_tree, its one caller.  The loop takes the run of the sums
+// with no brand, so the ViewMut of each brand, such as the ViewMut of each
+// shard of a parallel form, shares one instance of the loop.
 template <class T>
 [[nodiscard]] Result<Unit, SegmentError> sum_segments_by_tree_(View<T const> elements, View<std::size_t const> offsets,
                                                                T* out, std::size_t count) noexcept {
@@ -676,9 +676,10 @@ constexpr void check_grain_range_(std::size_t count, std::size_t first_grain, st
 }
 
 // The tree of each grain of the range with the combine of the caller into the
-// partials partials from out.  The kernel of reduce_grains_by_tree on a raw run,
-// which a parallel form calls for the run of a shard of its region.  The raw
-// run stays until a region has a frame door that gives a ViewMut.
+// partials partials from out: the loop of reduce_grains_by_tree, its one
+// caller.  The loop takes the run of the partials with no brand, so the
+// ViewMut of each brand, such as the ViewMut of each shard of a parallel form,
+// shares one instance of the loop.
 template <std::size_t Grain, class T, class Combine>
 constexpr void reduce_grains_by_tree_(View<T const> elements, std::size_t first_grain, T* out, std::size_t partials,
                                       Combine& combine) noexcept {
@@ -695,7 +696,8 @@ constexpr void reduce_grains_by_tree_(View<T const> elements, std::size_t first_
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 // The tree sum of each grain of the range into the partials partials from
-// out: the kernel of sum_grains_by_tree on a raw run, as reduce_grains_by_tree_ is.
+// out: the loop of sum_grains_by_tree, its one caller, as
+// reduce_grains_by_tree_ is the loop of reduce_grains_by_tree.
 template <std::size_t Grain, class T>
 void sum_grains_by_tree_(View<T const> elements, std::size_t first_grain, T* out, std::size_t partials) noexcept {
     std::size_t const count = elements.size();

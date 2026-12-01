@@ -100,10 +100,9 @@
 //   ends the process.  The sums of segments wrap the run of the ViewMut of the
 //   sums in a region of their own, one slot for each segment, and need no
 //   scratch.  Only a form with the allocation capability allocates.  A shard
-//   of a region writes its slots through the ViewMut that the runner of
-//   mint_parallel_for lends it, with the detail kernels of Reduce.h and
-//   Scan.h, which take the first element of the run.  The place of the shard
-//   gives the position of its first slot in the region.
+//   of a region gives the ViewMut that the runner of mint_parallel_for lends it
+//   to the public grain door of Reduce.h or Scan.h, or to sum_segments_by_tree.
+//   The place of the shard gives the position of its first slot in the region.
 //
 // Target
 //   The sum forms call the SIMD kernels of foundation/core, so they are in
@@ -181,13 +180,6 @@ namespace eff = ::foundation::effects;
 // threads of mint_parallel_for need.
 template <typename Ctx>
 concept CtxFitsParallelTree = eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>;
-
-// The first element of the ViewMut of a shard, for the detail kernels of
-// Reduce.h and Scan.h, which write a run from its first element.
-template <typename Run>
-[[nodiscard]] auto first_of_run_(Run const& run) noexcept {
-    return first_of_(::foundation::core::detail::BaseLayerRead{}, run);
-}
 
 // An input of a scan or of a segmented sum (the input of a scan): a View, or a
 // ViewMut through a const reference, of the elements T, with or without a
@@ -300,8 +292,7 @@ sum_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::View<T const> elemen
         ctx, detail::budget_of_<T>(elements.size(), partials.size()), std::move(partials), spawn::reads(elements),
         [](auto shard, auto place, auto run) noexcept {
             if (shard.size() == 0) return;
-            ::foundation::core::detail::sum_grains_by_tree_<parallel_tree_grain>(
-                run, place.first(), detail::first_of_run_(shard), shard.size());
+            ::foundation::core::sum_grains_by_tree<parallel_tree_grain>(run, place.first(), std::move(shard));
         });
     T const sum = ::foundation::core::sum_by_tree(::fixy::mint_borrowed(whole));
     return TreeSumParts<T, Whole, Brand>{sum, std::move(whole)};
@@ -328,8 +319,8 @@ reduce_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::View<T const> ele
         ctx, detail::budget_of_<T>(elements.size(), partials.size()), std::move(partials), spawn::reads(elements),
         [combine](auto shard, auto place, auto run) noexcept {
             if (shard.size() == 0) return;
-            ::foundation::core::detail::reduce_grains_by_tree_<parallel_tree_grain>(
-                run, place.first(), detail::first_of_run_(shard), shard.size(), combine);
+            ::foundation::core::reduce_grains_by_tree<parallel_tree_grain>(run, place.first(), std::move(shard),
+                                                                           combine);
         });
     auto value = ::foundation::core::reduce_by_tree(::fixy::mint_borrowed(whole), combine);
     return TreeReduceParts<T, Whole, Brand>{std::move(value), std::move(whole)};
@@ -372,14 +363,14 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
     auto summed = spawn::mint_parallel_for<Coupling, Shards>(
         ctx, budget, std::move(carries), spawn::reads(in), [](auto shard, auto place, auto run) noexcept {
             if (shard.size() == 0) return;
-            ::foundation::core::detail::sum_grains_by_tree_<parallel_tree_grain>(
-                run, place.first(), detail::first_of_run_(shard), shard.size());
+            ::foundation::core::sum_grains_by_tree<parallel_tree_grain>(run, place.first(), std::move(shard));
         });
+    // The exclusive scan of the slots in place: the input is the run of the
+    // output, which each scan permits.
     auto scanned = ::fixy::with_mut(std::move(summed), [](auto slots) noexcept {
-        T* const first = detail::first_of_run_(slots);
-        ::foundation::core::detail::sum_scan_lanes_<::foundation::core::ScanKind::Exclusive, T,
-                                                    ::foundation::simd::native_lanes<T>>(
-            first, first, slots.size(), static_cast<T const*>(nullptr));
+        ::foundation::core::View<T const> const sums{slots.view()};
+        static_cast<void>(::foundation::core::scan_exclusive_sums(sums, std::move(slots))
+                              .expect("the slots are the input of their own scan"));
     });
     // The parts of out are a region of Shards elements, so the split of the
     // door gives shard s the part s and no other.  The carries stay in the
@@ -403,7 +394,8 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
                     [kind, grains](auto shard, auto place, auto run_in, auto all_carries) noexcept {
                         std::size_t const index = place.index().raw();
                         CRUCIBLE_FATAL_INVARIANT(shard.size() == 1);
-                        auto own = detail::first_of_run_(shard)->take();
+                        auto part = shard.get_mut(0).expect("the shard holds one part");
+                        auto own = part->take();
                         std::size_t const first = ::fixy::detail::shard_start(grains, Shards, index);
                         std::size_t const count = ::fixy::detail::shard_start(grains, Shards, index + 1) - first;
                         if (count == 0) return;
@@ -535,8 +527,7 @@ sum_segments_by_tree_in_parallel(Ctx const& ctx, In const& input, ::foundation::
                     ::foundation::core::View<std::size_t const> const own_offsets =
                         all_offsets.window(place.first(), shard.size() + 1)
                             .expect("the offsets of a shard fit the checked offsets");
-                    static_cast<void>(::foundation::core::detail::sum_segments_by_tree_(
-                                          run, own_offsets, detail::first_of_run_(shard), shard.size())
+                    static_cast<void>(::foundation::core::sum_segments_by_tree(run, own_offsets, std::move(shard))
                                           .expect("a window of checked offsets passes the check"));
                 });
         }));
