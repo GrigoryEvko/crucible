@@ -1279,6 +1279,14 @@ foundation_neg_compile_test(neg_with_write_view_named_token
 foundation_neg_compile_test(neg_with_write_view_row_not_admitted
   "no matching function for call to .with_write_view"
   "satisfaction of .CtxAdmitsPermission<Tag, Ctx>.")
+# A body that holds a linear value by value, and a body that stores a borrow
+# outside the call, bind to the deleted twins of the door.
+foundation_neg_compile_test(neg_with_write_view_body_holds_a_linear_value
+  "use of deleted function .void foundation::permissions::with_write_view\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_with_write_view_body_stores_a_borrow
+  "use of deleted function .void foundation::permissions::with_write_view\\("
+  "a body of a frame door stores no borrow outside the frame")
 
 # ── The lift from a marker to its effect row ─────────────────────────
 foundation_test(test_lift)

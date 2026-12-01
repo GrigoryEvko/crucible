@@ -54,6 +54,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Record.h>
 #include <foundation/diag/RowHash.h>
@@ -340,23 +341,34 @@ using fork_result_t = typename detail::fork_result_<Ctx, Parent, Brand, ChildPac
 // tag, as each mint of the tag asks.
 //
 // A body that gives nothing gets the token back alone.  A body that gives a
-// value gets a Record of the value and the token (the value of a body).
+// value gets a Record of the value and the token (the value of a body).  The
+// body holds no linear value by value, and it stores no borrow outside the
+// call (FrameGates of foundation/core/DoorGates.h).
 template <typename Ctx, typename Tag, typename Brand, typename Body>
     requires ::foundation::effects::IsExecCtx<Ctx> && CtxAdmitsPermission<Tag, Ctx>
           && detail::PermissionForkBody<Body, Tag, Brand, Ctx>
-          && detail::LentValue<detail::lent_result_t<Body, Tag, Brand, Ctx>>
-          && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+          && detail::LentValue<detail::lent_result_t<Body, Tag, Brand, Ctx>> && ::foundation::core::FrameGates<Body>
 [[nodiscard]] constexpr auto with_write_view(Ctx const& ctx, Permission<Tag, Brand>&& token, Body&& body) noexcept {
     return detail::write_view_door::lend(ctx, std::move(token), body);
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <typename Ctx, typename Tag, typename Brand, typename Body>
     requires ::foundation::effects::IsExecCtx<Ctx> && CtxAdmitsPermission<Tag, Ctx>
-              && detail::PermissionForkBody<Body, Tag, Brand, Ctx> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+              && detail::PermissionForkBody<Body, Tag, Brand, Ctx> && ::foundation::core::LinearBody<Body>
 void with_write_view(Ctx const& ctx, Permission<Tag, Brand>&& token,
                      Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A body that stores a borrow outside the call binds to this overload, so the
+// refusal gives its reason (StoringBody of foundation/core/DoorGates.h).  A
+// Ref of the view in an object of the caller would name the frame of the
+// door after the door returns.
+template <typename Ctx, typename Tag, typename Brand, typename Body>
+    requires ::foundation::core::StoringBody<Body> && ::foundation::effects::IsExecCtx<Ctx>
+              && CtxAdmitsPermission<Tag, Ctx> && detail::PermissionForkBody<Body, Tag, Brand, Ctx>
+void with_write_view(Ctx const& ctx, Permission<Tag, Brand>&& token,
+                     Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A named token stays with the caller while the body runs, so the body
 // could move it or end it through a capture.  The deleted twin refuses a
