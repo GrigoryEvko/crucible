@@ -85,7 +85,7 @@ Verdict
       finding cannot stay when a finding of a different kind or of a
       different directory goes.
     * A directory that the ledger does not hold and that has a finding is an
-      error: a new directory has no finding (CLAUDE.md section XXII).
+      error: a new directory has no finding (misc/GUIDE.md section XXII).
     * A count less than its ledger count gives no finding, because a ledger
       fails only on a growth (the policies of assay.core.ledger).  The landing
       gate writes the lower count (the reduce of assay.loop.gate).
@@ -115,7 +115,7 @@ Write the ledger
       finding to a different directory.  Give the reason in the commit.
     * --admit writes a count of opted-out, of region or of a kind of a probe
       more than its row, and no other count.  Use it only for a region of a
-      reason class of CLAUDE.md section XXII, or for the probe of a fixture.
+      reason class of misc/GUIDE.md section XXII, or for the probe of a fixture.
       Such a region must cover more, or it is a new region.  Give the reason
       of the region, with its class, in the message of the commit.
     * --reason TEXT gives the reason cell of each new row.
@@ -398,14 +398,14 @@ def evaluate(
             message = (
                 f"{directory} has {measured} findings in opt-out regions with the reason {reason!r}, and the ledger "
                 f"admits {admitted}.  A region can only shrink.  List them with {listing}, and move the code out of "
-                f"the region.  If the reason class of the region (CLAUDE.md section XXII) makes the code necessary, "
+                f"the region.  If the reason class of the region (misc/GUIDE.md section XXII) makes the code necessary, "
                 f"write the ledger with `{command} --admit` and give the reason in the commit"
             )
         elif kind == REGION:
             message = (
                 f"{directory} has {measured} opt-out regions with the reason {reason!r}, and the ledger admits "
                 f"{admitted}.  The number of regions can only fall: use a type of fixy or foundation, and remove the "
-                f"region.  If the reason class of the region (CLAUDE.md section XXII) makes the region necessary, "
+                f"region.  If the reason class of the region (misc/GUIDE.md section XXII) makes the region necessary, "
                 f"write the ledger with `{command} --admit` and give the reason in the commit"
             )
         elif kind in fixtures.PROBE_KINDS:
@@ -418,7 +418,7 @@ def evaluate(
         elif directory not in held:
             message = (
                 f"{directory} has {measured} findings of the kind {kind}, and the ledger holds no row of the "
-                f"directory.  A new directory has no finding (CLAUDE.md section XXII).  List them with {listing}, and "
+                f"directory.  A new directory has no finding (misc/GUIDE.md section XXII).  List them with {listing}, and "
                 f"use a type of fixy or foundation.  If the change moves code to this directory, write the ledger "
                 f"with `{command} --raise`, and give the reason in the commit"
             )

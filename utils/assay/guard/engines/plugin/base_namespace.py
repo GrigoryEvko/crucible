@@ -60,7 +60,7 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
                 RULE,
                 f"{MESSAGES.get(item.kind, item.kind)} ({item.entity}).  Declare the entity in a namespace of this "
                 f"file, extend a function of the base through an overload beside your own type, or move the "
-                f"directive into a function body (CLAUDE.md section XXII)",
+                f"directive into a function body (misc/GUIDE.md section XXII)",
                 item.kind,
                 item.entity,
             )

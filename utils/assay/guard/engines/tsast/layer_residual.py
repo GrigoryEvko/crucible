@@ -194,7 +194,7 @@ def include_findings(
                     RULE,
                     f"the include of {spelled} names {name}, which is above the project root of the file in each "
                     f"preprocessor arm.  A base file includes only its own root and the roots below it, in the "
-                    f"sequence foundation, fixy, crucible (CLAUDE.md section XXII).  Move the file up, or move the "
+                    f"sequence foundation, fixy, crucible (misc/GUIDE.md section XXII).  Move the file up, or move the "
                     f"code that it uses down",
                     INCLUDE_KIND,
                     spelled,

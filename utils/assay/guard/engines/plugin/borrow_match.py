@@ -53,7 +53,7 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
                 f"an arm of a borrow match, or the body of a loop over a sum, writes the sum that it reads "
                 f"({item.entity}).  Match the rvalue, std::move(sum).match(...), or change the sum after the match "
                 f"or the loop: the write ends or changes the payload while the arm holds a reference into it "
-                f"(CLAUDE.md section XXII)",
+                f"(misc/GUIDE.md section XXII)",
                 item.kind,
                 item.entity,
             )

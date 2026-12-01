@@ -2,7 +2,7 @@
 
 Rule
     A door row of utils/rule-table.txt names the one file of the source root
-    that can include a system header (CLAUDE.md section XXII, R4).  The
+    that can include a system header (misc/GUIDE.md section XXII, R4).  The
     quarantine plugin gives two kinds (utils/tools/quarantine/include.cpp,
     the door units):
       * header-door: an include of a door header by its owner, when the owner

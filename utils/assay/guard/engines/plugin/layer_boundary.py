@@ -44,7 +44,7 @@ from assay.readers import sections as plugin_sections
 RULE = "layer-boundary"
 ACTION = (
     "A base file names only its own project root and the roots below it, in the sequence foundation, fixy, "
-    "crucible.  Move the code to its layer, or move the declaration that it names down (CLAUDE.md section XXII)"
+    "crucible.  Move the code to its layer, or move the declaration that it names down (misc/GUIDE.md section XXII)"
 )
 
 

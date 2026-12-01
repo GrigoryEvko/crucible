@@ -46,7 +46,7 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
                 RULE,
                 f"a call of the hook `{item.entity}` of a structured binding.  Write a structured binding of the "
                 f"product: a direct call is a second form of the access to a part, and a call on an rvalue moves one "
-                f"part out and drops the other parts (CLAUDE.md section XXII)",
+                f"part out and drops the other parts (misc/GUIDE.md section XXII)",
                 item.kind,
                 item.entity,
             )

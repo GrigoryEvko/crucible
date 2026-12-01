@@ -63,7 +63,7 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
                 item.file,
                 item.line,
                 RULE,
-                f"the fresh brand of {item.entity} {action} (CLAUDE.md section XXII)",
+                f"the fresh brand of {item.entity} {action} (misc/GUIDE.md section XXII)",
                 item.kind,
                 item.entity,
             )
