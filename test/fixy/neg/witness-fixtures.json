@@ -327,19 +327,14 @@
       "constructor": "(?<!~)\\bSpscHeldSplit\\("
     },
     {
-      "name": "neg_witness_concurrent_spscsplit_consumer_token_direct_construction",
+      "name": "neg_witness_concurrent_spscsidetoken_direct_construction",
       "reason": "is private within this context",
-      "constructor": "(?<!~)\\bconsumer_token\\("
+      "constructor": "(?<!~)\\bSpscSideToken\\("
     },
     {
       "name": "neg_witness_concurrent_spscsplit_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSpscSplit\\("
-    },
-    {
-      "name": "neg_witness_concurrent_spscsplit_producer_token_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bproducer_token\\("
     },
     {
       "name": "neg_witness_concurrent_stage_direct_construction",
@@ -3185,11 +3180,7 @@
       "header": "fixy/concurrent/SpscEnds.h"
     },
     {
-      "type": "fixy::concurrent::SpscSplit<fixy::concurrent::spsc_ends_witness::WitnessOwner, fixy::concurrent::spsc_ends_witness::WitnessBrand>::producer_token",
-      "header": "fixy/concurrent/SpscEnds.h"
-    },
-    {
-      "type": "fixy::concurrent::SpscSplit<fixy::concurrent::spsc_ends_witness::WitnessOwner, fixy::concurrent::spsc_ends_witness::WitnessBrand>::consumer_token",
+      "type": "fixy::concurrent::SpscSideToken<fixy::concurrent::spsc_ends_witness::WitnessOwner, fixy::concurrent::spsc_ends_witness::WitnessBrand, fixy::concurrent::SpscSide::producer>",
       "header": "fixy/concurrent/SpscEnds.h"
     },
     {
