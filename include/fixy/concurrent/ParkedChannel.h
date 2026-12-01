@@ -630,7 +630,10 @@ public:
         }
 
         // As receive_waiting, but the wait ends at deadline with
-        // NoItem::Empty.  A deadline needs the park, so Policy parks.
+        // NoItem::Empty.  A deadline needs the park, so Policy parks.  The
+        // condition holds only after a receive that gives an item or the end,
+        // and it stores that receive in got.  So a wait that passed its
+        // deadline left got with no receive, and got alone tells the result.
         template <WaitPolicy Policy, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park)
                   && ::fixy::futex::CtxMayUseFutex<Ctx> && pops_with<Ctx>
@@ -639,13 +642,10 @@ public:
             static constexpr ::foundation::core::Site here{__FILE__, __LINE__, __PRETTY_FUNCTION__};
             this->require_live(::foundation::core::OracleKind::parked_end_used_after_consume, here);
             ::foundation::core::Option<::foundation::core::Result<value_type, NoItem>> got{::foundation::core::none};
-            EventWaitEnd const end = wait_for<Policy>(
-                ctx, channel_->items_, [this, &ctx, &got]() noexcept { return has_received_(ctx, got); }, deadline);
-            if (end == EventWaitEnd::deadline_passed || got.is_none()) {
-                return ::foundation::core::err(NoItem::Empty);
-            }
+            static_cast<void>(wait_for<Policy>(
+                ctx, channel_->items_, [this, &ctx, &got]() noexcept { return has_received_(ctx, got); }, deadline));
             ::foundation::core::Result<value_type, NoItem> received =
-                std::move(got).expect("the test above found a receive");
+                std::move(got).value_or(::foundation::core::err(NoItem::Empty));
             if (received.is_ok()) notify_room_of_item_(ctx);
             return received;
         }
@@ -768,14 +768,17 @@ public:
 
         // The wait of receive_waiting, after a first receive that found no
         // item.  The call is out of line, so a receive that finds an item at
-        // once holds no code of the wait.
+        // once holds no code of the wait.  The wait ends after a receive that
+        // gives an item or the end, and got holds that receive.  A got with
+        // no receive gives NoItem::Empty, the answer of a receive that found
+        // no item.
         template <WaitPolicy Policy, class Ctx>
         [[nodiscard]] CRUCIBLE_COLD ::foundation::core::Result<value_type, NoItem>
         receive_after_wait_(Ctx const& ctx) noexcept {
             ::foundation::core::Option<::foundation::core::Result<value_type, NoItem>> got{::foundation::core::none};
             wait_for<Policy>(ctx, channel_->items_, [this, &ctx, &got]() noexcept { return has_received_(ctx, got); });
             ::foundation::core::Result<value_type, NoItem> received =
-                std::move(got).expect("the wait ends after a receive that gives an item or the end");
+                std::move(got).value_or(::foundation::core::err(NoItem::Empty));
             if (received.is_ok()) notify_room_of_item_(ctx);
             return received;
         }

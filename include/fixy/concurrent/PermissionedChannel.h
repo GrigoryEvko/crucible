@@ -1014,7 +1014,9 @@ public:
         // and after their close then loses no wake.  The gate of the policy
         // refuses a policy that parks to a context of the hot path, because
         // that context owns no Block.  A merge gives the tag of Nondet after
-        // events, as its pops do.
+        // events, as its pops do.  The wait ends after a receive that gives an
+        // item or the end, and got holds that receive.  A got with no receive
+        // gives NoItem::Empty, the answer of a receive that found no item.
         template <WaitPolicy Policy, class Ctx, typename... PopTag>
             requires CtxFitsWaitPolicy<Ctx, Policy>
                   && (sizeof...(PopTag) == (Form == ChannelForm::merge ? std::size_t{1} : std::size_t{0}))
@@ -1022,7 +1024,7 @@ public:
                                                                             PopTag... tag) noexcept {
             ::foundation::core::Option<::foundation::core::Result<T, NoItem>> got{::foundation::core::none};
             wait_for<Policy>(ctx, events, [this, &got, tag...]() noexcept { return has_received_(got, tag...); });
-            return std::move(got).expect("the wait ends after a receive that gives an item or the end");
+            return std::move(got).value_or(::foundation::core::err(NoItem::Empty));
         }
 
         [[nodiscard]] constexpr ::foundation::ChannelIdentity<PermissionedChannel> channel_identity() const noexcept {
