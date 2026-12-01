@@ -107,10 +107,9 @@
 //     error, and the module of the rule judges it against the ledger.  The
 //     message of an error does not start with "quarantine: ", as the error of
 //     the contract rule does not.  The driver of the negative fixtures then
-//     keeps it, and a regex of a fixture can read it.  A test of a forged
-//     specialization puts it in an opt-out region of the reason class PROBE:,
-//     and the rule quarantine counts the opted-out finding with the reason of
-//     the region.
+//     keeps it, and a regex of a fixture can read it.  A test of this refusal
+//     is a fixture that must not compile.  The rule quarantine counts an
+//     opted-out finding with the reason of its region.
 //
 // Activation
 //     The argument specialization-home=on turns on the rule (plugin.cpp), and
@@ -401,9 +400,7 @@ void report_specialization(const Finding& finding) {
         default:
             return;
     }
-    inform(finding.spelling,
-           "a test of a forged specialization puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> "
-           "region of %<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 
 void register_specialization_home(const char* plugin_name) {
