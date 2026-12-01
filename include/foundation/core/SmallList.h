@@ -76,6 +76,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Grow.h>
 #include <foundation/core/Heap.h>
@@ -329,22 +330,30 @@ public:
     // The frame door of the elements (the frame doors): body gets the View
     // of the const elements, and the list lends them until body returns.  The
     // result of body holds no borrow.  A body that writes the elements takes
-    // with_mut, so no two Views of one list write the same elements.
+    // with_mut, so no two Views of one list write the same elements.  The
+    // body passes the gates of a body (FrameGates of
+    // foundation/core/DoorGates.h).
     template <class Body>
         requires std::is_invocable_v<Body, View<T const>> && HoldsNoBorrow<std::invoke_result_t<Body, View<T const>>>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
+              && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, View<T const>>
         with_view(Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, View<T const>>) {
         [[maybe_unused]] auto const lend = this->state_.lends.lend();
         return static_cast<Body&&>(body)(View<T const>{this->run_key_(), first_(), this->state_.count});
     }
 
-    // A body that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason.
+    // A body that holds a linear value by value binds to the first overload,
+    // and a body that stores a borrow outside the frame to the second, so each
+    // refusal gives its reason (LinearBody and StoringBody of
+    // foundation/core/DoorGates.h).
     template <class Body>
         requires std::is_invocable_v<Body, View<T const>> && HoldsNoBorrow<std::invoke_result_t<Body, View<T const>>>
-                  && (!::foundation::linear::HoldsNoLinearValue<Body>)
+                  && LinearBody<Body>
     void with_view(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires StoringBody<Body> && std::is_invocable_v<Body, View<T const>>
+                  && HoldsNoBorrow<std::invoke_result_t<Body, View<T const>>>
+    void with_view(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The lend of the elements to the free frame door with_mut of
     // foundation/core/Array.h (MovedFrameOwner, the lend count): body gets the

@@ -3,7 +3,8 @@
 // a View.  C++ const does not go through a mutable member, also in a part of
 // the object, so the body keeps the View of the frame there.  The store check
 // of the door (StoresNoBorrowOutside of foundation/core/CaptureStore.h) reads
-// each mutable member of a const object as writable, so it refuses the body.
+// each mutable member of a const object as writable, so the store twin of the
+// door refuses the body with its reason.
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>

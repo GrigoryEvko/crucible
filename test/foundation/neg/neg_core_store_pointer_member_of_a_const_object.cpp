@@ -4,7 +4,8 @@
 // the closure keeps the View of the frame in the holder.  The store check of
 // the door (StoresNoBorrowOutside of foundation/core/CaptureStore.h) reads
 // the target of each pointer to an object that is not const as writable,
-// also in a const object, so it refuses the body.
+// also in a const object, so the store twin of the door refuses the body
+// with its reason.
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>

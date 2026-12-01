@@ -1,8 +1,9 @@
 // The body of the frame door with_view of a SmallList keeps the View of the
 // elements in a variable that it captures by reference.  The View outlives
 // the frame, so a take_last of the list leaves it with a slot past the count
-// (test_core_small_list_poison.cpp).  The store check of the door
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h) refuses the body.
+// (test_core_small_list_poison.cpp).  The store twin of the door
+// (StoringBody of foundation/core/DoorGates.h) refuses the body with its
+// reason.
 
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>

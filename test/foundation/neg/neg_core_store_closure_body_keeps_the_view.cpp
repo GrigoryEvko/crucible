@@ -1,8 +1,9 @@
 // The control of neg_core_store_const_closure_keeps_the_view: the same
 // closure, which captures a variable of the caller by a reference that is not
 // const and keeps the View of the frame in it, is itself the body of the
-// frame door with_view of a SmallList.  The store check of the door
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h) refuses the body.
+// frame door with_view of a SmallList.  The store twin of the door
+// (StoringBody of foundation/core/DoorGates.h) refuses the body with its
+// reason.
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>

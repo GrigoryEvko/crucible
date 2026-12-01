@@ -4,7 +4,8 @@
 // the closure, so the body calls the closure, and the closure keeps the View
 // of the frame in the variable.  The store check of the door
 // (StoresNoBorrowOutside of foundation/core/CaptureStore.h) reads the
-// reference member of the const closure as writable, so it refuses the body.
+// reference member of the const closure as writable, so the store twin of the
+// door refuses the body with its reason.
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
