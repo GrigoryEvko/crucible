@@ -6854,6 +6854,9 @@ foundation_neg_compile_test(neg_core_class_family_role_of_a_base_with_no_family
 foundation_neg_compile_test(neg_core_pointwise_nan_rule_of_bool
   "cannot convert .const bool. to .foundation::core::NanRule. in return"
   "CanonicalNanOp<\\{anonymous\\}::Copy, float>")
+foundation_neg_compile_test(neg_core_pointwise_op_is_linear
+  "use of deleted function .void foundation::core::.*write_pointwise\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 
 # An append into or a view of a temporary list is refused, and a list of a
 # linear element has no clear().
