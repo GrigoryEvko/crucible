@@ -472,22 +472,24 @@ const char* kind_action(Kind kind) {
         case Kind::sealed_include:
         case Kind::sealed_name:
             return "a ledger verdict is a property of one machine, so it must not reach the hashing path.  Move the "
-                   "consumer off the hashing path, or pass the verdict in above it (CLAUDE.md section II, DetSafe)";
+                   "consumer off the hashing path, or pass the verdict in above it (misc/GUIDE.md section II, "
+                   "DetSafe)";
         case Kind::heavy_include:
             return "each translation unit that includes the header pays its cost.  Use a builtin or a lower header, "
-                   "or move the code that needs it to a source file (CLAUDE.md section XV, rule 4)";
+                   "or move the code that needs it to a source file (misc/GUIDE.md section XV, \"Compile time\", "
+                   "rule 4)";
         case Kind::unmeasured_header:
             return "no heavy row and no light row of the rule table gives the cost of the header.  Measure it with "
                    "`python3 utils/bin/loop derive header-costs --measure BUILD_DIR HEADER`";
         case Kind::upward_name:
             return "a base file names only its own root and the roots below it.  Move the code to its layer, or move "
-                   "the declaration that it names down (CLAUDE.md section XXII)";
+                   "the declaration that it names down (misc/GUIDE.md section XXII)";
         case Kind::contract_semantic:
             return "give the target or the source file both items of CRUCIBLE_CONTRACT_IGNORE_OPTIONS of "
-                   "cmake/ContractSemantic.cmake, or neither (CLAUDE.md section XII)";
+                   "cmake/ContractSemantic.cmake, or neither (misc/GUIDE.md section XII)";
         case Kind::fast_math_override:
             return "keep the FP floor of cmake/FpStrict.cmake: remove the option from the optimize attribute or the "
-                   "GCC optimize pragma (CLAUDE.md section V)";
+                   "GCC optimize pragma (misc/GUIDE.md section V)";
         default:
             return "";
     }
@@ -1164,7 +1166,7 @@ void report(bool can_add_dependencies) {
         } else if (is_error && !is_out) {
             error_at(finding.spelling,
                      "quarantine: %s %s; use a type or an entity of fixy or foundation.  A region of %qs is "
-                     "only for a reason class of CLAUDE.md section XXII",
+                     "only for a reason class of misc/GUIDE.md section XXII",
                      kind.c_str(), entity.c_str(), kBeginMacro);
         } else if ((is_out || !is_error) && state.out_dir.empty() && !has_section) {
             // An opted-out finding is no error in each mode, and a unit with
