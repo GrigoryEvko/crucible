@@ -397,11 +397,16 @@ void with_write_view(Ctx const&, Token&&, Body&&) =
 // A body can give a value (the value of a body).  When a body gives one, the
 // fork gives a Record of the value of each body, in child order, and the
 // parent last.
+//
+// The fork owns a copy of each body and calls it with no consume, so each
+// body holds no linear value by value.  Each body stores no borrow outside
+// its call (FrameGates of foundation/core/DoorGates.h).  A deleted twin
+// gives the reason of each refusal.
 template <typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables>
     requires CtxFitsPermissionForkInline<Ctx, Parent, Children...>
           && (detail::each_body_takes_its_child(^^Ctx, ^^Brand, ^^std::tuple<Children...>, ^^std::tuple<Callables...>))
           && (detail::LentValue<detail::lent_result_t<Callables, Children, Brand, Ctx>> && ...)
-          && (::foundation::core::StoresNoBorrowOutside<std::decay_t<Callables>> && ...)
+          && (::foundation::core::FrameGates<std::decay_t<Callables>> && ...)
 [[nodiscard]] constexpr fork_result_t<Ctx, Parent, Brand, detail::fork_pack_<Children...>,
                                       detail::fork_pack_<std::decay_t<Callables>...>>
 mint_permission_fork_inline(Ctx const& ctx, Permission<Parent, Brand>&& parent, Callables&&... callables) noexcept {
@@ -436,6 +441,30 @@ mint_permission_fork_inline(Ctx const& ctx, Permission<Parent, Brand>&& parent, 
         return Result{std::move(value)..., mint_permission_combine_n<Parent>(ctx, std::move(child)...)};
     }
 }
+
+// A fork with a body that holds a linear value by value binds to this
+// overload, so the refusal gives its reason (LinearBody of
+// foundation/core/DoorGates.h).  The body of each child is the test of
+// each_body_takes_its_child, written as a fold of the concept that the test
+// substitutes, as the fork on threads of fixy/concurrent/PermissionFork.h
+// writes it.  The fold reads the bodies only when the counts agree.
+template <typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables>
+    requires(::foundation::core::LinearBody<std::decay_t<Callables>> || ...)
+             && CtxFitsPermissionForkInline<Ctx, Parent, Children...> && (sizeof...(Children) == sizeof...(Callables))
+             && (detail::PermissionForkBody<Callables, Children, Brand, Ctx> && ...)
+void mint_permission_fork_inline(Ctx const& ctx, Permission<Parent, Brand>&& parent,
+                                 Callables&&... callables) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A fork whose bodies hold no linear value, with a body that stores a borrow
+// outside its call, binds to this overload, so the refusal gives its reason
+// (StoringBody of foundation/core/DoorGates.h).
+template <typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables>
+    requires ::foundation::core::ArmsHoldNoLinearValue<std::decay_t<Callables>...>
+              && (::foundation::core::StoringBody<std::decay_t<Callables>> || ...)
+              && CtxFitsPermissionForkInline<Ctx, Parent, Children...> && (sizeof...(Children) == sizeof...(Callables))
+              && (detail::PermissionForkBody<Callables, Children, Brand, Ctx> && ...)
+void mint_permission_fork_inline(Ctx const& ctx, Permission<Parent, Brand>&& parent,
+                                 Callables&&... callables) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 namespace row_discipline {
 struct write_view;
