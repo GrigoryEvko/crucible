@@ -1,0 +1,54 @@
+// A body of the read door of a side of a held split holds a linear token by
+// value.  The door calls the body with no consume, so the token would end
+// with the body.  The linear twin of the read door refuses the body with its
+// reason.
+
+#include <fixy/Core.h>
+#include <fixy/concurrent/SpscEnds.h>
+
+#include <foundation/effects/Effect.h>
+#include <foundation/permissions/Permission.h>
+
+#include <utility>
+
+namespace {
+
+struct Owner final {
+    struct producer_state {};
+    struct consumer_state {};
+    Owner() noexcept = default;
+    Owner(Owner const&) = delete("pinned");
+    Owner(Owner&&) = delete("pinned");
+};
+
+class ProducerProof final {
+    ProducerProof() noexcept = default;
+
+public:
+    ProducerProof(ProducerProof const&) = delete("a proof lives for its call");
+    ~ProducerProof() = default;
+};
+class ConsumerProof final {
+    ConsumerProof() noexcept = default;
+
+public:
+    ConsumerProof(ConsumerProof const&) = delete("a proof lives for its call");
+    ~ConsumerProof() = default;
+};
+struct HeldBrand final {
+    using producer_proof = ProducerProof;
+    using consumer_proof = ConsumerProof;
+};
+struct HeldTag final {
+    using permission_row = ::foundation::effects::Row<>;
+};
+
+}  // namespace
+
+int main() {
+    auto split =
+        ::fixy::concurrent::mint_held_spsc_split<Owner, HeldBrand>(::foundation::effects::testing::test().alloc);
+    auto held = ::foundation::permissions::mint_permission_root<HeldTag>();
+    split.consumer_side().with_owner([token = std::move(held)](Owner const& /*owner*/) noexcept {});
+    return 0;
+}

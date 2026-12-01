@@ -5392,6 +5392,42 @@ fixy_neg_compile_test(neg_spsc_ends_held_owner_body_keeps_its_owner
 fixy_neg_compile_test(neg_spsc_ends_held_split_owner_body_keeps_its_owner
   "use of deleted function .void fixy::concurrent::SpscHeldSplit<Owner, Brand>::with_owner\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
+# A body of each door of a split, of a side or of a held split that holds a
+# linear token by value: the linear twin of the door refuses it with its
+# reason.
+fixy_neg_compile_test(neg_spsc_ends_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::with_producer\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_ends_moved_token_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::with_producer\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_ends_consumer_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::with_consumer\\(SpscSplit<Owner, Brand>&, ConsumerToken<Owner, Brand>&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_ends_moved_consumer_token_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::with_consumer\\(SpscSplit<Owner, Brand>&, ConsumerToken<Owner, Brand>&&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_ends_ends_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::with_ends\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, ConsumerToken<Owner, Brand>&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_end_pair_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::with_end_pair\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, ConsumerToken<Owner, Brand>&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_ends_owner_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::with_owner\\(const SpscSplit<Owner, Brand>&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_ends_held_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::SpscHeldSide<Owner, Side, Proof>::with_end\\(const Proof&, Body&&\\) &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_ends_held_owner_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::SpscHeldSide<Owner, Side, Proof>::with_owner\\(Body&&\\) const &"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_end_pair_held_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::SpscHeldSplit<Owner, Brand>::with_end_pair\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spsc_ends_held_split_owner_body_holds_a_linear_value
+  "use of deleted function .void fixy::concurrent::SpscHeldSplit<Owner, Brand>::with_owner\\(Body&&\\) const &"
+  "the body holds a linear value by value, and the door calls it with no consume")
 # A body of the producer door that captures the split and the producer token,
 # to open a second frame of that side through a helper: the gate of the door
 # refuses a body that reaches the token of its side.
