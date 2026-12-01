@@ -51,7 +51,6 @@
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
-#include <foundation/core/Report.h>
 
 #include <compare>
 #include <concepts>
@@ -143,41 +142,53 @@ struct niche<BrandedIndex<Brand>> {
 namespace detail {
 
 // The position of a loop over the indexes of a branded view: the next index
-// and the count.  A read or a step at the end ends the process in each
-// build.  The position starts at or before the count, and a step at the count
-// ends the process, so the position never passes the count.  Thus each check
-// is the compare at_ == end_, the same compare as the test of the loop, and
-// the optimizer removes the two checks in a loop that compares the cursor
-// with the end first.
+// and the count, in the places of foundation/core/Cursor.h.  A read or a step
+// at the end ends the process in each build.  The position starts at or
+// before the count, and a step at the count ends the process, so the position
+// never passes the count.  Thus each check is the compare of the position
+// with the end, the same compare as the test of the loop, and the optimizer
+// removes the two checks in a loop that compares the cursor with the End of
+// its range first.
 template <::foundation::brand::IsBrand Brand>
 class BrandedIndexCursor {
-    std::size_t at_ = 0;
-    std::size_t end_ = 0;
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    using Places = CursorPlaces<BrandedIndexCursor, std::size_t>;
+
+public:
+    // The End of a loop over the indexes: it gives no read and no step.
+    using End = typename Places::End;
+
+private:
+    Places places_{0, 0};
 
     friend class BrandedIndexRange<Brand>;
 
-    constexpr BrandedIndexCursor(std::size_t at, std::size_t end) noexcept : at_{at}, end_{end} {}
+    static constexpr char read_at_end_[] = "a read through the end cursor of a loop over the indexes of a branded view";
+    static constexpr char step_at_end_[] = "a step past the end cursor of a loop over the indexes of a branded view";
+
+    constexpr BrandedIndexCursor(std::size_t at, std::size_t end) noexcept : places_{at, end} {}
 
 public:
+    // The cursor at the end of a loop.
+    constexpr BrandedIndexCursor(End end) noexcept : places_{end} {}
+
     [[nodiscard]] constexpr BrandedIndex<Brand> operator*() const noexcept {
-        if (at_ == end_) [[unlikely]] {
-            fatal("a read through the end cursor of a loop over the indexes of a branded view");
-        }
-        return BrandedIndexRange<Brand>::index_at_(at_);
+        return BrandedIndexRange<Brand>::index_at_(places_.template at_for_read<read_at_end_>());
     }
 
     constexpr BrandedIndexCursor& operator++() noexcept {
-        if (at_ == end_) [[unlikely]] {
-            fatal("a step past the end cursor of a loop over the indexes of a branded view");
-        }
-        ++at_;
+        places_.template step<step_at_end_>();
         return *this;
     }
 
     [[nodiscard]] friend constexpr bool operator==(BrandedIndexCursor const& left,
                                                    BrandedIndexCursor const& right) noexcept {
-        return left.at_ == right.at_;
+        return left.places_ == right.places_;
+    }
+
+    // True when the cursor is at the end of its loop.  The compare reads no
+    // part of the End.
+    [[nodiscard]] friend constexpr bool operator==(BrandedIndexCursor const& cursor, End const& /*end*/) noexcept {
+        return cursor.places_.is_at_end();
     }
 };
 
@@ -202,8 +213,8 @@ public:
     [[nodiscard]] constexpr BrandedIndexCursor<Brand> begin() const noexcept {
         return BrandedIndexCursor<Brand>{0, count_};
     }
-    [[nodiscard]] constexpr BrandedIndexCursor<Brand> end() const noexcept {
-        return BrandedIndexCursor<Brand>{count_, count_};
+    [[nodiscard]] constexpr typename BrandedIndexCursor<Brand>::End end() const noexcept {
+        return BrandedIndexCursor<Brand>::Places::end_at(count_);
     }
 };
 
@@ -211,38 +222,51 @@ public:
 // indexes.  The position is a full word, so it is also the offset of the
 // element, and the index of each step comes from it after its compare.  As
 // for BrandedIndexCursor, the position never passes the count, so each check
-// is the compare at_ == end_.
+// is the compare of the position with the end.  A cursor at the End of a loop
+// holds no first element, and it reads none.
 template <class Element, ::foundation::brand::IsBrand Brand>
 class BrandedEnumerateCursor {
+    using Places = CursorPlaces<BrandedEnumerateCursor, std::size_t>;
+
+public:
+    // The End of an enumerate loop: it gives no read and no step.
+    using End = typename Places::End;
+
+private:
     Element* first_ = nullptr;
-    std::size_t at_ = 0;
-    std::size_t end_ = 0;
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    Places places_{0, 0};
 
     friend class BrandedEnumerateRange<Element, Brand>;
 
+    static constexpr char read_at_end_[] = "a read through the end cursor of an enumerate loop over a branded view";
+    static constexpr char step_at_end_[] = "a step past the end cursor of an enumerate loop over a branded view";
+
     constexpr BrandedEnumerateCursor(Element* first, std::size_t at, std::size_t end) noexcept
-        : first_{first}, at_{at}, end_{end} {}
+        : first_{first}, places_{at, end} {}
 
 public:
+    // The cursor at the end of a loop.
+    constexpr BrandedEnumerateCursor(End end) noexcept : places_{end} {}
+
     [[nodiscard]] constexpr Record<BrandedIndex<Brand>, Ref<Element, Brand>> operator*() const noexcept {
-        if (at_ == end_) [[unlikely]] {
-            fatal("a read through the end cursor of an enumerate loop over a branded view");
-        }
-        return {BrandedIndex<Brand>{at_}, BrandedRefDoor::lend_<Brand>(first_[at_])};
+        std::size_t const at = places_.template at_for_read<read_at_end_>();
+        return {BrandedIndex<Brand>{at}, BrandedRefDoor::lend_<Brand>(first_[at])};
     }
 
     constexpr BrandedEnumerateCursor& operator++() noexcept {
-        if (at_ == end_) [[unlikely]] {
-            fatal("a step past the end cursor of an enumerate loop over a branded view");
-        }
-        ++at_;
+        places_.template step<step_at_end_>();
         return *this;
     }
 
     [[nodiscard]] friend constexpr bool operator==(BrandedEnumerateCursor const& left,
                                                    BrandedEnumerateCursor const& right) noexcept {
-        return left.at_ == right.at_;
+        return left.places_ == right.places_;
+    }
+
+    // True when the cursor is at the end of its loop.  The compare reads no
+    // part of the End.
+    [[nodiscard]] friend constexpr bool operator==(BrandedEnumerateCursor const& cursor, End const& /*end*/) noexcept {
+        return cursor.places_.is_at_end();
     }
 };
 
@@ -262,8 +286,8 @@ public:
     [[nodiscard]] constexpr BrandedEnumerateCursor<Element, Brand> begin() const noexcept {
         return BrandedEnumerateCursor<Element, Brand>{first_, 0, count_};
     }
-    [[nodiscard]] constexpr BrandedEnumerateCursor<Element, Brand> end() const noexcept {
-        return BrandedEnumerateCursor<Element, Brand>{first_, count_, count_};
+    [[nodiscard]] constexpr typename BrandedEnumerateCursor<Element, Brand>::End end() const noexcept {
+        return BrandedEnumerateCursor<Element, Brand>::Places::end_at(count_);
     }
 };
 

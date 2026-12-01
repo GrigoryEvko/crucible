@@ -6152,6 +6152,11 @@ foundation_test(test_core_branded)
 
 # The mint refuses a body whose result holds the brand and an explicit
 # template argument, and an index of one scope is no index of another.
+# The end of the indexes of a branded view is the End of its loop, so a read
+# of it does not compile.
+foundation_neg_compile_test(neg_core_branded_range_end_read
+  "no match for .operator\\*. .operand type is .const foundation::core::detail::.*BrandedIndexCursor<"
+  "neg_core_branded_range_end_read\\.cpp:15:")
 foundation_neg_compile_test(neg_core_branded_scope_gives_index
   "no matching function for call to .mint_branded_scope\\(foundation::core::View<const int, 4>, main\\(\\)::<lambda\\(auto:7\\)>\\)."
   "template argument deduction/substitution failed")

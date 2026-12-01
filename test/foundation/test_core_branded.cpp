@@ -154,32 +154,51 @@ void test_scope_agrees_with_the_index_model() {
 }
 
 // A cursor of a scope never leaves its loop: a read at the end and a step
-// past the end end the process in each build.  Each one runs in a child
-// through expect_dies of the Check family.
+// past the end end the process in each build.  The End of a range gives no
+// read, so each check takes a kept cursor that its steps took to the end.
+// Each one runs in a child through expect_dies of the Check family.
 void test_cursors_at_the_end_abort(::fixy::TestRunnerCtx const& test) {
     FixedArray<int, 3> values{1, 2, 3};
     std::size_t const count = mint_branded_scope(values.view(), [&test](auto view) noexcept {
         ::fixy::check::expect_dies(
-            test, [&view] noexcept { static_cast<void>(*view.indices().end()); },
+            test,
+            [&view] noexcept {
+                auto cursor = view.indices().begin();
+                ++cursor;
+                ++cursor;
+                ++cursor;
+                static_cast<void>(*cursor);
+            },
             ::fixy::TextView{
                 "foundation: fatal: a read through the end cursor of a loop over the indexes of a branded view"});
         ::fixy::check::expect_dies(
             test,
             [&view] noexcept {
-                auto cursor = view.indices().end();
-                ++cursor;
+                auto cursor = view.indices().begin();
+                for (int step = 0; step < 4; ++step) {
+                    ++cursor;
+                }
             },
             ::fixy::TextView{
                 "foundation: fatal: a step past the end cursor of a loop over the indexes of a branded view"});
         ::fixy::check::expect_dies(
-            test, [&view] noexcept { static_cast<void>(*view.enumerate().end()); },
+            test,
+            [&view] noexcept {
+                auto cursor = view.enumerate().begin();
+                ++cursor;
+                ++cursor;
+                ++cursor;
+                static_cast<void>(*cursor);
+            },
             ::fixy::TextView{
                 "foundation: fatal: a read through the end cursor of an enumerate loop over a branded view"});
         ::fixy::check::expect_dies(
             test,
             [&view] noexcept {
-                auto cursor = view.enumerate().end();
-                ++cursor;
+                auto cursor = view.enumerate().begin();
+                for (int step = 0; step < 4; ++step) {
+                    ++cursor;
+                }
             },
             ::fixy::TextView{"foundation: fatal: a step past the end cursor of an enumerate loop over a branded view"});
         return view.size();
