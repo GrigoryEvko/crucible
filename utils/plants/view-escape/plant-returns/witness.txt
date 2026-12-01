@@ -43,7 +43,7 @@ error returns src/returns.cpp:66 | this function gives back a borrow of the loca
 error returns src/returns.cpp:68 | this function gives back a borrow of the parameter list, and that object ends with the frame of the function
 error returns src/returns.cpp:69 | this function gives back a borrow of the capture captured, and that object ends with the frame of the function
 text returns | a read of the result reads the dead stack frame of the call
-text returns | PROBE: reason
+text returns | a test of this refusal is a fixture that must not compile
 
 compile syntax src/returns.cpp out=no stage=syntax errors=returns notes=returns
 flag syntax -freflection

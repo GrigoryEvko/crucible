@@ -1737,9 +1737,9 @@ void report_view_escape(const Finding& finding) {
                                  "dead stack frame of the call");
         inform(finding.spelling, "store a value that owns its storage, or a borrow of an object that outlives the "
                                  "store, such as an object of the caller or a member that the object holds");
-        inform(finding.spelling,
-               "a test of the store itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region "
-               "of %<foundation/Quarantine.h%>");
+        inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
+        inform(finding.spelling, "a run-time test of a stored borrow takes a route that the plugin does not see by "
+                                 "design, such as a number word");
         return;
     }
     error_at(finding.spelling, "this function gives back a %s, and that object ends with the frame of the function",
@@ -1749,9 +1749,9 @@ void report_view_escape(const Finding& finding) {
     inform(finding.spelling,
            "return a value that owns its storage, or take the object by a reference that %<CRUCIBLE_LIFETIMEBOUND%> "
            "marks and give back a borrow of it");
-    inform(finding.spelling,
-           "a test of the return itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region of "
-           "%<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
+    inform(finding.spelling, "a run-time test of a returned borrow takes a route that the plugin does not see by "
+                             "design, such as a number word");
 }
 
 void register_view_escape(const char* plugin_name) {
