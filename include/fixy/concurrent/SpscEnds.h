@@ -451,6 +451,21 @@ concept SpscBorrowGivingBody =
     std::is_nothrow_invocable_v<Body&&, End&> && !std::is_void_v<std::invoke_result_t<Body&&, End&>>
     && !::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, End&>>;
 
+// The result of a call of a store twin of a door of one end: void, or a value
+// that holds no borrow.  A body whose result holds a borrow binds to the twin
+// of the result, so one twin gives the refusal.
+template <class Body, class End>
+concept SpscGivesNoBorrow = std::is_void_v<std::invoke_result_t<Body&&, End&>>
+                         || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, End&>>;
+
+// A body of a frame door of one end that stores a borrow outside the frame
+// (StoringBody of foundation/core/DoorGates.h) and reaches no token of the
+// side: the store twin of the door binds to it.  The twin reads the capture
+// facts before the call, so it reads no call of an admitted body.
+template <class Body, class End, class Token>
+concept SpscStoringEndBody = ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, End&>
+                          && ReachesNoSideToken<Body, Token> && SpscGivesNoBorrow<Body, End>;
+
 // True when the body reaches a side of the proof through a borrow, also through
 // the held split that holds the side, or a class whose members the walk cannot
 // read: the walk of a borrow (the borrow of a marked class of
@@ -474,6 +489,13 @@ concept SpscHeldEndBody =
 // borrow: the refused twin of the door binds to it.
 template <class Body, class End, class Proof>
 concept SpscHeldSideReachingBody = std::is_nothrow_invocable_v<Body&&, End&> && SpscReachesHeldSide<Body, Proof>;
+
+// A body of the door of a side that stores a borrow outside the frame and
+// reaches no side of the proof: the store twin of the door binds to it, as
+// SpscStoringEndBody does for a door of a split.
+template <class Body, class End, class Proof>
+concept SpscHeldStoringEndBody = ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, End&>
+                              && !SpscReachesHeldSide<Body, Proof> && SpscGivesNoBorrow<Body, End>;
 
 // The body of the door of two held sides: it takes the two ends with no
 // throw, its result holds no borrow and fits a Record, it reaches no side of
@@ -499,6 +521,14 @@ template <class Body, class Owner, class ProducerProof, class ConsumerProof>
 concept SpscHeldPairReachingBody =
     std::is_nothrow_invocable_v<Body&&, SpscEndPair<Owner>&>
     && (SpscReachesHeldSide<Body, ProducerProof> || SpscReachesHeldSide<Body, ConsumerProof>);
+
+// A body of the pair door of a held split that stores a borrow outside the
+// frame and reaches no side of either proof: the store twin of the door binds
+// to it.
+template <class Body, class Owner, class ProducerProof, class ConsumerProof>
+concept SpscHeldStoringPairBody =
+    ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, SpscEndPair<Owner>&>
+    && !SpscReachesHeldSide<Body, ProducerProof> && !SpscReachesHeldSide<Body, ConsumerProof>;
 
 // Two held sides of two types.  One type names one owner type, one side and
 // one proof, so two sides of two types are two objects.
@@ -938,6 +968,37 @@ template <class Owner, class Brand, class Body>
     requires std::is_invocable_v<Body&&, Owner const&> && ::foundation::core::LinearBody<Body>
 void with_owner(SpscSplit<Owner, Brand> const& split, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+// A body that stores a borrow outside the frame binds to these overloads, so
+// the refusal gives its reason.
+template <class Owner, class Brand, class Body>
+    requires SpscStoringEndBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
+void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>&& token,
+                   Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class Owner, class Brand, class Body>
+    requires SpscStoringEndBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
+void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& token,
+                   Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class Owner, class Brand, class Body>
+    requires SpscStoringEndBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
+void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>&& token,
+                   Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class Owner, class Brand, class Body>
+    requires SpscStoringEndBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
+void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token,
+                   Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class Owner, class Brand, class Body>
+    requires ::foundation::core::StoringBody<Body>
+              && std::is_invocable_v<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&>
+void with_ends(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
+               ConsumerToken<Owner, Brand>& consumer_token, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class Owner, class Brand, class Body>
+    requires ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, SpscEndPair<Owner>&>
+void with_end_pair(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
+                   ConsumerToken<Owner, Brand>& consumer_token, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class Owner, class Brand, class Body>
+    requires ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, Owner const&>
+void with_owner(SpscSplit<Owner, Brand> const& split, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
 // A door with no token binds to these overloads, so the refusal gives its
 // reason.
 template <class Owner, class Brand, class Body>
@@ -1124,6 +1185,15 @@ public:
         requires std::is_invocable_v<Body&&, Owner const&> && ::foundation::core::LinearBody<Body>
     void with_owner(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+    // A body that stores a borrow outside the frame binds to these overloads,
+    // so the refusal gives its reason.
+    template <class Body>
+        requires SpscHeldStoringEndBody<Body, end_type, Proof>
+    void with_end(Proof const& proof, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <class Body>
+        requires ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, Owner const&>
+    void with_owner(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
 private:
     template <class, class>
     friend class SpscHeldSplit;
@@ -1240,6 +1310,11 @@ public:
     void with_end_pair(typename Brand::producer_proof const& producer_proof,
                        typename Brand::consumer_proof const& consumer_proof,
                        Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires SpscHeldStoringPairBody<Body, Owner, typename Brand::producer_proof, typename Brand::consumer_proof>
+    void with_end_pair(typename Brand::producer_proof const& producer_proof,
+                       typename Brand::consumer_proof const& consumer_proof,
+                       Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // Read of the owner, through the producer side.  Complexity: O(1), and the
     // cost of body.
@@ -1251,6 +1326,9 @@ public:
     template <class Body>
         requires std::is_invocable_v<Body&&, Owner const&> && ::foundation::core::LinearBody<Body>
     void with_owner(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, Owner const&>
+    void with_owner(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 private:
     friend struct detail::SpscSplitDoor<Owner, Brand>;

@@ -5362,11 +5362,36 @@ fixy_neg_compile_test(neg_spsc_ends_holder_gives_the_end_out
 fixy_neg_compile_test(neg_spsc_ends_split_that_moves
   "use of deleted function .fixy::concurrent::SpscSplit<Owner, Brand>::SpscSplit\\(fixy::concurrent::SpscSplit<Owner, Brand>&&\\)"
   "the ends of a split live beside the Box of their owner, so a split does not move, and no code moves its Box out while an end lives")
-# A body of a door of a split that keeps a Ref of its end in a capture: the
-# store check of the door refuses it.
+# A body of a door of a split, of a side or of a held split that keeps a Ref
+# of its end or of its owner in a capture: the store twin of the door refuses
+# it with its reason.
 fixy_neg_compile_test(neg_spsc_ends_body_keeps_its_end
-  "no matching function for call to .with_producer\\(fixy::concurrent::SpscSplit<.anonymous.::Owner, "
-  "StoresNoBorrowOutside")
+  "use of deleted function .void fixy::concurrent::with_producer\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spsc_ends_moved_token_body_keeps_its_end
+  "use of deleted function .void fixy::concurrent::with_producer\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spsc_ends_consumer_body_keeps_its_end
+  "use of deleted function .void fixy::concurrent::with_consumer\\(SpscSplit<Owner, Brand>&, ConsumerToken<Owner, Brand>&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spsc_ends_moved_consumer_token_body_keeps_its_end
+  "use of deleted function .void fixy::concurrent::with_consumer\\(SpscSplit<Owner, Brand>&, ConsumerToken<Owner, Brand>&&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spsc_ends_ends_body_keeps_an_end
+  "use of deleted function .void fixy::concurrent::with_ends\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, ConsumerToken<Owner, Brand>&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spsc_ends_owner_body_keeps_its_owner
+  "use of deleted function .void fixy::concurrent::with_owner\\(const SpscSplit<Owner, Brand>&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spsc_ends_held_body_keeps_its_end
+  "use of deleted function .void fixy::concurrent::SpscHeldSide<Owner, Side, Proof>::with_end\\(const Proof&, Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spsc_ends_held_owner_body_keeps_its_owner
+  "use of deleted function .void fixy::concurrent::SpscHeldSide<Owner, Side, Proof>::with_owner\\(Body&&\\) const &"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spsc_ends_held_split_owner_body_keeps_its_owner
+  "use of deleted function .void fixy::concurrent::SpscHeldSplit<Owner, Brand>::with_owner\\(Body&&\\) const &"
+  "a body of a frame door stores no borrow outside the frame")
 # A body of the producer door that captures the split and the producer token,
 # to open a second frame of that side through a helper: the gate of the door
 # refuses a body that reaches the token of its side.
@@ -5477,8 +5502,11 @@ fixy_neg_compile_test(neg_spsc_end_pair_move
   "use of deleted function .fixy::concurrent::SpscEndPair<Owner>::SpscEndPair\\(const fixy::concurrent::SpscEndPair<Owner>&\\)"
   "neg_spsc_end_pair_move\\.cpp:27:[0-9]+: error:")
 fixy_neg_compile_test(neg_spsc_end_pair_kept_past_its_frame
-  "no matching function for call to .with_end_pair\\(fixy::concurrent::SpscSplit<.anonymous.::Owner, "
-  "StoresNoBorrowOutside")
+  "use of deleted function .void fixy::concurrent::with_end_pair\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, ConsumerToken<Owner, Brand>&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spsc_end_pair_held_body_keeps_an_end
+  "use of deleted function .void fixy::concurrent::SpscHeldSplit<Owner, Brand>::with_end_pair\\("
+  "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_spsc_end_pair_returned
   "no matching function for call to .with_end_pair\\(fixy::concurrent::SpscSplit<.anonymous.::Owner, "
   "HoldsNoBorrow")
