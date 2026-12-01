@@ -4458,9 +4458,9 @@ void report_static_reach(const Finding& finding) {
            "with no door of %<foundation/Transfer.h%>");
     inform(finding.spelling, "keep the value in an object of automatic storage duration, give it to a door of "
                              "%<foundation/Transfer.h%>, or make the object %<thread_local%>");
-    inform(finding.spelling,
-           "a test of the route itself puts it in a %<CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"PROBE: reason\")%> region of "
-           "%<foundation/Quarantine.h%>");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
+    inform(finding.spelling, "a run-time test of the check of a thread-bound object crosses the address as a number "
+                             "word, which the rule does not see by design");
 }
 
 // Registers the attributes of the family, the hooks of the foreign symbols
