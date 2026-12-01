@@ -3838,6 +3838,17 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
     set_tests_properties(${_poison_test} PROPERTIES PASS_REGULAR_EXPRESSION "AddressSanitizer: use-after-poison")
   endforeach()
 endif()
+# The linear twin of the free frame door with_mut, for each owner kind that it
+# takes: a body that holds a linear value by value binds to the twin.
+foundation_neg_compile_test(neg_core_heap_array_frame_body_holds_a_linear_value
+  "use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\) .with Refused = \\{\\}. Owner = HeapArray<int>"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_small_list_frame_body_holds_a_linear_value
+  "use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\) .with Refused = \\{\\}. Owner = SmallList<int, 4>"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_fixed_list_frame_body_holds_a_linear_value
+  "use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\) .with Refused = \\{\\}. Owner = FixedList<int, 4>"
+  "the body holds a linear value by value, and the door calls it with no consume")
 # The store check of a frame body (StoresNoBorrowOutside of
 # foundation/core/CaptureStore.h): a body that keeps a View or a Ref of its
 # frame in a variable that it captures by reference does not compile, at
