@@ -110,25 +110,6 @@ void check_nan_scans(View<float const> all) noexcept {
 // scan each get the elements of one grain or more.
 constexpr std::size_t kTwoGrains = 2 * ::fixy::concurrent::parallel_tree_grain + 1;
 
-// The input of a scan: a View of the run of out, shifted by one element,
-// shares elements with out at a shift.  With no test of the overlap, shard 0
-// reads in[16383], which is the element out[16384] that shard 1 writes.  So
-// the scan ends the process before a shard starts.
-void scan_shifted_input() {
-    tree::BgCtx const ctx{tree::eff::testing::bg()};
-    HeapArray<float> run = ::foundation::core::mint_heap_array(tree::test_alloc(), kTwoGrains, 0.0f);
-    run = ::foundation::core::with_mut(std::move(run), [&ctx](auto out) noexcept {
-        View<float const> const whole{out.view()};
-        View<float const> const in = whole.window(1, kTwoGrains - 1).expect("the input fits the run");
-        auto [head, tail] = ::foundation::core::split_at(std::move(out), kTwoGrains - 1).expect("the cut fits the run");
-        static_cast<void>(tail);
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             (::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
-                                  ctx, tree::test_alloc(), ::foundation::core::ScanKind::Inclusive, in, std::move(head))
-                                  .is_ok()));
-    });
-}
-
 // The control: the input can be the run of out, because each shard then reads
 // only the elements that it writes.  The scan in place gives the bits of the
 // scan of one thread into a run of its own.
@@ -192,7 +173,7 @@ constexpr float kUnwritten = 7.0f;
     return true;
 }
 
-using ScanResult = ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::LengthMismatch>;
+using ScanResult = ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ScanError>;
 
 // The serial sum scan of kind of in into out.
 template <class Out>
@@ -240,26 +221,41 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
     return result;
 }
 
-// The cuts that each scan refuses, over a run of 2 * kTwoGrains + 2 elements
-// and an output of kTwoGrains elements: an input of one element less and one
-// element more, apart from the output.
-constexpr ::fixy::FixedArray<ScanCut, 2> kRefusals{
-    ScanCut{.in_start = kTwoGrains + 1, .in_count = kTwoGrains - 1, .out_start = 0, .out_count = kTwoGrains},
-    ScanCut{.in_start = kTwoGrains + 1, .in_count = kTwoGrains + 1, .out_start = 0, .out_count = kTwoGrains},
+// A cut that each scan refuses, and the error of the refusal.
+struct Refusal {
+    ScanCut cut;
+    ::foundation::core::ScanError error = ::foundation::core::ScanError::LengthMismatch;
+};
+
+// The refusals over a run of 2 * kTwoGrains + 2 elements and an output of
+// kTwoGrains elements: an input of one element less and one element more,
+// apart from the output, and an input at a shift of one element before and
+// after the output.  With no test of the overlap, shard 0 of the input after
+// the output reads in[16383], which is the element out[16384] that shard 1
+// writes.
+constexpr ::fixy::FixedArray<Refusal, 4> kRefusals{
+    Refusal{.cut = {.in_start = kTwoGrains + 1, .in_count = kTwoGrains - 1, .out_start = 0, .out_count = kTwoGrains},
+            .error = ::foundation::core::ScanError::LengthMismatch},
+    Refusal{.cut = {.in_start = kTwoGrains + 1, .in_count = kTwoGrains + 1, .out_start = 0, .out_count = kTwoGrains},
+            .error = ::foundation::core::ScanError::LengthMismatch},
+    Refusal{.cut = {.in_start = 0, .in_count = kTwoGrains, .out_start = 1, .out_count = kTwoGrains},
+            .error = ::foundation::core::ScanError::PartialOverlap},
+    Refusal{.cut = {.in_start = 1, .in_count = kTwoGrains, .out_start = 0, .out_count = kTwoGrains},
+            .error = ::foundation::core::ScanError::PartialOverlap},
 };
 
 // Each refusal of the parallel scan is the error of the serial scan for each
-// kind, with no write.  LengthMismatch has one value, so two errors of it are
-// one error.
+// kind, with no write.
 template <spawn::BodyCoupling Coupling, std::size_t Shards>
 [[nodiscard]] bool do_refusals_match(View<float const> drawn) noexcept {
     bool is_each = true;
     for (::foundation::core::ScanKind const kind : ::fixy::FixedArray<::foundation::core::ScanKind, 2>{
              ::foundation::core::ScanKind::Inclusive, ::foundation::core::ScanKind::Exclusive}) {
-        for (ScanCut const& cut : kRefusals) {
-            ScanResult const parallel = scan_at_cut<Coupling, Shards>(drawn, cut, kind, ScanForm::Parallel);
-            ScanResult const serial = scan_at_cut<Coupling, Shards>(drawn, cut, kind, ScanForm::Serial);
-            is_each = is_each && parallel.is_err() && serial.is_err();
+        for (Refusal const& refusal : kRefusals) {
+            ScanResult const parallel = scan_at_cut<Coupling, Shards>(drawn, refusal.cut, kind, ScanForm::Parallel);
+            ScanResult const serial = scan_at_cut<Coupling, Shards>(drawn, refusal.cut, kind, ScanForm::Serial);
+            is_each = is_each && parallel == serial
+                   && parallel.err() == ::foundation::core::Option<::foundation::core::ScanError>::some(refusal.error);
         }
     }
     return is_each;
@@ -284,7 +280,8 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
             carry_slots = std::move(carries_back);
             return std::move(result);
         });
-    return region_form.is_err() && carry_slots.size() == ::fixy::concurrent::count_parallel_tree_partials(in.size())
+    ScanResult const want = ::foundation::core::err(::foundation::core::ScanError::LengthMismatch);
+    return region_form == want && carry_slots.size() == ::fixy::concurrent::count_parallel_tree_partials(in.size())
         && is_unwritten(View<float const>{region_back.view()});
 }
 
@@ -300,8 +297,6 @@ void test_refusals_match_the_serial_scan() {
 }
 
 void test_input_of_a_scan() {
-    constexpr ::fixy::TextView kRefusal{"a parallel scan got an input that shares elements with its output at a shift"};
-    ::fixy::check::expect_dies(kTest, scan_shifted_input, kRefusal);
     CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_matches());
     CRUCIBLE_TEST_ASSERT(kTest, scan_branded_input_matches());
 }

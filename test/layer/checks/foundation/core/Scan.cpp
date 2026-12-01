@@ -210,6 +210,25 @@ static_assert(scan_is_stable_under_append());
 }
 static_assert(mismatched_scan_is_refused());
 
+// A scan of an input one element before its output in one run gives
+// PartialOverlap and writes nothing.  A constant evaluation compares each
+// address of the two runs, which no run-time check reaches.
+[[nodiscard]] consteval bool shifted_scan_is_refused() noexcept {
+    auto const [is_refused, words] = build_fixed_array<std::uint64_t, 6>([](auto whole) noexcept {
+        View<std::uint64_t const> const in =
+            View<std::uint64_t const>{whole.view()}.window(0, 5).expect("the input fits the run");
+        auto [head, out] = split_at(std::move(whole), 1).expect("the cut fits the run");
+        static_cast<void>(head.size());
+        return scan_inclusive(in, std::move(out), Mix{}).err() == Option<ScanError>::some(ScanError::PartialOverlap);
+    });
+    bool is_unwritten = true;
+    for (std::uint64_t const word : words) {
+        is_unwritten = is_unwritten && word == 0;
+    }
+    return is_refused && is_unwritten;
+}
+static_assert(shifted_scan_is_refused());
+
 }  // namespace detail::scan_checks
 
 }  // namespace foundation::core

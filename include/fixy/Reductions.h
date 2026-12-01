@@ -74,6 +74,7 @@ using ::foundation::core::scan_inclusive_grains;
 using ::foundation::core::scan_inclusive_sum_grains;
 using ::foundation::core::scan_inclusive_sums;
 using ::foundation::core::scan_inclusive_sums_in_lanes;
+using ::foundation::core::ScanError;
 using ::foundation::core::ScanKind;
 using ::foundation::core::write_scan_plan;
 

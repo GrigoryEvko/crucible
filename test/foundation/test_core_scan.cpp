@@ -608,9 +608,78 @@ void test_nan_outputs_of_the_scans_are_canonical() {
                                     == ::crucible::test::kCanonicalFloatNan);
 }
 
+// Where the input of a shifted scan starts: one element before the output,
+// or one element after it.
+enum class Shift : std::uint8_t {
+    InputFirst,
+    OutputFirst,
+};
+
+// The count of the run of a shifted scan: three blocks of 64 elements and a
+// tail, so each count of lanes runs its vector path and its scalar tail.
+constexpr std::size_t kShiftedRun = 3 * 64 + 5;
+
+[[nodiscard]] bool is_partial_overlap(
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ScanError> const& result) noexcept {
+    return result.err()
+        == ::foundation::core::Option<::foundation::core::ScanError>::some(
+               ::foundation::core::ScanError::PartialOverlap);
+}
+
+// Runs scan over a run of drawn elements, with an input and an output of one
+// element less than the run, at the shift.  True when the scan gives
+// PartialOverlap, and the run keeps its bits.
+template <class Scan>
+[[nodiscard]] bool is_shift_refused(Shift shift, Scan scan) noexcept {
+    HeapArray<float> const drawn = draw_floats(kShiftedRun, 0x5CA40009u);
+    HeapArray<float> run =
+        ::foundation::core::mint_heap_array_copy<float>(test_alloc(), View<float const>{drawn.view()});
+    std::size_t const in_start = shift == Shift::InputFirst ? 0 : 1;
+    auto [is_refused, back] = ::foundation::core::with_mut(std::move(run), [in_start, scan](auto whole) noexcept {
+        View<float const> const all{whole.view()};
+        View<float const> const in = all.window(in_start, kShiftedRun - 1).expect("the input fits the run");
+        auto [low, rest] = ::foundation::core::split_at(std::move(whole), 1 - in_start).expect("the cut fits the run");
+        auto [out, high] =
+            ::foundation::core::split_at(std::move(rest), kShiftedRun - 1).expect("the cut fits the run");
+        static_cast<void>(low.size() + high.size());
+        return is_partial_overlap(scan(in, std::move(out)));
+    });
+    return is_refused && same_runs(View<float const>{back.view()}, View<float const>{drawn.view()});
+}
+
+// Each door of a scan gives PartialOverlap for an input that shares some
+// elements with its output at a shift of one element, in each direction, and
+// writes nothing.  With no check, an input that starts first gives wrong
+// outputs, because the scan writes out[k], which is in[k + 1], before it
+// reads in[k + 1].
+void test_shifted_input_gives_partial_overlap() {
+    auto const add = [](float const& left, float const& right) noexcept -> float { return left + right; };
+    for (Shift const shift : ::fixy::FixedArray<Shift, 2>{Shift::InputFirst, Shift::OutputFirst}) {
+        CRUCIBLE_TEST_ASSERT(kTest, is_shift_refused(shift, [](View<float const> in, auto out) noexcept {
+                                 return ::foundation::core::scan_inclusive_sums(in, std::move(out));
+                             }));
+        CRUCIBLE_TEST_ASSERT(kTest, is_shift_refused(shift, [](View<float const> in, auto out) noexcept {
+                                 return ::foundation::core::scan_exclusive_sums(in, std::move(out));
+                             }));
+        CRUCIBLE_TEST_ASSERT(kTest, is_shift_refused(shift, [](View<float const> in, auto out) noexcept {
+                                 return ::foundation::core::scan_inclusive_sums_in_lanes<4>(in, std::move(out));
+                             }));
+        CRUCIBLE_TEST_ASSERT(kTest, is_shift_refused(shift, [](View<float const> in, auto out) noexcept {
+                                 return ::foundation::core::scan_exclusive_sums_in_lanes<16>(in, std::move(out));
+                             }));
+        CRUCIBLE_TEST_ASSERT(kTest, is_shift_refused(shift, [add](View<float const> in, auto out) noexcept {
+                                 return ::foundation::core::scan_inclusive(in, std::move(out), add);
+                             }));
+        CRUCIBLE_TEST_ASSERT(kTest, is_shift_refused(shift, [add](View<float const> in, auto out) noexcept {
+                                 return ::foundation::core::scan_exclusive(in, std::move(out), 0.0f, add);
+                             }));
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_shifted_input_gives_partial_overlap();
     test_sum_scans_agree_with_the_naive_fold();
     test_sum_scan_lanes_agree_with_the_recursion();
     test_sum_scan_lanes_keep_the_sign_of_zero();

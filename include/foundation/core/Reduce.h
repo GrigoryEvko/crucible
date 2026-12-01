@@ -608,7 +608,10 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // [offsets[s], offsets[s + 1]), and an empty segment gives +0.  The offsets
 // hold one more element than the sums, they do not decrease, and the last one
 // is at most the count of the elements.  Else the call gives a SegmentError
-// and writes nothing.  Complexity: O(n + S).
+// and writes nothing.  The sum makes no compare of the elements and the sums:
+// sums cut from the run of the elements need a deliberate cut, and such sums
+// can overwrite an element before a later segment reads it.  Complexity:
+// O(n + S).
 template <class T, class Brand, std::size_t Extent>
     requires TreeSumElement<T>
 [[nodiscard]] Result<Unit, SegmentError> sum_segments_by_tree(View<T const> elements, View<std::size_t const> offsets,

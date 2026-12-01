@@ -11,6 +11,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/KeyedHash.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scan.h>
 #include <foundation/core/StorageFloat.h>
 
 #include <cstddef>
@@ -52,7 +53,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a body or an object tells w
 //     conversions of f16, whose source reads F16C of the target
 struct TargetUnitBodies {
     float (*sum_by_tree_body)(::foundation::core::View<float const>) noexcept = nullptr;
-    ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::LengthMismatch> (*sum_scan_body)(
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ScanError> (*sum_scan_body)(
         ::foundation::core::View<float const>, ::foundation::core::ViewMut<float, TargetProbeBrand>) noexcept = nullptr;
     void (*fixed_copy_body)(::foundation::core::View<std::uint8_t, 64>,
                             ::foundation::core::View<std::uint8_t const, 64>) noexcept = nullptr;

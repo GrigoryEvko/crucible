@@ -19,10 +19,11 @@
 //
 // Errors
 //   Each form gives the error of its serial form of foundation/core for the
-//   same inputs, before a shard starts and with no write.  A scan of two counts
-//   that differ gives LengthMismatch, and offsets that fail
-//   check_segment_offsets give its SegmentError.  A form with a region gives the
-//   region back with the error.
+//   same inputs, before a shard starts and with no write.  A scan gives the
+//   ScanError of the serial scan: LengthMismatch for two counts that differ,
+//   and PartialOverlap for an input that shares some elements with the output
+//   and is not its run.  Offsets that fail check_segment_offsets give its
+//   SegmentError.  A form with a region gives the region back with the error.
 //
 // Split
 //   The run divides into grains of parallel_tree_grain elements, and the
@@ -63,6 +64,11 @@
 //     scan_sums                       the input against the carries
 //     sum_segments_by_tree            the elements and the offsets against
 //                                     the sums
+//   Each of these routes needs a deliberate cut: a region of slots or of
+//   carries over the run of the input, sums cut from the run of the elements,
+//   or offsets over the bytes of the sums through a window of another element
+//   type.  No careless call makes such a cut, so the compare of reads() ends
+//   the process for them, and the form gives no error value.
 //   The carries of the third phase of a scan are the region of the call,
 //   whose tag is not the tag of the region of the parts, so they take no
 //   compare.  The combine of reduce_by_tree is a capture of the body of the
@@ -83,9 +89,10 @@
 //   nothing.  So for a View the form asks classify_overlap of
 //   foundation/core/Region.h one time, on the calling thread, before a shard
 //   starts.  The input can be the run of the output, because each shard then
-//   reads only the elements that it writes, and each other share ends the
-//   process.  The segmented sum reads the elements of each segment of its
-//   shard, which can lie in the sums of another shard, so it permits no share.
+//   reads only the elements that it writes, and each other share gives
+//   PartialOverlap, as the serial scan gives.  The segmented sum reads the
+//   elements of each segment of its shard, which can lie in the sums of
+//   another shard, so it permits no share.
 //
 // Scratch
 //   A form with a region gives the region back, and the values of its slots
@@ -162,7 +169,7 @@ struct [[nodiscard]] TreeReduceParts {
 // the same input and output, and the region of the carries.
 template <typename T, typename Whole, typename Brand>
 struct [[nodiscard]] TreeScanParts {
-    ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::LengthMismatch> result;
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ScanError> result;
     ::fixy::OwnedRegion<T, Whole, Brand> carries;
 };
 
@@ -331,14 +338,14 @@ reduce_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::View<T const> ele
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 // The sum scan of input into out, by the three phases of the writes of a
-// scan, with the bits of scan_inclusive_sums or scan_exclusive_sums of
-// foundation/core/Scan.h.  input and out hold one count, else the result is
-// LengthMismatch, as the serial scan gives, with no write.  The region of the
-// carries comes back in each case.  input is the run of out, or it shares no
-// element with out (the input of a scan).  An input that shares elements with
-// out at a shift, and an input that shares a byte with the carries, end the
-// process before a shard starts.  Complexity: O(n) in Shards shards, two
-// times, and O(slots) on the calling thread.
+// scan, with the bits and the errors of scan_inclusive_sums or
+// scan_exclusive_sums of foundation/core/Scan.h.  input and out hold one
+// count, else the result is LengthMismatch.  input is the run of out, or it
+// shares no element with out, else the result is PartialOverlap (the input
+// of a scan).  Each error comes before a shard starts, with no write, and the
+// region of the carries comes back in each case.  An input that shares a byte
+// with the carries ends the process before a shard starts.  Complexity: O(n)
+// in Shards shards, two times, and O(slots) on the calling thread.
 template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename In, typename T, typename OutBrand,
           std::size_t OutExtent, typename Whole, typename Brand>
     requires(Shards > 0)
@@ -349,13 +356,14 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
                       ::fixy::OwnedRegion<T, Whole, Brand>&& carries) noexcept {
     ::foundation::core::View<T const> const in = detail::input_view_<T>(input);
     if (in.size() != out.size()) [[unlikely]] {
-        return TreeScanParts<T, Whole, Brand>{::foundation::core::err(::foundation::core::LengthMismatch{}),
+        return TreeScanParts<T, Whole, Brand>{::foundation::core::err(::foundation::core::ScanError::LengthMismatch),
                                               std::move(carries)};
     }
     if constexpr (!::foundation::core::DisjointInput<In, OutBrand>) {
         if (::foundation::core::classify_overlap(in, out.view()) == ::foundation::core::RunOverlap::Shared)
             [[unlikely]] {
-            ::foundation::core::fatal("a parallel scan got an input that shares elements with its output at a shift");
+            return TreeScanParts<T, Whole, Brand>{
+                ::foundation::core::err(::foundation::core::ScanError::PartialOverlap), std::move(carries)};
         }
     }
     detail::check_slots_(carries.size(), in.size());
@@ -485,7 +493,7 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typena
           std::size_t OutExtent>
     requires(Shards > 0)
          && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::LengthMismatch>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ScanError>
 scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::Alloc alloc, ::foundation::core::ScanKind kind,
                       In const& input, ::foundation::core::ViewMut<T, OutBrand, OutExtent> out) noexcept {
     auto [result, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(

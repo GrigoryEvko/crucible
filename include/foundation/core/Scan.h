@@ -102,8 +102,15 @@
 // Costs
 //   A scan makes at most two combines for each element, with a recursion of
 //   depth ceil(log2 n) + popcount(n).  A sum scan makes about 2 * log2(L)
-//   shuffles and adds for each vector of L lanes.  No scan allocates.  in can
-//   be the View of the run of out, and no other overlap is permitted.
+//   shuffles and adds for each vector of L lanes.  No scan allocates.
+//
+// Errors
+//   Each scan with a Result gives a ScanError before its first write: two
+//   counts that differ give LengthMismatch.  in can be the View of the run of
+//   out, and an in that shares some other elements with out gives
+//   PartialOverlap.  An in at a shift before out would name the elements that
+//   the scan writes before it reads them.  The check is one compare of the
+//   counts and one of the bytes for each call.
 //
 // Target
 //   The sum scans and their grain forms read the vector width of the target.
@@ -133,6 +140,15 @@ enum class ScanKind : std::uint8_t {
     Inclusive = 0,
     // out[k] combines the elements before k.
     Exclusive = 1,
+};
+
+// The error of a scan.  Each door of a scan gives it before its first write.
+enum class ScanError : std::uint8_t {
+    // The input and the output do not hold one count.
+    LengthMismatch = 0,
+    // The input shares some elements with the output, and it is not the run
+    // of the output.
+    PartialOverlap = 1,
 };
 
 // The depth of out[position] of an exclusive scan, and of an inclusive scan.
@@ -208,17 +224,34 @@ constexpr void scan_run_(T const* in, T* out, std::size_t count, T const* carry,
     static_cast<void>(scan_node_(run, 0, count, carry, false));
 }
 
+// The check of the input and the output of a scan: one count, and an input
+// that is the run of the output or shares no element with it.  A scan reads
+// in[a] before it writes out[a], so the run of the output is a permitted
+// input.  An input at a shift can name an element that the scan wrote, so
+// each other share gives PartialOverlap.  The caller gives the runs, so the
+// check runs one time for each call.  Complexity: O(1) at run time, and
+// O(n) in a constant evaluation (classify_overlap of foundation/core/Region.h).
+template <class T, std::size_t InExtent, std::size_t OutExtent>
+[[nodiscard]] constexpr Result<Unit, ScanError> check_scan_runs_(View<T const, InExtent> in,
+                                                                 View<T const, OutExtent> out) noexcept {
+    if (in.size() != out.size()) return err(ScanError::LengthMismatch);
+    if (classify_overlap(in, out) == RunOverlap::Shared) return err(ScanError::PartialOverlap);
+    return Unit{};
+}
+
 }  // namespace detail
 
 // The inclusive scan of in into out, by the order, with the combine of the
 // caller.  The two runs hold one count, and two counts that differ give
-// LengthMismatch with no write.  in can be the View of the run of out.
-// Complexity: at most 2n combines.
+// LengthMismatch with no write.  in can be the View of the run of out, and
+// an input that shares some other elements with out gives PartialOverlap
+// with no write.  Complexity: at most 2n combines.
 template <class T, class Brand, std::size_t Extent, class Combine>
     requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
-[[nodiscard]] constexpr Result<Unit, LengthMismatch> scan_inclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
-                                                                    Combine combine) noexcept {
-    if (in.size() != out.size()) return err(LengthMismatch{});
+[[nodiscard]] constexpr Result<Unit, ScanError> scan_inclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
+                                                               Combine combine) noexcept {
+    auto const checked = detail::check_scan_runs_(in, out.view());
+    if (checked.is_err()) return checked;
     detail::scan_run_<ScanKind::Inclusive>(first_of_(detail::BaseLayerRead{}, in),
                                            first_of_(detail::BaseLayerRead{}, out), in.size(),
                                            static_cast<T const*>(nullptr), static_cast<T const*>(nullptr), combine);
@@ -239,14 +272,14 @@ void scan_inclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
                     Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // The exclusive scan of in into out, by the order: out[0] is empty, and
-// out[k] combines in[0] to in[k - 1].  The two runs hold one count, and two
-// counts that differ give LengthMismatch with no write.  Complexity: at most
-// 2n combines.
+// out[k] combines in[0] to in[k - 1].  The runs obey the rules of
+// scan_inclusive, with the same errors.  Complexity: at most 2n combines.
 template <class T, class Brand, std::size_t Extent, class Combine>
     requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
-[[nodiscard]] constexpr Result<Unit, LengthMismatch> scan_exclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
-                                                                    T const& empty, Combine combine) noexcept {
-    if (in.size() != out.size()) return err(LengthMismatch{});
+[[nodiscard]] constexpr Result<Unit, ScanError> scan_exclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
+                                                               T const& empty, Combine combine) noexcept {
+    auto const checked = detail::check_scan_runs_(in, out.view());
+    if (checked.is_err()) return checked;
     detail::scan_run_<ScanKind::Exclusive>(first_of_(detail::BaseLayerRead{}, in),
                                            first_of_(detail::BaseLayerRead{}, out), in.size(),
                                            static_cast<T const*>(nullptr), &empty, combine);
@@ -377,13 +410,15 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 
 // The sum scans with Lanes lanes in each vector.  The count of lanes changes
 // no bit, so a test compares each count.  The empty value of the exclusive
-// sum is +0.  Complexity: O(n), with about log2(Lanes) shuffles and adds for
+// sum is +0.  The runs obey the rules of scan_inclusive, with the same
+// errors.  Complexity: O(n), with about log2(Lanes) shuffles and adds for
 // each vector in each direction.
 template <int Lanes, class T, class Brand, std::size_t Extent>
     requires TreeSumElement<T> && detail::TreeLanes<Lanes>
-[[nodiscard]] Result<Unit, LengthMismatch> scan_inclusive_sums_in_lanes(View<T const> in,
-                                                                        ViewMut<T, Brand, Extent> out) noexcept {
-    if (in.size() != out.size()) return err(LengthMismatch{});
+[[nodiscard]] Result<Unit, ScanError> scan_inclusive_sums_in_lanes(View<T const> in,
+                                                                   ViewMut<T, Brand, Extent> out) noexcept {
+    auto const checked = detail::check_scan_runs_(in, out.view());
+    if (checked.is_err()) return checked;
     detail::sum_scan_lanes_<ScanKind::Inclusive, T, Lanes>(first_of_(detail::BaseLayerRead{}, in),
                                                            first_of_(detail::BaseLayerRead{}, out), in.size(),
                                                            static_cast<T const*>(nullptr));
@@ -392,9 +427,10 @@ template <int Lanes, class T, class Brand, std::size_t Extent>
 
 template <int Lanes, class T, class Brand, std::size_t Extent>
     requires TreeSumElement<T> && detail::TreeLanes<Lanes>
-[[nodiscard]] Result<Unit, LengthMismatch> scan_exclusive_sums_in_lanes(View<T const> in,
-                                                                        ViewMut<T, Brand, Extent> out) noexcept {
-    if (in.size() != out.size()) return err(LengthMismatch{});
+[[nodiscard]] Result<Unit, ScanError> scan_exclusive_sums_in_lanes(View<T const> in,
+                                                                   ViewMut<T, Brand, Extent> out) noexcept {
+    auto const checked = detail::check_scan_runs_(in, out.view());
+    if (checked.is_err()) return checked;
     detail::sum_scan_lanes_<ScanKind::Exclusive, T, Lanes>(first_of_(detail::BaseLayerRead{}, in),
                                                            first_of_(detail::BaseLayerRead{}, out), in.size(),
                                                            static_cast<T const*>(nullptr));
@@ -403,18 +439,17 @@ template <int Lanes, class T, class Brand, std::size_t Extent>
 
 // The sum scans: the scans with the add of a tree sum, with the lanes of one
 // register of the target.  The bits are the bits of scan_inclusive and
-// scan_exclusive with an add.  The empty value of the exclusive sum is +0.
+// scan_exclusive with an add, and so are the errors.  The empty value of the
+// exclusive sum is +0.
 template <class T, class Brand, std::size_t Extent>
     requires TreeSumElement<T>
-[[nodiscard]] Result<Unit, LengthMismatch> scan_inclusive_sums(View<T const> in,
-                                                               ViewMut<T, Brand, Extent> out) noexcept {
+[[nodiscard]] Result<Unit, ScanError> scan_inclusive_sums(View<T const> in, ViewMut<T, Brand, Extent> out) noexcept {
     return scan_inclusive_sums_in_lanes<simd::native_lanes<T>>(in, std::move(out));
 }
 
 template <class T, class Brand, std::size_t Extent>
     requires TreeSumElement<T>
-[[nodiscard]] Result<Unit, LengthMismatch> scan_exclusive_sums(View<T const> in,
-                                                               ViewMut<T, Brand, Extent> out) noexcept {
+[[nodiscard]] Result<Unit, ScanError> scan_exclusive_sums(View<T const> in, ViewMut<T, Brand, Extent> out) noexcept {
     return scan_exclusive_sums_in_lanes<simd::native_lanes<T>>(in, std::move(out));
 }
 
