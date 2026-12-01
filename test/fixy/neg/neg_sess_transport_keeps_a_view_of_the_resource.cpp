@@ -2,13 +2,12 @@
 //
 // A step lends the Resource to its transport for one call.  This write keeps
 // a View of the words of the Resource in an Option that it captures by
-// reference, so the View outlives the step.  WriteTransport of
-// fixy/session/Transport.h refuses the write, because the write stores a
-// borrow outside the call (StoresNoBorrowOutside under FrameGates of
-// foundation/core/DoorGates.h).
+// reference, so the View outlives the step.  The send refuses the write at
+// its store twin, because the write stores a borrow outside the call
+// (StoringBody of foundation/core/DoorGates.h).
 //
-// Expected diagnostic: no send of the handle takes the write, and the notes
-// name StoresNoBorrowOutside under FrameGates of the write.
+// Expected diagnostic: the deleted send of a value, with the reason of a body
+// that stores a borrow.
 
 #include <fixy/Core.h>
 #include <fixy/session/Entry.h>

@@ -3,11 +3,11 @@
 // A crash session lends the Resource to its write for one call.  This write
 // keeps a View of the words of the Resource in an Option that it captures by
 // reference, so the View outlives the step.  The send of the crash session
-// refuses the write, because the write stores a borrow outside the call
-// (StoresNoBorrowOutside under FrameGates of foundation/core/DoorGates.h).
+// refuses the write at its store twin, because the write stores a borrow
+// outside the call (StoringBody of foundation/core/DoorGates.h).
 //
-// Expected diagnostic: no send of the crash handle takes the write, and the
-// notes name StoresNoBorrowOutside under FrameGates of the write.
+// Expected diagnostic: the deleted send of the crash handle, with the reason
+// of a body that stores a borrow.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>

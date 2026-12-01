@@ -1403,6 +1403,20 @@ public:
         "crash is seen, or puts the payload into a queue that no one reads, or moves a linear payload out of a "
         "reference.");
 
+    // A trying write that holds a linear value by value binds to the first
+    // overload, and one that stores a borrow outside the call to the second,
+    // so each refusal gives its reason (LinearBody and StoringBody of
+    // foundation/core/DoorGates.h).  The step calls the write again while it
+    // waits for room, and a call is no consume.
+    template <typename Transport, typename P = protocol>
+        requires is_send_v<P> && (!is_keyed_step_v<P>) && ::foundation::core::LinearBody<Transport>
+                  && TryWrite<Transport, resource_type, typename P::message_type>
+    void send(detail::sent_value_t<typename P::message_type>, Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Transport, typename P = protocol>
+        requires is_send_v<P> && (!is_keyed_step_v<P>) && ::foundation::core::StoringBody<Transport>
+                  && TryWrite<Transport, resource_type, typename P::message_type>
+    void send(detail::sent_value_t<typename P::message_type>, Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
     // A keyed Send is one message: its label word, and then the value of
     // its payload when the payload is not void.  This step writes the word,
     // and the transport is a trying write of the word.  The successor then
@@ -1421,6 +1435,17 @@ public:
     void send(Transport) && = delete("[Crash_Write_Must_Try] the write of a word in a crash session is a trying write, "
                                      "bool(Resource&, std::size_t).  A write of another shape waits inside the "
                                      "transport, where no crash is seen.");
+
+    // The twins of the gates of the write of the word, as for the send of a
+    // value.
+    template <typename Transport, typename P = protocol>
+        requires is_send_v<P> && is_keyed_step_v<P> && ::foundation::core::LinearBody<Transport>
+                  && TryWrite<Transport, resource_type, std::size_t>
+    void send(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Transport, typename P = protocol>
+        requires is_send_v<P> && is_keyed_step_v<P> && ::foundation::core::StoringBody<Transport>
+                  && TryWrite<Transport, resource_type, std::size_t>
+    void send(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // ── select ───────────────────────────────────────────────────────
     //
@@ -1442,6 +1467,17 @@ public:
     void select(Transport) && = delete("[Crash_Write_Must_Try] the write of a label in a crash session is a trying "
                                        "write, bool(Resource&, std::size_t).  A write of another shape waits inside "
                                        "the transport, where no crash is seen.");
+
+    // The twins of the gates of the write of the label, as for the send of a
+    // value.
+    template <std::size_t I, typename Transport, typename P = protocol>
+        requires is_select_v<P> && ::foundation::core::LinearBody<Transport>
+                  && TryWrite<Transport, resource_type, std::size_t>
+    void select(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <std::size_t I, typename Transport, typename P = protocol>
+        requires is_select_v<P> && ::foundation::core::StoringBody<Transport>
+                  && TryWrite<Transport, resource_type, std::size_t>
+    void select(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // ── recv ─────────────────────────────────────────────────────────
     //
@@ -1473,6 +1509,26 @@ public:
     [[nodiscard]] constexpr auto recv(Poll poll) && {
         return CrashSessionDoor::recv(std::move(*this), std::move(poll));
     }
+
+    // A read that holds a linear value by value binds to the first overload
+    // of each reception, and one that stores a borrow outside the call to the
+    // second, so each refusal gives its reason (LinearBody and StoringBody of
+    // foundation/core/DoorGates.h).  The step calls the read again while
+    // nothing is there, and a call is no consume.
+    template <typename Read, typename P = protocol>
+        requires is_recv_v<P> && (!is_keyed_step_v<P>) && (!is_crash_payload_v<typename P::message_type>)
+                  && ::foundation::core::LinearBody<Read>
+    void recv(Read) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Read, typename P = protocol>
+        requires is_recv_v<P> && (!is_keyed_step_v<P>) && (!is_crash_payload_v<typename P::message_type>)
+                  && ::foundation::core::StoringBody<Read>
+    void recv(Read) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename Poll, typename P = protocol>
+        requires is_recv_v<P> && is_keyed_step_v<P> && ::foundation::core::LinearBody<Poll>
+    void recv(Poll) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Poll, typename P = protocol>
+        requires is_recv_v<P> && is_keyed_step_v<P> && ::foundation::core::StoringBody<Poll>
+    void recv(Poll) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // A crash branch head gives the crash record.  No transport runs.
     template <typename P = protocol>
@@ -1509,6 +1565,14 @@ public:
     constexpr auto branch(Poll poll, Handler handler) && {
         return CrashSessionDoor::branch(std::move(*this), std::move(poll), std::move(handler));
     }
+
+    // The twins of the gates of the poll of the word, as for a reception.
+    template <typename Poll, typename Handler, typename P = protocol>
+        requires is_offer_v<P> && ::foundation::core::LinearBody<Poll>
+    void branch(Poll, Handler) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Poll, typename Handler, typename P = protocol>
+        requires is_offer_v<P> && ::foundation::core::StoringBody<Poll>
+    void branch(Poll, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // ── close ────────────────────────────────────────────────────────
     template <typename P = protocol>

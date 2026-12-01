@@ -3793,27 +3793,98 @@ fixy_neg_compile_test(neg_sess_hold_read_body_keeps_a_view
 fixy_neg_compile_test(neg_session_shared_reader_read_keeps_a_view
   "use of deleted function .void fixy::session::SharedReader<Tag, Brand>::read\\(Body&&\\) &&"
   "a body of a frame door stores no borrow outside the frame")
+# A step calls its transport again while it waits, and a call is no consume,
+# so a transport that holds a linear value by value would end it with no
+# consume.  A step lends the Resource to its transport for one call, so a
+# transport that keeps a View of the Resource in an Option that it captures
+# by reference keeps a borrow past the step.  Each send, receive, select and
+# branch of a session handle and of a crash-watched handle has a linear twin
+# and a store twin that refuse the two at the call (LinearBody and
+# StoringBody of foundation/core/DoorGates.h).
 fixy_neg_compile_test(neg_sess_transport_holds_linear
-  "no matching function for call to .fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::Continue>"
-  "required for the satisfaction of .HoldsNoLinearValue<Body>."
-  "required for the satisfaction of .FrameGates<F>.")
-# A step lends the Resource to its transport for one call, so a transport
-# that keeps a View of the Resource in an Option that it captures by
-# reference keeps a borrow past the step.  The write gate, the read gate and
-# the gate of a crash send refuse it (StoresNoBorrowOutside under FrameGates
-# of foundation/core/DoorGates.h).
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(fixy::session::detail::sent_value_t<T>, Transport\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
 fixy_neg_compile_test(neg_sess_transport_keeps_a_view_of_the_resource
-  "no matching function for call to .fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::Continue>"
-  "required for the satisfaction of .StoresNoBorrowOutside<Body>."
-  "required for the satisfaction of .FrameGates<F>.")
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(fixy::session::detail::sent_value_t<T>, Transport\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_token_send_holds_linear
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Transport\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_token_send_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Transport\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_keyed_send_holds_linear
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Transport\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_keyed_send_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Transport\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_recv_read_holds_linear
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>::recv\\(Source&&\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_recv_read_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>::recv\\(Source&&\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_keyed_recv_holds_linear
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>::recv\\(Transport\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_keyed_recv_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>::recv\\(Transport\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_select_holds_linear
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Select<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>::select\\(Transport\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_select_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Select<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>::select\\(Transport\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_branch_read_holds_linear
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Offer<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>::branch\\(Transport, Handler\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
 fixy_neg_compile_test(neg_sess_read_keeps_a_view_of_the_resource
-  "no matching function for call to .fixy::session::SessionHandle<fixy::session::Offer<fixy::session::End, fixy::session::End>"
-  "required for the satisfaction of .StoresNoBorrowOutside<Body>."
-  "required for the satisfaction of .FrameGates<F>.")
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Offer<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>::branch\\(Transport, Handler\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_branch_indexed_read_holds_linear
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Offer<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>::branch_indexed\\(Transport, Handler\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_branch_indexed_read_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Offer<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>::branch_indexed\\(Transport, Handler\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_crash_transport_holds_linear
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::send\\(fixy::session::detail::sent_value_t<typename P::message_type>, Transport\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
 fixy_neg_compile_test(neg_sess_crash_transport_keeps_a_view_of_the_resource
-  "no matching function for call to .fixy::session::CrashWatched<"
-  "required for the satisfaction of .StoresNoBorrowOutside<Body>."
-  "required for the satisfaction of .FrameGates<Transport>.")
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::send\\(fixy::session::detail::sent_value_t<typename P::message_type>, Transport\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_crash_keyed_send_holds_linear
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::send\\(Transport\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_crash_keyed_send_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::send\\(Transport\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_crash_select_holds_linear
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::select\\(Transport\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_crash_select_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::select\\(Transport\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_crash_recv_read_holds_linear
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::recv\\(Read\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_crash_recv_read_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::recv\\(Read\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_crash_keyed_recv_holds_linear
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::recv\\(Poll\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_crash_keyed_recv_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::recv\\(Poll\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_crash_branch_read_holds_linear
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::branch\\(Poll, Handler\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_crash_branch_read_keeps_a_view_of_the_resource
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::branch\\(Poll, Handler\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_sess_send_view
   "no matching function for call to .mint_session<neg_sess_send_view_types::Proto>"
   "Payload_Not_Owned.: a payload of the protocol cannot move to another thread, or it holds a borrow"

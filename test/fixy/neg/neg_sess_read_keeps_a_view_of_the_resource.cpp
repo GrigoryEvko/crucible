@@ -2,13 +2,12 @@
 //
 // A step lends the Resource to its read for one call.  This read of the word
 // of a choice keeps a View of the words of the Resource in an Option that it
-// captures by reference, so the View outlives the step.  ReadTransport of
-// fixy/session/Transport.h refuses the read, because the read stores a
-// borrow outside the call (StoresNoBorrowOutside under FrameGates of
-// foundation/core/DoorGates.h).
+// captures by reference, so the View outlives the step.  The branch refuses
+// the read at its store twin, because the read stores a borrow outside the
+// call (StoringBody of foundation/core/DoorGates.h).
 //
-// Expected diagnostic: no branch of the handle takes the read, and the notes
-// name StoresNoBorrowOutside under FrameGates of the read.
+// Expected diagnostic: the deleted branch, with the reason of a body that
+// stores a borrow.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
