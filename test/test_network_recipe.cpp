@@ -51,6 +51,8 @@ struct OrderedOddParticipantRecipe {
 void test_names_and_layout() {
     static_assert(sizeof(net::NetworkChunkCount) == sizeof(std::uint8_t));
     static_assert(sizeof(net::DeclaredNetworkRecipeConstraints) == sizeof(net::NetworkRecipeConstraints));
+    static_assert(std::same_as<net::DeclaredNetworkRecipeConstraints::tag_type, net::declared::NetworkRecipe>);
+    static_assert(::fixy::KeyedTag<net::declared::NetworkRecipe>);
     static_assert(std::is_trivially_copy_constructible_v<net::NetworkRecipeConstraints>);
     static_assert(!std::is_trivially_copyable_v<net::NetworkRecipeConstraints>,
                   "the refined chunk count keeps a byte copy from building the constraints");

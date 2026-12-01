@@ -62,8 +62,42 @@ struct NetworkReductionLaws {
     bool commutative = false;
 };
 
-using DeclaredNetworkRecipeConstraints =
-    ::fixy::Tagged<NetworkRecipeConstraints, ::fixy::tags::source::NetworkRecipeRegistry>;
+namespace detail {
+
+class NetworkRecipeDoor;
+
+// The key of the tag of declared constraints.  It has no public constructor,
+// no copy and no move, and its one friend is the door of query_constraints.
+// So only that door writes it, as a prvalue at the keyed retag.
+class NetworkRecipeKey {
+    constexpr NetworkRecipeKey() noexcept = default;
+    friend class NetworkRecipeDoor;
+
+public:
+    NetworkRecipeKey(NetworkRecipeKey const&) = delete("only the door of query_constraints writes the key");
+    NetworkRecipeKey(NetworkRecipeKey&&) = delete("only the door of query_constraints writes the key");
+    NetworkRecipeKey& operator=(NetworkRecipeKey const&) = delete("a key holds no value to assign");
+    NetworkRecipeKey& operator=(NetworkRecipeKey&&) = delete("a key holds no value to assign");
+    ~NetworkRecipeKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of constraints that query_constraints derived from a recipe: a keyed
+// tag (fixy/Tagged.h), earned from the source tag of the network recipe
+// registry.  Only the door of that function writes its key, so no file tags
+// constraints that no recipe gives, such as lossy compression under a recipe
+// of BITEXACT_STRICT.
+struct NetworkRecipe {
+    using retag_key = detail::NetworkRecipeKey;
+    using earned_from = ::fixy::tags::source::NetworkRecipeRegistry;
+};
+
+}  // namespace declared
+
+using DeclaredNetworkRecipeConstraints = ::fixy::Tagged<NetworkRecipeConstraints, declared::NetworkRecipe>;
 
 [[nodiscard]] ::fixy::TextView network_recipe_error_name(NetworkRecipeError error) noexcept;
 
@@ -108,6 +142,28 @@ admit_network_participant_count(std::uint16_t count) noexcept {
 }
 
 [[nodiscard]] constexpr DeclaredNetworkRecipeConstraints query_constraints(NumericalRecipe const& recipe,
+                                                                           NetworkReductionLaws laws) noexcept;
+
+namespace detail {
+
+// The door of query_constraints: the one class that writes the key of
+// declared::NetworkRecipe.  Its one member is private, and the derivation of
+// the constraints of a recipe is its friend.  O(1): the retag moves the
+// constraints.
+class NetworkRecipeDoor {
+    [[nodiscard]] static constexpr DeclaredNetworkRecipeConstraints
+    declare_(NetworkRecipeConstraints constraints) noexcept {
+        return ::fixy::retag<declared::NetworkRecipe>(
+            ::fixy::mint_tagged<::fixy::tags::source::NetworkRecipeRegistry>(constraints), NetworkRecipeKey{});
+    }
+
+    friend constexpr DeclaredNetworkRecipeConstraints
+    crucible::forge::recipes::query_constraints(NumericalRecipe const& recipe, NetworkReductionLaws laws) noexcept;
+};
+
+}  // namespace detail
+
+[[nodiscard]] constexpr DeclaredNetworkRecipeConstraints query_constraints(NumericalRecipe const& recipe,
                                                                            NetworkReductionLaws laws) noexcept {
     NetworkRecipeConstraints constraints{};
     constraints.equivalence = equivalence_class_for(recipe.determinism);
@@ -121,7 +177,7 @@ admit_network_participant_count(std::uint16_t count) noexcept {
     if (recipe.determinism == ReductionDeterminism::BITEXACT_STRICT) {
         constraints.max_chunk_count = ::fixy::mint_refined_constant<kNetworkChunkRange, std::uint8_t{1}>();
     }
-    return ::fixy::mint_tagged<::fixy::tags::source::NetworkRecipeRegistry>(constraints);
+    return detail::NetworkRecipeDoor::declare_(constraints);
 }
 
 [[nodiscard]] constexpr DeclaredNetworkRecipeConstraints query_constraints(NumericalRecipe const& recipe) noexcept {

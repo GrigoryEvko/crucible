@@ -4225,6 +4225,16 @@ crucible_neg_compile_test(neg_recipe_registry_pool_wrong_borrow
 #   * neg_network_recipe_recursive_non_power2: recursive halving-doubling
 #                                             requires power-of-two peers.
 #   * neg_network_recipe_raw_constraints: consumers require registry provenance.
+#   * neg_network_recipe_foreign_tag: constraints under the public source tag
+#     are no constraints of a recipe.
+#   * neg_network_recipe_key_outside_mint: only the door of query_constraints
+#     writes the key of the tag of constraints.
+crucible_neg_compile_test(neg_network_recipe_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::NetworkRecipeRegistry>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::forge::recipes::declared::NetworkRecipe>. requested")
+crucible_neg_compile_test(neg_network_recipe_key_outside_mint
+  ".constexpr crucible::forge::recipes::detail::NetworkRecipeKey::NetworkRecipeKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_network_recipe_strict_sharp
   "no matching function for call to .accepts_network_recipe<StrictRecipe, crucible::forge::recipes::SharpAlgorithm>\\(\\)."
   "required for the satisfaction of .NetworkRecipeEligible<R, A>. .with R = StrictRecipe. A = crucible::forge::recipes::SharpAlgorithm.")
