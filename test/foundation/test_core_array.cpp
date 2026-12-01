@@ -294,6 +294,33 @@ void test_fixed_array_value_door_reads_a_part_of_the_old_element_first() {
     CRUCIBLE_TEST_ASSERT(kTest, wides.at(index<1>()).third == 5);
 }
 
+[[nodiscard]] Wide shift_wide(Wide const& old) noexcept {
+    return Wide{.first = 0, .second = old.first, .third = old.second};
+}
+[[nodiscard]] Built count_built(Built const& old) noexcept { return Built{.value = old.calls, .calls = old.value}; }
+
+// A const reference to an element, of the same slot or of another one, is an
+// argument of the value door.  The function reads the old element: an element
+// built in its slot reads a copy that the door made first, and an element built
+// beside its slot is read before the slot changes.
+void test_fixed_array_value_door_takes_a_const_element() {
+    FixedArray<Wide, 2> wides{};
+    wides.build_at(index<0>(), [](long seed) noexcept { return Wide{.first = seed, .second = 2, .third = 3}; }, 9L);
+    wides.build_at(index<0>(), shift_wide, wides.at(index<0>()));
+    CRUCIBLE_TEST_ASSERT(kTest, wides.at(index<0>()).first == 0 && wides.at(index<0>()).second == 9);
+    CRUCIBLE_TEST_ASSERT(kTest, wides.at(index<0>()).third == 2);
+    Wide const& other = wides.at(index<0>());
+    wides.build_at(index<1>(), shift_wide, other);
+    CRUCIBLE_TEST_ASSERT(kTest, wides.at(index<1>()).first == 0 && wides.at(index<1>()).second == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, wides.at(index<1>()).third == 9);
+
+    FixedArray<Built, 2> built{Built{.value = 1, .calls = 2}, Built{.value = 5, .calls = 6}};
+    built.build_at(index<0>(), count_built, built.at(index<0>()));
+    built.build_at(index<1>(), count_built, built.at(index<0>()));
+    CRUCIBLE_TEST_ASSERT(kTest, built.at(index<0>()).value == 2 && built.at(index<0>()).calls == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, built.at(index<1>()).value == 1 && built.at(index<1>()).calls == 2);
+}
+
 // set writes one element, and exchange writes one element and gives back the
 // value that it held.  Each other element keeps its value.  An element that
 // only moves, such as a HeapArray, takes the two doors.
@@ -755,6 +782,7 @@ int main() {
     test_fixed_array_value_door_keeps_the_old_element_while_it_builds();
     test_fixed_array_value_door_takes_a_value_of_the_element();
     test_fixed_array_value_door_reads_a_part_of_the_old_element_first();
+    test_fixed_array_value_door_takes_a_const_element();
     test_fixed_array_value_doors_write_one_element();
     test_fixed_array_update_changes_one_element();
     test_fixed_array_update_loses_a_nested_step(test);

@@ -430,7 +430,9 @@ static_assert(BuildsAt<Slots&, MakesSlot, int> && BuildsAt<Slots&, decltype(make
 static_assert(!BuildsAt<Slots&, MakesSlotWithState, int>);
 static_assert(!BuildsAt<Slots const&, MakesSlot, int> && !BuildsAt<Slots, MakesSlot, int>);
 static_assert(!BuildsAt<Slots&, GivesInt, int> && !BuildsAt<Slots&, MayThrow, int>);
-static_assert(!BuildsAt<Slots&, CopiesSlot, Slot const&> && !BuildsAt<Slots&, CopiesSlot, Slot&>);
+// A const reference to an element passes: the function reads it before the
+// slot changes.  A writable reference to an element is refused.
+static_assert(BuildsAt<Slots&, CopiesSlot, Slot const&> && !BuildsAt<Slots&, CopiesSlot, Slot&>);
 static_assert(!BuildsAt<Slots&, CopiesSlot, Slots&> && !BuildsAt<Slots&, CopiesSlot, Slots const&>);
 static_assert(!BuildsAt<Slots&, CopiesSlot, Slot const*> && !BuildsAt<Slots&, CopiesSlot, Slots*>);
 static_assert(!BuildsAt<Slots&, CopiesSlot, View<Slot const>>
@@ -440,8 +442,10 @@ static_assert(!BuildsAt<Slots&, CopiesSlot, SlotsByReference const&>);
 static_assert(BuildsAt<Slots&, CopiesSlot, Unrelated const&> && BuildsAt<Slots&, CopiesSlot, FixedArray<Slot, 2>&>);
 // A value of the element type and a value of the array type are copies.  A
 // const value counts as a reference: a move of a read of the array gives one.
+// So a const value of the element type passes, as a const reference does, and
+// a const value of the array type is refused.
 static_assert(BuildsAt<Slots&, CopiesSlot, Slot> && BuildsAt<Slots&, CopiesSlot, Slots>);
-static_assert(!BuildsAt<Slots&, CopiesSlot, Slot const> && !BuildsAt<Slots&, CopiesSlot, Slots const>);
+static_assert(BuildsAt<Slots&, CopiesSlot, Slot const> && !BuildsAt<Slots&, CopiesSlot, Slots const>);
 
 // The walk of the arguments of build_at (ReachesArrayPart), one argument type
 // at a time.  reaches is true when the gate refuses the argument.
@@ -469,7 +473,7 @@ inline constexpr bool reaches = !ArgumentsReachNoArrayPart<Slots, Given>;
 template <class Given>
 inline constexpr bool reaches_int = !ArgumentsReachNoArrayPart<Ints, Given>;
 // A reference, a pointer or a borrow of the element or of the array.
-static_assert(reaches<Slot&> && reaches<Slot const&> && reaches<Slot*> && reaches<Slot const*>);
+static_assert(reaches<Slot&> && !reaches<Slot const&> && reaches<Slot*> && reaches<Slot const*>);
 static_assert(reaches<View<Slot>> && reaches<View<Slot const>> && reaches<Ref<Slot, SlotBrand>>);
 static_assert(reaches<ViewMut<Slot, SlotBrand>> && reaches<Slots&> && reaches<Slots const&> && reaches<Slots*>);
 static_assert(reaches<RefMut<Slot, SlotBrand>> && reaches<Link<Slot, SlotBrand>> && reaches<Slot (&)[2]>);
@@ -492,12 +496,13 @@ static_assert(!reaches<FixedList<Slot, 8>&> && !reaches<Unrelated&> && !reaches<
 static_assert(!reaches<Holds<SlotOwner*>&> && !reaches<Holds<Ref<SlotOwner, SlotBrand>>> && !reaches<SlotOwner**>);
 // An element of a leaf type.  A value of it, and a class with a part of it,
 // pass.  A reference, a pointer and a borrow of it are hits.
-static_assert(reaches_int<int&> && reaches_int<int const&> && reaches_int<int const> && reaches_int<View<int>>);
+static_assert(reaches_int<int&> && !reaches_int<int const&> && !reaches_int<int const> && reaches_int<View<int>>);
 static_assert(reaches_int<Holds<int*>> && reaches_int<Holds<int const&>&> && reaches_int<Holds<Ints>&>);
 static_assert(!reaches_int<int> && !reaches_int<long> && !reaches_int<Unrelated&> && !reaches_int<Slot&>);
 static_assert(!reaches_int<Unrelated*> && !reaches_int<HoldsLong&> && !reaches_int<HoldsUnrelated&>);
 static_assert(!reaches_int<Holds<Ints>> && !reaches_int<Holds<long*>>);
-static_assert(BuildsAt<Ints&, GivesInt, int> && !BuildsAt<Ints&, GivesInt, int const&>);
+static_assert(BuildsAt<Ints&, GivesInt, int> && BuildsAt<Ints&, GivesInt, int const&>);
+static_assert(!BuildsAt<Ints&, GivesInt, int&>);
 
 // The arguments that build_at reads into its frame before an element takes its
 // slot while the function runs: a const reference of the type of a part of the
@@ -519,6 +524,10 @@ static_assert(!ReadBeforeBuild<ThreeWords, int const&> && !ReadBeforeBuild<Slot,
 static_assert(ArgumentsReadBeforeBuild<WideRecord, int const&, long const&, Unrelated const&>);
 static_assert(!ArgumentsReadBeforeBuild<CopiedByCode, int, CopiesByCode const&>);
 static_assert(ArgumentsReadBeforeBuild<CopiedByCode, CopiesByCode&> && ArgumentsReadBeforeBuild<Slot, Slot const&>);
+// The element type itself is read before the build, and an element whose
+// copy runs code is refused by its const reference.
+static_assert(ReadBeforeBuild<ThreeWords, ThreeWords const&> && ReadBeforeBuild<WideRecord, WideRecord const>);
+static_assert(!ReadBeforeBuild<Slot, Slot const&> && !ArgumentsReadBeforeBuild<CopiedByCode, CopiedByCode const&>);
 using MakesWide = decltype([](auto const& from) noexcept {
     return WideRecord{.words = {}, .inner = {.seed = sizeof(from) > 0 ? 1 : 0}};
 });
@@ -530,6 +539,8 @@ using MakesCopied = decltype([](auto const& from) noexcept {
 static_assert(BuildsAt<FixedArray<WideRecord, 2>&, MakesWide, int const&>);
 static_assert(BuildsAt<FixedArray<CopiedByCode, 2>&, MakesCopied, std::size_t const&>);
 static_assert(!BuildsAt<FixedArray<CopiedByCode, 2>&, MakesCopied, CopiesByCode const&>);
+static_assert(!BuildsAt<FixedArray<CopiedByCode, 2>&, MakesCopied, CopiedByCode const&>);
+static_assert(BuildsAt<FixedArray<WideRecord, 2>&, MakesWide, WideRecord const&>);
 
 // at takes an Index<N> or a constant index below N, and an Index of a
 // different count does not convert down.

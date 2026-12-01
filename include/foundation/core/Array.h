@@ -622,8 +622,9 @@ namespace detail {
 // A hit at each depth: the target of a pointer, of a reference member or of a
 // borrow that is the element, the array, or a C array of the element.  The
 // root tests of ArgumentsReachNoArrayPart test the object that an argument
-// names in the same way, before the walk: the walk lists no leaf type, and the
-// element can be one, such as an int.
+// names in the same way, before the walk, apart from a const element, which
+// the door reads first (is_clear_argument_): the walk lists no leaf type, and
+// the element can be one, such as an int.
 //
 // A function type and a pointer to member name no place.  A class that states
 // by_arguments{} or payload_cell{} of foundation/Transfer.h gives each type
@@ -704,7 +705,11 @@ struct ReachesArrayPart {
 // and a const argument that is no reference counts as one: a move of a read of
 // the array gives such an xvalue.  A pointer, a View, a ViewMut and a Ref, by
 // value or by reference, name their target too (target_of_part_).  Each other
-// argument is a value.  The kept answer of each root serves each call of the
+// argument is a value.  A const reference to an element passes, such as
+// array.at(index) for the same slot or for another one: the door reads it
+// into its frame before the new element takes the slot (ReadBeforeBuild), or
+// the function returns before the slot changes.  The walk still reads the
+// parts of the element.  The kept answer of each root serves each call of the
 // unit with the same argument and array types.  The function is no template,
 // so no unit can give the gate a specialization of it.  Complexity: the
 // distinct parts that the roots hold by value, one time in a unit.
@@ -713,7 +718,9 @@ struct ReachesArrayPart {
     ReachesArrayPart const predicate{array};
     std::meta::info const bare = refl::bare_type(given);
     bool const is_named = std::meta::is_reference_type(given) || std::meta::is_const_type(given);
-    if (is_named && predicate.names_part_(bare)) return false;
+    bool const is_const = std::meta::is_const_type(std::meta::remove_reference(given));
+    bool const is_const_element = is_const && bare == predicate.element;
+    if (is_named && predicate.names_part_(bare) && !is_const_element) return false;
     KeptTests tests = KeptTests::made_for<ReachesArrayPart>(array);
     // A pointer and a borrow hold no part beside the address of their target,
     // so the walk of the target is the whole walk of such an argument.
@@ -891,12 +898,14 @@ inline constexpr bool holds_part_type_v = holds_part_type_(^^Element, std::meta:
 // An argument of build_at that the door reads into a value of its frame before
 // it builds the element in its slot.  The element takes its slot while the
 // function runs (no BuiltBesideItsSlot), the argument comes by a const
-// reference, and the element holds a part of its type by value.  So the
-// argument can name a part of the old element, such as array.at(index).value,
-// and the function would read it after the new element took its storage.
+// reference, and its type is the element type or the type of a part that the
+// element holds by value.  So the argument can name the old element or a part
+// of it, such as array.at(index) or array.at(index).value, and the function
+// would read it after the new element took its storage.
 template <class Element, class Arg>
 concept ReadBeforeBuild = !BuiltBesideItsSlot<Element> && std::is_const_v<std::remove_reference_t<Arg>>
-                       && detail::holds_part_type_v<Element, std::remove_cvref_t<Arg>>;
+                       && (std::is_same_v<std::remove_cvref_t<Arg>, Element>
+                           || detail::holds_part_type_v<Element, std::remove_cvref_t<Arg>>);
 
 // Each argument that build_at reads into its frame (ReadBeforeBuild) copies as
 // its bytes, so the read runs no code.
@@ -1371,7 +1380,10 @@ public:
     // each value that it reads is an argument, and no argument names the
     // array or an element of it, at each depth that it holds by value, as a
     // reference to an owner of the array does (ArgumentsReachNoArrayPart).  A
-    // value of the element type is a copy, so it passes.  The door lends no
+    // value of the element type is a copy, so it passes, and so does a const
+    // reference to an element, such as array.at(index) of the same slot or of
+    // another one: fn reads it before the slot changes, as the next paragraph
+    // tells.  A writable reference to an element stays refused.  The door lends no
     // borrow of the array, so it has no store check.  The walk opens no class
     // behind a pointer of a part, so an argument of a class of another
     // library, such as a tensor of PyTorch, passes.  The routes to the array
@@ -1385,10 +1397,11 @@ public:
     // into the slot after fn returned, so fn reads each argument, and a part of the
     // old element that an argument names, before the slot changes.  A larger
     // element, and one whose move is not trivial, takes the slot while fn runs.  So
-    // the door reads each argument that comes by a const reference of the type of a
-    // part of the element, such as array.at(index).value, into a value of its frame
-    // first, and fn reads that value (ReadBeforeBuild).  An argument of such a type
-    // that does not copy as its bytes is refused.  A fn that reads the same element
+    // the door reads each argument that comes by a const reference of the element
+    // type or of the type of a part of the element, such as array.at(index) or
+    // array.at(index).value, into a value of its frame first, and fn reads that
+    // value (ReadBeforeBuild).  An argument of such a type that does not copy as its
+    // bytes is refused.  A fn that reads the same element
     // of a static array then reads a value with old parts and new parts.  The read
     // stays in the storage of the array, and no element ends there, so the harm is a
     // value and not memory.  Complexity: O(1), and the cost of fn.
@@ -1436,9 +1449,9 @@ public:
                   && ArgumentsReachNoArrayPart<FixedArray, Args...> && ArgumentsHoldNoLinearValue<Args...>
                   && (!ArgumentsReadBeforeBuild<T, Args...>)
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & = delete(
-        "an argument of build_at is a const reference of the type of a part of the element, so it can name a part of "
-        "the old element, and its copy is no copy of bytes: the element takes its slot while the function runs, so give "
-        "the function a copy of the value that it reads");
+        "an argument of build_at is a const reference of the element type or of the type of a part of it, so it can "
+        "name the old element, and its copy is no copy of bytes: the element takes its slot while the function runs, so "
+        "give the function a copy of the value that it reads");
     template <class Fn, class... Args>
         requires MakesElementInPlace<Fn, T, Args...>
     void build_at(Index<N> index, Fn&& fn,
