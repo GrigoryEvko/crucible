@@ -358,7 +358,7 @@ public:
                 channel_->items_.notify_one(ctx);
                 return ::foundation::core::Unit{};
             }
-            return refuse_owner_(refused, channel_->refusal_of_full_());
+            return refuse_owner_(std::move(refused), channel_->refusal_of_full_());
         }
 
         // Pushes item, and waits by Policy while the ring is full: Spin spins,
@@ -469,9 +469,12 @@ public:
         }
 
         // One push of an item that moves: the ring takes the item of pending,
-        // or gives it back into pending.  True when the ring took it.
+        // or gives it back into pending.  True when pending holds no item after
+        // the push, because the ring took it.  A pending with no item holds
+        // nothing to push, so the push of it is done.
         [[nodiscard]] bool push_pending_(::foundation::core::Option<value_type>& pending) noexcept {
-            pending = inner_.try_push(pending.take().expect("a push holds its item until the ring takes it"));
+            CRUCIBLE_LET_ELSE(item, pending.take(), true);
+            pending = inner_.try_push(std::move(item));
             return pending.is_none();
         }
 
@@ -543,15 +546,16 @@ public:
             if (push_waiting_<Policy>(*channel_, room_(), ctx, attempt, why, bound...)) {
                 return ::foundation::core::Unit{};
             }
-            return refuse_owner_(pending, why);
+            return refuse_owner_(std::move(pending), why);
         }
 
-        // The error of a push door of a wire that moves its items: the item
-        // that pending still holds, back to the caller, and the reason.
-        [[nodiscard]] static push_result refuse_owner_(::foundation::core::Option<value_type>& pending,
+        // The result of a push door of a wire that moves its items, from the
+        // item that pending still holds: the item back to the caller with the
+        // reason, or Unit when pending holds no item, because the ring took it.
+        [[nodiscard]] static push_result refuse_owner_(::foundation::core::Option<value_type> pending,
                                                        PushRefusal why) noexcept {
-            return ::foundation::core::err(
-                PushRefused<value_type>{pending.take().expect("a refused push keeps its item"), why});
+            CRUCIBLE_LET_ELSE(item, std::move(pending), ::foundation::core::Unit{});
+            return ::foundation::core::err(PushRefused<value_type>{std::move(item), why});
         }
     };
 
