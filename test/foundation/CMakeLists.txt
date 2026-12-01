@@ -2142,6 +2142,15 @@ foundation_neg_compile_test(neg_shared_read_of_a_temporary_pool
 foundation_neg_compile_test(neg_shared_read_of_a_temporary_pool_void_body
   "no matching function for call to .with_shared_read\\("
   "required for the satisfaction of .WithSharedReadArgs<Args \\.\\.\\.>. \\[with Args = \\{const foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Nondet> >&, foundation::permissions::SharedPermissionPool<<unnamed>::Region")
+# with_shared_read calls its body with no consume, and lends the share for
+# the time of the call: a body that holds a linear value by value, and a body
+# that stores a borrow outside the call, bind to the deleted twins.
+foundation_neg_compile_test(neg_shared_read_body_holds_a_linear_value
+  "use of deleted function .void foundation::permissions::with_shared_read\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_shared_read_body_stores_a_borrow
+  "use of deleted function .void foundation::permissions::with_shared_read\\("
+  "a body of a frame door stores no borrow outside the frame")
 
 # A pool that still parks its exclusive refuses a second deposit, and a pool
 # that lends a share refuses a deposit.  Each attack runs in a child

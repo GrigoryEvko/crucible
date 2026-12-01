@@ -29,6 +29,7 @@
 #include <foundation/algebra/lattices/FractionalLattice.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Identity.h>
 #include <foundation/core/Text.h>
 #include <foundation/diag/RowHash.h>
@@ -583,6 +584,12 @@ mint_permission_share(Args&&...) noexcept {
 // the body ran, and that declaration carries no [[nodiscard]], as its
 // two predecessors did not.  The call leads with a context, the pool is
 // next, and the body is last.  One shared body serves both.
+//
+// The door calls the body, and a call is no consume, so the body holds no
+// linear value by value.  The body gets the share by value for the time of
+// the call, so it stores no borrow outside the call (FrameGates of
+// foundation/core/DoorGates.h).  A deleted twin gives the reason of each
+// refusal.
 
 namespace detail {
     // True when the argument list is a context, a pool as an lvalue, and a
@@ -615,12 +622,16 @@ namespace detail {
     using shared_read_token_t = SharedPermission<typename shared_read_pool_t<Args...>::tag_type,
                                                  typename shared_read_pool_t<Args...>::brand_type>;
 
+    // The body of a shared read: the last argument.
     template <typename... Args>
-    using shared_read_result_t = std::invoke_result_t<Args...[sizeof...(Args) - 1], shared_read_token_t<Args...>>;
+    using shared_read_body_t = Args...[sizeof...(Args) - 1];
+
+    template <typename... Args>
+    using shared_read_result_t = std::invoke_result_t<shared_read_body_t<Args...>, shared_read_token_t<Args...>>;
 
     template <typename... Args>
     inline constexpr bool shared_read_nothrow_v =
-        std::is_nothrow_invocable_v<Args...[sizeof...(Args) - 1], shared_read_token_t<Args...>>;
+        std::is_nothrow_invocable_v<shared_read_body_t<Args...>, shared_read_token_t<Args...>>;
 
     // The answer of a shared read that got no share: false for a body that
     // gives void, and the empty Option for each other body.
@@ -636,7 +647,7 @@ namespace detail {
     template <typename... Args>
     auto with_shared_read_(Args && ... args) noexcept(shared_read_nothrow_v<Args...>) {
         using Pool = shared_read_pool_t<Args...>;
-        using Body = Args...[sizeof...(Args) - 1];
+        using Body = shared_read_body_t<Args...>;
         using Result = shared_read_result_t<Args...>;
         auto forwarded = std::forward_as_tuple(std::forward<Args>(args)...);
         Pool& pool = std::get<sizeof...(Args) - 2>(forwarded);
@@ -659,17 +670,31 @@ template <typename... Args>
 concept WithSharedReadArgs = detail::with_shared_read_shaped({^^Args...});
 
 template <typename... Args>
-    requires WithSharedReadArgs<Args...> && (!std::is_void_v<detail::shared_read_result_t<Args...>>)
+    requires ::foundation::core::FrameGates<detail::shared_read_body_t<Args...>> && WithSharedReadArgs<Args...>
+          && (!std::is_void_v<detail::shared_read_result_t<Args...>>)
 [[nodiscard]] ::foundation::core::Option<detail::shared_read_result_t<Args...>>
 with_shared_read(Args&&... args) noexcept(detail::shared_read_nothrow_v<Args...>) {
     return detail::with_shared_read_(std::forward<Args>(args)...);
 }
 
 template <typename... Args>
-    requires WithSharedReadArgs<Args...> && std::is_void_v<detail::shared_read_result_t<Args...>>
+    requires ::foundation::core::FrameGates<detail::shared_read_body_t<Args...>> && WithSharedReadArgs<Args...>
+          && std::is_void_v<detail::shared_read_result_t<Args...>>
 bool with_shared_read(Args&&... args) noexcept(detail::shared_read_nothrow_v<Args...>) {
     return detail::with_shared_read_(std::forward<Args>(args)...);
 }
+
+// A body that holds a linear value by value binds to this twin, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <typename... Args>
+    requires ::foundation::core::LinearBody<detail::shared_read_body_t<Args...>> && WithSharedReadArgs<Args...>
+void with_shared_read(Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A body that stores a borrow outside the call binds to this twin, so the
+// refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
+template <typename... Args>
+    requires ::foundation::core::StoringBody<detail::shared_read_body_t<Args...>> && WithSharedReadArgs<Args...>
+void with_shared_read(Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // The row-hash identities of the guard, the pool and the lease.  The identity
 // of the exclusive token is in foundation/permissions/Permission.h.
