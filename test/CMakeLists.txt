@@ -3339,6 +3339,10 @@ crucible_neg_compile_test(neg_sharp_dispatch_is_a_stub
 #   * neg_tcam_static_table_zero: the in-process table holds a slot.
 #   * neg_tcam_table_plan_default: a table plan comes only from its mint.
 #   * neg_tcam_raw_rule_add: add_rule takes a declared rule.
+#   * neg_tcam_rule_foreign_tag: a rule under the public source tag is no
+#     declared rule.
+#   * neg_tcam_rule_key_outside_mint: only the door of declare_tcam_rule
+#     writes the key of the tag of a rule.
 #   * neg_tcam_rule_handle_copy: an installed rule handle is linear.
 #   * neg_tcam_rule_handle_forge / neg_tcam_rule_handle_mint_linear: only
 #     the rule table builds a rule handle.
@@ -3357,6 +3361,12 @@ crucible_neg_compile_test(neg_tcam_table_plan_default
 crucible_neg_compile_test(neg_tcam_raw_rule_add
   "cannot convert .crucible::cntp::tcam::TcamFlowRule. to .crucible::cntp::tcam::DeclaredTcamFlowRule."
   "initializing argument 1 of .constexpr foundation::core::Result<fixy::Qtt<foundation::algebra::lattices::QttGrade::One, crucible::cntp::tcam::TcamRuleHandle>, crucible::cntp::tcam::TcamError> crucible::cntp::tcam::TcamRules<MaxRules, Generation>::add_rule\\(")
+crucible_neg_compile_test(neg_tcam_rule_foreign_tag
+  "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::TcamFlowRule>. to non-scalar type"
+  "Tagged<\\[\\.\\.\\.\\],crucible::cntp::tcam::declared::TcamRule>. requested")
+crucible_neg_compile_test(neg_tcam_rule_key_outside_mint
+  ".constexpr crucible::cntp::tcam::detail::TcamRuleKey::TcamRuleKey\\(\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_tcam_rule_handle_copy
   "use of deleted function .fixy::Qtt<Grade, T>::Qtt\\(const fixy::Qtt<Grade, T>&\\) .with auto Grade = foundation::algebra::lattices::QttGrade::One. T = crucible::cntp::tcam::TcamRuleHandle.."
   "Linear<T> and Affine<T> are move-only. use std::move or drop\\(\\)")

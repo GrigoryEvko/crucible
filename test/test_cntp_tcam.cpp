@@ -428,7 +428,8 @@ int main() {
     static_assert(sizeof(tcam::TcamDscp) == sizeof(std::uint8_t));
     static_assert(sizeof(tcam::DeclaredTcamFlowRule) == sizeof(tcam::TcamFlowRule));
     static_assert(::fixy::qtt_consume_tracked || sizeof(tcam::OwnedTcamRule) == sizeof(tcam::TcamRuleHandle));
-    static_assert(std::same_as<tcam::DeclaredTcamFlowRule::tag_type, ::fixy::tags::source::TcamFlowRule>);
+    static_assert(std::same_as<tcam::DeclaredTcamFlowRule::tag_type, tcam::declared::TcamRule>);
+    static_assert(::fixy::KeyedTag<tcam::declared::TcamRule>);
     static_assert(std::same_as<tcam::DeclaredTcamTable::tag_type, ::fixy::tags::source::TcamTable>);
     static_assert(tcam::TcamTableShape<1>);
     static_assert(!tcam::TcamTableShape<0>);

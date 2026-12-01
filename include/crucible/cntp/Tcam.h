@@ -239,7 +239,40 @@ public:
     [[nodiscard]] constexpr std::uint64_t generation() const noexcept { return generation_; }
 };
 
-using DeclaredTcamFlowRule = ::fixy::Tagged<TcamFlowRule, ::fixy::tags::source::TcamFlowRule>;
+namespace detail {
+
+class TcamRuleDoor;
+
+// The key of the tag of a declared rule.  It has no public constructor, no
+// copy and no move, and its one friend is the door of declare_tcam_rule.  So
+// only that door writes it, as a prvalue at the keyed retag.
+class TcamRuleKey {
+    constexpr TcamRuleKey() noexcept = default;
+    friend class TcamRuleDoor;
+
+public:
+    TcamRuleKey(TcamRuleKey const&) = delete("only the door of declare_tcam_rule writes the key, at the retag");
+    TcamRuleKey(TcamRuleKey&&) = delete("only the door of declare_tcam_rule writes the key, at the retag");
+    TcamRuleKey& operator=(TcamRuleKey const&) = delete("a key holds no value to assign");
+    TcamRuleKey& operator=(TcamRuleKey&&) = delete("a key holds no value to assign");
+    ~TcamRuleKey() = default;
+};
+
+}  // namespace detail
+
+namespace declared {
+
+// The tag of a rule that declare_tcam_rule checked: a keyed tag
+// (fixy/Tagged.h), earned from the source tag of a flow rule.  Only the door
+// of that check writes its key, so no other file tags a raw rule.
+struct TcamRule {
+    using retag_key = detail::TcamRuleKey;
+    using earned_from = ::fixy::tags::source::TcamFlowRule;
+};
+
+}  // namespace declared
+
+using DeclaredTcamFlowRule = ::fixy::Tagged<TcamFlowRule, declared::TcamRule>;
 using OwnedTcamRule = ::fixy::Linear<TcamRuleHandle>;
 
 [[nodiscard]] constexpr ::fixy::Result<TcamRuleId, TcamError> admit_tcam_rule_id(std::uint64_t id) noexcept {
@@ -281,9 +314,28 @@ validate_tcam_action(TcamFlowAction const& action) noexcept {
     return validate_tcam_action(rule.action);
 }
 
+[[nodiscard]] constexpr ::fixy::Result<DeclaredTcamFlowRule, TcamError> declare_tcam_rule(TcamFlowRule rule) noexcept;
+
+namespace detail {
+
+// The door of declare_tcam_rule: the one class that writes the key of
+// declared::TcamRule.  Its one member is private, and the check is its
+// friend.  O(1): the retag moves the rule.
+class TcamRuleDoor {
+    [[nodiscard]] static constexpr DeclaredTcamFlowRule declare_(TcamFlowRule rule) noexcept {
+        return ::fixy::retag<declared::TcamRule>(
+            ::fixy::mint_tagged<::fixy::tags::source::TcamFlowRule>(std::move(rule)), TcamRuleKey{});
+    }
+
+    friend constexpr ::fixy::Result<DeclaredTcamFlowRule, TcamError>
+    crucible::cntp::tcam::declare_tcam_rule(TcamFlowRule rule) noexcept;
+};
+
+}  // namespace detail
+
 [[nodiscard]] constexpr ::fixy::Result<DeclaredTcamFlowRule, TcamError> declare_tcam_rule(TcamFlowRule rule) noexcept {
     CRUCIBLE_TRY(_, validate_tcam_rule(rule));
-    return ::fixy::mint_tagged<::fixy::tags::source::TcamFlowRule>(std::move(rule));
+    return detail::TcamRuleDoor::declare_(std::move(rule));
 }
 
 [[nodiscard]] constexpr ::fixy::Result<::fixy::Unit, TcamError>
