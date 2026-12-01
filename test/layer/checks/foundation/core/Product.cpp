@@ -26,8 +26,10 @@ struct CodeLeaves {
     [[nodiscard]] constexpr Code operator()(std::size_t leaf) const noexcept { return Code{leaf + 1}; }
 };
 
-// The tree of tree_of_leaves_ is the tree of reduce_by_tree for each count
-// from 1 to 64, and from a first leaf other than zero.
+// The tree of sum_leaves_by_tree_, the engine tree_of_leaves_ with the Inline
+// leaves over a cursor of a leaf class, is the tree of reduce_by_tree, the
+// same engine with the Blocked leaves over a run, for each count from 1 to
+// 64, and from a first leaf other than zero.
 [[nodiscard]] consteval bool has_the_tree_of_reduce_by_tree() {
     FixedArray<Code, 64> const leaves = ::foundation::core::build_fixed_array<Code, 64>([](auto run) noexcept {
         std::uint64_t next = 1;
@@ -39,10 +41,10 @@ struct CodeLeaves {
     for (std::size_t count = 1; count <= 64; ++count) {
         View<Code const> const part = View<Code const>{leaves.view()}.window(0, count).expect("the part fits");
         Code const expected = reduce_by_tree(part, add).expect("the part holds a leaf");
-        if (tree_of_leaves_<Code>(CodeLeaves{}, 0, count).value != expected.value) return false;
+        if (sum_leaves_by_tree_<Code>(CodeLeaves{}, 0, count).value != expected.value) return false;
     }
     View<Code const> const shifted = View<Code const>{leaves.view()}.window(5, 37).expect("the part fits");
-    return tree_of_leaves_<Code>(CodeLeaves{}, 5, 37).value == reduce_by_tree(shifted, add).expect("leaves").value;
+    return sum_leaves_by_tree_<Code>(CodeLeaves{}, 5, 37).value == reduce_by_tree(shifted, add).expect("leaves").value;
 }
 static_assert(has_the_tree_of_reduce_by_tree());
 

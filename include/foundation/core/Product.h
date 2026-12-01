@@ -162,44 +162,25 @@ struct ProductLeaves {
     }
 };
 
-// The leaves of a scalar tree of a run: leaf i is first[i * step].
+// The leaves of a scalar tree of a run with a step: leaf i is first[i * step].
 template <class T>
-struct RunLeaves {
+struct StepLeaves {
     T const* first = nullptr;
     std::size_t step = 0;
 
     [[nodiscard]] CRUCIBLE_INLINE T operator()(std::size_t leaf) const noexcept { return first[leaf * step]; }
 };
 
-// The tree of the count leaves from the leaf first, by the order, for a
-// count of at least one.  Value is a scalar, or a vector whose lanes are
-// independent trees.  A run of up to four leaves has its tree inline, so the
-// recursion makes about one call for each two leaves.  The check file of this
-// header compares the tree with the tree of reduce_by_tree for each count to
-// 64, with an add that is neither associative nor commutative.
+// The tree of the count leaves of leaves from the leaf first, by the order,
+// with the adds of a sum: the engine of foundation/core/Reduce.h over the
+// cursor of the leaves.  Value is a scalar, or a vector whose lanes are
+// independent trees.  The check file of this header compares the tree with
+// the tree of reduce_by_tree for each count to 64, with an add that is
+// neither associative nor commutative.
 template <class Value, class Leaves>
-[[nodiscard]] constexpr Value tree_of_leaves_(Leaves const& leaves, std::size_t first, std::size_t count) noexcept {
-    switch (count) {
-        case 1:
-            return leaves(first);
-        case 2:
-            return leaves(first) + leaves(first + 1);
-        case 3: {
-            Value const pair = leaves(first) + leaves(first + 1);
-            return pair + leaves(first + 2);
-        }
-        case 4: {
-            Value const low = leaves(first) + leaves(first + 1);
-            Value const high = leaves(first + 2) + leaves(first + 3);
-            return low + high;
-        }
-        default:
-            break;
-    }
-    std::size_t const split = bit_floor(count - 1);
-    Value const left = tree_of_leaves_<Value>(leaves, first, split);
-    Value const right = tree_of_leaves_<Value>(leaves, first + split, count - split);
-    return left + right;
+[[nodiscard]] CRUCIBLE_INLINE constexpr Value sum_leaves_by_tree_(Leaves const& leaves, std::size_t first,
+                                                                  std::size_t count) noexcept {
+    return tree_of_leaves_<TreeLeaves::Inline, Value>(LeavesFrom<Leaves>{&leaves, first}, count, TreeAdd{});
 }
 
 // The loads of a vector of the row path: each lane, or the first lanes.
@@ -299,7 +280,7 @@ template <class T, int Lanes>
 template <class T, int Lanes>
 [[nodiscard]] T product_run_by_tree_(T const* left, T const* right, std::size_t count) noexcept {
     constexpr auto lanes = static_cast<std::size_t>(Lanes);
-    if (count < lanes) return tree_of_leaves_<T>(ProductLeaves<T>{left, right, 1, 1}, 0, count);
+    if (count < lanes) return sum_leaves_by_tree_<T>(ProductLeaves<T>{left, right, 1, 1}, 0, count);
     if (has_single_bit(count)) {
         return reduce_tree_lanes_<T, Lanes>(product_block_vector_<T, Lanes>(left, right, count / lanes));
     }
@@ -320,13 +301,13 @@ void write_rows_of_lanes_(T* out, std::size_t outputs, std::size_t leaves, MakeL
     std::size_t position = 0;
     for (; position + lanes <= outputs; position += lanes) {
         Vector const sums =
-            tree_of_leaves_<Vector>(make_leaves.template operator()<LaneFill::Full>(position, lanes), 0, leaves);
+            sum_leaves_by_tree_<Vector>(make_leaves.template operator()<LaneFill::Full>(position, lanes), 0, leaves);
         simd::store(simd::canonicalize_nans(sums), out + position);
     }
     if (position < outputs) {
         std::size_t const active = outputs - position;
         Vector const sums =
-            tree_of_leaves_<Vector>(make_leaves.template operator()<LaneFill::Prefix>(position, active), 0, leaves);
+            sum_leaves_by_tree_<Vector>(make_leaves.template operator()<LaneFill::Prefix>(position, active), 0, leaves);
         simd::store_prefix(simd::canonicalize_nans(sums), out + position, active);
     }
 }
@@ -392,7 +373,8 @@ template <class T, int Lanes>
         for (std::size_t column = 0; column < columns; ++column) {
             ProductLeaves<T> const leaves{left_first + row * left_row, right_first + column * right_column, left_step,
                                           right_step};
-            target[row * out_row + column * out_column] = fp::canonicalize_nan(tree_of_leaves_<T>(leaves, 0, depth));
+            target[row * out_row + column * out_column] =
+                fp::canonicalize_nan(sum_leaves_by_tree_<T>(leaves, 0, depth));
         }
     }
     return Unit{};
@@ -435,8 +417,8 @@ template <class T, int Lanes>
         return Unit{};
     }
     for (std::size_t output = 0; output < outputs; ++output) {
-        target[output * out_step] =
-            fp::canonicalize_nan(tree_of_leaves_<T>(RunLeaves<T>{first + output * element_step, run_step}, 0, count));
+        target[output * out_step] = fp::canonicalize_nan(
+            sum_leaves_by_tree_<T>(StepLeaves<T>{first + output * element_step, run_step}, 0, count));
     }
     return Unit{};
 }

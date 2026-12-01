@@ -252,15 +252,77 @@ enum class TreeLeaves : std::uint8_t {
     Blocked,
 };
 
-// The tree of the count elements from first, by the rule of the order.  The
-// count is at least 1.  A run of up to four elements has its tree inline.
-// With the Blocked leaves, a part of a TreeLeafValue of a power of two from 8
-// to tree_leaf_count takes the leaf of its count, so a long run makes about
-// one call for each 128 elements.  Each other run makes about one call for
-// each two elements.
-template <TreeLeaves Leaves, class T, class Combine>
-[[nodiscard]] constexpr T tree_of_run_(T const* first, std::size_t count, Combine& combine) noexcept {
-    if constexpr (Leaves == TreeLeaves::Blocked && TreeLeafValue<T>) {
+// The leaves of a tree over a run: leaf i is the element i of the run, and
+// after(k) gives the leaves of the run from its element k.  A cursor of one
+// address passes in one register, as the address alone does.  A leaf is a
+// reference to its element, so a combine reads a large value in place, and
+// the Blocked trees read the run as an array from the address of leaf 0.
+template <class T>
+class RunLeaves {
+    T const* first_ = nullptr;
+
+public:
+    CRUCIBLE_INLINE constexpr explicit RunLeaves(T const* first) noexcept : first_{first} {}
+
+    [[nodiscard]] CRUCIBLE_INLINE constexpr T const& operator()(std::size_t leaf) const noexcept {
+        return first_[leaf];
+    }
+    [[nodiscard]] CRUCIBLE_INLINE constexpr RunLeaves after(std::size_t leaf) const noexcept {
+        return RunLeaves{first_ + leaf};
+    }
+};
+
+// True for the leaves of a run, which the Blocked trees read as an array.
+template <class Leaves>
+inline constexpr bool is_run_leaves_ = false;
+template <class T>
+inline constexpr bool is_run_leaves_<RunLeaves<T>> = true;
+
+// The leaves of a tree from the leaf first of a leaf class that gives leaf i
+// as leaves(i), such as a class with a stride.  The cursor holds the address
+// of the class and the first leaf, two registers, as a reference and an index
+// do.  The class outlives each cursor, because the tree ends in the call.
+template <class Leaves>
+struct LeavesFrom {
+    Leaves const* leaves = nullptr;
+    std::size_t first = 0;
+
+    [[nodiscard]] CRUCIBLE_INLINE constexpr auto operator()(std::size_t leaf) const noexcept {
+        return (*leaves)(first + leaf);
+    }
+    [[nodiscard]] CRUCIBLE_INLINE constexpr LeavesFrom after(std::size_t leaf) const noexcept {
+        return LeavesFrom{leaves, first + leaf};
+    }
+};
+
+// The combine of a caller, which the tree takes by its address: one register,
+// as a reference does.  The add of a tree sum is an empty TreeAdd, which takes
+// no register.
+template <class Combine>
+struct CombineAt {
+    Combine* combine = nullptr;
+
+    template <class T>
+    [[nodiscard]] CRUCIBLE_INLINE constexpr T operator()(T const& left, T const& right) const noexcept {
+        return (*combine)(left, right);
+    }
+};
+
+// The tree of the count leaves of leaves, by the rule of the order, for a
+// count of at least 1: the one scalar engine of the trees of the base.  Value
+// is a scalar, or a vector whose lanes are independent trees.  leaves(i) gives
+// leaf i, and leaves.after(k) gives the leaves from leaf k.  A part of up to
+// four leaves has its tree inline.  With the Blocked leaves, a run of a
+// TreeLeafValue of a power of two from 8 to tree_leaf_count takes the leaf of
+// its count, so a long run makes about one call for each 128 elements.  Each
+// other part makes about one call for each two leaves.  The check file of
+// foundation/core/Product.h compares the tree with the tree of reduce_by_tree
+// for each count to 64.
+template <TreeLeaves Kind, class Value, class Leaves, class Combine>
+[[nodiscard]] constexpr Value tree_of_leaves_(Leaves leaves, std::size_t count, Combine combine) noexcept {
+    if constexpr (Kind == TreeLeaves::Blocked && TreeLeafValue<Value> && is_run_leaves_<Leaves>) {
+        // The count is at least 1, so the run has a leaf 0.
+        Value const* const first = __builtin_addressof(leaves(0));
         switch (count) {
             case 8:
                 return tree_of_leaf_<8>(first, combine);
@@ -280,24 +342,24 @@ template <TreeLeaves Leaves, class T, class Combine>
     }
     switch (count) {
         case 1:
-            return first[0];
+            return leaves(0);
         case 2:
-            return combine(first[0], first[1]);
+            return combine(leaves(0), leaves(1));
         case 3: {
-            T const pair = combine(first[0], first[1]);
-            return combine(pair, first[2]);
+            Value const pair = combine(leaves(0), leaves(1));
+            return combine(pair, leaves(2));
         }
         case 4: {
-            T const low = combine(first[0], first[1]);
-            T const high = combine(first[2], first[3]);
+            Value const low = combine(leaves(0), leaves(1));
+            Value const high = combine(leaves(2), leaves(3));
             return combine(low, high);
         }
         default:
             break;
     }
     std::size_t const split = bit_floor(count - 1);
-    T const left = tree_of_run_<Leaves>(first, split, combine);
-    T const right = tree_of_run_<Leaves>(first + split, count - split, combine);
+    Value const left = tree_of_leaves_<Kind, Value>(leaves, split, combine);
+    Value const right = tree_of_leaves_<Kind, Value>(leaves.after(split), count - split, combine);
     return combine(left, right);
 }
 
@@ -376,8 +438,7 @@ template <class T, int Lanes>
 template <class T, int Lanes>
 [[nodiscard]] T sum_run_by_tree_(T const* first, std::size_t count) noexcept {
     constexpr auto lanes = static_cast<std::size_t>(Lanes);
-    TreeAdd add{};
-    if (count < lanes) return tree_of_run_<TreeLeaves::Inline>(first, count, add);
+    if (count < lanes) return tree_of_leaves_<TreeLeaves::Inline, T>(RunLeaves<T>{first}, count, TreeAdd{});
     if (has_single_bit(count)) return reduce_tree_lanes_<T, Lanes>(tree_block_vector_<T, Lanes>(first, count / lanes));
     std::size_t const split = bit_floor(count - 1);
     T const left = sum_run_by_tree_<T, Lanes>(first, split);
@@ -404,7 +465,8 @@ template <class T, std::size_t Extent, class Combine>
     using Value = std::remove_const_t<T>;
     if (elements.size() == 0) return none;
     Value const* const first = first_of_(detail::BaseLayerRead{}, elements);
-    return Option<Value>::some(detail::tree_of_run_<detail::TreeLeaves::Blocked>(first, elements.size(), combine));
+    return Option<Value>::some(detail::tree_of_leaves_<detail::TreeLeaves::Blocked, Value>(
+        detail::RunLeaves<Value>{first}, elements.size(), detail::CombineAt<Combine>{&combine}));
 }
 
 // A combine that holds a linear value by value binds to the first overload,
@@ -449,31 +511,36 @@ namespace detail {
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
-// The tree over the runs [first, first + count) of the vector at offset of
-// each run.  The count is at least 1.
+// The leaves of a tree over runs: leaf i is the vector of Lanes elements at
+// offset of run i.
 template <class T, int Lanes>
-[[nodiscard]] simd::vec<T, Lanes> tree_runs_vector_(View<T const> const* runs, std::size_t count,
-                                                    std::size_t offset) noexcept {
-    using V = simd::vec<T, Lanes>;
-    if (count == 1) return simd::load<V>(first_of_(BaseLayerRead{}, runs[0]) + offset);
-    std::size_t const split = bit_floor(count - 1);
-    V const left = tree_runs_vector_<T, Lanes>(runs, split, offset);
-    V const right = tree_runs_vector_<T, Lanes>(runs + split, count - split, offset);
-    return left + right;
-}
+struct RunsVectorLeaves {
+    View<T const> const* runs = nullptr;
+    std::size_t offset = 0;
+
+    [[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> operator()(std::size_t leaf) const noexcept {
+        return simd::load<simd::vec<T, Lanes>>(first_of_(BaseLayerRead{}, runs[leaf]) + offset);
+    }
+    [[nodiscard]] CRUCIBLE_INLINE RunsVectorLeaves after(std::size_t leaf) const noexcept {
+        return RunsVectorLeaves{runs + leaf, offset};
+    }
+};
 
 }  // namespace CRUCIBLE_SIMD_TARGET
 
-// The tree over the runs [first, first + count) of the element at offset of
-// each run.  The count is at least 1.
+// The leaves of a tree over runs: leaf i is the element at offset of run i.
 template <class T>
-[[nodiscard]] T tree_runs_element_(View<T const> const* runs, std::size_t count, std::size_t offset) noexcept {
-    if (count == 1) return first_of_(BaseLayerRead{}, runs[0])[offset];
-    std::size_t const split = bit_floor(count - 1);
-    T const left = tree_runs_element_<T>(runs, split, offset);
-    T const right = tree_runs_element_<T>(runs + split, count - split, offset);
-    return left + right;
-}
+struct RunsElementLeaves {
+    View<T const> const* runs = nullptr;
+    std::size_t offset = 0;
+
+    [[nodiscard]] CRUCIBLE_INLINE T operator()(std::size_t leaf) const noexcept {
+        return first_of_(BaseLayerRead{}, runs[leaf])[offset];
+    }
+    [[nodiscard]] CRUCIBLE_INLINE RunsElementLeaves after(std::size_t leaf) const noexcept {
+        return RunsElementLeaves{runs + leaf, offset};
+    }
+};
 
 // True when a run and the sums of count elements each share an element and
 // do not start at one address.  With b the bytes of count elements, the runs
@@ -550,11 +617,13 @@ template <class T, class Brand, std::size_t Extent>
     View<T const> const* const first_run = first_of_(detail::BaseLayerRead{}, runs);
     std::size_t const whole = count - count % static_cast<std::size_t>(lanes);
     for (std::size_t offset = 0; offset < whole; offset += static_cast<std::size_t>(lanes)) {
-        simd::store(simd::canonicalize_nans(detail::tree_runs_vector_<T, lanes>(first_run, runs.size(), offset)),
+        simd::store(simd::canonicalize_nans(detail::tree_of_leaves_<detail::TreeLeaves::Inline, simd::vec<T, lanes>>(
+                        detail::RunsVectorLeaves<T, lanes>{first_run, offset}, runs.size(), detail::TreeAdd{})),
                     out + offset);
     }
     for (std::size_t offset = whole; offset < count; ++offset) {
-        out[offset] = fp::canonicalize_nan(detail::tree_runs_element_<T>(first_run, runs.size(), offset));
+        out[offset] = fp::canonicalize_nan(detail::tree_of_leaves_<detail::TreeLeaves::Inline, T>(
+            detail::RunsElementLeaves<T>{first_run, offset}, runs.size(), detail::TreeAdd{}));
     }
     return Unit{};
 }
@@ -652,9 +721,11 @@ reduce_segments_by_tree(View<T const> elements, View<std::size_t const> offsets,
     T* const out = first_of_(detail::BaseLayerRead{}, results);
     for (std::size_t segment = 0; segment < results.size(); ++segment) {
         std::size_t const count = offset[segment + 1] - offset[segment];
-        out[segment] = count == 0
-                         ? empty
-                         : detail::tree_of_run_<detail::TreeLeaves::Blocked>(first + offset[segment], count, combine);
+        out[segment] =
+            count == 0
+                ? empty
+                : detail::tree_of_leaves_<detail::TreeLeaves::Blocked, T>(detail::RunLeaves<T>{first + offset[segment]},
+                                                                          count, detail::CombineAt<Combine>{&combine});
     }
     return Unit{};
 }
@@ -704,7 +775,8 @@ constexpr void reduce_grains_by_tree_(View<T const> elements, std::size_t first_
     for (std::size_t index = 0; index < partials; ++index) {
         std::size_t const start = (first_grain + index) * Grain;
         std::size_t const size = count - start < Grain ? count - start : Grain;
-        out[index] = tree_of_run_<TreeLeaves::Blocked>(first + start, size, combine);
+        out[index] =
+            tree_of_leaves_<TreeLeaves::Blocked, T>(RunLeaves<T>{first + start}, size, CombineAt<Combine>{&combine});
     }
 }
 
