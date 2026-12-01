@@ -45,7 +45,9 @@
 
 #include <fixy/check/Check.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Philox.h>
 
@@ -359,9 +361,11 @@ private:
 
 // Runs body on the inputs of runs 0 to count - 1 of seed (the inputs).  On
 // the first run that fails, the shrink finds a smaller input, and the test
-// ends with the report of the shrunk input and the site of the call.
+// ends with the report of the shrunk input and the site of the call.  The
+// door calls the body for each run with no consume, so the body holds no
+// linear value by value (HoldsNoLinearValue of foundation/Linear.h).
 template <TestContext Ctx, typename Body>
-    requires PropertyBody<Body>
+    requires PropertyBody<Body> && ::foundation::linear::HoldsNoLinearValue<Body>
 void property(Ctx const& /*test*/, std::uint64_t seed, std::uint32_t count, Body&& body,
               ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
     PropertyRunner<std::remove_reference_t<Body>> runner{body};
@@ -374,14 +378,24 @@ void property(Ctx const& /*test*/, std::uint64_t seed, std::uint32_t count, Body
     }
 }
 
+// A body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <TestContext Ctx, typename Body>
+    requires PropertyBody<Body> && ::foundation::core::LinearBody<Body>
+void property(Ctx const& test, std::uint64_t seed, std::uint32_t count, Body&& body,
+              ::foundation::core::Site site = ::foundation::core::Site{}) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
 // The property that family and model give the same result for each input
-// that generate draws (the oracle).
+// that generate draws (the oracle).  The door calls the three for each run
+// with no consume, so none holds a linear value by value.
 template <TestContext Ctx, typename Generate, typename Family, typename Model>
     requires std::is_nothrow_invocable_v<Generate&, Draw&>
           && std::is_nothrow_invocable_v<Family&, std::invoke_result_t<Generate&, Draw&> const&>
           && std::is_nothrow_invocable_v<Model&, std::invoke_result_t<Generate&, Draw&> const&>
           && std::equality_comparable_with<std::invoke_result_t<Family&, std::invoke_result_t<Generate&, Draw&> const&>,
                                            std::invoke_result_t<Model&, std::invoke_result_t<Generate&, Draw&> const&>>
+          && ::foundation::linear::HoldsNoLinearValue<Generate> && ::foundation::linear::HoldsNoLinearValue<Family>
+          && ::foundation::linear::HoldsNoLinearValue<Model>
 void oracle(Ctx const& test, std::uint64_t seed, std::uint32_t count, Generate&& generate, Family&& family,
             Model&& model, ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
     property(
@@ -392,5 +406,15 @@ void oracle(Ctx const& test, std::uint64_t seed, std::uint32_t count, Generate&&
         },
         site);
 }
+
+// A generate, a family or a model that holds a linear value by value binds to
+// this overload, so the refusal gives its reason.
+template <TestContext Ctx, typename Generate, typename Family, typename Model>
+    requires std::is_nothrow_invocable_v<Generate&, Draw&>
+              && (::foundation::core::LinearBody<Generate> || ::foundation::core::LinearBody<Family>
+                  || ::foundation::core::LinearBody<Model>)
+void oracle(Ctx const& test, std::uint64_t seed, std::uint32_t count, Generate&& generate, Family&& family,
+            Model&& model,
+            ::foundation::core::Site site = ::foundation::core::Site{}) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace fixy::check

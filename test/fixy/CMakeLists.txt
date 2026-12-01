@@ -6442,6 +6442,14 @@ fixy_neg_compile_test(neg_check_property_body_without_bool
 fixy_neg_compile_test(neg_check_oracle_without_test_context
   "no matching function for call to .oracle"
   "TestContext")
+# A body of property and a generate of oracle that hold a token by value: the
+# linear twin of each door refuses them at the call with its reason.
+fixy_neg_compile_test(neg_check_property_body_holds_a_linear_value
+  "use of deleted function .void fixy::check::property\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_check_oracle_generate_holds_a_linear_value
+  "use of deleted function .void fixy::check::oracle\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 
 # The argument door of fixy/os/Args.h, run with no argument and with three
 # arguments, one of them empty.
