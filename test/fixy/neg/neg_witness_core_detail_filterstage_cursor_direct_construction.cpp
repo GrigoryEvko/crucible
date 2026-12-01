@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::core::detail::FilterStage<foundation::core::detail::ViewStage<int, 4>, bool (*)(int const&)>::Cursor{forge::rvalue<foundation::core::ViewCursor<int>>(), forge::rvalue<foundation::core::ViewCursor<int>>(), forge::rvalue<foundation::core::detail::FilterStage<foundation::core::detail::ViewStage<int, 4>, bool (*)(int const&)> const*>()};
+    [[maybe_unused]] auto forged = foundation::core::detail::FilterStage<foundation::core::detail::ViewStage<int, 4>, bool (*)(int const&)>::Cursor{forge::rvalue<foundation::core::ViewCursor<int>>(), forge::rvalue<foundation::core::ViewCursor<int>::End>(), forge::rvalue<foundation::core::detail::FilterStage<foundation::core::detail::ViewStage<int, 4>, bool (*)(int const&)> const*>()};
     return 0;
 }
