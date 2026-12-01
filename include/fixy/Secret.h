@@ -488,10 +488,18 @@ public:
                          }};
     }
 
-    // A callable that breaks a rule of derive() binds to this overload, so
-    // the refusal gives its reason.
+    // A callable that holds a linear value by value binds to this overload,
+    // so the refusal gives its reason (LinearBody of
+    // foundation/core/DoorGates.h).  The twin below holds no such callable,
+    // so it gets this reason alone.
     template <typename F>
-        requires std::invocable<F, T const&> && (!SecretDeriver<F, T>)
+        requires std::invocable<F, T const&> && ::foundation::core::LinearBody<F>
+    void derive(F&& f) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+    // A callable that holds no linear value and breaks another rule of
+    // derive() binds to this overload, so the refusal gives its reason.
+    template <typename F>
+        requires std::invocable<F, T const&> && ::foundation::linear::HoldsNoLinearValue<F> && (!SecretDeriver<F, T>)
     void derive(F&& f) const& = delete("[Secret_DeriveRefused] the callable of derive() takes the payload by reference "
                                        "to T, returns a value, and holds no reference or pointer through which it can "
                                        "write an object outside it.  Capture each input by value or by reference to "
