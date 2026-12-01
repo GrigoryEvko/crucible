@@ -457,13 +457,6 @@ private:
         return frame_run_(::foundation::core::LaneRingFrameKeyDoor::key_(), lanes_).at(lane);
     }
 
-    // The Index of a position of the turn.  Each caller compares the position
-    // with the live count of the turn first, which is at most lane_count, so
-    // the optimizer removes the check.
-    [[nodiscard, gnu::always_inline]] static lane_index position_(std::size_t position) noexcept {
-        return lane_index::check(position).expect("a position of the turn of a lane ring lies below its lanes");
-    }
-
     // The proof of the one producer of the SPSC ring of a lane.  The ring
     // names this ring as its owner, so only this ring makes it, and only a push
     // that takes the proof of its lane calls it (the writers).
@@ -498,12 +491,14 @@ private:
 
     // Publishes the tail of each lane of the turn that holds deferred pops, and
     // then calls freed with the lane (the room).  A lane out of the turn
-    // published its tail when it left.  Complexity: linear in the lanes of the
-    // turn.
+    // published its tail when it left.  Each position of the turn is an Index
+    // of the lanes, and the walk stops at the live count.  Complexity: linear
+    // in the lanes of the turn.
     template <class Freed>
     CRUCIBLE_COLD void publish_each_tail_(Freed& freed) noexcept {
-        for (std::size_t position = 0; position < turn_.live(); ++position) {
-            lane_index const lane = live_.at(position_(position)).lane;
+        for (lane_index const position : ::foundation::core::IndexRange<lane_count>{}) {
+            if (position.raw() >= turn_.live()) break;
+            lane_index const lane = live_.at(position).lane;
             if (!lane_of_(lane).ring.has_deferred_pops_proven(prove_lane_consumer_())) continue;
             lane_of_(lane).ring.publish_tail_proven(prove_lane_consumer_());
             freed(lane);
@@ -512,13 +507,19 @@ private:
     }
 
     // The lane of the turn ended and holds no item: it publishes its tail and
-    // leaves the turn.  The lanes after it keep their order, and the turn then
-    // names the next lane.  Complexity: linear in the lanes.
+    // leaves the turn.  The lanes after it keep their order, and each moves
+    // down by one position, so the turn then names the next lane.  The walk
+    // reads each position as an Index of the lanes, and the position before
+    // it is the last position that the walk wrote.  Complexity: linear in the
+    // lanes.
     CRUCIBLE_COLD void leave_turn_() noexcept {
         lane_of_turn_().ring.publish_tail_proven(prove_lane_consumer_());
-        for (std::size_t position = turn_.at().raw() + 1; position < turn_.live(); ++position) {
-            TurnLane const next = live_.at(position_(position));
-            live_.set(position_(position - 1), next);
+        lane_index previous = turn_.at();
+        for (lane_index const position : ::foundation::core::IndexRange<lane_count>{}) {
+            if (position.raw() >= turn_.live()) break;
+            if (position <= previous) continue;
+            live_.set(previous, live_.at(position));
+            previous = position;
         }
         // The caller holds a lane of the turn, so a position lives and the
         // drop gives no refusal.  A drop with no live position keeps the turn.
