@@ -168,8 +168,11 @@ struct Derived : TX {
 struct HoldsView {
     fp::ReadView<X> view;
 };
+// The static member would be refused as a field, but it is no part of a value
+// of the class.  A static member of a token itself is refused at its
+// declaration (neg_session_static_member_of_a_transferable).
 struct HoldsStatic {
-    static TX token;
+    static HoldsPointer kept;
     int value = 0;
 };
 union RawUnion {
