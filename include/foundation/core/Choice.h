@@ -3176,8 +3176,10 @@ public:
 //   move and end run no code of a caller (MoveRunsCode and EndRunsCode) takes no
 //   such lend.  The move of the slot runs the move of the payload and the end of
 //   the moved-from payload, and the end of the slot runs the end of a live payload.
-//   So the slot states T as the type of its code (runs_code_of), and the walk of
-//   MoveRunsCode (foundation/core/Owner.h) reads the slot as its payload.
+//   The move assignment runs the move and the end of the payload, and assigns no
+//   payload.  So the slot states T as the type of its code (runs_code_of), and the
+//   walks of MoveRunsCode, EndRunsCode and AssignRunsCode (foundation/core/Owner.h)
+//   read the slot as its payload in the three events.
 template <class T>
 class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionForm::owning> {
     static constexpr std::size_t word_width_ = alignof(T) < 8 ? alignof(T) : 8;
@@ -3282,8 +3284,9 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionFor
     }
 
 public:
-    // The type of the code of the move and of the end of the slot (the code of a
-    // payload).
+    // The type of the code of the move, of the end and of the assignment of the
+    // slot (the code of a payload).  The assignment moves and ends a payload and
+    // assigns none.
     using runs_code_of = T;
 
     constexpr OptionSlot() noexcept = default;
