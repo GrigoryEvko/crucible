@@ -4511,6 +4511,21 @@ foundation_neg_compile_test(neg_core_returned_pair_of_an_object_and_its_borrow
 foundation_neg_compile_test(neg_core_returned_pair_with_the_holder_first
   "neg_core_returned_pair_with_the_holder_first\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local senses"
   "and that object ends with the frame of the function")
+# A callee that gives its body a unique Ref, by a forwarding reference or by
+# value, lends the object of the Ref, so stale-borrow refuses a borrow of the
+# object that a closure beside the Ref reads.
+foundation_neg_compile_test(neg_core_view_beside_a_unique_ref_given_to_a_body
+  "neg_core_view_beside_a_unique_ref_given_to_a_body\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of holder.items"
+  "which lends the object to a closure under a unique borrow")
+foundation_neg_compile_test(neg_core_view_beside_a_named_unique_ref_given_to_a_body
+  "neg_core_view_beside_a_named_unique_ref_given_to_a_body\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of holder.items"
+  "which lends the object to a closure under a unique borrow")
+foundation_neg_compile_test(neg_core_view_beside_a_unique_ref_by_value
+  "neg_core_view_beside_a_unique_ref_by_value\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of holder.items"
+  "which lends the object to a closure under a unique borrow")
+foundation_neg_compile_test(neg_core_ref_beside_a_unique_ref_given_to_a_body
+  "neg_core_ref_beside_a_unique_ref_given_to_a_body\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of holder.items"
+  "which lends the object to a closure under a unique borrow")
 foundation_neg_compile_test(neg_core_box_borrow_of_temporary
   "use of deleted function .T& foundation::core::Box<T>::operator\\*\\(\\) && \\[with T = int\\]."
   "a borrow of a temporary Box dangles at the end of the full expression")
