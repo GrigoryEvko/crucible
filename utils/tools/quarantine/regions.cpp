@@ -287,8 +287,8 @@ void handle_begin_pragma(cpp_reader*) {
     if (!is_classed_reason(reason)) {
         error_at(location,
                  "the reason of a region starts with its class: %<ABI:%>, %<C-HEADER:%>, %<PROBE:%>, %<ORACLE:%> "
-                 "or %<MEASURE:%>, and words after the class give the reason (CLAUDE.md section XXII); the reason "
-                 "is %qs",
+                 "or %<MEASURE:%>, and words after the class give the reason (misc/GUIDE.md section XXII); the "
+                 "reason is %qs",
                  reason.c_str());
         return;
     }
@@ -302,7 +302,7 @@ void handle_begin_pragma(cpp_reader*) {
     if (place.file->language_layer >= 0) {
         error_at(expansion,
                  "a file of the language holds no %qs region: each finding there is an error in each build, and no "
-                 "region opts it out (CLAUDE.md section XXII)",
+                 "region opts it out (misc/GUIDE.md section XXII)",
                  kBeginMacro);
         return;
     }
@@ -312,7 +312,7 @@ void handle_begin_pragma(cpp_reader*) {
         error_at(expansion,
                  "a %qs region stands only in the places of its region row of the rule table: %s.  Correct the code "
                  "that the finding names in place of a region: a forged specialization, a declaration in a namespace "
-                 "of the base or a cast in a region is no fix (CLAUDE.md section XXII)",
+                 "of the base or a cast in a region is no fix (misc/GUIDE.md section XXII)",
                  reason_class.c_str(), places.c_str());
         return;
     }
