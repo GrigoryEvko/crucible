@@ -96,6 +96,7 @@
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Cursor.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Full.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/LendCount.h>
@@ -374,19 +375,29 @@ public:
 
     // The frame door of the characters: body gets the TextView of the
     // characters, and the text lends its storage until body returns.  The
-    // result of body holds no borrow.
+    // result of body holds no borrow.  The body passes the gates of a body
+    // (FrameGates of foundation/core/DoorGates.h).
     template <class Body>
         requires std::is_invocable_v<Body, TextView> && HoldsNoBorrow<std::invoke_result_t<Body, TextView>>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
+              && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, TextView>
         with_view(Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, TextView>) {
         [[maybe_unused]] auto const lend = state_.lends.lend();
         return static_cast<Body&&>(body)(GrowTextDoor::text_(state_.first, state_.size));
     }
+
+    // A body that holds a linear value by value binds to the first overload,
+    // and a body that stores a borrow outside the frame to the second, so each
+    // refusal gives its reason (LinearBody and StoringBody of
+    // foundation/core/DoorGates.h).
     template <class Body>
         requires std::is_invocable_v<Body, TextView> && HoldsNoBorrow<std::invoke_result_t<Body, TextView>>
-                  && (!::foundation::linear::HoldsNoLinearValue<Body>)
+                  && LinearBody<Body>
     void with_view(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires StoringBody<Body> && std::is_invocable_v<Body, TextView>
+                  && HoldsNoBorrow<std::invoke_result_t<Body, TextView>>
+    void with_view(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // A body whose result holds a borrow binds to this overload, so the
     // refusal gives its reason.

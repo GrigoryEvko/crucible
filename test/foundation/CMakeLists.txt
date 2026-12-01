@@ -3895,8 +3895,8 @@ foundation_neg_compile_test(neg_core_small_list_view_kept_past_its_frame
   "use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_grow_text_view_kept_past_its_frame
-  "no matching function for call to .foundation::core::GrowText::with_view"
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::GrowText::with_view\\(Body&&\\) const &"
+  "a body of a frame door stores no borrow outside the frame")
 # C++ const does not go through a reference member, a pointer or a mutable
 # member, so the store check reads each of them as writable also in a const
 # object: a body that calls a const closure that keeps the View (the control

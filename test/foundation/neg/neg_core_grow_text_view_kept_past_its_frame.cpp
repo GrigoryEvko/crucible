@@ -1,8 +1,9 @@
 // The body of the frame door with_view of a GrowText keeps the TextView of
 // the characters in a variable that it captures by reference.  The TextView
 // outlives the frame, so a clear of the text leaves it with characters past
-// the count (test_core_grow_text_poison.cpp).  The store check of the door
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h) refuses the body.
+// the count (test_core_grow_text_poison.cpp).  The store twin of the door
+// (StoringBody of foundation/core/DoorGates.h) refuses the body with its
+// reason.
 
 #include <foundation/core/Grow.h>
 #include <foundation/core/Text.h>
