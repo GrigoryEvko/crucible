@@ -33,6 +33,7 @@ test/fixy/neg/neg_qtt_linear_over_permission.cpp | erased-brand | 1 | foundation
 test/fixy/neg/neg_scoped_view_escapes_through_private_member.cpp | erased-brand | 1 | fixy::ScopedView | -
 test/fixy/neg/neg_sess_mint_unselected_arm_sends_unheld_permission.cpp | erased-brand | 1 | foundation::permissions::Permission | -
 test/fixy/neg/neg_sess_send_unheld_permission.cpp | erased-brand | 2 | foundation::permissions::Permission | -
+test/fixy/neg/neg_shared_read_element_gives_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
 test/fixy/neg/neg_shared_read_on_the_erased_brand.cpp | erased-brand | 1 | fixy::OwnedRegion | -
 test/fixy/neg/neg_shared_read_on_the_erased_brand.cpp | erased-brand | 1 | fixy::SharedRegion | -
 test/fixy/neg/neg_spin_lock_without_permission.cpp | erased-brand | 1 | fixy::spin::SpinGuard | -
@@ -111,7 +112,20 @@ test/foundation/neg/neg_brand_read_loan_does_not_erase.cpp | erased-brand | 1 | 
 test/foundation/neg/neg_brand_read_view_body_asks_the_erased_view.cpp | erased-brand | 1 | foundation::permissions::ReadView | -
 test/foundation/neg/neg_brand_shared_permission_does_not_erase.cpp | erased-brand | 1 | foundation::permissions::SharedPermission | -
 test/foundation/neg/neg_computation_extract_permission_payload.cpp | erased-brand | 1 | foundation::permissions::Permission | -
+test/foundation/neg/neg_core_box_frame_body_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_box_frame_with_arguments_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_box_read_body_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_box_read_with_arguments_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
 test/foundation/neg/neg_core_find_if_keeps_an_element.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_fixed_array_const_element_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_fixed_array_element_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_heap_array_const_element_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_heap_array_update_stores_reference.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_keyed_fixed_element_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_keyed_heap_element_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_keyed_masked_element_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_masked_array_const_element_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_masked_array_update_stores_reference.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
 test/foundation/neg/neg_core_one_of_match_arm_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
 test/foundation/neg/neg_core_option_is_none_or_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
 test/foundation/neg/neg_core_option_is_some_and_keeps_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
@@ -123,6 +137,11 @@ test/foundation/neg/neg_core_result_match_arm_keeps_a_ref.cpp | erased-brand | 1
 test/foundation/neg/neg_core_sole_writer_default_brand.cpp | erased-brand | 1 | foundation::core::SoleWriter | the fixture shows that a cell of one writer refuses the erased brand
 test/foundation/neg/neg_core_sort_less_keeps_an_element.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
 test/foundation/neg/neg_core_strided_walk_keeps_an_element.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_walk_all_of_keeps_an_element.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_walk_any_of_keeps_an_element.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_walk_filter_keeps_an_element.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_walk_flat_map_keeps_an_element.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
+test/foundation/neg/neg_core_walk_fold_keeps_an_element.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
 test/foundation/neg/neg_core_walk_map_keeps_an_element.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
 test/foundation/neg/neg_lent_permission_forged_by_bit_cast.cpp | erased-brand | 1 | foundation::permissions::LentPermission | -
 test/foundation/neg/neg_lent_permission_forged_by_start_lifetime_as.cpp | erased-brand | 1 | foundation::permissions::LentPermission | -
