@@ -2,8 +2,8 @@
 // it captures by reference.  An element that a sort or a search compares can
 // be a copy in the scratch or on the stack of the door, which ends with the
 // door, so the kept Ref would name an object that no longer exists.  The
-// store check of the order (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h) refuses the function.
+// store twin of the search (StoringStrictOrder of foundation/core/Sort.h)
+// refuses the function with its reason.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>

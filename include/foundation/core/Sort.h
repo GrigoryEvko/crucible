@@ -84,6 +84,7 @@
 #include <foundation/core/Bits.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Side.h>
@@ -127,22 +128,27 @@ struct Ascending {
 };
 
 // A less function of the elements: it takes two elements and gives a bool,
-// with no throw.  It holds no linear value by value (HoldsNoLinearValue of
-// foundation/Linear.h): a sort or a search calls it many times and ends it,
-// and a call is no consume.  It stores no borrow outside the sort
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h): an element that
-// it reads can be a copy in the scratch or on the stack of the sort.
+// with no throw.  It passes the gates of a body (FrameGates of
+// foundation/core/DoorGates.h).  It holds no linear value by value: a sort or
+// a search calls it many times and ends it, and a call is no consume.  It
+// stores no borrow outside the sort: an element that it reads can be a copy
+// in the scratch or on the stack of the sort.
 template <class Less, class T>
 concept StrictOrder = std::is_nothrow_invocable_v<Less&, T const&, T const&>
-                   && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool>
-                   && ::foundation::linear::HoldsNoLinearValue<Less> && StoresNoBorrowOutside<Less>;
+                   && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool> && FrameGates<Less>;
 
 // A less function that holds a linear value by value: the deleted twin of
 // each sort and each search binds to it, so the refusal gives its reason.
 template <class Less, class T>
 concept LinearStrictOrder = std::is_nothrow_invocable_v<Less&, T const&, T const&>
-                         && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool>
-                         && (!::foundation::linear::HoldsNoLinearValue<Less>);
+                         && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool> && LinearBody<Less>;
+
+// A less function that holds no linear value by value and stores a borrow
+// outside the sort: the store twin of each sort and each search binds to it,
+// so the refusal gives its reason.  The capture facts come before the call.
+template <class Less, class T>
+concept StoringStrictOrder = StoringBody<Less> && std::is_nothrow_invocable_v<Less&, T const&, T const&>
+                          && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool>;
 
 // An element of a sort: an object that a copy and an assignment move, with no
 // throw.
@@ -414,12 +420,16 @@ constexpr void sort_by_network(ViewMut<T, Brand, N> elements, Less less = Less{}
     }
 }
 
-// A less function that holds a linear value by value binds to this overload,
-// and to the same twin of each other sort and search, so the refusal gives
-// its reason (LinearStrictOrder).
+// A less function that holds a linear value by value binds to the first
+// overload, and a less function that stores a borrow outside the sort to the
+// second, and so to the same twins of each other sort and search, so each
+// refusal gives its reason (LinearStrictOrder and StoringStrictOrder).
 template <std::size_t N, class T, class Brand, class Less>
     requires NetworkCount<N> && SortElement<T> && LinearStrictOrder<Less, T>
 void sort_by_network(ViewMut<T, Brand, N> elements, Less less) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <std::size_t N, class T, class Brand, class Less>
+    requires NetworkCount<N> && SortElement<T> && StoringStrictOrder<Less, T>
+void sort_by_network(ViewMut<T, Brand, N> elements, Less less) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // ── The stable sort ─────────────────────────────────────────────────────
 
@@ -1402,6 +1412,10 @@ template <class T, class Brand, std::size_t Extent, class ScratchBrand, std::siz
     requires SortElement<T> && LinearStrictOrder<Less, T>
 void sort_stably(ViewMut<T, Brand, Extent> elements, ViewMut<T, ScratchBrand, ScratchExtent> scratch,
                  Less less) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class ScratchBrand, std::size_t ScratchExtent, class Less>
+    requires SortElement<T> && StoringStrictOrder<Less, T>
+void sort_stably(ViewMut<T, Brand, Extent> elements, ViewMut<T, ScratchBrand, ScratchExtent> scratch,
+                 Less less) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // ── The ordered searches ────────────────────────────────────────────────
 
@@ -1432,6 +1446,10 @@ template <class T, std::size_t Extent, class Less>
     requires SortElement<std::remove_const_t<T>> && LinearStrictOrder<Less, std::remove_const_t<T>>
 void find_lower_bound(View<T, Extent> sorted, std::type_identity_t<std::remove_const_t<T>> const& value,
                       Less less) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, std::size_t Extent, class Less>
+    requires SortElement<std::remove_const_t<T>> && StoringStrictOrder<Less, std::remove_const_t<T>>
+void find_lower_bound(View<T, Extent> sorted, std::type_identity_t<std::remove_const_t<T>> const& value,
+                      Less less) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // The first position of an element equivalent to value, by less, in a View in
 // the order of less, or no value.  Complexity: O(log n) compares.
@@ -1450,5 +1468,9 @@ template <class T, std::size_t Extent, class Less>
     requires SortElement<std::remove_const_t<T>> && LinearStrictOrder<Less, std::remove_const_t<T>>
 void find_equivalent(View<T, Extent> sorted, std::type_identity_t<std::remove_const_t<T>> const& value,
                      Less less) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, std::size_t Extent, class Less>
+    requires SortElement<std::remove_const_t<T>> && StoringStrictOrder<Less, std::remove_const_t<T>>
+void find_equivalent(View<T, Extent> sorted, std::type_identity_t<std::remove_const_t<T>> const& value,
+                     Less less) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::core

@@ -6345,8 +6345,8 @@ foundation_neg_compile_test(neg_core_sort_less_linear_capture
 # combine of a tree or a scan store no borrow outside the door: each can read
 # a value that ends in the door (StoresNoBorrowOutside of
 # foundation/core/CaptureStore.h).  The store twin of each adapter and each
-# terminal of a walk gives the reason (StoringBody of
-# foundation/core/DoorGates.h).
+# terminal of a walk, and of each sort and each search, gives the reason
+# (StoringBody of foundation/core/DoorGates.h).
 foundation_neg_compile_test(neg_core_walk_map_keeps_an_element
   "use of deleted function .void foundation::core::Walk<Stage>::map\\(Fn\\) &&"
   "a body of a frame door stores no borrow outside the frame")
@@ -6366,8 +6366,17 @@ foundation_neg_compile_test(neg_core_walk_all_of_keeps_an_element
   "use of deleted function .void foundation::core::Walk<Stage>::all_of\\(Holds\\) &&"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_sort_less_keeps_an_element
-  "no matching function for call to .find_lower_bound\\("
-  "StoresNoBorrowOutside")
+  "use of deleted function .void foundation::core::find_lower_bound\\(View<T, Extent>, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_find_equivalent_less_keeps_an_element
+  "use of deleted function .void foundation::core::find_equivalent\\(View<T, Extent>, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_sort_network_less_keeps_an_element
+  "use of deleted function .void foundation::core::sort_by_network\\(ViewMut<T, Brand, "
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_sort_stably_less_keeps_an_element
+  "use of deleted function .void foundation::core::sort_stably\\(ViewMut<T, Brand, Extent>, "
+  "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_reduce_combine_keeps_an_operand
   "no matching function for call to .reduce_by_tree\\("
   "StoresNoBorrowOutside")
