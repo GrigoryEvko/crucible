@@ -905,17 +905,53 @@ void require_kernel_scope(KernelCtx<Brand, Mode> const& ctx) noexcept {
 template <class Brand, ::foundation::core::FpMode Mode>
 class KernelCall;
 
+namespace detail {
+
+// True when an object of the type is an owner on OwnerCore, or holds one by
+// value through a base, a data member, a member of a union or an element of an
+// array, at each depth.  The end of such an object frees storage.  A pointer
+// and a reference hold no owner by value.  A class that is only declared shows
+// no part, and no kernel takes one by value.  The function is no template, so
+// no file can specialize its answer.  Complexity: linear in the parts of the
+// type at each depth, and a type that two parts hold is read two times.
+[[nodiscard]] consteval bool holds_owner_by_value_(std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    std::meta::info const bare = std::meta::remove_all_extents(refl::bare_type(type));
+    if (!::foundation::core::detail::is_class_or_union_(bare) || !std::meta::is_complete_type(bare)) return false;
+    if (std::meta::has_template_arguments(bare) && std::meta::template_of(bare) == ^^::foundation::core::OwnerCore) {
+        return true;
+    }
+    // The bases and the data members, with the private ones.  A reference
+    // member is no part held by value.
+    for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{bare, true})) {
+        if (part.is_held_by_value && holds_owner_by_value_(part.type)) return true;
+    }
+    return false;
+}
+
+}  // namespace detail
+
+// An argument of a kernel: no owner on OwnerCore, and no class that holds one
+// by value (detail::holds_owner_by_value_), also behind a reference.  The end
+// of an owner frees its storage, and a free can take a lock of the allocator.
+// A kernel that takes an owner by value frees it at its end, and a kernel that
+// takes a reference to one can move the owner out and free it.  So a kernel
+// takes its buffers as views, and the caller keeps each owner.
+template <class Argument>
+concept KernelArgument = !detail::holds_owner_by_value_(^^Argument);
+
 // A kernel of the context KernelCtx<Brand, Mode>: a callable that takes the
 // token of one call first and its buffers after it, and returns nothing.  It
 // holds no linear value by value (HoldsNoLinearValue of foundation/Linear.h):
 // run_kernel calls it and ends it, and a call is no consume.  It stores no
 // borrow outside the call (StoresNoBorrowOutside of
 // foundation/core/CaptureStore.h), so no borrow of the token leaves the call.
+// Each argument is a KernelArgument, so the kernel frees no owner.
 template <class Kernel, class Brand, ::foundation::core::FpMode Mode, class... Args>
-concept IsKernelOf =
-    std::is_nothrow_invocable_r_v<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
-    && std::is_void_v<std::invoke_result_t<Kernel&, KernelCall<Brand, Mode> const&, Args&&...>>
-    && ::foundation::linear::HoldsNoLinearValue<Kernel> && ::foundation::core::StoresNoBorrowOutside<Kernel>;
+concept IsKernelOf = std::is_nothrow_invocable_r_v<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
+                  && std::is_void_v<std::invoke_result_t<Kernel&, KernelCall<Brand, Mode> const&, Args&&...>>
+                  && ::foundation::linear::HoldsNoLinearValue<Kernel>
+                  && ::foundation::core::StoresNoBorrowOutside<Kernel> && (KernelArgument<Args> && ...);
 
 // The one door of a token, declared here so that the token can name it as a
 // friend.  The definition is below the token.
@@ -984,6 +1020,16 @@ template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... A
               && (!::foundation::core::StoresNoBorrowOutside<Kernel>)
 void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel,
                 Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// A kernel that takes an owner, or a class that holds one by value, binds to
+// this overload, so the refusal gives its reason (KernelArgument).
+template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... Args>
+    requires std::is_invocable_r_v<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
+              && ::foundation::linear::HoldsNoLinearValue<Kernel> && ::foundation::core::StoresNoBorrowOutside<Kernel>
+              && (!(KernelArgument<Args> && ...))
+void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel, Args&&... args) = delete(
+    "a kernel takes no owner and no class that holds one by value: the end of an owner frees its storage, and a free "
+    "can take a lock.  Give the kernel a view of the buffer, and keep the owner a local of the caller");
 
 // The test door of the foreground context.  The rule owners of
 // the quarantine plugin refuses a use of it in code that ships, as it does

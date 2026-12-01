@@ -3,7 +3,9 @@
 #include <foundation/effects/Ctx.h>
 
 #include <foundation/Lifetime.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 
 namespace foundation::effects {
@@ -332,6 +334,28 @@ struct KernelCheckBrand final {};
 static_assert(!IsKernelOf<KernelThatKeeps<::foundation::core::Option<::foundation::core::View<float const>>>,
                           KernelCheckBrand, ::foundation::core::kFpModeIeee>);
 static_assert(IsKernelOf<KernelThatKeeps<int>, KernelCheckBrand, ::foundation::core::kFpModeIeee>);
+
+// A kernel argument is no owner and holds none by value, also behind a
+// reference.  A view, a pointer to an owner and a class that holds only views
+// are arguments.
+struct HoldsAnArray {
+    ::foundation::core::HeapArray<float> values;
+};
+struct HoldsAView final {
+    ::foundation::core::View<float const> values;
+};
+struct DerivesFromAHolder : HoldsAnArray {};
+static_assert(!KernelArgument<::foundation::core::Box<int>>);
+static_assert(!KernelArgument<::foundation::core::Box<int>&>);
+static_assert(!KernelArgument<::foundation::core::Box<int> const&>);
+static_assert(!KernelArgument<HoldsAnArray>);
+static_assert(!KernelArgument<HoldsAnArray&&>);
+static_assert(!KernelArgument<DerivesFromAHolder>);
+static_assert(!KernelArgument<::foundation::core::Option<::foundation::core::Box<int>>>);
+static_assert(KernelArgument<HoldsAView>);
+static_assert(KernelArgument<::foundation::core::View<float const>>);
+static_assert(KernelArgument<::foundation::core::Box<int>*>);
+static_assert(KernelArgument<float>);
 
 }  // namespace detail::ctx_witnesses
 

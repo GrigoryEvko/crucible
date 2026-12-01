@@ -6654,6 +6654,12 @@ foundation_neg_compile_test(neg_os_for_each_entry_keeps_a_name
 foundation_neg_compile_test(neg_kernel_keeps_a_view
   "use of deleted function .void foundation::effects::run_kernel\\(KernelCtx<Brand, "
   "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_kernel_takes_a_box_by_value
+  "use of deleted function .void foundation::effects::run_kernel\\(KernelCtx<Brand, "
+  "a kernel takes no owner and no class that holds one by value")
+foundation_neg_compile_test(neg_kernel_takes_a_record_with_a_heap_array
+  "use of deleted function .void foundation::effects::run_kernel\\(KernelCtx<Brand, "
+  "a kernel takes no owner and no class that holds one by value")
 foundation_neg_compile_test(neg_computation_map_keeps_a_view
   "use of deleted function .void foundation::effects::Computation<R, T>::map\\(F&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
