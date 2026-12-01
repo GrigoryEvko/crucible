@@ -2965,14 +2965,24 @@ using forked_head_t = owned_head_t<Proto, Resource, Policy, Body>;
 
 // The body borrows its side of the parent through the fork's view, of the
 // parent's brand.  It never holds the token, so it cannot keep the side
-// past the join.
+// past the join.  The body takes its first handle, the view and the context,
+// and gives back its endpoint at the end of the session.
 template <typename Body, typename Proto, typename Resource, typename Policy, typename Tag, typename Brand, typename Ctx>
-concept ForkedEndpointBody =
+concept ForkedEndpointCall =
     std::is_nothrow_invocable_v<Body, forked_head_t<Proto, Resource, Policy, Body>,
                                 ::foundation::permissions::WriteView<Tag, Brand> const&, Ctx const&>
     && ClosesInSessionOf<std::invoke_result_t<Body, forked_head_t<Proto, Resource, Policy, Body>,
                                               ::foundation::permissions::WriteView<Tag, Brand> const&, Ctx const&>,
                          Resource, Body>;
+
+// A body of one side of a forked channel: the call above, and the two gates
+// of a body (FrameGates of foundation/core/DoorGates.h).  The threads fork of
+// fixy/concurrent/PermissionFork.h calls the side with no consume and states
+// the same gates, so a body that holds a linear value by value, or that
+// stores a borrow outside its call, gets its reason at the mint.
+template <typename Body, typename Proto, typename Resource, typename Policy, typename Tag, typename Brand, typename Ctx>
+concept ForkedEndpointBody =
+    ForkedEndpointCall<Body, Proto, Resource, Policy, Tag, Brand, Ctx> && ::foundation::core::FrameGates<Body>;
 
 }  // namespace detail
 
