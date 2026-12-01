@@ -6236,6 +6236,24 @@ foundation_neg_compile_test(neg_strided_scope_returns_closure
 foundation_neg_compile_test(neg_core_walk_map_linear_capture
   "use of deleted function .void foundation::core::Walk<Stage>::map\\(Fn\\) &&"
   "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_walk_filter_linear_capture
+  "use of deleted function .void foundation::core::Walk<Stage>::filter\\(Keep\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_walk_flat_map_linear_capture
+  "use of deleted function .void foundation::core::Walk<Stage>::flat_map\\(Fn\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_walk_fold_linear_capture
+  "use of deleted function .void foundation::core::Walk<Stage>::fold\\(Accumulator, Step\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_walk_any_of_linear_capture
+  "use of deleted function .void foundation::core::Walk<Stage>::any_of\\(Holds\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_walk_all_of_linear_capture
+  "use of deleted function .void foundation::core::Walk<Stage>::all_of\\(Holds\\) &&"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_walk_chain_step_linear_capture
+  "use of deleted function .void foundation::core::walk_chain\\(Option<T>, Step\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_strided_walk_linear_capture
   "use of deleted function .void foundation::core::walk\\(Body&&, StridedView<First, Rank>, StridedView<Rest, Rank>\\.\\.\\.\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
