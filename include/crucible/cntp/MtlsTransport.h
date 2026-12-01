@@ -372,11 +372,20 @@ admit_private_key_pem(::fixy::View<std::byte const> pem) noexcept {
 [[nodiscard]] constexpr ::fixy::Result<MtlsCertificateFingerprint, MtlsError>
 admit_certificate_fingerprint(MtlsSha256Fingerprint fingerprint) noexcept;
 
+// The declared config of two certificates, a key and a policy, or the first
+// refusal of its check.  The certificates and the key come from outside the
+// process, so the mint checks them once, here, and no later door checks
+// them again.  The mint first sets the versions and the ciphers of the
+// policy from its template arguments.  Then it refuses an empty certificate,
+// a certificate past max_bytes, an empty key, a key past max_bytes, and each
+// policy that validate_mtls_policy refuses.  A refusal ends the two linear
+// certificates, and the key ends through its own policy.
 template <TlsVersion MinVersion = TlsVersion::V13, MtlsCipherSuite Primary = MtlsCipherSuite::TlsAes256GcmSha384,
           MtlsCipherSuite Secondary = MtlsCipherSuite::TlsChacha20Poly1305Sha256>
     requires SupportedMtlsVersion<MinVersion> && ApprovedMtlsCipherSuite<Primary> && ApprovedMtlsCipherSuite<Secondary>
-[[nodiscard]] constexpr DeclaredMtlsConfig mint_mtls_config(MtlsCertificate ca_cert, MtlsCertificate client_cert,
-                                                            MtlsPrivateKey client_key, MtlsPolicy policy = {}) noexcept;
+[[nodiscard]] constexpr ::fixy::Result<DeclaredMtlsConfig, MtlsError>
+mint_mtls_config(MtlsCertificate ca_cert, MtlsCertificate client_cert, MtlsPrivateKey client_key,
+                 MtlsPolicy policy = {}) noexcept;
 
 [[nodiscard]] ::fixy::Result<AuthenticatedMtlsPeer, MtlsError>
 admit_mtls_peer_from_handshake(DeclaredMtlsConfig const& config, MtlsDnsName peer_dns,
@@ -399,7 +408,7 @@ class MtlsDoor {
     template <TlsVersion MinVersion, MtlsCipherSuite Primary, MtlsCipherSuite Secondary>
         requires SupportedMtlsVersion<MinVersion> && ApprovedMtlsCipherSuite<Primary>
               && ApprovedMtlsCipherSuite<Secondary>
-    friend constexpr DeclaredMtlsConfig
+    friend constexpr ::fixy::Result<DeclaredMtlsConfig, MtlsError>
     crucible::cntp::mint_mtls_config(MtlsCertificate ca_cert, MtlsCertificate client_cert, MtlsPrivateKey client_key,
                                      MtlsPolicy policy) noexcept;
     friend ::fixy::Result<AuthenticatedMtlsPeer, MtlsError>
@@ -420,21 +429,6 @@ admit_certificate_fingerprint(MtlsSha256Fingerprint fingerprint) noexcept {
         return ::fixy::err(MtlsError::EmptyFingerprint);
     }
     return detail::MtlsDoor::declare_(fingerprint);
-}
-
-template <TlsVersion MinVersion, MtlsCipherSuite Primary, MtlsCipherSuite Secondary>
-    requires SupportedMtlsVersion<MinVersion> && ApprovedMtlsCipherSuite<Primary> && ApprovedMtlsCipherSuite<Secondary>
-[[nodiscard]] constexpr DeclaredMtlsConfig mint_mtls_config(MtlsCertificate ca_cert, MtlsCertificate client_cert,
-                                                            MtlsPrivateKey client_key, MtlsPolicy policy) noexcept {
-    policy.min_version = MinVersion;
-    policy.max_version = TlsVersion::V13;
-    policy.allowed_ciphers = MtlsCipherMask{Primary, Secondary};
-    return detail::MtlsDoor::declare_(MtlsConfig{
-        .ca_cert = std::move(ca_cert),
-        .client_cert = std::move(client_cert),
-        .client_key = std::move(client_key),
-        .policy = policy,
-    });
 }
 
 // The end of a config that no connection uses any more.  Each certificate is
@@ -475,16 +469,52 @@ validate_mtls_policy(MtlsPolicy const& policy) noexcept {
     return ::fixy::Unit{};
 }
 
-[[nodiscard]] constexpr ::fixy::Result<::fixy::Unit, MtlsError>
-validate_mtls_config(DeclaredMtlsConfig const& config) noexcept {
-    auto const& raw = config.value();
-    if (raw.ca_cert.peek().size == 0 || raw.client_cert.peek().size == 0) {
-        return ::fixy::err(MtlsError::EmptyCertificate);
+namespace detail {
+
+// The first refusal of a raw config, or no value.  O(1): two sizes, one
+// length and the checks of the policy.
+[[nodiscard]] constexpr ::fixy::Option<MtlsError> refusal_of_mtls_config(MtlsConfig const& config) noexcept {
+    MtlsCertificateBytes const& ca = config.ca_cert.peek();
+    MtlsCertificateBytes const& client = config.client_cert.peek();
+    if (ca.size == 0 || client.size == 0) {
+        return ::fixy::some(MtlsError::EmptyCertificate);
     }
-    if (raw.client_key.declassify<::fixy::tags::secret_policy::LengthOnly>() == 0) {
-        return ::fixy::err(MtlsError::EmptyPrivateKey);
+    if (ca.size > MtlsCertificateBytes::max_bytes || client.size > MtlsCertificateBytes::max_bytes) {
+        return ::fixy::some(MtlsError::CertificateTooLarge);
     }
-    return validate_mtls_policy(raw.policy);
+    std::size_t const key_bytes = config.client_key.declassify<::fixy::tags::secret_policy::LengthOnly>();
+    if (key_bytes == 0) {
+        return ::fixy::some(MtlsError::EmptyPrivateKey);
+    }
+    if (key_bytes > MtlsPrivateKeyBytes::max_bytes) {
+        return ::fixy::some(MtlsError::PrivateKeyTooLarge);
+    }
+    return validate_mtls_policy(config.policy).err();
+}
+
+}  // namespace detail
+
+template <TlsVersion MinVersion, MtlsCipherSuite Primary, MtlsCipherSuite Secondary>
+    requires SupportedMtlsVersion<MinVersion> && ApprovedMtlsCipherSuite<Primary> && ApprovedMtlsCipherSuite<Secondary>
+[[nodiscard]] constexpr ::fixy::Result<DeclaredMtlsConfig, MtlsError>
+mint_mtls_config(MtlsCertificate ca_cert, MtlsCertificate client_cert, MtlsPrivateKey client_key,
+                 MtlsPolicy policy) noexcept {
+    policy.min_version = MinVersion;
+    policy.max_version = TlsVersion::V13;
+    policy.allowed_ciphers = MtlsCipherMask{Primary, Secondary};
+    MtlsConfig config{
+        .ca_cert = std::move(ca_cert),
+        .client_cert = std::move(client_cert),
+        .client_key = std::move(client_key),
+        .policy = policy,
+    };
+    ::fixy::Option<MtlsError> refusal = detail::refusal_of_mtls_config(config);
+    if (refusal.is_some()) {
+        drop(std::move(config.ca_cert));
+        drop(std::move(config.client_cert));
+        return ::fixy::err(std::move(refusal).expect("the test above found a refusal"));
+    }
+    return detail::MtlsDoor::declare_(std::move(config));
 }
 
 // The four entrypoints below carry [[deprecated]] not because they are going

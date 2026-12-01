@@ -81,8 +81,8 @@ namespace {
 ::fixy::Result<AuthenticatedMtlsPeer, MtlsError>
 admit_mtls_peer_from_handshake(DeclaredMtlsConfig const& config, MtlsDnsName peer_dns,
                                MtlsCertificateFingerprint peer_fingerprint, MtlsCipherSuite chosen_cipher) noexcept {
-    CRUCIBLE_TRY(_, validate_mtls_config(config));
-
+    // A declared config comes only from mint_mtls_config, which checked its
+    // certificates, its key and its policy, so this door checks only the peer.
     MtlsPolicy const& policy = config.value().policy;
     CRUCIBLE_TRY(slot, policy.find_peer(peer_dns).ok_or(MtlsError::PeerNameNotAllowed));
     if (!mtls_policy_allows_cipher(policy, chosen_cipher)) {
