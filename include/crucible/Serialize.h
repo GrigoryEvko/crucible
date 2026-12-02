@@ -320,6 +320,20 @@ struct Reader {
                    });
     }
 
+    // A value that parse gives from one word of type T, as an Option or a
+    // Result of the value.  A word that parse refuses is refused as
+    // field_out_of_range, and the read gives valid_substitute, as read_gated
+    // does.  The parse runs one time for each word, so no caller parses the
+    // word a second time after a gate.
+    template <typename T, typename Value, typename Parse>
+    [[nodiscard]] Value read_parsed(Parse const& parse, Value valid_substitute) {
+        return parse(r<T>()).match([](Value value) noexcept { return value; },
+                                   [this, valid_substitute](auto... /*refusal*/) noexcept {
+                                       refuse(LoadError::field_out_of_range);
+                                       return valid_substitute;
+                                   });
+    }
+
     // Pad bytes carry no value.  A writer sets them to zero, so a non-zero
     // byte means the image is not one that a writer produced.  The reader
     // stores no pad byte: the pad of each object that it builds is zero from
@@ -778,18 +792,20 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         const uint16_t num_inputs = r.r<uint16_t>();
         const uint16_t num_outputs = r.r<uint16_t>();
         const uint16_t num_scalar_args = r.r<uint16_t>();
-        const bool is_count_above_limit =
-            num_inputs > kMaxOpInputs || num_outputs > kMaxOpOutputs || num_scalar_args > kScalarSlots;
+        const bool is_count_above_limit = num_inputs > kMaxOpInputs || num_outputs > kMaxOpOutputs;
         if (is_count_above_limit) return ::fixy::err(r.reason_or(LoadError::count_above_limit));
+        // The count of the scalars is the count of the tagged slots, at most
+        // kScalarSlots.
+        CRUCIBLE_LET_ELSE(tagged, ScalarCount::check(num_scalar_args),
+                          ::fixy::err(r.reason_or(LoadError::count_above_limit)));
         te.grad_enabled = r.read_bool();
         {
             // The writer sets only the four fields of the context, so a byte
             // that sets the gradient mode or the tag of slot 4 is not an
             // image that the writer produced (from_stored_byte).  A refused
-            // byte reads as zero, the flags of no field.
-            const uint8_t byte = r.read_gated<uint8_t>(
-                [](uint8_t stored) noexcept { return OpFlags::from_stored_byte(stored).is_ok(); });
-            const OpFlags flags = OpFlags::from_stored_byte(byte).expect("the gate refused each other byte");
+            // byte reads as the flags of no field.
+            const OpFlags flags = r.read_parsed<uint8_t>(
+                [](uint8_t stored) noexcept { return OpFlags::from_stored_byte(stored); }, OpFlags{});
             te.inference_mode = flags.is_inference_mode();
             te.is_mutable = flags.is_mutable();
             te.training_phase = flags.phase();
@@ -804,17 +820,17 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         // a role.  The writer writes only the bits of the slots below the
         // count, so a word with a bit of a later slot is not an image that
         // the writer produced.
-        {
-            const ScalarCount tagged =
-                ScalarCount::check(num_scalar_args).expect("the count test above keeps the scalars in the slots");
-            const uint16_t kinds = r.read_gated<uint16_t>([tagged](uint16_t word) noexcept {
-                for (const ScalarSlotKinds read : ScalarSlotKinds::from_bits(word))
-                    return read.first(tagged).bits() == word;
-                return false;
-            });
-            te.scalar_kinds = ScalarSlotKinds::from_bits(kinds).expect(
-                "the gate refuses a word past the data slots, and a refused word reads as zero");
-        }
+        // A refused word reads as the kinds of no slot.
+        te.scalar_kinds = r.read_parsed<uint16_t>(
+            [tagged](uint16_t word) noexcept {
+                return ScalarSlotKinds::from_bits(word).match(
+                    [tagged, word](ScalarSlotKinds read) noexcept -> ::fixy::Option<ScalarSlotKinds> {
+                        if (read.first(tagged).bits() != word) return ::fixy::none;
+                        return ::fixy::some(read);
+                    },
+                    []() noexcept -> ::fixy::Option<ScalarSlotKinds> { return ::fixy::none; });
+            },
+            ScalarSlotKinds{});
         // The op passes the one validator of an entry, as the entry of the
         // ring that it came from did, before the arrays of its counts take
         // arena memory.  The counts and the data slots passed their tests
