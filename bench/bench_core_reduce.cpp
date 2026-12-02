@@ -1,5 +1,6 @@
-// Microbench of the tree reduce and the scans of foundation/core on one
-// thread.  bench_core_sort holds the rows of the sorts.
+// Microbench of the tree reduce, the tree products and the scans of
+// foundation/core on one thread, and the cost of the parallel segmented sum on
+// one core.  bench_core_sort holds the rows of the sorts.
 //
 // Each row is one call.  The rows of 1024 and 65536 floats read data that
 // the private cache of the core holds after the first call, the row of 2^20
@@ -11,6 +12,27 @@
 // Each call that writes takes its output through a frame door: a HeapArray
 // moves in and out.
 //
+// The rows of the products read two runs of 1024 and of 65536 floats, and
+// square matrices of 64 and of 256 floats on each side.  Each product row has
+// its references beside it, and the name of each reference row tells its kind.
+// The raw tree of the products has the same bits as sum_products_by_tree, and
+// the bench checks the bits before the rows.  The left fold of the products is
+// the order that the tree replaces.  The raw dot of 8 vector accumulators is
+// the speed roof: the form of the dot kernel of a BLAS, with other bits.  The
+// raw i-k-j loop is the floor of a plain loop of a matrix product.  It is a
+// left fold over k with other bits, which the compiler vectorizes over n.  The
+// bench checks that each reference with other bits stays inside a loose bound
+// of the tree, so each one computes the same product.  The rate of a matrix
+// row counts its products as its elements.
+//
+// The rows of the parallel segmented sum are a cost row: the form of
+// fixy/concurrent/ParallelTree.h with 16 independent shards over 2^20 floats
+// in 4096 segments of 256, beside the serial door on the same input.  The
+// bench has one core, so the threads that the parallelism rule gives share it.
+// The row is the cost of the form over the serial door: the check, the cut and
+// the fan-out.  It makes no claim of a speedup.  The bench checks that the two
+// give the same bits before the rows.
+//
 // Each line gives the core of its row (the core that the harness reads after
 // its pin, or cpu-1 for a row with no pin), the percentiles of one call in
 // nanoseconds, the coefficient of variation in thousandths, and the rate in
@@ -18,9 +40,15 @@
 // integers only.
 
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/concurrent/ParallelTree.h>
 #include <foundation/Quarantine.h>
+#include <foundation/Simd.h>
+#include <foundation/core/Product.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/core/Scan.h>
+#include <foundation/core/Side.h>
+#include <foundation/core/Strided.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -179,6 +207,144 @@ template <std::size_t Width>
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the raw loops of the products are the references of the tree products")
+
+// A product of two floats commutes, so the two runs of each raw dot below can
+// swap with no change of a bit.
+
+// One level of the products of the raw tree: the sums of the products of the
+// adjacent pairs of the 2 * Width elements of left and right into target, with
+// the lower pair as the left operand.  The count is a constant, so the loop
+// has no tail.
+template <std::size_t Width>
+[[gnu::always_inline]] inline void raw_product_level(float const* left, float const* right, float* target) noexcept {
+    for (std::size_t position = 0; position < Width; ++position) {
+        target[position] = left[2 * position] * right[2 * position] + left[2 * position + 1] * right[2 * position + 1];
+    }
+}
+
+// The balanced tree of the products of count pairs from left and right, a
+// power of two from 2 to kRawLeaf: the level of the products, then the levels
+// of the sums of raw_levels, or of raw_leaf_tree over the sums of the pairs.
+[[gnu::always_inline]] inline float raw_product_leaf(float const* left, float const* right,
+                                                     std::size_t count) noexcept {
+    float sums[kRawLeaf / 2] = {};
+    if (count == kRawLeaf) {
+        float high[kRawLeaf / 4] = {};
+        raw_product_level<kRawLeaf / 2>(left, right, sums);
+        return raw_levels<kRawLeaf / 2>(sums, high);
+    }
+    std::size_t const width = count / 2;
+    for (std::size_t position = 0; position < width; ++position) {
+        sums[position] = left[2 * position] * right[2 * position] + left[2 * position + 1] * right[2 * position + 1];
+    }
+    return width == 1 ? sums[0] : raw_leaf_tree(sums, width);
+}
+
+// The balanced tree of the products of count pairs, a power of two: the
+// halves down to the leaf of kRawLeaf pairs.
+[[gnu::noinline]] float raw_balanced_products(float const* left, float const* right, std::size_t count) noexcept {
+    if (count == 1) return left[0] * right[0];
+    if (count <= kRawLeaf) return raw_product_leaf(left, right, count);
+    std::size_t const half = count / 2;
+    float const low = raw_balanced_products(left, right, half);
+    float const high = raw_balanced_products(left + half, right + half, half);
+    return low + high;
+}
+
+// The tree of the order of foundation/core/Reduce.h over the products of count
+// pairs, count at least 1, with the split of raw_tree_of.
+[[nodiscard]] float raw_products_of(float const* left, float const* right, std::size_t count) noexcept {
+    if ((count & (count - 1)) == 0) return raw_balanced_products(left, right, count);
+    std::size_t const split = std::size_t{1} << (63 - __builtin_clzll(count - 1));
+    float const low = raw_products_of(left, right, split);
+    float const high = raw_products_of(left + split, right + split, count - split);
+    return low + high;
+}
+
+// The raw tree of the products of two runs of one count: the reference of
+// sum_products_by_tree with the same tree, and so the same bits.
+[[gnu::noipa, gnu::hot]] float raw_product_tree(View<float const> left, View<float const> right) noexcept {
+    if (left.size() == 0) return 0.0f;
+    return raw_products_of(&*left.begin(), &*right.begin(), left.size());
+}
+
+// The left fold of the products of two runs of one count: one chain of adds,
+// the order that the tree replaces.
+[[gnu::noipa, gnu::hot]] float raw_product_fold(View<float const> left, View<float const> right) noexcept {
+    float const* const first = &*left.begin();
+    float const* const second = &*right.begin();
+    float sum = 0.0f;
+    for (std::size_t position = 0; position < left.size(); ++position) {
+        sum += first[position] * second[position];
+    }
+    return sum;
+}
+
+// The count of the vector accumulators of the raw dot.
+constexpr std::size_t kDotAccumulators = 8;
+
+// The raw dot of 8 vector accumulators: the form of the dot kernel of a BLAS.
+// Accumulator j takes the vectors j, j + 8, j + 16 and on of the products, and
+// a fold of the accumulators and of their lanes gives the sum, with other bits
+// than the tree.  The build contracts no multiply and add, so each product
+// rounds alone.  The two loads of each vector of products take more cycles of
+// the core than its multiply and its add, so a fused multiply-add would lift
+// no bound.  The count is a multiple of 8 vectors.
+[[gnu::noipa, gnu::hot]] float raw_dot_roof(View<float const> left, View<float const> right) noexcept {
+    using Vector = ::foundation::simd::vec<float, ::foundation::simd::native_lanes<float>>;
+    constexpr auto lanes = static_cast<std::size_t>(::foundation::simd::native_lanes<float>);
+    float const* const first = &*left.begin();
+    float const* const second = &*right.begin();
+    Vector sums[kDotAccumulators]{};
+    for (std::size_t block = 0; block + kDotAccumulators * lanes <= left.size(); block += kDotAccumulators * lanes) {
+        for (std::size_t accumulator = 0; accumulator < kDotAccumulators; ++accumulator) {
+            std::size_t const at = block + accumulator * lanes;
+            sums[accumulator] =
+                sums[accumulator]
+                + ::foundation::simd::load<Vector>(first + at) * ::foundation::simd::load<Vector>(second + at);
+        }
+    }
+    Vector const total = ((sums[0] + sums[1]) + (sums[2] + sums[3])) + ((sums[4] + sums[5]) + (sums[6] + sums[7]));
+    float sum = 0.0f;
+    for (int lane = 0; lane < ::foundation::simd::native_lanes<float>; ++lane) {
+        sum += total[lane];
+    }
+    return sum;
+}
+
+// The raw i-k-j loop over row-major runs of side floats on each side:
+// out[m, n] is the left fold over k of a[m, k] * b[k, n] from +0, with other
+// bits than the tree.  The runs share no element, so the compiler vectorizes
+// the loop over n with no check of an alias.
+[[gnu::always_inline]] inline void raw_multiply_rows(float* __restrict out, float const* __restrict left,
+                                                     float const* __restrict right, std::size_t side) noexcept {
+    for (std::size_t row = 0; row < side; ++row) {
+        float* const out_row = out + row * side;
+        for (std::size_t column = 0; column < side; ++column) {
+            out_row[column] = 0.0f;
+        }
+        for (std::size_t depth = 0; depth < side; ++depth) {
+            float const factor = left[row * side + depth];
+            float const* const right_row = right + depth * side;
+            for (std::size_t column = 0; column < side; ++column) {
+                out_row[column] += factor * right_row[column];
+            }
+        }
+    }
+}
+
+// The raw i-k-j loop into the run of a frame: the reference of
+// multiply_by_tree, with other bits.  Out is the unique view of a frame, so
+// the loop is a template, and each instance is one symbol.
+template <class Brand, std::size_t Extent>
+[[gnu::noipa, gnu::hot]] void raw_multiply(::foundation::core::ViewMut<float, Brand, Extent>& out,
+                                           View<float const> left, View<float const> right, std::size_t side) noexcept {
+    raw_multiply_rows(&*out.begin(), &*left.begin(), &*right.begin(), side);
+}
+
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
 void bench_reduces(View<float const> all, View<double const> wide) {
     View<float const> const small = first(all, 1024);
     View<float const> const core = first(all, 65536);
@@ -245,6 +411,230 @@ void bench_runs_and_segments(View<float const> all) {
               }));
 }
 
+// True when value lies inside the loose bound of a reference with other bits:
+// at most 2^-10 of the sum of the magnitudes of the products from tree.  The
+// error of a correct reference at the sizes of the rows is far below it, and
+// a loop that computes another sum lands outside it.  The distance is
+// symmetric, so value and tree can swap with no change of meaning.
+[[nodiscard]] bool is_near_tree(float value, float tree, double magnitudes) noexcept {
+    double const difference = static_cast<double>(value) - static_cast<double>(tree);
+    double const distance = difference < 0.0 ? -difference : difference;
+    return distance <= magnitudes / 1024.0;
+}
+
+// The magnitude of the product of two floats, in double, which holds it
+// exactly.
+[[nodiscard]] double product_magnitude(float left, float right) noexcept {
+    double const product = static_cast<double>(left) * static_cast<double>(right);
+    return product < 0.0 ? -product : product;
+}
+
+// The sum of the magnitudes of the products of two runs of one count.  Each
+// product commutes, so the runs can swap with no change of meaning.
+[[nodiscard]] double sum_product_magnitudes(View<float const> left, View<float const> right) noexcept {
+    double total = 0.0;
+    for (auto const [first_value, second_value] :
+         left.walk().try_zip(right.walk()).expect("the two runs have one count")) {
+        total += product_magnitude(*first_value, *second_value);
+    }
+    return total;
+}
+
+[[nodiscard]] bool is_same_bits(float left, float right) noexcept {
+    return ::fixy::bit_cast<std::uint32_t>(left) == ::fixy::bit_cast<std::uint32_t>(right);
+}
+
+// The names of the rows of one dot product: the door and its three
+// references.
+struct DotNames {
+    ::fixy::TextView tree;
+    ::fixy::TextView raw_tree;
+    ::fixy::TextView fold;
+    ::fixy::TextView roof;
+};
+
+// The rows of the dot product of the first count floats of all and the next
+// count floats, with its three references.  Before the rows, the bench checks
+// the bits of the raw tree and the bound of the roof.
+void bench_dot(View<float const> all, std::size_t count, DotNames const& names) {
+    View<float const> const left = first(all, count);
+    View<float const> const right = all.window(count, count).expect("the second run fits");
+    float const tree = ::foundation::core::sum_products_by_tree(left, right).expect("the two runs have one count");
+    if (!is_same_bits(tree, raw_product_tree(left, right))) {
+        ::fixy::fatal("the raw tree of the products gives other bits than sum_products_by_tree: it is no reference");
+    }
+    if (!is_near_tree(raw_dot_roof(left, right), tree, sum_product_magnitudes(left, right))) {
+        ::fixy::fatal("the raw dot of 8 vector accumulators is outside the bound of the tree: it computes another sum");
+    }
+    print_row(names.tree, count, measure_row(bench::Run{names.tree}, [&] {
+                  bench::do_not_optimize(::foundation::core::sum_products_by_tree(left, right).value_or(0.0f));
+              }));
+    print_row(names.raw_tree, count,
+              measure_row(bench::Run{names.raw_tree}, [&] { bench::do_not_optimize(raw_product_tree(left, right)); }));
+    print_row(names.fold, count,
+              measure_row(bench::Run{names.fold}, [&] { bench::do_not_optimize(raw_product_fold(left, right)); }));
+    print_row(names.roof, count,
+              measure_row(bench::Run{names.roof}, [&] { bench::do_not_optimize(raw_dot_roof(left, right)); }));
+}
+
+// Two square row-major matrices of one count of floats on each side: the
+// first factor holds the first side * side floats of a run, and the second
+// factor the next ones.
+struct Square {
+    View<float const> left;
+    View<float const> right;
+    std::size_t side = 0;
+
+    [[nodiscard]] std::size_t count() const noexcept { return side * side; }
+
+    // The sum of the magnitudes of the products of the output at row and
+    // column.  Complexity: O(side).
+    [[nodiscard]] double output_magnitudes(std::size_t row, std::size_t column) const noexcept {
+        double total = 0.0;
+        for (std::size_t depth = 0; depth < side; ++depth) {
+            total += product_magnitude(*left.get(row * side + depth).expect("the element fits the matrix"),
+                                       *right.get(depth * side + column).expect("the element fits the matrix"));
+        }
+        return total;
+    }
+};
+
+// Ends the process when an output of the raw loop lies outside the loose
+// bound of the output of the tree at its position.  The compare is symmetric,
+// so the two outputs can swap with no change of meaning.  Complexity:
+// O(side^3).
+void check_multiply_reference(Square const& square, View<float const> tree, View<float const> raw) noexcept {
+    for (std::size_t row = 0; row < square.side; ++row) {
+        for (std::size_t column = 0; column < square.side; ++column) {
+            std::size_t const position = row * square.side + column;
+            if (!is_near_tree(*raw.get(position).expect("the output fits"),
+                              *tree.get(position).expect("the output fits"), square.output_magnitudes(row, column))) {
+                ::fixy::fatal(
+                    "the raw i-k-j loop is outside the bound of multiply_by_tree: it computes another product");
+            }
+        }
+    }
+}
+
+// The names of the rows of one matrix product: the door and the raw i-k-j
+// loop.
+struct MultiplyNames {
+    ::fixy::TextView tree;
+    ::fixy::TextView floor;
+};
+
+// The rows of the matrix product of two square matrices of side floats on
+// each side from all, with the raw i-k-j loop.  Before the rows, the bench
+// checks each output of the raw loop against the bound of the tree.
+void bench_multiply(View<float const> all, std::size_t side, MultiplyNames const& names) {
+    Square const square{.left = first(all, side * side),
+                        .right = all.window(side * side, side * side).expect("the second factor fits"),
+                        .side = side};
+    ::fixy::FixedArray<std::size_t, 2> const sizes{side, side};
+    ::fixy::FixedArray<std::size_t, 2> const strides{side, 1};
+    ::fixy::StridedView<float const, 2> const left =
+        ::fixy::mint_strided_view(square.left, sizes.view(), strides.view(), 0).expect("the first factor fits");
+    ::fixy::StridedView<float const, 2> const right =
+        ::fixy::mint_strided_view(square.right, sizes.view(), strides.view(), 0).expect("the second factor fits");
+    HeapArray<float> tree_out = ::foundation::core::mint_heap_array(kAlloc, square.count(), 0.0f);
+    HeapArray<float> raw_out = ::foundation::core::mint_heap_array(kAlloc, square.count(), 0.0f);
+    auto const multiply = [&] {
+        tree_out = with_mut(std::move(tree_out), [&](auto run) noexcept {
+            auto target = ::fixy::mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0)
+                              .expect("the output fits");
+            bench::do_not_optimize(::fixy::multiply_by_tree(target, ::fixy::side_as<::fixy::side::LeftFactor>(left),
+                                                            ::fixy::side_as<::fixy::side::RightFactor>(right))
+                                       .is_ok());
+        });
+    };
+    auto const multiply_raw = [&] {
+        raw_out = with_mut(std::move(raw_out),
+                           [&](auto run) noexcept { raw_multiply(run, square.left, square.right, square.side); });
+    };
+    multiply();
+    multiply_raw();
+    check_multiply_reference(square, View<float const>{tree_out.view()}, View<float const>{raw_out.view()});
+    std::size_t const products = square.count() * side;
+    print_row(names.tree, products, measure_row(bench::Run{names.tree}, multiply));
+    print_row(names.floor, products, measure_row(bench::Run{names.floor}, multiply_raw));
+}
+
+void bench_products(View<float const> all) {
+    bench_dot(all, 1024,
+              DotNames{.tree = "sum_products_by_tree float, 1024",
+                       .raw_tree = "raw tree of the products float, 1024, same bits",
+                       .fold = "left fold of the products float, 1024, other bits",
+                       .roof = "raw dot of 8 vector accumulators float, 1024, speed roof, other bits"});
+    bench_dot(all, 65536,
+              DotNames{.tree = "sum_products_by_tree float, 65536",
+                       .raw_tree = "raw tree of the products float, 65536, same bits",
+                       .fold = "left fold of the products float, 65536, other bits",
+                       .roof = "raw dot of 8 vector accumulators float, 65536, speed roof, other bits"});
+    // A count that is not a power of two takes the split of the tree, and the
+    // raw tree gives its bits too.
+    View<float const> const left = first(all, 65536 + 1000);
+    View<float const> const right = all.window(65536 + 1000, 65536 + 1000).expect("the second run fits");
+    if (!is_same_bits(::foundation::core::sum_products_by_tree(left, right).expect("the two runs have one count"),
+                      raw_product_tree(left, right))) {
+        ::fixy::fatal("the raw tree of the products gives other bits than sum_products_by_tree: it is no reference");
+    }
+    bench_multiply(all, 64,
+                   MultiplyNames{.tree = "multiply_by_tree float, 64x64x64",
+                                 .floor = "raw i-k-j loop float, 64x64x64, plain-loop floor, other bits"});
+    bench_multiply(all, 256,
+                   MultiplyNames{.tree = "multiply_by_tree float, 256x256x256",
+                                 .floor = "raw i-k-j loop float, 256x256x256, plain-loop floor, other bits"});
+}
+
+// The context of the parallel form: it owns Bg for the threads of its shards.
+using BgCtx = ::foundation::effects::ExecCtx<
+    ::foundation::effects::Bg,
+    ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc>>;
+
+// The cost row of the parallel segmented sum: 16 independent shards over 2^20
+// floats in 4096 segments of 256, beside the serial door on the same input.
+// Before the rows, the bench checks that the two give the same bits.
+void bench_parallel_segments(View<float const> all) {
+    constexpr std::size_t kSegments = 4096;
+    constexpr std::size_t kSegmentSize = 256;
+    View<float const> const elements = first(all, kSegments * kSegmentSize);
+    HeapArray<std::size_t> const offsets = ::foundation::core::mint_heap_array_with<std::size_t>(
+        kAlloc, kSegments + 1, [](std::size_t segment) noexcept { return segment * kSegmentSize; });
+    View<std::size_t const> const offset_view{offsets.view()};
+    HeapArray<float> parallel_sums = ::foundation::core::mint_heap_array(kAlloc, kSegments, 0.0f);
+    HeapArray<float> serial_sums = ::foundation::core::mint_heap_array(kAlloc, kSegments, 0.0f);
+    BgCtx const ctx{::foundation::effects::testing::bg()};
+    auto const sum_in_parallel = [&] {
+        parallel_sums = with_mut(std::move(parallel_sums), [&](auto out) noexcept {
+            bench::do_not_optimize(
+                ::fixy::concurrent::sum_segments_by_tree_in_parallel<::fixy::spawn::BodyCoupling::Independent, 16>(
+                    ctx, elements, offset_view, std::move(out))
+                    .is_ok());
+        });
+    };
+    auto const sum_serially = [&] {
+        serial_sums = with_mut(std::move(serial_sums), [&](auto out) noexcept {
+            bench::do_not_optimize(
+                ::foundation::core::sum_segments_by_tree(elements, offset_view, std::move(out)).is_ok());
+        });
+    };
+    sum_in_parallel();
+    sum_serially();
+    View<float const> const parallel_view{parallel_sums.view()};
+    View<float const> const serial_view{serial_sums.view()};
+    for (auto const [parallel, serial] :
+         parallel_view.walk().try_zip(serial_view.walk()).expect("the two runs of sums have one count")) {
+        if (!is_same_bits(*parallel, *serial)) {
+            ::fixy::fatal("the parallel segmented sum gives other bits than the serial door");
+        }
+    }
+    print_row("sum_segments_by_tree_in_parallel float, 16 shards, 4096 segments of 256, cost row on one core, no "
+              "speedup claim",
+              elements.size(), measure_row(bench::Run{"parallel segments 4096x256, cost row"}, sum_in_parallel));
+    print_row("sum_segments_by_tree float, 4096 segments of 256, serial door of the cost row", elements.size(),
+              measure_row(bench::Run{"serial segments 4096x256"}, sum_serially));
+}
+
 void bench_scans(View<float const> all) {
     View<float const> const core = first(all, 65536);
     View<float const> const shared = first(all, std::size_t{1} << 20);
@@ -279,6 +669,8 @@ int main() {
         });
     bench_reduces(all, View<double const>{wide.view()});
     bench_runs_and_segments(all);
+    bench_products(all);
+    bench_parallel_segments(all);
     bench_scans(all);
     return 0;
 }
