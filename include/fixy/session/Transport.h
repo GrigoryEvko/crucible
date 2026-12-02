@@ -207,11 +207,11 @@ wait_for_room_moved(Transport& transport, Resource& resource, ::fixy::Option<T> 
                                                           && std::is_nothrow_move_constructible_v<T>) {
     // An Option of a linear value takes no assignment, so each try fills the
     // empty Option again with the value that the write gave back.
+    // A write that takes the value gives no value, and the wait ends.
     watch::wait_scope wait{endpoint};
     for (;;) {
-        ::fixy::Option<T> again = transport(resource, back.take().expect("the write gave the value back"));
-        if (again.is_none()) return;
-        back.fill(again.take().expect("the test above found the value"));
+        CRUCIBLE_LET_ELSE(again, transport(resource, back.take().expect("the write gave the value back")), );
+        back.fill(static_cast<T&&>(again));
         wait.poll();
     }
 }
@@ -247,12 +247,13 @@ wait_for_room_unless_moved(Transport& transport, Stop& stop, Resource& resource,
                            watch::endpoint_id endpoint) noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, T&&>
                                                                  && std::is_nothrow_invocable_v<Stop&>
                                                                  && std::is_nothrow_move_constructible_v<T>) {
+    // Each try takes the value out of `back`, so `back` is empty after a
+    // write that took it, and the wait gives it.
     watch::wait_scope wait{endpoint};
     for (;;) {
         if (stop()) return back;
-        ::fixy::Option<T> again = transport(resource, back.take().expect("the write gave the value back"));
-        if (again.is_none()) return again;
-        back.fill(again.take().expect("the test above found the value"));
+        CRUCIBLE_LET_ELSE(again, transport(resource, back.take().expect("the write gave the value back")), back);
+        back.fill(static_cast<T&&>(again));
         wait.poll();
     }
 }

@@ -2070,57 +2070,56 @@ replace_file_steps_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core
     using Step = core::Result<core::Unit, Errno>;
     using Placed = core::Result<ReplaceOutcome, Errno>;
     if (!is_one_final_name_(name.view())) return core::err(Errno::einval);
-    for (std::uint64_t attempt = 0; attempt < kReplaceTries; ++attempt) {
+    core::Option<Placed> ended{};
+    for (std::uint64_t attempt = 0; attempt < kReplaceTries && ended.is_none(); ++attempt) {
         ::foundation::os::PathText<kPathBytes> temporary{};
         bool const is_named = temporary.append(name).is_ok() && temporary.append(core::TextView{".tmp-"}).is_ok()
                            && temporary.append_hex<2>(attempt).is_ok();
         if (!is_named) return core::err(Errno::enametoolong);
         // No value: another writer or a crash holds the name, and the door tries the next one.
-        core::Option<Placed> ended =
-            mint_file_at<Exclusive>(ctx, dir, temporary.c_text())
-                .match(
-                    [&](Linear<FileOf<Exclusive>> opened) noexcept -> core::Option<Placed> {
-                        Step done{core::Unit{}};
-                        {
-                            // The scope closes the temporary file before the rename.
-                            FileOf<Exclusive> const file = std::move(opened).consume();
-                            done = write(file.ref());
+        ended = mint_file_at<Exclusive>(ctx, dir, temporary.c_text())
+                    .match(
+                        [&](Linear<FileOf<Exclusive>> opened) noexcept -> core::Option<Placed> {
+                            Step done{core::Unit{}};
+                            {
+                                // The scope closes the temporary file before the rename.
+                                FileOf<Exclusive> const file = std::move(opened).consume();
+                                done = write(file.ref());
+                                if (done.is_ok()) {
+                                    done = sync<sync_op::Fdatasync>(ctx, file.ref());
+                                }
+                            }
+                            // An entry at name refuses the rename of the keep
+                            // commit with eexist.  Only that error of that rename
+                            // keeps the entry: an error of the write or of the
+                            // sync, and each error of the replace commit, is the
+                            // error of the door.
+                            bool is_kept = false;
                             if (done.is_ok()) {
-                                done = sync<sync_op::Fdatasync>(ctx, file.ref());
+                                done = commit_atomic_at<Commit>(ctx, dir, temporary.c_text(), name);
+                                if constexpr (std::is_same_v<Commit, atomicity::RenameAt2NoReplace>) {
+                                    is_kept = done.is_err_and(
+                                        [](Errno const& error) noexcept { return error == Errno::eexist; });
+                                }
                             }
-                        }
-                        // An entry at name refuses the rename of the keep
-                        // commit with eexist.  Only that error of that rename
-                        // keeps the entry: an error of the write or of the
-                        // sync, and each error of the replace commit, is the
-                        // error of the door.
-                        bool is_kept = false;
-                        if (done.is_ok()) {
-                            done = commit_atomic_at<Commit>(ctx, dir, temporary.c_text(), name);
-                            if constexpr (std::is_same_v<Commit, atomicity::RenameAt2NoReplace>) {
-                                is_kept =
-                                    done.is_err_and([](Errno const& error) noexcept { return error == Errno::eexist; });
+                            if (done.is_err()) {
+                                static_cast<void>(unlink_at(ctx, dir, temporary.c_text()).is_ok());
+                                if (is_kept) {
+                                    return core::Option<Placed>::some(Placed{ReplaceOutcome::kept_entry});
+                                }
+                                return core::Option<Placed>::some(Placed{core::err(done.err().value_or(Errno::eio))});
                             }
-                        }
-                        if (done.is_err()) {
-                            static_cast<void>(unlink_at(ctx, dir, temporary.c_text()).is_ok());
-                            if (is_kept) {
-                                return core::Option<Placed>::some(Placed{ReplaceOutcome::kept_entry});
-                            }
-                            return core::Option<Placed>::some(Placed{core::err(done.err().value_or(Errno::eio))});
-                        }
-                        return core::Option<Placed>::some(sync<sync_op::FsyncParentDir>(ctx, dir).map(
-                            [](core::Unit) noexcept { return ReplaceOutcome::written; }));
-                    },
-                    [](Errno error) noexcept -> core::Option<Placed> {
-                        if (error == Errno::eexist) return core::none;
-                        return core::Option<Placed>::some(Placed{core::err(error)});
-                    });
-        if (ended.is_some()) {
-            return std::move(ended).expect("the test above found the end of the replace");
-        }
+                            return core::Option<Placed>::some(sync<sync_op::FsyncParentDir>(ctx, dir).map(
+                                [](core::Unit) noexcept { return ReplaceOutcome::written; }));
+                        },
+                        [](Errno error) noexcept -> core::Option<Placed> {
+                            if (error == Errno::eexist) return core::none;
+                            return core::Option<Placed>::some(Placed{core::err(error)});
+                        });
     }
-    return core::err(Errno::eexist);
+    // The first try that ends the replace gives its end.  With no end, each
+    // name of the tries was held, and the door gives eexist.
+    return std::move(ended).value_or(Placed{core::err(Errno::eexist)});
 }
 
 // The result of a durable replace with the commit Commit from the placement

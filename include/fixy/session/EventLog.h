@@ -614,9 +614,8 @@ namespace detail::event_log {
 [[nodiscard]] constexpr std::expected<SessionEvent, EventDecodeError>
 decode_session_event(::foundation::core::View<std::byte const> bytes) noexcept {
     using detail::event_log::names_enumerator;
-    if (bytes.size() < session_event_size) return std::unexpected(EventDecodeError::Truncated);
-    auto const record =
-        bytes.template window<session_event_size>(0).expect("the test above found the bytes of one record");
+    CRUCIBLE_LET_ELSE(record, bytes.template window<session_event_size>(0),
+                      std::unexpected(EventDecodeError::Truncated));
     ::foundation::core::FixedArray<std::byte, session_event_size> block{};
     block.copy_from(record);
     const auto raw = std::bit_cast<detail::event_log::RawEvent>(block);

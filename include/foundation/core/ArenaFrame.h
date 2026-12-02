@@ -398,21 +398,13 @@ public:
     // windows for each store, so the door always inlines.  Complexity: one
     // compare.
     [[nodiscard]] CRUCIBLE_INLINE constexpr auto window(RunStart start, ElementCount count) & noexcept {
-        Option<ArenaRun<T, Family>> part = run_.window(start, count);
-        if (part.is_none()) {
-            return Option<FrameRun>{};
-        }
-        return Option<FrameRun>::some(
-            FrameRun{static_cast<Option<ArenaRun<T, Family>>&&>(part).expect("the test above found the window")});
+        CRUCIBLE_LET_ELSE(part, run_.window(start, count), Option<FrameRun>{});
+        return Option<FrameRun>::some(FrameRun{part});
     }
     [[nodiscard]] CRUCIBLE_INLINE constexpr auto window(RunStart start, ElementCount count) const& noexcept {
         using ConstRun = FrameRun<T const, Family, Fresh>;
-        Option<ArenaRun<T const, Family>> part = run_.window(start, count);
-        if (part.is_none()) {
-            return Option<ConstRun>{};
-        }
-        return Option<ConstRun>::some(
-            ConstRun{static_cast<Option<ArenaRun<T const, Family>>&&>(part).expect("the test above found the window")});
+        CRUCIBLE_LET_ELSE(part, run_.window(start, count), Option<ConstRun>{});
+        return Option<ConstRun>::some(ConstRun{part});
     }
 
     // This run with the brand of a branded scope (foundation/core/Branded.h),

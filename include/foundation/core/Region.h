@@ -1892,12 +1892,8 @@ template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 [[nodiscard]] constexpr Option<ViewMut<T, Brand>> take_window(ViewMut<T, Brand, Extent>&& whole, std::size_t offset,
                                                               std::size_t count) noexcept {
-    Option<View<T>> part = View<T>{detail::take_run_(whole)}.window(offset, count);
-    if (part.is_none()) [[unlikely]] {
-        return Option<ViewMut<T, Brand>>{none};
-    }
-    return Option<ViewMut<T, Brand>>::some(
-        ViewMut<T, Brand>{RegionFrameKeyDoor::key_(), std::move(part).expect("the test above")});
+    CRUCIBLE_LET_ELSE(part, View<T>{detail::take_run_(whole)}.window(offset, count), Option<ViewMut<T, Brand>>{none});
+    return Option<ViewMut<T, Brand>>::some(ViewMut<T, Brand>{RegionFrameKeyDoor::key_(), part});
 }
 
 // The Count elements of the run of whole from offset, as a ViewMut of the
@@ -1908,12 +1904,9 @@ template <std::size_t Count, class T, ::foundation::brand::IsBrand Brand, std::s
     requires ViewExtent<T, Count> && (Count != dynamic_extent)
 [[nodiscard]] constexpr Option<ViewMut<T, Brand, Count>> take_window(ViewMut<T, Brand, Extent>&& whole,
                                                                      std::size_t offset) noexcept {
-    Option<View<T, Count>> part = detail::take_run_(whole).template window<Count>(offset);
-    if (part.is_none()) [[unlikely]] {
-        return Option<ViewMut<T, Brand, Count>>{none};
-    }
-    return Option<ViewMut<T, Brand, Count>>::some(
-        ViewMut<T, Brand, Count>{RegionFrameKeyDoor::key_(), std::move(part).expect("the test above")});
+    CRUCIBLE_LET_ELSE(part, detail::take_run_(whole).template window<Count>(offset),
+                      Option<ViewMut<T, Brand, Count>>{none});
+    return Option<ViewMut<T, Brand, Count>>::some(ViewMut<T, Brand, Count>{RegionFrameKeyDoor::key_(), part});
 }
 
 // The Count elements of the run of whole from the constant Offset, as a

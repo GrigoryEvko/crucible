@@ -232,12 +232,17 @@ template <class Format>
         }
         if (Format::has_infinity && exponent == Facts::exponent_field) return sign | binary32_infinity;
         if (exponent == 0) {
-            if (trailing == 0) return sign;
-            int const top = ilog2(trailing).expect("the test above found a trailing field above zero");
-            auto const field =
-                static_cast<std::uint32_t>(128 - static_cast<int>(Facts::bias) - Facts::trailing_bits + top);
-            std::uint32_t const fraction = (trailing << (23 - top)) & binary32_trailing_mask;
-            return sign | (field << 23) | fraction;
+            // A subnormal: the top bit of the trailing field gives the field of
+            // the binary32 value.  A zero field has no top bit, and its value is
+            // the signed zero.
+            return ilog2(trailing).match(
+                [sign, trailing](int top) noexcept {
+                    auto const field =
+                        static_cast<std::uint32_t>(128 - static_cast<int>(Facts::bias) - Facts::trailing_bits + top);
+                    std::uint32_t const fraction = (trailing << (23 - top)) & binary32_trailing_mask;
+                    return sign | (field << 23) | fraction;
+                },
+                [sign] noexcept { return sign; });
         }
         return sign | ((exponent + 127 - Facts::bias) << 23) | (trailing << Facts::dropped_bits);
     }
@@ -400,12 +405,15 @@ template <class Format, Saturation Mode>
     std::uint64_t const fraction = bits & binary32_trailing_mask;
     if (field == 0xFFu) return sign | 0x7FF0000000000000u | (fraction << 29);
     if (field == 0) {
-        if (fraction == 0) return sign;
-        // The value is fraction * 2^-149, a normal binary64.
-        int const top = ilog2(fraction).expect("the test above found a fraction above zero");
-        auto const double_field = static_cast<std::uint64_t>(1023 - 149 + top);
-        std::uint64_t const double_fraction = (fraction << (52 - top)) & 0x000FFFFFFFFFFFFFu;
-        return sign | (double_field << 52) | double_fraction;
+        // The value is fraction * 2^-149, a normal binary64, or the signed
+        // zero for a fraction with no top bit.
+        return ilog2(fraction).match(
+            [sign, fraction](int top) noexcept {
+                auto const double_field = static_cast<std::uint64_t>(1023 - 149 + top);
+                std::uint64_t const double_fraction = (fraction << (52 - top)) & 0x000FFFFFFFFFFFFFu;
+                return sign | (double_field << 52) | double_fraction;
+            },
+            [sign] noexcept { return sign; });
     }
     return sign | (std::uint64_t{field + 896u} << 52) | (fraction << 29);
 }
