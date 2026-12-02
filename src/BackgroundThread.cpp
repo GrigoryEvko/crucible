@@ -307,11 +307,22 @@ void push_item(::fixy::BgLoadCtx const& ctx, Producer& producer, ::fixy::Box<T>&
                });
 }
 
-// True when a receive found the end of the stream.
-template <class T>
-[[nodiscard]] bool is_end_of_stream(::fixy::Result<T, ::fixy::concurrent::NoItem> const& received) noexcept {
-    return received.err().value_or(::fixy::concurrent::NoItem::Empty) == ::fixy::concurrent::NoItem::Closed;
+// Pushes the item of maybe as push_item does, or nothing for no item.  The
+// producer is a parameter, so no body captures a linear end of a stage.
+template <class Producer, class T>
+void push_some(::fixy::BgLoadCtx const& ctx, Producer& producer, ::fixy::Option<::fixy::Box<T>>&& maybe) noexcept {
+    CRUCIBLE_LET_ELSE(item, std::move(maybe), );
+    push_item(ctx, producer, std::move(item));
 }
+
+// The step of the loop of a stage after one receive: the next receive, a
+// park of a stage that found no item, or the end of the stream, after which
+// the stage closes its ends.
+enum class StageStep : uint8_t {
+    Next,
+    Park,
+    End,
+};
 
 // The parked consumer handle of a stage, together with the thread the stage
 // serves.  Only run_pipeline_ builds one, from a handle and the thread object.
@@ -719,18 +730,25 @@ void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, Publi
                             .queued = std::move(pushed.queued),
                             .published = PublishedRegion{.key = own, .region = region, .reset_point = reset_point}};
     };
-    const RegionKey key =
-        region_store_.insert_with_key(std::move(build_memory)).expect("the test above found a free slot of the store");
-    pushed_out.match([this](RegionKey out) noexcept { list_for_sweep_(out); }, [] noexcept {});
-    append_swept_key_(key);
-    last_published_ = ::fixy::some(key);
+    // The test of a full store above runs before the build of the node, so
+    // the insert finds a free slot.  A NoFreeSlot discards the region as the
+    // test does, and the parts end here.
+    region_store_.insert_with_key(std::move(build_memory))
+        .match(
+            [this, &bg, &stage, &pushed_out](RegionKey key) noexcept {
+                pushed_out.match([this](RegionKey out) noexcept { list_for_sweep_(out); }, [] noexcept {});
+                append_swept_key_(key);
+                last_published_ = ::fixy::some(key);
 
-    // The callback gets a proof of its own, which dies with the call, and
-    // the record in the slot of the store, whose address it can keep while
-    // the store holds the region.
-    (*region_ready_)(bg, PublishStage{},
-                     region_store_.get(key).expect("the insert above put the region in the store")->published);
-    sweep_regions_(stage, (*region_marks_)(PublishStage{}));
+                // The callback gets a proof of its own, which dies with the
+                // call, and the record in the slot of the store, whose address
+                // it can keep while the store holds the region.
+                (*region_ready_)(
+                    bg, PublishStage{},
+                    region_store_.get(key).expect("the insert above put the region in the store")->published);
+                sweep_regions_(stage, (*region_marks_)(PublishStage{}));
+            },
+            [this](auto /*no_free_slot*/) noexcept { ++regions_dropped_full_; });
 }
 
 void BackgroundThread::append_swept_key_(RegionKey key) noexcept {
@@ -962,21 +980,19 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, ::fi
 
 template <class Input, class Output>
 void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) {
+    using detail::bg_pipeline::StageStep;
     BackgroundThread& owner = in.owner();
     ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-    while (true) {
-        // The receive waits for a batch or for the end of the stream, and it
-        // wakes the drain stage when that stage waits for room.
-        ::fixy::Result<::fixy::Box<BgTraceBatch>, ::fixy::concurrent::NoItem> received =
-            in.template receive_waiting<detail::bg_pipeline::StagePolicy>(ctx);
-        if (detail::bg_pipeline::is_end_of_stream(received)) break;
-
-        // The channel gives the batch in a Box, which ends it after the
-        // loop.  The stage reads the count and then each op in a read frame
-        // of the Box.  A body of such a frame captures only the slot, so it
-        // stores no borrow of the batch in the owner.
-        ::fixy::Box<BgTraceBatch> const batch = std::move(received).expect("the test above found an item");
-
+    // One receive and its batch.  The two ends of the stage are parameters, so
+    // the body captures no linear end.  The receive waits for a batch or for
+    // the end of the stream, and it wakes the drain stage when that stage
+    // waits for room.  The channel gives the batch in a Box, which ends with
+    // the call.  The stage reads the count and then each op in a read frame
+    // of the Box.  A body of such a frame captures only the slot, so it
+    // stores no borrow of the batch in the owner.
+    const auto detect_next = [&owner, &ctx, alloc](Input& input, Output& sink) noexcept {
+        // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
+        CRUCIBLE_LET_ELSE(batch, input.template receive_waiting<detail::bg_pipeline::StagePolicy>(ctx), StageStep::End);
         // The drain stage fills at most BATCH_SIZE ops.  The one test of the
         // count proves the slot of each op, so the loop checks no slot.
         const uint32_t op_count =
@@ -1001,10 +1017,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
                                     scope_hash, callsite_hash, depth);
 
             if (owner.detector_.check(alloc, entry.schema_hash, entry.shape_hash)) {
-                ::fixy::Option<::fixy::Box<BgBuildWork>> work = owner.prepare_iteration_build_work(alloc);
-                if (work.is_some()) {
-                    detail::bg_pipeline::push_item(ctx, out, std::move(work).expect("the test above found work"));
-                }
+                detail::bg_pipeline::push_some(ctx, sink, owner.prepare_iteration_build_work(alloc));
             }
             owner.drop_unclaimable_ops_();
         }
@@ -1018,25 +1031,28 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
             .boundaries = owner.detector_.boundaries_detected.get(),
             .period = owner.detector_.confirmed ? DetectorPeriod::Confirmed : DetectorPeriod::Searching});
 
-        detail::bg_pipeline::push_item(ctx, out, owner.make_commit_work(alloc, op_count));
-    }
+        detail::bg_pipeline::push_item(ctx, sink, owner.make_commit_work(alloc, op_count));
+        return StageStep::Next;
+    };
+    while (detect_next(in, out) == StageStep::Next) {}
     std::move(out).close(ctx);
     std::move(in).close(ctx);
 }
 
 template <class Input, class Output>
 void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) {
+    using detail::bg_pipeline::StageStep;
     BackgroundThread& owner = in.owner();
 
-    while (true) {
-        // The receive waits for a work or for the end of the stream, and it
-        // wakes the detect stage when that stage waits for room.
-        ::fixy::Result<::fixy::Box<BgBuildWork>, ::fixy::concurrent::NoItem> received =
-            in.template receive_waiting<detail::bg_pipeline::StagePolicy>(ctx);
-        if (detail::bg_pipeline::is_end_of_stream(received)) break;
-
+    // One receive and its work.  The two ends of the stage are parameters, so
+    // the body captures no linear end.  The receive waits for a work or for
+    // the end of the stream, and it wakes the detect stage when that stage
+    // waits for room.
+    const auto build_next = [&owner, &ctx](Input& input, Output& sink) noexcept {
+        // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
+        CRUCIBLE_LET_ELSE(item, input.template receive_waiting<detail::bg_pipeline::StagePolicy>(ctx), StageStep::End);
         // The stage takes the work out of its Box, so it holds the work alone.
-        BgBuildWork const work = std::move(received).expect("the test above found an item").consume();
+        BgBuildWork const work = std::move(item).consume();
 
         if (work.commit_only) {
             // Forward the marker downstream so total_processed advances
@@ -1052,8 +1068,8 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
                                           .meta_floor = work.meta_floor,
                                           .reset_point = work.reset_point};
                 });
-            detail::bg_pipeline::push_item(ctx, out, std::move(marker));
-            continue;
+            detail::bg_pipeline::push_item(ctx, sink, std::move(marker));
+            return StageStep::Next;
         }
 
         // A work cut before the requested reset holds ops recorded before
@@ -1062,7 +1078,7 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
         // come while the build stage is mid-graph.  The commit markers carry
         // the floor of the metadata log, so a skipped work releases nothing
         // of its own.
-        if (work.reset_point != owner.requested_reset()) continue;
+        if (work.reset_point != owner.requested_reset()) return StageStep::Next;
         (void)owner.works_built_.bump();
 
         // One epoch of the build scratch covers this work item.  The graph
@@ -1104,12 +1120,10 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
 
         // A refused work sends no region.  The floor of a later commit marker
         // releases its records.
-        if (publish.is_none()) {
-            continue;
-        }
-
-        detail::bg_pipeline::push_item(ctx, out, std::move(publish).expect("the build made a region"));
-    }
+        detail::bg_pipeline::push_some(ctx, sink, std::move(publish));
+        return StageStep::Next;
+    };
+    while (build_next(in, out) == StageStep::Next) {}
     std::move(out).close(ctx);
     std::move(in).close(ctx);
 }
@@ -1122,30 +1136,15 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     const ::foundation::effects::Bg bg = ctx.cap();
     BackgroundThread& owner = in.owner();
     const OwnerMailboxScope mailbox{owner, PublishStage{}};
+    using detail::bg_pipeline::StageStep;
     detail::bg_pipeline::StageIdle idle{detail::bg_pipeline::MAILBOX_MAX_SLEEP_NANOS};
 
-    while (true) {
-        owner.serve_owner_mailbox_(PublishStage{});
-        // The receive wakes the build stage when that stage waits for room.
-        ::fixy::Result<::fixy::Box<BgGraphPublish>, ::fixy::concurrent::NoItem> received = in.try_receive(ctx);
-        if (received.is_err()) {
-            if (detail::bg_pipeline::is_end_of_stream(received)) {
-                // The sink takes each value at its first push.
-                const bool is_taken = out.try_push(BgPipelineDone{});
-                CRUCIBLE_FATAL_INVARIANT(is_taken);
-                std::move(in).close(ctx);
-                return;
-            }
-            // A job in the owner mailbox gives no wake, so the park is
-            // timed, and the stage serves the mailbox after each park.
-            idle.pause_or_park(ctx, in);
-            continue;
-        }
+    const auto publish_message = [&owner, &idle, &ctx, bg](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
 
         // The stage takes the message out of its Box, so it holds the message
         // alone.
-        BgGraphPublish message = std::move(received).expect("the test above found an item").consume();
+        BgGraphPublish message = std::move(item).consume();
 
         if (message.kind == BgGraphPublish::Kind::Commit) {
             // The marker sits strictly after every publish message from
@@ -1161,7 +1160,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             // that parks.  With no flush that parks, the notify is one fence
             // and one load.
             owner.processed_events_.notify_all(ctx);
-            continue;
+            return StageStep::Next;
         }
 
         // The producer requested a reset at a point after the ops of this
@@ -1175,12 +1174,27 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         // publication, so the foreground does the same check when it takes
         // a region.  The region memory frees when its parts end here.
         const StreamPoint reset_point = message.reset_point;
-        if (reset_point != owner.requested_reset()) {
-            continue;
-        }
+        if (reset_point != owner.requested_reset()) return StageStep::Next;
 
         owner.publish_region(bg, PublishStage{}, std::move(message.region), reset_point);
+        return StageStep::Next;
+    };
+    const auto park_or_end = [](::fixy::concurrent::NoItem refusal) noexcept {
+        return refusal == ::fixy::concurrent::NoItem::Closed ? StageStep::End : StageStep::Park;
+    };
+    StageStep step = StageStep::Next;
+    while (step != StageStep::End) {
+        owner.serve_owner_mailbox_(PublishStage{});
+        // The receive wakes the build stage when that stage waits for room.
+        step = in.try_receive(ctx).match(publish_message, park_or_end);
+        // A job in the owner mailbox gives no wake, so the park is timed, and
+        // the stage serves the mailbox after each park.
+        if (step == StageStep::Park) idle.pause_or_park(ctx, in);
     }
+    // The sink takes each value at its first push.
+    const bool is_taken = out.try_push(BgPipelineDone{});
+    CRUCIBLE_FATAL_INVARIANT(is_taken);
+    std::move(in).close(ctx);
 }
 
 void BackgroundThread::set_numerics_(FoldableNumericsHash numerics) noexcept {

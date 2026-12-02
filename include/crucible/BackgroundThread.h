@@ -1560,10 +1560,9 @@ private:
     // proof of its own.
     void serve_owner_mailbox_(PublishStage const&) noexcept {
         const JobLink job = owner_mailbox_.load_acquire();
-        if (job.is_none()) return;
+        CRUCIBLE_LET_ELSE(served, JobLink{job}, );
         CRUCIBLE_FATAL_INVARIANT(!::fixy::same_target(job, closed_mark_())
                                  && !::fixy::same_target(job, inline_mark_()));
-        const ::fixy::Ref<OwnerJob const> served = JobLink{job}.expect("the test above found a job");
         served->call(PublishStage{});
         owner_mailbox_.store_release(JobLink{});
         // The caller returns once it reads done, and its record dies with
@@ -1580,15 +1579,23 @@ private:
     }
 
     void open_owner_mailbox_() noexcept {
-        while (true) {
-            auto opened = owner_mailbox_.cas_acq_rel(closed_mark_(), JobLink{});
-            if (opened.is_ok()) return;
-            // The stage waits while a caller runs a job inline.  Any value
-            // that is not a sentinel means a second stage runs, and the
-            // state would then have two owners.
-            const JobLink seen = std::move(opened).err().expect("a refused swap gives the value that it read").observed;
-            CRUCIBLE_FATAL_INVARIANT(::fixy::same_target(seen, inline_mark_())
-                                     || ::fixy::same_target(seen, closed_mark_()));
+        enum class OpenStep : uint8_t {
+            Opened,
+            Wait,
+        };
+        while (owner_mailbox_.cas_acq_rel(closed_mark_(), JobLink{})
+                   .match([](::fixy::Unit /*swapped*/) noexcept { return OpenStep::Opened; },
+                          [](::fixy::CasRefusal<JobLink> refused) noexcept {
+                              // The stage waits while a caller runs a job
+                              // inline.  Each value that is not a sentinel
+                              // means a second stage runs, and the state
+                              // would then have two owners.
+                              const JobLink seen = refused.observed;
+                              CRUCIBLE_FATAL_INVARIANT(::fixy::same_target(seen, inline_mark_())
+                                                       || ::fixy::same_target(seen, closed_mark_()));
+                              return OpenStep::Wait;
+                          })
+               == OpenStep::Wait) {
             CRUCIBLE_SPIN_PAUSE;
         }
     }
