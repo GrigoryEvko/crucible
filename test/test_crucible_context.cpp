@@ -1267,6 +1267,17 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     CRUCIBLE_TEST_ASSERT(kTest, refusal_of(one_slot_two_times.view()) == ViewRefusal::AlreadyRegistered);
     CRUCIBLE_TEST_ASSERT(kTest, has_no_external() && runs == 0);
 
+    // A slot id comes from the caller, so an id outside the plan of three slots
+    // gives OutsidePlan, as each other bad value of a window gives its refusal:
+    // the count of the plan, a far id and the id with no slot.
+    const ::fixy::FixedArray<ExternalWindow, 2> at_the_count{slot_one, make_window(SlotId{3}, no_bytes)};
+    CRUCIBLE_TEST_ASSERT(kTest, refusal_of(at_the_count.view()) == ViewRefusal::OutsidePlan);
+    const ::fixy::FixedArray<ExternalWindow, 2> far_past{slot_one, make_window(SlotId{100000}, no_bytes)};
+    CRUCIBLE_TEST_ASSERT(kTest, refusal_of(far_past.view()) == ViewRefusal::OutsidePlan);
+    const ::fixy::FixedArray<ExternalWindow, 1> no_slot{make_window(SlotId{}, no_bytes)};
+    CRUCIBLE_TEST_ASSERT(kTest, refusal_of(no_slot.view()) == ViewRefusal::OutsidePlan);
+    CRUCIBLE_TEST_ASSERT(kTest, has_no_external() && runs == 0);
+
     // Two slots can share one block.
     const ::fixy::FixedArray<ExternalWindow, 2> one_block{slot_one, slot_two};
     const auto make_block = [](std::size_t) noexcept { return make_external_block(); };
@@ -1335,6 +1346,14 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
         ::fixy::mint_heap_array_copy<ForeignView>(g_test.alloc, pooled_last.view()),
         [&runs](crucible::CompiledScope const&) noexcept { ++runs; });
     CRUCIBLE_TEST_ASSERT(kTest, refused.err() == ::fixy::some(ViewRefusal::PooledSlot) && refused_views.size() == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, has_no_external() && runs == 0);
+    // A foreign view of a slot id outside the plan gives OutsidePlan.
+    const ::fixy::FixedArray<ForeignView, 2> outside_last{ForeignView{SlotId{1}, first.view()},
+                                                          ForeignView{SlotId{3}, second.view()}};
+    auto [outside, outside_views] = scope.with_foreign_views<foreign_block_stays>(
+        ::fixy::mint_heap_array_copy<ForeignView>(g_test.alloc, outside_last.view()),
+        [&runs](crucible::CompiledScope const&) noexcept { ++runs; });
+    CRUCIBLE_TEST_ASSERT(kTest, outside.err() == ::fixy::some(ViewRefusal::OutsidePlan) && outside_views.size() == 2);
     CRUCIBLE_TEST_ASSERT(kTest, has_no_external() && runs == 0);
 }
 

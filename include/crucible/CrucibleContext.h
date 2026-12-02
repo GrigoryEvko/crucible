@@ -109,6 +109,7 @@ enum class ViewRefusal : uint8_t {
     Misaligned,  // the first byte is not aligned for an element of the slot
     AlreadyRegistered,  // an outer scope or an earlier entry of the list registered the slot
     NoBlock,  // the list of blocks has no block at the position
+    OutsidePlan,  // the plan of the active region has no slot of this id
 };
 
 // The position of a block in the list of an ExternalBlocks.
@@ -600,8 +601,8 @@ private:
     //   of the slot from the offset, and the first byte must be aligned for an
     //   element of the slot.  A window comes from data outside the code, such as
     //   a checkpoint, so a refusal gives its ViewRefusal: the door drops the
-    //   earlier entries, and body does not run.  A slot id outside the plan ends
-    //   the process.
+    //   earlier entries, and body does not run.  A slot id outside the plan
+    //   gives OutsidePlan.
     //
     //   At the end each slot of the list goes back to its state after the
     //   activation: no address, the host and no bytes, also when body registered
@@ -775,26 +776,29 @@ private:
 
     // Registers the bytes from offset as the external slot sid of the active plan,
     // or gives the refusal, and the pool then keeps the slot as it was (the scope
-    // of external slots).  A slot id outside the plan ends the process.
-    // Complexity: O(1).
+    // of external slots).  The slot id comes from the caller of the scope, so an
+    // id outside the plan gives OutsidePlan.  Complexity: O(1).
     [[nodiscard]] ::fixy::Result<::fixy::Unit, ViewRefusal> register_bytes_(SlotId sid, ::fixy::View<uint8_t> bytes,
                                                                             ::fixy::ByteCount offset) noexcept {
         using Registered = ::fixy::Result<::fixy::Unit, ViewRefusal>;
-        const TensorSlot& slot =
-            *active_plan_().slots.view().get(sid.raw()).expect("a slot id of the plan is below the count of its slots");
-        if (!slot.is_external) [[unlikely]]
-            return ::fixy::err(ViewRefusal::PooledSlot);
-        if (pool_.holds_bytes_(sid)) [[unlikely]]
-            return ::fixy::err(ViewRefusal::AlreadyRegistered);
-        return bytes.window(offset.raw(), slot.nbytes)
-            .match(
-                [this, sid, &slot](::fixy::View<uint8_t> planned) noexcept -> Registered {
-                    if (!is_aligned_for_(slot.dtype, planned)) [[unlikely]]
-                        return ::fixy::err(ViewRefusal::Misaligned);
-                    pool_.register_external_bytes_(sid, planned);
-                    return ::fixy::Unit{};
-                },
-                []() noexcept -> Registered { return ::fixy::err(ViewRefusal::TooSmall); });
+        return active_plan_().slots.view().get(sid.raw()).match(
+            [this, sid, bytes, offset](auto planned_slot) noexcept -> Registered {
+                const TensorSlot& slot = *planned_slot;
+                if (!slot.is_external) [[unlikely]]
+                    return ::fixy::err(ViewRefusal::PooledSlot);
+                if (pool_.holds_bytes_(sid)) [[unlikely]]
+                    return ::fixy::err(ViewRefusal::AlreadyRegistered);
+                return bytes.window(offset.raw(), slot.nbytes)
+                    .match(
+                        [this, sid, &slot](::fixy::View<uint8_t> planned) noexcept -> Registered {
+                            if (!is_aligned_for_(slot.dtype, planned)) [[unlikely]]
+                                return ::fixy::err(ViewRefusal::Misaligned);
+                            pool_.register_external_bytes_(sid, planned);
+                            return ::fixy::Unit{};
+                        },
+                        []() noexcept -> Registered { return ::fixy::err(ViewRefusal::TooSmall); });
+            },
+            []() noexcept -> Registered { return ::fixy::err(ViewRefusal::OutsidePlan); });
     }
 
     // Registers each entry in order through register_one, which gives a Result.
