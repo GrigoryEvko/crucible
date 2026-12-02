@@ -112,7 +112,10 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
         if (free_at < num_ops) ++detail::csr_element_(death_count, free_at);
     }
 
-    // The first offset of each array is the zero of the fill.
+    // The first offset of each array is the zero of the fill.  The loop reads
+    // the count of each op one time, so it also turns the count into the
+    // cursor of the op: the cursor starts at the offset of the op and
+    // advances during the scatter.
     auto birth_off_run = scratch.array<uint32_t>(a, num_offsets, 0);
     auto death_off_run = scratch.array<uint32_t>(a, num_offsets, 0);
     // A plain View of an arena run: the View carries no brand of its arena.
@@ -120,10 +123,14 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<uint32_t> death_off = death_off_run.view();
     for (uint32_t o = 0; o < num_ops; o++) {
-        detail::csr_element_(birth_off, o + 1) =
-            ::fixy::strict_add(detail::csr_element_(birth_off, o), detail::csr_element_(birth_count, o));
-        detail::csr_element_(death_off, o + 1) =
-            ::fixy::strict_add(detail::csr_element_(death_off, o), detail::csr_element_(death_count, o));
+        uint32_t& birth = detail::csr_element_(birth_count, o);
+        const uint32_t birth_start = detail::csr_element_(birth_off, o);
+        detail::csr_element_(birth_off, o + 1) = ::fixy::strict_add(birth_start, birth);
+        birth = birth_start;
+        uint32_t& death = detail::csr_element_(death_count, o);
+        const uint32_t death_start = detail::csr_element_(death_off, o);
+        detail::csr_element_(death_off, o + 1) = ::fixy::strict_add(death_start, death);
+        death = death_start;
     }
 
     auto born_slots_run = scratch.array<uint32_t>(a, num_internal, 0);
@@ -132,17 +139,10 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
     const ::fixy::View<uint32_t> born_slots = born_slots_run.view();
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<uint32_t> dead_slots = dead_slots_run.view();
-    // Cursors start as copies of the offsets and advance during scatter.
-    auto birth_cur_run = scratch.array<uint32_t>(a, num_ops, 0);
-    auto death_cur_run = scratch.array<uint32_t>(a, num_ops, 0);
-    // A plain View of an arena run: the View carries no brand of its arena.
-    const ::fixy::View<uint32_t> birth_cur = birth_cur_run.view();
-    // A plain View of an arena run: the View carries no brand of its arena.
-    const ::fixy::View<uint32_t> death_cur = death_cur_run.view();
-    ::fixy::copy(birth_cur, birth_off.window(0, num_ops).expect("the offsets hold one entry for each op"))
-        .expect("the cursors hold one entry for each op");
-    ::fixy::copy(death_cur, death_off.window(0, num_ops).expect("the offsets hold one entry for each op"))
-        .expect("the cursors hold one entry for each op");
+    // The cursors of the scatter: the arrays of the counts, which the loop
+    // above set to the offset of each op.
+    const ::fixy::View<uint32_t> birth_cur = birth_count;
+    const ::fixy::View<uint32_t> death_cur = death_count;
 
     for (uint32_t s = 0; s < num_slots; s++) {
         const TensorSlot& slot = slot_at(s);
