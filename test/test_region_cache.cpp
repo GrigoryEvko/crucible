@@ -131,11 +131,20 @@ namespace {
     return HeldRegions::Origin{BackgroundThread::RegionWord{(uint64_t{1} << 32) | index}};
 }
 
-// The region of the entry of a slot, or none.
-[[nodiscard]] ConstRegionLink region_in(RegionCache const& cache, HeldRegions const& held,
-                                        ::fixy::Option<RegionCache::Slot> slot) noexcept {
-    return slot.match([&cache, &held](RegionCache::Slot found) noexcept { return cache.region_of(held, found); },
-                      [] noexcept -> ConstRegionLink { return ::fixy::none; });
+// True when the entry of the slot holds region.  The cache reads the region in
+// the body that lends it.
+[[nodiscard]] bool entry_holds(RegionCache const& cache, HeldRegions const& held,
+                               ::fixy::Option<RegionCache::Slot> slot, DagRef<RegionNode const> region) noexcept {
+    return slot.match(
+        [&cache, &held, region](RegionCache::Slot found) noexcept {
+            return cache
+                .with_region(held, found,
+                             [region](RegionNode const& entry) noexcept {
+                                 return ::fixy::same_target(::fixy::some(::fixy::to(entry)), ::fixy::some(region));
+                             })
+                .value_or(false);
+        },
+        [] noexcept { return false; });
 }
 
 void test_cache_dedup_and_cap() {
@@ -173,8 +182,7 @@ void test_cache_dedup_and_cap() {
     CRUCIBLE_TEST_ASSERT(kTest, cache.size() == RegionCache::CAP);
     CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == RegionCache::CAP);
 
-    CRUCIBLE_TEST_ASSERT(
-        kTest, ::fixy::same_target(region_in(cache, held, cache.find(ContentHash{0xFFFF})), ::fixy::some(overflow)));
+    CRUCIBLE_TEST_ASSERT(kTest, entry_holds(cache, held, cache.find(ContentHash{0xFFFF}), overflow));
 
     // 0x1234 went in first, so it is the one that leaves.
     CRUCIBLE_TEST_ASSERT(kTest, cache.find(ContentHash{0x1234}).is_none());
@@ -223,9 +231,8 @@ void test_find_alternate_tracks_live_plan() {
 
         cache.insert(held, origin_at(0), region);
         CRUCIBLE_TEST_ASSERT(kTest, cache.size() == 1);
-        CRUCIBLE_TEST_ASSERT(
-            kTest, ::fixy::same_target(region_in(cache, held, cache.find(region->content_hash)), ::fixy::some(region))
-                       && "a planless region is still cached and still findable by hash");
+        CRUCIBLE_TEST_ASSERT(kTest, entry_holds(cache, held, cache.find(region->content_hash), region)
+                                        && "a planless region is still cached and still findable by hash");
 
         // Not eligible to switch to: without a plan the context cannot enter
         // compiled mode, so offering it would strand the caller.
@@ -248,16 +255,12 @@ void test_find_alternate_tracks_live_plan() {
         frame.store(made, &RegionNode::plan, plan);
 
         CRUCIBLE_TEST_ASSERT(
-            kTest,
-            ::fixy::same_target(region_in(cache, held, cache.find_alternate(held, 0, op0.schema_hash, op0.shape_hash)),
-                                ::fixy::some(region))
-                && "a region cached before its plan existed stayed unfindable after the plan "
-                   "arrived: find_alternate is reading an insert-time snapshot again, and the "
-                   "repair path for it has no caller");
+            kTest, entry_holds(cache, held, cache.find_alternate(held, 0, op0.schema_hash, op0.shape_hash), region)
+                       && "a region cached before its plan existed stayed unfindable after the plan "
+                          "arrived: find_alternate is reading an insert-time snapshot again, and the "
+                          "repair path for it has no caller");
         CRUCIBLE_TEST_ASSERT(
-            kTest,
-            ::fixy::same_target(region_in(cache, held, cache.find_alternate(held, 1, op1.schema_hash, op1.shape_hash)),
-                                ::fixy::some(region)));
+            kTest, entry_holds(cache, held, cache.find_alternate(held, 1, op1.schema_hash, op1.shape_hash), region));
 
         // The position bound now means one thing: how many ops the region has.
         CRUCIBLE_TEST_ASSERT(kTest, cache.find_alternate(held, 2, op1.schema_hash, op1.shape_hash).is_none());

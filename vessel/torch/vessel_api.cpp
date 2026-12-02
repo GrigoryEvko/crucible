@@ -658,11 +658,10 @@ uint32_t crucible_observe_eager_numerics(CrucibleHandle h, uint32_t eager_numeri
 
 uint32_t crucible_active_content_hash(CrucibleHandle h, uint64_t* out) noexcept {
     return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint64_t {
-        for (const crucible::DagRef<const crucible::RegionNode> region :
-             vigil.active_region(vigil.mint_producer_context())) {
-            return region->content_hash.raw();
-        }
-        return 0;
+        return vigil
+            .with_active_region(vigil.mint_producer_context(),
+                                [](crucible::RegionNode const& region) noexcept { return region.content_hash.raw(); })
+            .value_or(uint64_t{0});
     });
 }
 
@@ -741,6 +740,10 @@ const char* crucible_schema_name(uint64_t schema_hash) noexcept {
     return nullptr;
 }
 
+// The image of the trace of a region (the body follows export_trace_of).
+[[nodiscard]] static ::fixy::Option<::fixy::HeapArray<std::byte>>
+trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc alloc) noexcept;
+
 // The export of crucible_export_crtrace on the Vigil that the calling thread
 // holds: 1 when it wrote the file, and 0 when it wrote nothing.  The C entry
 // gives the init context of the wait and of the file.
@@ -774,18 +777,42 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
     const auto vigil = ::fixy::to(held);
     if (vigil->flush(io).is_err()) return 0;
 
-    ::fixy::Option<crucible::DagRef<const crucible::RegionNode>> active =
-        vigil->active_region(vigil->mint_producer_context());
-    if (active.is_none()) return 0;
-    const crucible::DagRef<const crucible::RegionNode> region =
-        static_cast<::fixy::Option<crucible::DagRef<const crucible::RegionNode>>&&>(active).expect(
-            "the test above found the region");
-    if (region->num_ops() == 0) return 0;
-    const uint32_t num_ops = region->num_ops();
+    // The image of the trace of the active region, built in the body that
+    // lends the region, so no link of the region outlives its lease.
+    using Image = ::fixy::Option<::fixy::HeapArray<std::byte>>;
+    Image image = vigil
+                      ->with_active_region(vigil->mint_producer_context(),
+                                           [alloc = io.cap().alloc](crucible::RegionNode const& region) noexcept {
+                                               return trace_image_of(region, alloc);
+                                           })
+                      .match([](Image built) noexcept { return built; }, [] noexcept { return Image{}; });
+    if (image.is_none()) return 0;
+
+    // The door writes a temporary file beside the target, syncs it, renames
+    // it onto the target and syncs the directory (the durable replace of
+    // fixy/os/Fs.h).  So a crash or a full disk leaves the old trace whole, and
+    // each error of a step gives 0.
+    const ::fixy::HeapArray<std::byte> written = std::move(image).expect("the test above found the image");
+    const ::fixy::View<std::byte const> file_image = written.view();
+    const bool is_written = sanitized.match(
+        [&io, file_image](const Sanitized& checked) noexcept {
+            return ::fixy::fs::replace_file(io, checked, file_image).is_ok();
+        },
+        [] noexcept { return false; });
+    return is_written ? 1U : 0U;
+}
+
+// The image of the trace of a region in the file format of crucible_export_crtrace,
+// or none for a region with no op or a name that the loader refuses.  The buffer
+// of the image takes the allocation of the caller.
+[[nodiscard]] static ::fixy::Option<::fixy::HeapArray<std::byte>>
+trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc alloc) noexcept {
+    if (region.num_ops() == 0) return ::fixy::none;
+    const uint32_t num_ops = region.num_ops();
 
     // Count total tensor metas across all ops.
     uint32_t total_metas = 0;
-    for (const crucible::TraceEntry& te : region->ops.view()) {
+    for (const crucible::TraceEntry& te : region.ops.view()) {
         total_metas += static_cast<uint32_t>(te.num_inputs() + te.num_outputs());
     }
 
@@ -804,10 +831,10 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
     // makes the export write nothing.
     if (kChecksExportedNames) {
         for (const crucible::SchemaEntry& entry : table.entries()) {
-            if (!is_exportable_name(entry)) return 0;
+            if (!is_exportable_name(entry)) return ::fixy::none;
         }
         for (const crucible::SchemaEntry& entry : late.entries()) {
-            if (!is_in_global(entry.hash) && !is_exportable_name(entry)) return 0;
+            if (!is_in_global(entry.hash) && !is_exportable_name(entry)) return ::fixy::none;
         }
     }
 
@@ -837,7 +864,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
         cursor.put(crucible::encode_trace_header(num_ops, total_metas));
 
         // Op records: 88B each (TraceOpRecord layout).
-        for (const crucible::TraceEntry& te : region->ops.view()) {
+        for (const crucible::TraceEntry& te : region.ops.view()) {
             crucible::TraceOpRecord rec{};
             rec.schema_hash = te.schema_hash;
             rec.shape_hash = te.shape_hash;
@@ -870,7 +897,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
         }
 
         // Meta records: TRACE_META_BYTES each (TensorMeta layout).
-        for (const crucible::TraceEntry& te : region->ops.view()) {
+        for (const crucible::TraceEntry& te : region.ops.view()) {
             for (const auto& m : te.input_metas())
                 cursor.put(crucible::encode_trace_meta(m));
             for (const auto& m : te.output_metas())
@@ -889,20 +916,8 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
         for (const crucible::SchemaEntry& entry : late.entries())
             if (!is_in_global(entry.hash)) write_entry(entry);
     };
-    const ::fixy::HeapArray<std::byte> image =
-        ::fixy::mint_heap_array_written<std::byte>(io.cap().alloc, file_bytes, write_image);
-
-    // The door writes a temporary file beside the target, syncs it, renames
-    // it onto the target and syncs the directory (the durable replace of
-    // fixy/os/Fs.h).  So a crash or a full disk leaves the old trace whole, and
-    // each error of a step gives 0.
-    const ::fixy::View<std::byte const> file_image = image.view();
-    const bool is_written = sanitized.match(
-        [&io, file_image](const Sanitized& checked) noexcept {
-            return ::fixy::fs::replace_file(io, checked, file_image).is_ok();
-        },
-        [] noexcept { return false; });
-    return is_written ? 1U : 0U;
+    return ::fixy::Option<::fixy::HeapArray<std::byte>>::some(
+        ::fixy::mint_heap_array_written<std::byte>(alloc, file_bytes, write_image));
 }
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
@@ -920,11 +935,10 @@ uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path, uint32_t* o
 
 uint32_t crucible_active_num_ops(CrucibleHandle h, uint32_t* out) noexcept {
     return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint32_t {
-        for (const crucible::DagRef<const crucible::RegionNode> region :
-             vigil.active_region(vigil.mint_producer_context())) {
-            return region->num_ops();
-        }
-        return 0;
+        return vigil
+            .with_active_region(vigil.mint_producer_context(),
+                                [](crucible::RegionNode const& region) noexcept { return region.num_ops(); })
+            .value_or(uint32_t{0});
     });
 }
 
@@ -940,19 +954,21 @@ uint32_t crucible_active_region_slots(CrucibleHandle h, CrucibleSlot* out, uint3
     if (checked_out.is_none()) return CRUCIBLE_HANDLE_REFUSED;
     CrucibleSlot* const first = std::move(checked_out).expect("the test above found the out array").value();
     return answer(h, out_count, [first, capacity](crucible::Vigil& vigil) noexcept -> uint32_t {
-        for (const crucible::DagRef<const crucible::RegionNode> region :
-             vigil.active_region(vigil.mint_producer_context())) {
-            for (const crucible::DagRef<crucible::MemoryPlan const> plan : region->plan) {
-                uint32_t written = 0;
-                for (const crucible::TensorSlot& slot : plan->slots.view()) {
-                    if (written == capacity) break;
-                    first[written] = encode_slot(slot);
-                    ++written;
-                }
-                return plan->num_slots();
-            }
-        }
-        return 0;
+        return vigil
+            .with_active_region(vigil.mint_producer_context(),
+                                [first, capacity](crucible::RegionNode const& region) noexcept -> uint32_t {
+                                    for (const crucible::DagRef<crucible::MemoryPlan const> plan : region.plan) {
+                                        uint32_t written = 0;
+                                        for (const crucible::TensorSlot& slot : plan->slots.view()) {
+                                            if (written == capacity) break;
+                                            first[written] = encode_slot(slot);
+                                            ++written;
+                                        }
+                                        return plan->num_slots();
+                                    }
+                                    return 0;
+                                })
+            .value_or(uint32_t{0});
     });
 }
 
@@ -984,13 +1000,15 @@ uint32_t crucible_bound_scalars(CrucibleHandle h, CrucibleBoundScalar* out, uint
 
 uint32_t crucible_active_pool_bytes(CrucibleHandle h, uint64_t* out) noexcept {
     return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint64_t {
-        for (const crucible::DagRef<const crucible::RegionNode> region :
-             vigil.active_region(vigil.mint_producer_context())) {
-            for (const crucible::DagRef<crucible::MemoryPlan const> plan : region->plan) {
-                return plan->pool_bytes;
-            }
-        }
-        return 0;
+        return vigil
+            .with_active_region(vigil.mint_producer_context(),
+                                [](crucible::RegionNode const& region) noexcept -> uint64_t {
+                                    for (const crucible::DagRef<crucible::MemoryPlan const> plan : region.plan) {
+                                        return plan->pool_bytes;
+                                    }
+                                    return 0;
+                                })
+            .value_or(uint64_t{0});
     });
 }
 

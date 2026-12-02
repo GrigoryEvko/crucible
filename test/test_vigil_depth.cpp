@@ -68,14 +68,19 @@ void test_region_keeps_the_depth_of_each_op() {
         dispatch_with_depth(vigil, 2, op);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
 
-    const crucible::DagRef<const crucible::RegionNode> region =
-        vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region");
-    CRUCIBLE_TEST_ASSERT(kTest, region->num_ops() == NUM_OPS);
-    for (uint32_t op = 0; op < NUM_OPS; ++op) {
-        CRUCIBLE_TEST_ASSERT(kTest, region->op_at(op).schema_hash == divrig::SCHEMA[op]);
-        CRUCIBLE_TEST_ASSERT(kTest, region->op_at(op).depth == depth_of(op)
-                                        && "the region holds the depth that the dispatch gave");
-    }
+    static_cast<void>(
+        vigil
+            .with_active_region(vigil.mint_producer_context(),
+                                [](crucible::RegionNode const& region) noexcept {
+                                    CRUCIBLE_TEST_ASSERT(kTest, region.num_ops() == NUM_OPS);
+                                    for (uint32_t op = 0; op < NUM_OPS; ++op) {
+                                        CRUCIBLE_TEST_ASSERT(kTest, region.op_at(op).schema_hash == divrig::SCHEMA[op]);
+                                        CRUCIBLE_TEST_ASSERT(
+                                            kTest, region.op_at(op).depth == depth_of(op)
+                                                       && "the region holds the depth that the dispatch gave");
+                                    }
+                                })
+            .expect("the flush published a region"));
 
     ::fixy::check::pass(kTest, "  test_region_keeps_the_depth_of_each_op: PASSED\n");
 }
@@ -105,14 +110,20 @@ void test_region_keeps_the_depth_past_a_growth_of_the_held_ops() {
         dispatch(op);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
 
-    const crucible::DagRef<const crucible::RegionNode> region =
-        vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region");
-    CRUCIBLE_TEST_ASSERT(kTest, region->num_ops() == kLongPeriod);
-    for (uint32_t op = 0; op < kLongPeriod; ++op) {
-        CRUCIBLE_TEST_ASSERT(kTest, region->op_at(op).schema_hash == crucible::SchemaHash{0x10000 + op});
-        CRUCIBLE_TEST_ASSERT(kTest, region->op_at(op).depth == crucible::OpDepth{static_cast<uint16_t>(op % kDepths)}
-                                        && "the growth of the held ops keeps the depth of each op");
-    }
+    static_cast<void>(
+        vigil
+            .with_active_region(
+                vigil.mint_producer_context(),
+                [](crucible::RegionNode const& region) noexcept {
+                    CRUCIBLE_TEST_ASSERT(kTest, region.num_ops() == kLongPeriod);
+                    for (uint32_t op = 0; op < kLongPeriod; ++op) {
+                        CRUCIBLE_TEST_ASSERT(kTest, region.op_at(op).schema_hash == crucible::SchemaHash{0x10000 + op});
+                        CRUCIBLE_TEST_ASSERT(kTest, region.op_at(op).depth
+                                                            == crucible::OpDepth{static_cast<uint16_t>(op % kDepths)}
+                                                        && "the growth of the held ops keeps the depth of each op");
+                    }
+                })
+            .expect("the flush published a region"));
 
     ::fixy::check::pass(kTest, "  test_region_keeps_the_depth_past_a_growth_of_the_held_ops: PASSED\n");
 }
@@ -260,9 +271,12 @@ void test_unrecorded_nest_keeps_the_loop_eager() {
         CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
         CRUCIBLE_TEST_ASSERT(kTest,
                              vigil.flush_complete() && "flush() returned but bg thread did not finish processing");
-        CRUCIBLE_TEST_ASSERT(kTest, !vigil.has_pending_region()
-                                        && vigil.active_region(vigil.mint_producer_context()).is_none()
-                                        && "a region that holds the closing entry of a nest must not build");
+        CRUCIBLE_TEST_ASSERT(
+            kTest,
+            !vigil.has_pending_region()
+                && vigil.with_active_region(vigil.mint_producer_context(), [](crucible::RegionNode const&) noexcept {})
+                       .is_none()
+                && "a region that holds the closing entry of a nest must not build");
     }
     {
         crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
@@ -375,14 +389,21 @@ void test_replay_diverges_at_the_close_of_a_nest() {
 
     loop.give_iterations_until_replay();
     CRUCIBLE_TEST_ASSERT(kTest, loop.vigil.is_compiled() && "the loop replays again after the divergence");
-    const crucible::DagRef<const crucible::RegionNode> region =
-        loop.vigil.active_region(loop.vigil.mint_producer_context()).expect("a region replays");
-    CRUCIBLE_TEST_ASSERT(kTest, region->num_ops() == NUM_OPS && "the region holds the ops of one iteration");
-    for (uint32_t op = 0; op < NUM_OPS; ++op) {
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             region->op_at(op).schema_hash == divrig::SCHEMA[(kFirstOpAfterTheClose + op) % NUM_OPS]
-                                 && "the region starts at the first op that the loop recorded after the close");
-    }
+    static_cast<void>(
+        loop.vigil
+            .with_active_region(
+                loop.vigil.mint_producer_context(),
+                [](crucible::RegionNode const& region) noexcept {
+                    CRUCIBLE_TEST_ASSERT(kTest,
+                                         region.num_ops() == NUM_OPS && "the region holds the ops of one iteration");
+                    for (uint32_t op = 0; op < NUM_OPS; ++op) {
+                        CRUCIBLE_TEST_ASSERT(
+                            kTest,
+                            region.op_at(op).schema_hash == divrig::SCHEMA[(kFirstOpAfterTheClose + op) % NUM_OPS]
+                                && "the region starts at the first op that the loop recorded after the close");
+                    }
+                })
+            .expect("a region replays"));
 
     constexpr uint32_t kReplayed = 3;
     loop.give_iteration(NestEnd::RECORDED);

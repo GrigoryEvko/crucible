@@ -18,6 +18,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/ArenaFrame.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
@@ -345,6 +346,41 @@ using TraceLink = ::fixy::Option<DagRef<TraceNode>>;
 // or the slot of a publication, holds each region in this form.
 using RegionLink = ::fixy::Option<DagRef<RegionNode>>;
 using ConstRegionLink = ::fixy::Option<DagRef<RegionNode const>>;
+
+// A body of a door that lends a region in the call, such as with_region of the
+// region store or of the table of leases: it reads the region with no throw,
+// gives nothing or a value that holds no borrow, and passes the gates of a frame
+// body (FrameGates of foundation/core/DoorGates.h).  So the body gives no link
+// of the region out, neither as its value nor through a capture: ::fixy::to of
+// a node gives a link, and each of the two gates refuses it.  The plugin reads
+// a link of the DAG as a borrow of its arena, and no named object ends that
+// arena.  So a link that left the call would stay readable past the end that
+// frees its region, and only such a door keeps each read inside the life of the
+// region.
+template <class Body>
+concept RegionReadBody = std::is_nothrow_invocable_v<Body&&, RegionNode const&>
+                      && (std::is_void_v<std::invoke_result_t<Body&&, RegionNode const&>>
+                          || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, RegionNode const&>>)
+                      && ::foundation::core::FrameGates<Body>;
+
+// The answer of a door that lends a region: the value of the body, or Unit for
+// a body that gives nothing, or none when the door holds no region.
+template <class Body>
+using RegionReadAnswer =
+    ::fixy::Option<::foundation::core::body_value_t<std::invoke_result_t<Body&&, RegionNode const&>>>;
+
+// The answer of a door that lends a region that it holds: the value of body
+// on the region, or Unit for a body that gives nothing.  Complexity: the body.
+template <class Body>
+    requires RegionReadBody<Body>
+[[nodiscard]] RegionReadAnswer<Body> answer_region_read(RegionNode const& region, Body&& body) noexcept {
+    if constexpr (std::is_void_v<std::invoke_result_t<Body&&, RegionNode const&>>) {
+        static_cast<Body&&>(body)(region);
+        return RegionReadAnswer<Body>::some(::fixy::Unit{});
+    } else {
+        return RegionReadAnswer<Body>::some(static_cast<Body&&>(body)(region));
+    }
+}
 
 // A link of a node to the node that it continues to or runs, as a slot of a
 // frame (foundation/core/ArenaFrame.h).  Only frame.store fills it, with a

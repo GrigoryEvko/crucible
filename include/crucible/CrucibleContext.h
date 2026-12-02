@@ -258,15 +258,16 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
         const DagRef<MemoryPlan const> plan = region->plan.expect("the test above found the plan");
 
         if (plan_.is_some()) stop_replay_();
-        table_->hold(guard_, source);
-        take_region_();
-        bind_(plan);
+        pool_.init(allocation_, *plan);
+        hold_guard_(source);
+        plan_ = ::fixy::some(plan);
 
         // The plan, which is the mode, and the region of the guard move
         // together.  Every compiled-mode method requires the first and reads
         // the second, so publishing one without the other leaves a pair that
-        // no method can safely act on.  take_region_ and bind_ above write the
-        // pair, so the check is an oracle of the test builds.
+        // no method can safely act on.  The lease change of the guard and the
+        // write of the plan above write the pair, so the check is an oracle of
+        // the test builds.
         static constexpr ::foundation::core::Site here{};
         ::foundation::core::require_oracle(
             [&] noexcept {
@@ -277,18 +278,18 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
         return true;
     }
 
-    // Records from the next op, and ends the lease of the guard.  The region
-    // goes first, so the context names no region whose lease ended.
+    // Records from the next op, and ends the lease of the guard.  The lease
+    // change of the guard writes the region of the context too, so the context
+    // names no region whose lease ended.
     void deactivate() {
         stop_replay_();
-        region_ = ::fixy::none;
-        table_->drop(guard_);
+        drop_guard_();
 
         // The dual of the pair above: clearing the mode while leaving the
         // region behind would let the next region switch replay a prefix
-        // against a region that is gone.  stop_replay_, the write of region_
-        // and the drop of the guard above state it, so the check is an oracle
-        // of the test builds.
+        // against a region that is gone.  stop_replay_ and the lease change of
+        // the guard above state it, so the check is an oracle of the test
+        // builds.
         static constexpr ::foundation::core::Site here{};
         ::foundation::core::require_oracle(
             [&] noexcept { return plan_.is_none() && region_.is_none() && !guard_.is_held(); },
@@ -377,9 +378,9 @@ public:
         if (alt->plan.is_none()) [[unlikely]]
             return false;
         const DagRef<MemoryPlan const> new_plan = alt->plan.expect("the test above found the plan");
-        // take_region_ and the write of the plan state the pair of the new
-        // region on each path that gives true, so the check is an oracle of
-        // the test builds.
+        // The lease change of the guard and the write of the plan state the
+        // pair of the new region on each path that gives true, so the check is
+        // an oracle of the test builds.
         const auto holds_new_pair = [&] noexcept {
             return ::fixy::same_target(region_, ::fixy::some(alt))
                 && ::fixy::same_target(plan_, ::fixy::some(new_plan));
@@ -387,19 +388,15 @@ public:
 
         if (div_pos == 0) {
             stop_replay_();
-            cache.lend(*table_, slot, guard_);
-            take_region_();
-            bind_(new_plan);
+            pool_.init(allocation_, *new_plan);
+            lend_guard_(cache, slot);
+            plan_ = ::fixy::some(new_plan);
             ::foundation::core::require_oracle(holds_new_pair, ::foundation::core::OracleKind::restated_write, here);
             return true;
         }
 
-        // A compiled context replays a region, and the migration reads the
-        // slots of the plans of the two regions.
-        const DagRef<RegionNode const> old_region = ConstRegionLink{region_}.expect("a compiled context has a region");
-
-        // The engine lets the old region go, and the init of the engine below
-        // binds it to the new region.
+        // The engine lets the old region go, and the lease change below binds
+        // it to the new region.
         engine_.clear_();
         // Detaching empties the pool, which makes the view stale, but it goes
         // out of scope before anything touches the pool again.
@@ -408,15 +405,20 @@ public:
         // The listed reads name slots of the old plan.
         drop_external_reads_();
         pool_.init(allocation_, *new_plan);
-        migrate_prefix_slots_(*old_region, *alt, old_pool.view(), div_pos);
+        // The migration reads the slots of the plans of the two regions.  It
+        // reads the old region through the lease of the guard at the call, so
+        // the read names the region that the guard holds then: a lease change
+        // of the guard before the call gives the region of the new lease, and
+        // never a region whose lease ended.
+        migrate_prefix_slots_(
+            *table_->region_of(guard_).expect("a compiled context holds the lease of the region that it replays"), *alt,
+            old_pool.view(), div_pos);
 
-        // The migration read the old region last.  The guard takes the lease
-        // of the new region first, and then ends the lease of the old one.
+        // The guard takes the lease of the new region first, and then ends the
+        // lease of the old one (the life of a region of crucible/HeldRegions.h).
         // The plan changes with the region.
-        cache.lend(*table_, slot, guard_);
-        take_region_();
+        lend_guard_(cache, slot);
         plan_ = ::fixy::some(new_plan);
-        engine_.init_(*table_, guard_, pool_);
 
         // Replay the prefix the two regions share, so the new region resumes
         // where the old one diverged.
@@ -451,11 +453,22 @@ public:
 
     [[nodiscard]] uint64_t compiled_iterations() const { return compiled_iterations_.get(); }
     [[nodiscard]] uint64_t diverged_count() const { return diverged_count_.get(); }
-    // The region of the lease of the guard: the region that the context
-    // replays, or none while it records.  The lease holds the region in the
-    // table, and the region does not live in this context.  A caller that
-    // keeps it past a change of the mode keeps it past the lease.
-    [[nodiscard]] ConstRegionLink active_region() const { return region_; }
+    // Lends the region of the lease of the guard to body: the region that the
+    // context replays.  The door gives the result of body, or none while the
+    // context records.  The lease holds the region in the table, and the region
+    // does not live in this context, so no link of the region leaves the call
+    // (the read of a region of crucible/HeldRegions.h).  Complexity: two
+    // compares and the body.
+    template <class Body>
+        requires RegionReadBody<Body>
+    [[nodiscard]] RegionReadAnswer<Body> with_active_region(Body&& body) const noexcept {
+        return table_->with_region(guard_, static_cast<Body&&>(body));
+    }
+    template <class Body>
+        requires(!RegionReadBody<Body>)
+    void with_active_region(Body&&) const =
+        delete("a body of with_active_region reads the region in the call: it throws nothing, its result holds no "
+               "borrow, and it stores no borrow outside, so no link of the region outlives the lease of the guard");
 
     // The holder of the lease of the guard, as the source of a second lease,
     // such as an entry of the region cache (HeldRegions::hold).
@@ -955,10 +968,39 @@ private:
         return *ConstRegionLink{region_}.expect("a compiled context has a region");
     }
 
-    // The region of the lease that the guard holds, from the table of the
-    // context.  Each door that changes the lease of the guard calls it next,
-    // so the region and the lease change together.  Complexity: two compares.
-    void take_region_() noexcept { region_ = table_->region_of(guard_); }
+    // The three lease changes of the guard (the lease of the guard).  Each one
+    // changes the lease, and then the region of the context becomes the region
+    // of the new lease, and the engine binds that region from its first op.  So
+    // the lease, the region and the engine change in one call, and no caller
+    // can bind the engine to the region of an old lease.  The engine checks the
+    // slot ids of the region against the pool, so a caller that takes a lease
+    // initializes the pool of its plan first.  Complexity: the change, two
+    // compares, and the init of the engine.
+    //
+    // hold_guard_: the guard takes a second lease of the region of source, and
+    // then ends its old lease.
+    void hold_guard_(HeldRegions::Holder const& source) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        table_->hold(guard_, source);
+        take_guard_region_();
+    }
+    // lend_guard_: the guard takes a second lease of the entry of the cache in
+    // slot, and then ends its old lease.
+    void lend_guard_(RegionCache const& cache, RegionCache::Slot slot) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        cache.lend(*table_, slot, guard_);
+        take_guard_region_();
+    }
+    // drop_guard_: the guard ends its lease, so the context holds no region,
+    // and the engine stays clear.
+    void drop_guard_() noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        table_->drop(guard_);
+        take_guard_region_();
+    }
+    // The second half of each lease change of the guard above, and of no other
+    // door: the region of the lease, and the bind of the engine to it.
+    void take_guard_region_() noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        region_ = table_->region_of(guard_);
+        if (region_.is_some()) engine_.init_(*table_, guard_, pool_);
+    }
 
     // Stops the replay, and keeps the lease of the guard: the plan goes, so
     // the mode records, the list of the external reads drops, and the engine
@@ -971,14 +1013,6 @@ private:
         drop_external_reads_();
         engine_.clear_();
         pool_.destroy();
-    }
-
-    // Binds the pool to the plan, and the engine to the region of the guard
-    // from its first op.  The context holds the plan, so it replays.
-    void bind_(DagRef<MemoryPlan const> plan) CRUCIBLE_NO_THREAD_SAFETY {
-        pool_.init(allocation_, *plan);
-        engine_.init_(*table_, guard_, pool_);
-        plan_ = ::fixy::some(plan);
     }
 
     // True when the first byte of the bytes is aligned for an element of the
@@ -1192,11 +1226,11 @@ private:
     //   region store frees no region whose word a cell of the table names
     //   (crucible/HeldRegions.h).  The guard is private, so no code outside the
     //   context reaches the holder, and no other body ends its lease.  Only the
-    //   three doors activate, switch_region and deactivate change the two, and
-    //   each changes the lease and then the region (take_region_), or the
-    //   region and then the lease.  The engine binds only the region of the
-    //   lease.  The region takes bytes 184 to 191, on the line of the columns
-    //   of the pool.
+    //   three doors activate, switch_region and deactivate change the two, each
+    //   through a lease change of the guard (hold_guard_, lend_guard_ and
+    //   drop_guard_), which changes the lease, then the region, and then binds
+    //   the engine to the region of the lease.  The region takes bytes 184 to
+    //   191, on the line of the columns of the pool.
     ConstRegionLink region_{};  // offset 184
     HeldRegions::Holder guard_{};  // 16 bytes, offset 192
     // The count of divergences, with the type of the count of iterations.

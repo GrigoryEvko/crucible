@@ -15,6 +15,7 @@
 // through const doors while the context lives.  The rig stands before the
 // context, so the table ends after the context.
 
+#include <crucible/CrucibleContext.h>
 #include <crucible/HeldRegions.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
@@ -26,6 +27,32 @@ namespace crucible::test {
 // its old lease.
 inline void lease_region(HeldRegions& held, HeldRegions::Holder& holder, DagRef<RegionNode const> region) noexcept {
     held.hold_new(holder, HeldRegions::LoadSlot::check(0).expect("the first slot of a load"), region);
+}
+
+// True when the lease of holder holds region.  The table reads the region in
+// the body that lends it, so no link of the region leaves the call.
+[[nodiscard]] inline bool leases_region(HeldRegions const& held, HeldRegions::Holder const& holder,
+                                        DagRef<RegionNode const> region) noexcept {
+    return held
+        .with_region(holder,
+                     [region](RegionNode const& leased) noexcept {
+                         return ::fixy::same_target(::fixy::some(::fixy::to(leased)), ::fixy::some(region));
+                     })
+        .value_or(false);
+}
+
+// True when the context replays region: the lease of its guard holds it.
+[[nodiscard]] inline bool replays_region(CrucibleContext const& context, DagRef<RegionNode const> region) noexcept {
+    return context
+        .with_active_region([region](RegionNode const& active) noexcept {
+            return ::fixy::same_target(::fixy::some(::fixy::to(active)), ::fixy::some(region));
+        })
+        .value_or(false);
+}
+
+// True when the context holds no region: it records.
+[[nodiscard]] inline bool holds_no_region(CrucibleContext const& context) noexcept {
+    return context.with_active_region([](RegionNode const&) noexcept {}).is_none();
 }
 
 // A table of leases and one holder.  The holder leases the region of the

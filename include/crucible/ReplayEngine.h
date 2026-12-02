@@ -347,9 +347,10 @@ private:
     // the slots of the pool.  The lease is the one source of the region, so the
     // engine binds only a region that a lease of the table holds.  An empty
     // region is legitimate, but a non-empty one must have operations.  The
-    // context calls it at the activation and at the switch of a region, after
-    // its guard took the lease, and the check of the slot ids reads each slot
-    // id of the region once: O(ops + slot ids).
+    // context calls it only in the lease changes of its guard
+    // (CrucibleContext::take_guard_region_), after the change, so the engine
+    // binds the region of the lease that the guard holds then.  The check of the slot ids
+    // reads each slot id of the region once: O(ops + slot ids).
     void init_(HeldRegions const& held, HeldRegions::Holder const& guard, const PoolAllocator& pool)
         CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(pool.is_initialized());

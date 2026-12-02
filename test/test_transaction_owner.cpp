@@ -162,13 +162,14 @@ void rollback_reads_its_region_while_the_store_sweeps() {
         feed_one_region(vigil, round * 4);
         if (!vigil.rollback()) continue;
         ++restored;
-        for (const crucible::DagRef<const crucible::RegionNode> region :
-             vigil.active_region(vigil.mint_producer_context())) {
-            for (const crucible::TraceEntry& op : region->ops.view()) {
-                const uint64_t schema = op.schema_hash.raw();
-                if (schema < 0x300 || schema >= 0x300 + kOps) fail("a region read after a rollback holds a foreign op");
-            }
-        }
+        static_cast<void>(
+            vigil.with_active_region(vigil.mint_producer_context(), [](crucible::RegionNode const& region) noexcept {
+                for (const crucible::TraceEntry& op : region.ops.view()) {
+                    const uint64_t schema = op.schema_hash.raw();
+                    if (schema < 0x300 || schema >= 0x300 + kOps)
+                        fail("a region read after a rollback holds a foreign op");
+                }
+            }));
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
     if (restored == 0) fail("no rollback restored a region while regions were in flight");

@@ -144,7 +144,7 @@ static void test_initial_state() {
     CRUCIBLE_TEST_ASSERT(kTest, !ctx.is_compiled());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.active_region().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::test::holds_no_region(ctx));
 
     ::fixy::check::pass(kTest, "  test_initial_state: PASSED\n");
 }
@@ -176,7 +176,7 @@ static void test_activate() {
 
     CRUCIBLE_TEST_ASSERT(kTest, ctx.mode() == ContextMode::COMPILED);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(ctx.active_region(), ::fixy::some(region)));
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::test::replays_region(ctx, region));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().is_initialized());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.engine().is_initialized());
 
@@ -317,7 +317,7 @@ static void test_divergence() {
 
     ctx.deactivate();
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.active_region().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::test::holds_no_region(ctx));
     // The guard ended its lease.
     CRUCIBLE_TEST_ASSERT(kTest, !ctx.active_lease().is_held());
 
@@ -377,7 +377,7 @@ static void test_reactivate() {
     // activation takes a mutable name of the context, which no body reaches,
     // so the replays sit in scopes that end before the next activation.
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(second));
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(ctx.active_region(), ::fixy::some(region_b)));
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::test::replays_region(ctx, region_b));
     // The guard holds the lease of the second region.  The counts of the
     // leases of a guard are the tests of crucible/HeldRegions.h.
     CRUCIBLE_TEST_ASSERT(kTest, ctx.active_lease().is_held());
@@ -675,7 +675,7 @@ static void test_external_reads_follow_the_region() {
     // The switch takes the region of an entry of the cache, whose lease holds
     // it.  The guard takes a second lease of it.
     CRUCIBLE_TEST_ASSERT(kTest, ctx.switch_region(cache, alternate, 1));
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(ctx.active_region(), ::fixy::some(pooled_alternate)));
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::test::replays_region(ctx, pooled_alternate));
     check_pooled_region();
 
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));

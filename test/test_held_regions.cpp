@@ -66,6 +66,23 @@ struct Written {
         .expect("no write stands open on the thread of the writer");
 }
 
+// True when the lease of holder holds region.  The table reads the region in
+// the body that lends it.
+[[nodiscard]] bool leases_region(HeldRegions const& held, HeldRegions::Holder const& holder,
+                                 crucible::DagRef<crucible::RegionNode const> region) noexcept {
+    return held
+        .with_region(holder,
+                     [region](crucible::RegionNode const& leased) noexcept {
+                         return ::fixy::same_target(::fixy::some(::fixy::to(leased)), ::fixy::some(region));
+                     })
+        .value_or(false);
+}
+
+// True when the holder holds no lease of a region.
+[[nodiscard]] bool leases_no_region(HeldRegions const& held, HeldRegions::Holder const& holder) noexcept {
+    return held.with_region(holder, [](crucible::RegionNode const&) noexcept {}).is_none();
+}
+
 // True when the last write holds the word.
 [[nodiscard]] bool names_word(HeldRegions const& held, RegionWord word) noexcept {
     const HeldRegions::Read read =
@@ -94,7 +111,7 @@ void test_a_lease_writes_its_word() {
     CRUCIBLE_TEST_ASSERT(kTest, taken.is_held() && held.lease_count() == 1);
     CRUCIBLE_TEST_ASSERT(kTest, read_written(held).generation == 1 && read_written(held).count == 1);
     CRUCIBLE_TEST_ASSERT(kTest, names_word(held, word_at(3)) && !names_word(held, word_at(4)));
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(held.region_of(taken), ::fixy::some(first)));
+    CRUCIBLE_TEST_ASSERT(kTest, leases_region(held, taken, first));
 
     Holder load{};
     held.hold_new(load, HeldRegions::LoadSlot::check(2).expect("a slot of a load"), loaded);
@@ -103,7 +120,7 @@ void test_a_lease_writes_its_word() {
     CRUCIBLE_TEST_ASSERT(kTest, !held.names_load(HeldRegions::LoadSlot::check(1).expect("a slot of a load")));
 
     held.drop(taken);
-    CRUCIBLE_TEST_ASSERT(kTest, !taken.is_held() && held.region_of(taken).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, !taken.is_held() && leases_no_region(held, taken));
     CRUCIBLE_TEST_ASSERT(kTest, read_written(held).generation == 3 && read_written(held).count == 0);
     CRUCIBLE_TEST_ASSERT(kTest, !names_word(held, word_at(3)));
 
@@ -130,7 +147,7 @@ void test_a_holder_takes_the_new_lease_first() {
     held.hold(walk, taken);
     CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == 2 && read_written(held).count == 2);
     held.drop(taken);
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(held.region_of(walk), ::fixy::some(first)));
+    CRUCIBLE_TEST_ASSERT(kTest, leases_region(held, walk, first));
     CRUCIBLE_TEST_ASSERT(kTest, names_word(held, word_at(1)));
 
     const uint64_t before = read_written(held).generation;

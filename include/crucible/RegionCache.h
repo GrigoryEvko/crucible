@@ -65,7 +65,7 @@ struct RegionCache {
     // not off a snapshot of the insert.  So a region whose plan is built
     // after it was cached becomes eligible on its own.
     //
-    // The result is the slot of the entry: region_of reads its region, and
+    // The result is the slot of the entry: with_region reads its region, and
     // lend gives a holder, such as the guard of a replay context, a second
     // lease of it.
     [[nodiscard]] ::fixy::Option<Slot> find_alternate(HeldRegions const& held, uint32_t pos, SchemaHash schema,
@@ -75,9 +75,21 @@ struct RegionCache {
     // The slot of the entry of a content hash, or none.
     [[nodiscard]] ::fixy::Option<Slot> find(ContentHash hash) const CRUCIBLE_NO_THREAD_SAFETY;
 
-    // The region of the entry of a slot, or none for a slot that holds no
-    // entry.  Complexity: two compares.
-    [[nodiscard]] ConstRegionLink region_of(HeldRegions const& held, Slot slot) const CRUCIBLE_NO_THREAD_SAFETY;
+    // Lends the region of the entry of a slot to body, and gives the result of
+    // body, or none for a slot that holds no entry.  No link of the region
+    // leaves the call (the read of a region of crucible/HeldRegions.h).
+    // Complexity: two compares and the body.
+    template <class Body>
+        requires RegionReadBody<Body>
+    [[nodiscard]] RegionReadAnswer<Body> with_region(HeldRegions const& held, Slot slot, Body&& body) const
+        CRUCIBLE_NO_THREAD_SAFETY {
+        return held.with_lease_(leases_.at(slot), static_cast<Body&&>(body));
+    }
+    template <class Body>
+        requires(!RegionReadBody<Body>)
+    void with_region(HeldRegions const&, Slot, Body&&) const =
+        delete("a body of with_region reads the region in the call: it throws nothing, its result holds no borrow, and "
+               "it stores no borrow outside, so no link of the region outlives the lease");
 
     // The holder takes a second lease of the region of the entry of a slot,
     // and then ends its old lease.  Complexity: O(HeldRegions::CAP).
@@ -86,11 +98,20 @@ struct RegionCache {
     [[nodiscard]] uint32_t size() const { return count_.get(); }
     [[nodiscard]] bool empty() const { return count_.get() == 0; }
 
+private:
+    // The replay context reads the region of an entry for the switch of a
+    // region, and keeps its plan while the guard takes a lease of it (the read
+    // of a region of crucible/HeldRegions.h).
+    friend struct CrucibleContext;
+
+    // The region of the entry of a slot, or none for a slot that holds no
+    // entry.  Complexity: two compares.
+    [[nodiscard]] ConstRegionLink region_of(HeldRegions const& held, Slot slot) const CRUCIBLE_NO_THREAD_SAFETY;
+
     // The region of the entry of the given age, where age 0 is the newest
     // entry, or none past the count.
     [[nodiscard]] ConstRegionLink region_at(HeldRegions const& held, uint32_t age) const CRUCIBLE_NO_THREAD_SAFETY;
 
-private:
     // The slot of a masked cursor.  The mask of the cursor keeps it below
     // CAP, so the optimizer removes the check.
     [[nodiscard]] static Slot prove_slot_(uint32_t masked) noexcept {

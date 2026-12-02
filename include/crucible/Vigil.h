@@ -468,18 +468,25 @@ public:
     // at a dispatch, and the region of a rollback or a load.  A region in the
     // slot is newer than the region that the producer took: a take empties
     // the slot, and the mark of a rollback or a load makes the region in the
-    // slot stale.  So the result names no region that a reset made stale.
+    // slot stale.  So the door names no region that a reset made stale.
     //
-    // A caller can read the region while the slot holds it or the producer
-    // has it.  After that, the caller can read it until the producer thread
-    // next gets a region, diverges, does a rollback or loads.  Each of those
-    // can end the lease of the region (crucible/HeldRegions.h), and the
-    // publish stage can then release the region.  No region before the first
-    // publication.  The leases belong to the producer thread, so the read
-    // takes the context of the producer claim.
-    [[nodiscard]] ::fixy::Option<DagRef<const RegionNode>> active_region(VigilFgCtx const& fg) const noexcept {
-        return newest_region_(fg);
+    // The door lends the region to body, and gives the result of body, or none
+    // before the first publication.  The next region that the producer thread
+    // gets, a divergence, a rollback and a load can end the lease of the region
+    // (crucible/HeldRegions.h), and the publish stage can then release it.  So
+    // no link of the region leaves the call (the read of a region).  The leases
+    // belong to the producer thread, so the read takes the context of the
+    // producer claim.  Complexity: two compares and the body.
+    template <class Body>
+        requires RegionReadBody<Body>
+    [[nodiscard]] RegionReadAnswer<Body> with_active_region(VigilFgCtx const& fg, Body&& body) const noexcept {
+        return with_newest_region_(fg, static_cast<Body&&>(body));
     }
+    template <class Body>
+        requires(!RegionReadBody<Body>)
+    void with_active_region(VigilFgCtx const&, Body&&) const =
+        delete("a body of with_active_region reads the region in the call: it throws nothing, its result holds no "
+               "borrow, and it stores no borrow outside, so no link of the region outlives its lease");
 
     // Advanced only by the background thread, once per region transition.
     [[nodiscard]] uint64_t current_step() const noexcept { return step_.get(); }
@@ -543,11 +550,12 @@ public:
     // call claims the thread, as dispatch_op does.
     template <typename GuardEval, typename RegionExec>
     [[nodiscard]] bool replay(GuardEval&& eval_guard, RegionExec&& exec_region) {
-        for (const DagRef<const RegionNode> region : newest_region_(assert_producer_thread_())) {
-            return crucible::replay(*region, std::forward<GuardEval>(eval_guard),
-                                    std::forward<RegionExec>(exec_region));
-        }
-        return false;
+        return with_newest_region_(assert_producer_thread_(),
+                                   [&eval_guard, &exec_region](RegionNode const& region) noexcept {
+                                       return crucible::replay(region, std::forward<GuardEval>(eval_guard),
+                                                               std::forward<RegionExec>(exec_region));
+                                   })
+            .value_or(false);
     }
 
     // Serializes the active region to the store and advances its head.
@@ -561,27 +569,28 @@ public:
     template <class Ctx>
         requires ::crucible::CtxFitsCipherPersistence<Ctx>
     [[nodiscard, gnu::cold]] bool persist(Ctx const& ctx) {
-        // The body takes the step and the active region as values, and no
+        // The body of the store takes the step and the active region, and no
         // part of the Vigil.  The store is made only from open(), so holding
         // one proves that it is open, and one mint of the open view serves
         // the store of the region and the record of its event.  The active
         // region belongs to the leases of the producer thread, so the call
-        // claims the thread, as load does.
+        // claims the thread, as load does, and the store reads the region in
+        // the body that lends it.
         uint64_t const step = current_step();
-        ::fixy::Option<DagRef<const RegionNode>> const active = active_region(assert_producer_thread_());
-        return cipher_.with_mut(
-            [&ctx, active, step](auto cipher) noexcept {
-                auto& store = **cipher;
-                return active.match(
-                    [&ctx, &store, step](DagRef<const RegionNode> region) noexcept {
-                        auto open_view = store.mint_open_view(ctx);
-                        const ContentHash hash = store.store(ctx, open_view, store.content_addressed(region));
-                        if (!hash) return false;
-                        return store.record_event(ctx, open_view, hash, step).is_ok();
-                    },
-                    [] noexcept { return false; });
-            },
-            [] noexcept { return false; });
+        return with_newest_region_(assert_producer_thread_(),
+                                   [&ctx, &held_cipher = cipher_, step](RegionNode const& region) noexcept {
+                                       return held_cipher.with_mut(
+                                           [&ctx, &region, step](auto cipher) noexcept {
+                                               auto& store = **cipher;
+                                               auto open_view = store.mint_open_view(ctx);
+                                               const ContentHash hash = store.store(
+                                                   ctx, open_view, store.content_addressed(::fixy::to(region)));
+                                               if (!hash) return false;
+                                               return store.record_event(ctx, open_view, hash, step).is_ok();
+                                           },
+                                           [] noexcept { return false; });
+                                   })
+            .value_or(false);
     }
 
     // Loads the most recent stored region and makes it active, activating
@@ -919,19 +928,21 @@ private:
                                                   });
     }
 
-    // The body of active_region.  The producer thread is the one writer of
-    // the requested reset, so on that thread the comparison cannot race it.
-    // The store keeps the region of a record in the slot as the handed region
-    // (BackgroundThread::RegionMarks), and the lease of taken_ keeps the
-    // region that the producer took.
-    [[nodiscard]] ::fixy::Option<DagRef<const RegionNode>> newest_region_(VigilFgCtx const& /*fg*/) const noexcept {
+    // The body of with_active_region: it lends the newest region to body.  The
+    // producer thread is the one writer of the requested reset, so on that
+    // thread the comparison cannot race it.  The store keeps the region of a
+    // record in the slot as the handed region (BackgroundThread::RegionMarks),
+    // and the lease of taken_ keeps the region that the producer took.
+    template <class Body>
+        requires RegionReadBody<Body>
+    [[nodiscard]] RegionReadAnswer<Body> with_newest_region_(VigilFgCtx const& /*fg*/, Body&& body) const noexcept {
         const PendingRegion pending = pending_region_.load_acquire();
         for (const auto& published : pending) {
             // The foreground reads a region of the pipeline only as const.
             if (published->reset_point == bg_.shared().requested_reset())
-                return ConstRegionLink::some(published->region);
+                return answer_region_read(*published->region, static_cast<Body&&>(body));
         }
-        return held_regions_.region_of(taken_);
+        return held_regions_.with_region(taken_, static_cast<Body&&>(body));
     }
 
     // The store part of load.  The store is a template parameter, so each
@@ -1157,13 +1168,19 @@ private:
 
         // The context is compiled, so it replays a region, and the lease of
         // its guard holds it.
-        const ConstRegionLink diverged = replay_.context().active_region();
         region_cache_.insert(held_regions_, replay_.context().active_lease());
 
         // Look for a cached region that matches at the divergence position,
-        // excluding the current one.
+        // excluding the current one.  The search reads the current region in
+        // the body that lends it, while the lease of the guard holds it.
         const ::fixy::Option<RegionCache::Slot> alt =
-            region_cache_.find_alternate(held_regions_, div_pos, schema_hash, shape_hash, diverged);
+            replay_.context()
+                .with_active_region([&cache = ::fixy::as_const(region_cache_), &held = ::fixy::as_const(held_regions_),
+                                     div_pos, schema_hash, shape_hash](RegionNode const& diverged) noexcept {
+                    return cache.find_alternate(held, div_pos, schema_hash, shape_hash,
+                                                ConstRegionLink::some(::fixy::to(diverged)));
+                })
+                .expect("a compiled context replays a region");
 
         bool is_switched = false;
         for (const RegionCache::Slot slot : alt)
@@ -1333,11 +1350,13 @@ private:
         // over, and the walk keeps its position.  The background publishes
         // a region at each iteration boundary of a backlog, and each one has
         // the same ops, so a restart at each one would lose the matched ops.
-        const bool continues_walk = held_regions_.region_of(pending_activation_)
-                                        .is_some_and([&region, position = alignment_pos_.value()](
-                                                         DagRef<const RegionNode> const& walked) noexcept {
-                                            return holds_walk_(*walked, region, position);
-                                        });
+        const bool continues_walk =
+            held_regions_
+                .with_region(pending_activation_,
+                             [&region, position = alignment_pos_.value()](RegionNode const& walked) noexcept {
+                                 return holds_walk_(walked, region, position);
+                             })
+                .value_or(false);
         held_regions_.hold(pending_activation_, taken_);
         if (continues_walk) return;
         alignment_pos_ = alignment_pos_at(0);
@@ -1567,37 +1586,52 @@ private:
     // slot leases the alternative region, and the guard of the context takes
     // a second lease of it at the switch.
     [[nodiscard, gnu::cold]] bool try_switch_region_(VigilFgCtx const& fg, RegionCache::Slot slot, uint32_t div_pos) {
-        const RegionNode& alt = *region_cache_.region_of(held_regions_, slot)
-                                     .expect("the cache gives the slot of an entry that holds a lease");
-        if (alt.plan.is_none()) return false;
-
-        // Every op before the divergence point must carry an identical
-        // schema and shape in both regions.
-        if (div_pos > 0) {
-            // A divergence position above zero comes from a compiled
-            // context, which holds an active region.  expect() checks it.
-            const RegionNode& old_region =
-                *replay_.context().active_region().expect("a compiled context holds an active region");
-
-            if (div_pos > alt.num_ops()) return false;
-
-            for (uint32_t i = 0; i < div_pos; i++) {
-                if (old_region.op_at(i).schema_hash != alt.op_at(i).schema_hash
-                    || old_region.op_at(i).shape_hash != alt.op_at(i).shape_hash)
-                    return false;
-            }
-        }
+        // A region with a plan, and each op before the divergence point
+        // carries an identical schema and shape in the two regions.  The two
+        // bodies read the region of the context and the alternative region
+        // while the guard of the context and the entry of the cache lease them.
+        // The only caller diverged in the compiled mode, so the context holds
+        // an active region.
+        const bool can_switch =
+            replay_.context()
+                .with_active_region([&cache = ::fixy::as_const(region_cache_), &held = ::fixy::as_const(held_regions_),
+                                     slot, div_pos](RegionNode const& old_region) noexcept {
+                    return cache
+                        .with_region(held, slot,
+                                     [&old_region, div_pos](RegionNode const& alt) noexcept {
+                                         if (alt.plan.is_none() || div_pos > alt.num_ops()) return false;
+                                         for (uint32_t i = 0; i < div_pos; i++) {
+                                             if (old_region.op_at(i).schema_hash != alt.op_at(i).schema_hash
+                                                 || old_region.op_at(i).shape_hash != alt.op_at(i).shape_hash)
+                                                 return false;
+                                         }
+                                         return true;
+                                     })
+                        .expect("the cache gives the slot of an entry that holds a lease");
+                })
+                .expect("a compiled context holds an active region");
+        if (!can_switch) return false;
 
         if (!replay_.switch_region(held_regions_, region_cache_, slot, div_pos)) return false;
+        // A switch that gives true holds the alternative region in the guard
+        // of the context, so the read goes through the lease of the guard.
+        const RegionNode& alt = *held_regions_.region_of(replay_.context().active_lease())
+                                     .expect("a switch that gives true leaves the context on the region");
         register_inputs_from_region_(fg, alt, div_pos);
-        // A switch that gives true holds the new region in the context, and
-        // the switch of the context states it.  So the check is an oracle of
-        // the test builds: there a switch that keeps the old region ends the
-        // process.
+        // A switch that gives true holds the region of the entry in the
+        // context, and the switch of the context states it.  So the check is an
+        // oracle of the test builds: there a switch that keeps the old region
+        // ends the process.
         static constexpr ::foundation::core::Site here{};
         ::foundation::core::require_oracle(
             [&] noexcept {
-                return ::fixy::same_target(replay_.context().active_region(), ::fixy::some(::fixy::to(alt)));
+                return region_cache_
+                    .with_region(held_regions_, slot,
+                                 [&alt](RegionNode const& entry) noexcept {
+                                     return ::fixy::same_target(::fixy::some(::fixy::to(entry)),
+                                                                ::fixy::some(::fixy::to(alt)));
+                                 })
+                    .value_or(false);
             },
             ::foundation::core::OracleKind::restated_write, here);
         return true;
@@ -1734,8 +1768,11 @@ private:
         // run.  The table gives the region for the check of the numerics.
         // Returns true when the context replays.
         [[nodiscard]] bool activate(HeldRegions const& held, Holder const& source) {
-            const RegionNode& region = *held.region_of(source).expect("a region that the context replays has a lease");
-            if (!(region.numerics == numerics_.value()) || !ctx_.activate(source)) {
+            const bool is_of_run =
+                held.with_region(source, [numerics = numerics_.value()](
+                                             RegionNode const& region) noexcept { return region.numerics == numerics; })
+                    .expect("a region that the context replays has a lease");
+            if (!is_of_run || !ctx_.activate(source)) {
                 deactivate();
                 return false;
             }
@@ -1758,9 +1795,13 @@ private:
         // the context stays on its region.
         [[nodiscard]] bool switch_region(HeldRegions const& held, RegionCache const& cache, RegionCache::Slot slot,
                                          uint32_t div_pos) {
-            const RegionNode& region =
-                *cache.region_of(held, slot).expect("a region that the context replays has a lease");
-            if (!(region.numerics == numerics_.value())) return false;
+            const bool is_of_run = cache
+                                       .with_region(held, slot,
+                                                    [numerics = numerics_.value()](RegionNode const& region) noexcept {
+                                                        return region.numerics == numerics;
+                                                    })
+                                       .expect("a region that the context replays has a lease");
+            if (!is_of_run) return false;
             return ctx_.switch_region(cache, slot, div_pos);
         }
 

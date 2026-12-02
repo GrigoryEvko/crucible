@@ -593,6 +593,18 @@ void test_full_region_store_counts_each_drop() {
                         static_cast<unsigned long long>(dropped + MORE));
 }
 
+namespace {
+
+// The content hash of the newest region of the Vigil.
+[[nodiscard]] crucible::ContentHash newest_hash(crucible::Vigil& vigil) noexcept {
+    return vigil
+        .with_active_region(vigil.mint_producer_context(),
+                            [](crucible::RegionNode const& region) noexcept { return region.content_hash; })
+        .expect("the Vigil holds a newest region");
+}
+
+}  // namespace
+
 // The active region names no region that a reset made stale.
 //
 // The foreground replays a region of the first cycle.  The ops of a second
@@ -613,31 +625,24 @@ void test_divergence_leaves_no_stale_active_region() {
     CRUCIBLE_TEST_ASSERT(kTest,
                          vigil.context().is_compiled() && "the foreground aligns on the region of the first cycle");
     const crucible::ContentHash replayed_hash =
-        vigil.context().active_region().expect("the compiled context replays a region")->content_hash;
-    CRUCIBLE_TEST_ASSERT(
-        kTest,
-        vigil.active_region(vigil.mint_producer_context()).expect("the first cycle published a region")->content_hash
-            == replayed_hash);
+        vigil.context()
+            .with_active_region([](crucible::RegionNode const& region) noexcept { return region.content_hash; })
+            .expect("the compiled context replays a region");
+    CRUCIBLE_TEST_ASSERT(kTest, newest_hash(vigil) == replayed_hash && "the first cycle published a region");
 
     const uint64_t step_before = vigil.current_step();
     feed_cycle_region(vigil, 1, 4);
     CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest,
                          vigil.current_step() > step_before && "the region of the second cycle must be published");
-    CRUCIBLE_TEST_ASSERT(
-        kTest,
-        vigil.active_region(vigil.mint_producer_context()).expect("the second cycle published a region")->content_hash
-                != replayed_hash
-            && "the slot holds the newest region");
+    CRUCIBLE_TEST_ASSERT(kTest, newest_hash(vigil) != replayed_hash && "the slot holds the newest region");
 
     OpData foreign_op = op_at(7, 0);
     foreign_op.entry.schema_hash = FOREIGN_SCHEMA;
     auto diverged = crucible::test::dispatch_synthetic(vigil, foreign_op.entry, foreign_op.metas, foreign_op.n_metas);
     CRUCIBLE_TEST_ASSERT(kTest, diverged.status == crucible::ReplayStatus::DIVERGED);
-    CRUCIBLE_TEST_ASSERT(
-        kTest, vigil.active_region(vigil.mint_producer_context()).expect("the producer took a region")->content_hash
-                       == replayed_hash
-                   && "the active region names the region of ops recorded before the divergence");
+    CRUCIBLE_TEST_ASSERT(kTest, newest_hash(vigil) == replayed_hash
+                                    && "the active region names the region of ops recorded before the divergence");
 
     ::fixy::check::pass(kTest, "  test_divergence_leaves_no_stale_active_region: PASSED\n");
 }

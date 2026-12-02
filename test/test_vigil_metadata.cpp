@@ -81,6 +81,14 @@ divrig::OpData op_with_parameter(uint32_t iter, uint32_t op_idx) {
     return made;
 }
 
+// The image of the region that the store writes: its count of bytes, and a
+// buffer that holds it.
+[[nodiscard]] auto serialize_image(crucible::RegionNode const& region) noexcept {
+    return ::fixy::with_mut(
+        ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, size_t{1} << 16, std::byte{0}),
+        [&region](auto run) noexcept { return crucible::serialize_region(::fixy::to(region), std::move(run)); });
+}
+
 void record(crucible::Vigil& vigil, uint32_t iter, uint32_t op_idx) {
     const divrig::OpData recorded = op_with_parameter(iter, op_idx);
     const bool was_recorded = crucible::test::record_synthetic(vigil, recorded.entry, recorded.metas, recorded.n_metas);
@@ -135,50 +143,60 @@ void test_region_keeps_its_metadata_after_the_log_wraps() {
         record(vigil, 2, op);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
 
-    const crucible::DagRef<const crucible::RegionNode> region =
-        vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region");
-    CRUCIBLE_TEST_ASSERT(kTest, region->num_ops() == NUM_OPS);
-
-    // What the foreground recorded, read before it writes over the log.
+    // What the foreground recorded, read before it writes over the log, and
+    // the image of the region then.  The newest region is the same region
+    // before and after the overwrite, whose ops form no iteration, and each
+    // read takes it in the body that lends it.
     crucible::TensorMeta recorded[NUM_OPS][2]{};
-    for (uint32_t op = 0; op < NUM_OPS; ++op) {
-        std::memcpy(
-            &recorded[op][0],
-            &*region->op_at(op).input_metas().get(0).expect("a test reads an element at or past the count of its View"),
-            sizeof(crucible::TensorMeta));
-        std::memcpy(&recorded[op][1],
-                    &*region->op_at(op).output_metas().get(0).expect(
-                        "a test reads an element at or past the count of its View"),
-                    sizeof(crucible::TensorMeta));
-    }
+    auto [bytes_before, serialized_before] =
+        vigil
+            .with_active_region(fg,
+                                [&recorded](crucible::RegionNode const& region) noexcept {
+                                    CRUCIBLE_TEST_ASSERT(kTest, region.num_ops() == NUM_OPS);
+                                    for (uint32_t op = 0; op < NUM_OPS; ++op) {
+                                        std::memcpy(&recorded[op][0],
+                                                    &*region.op_at(op).input_metas().get(0).expect(
+                                                        "a test reads an element at or past the count of its View"),
+                                                    sizeof(crucible::TensorMeta));
+                                        std::memcpy(&recorded[op][1],
+                                                    &*region.op_at(op).output_metas().get(0).expect(
+                                                        "a test reads an element at or past the count of its View"),
+                                                    sizeof(crucible::TensorMeta));
+                                    }
+                                    return serialize_image(region);
+                                })
+            .expect("the flush published a region");
     CRUCIBLE_TEST_ASSERT(kTest, recorded[0][0].data_ptr == ::crucible::external_data_ptr(parameter_ptr()));
-    auto [bytes_before, serialized_before] = ::fixy::with_mut(
-        ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, size_t{1} << 16, std::byte{0}),
-        [&region](auto run) noexcept { return crucible::serialize_region(::fixy::to(*region), std::move(run)); });
     CRUCIBLE_TEST_ASSERT(kTest, bytes_before > 0);
 
     write_over_each_slot(vigil);
 
-    for (uint32_t op = 0; op < NUM_OPS; ++op) {
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             std::memcmp(&*region->op_at(op).input_metas().get(0).expect(
-                                             "a test reads an element at or past the count of its View"),
-                                         &recorded[op][0], sizeof(crucible::TensorMeta))
-                                     == 0
-                                 && "the region reads an input record that the foreground wrote after the release");
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             std::memcmp(&*region->op_at(op).output_metas().get(0).expect(
-                                             "a test reads an element at or past the count of its View"),
-                                         &recorded[op][1], sizeof(crucible::TensorMeta))
-                                     == 0
-                                 && "the region reads an output record that the foreground wrote after the release");
-    }
-
     // The store writes the same bytes as before the overwrite, and a load of
     // them folds to the content hash of the region.
-    auto [bytes_after, serialized_after] = ::fixy::with_mut(
-        ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, size_t{1} << 16, std::byte{0}),
-        [&region](auto run) noexcept { return crucible::serialize_region(::fixy::to(*region), std::move(run)); });
+    auto [bytes_after, serialized_after] =
+        vigil
+            .with_active_region(
+                fg,
+                [&recorded](crucible::RegionNode const& region) noexcept {
+                    for (uint32_t op = 0; op < NUM_OPS; ++op) {
+                        CRUCIBLE_TEST_ASSERT(
+                            kTest,
+                            std::memcmp(&*region.op_at(op).input_metas().get(0).expect(
+                                            "a test reads an element at or past the count of its View"),
+                                        &recorded[op][0], sizeof(crucible::TensorMeta))
+                                    == 0
+                                && "the region reads an input record that the foreground wrote after the release");
+                        CRUCIBLE_TEST_ASSERT(
+                            kTest,
+                            std::memcmp(&*region.op_at(op).output_metas().get(0).expect(
+                                            "a test reads an element at or past the count of its View"),
+                                        &recorded[op][1], sizeof(crucible::TensorMeta))
+                                    == 0
+                                && "the region reads an output record that the foreground wrote after the release");
+                    }
+                    return serialize_image(region);
+                })
+            .expect("the overwrite keeps the region");
     CRUCIBLE_TEST_ASSERT(kTest, bytes_after == bytes_before);
     const ::fixy::View<const std::byte> image_after =
         serialized_after.view().window(0, bytes_after).expect("the writer writes inside its image");

@@ -25,6 +25,30 @@ namespace {
 // The context of the test, which each check of the Check family takes.
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
+// Reports the region and its memory plan, and gives the bytes of its pool.
+[[nodiscard]] uint64_t report_region(crucible::RegionNode const& region) noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, region.plan.is_some());
+    crucible::MemoryPlan const& plan = *region.plan.expect("the published region has a memory plan");
+
+    ::fixy::report(::fixy::Sink::Out, "── Region ──\n");
+    ::fixy::report(::fixy::Sink::Out, "   {} ops | pool {} bytes\n", region.num_ops(),
+                   static_cast<unsigned long long>(plan.pool_bytes));
+    ::fixy::report(::fixy::Sink::Out, "   {} slots: {} external + {} internal\n", plan.num_slots(), plan.num_external,
+                   plan.num_slots() - plan.num_external);
+
+    ::fixy::report(::fixy::Sink::Out, "\n   Key lifetimes (saved for backward):\n");
+    uint32_t s = 0;
+    for (const crucible::TensorSlot& sl : plan.slots.view()) {
+        // A span of more than ten ops separates an activation held for
+        // the backward pass from an ordinary short-lived intermediate.
+        if (!sl.is_external && sl.death_op.raw() - sl.birth_op.raw() > 10)
+            ::fixy::report(::fixy::Sink::Out, "     slot {}: birth=op{} death=op{} ({} bytes)\n", s, sl.birth_op.raw(),
+                           sl.death_op.raw(), static_cast<unsigned long long>(sl.nbytes));
+        s++;
+    }
+    return plan.pool_bytes;
+}
+
 }  // namespace
 
 using namespace crucible;
@@ -47,31 +71,14 @@ int main() {
     feed_trigger(vigil, 2);
     flush_and_wait_region_published(kTest, vigil);
 
-    const DagRef<const RegionNode> region =
-        vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region");
-    CRUCIBLE_TEST_ASSERT(kTest, region->plan.is_some());
-    const DagRef<MemoryPlan const> plan = region->plan.expect("the published region has a memory plan");
-
-    ::fixy::report(::fixy::Sink::Out, "── Region ──\n");
-    ::fixy::report(::fixy::Sink::Out, "   {} ops | pool {} bytes\n", region->num_ops(),
-                   static_cast<unsigned long long>(plan->pool_bytes));
-    ::fixy::report(::fixy::Sink::Out, "   {} slots: {} external + {} internal\n", plan->num_slots(), plan->num_external,
-                   plan->num_slots() - plan->num_external);
-
-    ::fixy::report(::fixy::Sink::Out, "\n   Key lifetimes (saved for backward):\n");
-    uint32_t s = 0;
-    for (const TensorSlot& sl : plan->slots.view()) {
-        // A span of more than ten ops separates an activation held for
-        // the backward pass from an ordinary short-lived intermediate.
-        if (!sl.is_external && sl.death_op.raw() - sl.birth_op.raw() > 10)
-            ::fixy::report(::fixy::Sink::Out, "     slot {}: birth=op{} death=op{} ({} bytes)\n", s, sl.birth_op.raw(),
-                           sl.death_op.raw(), static_cast<unsigned long long>(sl.nbytes));
-        s++;
-    }
     // The summary reports the pool of this plan.  The iterations after this
-    // line can publish a different region, so the summary does not read the
+    // read can publish a different region, so the summary does not read the
     // plan again.
-    const uint64_t pool_bytes = plan->pool_bytes;
+    const uint64_t pool_bytes =
+        vigil
+            .with_active_region(vigil.mint_producer_context(),
+                                [](RegionNode const& region) noexcept { return report_region(region); })
+            .expect("the flush published a region");
 
     align_and_complete_iteration(vigil);
     const double ns_op = run_compiled_iterations(vigil);

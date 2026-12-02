@@ -113,23 +113,6 @@ using FlushResult = ::fixy::Result<::fixy::Unit, FlushRefusal>;
 inline constexpr ::foundation::closure::DoorPolicy publish_job_policy{::foundation::closure::Crossing::SoleThread,
                                                                       ::foundation::closure::QttGrade::One, false};
 
-// A body of with_region of the publish stage: it reads the region with no
-// throw, gives nothing or a value that holds no borrow, and passes the gates of
-// a frame body (FrameGates of foundation/core/DoorGates.h).  So the body gives
-// no link of the region out, neither as its value nor through a capture:
-// ::fixy::to of a node gives a link, and each of the two gates refuses it.
-template <class Body>
-concept RegionReadBody = std::is_nothrow_invocable_v<Body&&, RegionNode const&>
-                      && (std::is_void_v<std::invoke_result_t<Body&&, RegionNode const&>>
-                          || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, RegionNode const&>>)
-                      && ::foundation::core::FrameGates<Body>;
-
-// The answer of with_region: the value of the body, or Unit for a body that
-// gives nothing, or none for a key of a region that the store released.
-template <class Body>
-using RegionReadAnswer =
-    ::fixy::Option<::foundation::core::body_value_t<std::invoke_result_t<Body&&, RegionNode const&>>>;
-
 namespace detail {
 
 // True when an object of the type reaches one of the classes: through a Ref, a
@@ -1844,19 +1827,12 @@ public:
         requires RegionReadBody<Body>
     [[nodiscard]] RegionReadAnswer<Body> with_region(PublishStage const& /*stage*/, RegionKey key,
                                                      Body&& body) const noexcept {
-        using Answer = RegionReadAnswer<Body>;
         const auto memory = region_store_.get(key);
         return memory.match(
             [&body](auto const& found) noexcept {
-                RegionNode const& region = *found->published.region;
-                if constexpr (std::is_void_v<std::invoke_result_t<Body&&, RegionNode const&>>) {
-                    static_cast<Body&&>(body)(region);
-                    return Answer::some(::fixy::Unit{});
-                } else {
-                    return Answer::some(static_cast<Body&&>(body)(region));
-                }
+                return answer_region_read(*found->published.region, static_cast<Body&&>(body));
             },
-            []() noexcept { return Answer{}; });
+            []() noexcept { return RegionReadAnswer<Body>{}; });
     }
 
     // with_region of the last published region, or none before the first

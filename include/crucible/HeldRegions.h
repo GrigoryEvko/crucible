@@ -52,10 +52,18 @@
 //     region, so only a later write tells the sweep about it.
 //   The foreground reads a region only while a lease holds it.
 //
-// No door of the table stores a region in an object of its caller.  Such an
-// object would borrow the table, and each later door call of its caller could
-// end that borrow.  The replay context keeps the region of its guard beside the
-// guard, and only its own doors set it (crucible/CrucibleContext.h).
+// Read of a region
+//   with_region lends the region of a lease to a body for the time of the call,
+//   and the body gives no link of the region out (RegionReadBody of
+//   crucible/MerkleDag.h).  No public door gives a link of a region: the plugin
+//   reads a link of the DAG as a borrow of its arena and not of the table, so a
+//   link kept past the end of its lease would still compile, and the sweep can
+//   free its region.  Only the owners of holders read a link, through the
+//   private region_of: the replay context keeps the region of its guard beside
+//   the guard, and only its own doors set it (crucible/CrucibleContext.h), the
+//   engine of the context binds the region of the guard, and the Vigil reads
+//   the region of its own holders across the calls of its alignment and of its
+//   switch of a region.
 
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
@@ -192,9 +200,20 @@ public:
     // Complexity: O(CAP).
     [[gnu::cold]] void drop(Holder& holder) noexcept;
 
-    // The region of the lease of a holder, or none for a holder with no
-    // lease.  Complexity: two compares.
-    [[nodiscard]] ConstRegionLink region_of(Holder const& holder) const noexcept;
+    // Lends the region of the lease of a holder to body, and gives the result
+    // of body, or none for a holder with no lease.  No link of the region
+    // leaves the call (the read of a region).  Complexity: two compares and
+    // the body.
+    template <class Body>
+        requires RegionReadBody<Body>
+    [[nodiscard]] RegionReadAnswer<Body> with_region(Holder const& holder, Body&& body) const noexcept {
+        return with_lease_(holder.lease_, static_cast<Body&&>(body));
+    }
+    template <class Body>
+        requires(!RegionReadBody<Body>)
+    void with_region(Holder const&, Body&&) const =
+        delete("a body of with_region reads the region in the call: it throws nothing, its result holds no borrow, and "
+               "it stores no borrow outside, so no link of the region outlives the lease");
 
     // True when a lease names the load of the slot.  Complexity: O(CAP).
     [[nodiscard]] bool names_load(LoadSlot slot) const noexcept;
@@ -209,6 +228,18 @@ private:
     // order of the life of a region: the new lease first, then the end of the
     // old one.
     friend struct RegionCache;
+
+    // The owners that keep the region of a holder beside its lease (the read of
+    // a region): the replay context keeps the region of its guard, its engine
+    // binds that region, and the Vigil reads the region of its walk and of the
+    // guard of its context across the calls of its alignment and its switch.
+    friend struct CrucibleContext;
+    friend struct ReplayEngine;
+    friend class Vigil;
+
+    // The region of the lease of a holder, or none for a holder with no
+    // lease.  Complexity: two compares.
+    [[nodiscard]] ConstRegionLink region_of(Holder const& holder) const noexcept;
 
     // The role of the one writer of the cells.
     struct CellsRole final {};
@@ -233,6 +264,19 @@ private:
 
     // The region of the lease of key, or none.
     [[nodiscard]] ConstRegionLink region_of_(::fixy::Option<LeaseKey> key) const noexcept;
+
+    // Lends the region of the lease of key to body, and gives the result of
+    // body, or none for no lease (with_region of a holder or of an entry of
+    // the region cache).
+    template <class Body>
+        requires RegionReadBody<Body>
+    [[nodiscard]] RegionReadAnswer<Body> with_lease_(::fixy::Option<LeaseKey> key, Body&& body) const noexcept {
+        return region_of_(key).match(
+            [&body](DagRef<RegionNode const> region) noexcept {
+                return answer_region_read(*region, static_cast<Body&&>(body));
+            },
+            [] noexcept { return RegionReadAnswer<Body>{}; });
+    }
 
     // Gives the holder the lease of key, and then ends its old lease.
     [[gnu::cold]] void replace_(Holder& holder, ::fixy::Option<LeaseKey> key) noexcept;

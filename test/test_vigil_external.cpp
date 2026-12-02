@@ -254,18 +254,26 @@ void test_register_external_checks_the_plan() {
 
     const crucible::TensorData given{batch_address(memory, 9).expect("the batch is in the memory"),
                                      crucible::kHostDevice};
-    const crucible::DagRef<crucible::RegionNode const> region =
-        vigil.context().active_region().expect("the Vigil replays a region");
-    const crucible::DagRef<crucible::MemoryPlan const> plan = region->plan.expect("the region has a plan");
+    // Whether each slot of the plan is external, read in the body that lends
+    // the region, before the registrations below change the Vigil.
+    const ::fixy::FixedList<bool, 64> external_slots =
+        vigil.context()
+            .with_active_region([](crucible::RegionNode const& region) noexcept {
+                ::fixy::FixedList<bool, 64> kinds{};
+                for (const crucible::TensorSlot& slot : region.plan.expect("the region has a plan")->slots.view())
+                    static_cast<void>(kinds.append(slot.is_external).expect("the plan holds at most 64 slots"));
+                return kinds;
+            })
+            .expect("the Vigil replays a region");
     auto pv = vigil.context().pool().mint_initialized_view(fg);
     uint32_t position = 0;
     uint32_t num_external = 0;
-    for (const crucible::TensorSlot& slot : plan->slots.view()) {
+    for (const bool is_external : external_slots) {
         const SlotId sid{position};
         const ::fixy::Option<::fixy::RunAddress> planned = vigil.context().pool().slot_ptr(sid, pv);
         const ::fixy::Option<ExternalRefusal> refusal = vigil.register_external(fg, sid, given).err();
         const ::fixy::Option<::fixy::RunAddress> held = vigil.context().pool().slot_ptr(sid, pv);
-        if (slot.is_external) {
+        if (is_external) {
             CRUCIBLE_TEST_ASSERT(kTest, refusal.is_none() && held == ::fixy::some(given.address()));
             ++num_external;
         } else {

@@ -2421,6 +2421,14 @@ crucible_neg_compile_test(neg_background_thread_job_gives_a_region_link
 crucible_neg_compile_test(neg_background_thread_region_body_gives_its_region
   "use of deleted function"
   "a body of with_region reads the region in the call")
+# A caller of the table of leases or of a replay context reads a region only in
+# the body that lends it, so no link of the region outlives its lease.
+crucible_neg_compile_test(neg_held_regions_link_kept_past_its_lease
+  "crucible::HeldRegions::region_of\\(.* is private within this context"
+  "neg_held_regions_link_kept_past_its_lease\\.cpp:16:[0-9]+: error:")
+crucible_neg_compile_test(neg_crucible_context_region_kept_past_its_lease
+  "has no member named .active_region."
+  "neg_crucible_context_region_kept_past_its_lease\\.cpp:17:[0-9]+: error:")
 # The sweep releases a region when the count of its push left the uncompiled
 # queue, so only a push gives the count, and no code copies it.
 crucible_neg_compile_test(neg_queued_region_built_outside_push

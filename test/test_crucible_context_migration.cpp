@@ -165,7 +165,7 @@ bool switch_to_plan(std::uint32_t new_count, std::uint32_t new_slot) {
     CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()));
     const bool was_switched = context.switch_region(cache, entry, 1);
-    return was_switched && ::fixy::same_target(context.active_region(), ::fixy::some(new_region));
+    return was_switched && crucible::test::replays_region(context, new_region);
 }
 
 // The text of each refusal names the bound.

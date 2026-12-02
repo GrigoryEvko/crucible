@@ -171,6 +171,13 @@ void diverge_at(Vigil& vigil, SchemaHash schema_hash) {
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled());
 }
 
+// The count of the ops of the region that the context of the Vigil replays.
+[[nodiscard]] uint32_t replayed_op_count(Vigil const& vigil) noexcept {
+    return vigil.context()
+        .with_active_region([](RegionNode const& region) noexcept { return region.num_ops(); })
+        .expect("the Vigil replays a region");
+}
+
 // Records six clean iterations from first_iter, waits for the region, and
 // aligns to it.  Returns the count of the ops of the region.
 [[nodiscard]] uint32_t record_and_align(Vigil& vigil, uint32_t first_iter) {
@@ -179,7 +186,7 @@ void diverge_at(Vigil& vigil, SchemaHash schema_hash) {
     feed_trigger(vigil, first_iter + 6);
     flush_and_wait_region_published(kTest, vigil);
     align_and_activate(vigil, first_iter + 7);
-    return vigil.context().active_region().expect("the Vigil replays a region")->num_ops();
+    return replayed_op_count(vigil);
 }
 
 }  // namespace
@@ -196,8 +203,7 @@ void test_dispatch_recovery_after_a_divergence_at_another_op() {
     feed_trigger(vigil, 2);
     flush_and_wait_region_published(kTest, vigil);
     align_and_activate(vigil, 3);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         vigil.context().active_region().expect("the Vigil replays a region")->num_ops() == NUM_OPS);
+    CRUCIBLE_TEST_ASSERT(kTest, replayed_op_count(vigil) == NUM_OPS);
 
     diverge_at(vigil, SchemaHash{0xBAD});
     CRUCIBLE_TEST_ASSERT(kTest, record_and_align(vigil, 10) == 2 * NUM_OPS);

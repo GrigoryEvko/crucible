@@ -163,15 +163,21 @@ void test_alignment_bound_returns_to_replay() {
     }
     flush_and_wait_region_published(kTest, vigil);
 
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.active_region(vigil.mint_producer_context()).is_some());
-    const RegionNode& region =
-        *vigil.active_region(vigil.mint_producer_context()).expect("the flush published a region");
-    CRUCIBLE_TEST_ASSERT(kTest, region.num_ops() == NUM_OPS && "the region holds one iteration of the new trace");
-    for (const crucible::TraceEntry& op : region.ops.view()) {
-        const uint64_t schema = op.schema_hash.raw();
-        CRUCIBLE_TEST_ASSERT(kTest, schema >= 0xA00 && schema < 0xA00 + NUM_OPS
-                                        && "each op of the region is an op of the new trace");
-    }
+    const bool has_region =
+        vigil
+            .with_active_region(
+                vigil.mint_producer_context(),
+                [](RegionNode const& region) noexcept {
+                    CRUCIBLE_TEST_ASSERT(kTest, region.num_ops() == NUM_OPS
+                                                    && "the region holds one iteration of the new trace");
+                    for (const crucible::TraceEntry& op : region.ops.view()) {
+                        const uint64_t schema = op.schema_hash.raw();
+                        CRUCIBLE_TEST_ASSERT(kTest, schema >= 0xA00 && schema < 0xA00 + NUM_OPS
+                                                        && "each op of the region is an op of the new trace");
+                    }
+                })
+            .is_some();
+    CRUCIBLE_TEST_ASSERT(kTest, has_region && "the flush published a region");
 
     const uint32_t replay_end = index + 3 * NUM_OPS;
     for (; index < replay_end; index++)

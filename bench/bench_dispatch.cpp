@@ -298,8 +298,11 @@ void wait_region_published(Vigil& vigil) {
 
 // The count of the external slots of the plan that the Vigil replays.
 [[nodiscard]] uint32_t count_external_slots(Vigil const& vigil) {
-    const DagRef<RegionNode const> region = vigil.context().active_region().expect("the Vigil replays a region");
-    return region->plan.expect("an active region has a plan")->num_external;
+    return vigil.context()
+        .with_active_region([](RegionNode const& region) noexcept {
+            return region.plan.expect("an active region has a plan")->num_external;
+        })
+        .expect("the Vigil replays a region");
 }
 
 // The state of a COMPILED row in its home (bench::RowHome): a Vigil that

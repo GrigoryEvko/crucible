@@ -955,7 +955,13 @@ static void check_second_lease_keeps_region(Handle& handle, sweep_rig::Foregroun
     Holder guard{};
     leases.hold(guard, source);
     leases.drop(source);
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(leases.region_of(guard), ::fixy::some(first_region)));
+    CRUCIBLE_TEST_ASSERT(kTest, leases
+                                    .with_region(guard,
+                                                 [first_region](crucible::RegionNode const& leased) noexcept {
+                                                     return ::fixy::same_target(::fixy::some(::fixy::to(leased)),
+                                                                                ::fixy::some(first_region));
+                                                 })
+                                    .value_or(false));
     // Two later writes name region 0 through the second lease alone, so the
     // sweep keeps it.
     publish(handle, built.take(1));

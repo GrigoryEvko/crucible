@@ -61,7 +61,7 @@ void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*b
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_target(ctx.active_region(), ::fixy::some(region)));
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::test::replays_region(ctx, region));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().is_initialized());
 
     const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
