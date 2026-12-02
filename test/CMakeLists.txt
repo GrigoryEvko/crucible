@@ -5132,7 +5132,7 @@ crucible_neg_compile_test(neg_vigil_context_read_changes_the_mode
   "in call to .void crucible::CrucibleContext::deactivate\\(\\).")
 crucible_neg_compile_test(neg_vigil_context_read_gives_an_address
   "passing .const crucible::CrucibleContext. as .this. argument discards qualifiers"
-  "crucible::CrucibleContext::read_output_address")
+  "crucible::CrucibleContext::read_slot_address")
 crucible_neg_compile_test(neg_vigil_scope_context_changes_the_mode
   "passing .const crucible::CrucibleContext. as .this. argument discards qualifiers"
   "in call to .void crucible::CrucibleContext::deactivate\\(\\).")
@@ -5204,8 +5204,8 @@ crucible_neg_compile_test(neg_pool_allocator_initialized_view_other_brand
 # Each of these members has a deleted `&&` twin.  A call with the wrong
 # context then finds no match, and a note names the refused conversion.
 crucible_neg_compile_test(neg_vigil_output_ptr_unbranded_ctx
-  "no known conversion for argument 1 from .foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >. to .const crucible::VigilFgCtx&."
-  "neg_vigil_output_ptr_unbranded_ctx.cpp:11")
+  "\\(type .foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.\\) to type .const crucible::VigilFgCtx&."
+  "neg_vigil_output_ptr_unbranded_ctx.cpp:12")
 # op_record_stack() hands out the stack into which the producer thread
 # writes the records of an op, so it asks for the same context.
 crucible_neg_compile_test(neg_vigil_op_record_stack_unbranded_ctx

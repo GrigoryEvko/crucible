@@ -13,5 +13,5 @@
 [[nodiscard]] crucible::SlotAddress read_through_the_read(crucible::Vigil& vigil) noexcept;
 
 crucible::SlotAddress read_through_the_read(crucible::Vigil& vigil) noexcept {
-    return vigil.context().read_output_address(crucible::OutputPosition{0});
+    return vigil.context().read_slot_address(crucible::OutputPosition{0});
 }

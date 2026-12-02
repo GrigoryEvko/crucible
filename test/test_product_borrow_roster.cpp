@@ -110,7 +110,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 88;
+constexpr std::size_t kRosterRows = 86;
 
 using enum BorrowForm;
 
@@ -320,10 +320,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "The tag of the Id alias CpuId.  The header declares it, and no unit defines it."},
     RosterRow{"crucible::cntp::Ipv4AddressBeTag", forms_of(unreadable),
               "The tag of the Id alias Ipv4AddressBe.  The header declares it, and no unit defines it."},
-    RosterRow{"crucible::InputPositionTag", forms_of(unreadable),
-              "The tag of the Id alias InputPosition.  The header declares it, and no unit defines it."},
-    RosterRow{"crucible::OutputPositionTag", forms_of(unreadable),
-              "The tag of the Id alias OutputPosition.  The header declares it, and no unit defines it."},
     RosterRow{"crucible::BlockPositionTag", forms_of(unreadable),
               "The tag of the Id alias BlockPosition.  The header declares it, and no unit defines it."},
     RosterRow{"crucible::observe::DefaultConcurrentHdrTag", forms_of(unreadable),

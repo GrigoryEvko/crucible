@@ -42,7 +42,8 @@ using EmptyBody = decltype([](CompiledScope&) noexcept {});
 using CountBody = decltype([](CompiledScope const& scope) noexcept { return scope.context().compiled_iterations(); });
 using ThrowingBody = decltype([](CompiledScope&) {});
 using PoolBody = decltype([](CompiledScope& scope) noexcept -> const PoolAllocator& { return scope.context().pool(); });
-using AddressBody = decltype([](CompiledScope& scope) noexcept { return scope.output_ptr(OutputPosition{0}); });
+using AddressBody =
+    decltype([](CompiledScope& scope) noexcept { return scope.resolve_slot_address(OutputPosition{0}); });
 struct KeyBody {
     ::foundation::core::LoanKey<CheckBrand>& key;
     void operator()(CompiledScope& /*scope*/) const noexcept {}
@@ -83,8 +84,8 @@ static_assert(!OpensScope<ErasedBody>, "an erased object hides a context from th
 // Only a mutable name of a context reads an address of a slot.
 template <class Context>
 concept ReadsAddress = requires(Context&& context) {
-    static_cast<Context&&>(context).read_output_address(OutputPosition{0});
-    static_cast<Context&&>(context).read_input_address(InputPosition{0});
+    static_cast<Context&&>(context).read_slot_address(OutputPosition{0});
+    static_cast<Context&&>(context).read_slot_address(InputPosition{0});
 };
 static_assert(ReadsAddress<CrucibleContext&>);
 static_assert(!ReadsAddress<CrucibleContext const&> && !ReadsAddress<CrucibleContext&&>);

@@ -1,10 +1,10 @@
 // ReplayEngine + CrucibleContext hot-path benchmark.
 //
 // Four scenarios per region size (8 / 100 / 1000 ops):
-//   1. advance()                           — steady-state matching
-//   2. advance() + output_ptr(0)           — typical per-op cost
-//   3. advance() + output_ptr + input_ptr  — full per-op cost
-//   4. CrucibleContext advance path        — overhead vs raw engine
+//   1. advance()                                        — steady-state matching
+//   2. advance() + the address of output 0              — typical per-op cost
+//   3. advance() + the addresses of an output and input — full per-op cost
+//   4. CrucibleContext advance path                     — overhead vs raw engine
 //
 // Each "walk" is a full region traversal; the bench measures one walk
 // per sample. Auto-batch runs it multiple times per timed region with
@@ -126,7 +126,7 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
         // Each op of the walk matches, so each step gives the proof of its op.
         const crucible::ReplayStep step = engine.advance(op.schema_hash, op.shape_hash, av);
         for (const crucible::MatchedOp& matched : engine.matched_op(step, av))
-            last_ptr = engine.output_address(matched, crucible::OutputPosition{0}, pool);
+            last_ptr = engine.resolve_slot_address(matched, crucible::OutputPosition{0}, pool);
     }
     return last_ptr;
 }
@@ -139,8 +139,8 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
     for (const TraceEntry& op : ops) {
         const crucible::ReplayStep step = engine.advance(op.schema_hash, op.shape_hash, av);
         for (const crucible::MatchedOp& matched : engine.matched_op(step, av)) {
-            last_ptr = engine.output_address(matched, crucible::OutputPosition{0}, pool);
-            bench::do_not_optimize(engine.input_address(matched, crucible::InputPosition{0}, pool));
+            last_ptr = engine.resolve_slot_address(matched, crucible::OutputPosition{0}, pool);
+            bench::do_not_optimize(engine.resolve_slot_address(matched, crucible::InputPosition{0}, pool));
         }
     }
     return last_ptr;
@@ -158,7 +158,7 @@ ReplayStatus walk_context(CrucibleContext& ctx, ::fixy::View<const TraceEntry> o
             for (const TraceEntry& op : ops) {
                 const crucible::ReplayStep s = scope.advance(op.schema_hash, op.shape_hash);
                 for (const crucible::MatchedOp& matched : scope.matched_op(s))
-                    last_ptr = scope.output_address(matched, crucible::OutputPosition{0});
+                    last_ptr = scope.resolve_slot_address(matched, crucible::OutputPosition{0});
                 bench::do_not_optimize(s);
                 last = s.status();
             }

@@ -62,13 +62,27 @@ struct Matched {};
 struct Diverged {};
 }  // namespace op_role
 
-// The position of an input of the matched op.  The doors of the addresses and
-// the views of the inputs take it in place of a raw number, and they refuse a
-// position past the inputs of the op (AddressRefusal::NoPosition).
-using InputPosition = ::fixy::Id<struct InputPositionTag, uint16_t>;
+// The side of a slot of an op: one of its outputs or one of its inputs.
+enum class SlotSide : uint8_t {
+    output,
+    input,
+};
 
-// The position of an output of the matched op, with the same refusal.
-using OutputPosition = ::fixy::Id<struct OutputPositionTag, uint16_t>;
+// The tag of the position of a slot on one side of an op.
+template <SlotSide Side>
+struct SlotPositionTag final {};
+
+// The position of a slot on one side of the matched op.  The doors of the
+// addresses and the views take it in place of a raw number, and they refuse a
+// position past the slots of its side of the op (AddressRefusal::NoPosition).
+// Each door is one template over the side, which the type of the position
+// gives.
+template <SlotSide Side>
+using SlotPosition = ::fixy::Id<SlotPositionTag<Side>, uint16_t>;
+
+// The position of an output and of an input of the matched op.
+using OutputPosition = SlotPosition<SlotSide::output>;
+using InputPosition = SlotPosition<SlotSide::input>;
 
 // Why a door gave no address of a slot of the matched op.  A position and the
 // time of a call come from the caller, at the foreign ABI from outside the
@@ -240,25 +254,19 @@ struct ReplayEngine {
         return advance(schema_hash, shape_hash);
     }
 
-    // The address of the slot of an output of the last matched op: the first
-    // byte of the storage of the output, from the column of addresses of pool,
-    // the pool of the context.  A view at an offset starts storage_offset
-    // elements later.  It points into the pool, and the engine does not own
-    // the pool.  An output with no slot, or an external slot that its owner did
-    // not register, gives no address.  A position past the outputs of the op
-    // gives NoPosition, and an engine with no matched op gives NoMatchedOp.
-    // The window of one slot id is the one compare of the position.
-    // Complexity: O(1).
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress output_ptr(OutputPosition position, PoolAllocator const& pool,
-                                                      ActiveView const&) const {
-        CRUCIBLE_TRY(sid, output_slot_(position));
-        return address_of_slot_(sid, pool);
-    }
-
-    // The same for one of the inputs.
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress input_ptr(InputPosition position, PoolAllocator const& pool,
-                                                     ActiveView const&) const {
-        CRUCIBLE_TRY(sid, input_slot_(position));
+    // The address of the slot of an output or an input of the last matched op:
+    // the first byte of the storage of the slot, from the column of addresses
+    // of pool, the pool of the context.  A view at an offset starts
+    // storage_offset elements later.  It points into the pool, and the engine
+    // does not own the pool.  A slot that the op does not have, or an external
+    // slot that its owner did not register, gives no address.  A position past
+    // the slots of its side gives NoPosition, and an engine with no matched op
+    // gives NoMatchedOp.  The window of one slot id is the one compare of the
+    // position.  Complexity: O(1).
+    template <SlotSide Side>
+    [[nodiscard]] CRUCIBLE_HOT SlotAddress resolve_slot_address(SlotPosition<Side> position, PoolAllocator const& pool,
+                                                                ActiveView const&) const {
+        CRUCIBLE_TRY(sid, resolve_slot_(position));
         return address_of_slot_(sid, pool);
     }
 
@@ -273,23 +281,19 @@ struct ReplayEngine {
         return matched_op_(step);
     }
 
-    // The address of the slot of an output of the op that the token names,
-    // from the column of addresses of pool, for a caller in the replay that
-    // holds the proof of the match.  The token proves a matched op, so the
-    // door tests none.  The position comes from code of the program, so a
-    // position past the outputs of the op is a defect of the caller, and the
-    // precondition ends the process for it.  The window of one slot id folds
-    // into the precondition.  An output with no slot, or an external slot that
-    // its owner did not register, gives no address.  Complexity: O(1).
+    // The address of the slot of an output or an input of the op that the
+    // token names, from the column of addresses of pool, for a caller in the
+    // replay that holds the proof of the match.  The token proves a matched
+    // op, so the door tests none.  The position comes from code of the
+    // program, so a position past the slots of its side is a defect of the
+    // caller, and the precondition ends the process for it.  The window of one
+    // slot id folds into the precondition.  A slot that the op does not have,
+    // or an external slot that its owner did not register, gives no address.
+    // Complexity: O(1).
+    template <SlotSide Side>
     [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress>
-    output_address(MatchedOp const& op, OutputPosition position, PoolAllocator const& pool) const {
-        return address_at_(op.entry().output_slot_ids(), position.raw(), pool);
-    }
-
-    // The same for one of the inputs.
-    [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress>
-    input_address(MatchedOp const& op, InputPosition position, PoolAllocator const& pool) const {
-        return address_at_(op.entry().input_slot_ids(), position.raw(), pool);
+    resolve_slot_address(MatchedOp const& op, SlotPosition<Side> position, PoolAllocator const& pool) const {
+        return address_at_(slot_ids_of_<Side>(op.entry()), position.raw(), pool);
     }
 
     CRUCIBLE_INLINE void reset(ActiveView const&) { reset(); }
@@ -441,27 +445,28 @@ private:
         return ::foundation::core::CyclicCursor<const TraceEntry>::cycle_from(kNoRegionRun.view());
     }
 
-    // The slot id of the output at position of the last matched op, or the
-    // refusal: NoMatchedOp for an engine with no matched op, and NoPosition
-    // for a position past the outputs.  The member is read into a local, so
-    // no read of a member goes through this in a constant evaluation.
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Result<SlotId, AddressRefusal>
-    output_slot_(OutputPosition position) const noexcept {
-        const ::fixy::Option<::fixy::Ref<const TraceEntry>> matched = current_;
-        return matched.match(
-            [position](::fixy::Ref<const TraceEntry> entry) noexcept {
-                return slot_at_(entry->output_slot_ids(), position.raw());
-            },
-            [] noexcept -> ::fixy::Result<SlotId, AddressRefusal> { return ::fixy::err(AddressRefusal::NoMatchedOp); });
+    // The slot ids of one side of the entry of an op.
+    template <SlotSide Side>
+    [[nodiscard]] static constexpr ::fixy::View<const SlotId> slot_ids_of_(TraceEntry const& entry) noexcept {
+        if constexpr (Side == SlotSide::output) {
+            return entry.output_slot_ids();
+        } else {
+            return entry.input_slot_ids();
+        }
     }
 
-    // The same for one of the inputs.
+    // The slot id at position of the last matched op, on the side of the
+    // position, or the refusal: NoMatchedOp for an engine with no matched op,
+    // and NoPosition for a position past the slots of its side.  The member is
+    // read into a local, so no read of a member goes through this in a
+    // constant evaluation.
+    template <SlotSide Side>
     [[nodiscard]] CRUCIBLE_INLINE ::fixy::Result<SlotId, AddressRefusal>
-    input_slot_(InputPosition position) const noexcept {
+    resolve_slot_(SlotPosition<Side> position) const noexcept {
         const ::fixy::Option<::fixy::Ref<const TraceEntry>> matched = current_;
         return matched.match(
             [position](::fixy::Ref<const TraceEntry> entry) noexcept {
-                return slot_at_(entry->input_slot_ids(), position.raw());
+                return slot_at_(slot_ids_of_<Side>(*entry), position.raw());
             },
             [] noexcept -> ::fixy::Result<SlotId, AddressRefusal> { return ::fixy::err(AddressRefusal::NoMatchedOp); });
     }

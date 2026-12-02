@@ -227,13 +227,13 @@ static void test_full_replay() {
     crucible::test::LeaseRig rig{test.alloc, region};
     CrucibleContext ctx{test.alloc, rig.held};
     // A context that records gives no address, and the call ends nothing.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.read_output_address(crucible::OutputPosition{0})
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.read_slot_address(crucible::OutputPosition{0})
                                     .err()
                                     .is_some_and(is_refusal(crucible::AddressRefusal::NotReplaying)));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()));
     const auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
     // No op of the region matched yet, so the context has no op to answer for.
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.read_input_address(crucible::InputPosition{0})
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.read_slot_address(crucible::InputPosition{0})
                                     .err()
                                     .is_some_and(is_refusal(crucible::AddressRefusal::NoMatchedOp)));
 
@@ -246,16 +246,18 @@ static void test_full_replay() {
         CRUCIBLE_TEST_ASSERT(kTest, step.status() == ReplayStatus::MATCH);
         // The proof of the match gives the address of the slot with no refusal.
         const crucible::MatchedOp op0 = scope.matched_op(step).expect("a MATCH step gives the proof of its op");
-        CRUCIBLE_TEST_ASSERT(kTest, scope.output_address(op0, first_output) == context.pool().slot_ptr(SlotId{0}, pv));
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             scope.resolve_slot_address(op0, first_output) == context.pool().slot_ptr(SlotId{0}, pv));
         // Op 0 has one output and no input.  A position past them gives its
         // refusal, and the replay goes on.
-        CRUCIBLE_TEST_ASSERT(kTest, scope.output_ptr(crucible::OutputPosition{1})
+        CRUCIBLE_TEST_ASSERT(kTest, scope.resolve_slot_address(crucible::OutputPosition{1})
                                         .err()
                                         .is_some_and(is_refusal(crucible::AddressRefusal::NoPosition)));
-        CRUCIBLE_TEST_ASSERT(kTest, scope.input_ptr(crucible::InputPosition{0})
+        CRUCIBLE_TEST_ASSERT(kTest, scope.resolve_slot_address(crucible::InputPosition{0})
                                         .err()
                                         .is_some_and(is_refusal(crucible::AddressRefusal::NoPosition)));
-        const ::fixy::Option<::fixy::RunAddress> p0 = scope.output_ptr(first_output).expect("op 0 has an output");
+        const ::fixy::Option<::fixy::RunAddress> p0 =
+            scope.resolve_slot_address(first_output).expect("op 0 has an output");
         CRUCIBLE_TEST_ASSERT(kTest, p0 == context.pool().slot_ptr(SlotId{0}, pv));
 
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{101}, ShapeHash{201}).status() == ReplayStatus::COMPLETE);
@@ -263,7 +265,8 @@ static void test_full_replay() {
 
         // The rewind is lazy, so after COMPLETE the position still sits on
         // the final op and its output pointer is still readable.
-        const ::fixy::Option<::fixy::RunAddress> p1 = scope.output_ptr(first_output).expect("op 1 has an output");
+        const ::fixy::Option<::fixy::RunAddress> p1 =
+            scope.resolve_slot_address(first_output).expect("op 1 has an output");
         CRUCIBLE_TEST_ASSERT(kTest, p1 == context.pool().slot_ptr(SlotId{1}, pv));
 
         CRUCIBLE_TEST_ASSERT(kTest, context.is_compiled());
@@ -799,14 +802,16 @@ static void test_integration_sweep_line() {
             .expect("the plan marks slot 2 external");
 
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{0xAA}, ShapeHash{0xBB}).status() == ReplayStatus::MATCH);
-        CRUCIBLE_TEST_ASSERT(kTest, scope.output_ptr(first_output).expect("op 0 has an output")
+        CRUCIBLE_TEST_ASSERT(kTest, scope.resolve_slot_address(first_output).expect("op 0 has an output")
                                         == context.pool().slot_ptr(SlotId{0}, pv));
         // The external slot resolves to registered storage, not into the pool.
         CRUCIBLE_TEST_ASSERT(
-            kTest, crucible::test::host_ptr(scope.input_ptr(crucible::InputPosition{0}).expect("op 0 has an input"))
-                       == fake_param);
+            kTest,
+            crucible::test::host_ptr(scope.resolve_slot_address(crucible::InputPosition{0}).expect("op 0 has an input"))
+                == fake_param);
 
-        std::memset(crucible::test::host_ptr(scope.output_ptr(first_output).expect("op 0 has an output")), 0x11, 512);
+        std::memset(crucible::test::host_ptr(scope.resolve_slot_address(first_output).expect("op 0 has an output")),
+                    0x11, 512);
 
         CRUCIBLE_TEST_ASSERT(kTest,
                              scope.advance(SchemaHash{0xCC}, ShapeHash{0xDD}).status() == ReplayStatus::COMPLETE);
@@ -815,7 +820,8 @@ static void test_integration_sweep_line() {
         CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{0xAA}, ShapeHash{0xBB}).status() == ReplayStatus::MATCH);
         // Nothing is claimed about the bytes across iterations, only that the
         // address is stable: a real op would run eagerly and overwrite them.
-        auto* p = crucible::test::host_ptr<uint8_t>(scope.output_ptr(first_output).expect("op 0 has an output"));
+        auto* p =
+            crucible::test::host_ptr<uint8_t>(scope.resolve_slot_address(first_output).expect("op 0 has an output"));
         CRUCIBLE_TEST_ASSERT(kTest, p == crucible::test::host_ptr(context.pool().slot_ptr(SlotId{0}, pv)));
 
         CRUCIBLE_TEST_ASSERT(kTest,
@@ -1088,8 +1094,9 @@ static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledSc
     // goes on.
     const auto is_no_position = is_refusal(crucible::AddressRefusal::NoPosition);
     CRUCIBLE_TEST_ASSERT(kTest, scope.input_view<float>(InputPosition{3}).err().is_some_and(is_no_position));
-    CRUCIBLE_TEST_ASSERT(kTest, scope.input_ptr(InputPosition{3}).err().is_some_and(is_no_position));
-    CRUCIBLE_TEST_ASSERT(kTest, scope.output_ptr(crucible::OutputPosition{1}).err().is_some_and(is_no_position));
+    CRUCIBLE_TEST_ASSERT(kTest, scope.resolve_slot_address(InputPosition{3}).err().is_some_and(is_no_position));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         scope.resolve_slot_address(crucible::OutputPosition{1}).err().is_some_and(is_no_position));
     const auto in_place = scope.with_output_views<float>([](auto& views) noexcept {
         std::size_t matched = 0;
         std::move(views).drain([&matched](auto view) noexcept {

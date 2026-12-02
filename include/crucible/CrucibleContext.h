@@ -336,29 +336,23 @@ public:
         delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
 
     // The address of the slot of an output or an input of the matched op
-    // (CompiledScope::output_ptr), for a front end at the foreign ABI, such as
-    // the vessel.  The address stays valid until the next dispatch or the next
-    // change of the mode of the context.  A body of with_compiled gives no
-    // address back, so an address leaves the replay only through these two
-    // doors.  The position and the time of the call come from the front end,
-    // so each door gives a refusal: NotReplaying while the context records,
-    // and the refusals of the engine (ReplayEngine::output_ptr).  Complexity:
-    // O(1).
+    // (CompiledScope::resolve_slot_address), for a front end at the foreign
+    // ABI, such as the vessel.  The address stays valid until the next
+    // dispatch or the next change of the mode of the context.  A body of
+    // with_compiled gives no address back, so an address leaves the replay only
+    // through this door.  The position and the time of the call come from the
+    // front end, so the door gives a refusal: NotReplaying while the context
+    // records, and the refusals of the engine
+    // (ReplayEngine::resolve_slot_address).  Complexity: O(1).
     // A const name of the context reads no address: only a mutable name, which the Vigil holds, reads one.
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress read_output_address(OutputPosition position) & {
+    template <SlotSide Side>
+    [[nodiscard]] CRUCIBLE_HOT SlotAddress read_slot_address(SlotPosition<Side> position) & {
         if (plan_.is_none()) [[unlikely]]
             return ::fixy::err(AddressRefusal::NotReplaying);
-        return output_ptr_(position);
+        return resolve_slot_address_(position);
     }
-    // A const name of the context reads no address: only a mutable name, which the Vigil holds, reads one.
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress read_input_address(InputPosition position) & {
-        if (plan_.is_none()) [[unlikely]]
-            return ::fixy::err(AddressRefusal::NotReplaying);
-        return input_ptr_(position);
-    }
-    SlotAddress read_output_address(OutputPosition position) && =
-        delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
-    SlotAddress read_input_address(InputPosition position) && =
+    template <SlotSide Side>
+    SlotAddress read_slot_address(SlotPosition<Side> position) && =
         delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
 
     // Moves the replay to the region of the entry of the cache in slot at
@@ -495,16 +489,13 @@ private:
     // and the rule brand-escape refuses a fresh brand that leaves the door.
     using CompiledView = ::fixy::ScopedView<CrucibleContext, ctx_mode::Compiled>;
 
-    // The addresses of the slots of the matched op in the pool of this context
-    // (ReplayEngine::output_ptr and input_ptr), for the scope and for the two
-    // doors of an address.  The engine checks that it is live.
-    [[nodiscard]] CRUCIBLE_INLINE SlotAddress output_ptr_(OutputPosition position) const {
+    // The address of a slot of the matched op in the pool of this context
+    // (ReplayEngine::resolve_slot_address), for the scope and for the door of
+    // an address.  The engine checks that it is live.
+    template <SlotSide Side>
+    [[nodiscard]] CRUCIBLE_INLINE SlotAddress resolve_slot_address_(SlotPosition<Side> position) const {
         auto av = engine_.active_view_();
-        return engine_.output_ptr(position, pool_, av);
-    }
-    [[nodiscard]] CRUCIBLE_INLINE SlotAddress input_ptr_(InputPosition position) const {
-        auto av = engine_.active_view_();
-        return engine_.input_ptr(position, pool_, av);
+        return engine_.resolve_slot_address(position, pool_, av);
     }
 
     // The View of the slot sid of an input of op, or no View for a slot that
@@ -1036,17 +1027,14 @@ public:
         return counted_(context_->engine_.advance(schema_hash, shape_hash));
     }
 
-    // The address of the slot of an output of the matched op: the first byte
-    // of the storage of the output (ReplayEngine::output_ptr).  It points into
-    // the pool of the context, or into the storage that the owner of an
-    // external slot registered.  A position past the outputs and a scope with
-    // no matched op give their refusals.  input_ptr gives the same for an
-    // input.
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress output_ptr(OutputPosition position) const& {
-        return context_->output_ptr_(position);
-    }
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress input_ptr(InputPosition position) const& {
-        return context_->input_ptr_(position);
+    // The address of the slot of an output or an input of the matched op: the
+    // first byte of the storage of the slot (ReplayEngine::resolve_slot_address).
+    // It points into the pool of the context, or into the storage that the
+    // owner of an external slot registered.  A position past the slots of its
+    // side and a scope with no matched op give their refusals.
+    template <SlotSide Side>
+    [[nodiscard]] CRUCIBLE_HOT SlotAddress resolve_slot_address(SlotPosition<Side> position) const& {
+        return context_->resolve_slot_address_(position);
     }
 
     // The proof of the op that the last advance of the scope matched, for its
@@ -1055,17 +1043,14 @@ public:
         return context_->engine_.matched_op_(step);
     }
 
-    // The address of the slot of an output of the op that the token names
-    // (ReplayEngine::output_address), for a body that holds the proof of the
-    // match of its advance.  No refusal: a position past the outputs ends the
-    // process.  input_address gives the same for an input.
-    [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress> output_address(MatchedOp const& op,
-                                                                                 OutputPosition position) const& {
-        return context_->engine_.output_address(op, position, context_->pool_);
-    }
-    [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress> input_address(MatchedOp const& op,
-                                                                                InputPosition position) const& {
-        return context_->engine_.input_address(op, position, context_->pool_);
+    // The address of the slot of an output or an input of the op that the
+    // token names (ReplayEngine::resolve_slot_address of a token), for a body
+    // that holds the proof of the match of its advance.  No refusal: a
+    // position past the slots of its side ends the process.
+    template <SlotSide Side>
+    [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress>
+    resolve_slot_address(MatchedOp const& op, SlotPosition<Side> position) const& {
+        return context_->engine_.resolve_slot_address(op, position, context_->pool_);
     }
 
     // The address of an external slot and the device of its owner
@@ -1170,13 +1155,13 @@ public:
     // the wrong size or alignment for T, and an input slot that is also an
     // output slot of the op: an op that writes in place reads that slot
     // through its ViewMut of with_output_views alone.  The refusals of the
-    // position are the refusals of the engine (ReplayEngine::input_ptr).
+    // position are the refusals of the engine (ReplayEngine::resolve_slot_address).
     // Complexity: O(outputs of the op).
     template <class T>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
     [[nodiscard]] InputView<T> input_view(InputPosition position) const& {
         CrucibleContext const& context = *context_;
-        CRUCIBLE_TRY(sid, context.engine_.input_slot_(position));
+        CRUCIBLE_TRY(sid, context.engine_.resolve_slot_(position));
         // The engine gave a slot id, so it has a matched op.
         return context.input_slot_view_<T>(context.engine_.current_entry(), sid);
     }
@@ -1184,7 +1169,8 @@ public:
     // The same View of an input of the op that the token names, for a caller
     // in the replay that holds the proof of the match.  A position past the
     // inputs of the op is a defect of the caller, so the precondition ends
-    // the process for it, as for ReplayEngine::input_address.  Complexity:
+    // the process for it, as for ReplayEngine::resolve_slot_address of a
+    // token.  Complexity:
     // O(outputs of the op).
     template <class T>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>

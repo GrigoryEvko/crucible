@@ -683,13 +683,13 @@ uint32_t crucible_metalog_size(CrucibleHandle h, uint32_t* out) noexcept {
 // the device of its own tensor.
 uint32_t crucible_output_ptr(CrucibleHandle h, uint16_t j, void** out) noexcept {
     return answer_in_replay(h, out, [j](crucible::Vigil& vigil) noexcept {
-        return vigil.output_ptr(vigil.mint_producer_context(), crucible::OutputPosition{j});
+        return vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{j});
     });
 }
 
 uint32_t crucible_input_ptr(CrucibleHandle h, uint16_t j, void** out) noexcept {
     return answer_in_replay(h, out, [j](crucible::Vigil& vigil) noexcept {
-        return vigil.input_ptr(vigil.mint_producer_context(), crucible::InputPosition{j});
+        return vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::InputPosition{j});
     });
 }
 

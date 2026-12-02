@@ -789,16 +789,17 @@ int main() {
     }());
 
     bench::add_report(reports, [&] {
-        auto home = bench::build_row_home(
-            []() noexcept { return CompiledWithOutput{}; },
-            [](CompiledWithOutput& row) noexcept {
-                const OpData& d = row.compiled.cycle.at(row.slot);
-                auto r = row.compiled.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-                if (r.action == DispatchResult::Action::COMPILED)
-                    bench::do_not_optimize(row.compiled.vigil.output_ptr(row.fg, crucible::OutputPosition{0}));
-                bench::do_not_optimize(r);
-                row.slot = next_in_cycle(row.slot);
-            });
+        auto home =
+            bench::build_row_home([]() noexcept { return CompiledWithOutput{}; },
+                                  [](CompiledWithOutput& row) noexcept {
+                                      const OpData& d = row.compiled.cycle.at(row.slot);
+                                      auto r = row.compiled.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
+                                      if (r.action == DispatchResult::Action::COMPILED)
+                                          bench::do_not_optimize(row.compiled.vigil.resolve_slot_address(
+                                              row.fg, crucible::OutputPosition{0}));
+                                      bench::do_not_optimize(r);
+                                      row.slot = next_in_cycle(row.slot);
+                                  });
         CRUCIBLE_BENCH_CHECK(home->state.compiled.unexpected_results == 0);
         return bench::run("dispatch_op [COMPILED + output_ptr]", *home);
     }());

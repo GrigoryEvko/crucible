@@ -267,8 +267,8 @@ public:
 
     // Called once per op by the adapter.  A RECORD action means the caller
     // executes eagerly and the op has been recorded; a COMPILED action means
-    // the outputs are already allocated and reachable through output_ptr and
-    // input_ptr.
+    // the outputs are already allocated and reachable through
+    // resolve_slot_address.
     //
     // Only the hot paths live inline here.  Divergence recovery, consuming a
     // pending region and alignment all sit in noinline helpers, so the hot
@@ -645,37 +645,31 @@ public:
         return true;
     }
 
-    // The pre-allocated address of the slot of an output of the current op.
-    // A slot holds one storage, so the address is the first byte of the
-    // storage of the output, and a view at an offset starts storage_offset
-    // elements later (strided_view_of).  Valid only after dispatch_op
-    // returned COMPILED with a matching or complete status, until the next
-    // dispatch or the next change of the mode.  The position and the time of
-    // the call come from the front end, so the door gives a refusal and goes
-    // on: NotReplaying while the context records, NoMatchedOp before the
-    // first match of a region, and NoPosition past the outputs of the op.
-    // The address leaves the replay through the keyed door of the context
-    // for the foreign ABI (CrucibleContext::read_output_address).  The context
-    // proves that the caller holds this Vigil's producer claim.  The pool
-    // gives the device of a slot (PoolAllocator::slot_data).  input_ptr gives
-    // the same for an input.
+    // The pre-allocated address of the slot of an output or an input of the
+    // current op.  A slot holds one storage, so the address is the first byte
+    // of the storage of the slot, and a view at an offset starts
+    // storage_offset elements later (strided_view_of).  Valid only after
+    // dispatch_op returned COMPILED with a matching or complete status, until
+    // the next dispatch or the next change of the mode.  The position and the
+    // time of the call come from the front end, so the door gives a refusal
+    // and goes on: NotReplaying while the context records, NoMatchedOp before
+    // the first match of a region, and NoPosition past the slots of the side
+    // of the position.  The address leaves the replay through the keyed door
+    // of the context for the foreign ABI (CrucibleContext::read_slot_address).
+    // The context proves that the caller holds this Vigil's producer claim.
+    // The pool gives the device of a slot (PoolAllocator::slot_data).
     //
     // Each address and each reference that the members that follow return
     // points into a member of this Vigil.  A temporary Vigil releases its
     // members at the end of the statement.  A deleted twin refuses each call
     // on a temporary Vigil.
-    [[nodiscard]] SlotAddress output_ptr(VigilFgCtx const& /*fg*/, OutputPosition position) & {
-        return replay_.read_output_address(position);
+    template <SlotSide Side>
+    [[nodiscard]] SlotAddress resolve_slot_address(VigilFgCtx const& /*fg*/, SlotPosition<Side> position) & {
+        return replay_.read_slot_address(position);
     }
 
-    SlotAddress output_ptr(VigilFgCtx const&, OutputPosition) && =
-        delete("a temporary Vigil releases its pool at the end of the statement. Use a Vigil that has a name");
-
-    [[nodiscard]] SlotAddress input_ptr(VigilFgCtx const& /*fg*/, InputPosition position) & {
-        return replay_.read_input_address(position);
-    }
-
-    SlotAddress input_ptr(VigilFgCtx const&, InputPosition) && =
+    template <SlotSide Side>
+    SlotAddress resolve_slot_address(VigilFgCtx const&, SlotPosition<Side>) && =
         delete("a temporary Vigil releases its pool at the end of the statement. Use a Vigil that has a name");
 
     // The address of an external slot of the active region and the device of
@@ -1828,14 +1822,12 @@ private:
             return ctx_.with_compiled(static_cast<Body&&>(body));
         }
 
-        // The addresses of the slots of the matched op for the vessel
-        // (CrucibleContext::read_output_address), through the mutable name of
-        // the context.
-        [[nodiscard]] SlotAddress read_output_address(OutputPosition position) noexcept {
-            return ctx_.read_output_address(position);
-        }
-        [[nodiscard]] SlotAddress read_input_address(InputPosition position) noexcept {
-            return ctx_.read_input_address(position);
+        // The address of a slot of the matched op for the vessel
+        // (CrucibleContext::read_slot_address), through the mutable name of the
+        // context.
+        template <SlotSide Side>
+        [[nodiscard]] SlotAddress read_slot_address(SlotPosition<Side> position) noexcept {
+            return ctx_.read_slot_address(position);
         }
 
     private:
