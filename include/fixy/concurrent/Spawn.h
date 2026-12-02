@@ -34,6 +34,17 @@
 //     thing it reissues, so no helper mints a parent Permission from nothing.
 //     recombine consumes each shard to reissue the parent.
 //
+//     A body keeps no run of a shard through a capture (rule 9 of
+//     foundation/Closure.h), so the caller holds no second writer after the
+//     join.  One route stays open: a generic body can keep its run in an
+//     object of static storage of the deduced type of the run, such as a
+//     static Option of decltype(shard).  The brand of the run is the fresh
+//     name of the split or the brand of the caller of a grain loop (design
+//     note 7), and it comes through a template argument, so the rule
+//     brand-escape gives no finding.  The rule process-wide-state refuses such
+//     an object in include/, src/ and vessel/.  Only a deliberate author
+//     writes it, so no type closes it.
+//
 //  4. mint_spawn takes the coupling of its bodies as a template argument
 //     with no default, and the budget of its children as a parameter.  The
 //     two arms are mint_permission_fork of fixy/concurrent/PermissionFork.h

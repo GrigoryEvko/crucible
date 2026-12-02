@@ -8592,9 +8592,13 @@ fixy_test(test_concurrent_parallel_tree_inputs)
 # an error.
 fixy_test(test_concurrent_grain_loop)
 
-# A body keeps the lent range of its grains in an Option of its caller through
-# a capture by reference.  Rule 9 of foundation/Closure.h refuses the capture,
-# so the caller holds no second writer after the loop.
+# A body keeps the lent run of its shard, or the lent range of its grains, in
+# an Option of its caller through a capture by reference.  Rule 9 of
+# foundation/Closure.h refuses the capture, so the caller holds no second
+# writer after the loop.
+fixy_neg_compile_test(neg_spawn_parallel_for_body_keeps_its_shard
+  "static assertion failed: mint_parallel_for: the body captures .kept. \\(field __kept"
+  "type foundation::core::Option<foundation::core::ViewMut<long unsigned int, parallel_loop_rig::Written> >&\\)")
 fixy_neg_compile_test(neg_spawn_grain_loop_body_keeps_its_range
   "static assertion failed: for_each_grain_range: the body captures .kept. \\(field __kept"
   "type foundation::core::Option<foundation::core::GrainRange<foundation::core::GrainInputs::Run, 64")
