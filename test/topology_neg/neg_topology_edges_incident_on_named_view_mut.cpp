@@ -6,18 +6,18 @@
 // does not compile: the caller passes std::move(run), and the body then
 // holds no second writer of the run.
 
-#include <crucible/topology/TopologyGraph.h>
+#include <crucible/topology/Discovery.h>
 #include <fixy/Core.h>
 
 namespace topology = crucible::topology;
-namespace cog = crucible::cog;
 
 int main() {
-    ::fixy::ColdInitCtx ctx{::foundation::effects::testing::init()};
-    auto const graph = topology::mint_topology_graph(ctx, ::fixy::View<cog::CogIdentity const>{},
-                                                     ::fixy::View<topology::TopologyEdge const>{});
-    auto incident = ::fixy::mint_keyed(::fixy::fixed_array_owner<topology::EdgeId, 4>);
-    return incident.with_mut([&graph](auto run) noexcept -> int {
-        return static_cast<int>(graph.edges_incident_on(topology::NodeId{0}, run));
+    ::fixy::ColdInitCtx const ctx{::foundation::effects::testing::init()};
+    auto const snapshot = topology::mint_discovery_snapshot<1, 1>(ctx);
+    return snapshot.with_graph(ctx, [](topology::TopologyGraph const& graph) noexcept {
+        auto incident = ::fixy::mint_keyed(::fixy::fixed_array_owner<topology::EdgeId, 4>);
+        return incident.with_mut([&graph](auto run) noexcept -> int {
+            return static_cast<int>(graph.edges_incident_on(topology::NodeId{0}, run));
+        });
     });
 }

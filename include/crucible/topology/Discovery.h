@@ -1,8 +1,8 @@
 #pragma once
 
-// The graph that graph() returns holds non-owning views.  A snapshot owns the
-// node and edge storage, and the graph is only a view over it.  A graph built
-// over storage local to a function would dangle at the return.
+// A snapshot owns the tables of the nodes and the edges of a discovered graph.
+// The graph is a frame value: with_graph makes it as a local over the tables of
+// the snapshot for one body, so no graph outlives its snapshot.
 
 #include <crucible/cog/CogIdentity.h>
 #include <crucible/cog/TargetCaps.h>
@@ -13,6 +13,8 @@
 #include <fixy/Tagged.h>
 #include <fixy/Tags.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
 
@@ -277,6 +279,59 @@ template <std::size_t MaxNodes, std::size_t MaxEdges>
     requires DiscoveryShape<MaxNodes, MaxEdges>
 class DiscoverySnapshot;
 
+// The door to the private constructor of a graph.  Only the frame door of a
+// snapshot calls it, for the graph that it makes as a local.
+class TopologyGraphDoor {
+    [[nodiscard]] static constexpr TopologyGraph build(::fixy::View<cog::CogIdentity const> nodes,
+                                                       ::fixy::View<TopologyEdge const> edges) noexcept {
+        return TopologyGraph{nodes, edges};
+    }
+
+    template <std::size_t MaxNodes, std::size_t MaxEdges>
+        requires DiscoveryShape<MaxNodes, MaxEdges>
+    friend class DiscoverySnapshot;
+};
+
+// The body of with_graph: it takes the graph with no throw, its result is void
+// or holds no borrow, and it passes the gates of a body (FrameGates of
+// foundation/core/DoorGates.h): it holds no linear value by value, and it
+// stores no borrow outside the frame.  So no graph and no view of the graph
+// outlives the call of the door.
+template <class Body>
+concept TopologyGraphBody = std::is_nothrow_invocable_v<Body&&, TopologyGraph const&>
+                         && (std::is_void_v<std::invoke_result_t<Body&&, TopologyGraph const&>>
+                             || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, TopologyGraph const&>>)
+                         && ::foundation::core::FrameGates<Body>;
+
+// A body of with_graph whose result holds a borrow.  The twin of the result
+// binds to it.  A body that also holds a linear value binds to the linear twin
+// alone, so one twin gives the refusal.
+template <class Body>
+concept TopologyGraphBorrowGivingBody =
+    ::foundation::linear::HoldsNoLinearValue<Body> && std::is_nothrow_invocable_v<Body&&, TopologyGraph const&>
+    && !std::is_void_v<std::invoke_result_t<Body&&, TopologyGraph const&>>
+    && !::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, TopologyGraph const&>>;
+
+// A body of with_graph that holds a linear value by value (LinearBody of
+// foundation/core/DoorGates.h).  The linear twin binds to it.
+template <class Body>
+concept TopologyGraphLinearBody =
+    std::is_invocable_v<Body&&, TopologyGraph const&> && ::foundation::core::LinearBody<Body>;
+
+// A body of with_graph that stores a borrow outside the frame (StoringBody of
+// foundation/core/DoorGates.h).  The store twin binds to it.  A body whose
+// result holds a borrow binds to the twin of the result.
+template <class Body>
+concept TopologyGraphStoringBody =
+    ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, TopologyGraph const&>
+    && (std::is_void_v<std::invoke_result_t<Body&&, TopologyGraph const&>>
+        || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, TopologyGraph const&>>);
+
+// The result of a body of with_graph: the result of body, or Unit for a body
+// that gives void.
+template <class Body>
+using TopologyGraphAnswer = ::foundation::core::body_value_t<std::invoke_result_t<Body&&, TopologyGraph const&>>;
+
 // The shape the host parsers fill.
 inline constexpr std::size_t default_discovery_nodes = 64;
 inline constexpr std::size_t default_discovery_edges = 128;
@@ -415,11 +470,37 @@ public:
 
     [[nodiscard]] constexpr bool record(DiscoverySourceStatus status) noexcept { return report_.push(status); }
 
-    template <class Ctx>
-        requires CtxFitsDiscoveryInit<Ctx>
-    [[nodiscard]] constexpr TopologyGraph graph(Ctx const& ctx) const noexcept {
-        return mint_topology_graph(ctx, nodes(), edges());
+    // Lends the graph of the nodes and the edges of this snapshot to body, and
+    // gives the result of body, or Unit for a body that gives void.  The graph
+    // is a local of this frame, and its views name the tables of this snapshot.
+    // A body that returns a view of the graph, or stores one outside the frame,
+    // binds to a deleted twin.  Complexity: O(1), and the cost of body.
+    template <class Ctx, class Body>
+        requires CtxFitsTopologyGraph<Ctx> && TopologyGraphBody<Body>
+    [[nodiscard]] constexpr TopologyGraphAnswer<Body> with_graph(Ctx const& /* ctx */, Body&& body) const noexcept {
+        TopologyGraph const graph = TopologyGraphDoor::build(nodes(), edges());
+        if constexpr (std::is_void_v<std::invoke_result_t<Body&&, TopologyGraph const&>>) {
+            static_cast<Body&&>(body)(graph);
+            return ::fixy::Unit{};
+        } else {
+            return static_cast<Body&&>(body)(graph);
+        }
     }
+
+    // A body whose result holds a borrow, that holds a linear value by value,
+    // or that stores a borrow outside the frame binds to these overloads, so
+    // the refusal gives its reason.
+    template <class Ctx, class Body>
+        requires CtxFitsTopologyGraph<Ctx> && TopologyGraphBorrowGivingBody<Body>
+    void with_graph(Ctx const& ctx, Body&& body) const = delete(
+        "the result of a body of with_graph leaves the frame of the graph, so it holds no view and no reference: "
+        "give a plain value, such as a copy of an edge or a count");
+    template <class Ctx, class Body>
+        requires CtxFitsTopologyGraph<Ctx> && TopologyGraphLinearBody<Body>
+    void with_graph(Ctx const& ctx, Body&& body) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Ctx, class Body>
+        requires CtxFitsTopologyGraph<Ctx> && TopologyGraphStoringBody<Body>
+    void with_graph(Ctx const& ctx, Body&& body) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 private:
     // The firmware string is opaque, so the identity carries its hash.
@@ -453,16 +534,19 @@ template <std::size_t MaxNodes, std::size_t MaxEdges, class Ctx>
     return DiscoverySnapshot<MaxNodes, MaxEdges>{};
 }
 
-template <std::size_t MaxNodes, std::size_t MaxEdges, class Ctx>
+// Records that no live source runs, and lends the graph of the snapshot to
+// body through with_graph.  A body that with_graph refuses binds to a deleted
+// twin of with_graph, which gives the reason.
+template <std::size_t MaxNodes, std::size_t MaxEdges, class Ctx, class Body>
     requires DiscoveryShape<MaxNodes, MaxEdges> && CtxFitsDiscoveryInit<Ctx>
-[[nodiscard]] constexpr TopologyGraph
-discover_local_topology(Ctx const& ctx, DiscoverySnapshot<MaxNodes, MaxEdges>& snapshot) noexcept {
+[[nodiscard]] constexpr decltype(auto)
+discover_local_topology(Ctx const& ctx, DiscoverySnapshot<MaxNodes, MaxEdges>& snapshot, Body&& body) noexcept {
     static_cast<void>(snapshot.record(DiscoverySourceStatus{
         .source = DiscoverySource::PcieLspci,
         .outcome = DiscoveryOutcome::NotAttempted,
         .error = DiscoveryError::UnsupportedSource,
     }));
-    return snapshot.graph(ctx);
+    return snapshot.with_graph(ctx, static_cast<Body&&>(body));
 }
 
 template <class Ctx>

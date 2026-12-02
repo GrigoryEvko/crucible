@@ -86,12 +86,15 @@ static void test_lspci_and_graph_materialization() {
     CRUCIBLE_TEST_ASSERT(kTest,
                          element_at(snapshot.nodes(), 1).vendor.value() == ::fixy::TextView{"Mellanox Technologies"});
 
-    auto graph = snapshot.graph(ctx);
-    CRUCIBLE_TEST_ASSERT(kTest, graph.node_count() == 3);
-    CRUCIBLE_TEST_ASSERT(kTest, graph.edge_count() == 2);
-    topology::TopologyEdge const edge = graph.edge_by_id(topology::EdgeId{0}).expect("the graph holds edge 0");
-    CRUCIBLE_TEST_ASSERT(kTest, edge.kind == topology::LinkKind::PciE);
-    CRUCIBLE_TEST_ASSERT(kTest, edge.peer == topology::NodeId{1});
+    bool const is_graph_read = snapshot.with_graph(ctx, [](topology::TopologyGraph const& graph) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, graph.node_count() == 3);
+        CRUCIBLE_TEST_ASSERT(kTest, graph.edge_count() == 2);
+        topology::TopologyEdge const edge = graph.edge_by_id(topology::EdgeId{0}).expect("the graph holds edge 0");
+        CRUCIBLE_TEST_ASSERT(kTest, edge.kind == topology::LinkKind::PciE);
+        CRUCIBLE_TEST_ASSERT(kTest, edge.peer == topology::NodeId{1});
+        return true;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_graph_read);
     ::fixy::check::pass(kTest, "  test_lspci_and_graph_materialization: PASSED\n");
 }
 
@@ -149,9 +152,10 @@ static void test_ethtool_features_and_lldp() {
     CRUCIBLE_TEST_ASSERT(kTest, status.records_admitted == 1);
     CRUCIBLE_TEST_ASSERT(kTest, snapshot.node_count() == 2);
     CRUCIBLE_TEST_ASSERT(kTest, snapshot.edge_count() == 1);
-    auto graph = snapshot.graph(ctx);
-    CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 0).kind == topology::LinkKind::Ethernet);
-    CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 0).bandwidth_bytes_per_sec.value() == 12500000000ull);
+    topology::TopologyEdge const edge = snapshot.with_graph(
+        ctx, [](topology::TopologyGraph const& graph) noexcept { return element_at(graph.edges(), 0); });
+    CRUCIBLE_TEST_ASSERT(kTest, edge.kind == topology::LinkKind::Ethernet);
+    CRUCIBLE_TEST_ASSERT(kTest, edge.bandwidth_bytes_per_sec.value() == 12500000000ull);
     ::fixy::check::pass(kTest, "  test_ethtool_features_and_lldp:       PASSED\n");
 }
 
@@ -174,9 +178,12 @@ static void test_lldp_record_state_reset() {
     CRUCIBLE_TEST_ASSERT(kTest, status.records_admitted == 2);
     CRUCIBLE_TEST_ASSERT(kTest, snapshot.edge_count() == 2);
 
-    auto graph = snapshot.graph(ctx);
-    CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 0).bandwidth_bytes_per_sec.value() == 12500000000ull);
-    CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 1).bandwidth_bytes_per_sec.value() == 0);
+    bool const is_graph_read = snapshot.with_graph(ctx, [](topology::TopologyGraph const& graph) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 0).bandwidth_bytes_per_sec.value() == 12500000000ull);
+        CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 1).bandwidth_bytes_per_sec.value() == 0);
+        return true;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_graph_read);
     ::fixy::check::pass(kTest, "  test_lldp_record_state_reset:         PASSED\n");
 }
 
@@ -207,21 +214,26 @@ static void test_lldp_line_rate_past_64_bits() {
     auto const status = topology::parse_lldp_neighbors(topology::tag_external_discovery_text(lldp), snapshot)
                             .expect("the neighbour list parses");
     CRUCIBLE_TEST_ASSERT(kTest, status.records_admitted == 3);
-    auto graph = snapshot.graph(ctx);
-    CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 0).bandwidth_bytes_per_sec.value() == 0
-                                    && "a rate of gigabits past 64 bits gives no rate");
-    CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 1).bandwidth_bytes_per_sec.value() == 0
-                                    && "a rate of megabits past 64 bits gives no rate");
-    CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 2).bandwidth_bytes_per_sec.value() == 2305843009125000000ull
-                                    && "the largest rate of gigabits that fits gives its bytes per second");
+    bool const is_graph_read = snapshot.with_graph(ctx, [](topology::TopologyGraph const& graph) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 0).bandwidth_bytes_per_sec.value() == 0
+                                        && "a rate of gigabits past 64 bits gives no rate");
+        CRUCIBLE_TEST_ASSERT(kTest, element_at(graph.edges(), 1).bandwidth_bytes_per_sec.value() == 0
+                                        && "a rate of megabits past 64 bits gives no rate");
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             element_at(graph.edges(), 2).bandwidth_bytes_per_sec.value() == 2305843009125000000ull
+                                 && "the largest rate of gigabits that fits gives its bytes per second");
+        return true;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_graph_read);
     ::fixy::check::pass(kTest, "  test_lldp_line_rate_past_64_bits:     PASSED\n");
 }
 
 static void test_graceful_empty_live_discovery() {
     eff::ColdInitCtx ctx{::foundation::effects::testing::init()};
     auto snapshot = topology::mint_discovery_snapshot<4, 4>(ctx);
-    auto result = topology::discover_local_topology(ctx, snapshot);
-    CRUCIBLE_TEST_ASSERT(kTest, result.node_count() == 0);
+    std::size_t const node_count = topology::discover_local_topology(
+        ctx, snapshot, [](topology::TopologyGraph const& graph) noexcept { return graph.node_count(); });
+    CRUCIBLE_TEST_ASSERT(kTest, node_count == 0);
     CRUCIBLE_TEST_ASSERT(kTest, snapshot.report().view().size() == 1);
     CRUCIBLE_TEST_ASSERT(kTest,
                          element_at(snapshot.report().view(), 0).outcome == topology::DiscoveryOutcome::NotAttempted);

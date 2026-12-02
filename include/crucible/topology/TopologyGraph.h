@@ -21,21 +21,29 @@ namespace crucible::topology {
 // The ids, the kinds of a link and TopologyEdge are in
 // crucible/topology/TopologyEdge.h.
 
+// The context of the frame door of a graph (DiscoverySnapshot::with_graph of
+// crucible/topology/Discovery.h): a context with the Init row.
 template <class Ctx>
 concept CtxFitsTopologyGraph =
     ::foundation::effects::IsExecCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
-// The views borrow storage that is owned outside this class.  Copy and move
-// are deleted because the graph is the one canonical fleet topology.  A copy
-// would hide staleness and a move would dangle the references already handed
-// out to readers.
+class TopologyGraphDoor;
+
+// The nodes and the edges of a discovery snapshot, for one body of
+// DiscoverySnapshot::with_graph.  The two views name the tables of the
+// snapshot.  The door makes the graph as a local of its frame, and the graph
+// does not copy or move, so no graph outlives the call of the door.
 class TopologyGraph {
 public:
-    constexpr TopologyGraph(TopologyGraph const&) = delete;
-    constexpr TopologyGraph(TopologyGraph&&) = delete;
-    TopologyGraph& operator=(TopologyGraph const&) = delete;
-    TopologyGraph& operator=(TopologyGraph&&) = delete;
+    TopologyGraph(TopologyGraph const&) =
+        delete("a graph views the tables of its snapshot, so a copy could outlive the call of with_graph");
+    TopologyGraph(TopologyGraph&&) =
+        delete("a graph views the tables of its snapshot, so a moved graph could outlive the call of with_graph");
+    TopologyGraph& operator=(TopologyGraph const&) =
+        delete("a graph views the tables of its snapshot, so a copy could outlive the call of with_graph");
+    TopologyGraph& operator=(TopologyGraph&&) =
+        delete("a graph views the tables of its snapshot, so a moved graph could outlive the call of with_graph");
     ~TopologyGraph() = default;
 
     [[nodiscard]] constexpr ::fixy::View<cog::CogIdentity const> nodes() const noexcept { return nodes_; }
@@ -80,10 +88,9 @@ public:
     }
 
 private:
-    template <::foundation::effects::IsExecCtx Ctx>
-        requires CtxFitsTopologyGraph<Ctx>
-    friend constexpr TopologyGraph mint_topology_graph(Ctx const&, ::fixy::View<cog::CogIdentity const>,
-                                                       ::fixy::View<TopologyEdge const>) noexcept;
+    // Only TopologyGraphDoor of crucible/topology/Discovery.h calls the
+    // constructor, for the frame door of a snapshot.
+    friend class TopologyGraphDoor;
 
     constexpr TopologyGraph(::fixy::View<cog::CogIdentity const> nodes, ::fixy::View<TopologyEdge const> edges) noexcept
         : nodes_{nodes}, edges_{edges} {}
@@ -91,20 +98,5 @@ private:
     ::fixy::View<cog::CogIdentity const> nodes_{};
     ::fixy::View<TopologyEdge const> edges_{};
 };
-
-// The mint does not verify that every peer points into the node set, nor that
-// edge ids are unique.  Both sweeps are quadratic in the size of the graph, so
-// the caller owns those invariants.
-//
-// The return is by value even though copy and move are deleted.  Guaranteed
-// copy elision constructs the prvalue directly at the destination, so no copy
-// takes place.  The deleted operations forbid only a later copy.
-template <::foundation::effects::IsExecCtx Ctx>
-    requires CtxFitsTopologyGraph<Ctx>
-[[nodiscard]] constexpr TopologyGraph mint_topology_graph(Ctx const& /* ctx */,
-                                                          ::fixy::View<cog::CogIdentity const> nodes,
-                                                          ::fixy::View<TopologyEdge const> edges) noexcept {
-    return TopologyGraph{nodes, edges};
-}
 
 }  // namespace crucible::topology

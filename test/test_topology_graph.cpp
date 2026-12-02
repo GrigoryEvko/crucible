@@ -8,6 +8,7 @@
 // slip shows on the runtime path and not only in the constant
 // evaluator.
 
+#include <crucible/topology/Discovery.h>
 #include <crucible/topology/TopologyGraph.h>
 #include <foundation/reflect/EnumName.h>
 
@@ -133,108 +134,91 @@ static void test_default_topology_edge() {
     ::fixy::check::pass(kTest, "  test_default_topology_edge:           PASSED\n");
 }
 
-static void test_mint_topology_graph_round_trip() {
+// The fact of a node of the kind with the serial in the two words of its uuid.
+[[nodiscard]] static topology::DiscoveryNodeFact node_fact(std::uint64_t serial, cog::CogKind kind) {
+    return topology::DiscoveryNodeFact{.uuid = cog::Uuid{serial, serial}, .kind = kind};
+}
+
+// The fact of an edge of the kind from one node to another.
+[[nodiscard]] static topology::DiscoveryEdgeFact edge_fact(std::uint16_t from, std::uint16_t to,
+                                                           topology::LinkKind kind) {
+    return topology::DiscoveryEdgeFact{.from_node = from, .to_node = to, .kind = kind};
+}
+
+static void test_snapshot_graph_round_trip() {
     // Three nodes in a line, joined by two links.  Each link is stored
     // as a pair of half-edges, one per direction, which is where the
     // four edges come from.
-    using ::fixy::index;
-    ::foundation::core::FixedArray<cog::CogIdentity, 3> nodes{};
-    nodes.update(index<0>(), [](cog::CogIdentity& node) noexcept {
-        node.uuid = cog::Uuid{0x1ULL, 0x1ULL};
-        node.kind = cog::CogKind::Gpu;
-    });
-    nodes.update(index<1>(), [](cog::CogIdentity& node) noexcept {
-        node.uuid = cog::Uuid{0x2ULL, 0x2ULL};
-        node.kind = cog::CogKind::NicPort;
-    });
-    nodes.update(index<2>(), [](cog::CogIdentity& node) noexcept {
-        node.uuid = cog::Uuid{0x3ULL, 0x3ULL};
-        node.kind = cog::CogKind::NvSwitch;
-    });
-
-    ::foundation::core::FixedArray<topology::TopologyEdge, 4> edges{};
-    auto const bandwidth =
-        ::fixy::mint_tagged<::fixy::tags::source::Calibrated>(std::uint64_t{32} * 1024 * 1024 * 1024);
-    edges.update(index<0>(), [bandwidth](topology::TopologyEdge& edge) noexcept {
-        edge.id = topology::EdgeId{0};
-        edge.kind = topology::LinkKind::PciE;
-        edge.peer = topology::NodeId{1};
-        edge.bandwidth_bytes_per_sec = bandwidth;
-    });
-
-    edges.update(index<1>(), [](topology::TopologyEdge& edge) noexcept {
-        edge.id = topology::EdgeId{1};
-        edge.kind = topology::LinkKind::PciE;
-        edge.peer = topology::NodeId{0};  // reverse half-edge
-    });
-
-    edges.update(index<2>(), [](topology::TopologyEdge& edge) noexcept {
-        edge.id = topology::EdgeId{2};
-        edge.kind = topology::LinkKind::Ethernet;
-        edge.peer = topology::NodeId{2};
-    });
-
-    edges.update(index<3>(), [](topology::TopologyEdge& edge) noexcept {
-        edge.id = topology::EdgeId{3};
-        edge.kind = topology::LinkKind::Ethernet;
-        edge.peer = topology::NodeId{1};
-    });
-
     eff::ColdInitCtx ctx{::foundation::effects::testing::init()};
-    auto g = topology::mint_topology_graph(ctx, nodes.view(), edges.view());
+    auto snapshot = topology::mint_discovery_snapshot<4, 4>(ctx);
+    static_cast<void>(snapshot.add_node(node_fact(1, cog::CogKind::Gpu)).expect("room for node 0"));
+    static_cast<void>(snapshot.add_node(node_fact(2, cog::CogKind::NicPort)).expect("room for node 1"));
+    static_cast<void>(snapshot.add_node(node_fact(3, cog::CogKind::NvSwitch)).expect("room for node 2"));
 
-    volatile auto nc = g.node_count();
-    volatile auto ec = g.edge_count();
-    CRUCIBLE_TEST_ASSERT(kTest, nc == 3);
-    CRUCIBLE_TEST_ASSERT(kTest, ec == 4);
-    CRUCIBLE_TEST_ASSERT(kTest, g.nodes().size() == 3);
-    CRUCIBLE_TEST_ASSERT(kTest, g.edges().size() == 4);
+    topology::DiscoveryEdgeFact first = edge_fact(0, 1, topology::LinkKind::PciE);
+    first.bandwidth_bytes_per_sec = std::uint64_t{32} * 1024 * 1024 * 1024;
+    static_cast<void>(snapshot.add_edge(first).expect("room for edge 0"));
+    static_cast<void>(snapshot.add_edge(edge_fact(1, 0, topology::LinkKind::PciE)).expect("room for edge 1"));
+    static_cast<void>(snapshot.add_edge(edge_fact(1, 2, topology::LinkKind::Ethernet)).expect("room for edge 2"));
+    static_cast<void>(snapshot.add_edge(edge_fact(2, 1, topology::LinkKind::Ethernet)).expect("room for edge 3"));
 
-    topology::TopologyEdge const e0 = g.edge_by_id(topology::EdgeId{0}).expect("the graph holds edge 0");
-    CRUCIBLE_TEST_ASSERT(kTest, e0.kind == topology::LinkKind::PciE);
-    CRUCIBLE_TEST_ASSERT(kTest, e0.peer == topology::NodeId{1});
+    bool const is_graph_read = snapshot.with_graph(ctx, [](topology::TopologyGraph const& g) noexcept {
+        using ::fixy::index;
+        volatile auto nc = g.node_count();
+        volatile auto ec = g.edge_count();
+        CRUCIBLE_TEST_ASSERT(kTest, nc == 3);
+        CRUCIBLE_TEST_ASSERT(kTest, ec == 4);
+        CRUCIBLE_TEST_ASSERT(kTest, g.nodes().size() == 3);
+        CRUCIBLE_TEST_ASSERT(kTest, g.edges().size() == 4);
 
-    topology::TopologyEdge const e3 = g.edge_by_id(topology::EdgeId{3}).expect("the graph holds edge 3");
-    CRUCIBLE_TEST_ASSERT(kTest, e3.peer == topology::NodeId{1});
+        topology::TopologyEdge const e0 = g.edge_by_id(topology::EdgeId{0}).expect("the graph holds edge 0");
+        CRUCIBLE_TEST_ASSERT(kTest, e0.kind == topology::LinkKind::PciE);
+        CRUCIBLE_TEST_ASSERT(kTest, e0.peer == topology::NodeId{1});
+        CRUCIBLE_TEST_ASSERT(kTest, e0.bandwidth_bytes_per_sec.value() == std::uint64_t{32} * 1024 * 1024 * 1024);
 
-    CRUCIBLE_TEST_ASSERT(kTest, g.edge_by_id(topology::EdgeId{42}).is_none());
+        topology::TopologyEdge const e3 = g.edge_by_id(topology::EdgeId{3}).expect("the graph holds edge 3");
+        CRUCIBLE_TEST_ASSERT(kTest, e3.peer == topology::NodeId{1});
 
-    auto incident = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<topology::EdgeId, 8>);
-    auto const& g_read = g;
-    auto found = incident.with_mut(
-        [&g_read](auto run) noexcept { return g_read.edges_incident_on(topology::NodeId{1}, std::move(run)); });
-    // The middle node is named as the far end of both links, once
-    // from each side.
-    CRUCIBLE_TEST_ASSERT(kTest, found == 2);
-    CRUCIBLE_TEST_ASSERT(kTest, incident.read(index<0>()) == topology::EdgeId{0});
-    CRUCIBLE_TEST_ASSERT(kTest, incident.read(index<1>()) == topology::EdgeId{3});
+        CRUCIBLE_TEST_ASSERT(kTest, g.edge_by_id(topology::EdgeId{42}).is_none());
 
-    auto found_on_end_node = incident.with_mut(
-        [&g_read](auto run) noexcept { return g_read.edges_incident_on(topology::NodeId{0}, std::move(run)); });
-    // An end node is named by one half-edge only.
-    CRUCIBLE_TEST_ASSERT(kTest, found_on_end_node == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, incident.read(index<0>()) == topology::EdgeId{1});
+        auto incident = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<topology::EdgeId, 8>);
+        auto found = incident.with_mut(
+            [&g](auto run) noexcept { return g.edges_incident_on(topology::NodeId{1}, std::move(run)); });
+        // The middle node is named as the far end of both links, once
+        // from each side.
+        CRUCIBLE_TEST_ASSERT(kTest, found == 2);
+        CRUCIBLE_TEST_ASSERT(kTest, incident.read(index<0>()) == topology::EdgeId{0});
+        CRUCIBLE_TEST_ASSERT(kTest, incident.read(index<1>()) == topology::EdgeId{3});
 
-    ::fixy::check::pass(kTest, "  test_mint_topology_graph_round_trip:  PASSED\n");
+        auto found_on_end_node = incident.with_mut(
+            [&g](auto run) noexcept { return g.edges_incident_on(topology::NodeId{0}, std::move(run)); });
+        // An end node is named by one half-edge only.
+        CRUCIBLE_TEST_ASSERT(kTest, found_on_end_node == 1);
+        CRUCIBLE_TEST_ASSERT(kTest, incident.read(index<0>()) == topology::EdgeId{1});
+        return true;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_graph_read);
+    ::fixy::check::pass(kTest, "  test_snapshot_graph_round_trip:       PASSED\n");
 }
 
-// A graph minted over no storage reports no nodes and no edges, in the
+// The graph of an empty snapshot reports no nodes and no edges, in the
 // constant evaluator and at run time.
 static void test_empty_topology_graph() {
     static_assert([] {
         eff::ColdInitCtx ctx{::foundation::effects::testing::init()};
-        auto g = topology::mint_topology_graph(ctx, ::fixy::View<cog::CogIdentity const>{},
-                                               ::fixy::View<topology::TopologyEdge const>{});
-        return g.node_count() == 0 && g.edge_count() == 0;
+        auto const snapshot = topology::mint_discovery_snapshot<1, 1>(ctx);
+        return snapshot.with_graph(
+            ctx, [](topology::TopologyGraph const& g) noexcept { return g.node_count() == 0 && g.edge_count() == 0; });
     }());
 
     eff::ColdInitCtx ctx{::foundation::effects::testing::init()};
-    auto g = topology::mint_topology_graph(ctx, ::fixy::View<cog::CogIdentity const>{},
-                                           ::fixy::View<topology::TopologyEdge const>{});
-    volatile auto nc = g.node_count();
-    volatile auto ec = g.edge_count();
-    CRUCIBLE_TEST_ASSERT(kTest, nc == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, ec == 0);
+    auto const snapshot = topology::mint_discovery_snapshot<1, 1>(ctx);
+    bool const is_empty = snapshot.with_graph(ctx, [](topology::TopologyGraph const& g) noexcept {
+        volatile auto nc = g.node_count();
+        volatile auto ec = g.edge_count();
+        return nc == 0 && ec == 0;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_empty);
     ::fixy::check::pass(kTest, "  test_empty_topology_graph:            PASSED\n");
 }
 
@@ -259,14 +243,13 @@ static void test_ctx_fits_topology_graph_runtime() {
 
 static void test_topology_graph_pinned() {
     static_assert(!std::is_copy_constructible_v<topology::TopologyGraph>,
-                  "The graph is one shared identity and must not be copied.");
+                  "a graph views the tables of its snapshot, so no copy outlives the call of with_graph");
     static_assert(!std::is_move_constructible_v<topology::TopologyGraph>,
-                  "The graph must not be moved, or references cached into it "
-                  "would dangle.");
+                  "a graph views the tables of its snapshot, so no moved graph outlives the call of with_graph");
     static_assert(!std::is_copy_assignable_v<topology::TopologyGraph>);
     static_assert(!std::is_move_assignable_v<topology::TopologyGraph>);
     static_assert(std::is_trivially_destructible_v<topology::TopologyGraph>,
-                  "The graph holds only spans and owns no storage, so it must "
+                  "The graph holds only views and owns no storage, so it must "
                   "destroy trivially.");
     ::fixy::check::pass(kTest, "  test_topology_graph_pinned:           PASSED\n");
 }
@@ -277,7 +260,7 @@ int main() {
     test_link_layer_for_runtime();
     test_edge_id_runtime();
     test_default_topology_edge();
-    test_mint_topology_graph_round_trip();
+    test_snapshot_graph_round_trip();
     test_empty_topology_graph();
     test_ctx_fits_topology_graph_runtime();
     test_topology_graph_pinned();

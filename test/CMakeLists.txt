@@ -1688,21 +1688,31 @@ crucible_neg_compile_test(neg_cog_mimic_temporary_identity
 # ─── topology::TopologyGraph ──────────────────────────────────────────
 #
 #   * neg_topology_graph_non_ctx_first_arg — an int in the context slot is
-#     refused by the IsExecCtx constraint, not deep inside the factory.
+#     refused by the IsExecCtx constraint, not deep inside the frame door.
 #   * neg_topology_graph_test_ctx_refused — a test context carries no Init
-#     row, so it cannot mint the fleet's topology graph.
+#     row, so it cannot open the frame door of the graph.
 #   * neg_topology_edges_incident_on_named_view_mut — edges_incident_on
 #     takes the ViewMut of a frame by value, so a call with the named ViewMut
 #     would copy the one writer of the run.
+#   * neg_topology_graph_body_returns_view — a body of with_graph whose
+#     result holds a View of the graph binds to the twin of the result.
+#   * neg_topology_graph_body_stores_view — a body of with_graph that
+#     writes a View of the graph into its caller binds to the store twin.
 crucible_neg_compile_test(neg_topology_graph_non_ctx_first_arg
-    "no matching function for call to .mint_topology_graph.int,"
+    "no matching function for call to .crucible::topology::DiscoverySnapshot<1, 1>::with_graph\\(int,"
     "IsExecCtx<Ctx>. \\[with Ctx = int\\]")
 crucible_neg_compile_test(neg_topology_graph_test_ctx_refused
-    "no matching function for call to .mint_topology_graph.fixy::TestRunnerCtx&"
+    "no matching function for call to .crucible::topology::DiscoverySnapshot<1, 1>::with_graph\\(const fixy::TestRunnerCtx&,"
     "CtxFitsTopologyGraph<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test")
 crucible_neg_compile_test(neg_topology_edges_incident_on_named_view_mut
     "use of deleted function .foundation::core::ViewMut<T, Brand, Extent>::ViewMut\\(const foundation::core::ViewMut<T, Brand, Extent>&\\) \\[with T = crucible::topology::EdgeId.*\\].: a ViewMut is the one writer of its run: a copy would be a second writer"
     "initializing argument 2 of .constexpr std::size_t crucible::topology::TopologyGraph::edges_incident_on\\(crucible::topology::NodeId, foundation::core::ViewMut<crucible::topology::EdgeId, Brand, Extent>\\) const")
+crucible_neg_compile_test(neg_topology_graph_body_returns_view
+    "use of deleted function .void crucible::topology::DiscoverySnapshot<MaxNodes, MaxEdges>::with_graph\\(const Ctx&, Body&&\\) const"
+    "the result of a body of with_graph leaves the frame of the graph, so it holds no view and no reference")
+crucible_neg_compile_test(neg_topology_graph_body_stores_view
+    "use of deleted function .void crucible::topology::DiscoverySnapshot<MaxNodes, MaxEdges>::with_graph\\(const Ctx&, Body&&\\) const"
+    "a body of a frame door stores no borrow outside the frame")
 
 # ─── topology::Discovery ──────────────────────────────────────────────
 #

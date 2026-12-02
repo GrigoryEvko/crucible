@@ -1,22 +1,20 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// The topology graph is built once, at initialisation, and every later
-// reader holds it as `TopologyGraph const&`.  A test context carries no
-// Init row, so it cannot mint the graph: a mock that built one for a
-// contrived scenario would otherwise produce the fleet's canonical
-// topology from a test thread.
+// The graph of a snapshot is read at initialisation.  A test context carries
+// no Init row, so it cannot open the frame door of the graph: a mock that read
+// the graph for a contrived scenario would otherwise read the fleet's topology
+// from a test thread.
 
-#include <crucible/topology/TopologyGraph.h>
+#include <crucible/topology/Discovery.h>
+
+#include <fixy/Ctx.h>
 
 namespace topology = crucible::topology;
-namespace cog = crucible::cog;
 
-inline constexpr ::fixy::View<cog::CogIdentity const> kNoNodes{};
-inline constexpr ::fixy::View<topology::TopologyEdge const> kNoEdges{};
-
-[[maybe_unused]] static auto try_mint_with_test_ctx() {
-    ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    return topology::mint_topology_graph(ctx, kNoNodes, kNoEdges);
+int main() {
+    ::fixy::ColdInitCtx const init{::foundation::effects::testing::init()};
+    auto const snapshot = topology::mint_discovery_snapshot<1, 1>(init);
+    ::fixy::TestRunnerCtx const ctx{::foundation::effects::testing::test()};
+    return static_cast<int>(
+        snapshot.with_graph(ctx, [](topology::TopologyGraph const& graph) noexcept { return graph.node_count(); }));
 }
-
-int main() { return 0; }

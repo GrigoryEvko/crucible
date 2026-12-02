@@ -237,9 +237,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "vendor and model are vendor texts with no stated storage, and parent, children and the two neighbor "
               "lists are views into a snapshot that the class does not name.  Open work: product holders: state the "
               "storage of the texts and views of a cog identity and of a topology graph."},
-    RosterRow{"crucible::topology::TopologyGraph", forms_of(open),
-              "The views of its identities and edges borrow storage of an owner outside.  Open work: product "
-              "holders: state the storage of the texts and views of a cog identity and of a topology graph."},
     RosterRow{"crucible::forge::ir001::PeerSetRef", forms_of(open),
               "A View of peer identities in an attribute of IR001.  Open work: the review of the IR design by the "
               "owner."},
@@ -266,6 +263,9 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::CompiledScope", forms_of(frame_value),
               "The scope of the compiled mode of one context for one body.  It does not copy or move, and the "
               "result of the body holds no borrow."},
+    RosterRow{"crucible::topology::TopologyGraph", forms_of(frame_value),
+              "with_graph of a discovery snapshot makes the graph as a local for one body, over the tables of the "
+              "snapshot.  The graph does not copy or move, and the result of the body holds no borrow."},
 
     // Call values.
     RosterRow{"crucible::TensorSizes", forms_of(call_value), "A view of the size lanes of a shape, for one read."},
