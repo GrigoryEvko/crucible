@@ -64,6 +64,10 @@
 # producer root by reference takes the claim of a drain from it and gives back the
 # new set of lane tokens, which names the channel and no part of the lease, so the
 # deposit of the lease ends no borrow of the set.
+# In the unit closure_results a closure captures the array by reference, and its
+# result stays valid: a View read before the assignment of the array, a size, a View
+# after a move of the array into a local that lives on, and a View of a text whose
+# class the array does not hold.
 
 compile live src/live.cpp
 flag live -freflection
@@ -160,3 +164,7 @@ exit named_part_moves pass
 compile captures src/captures.cpp
 flag captures -freflection
 exit captures pass
+
+compile closure_results src/closure_results.cpp
+flag closure_results -freflection
+exit closure_results pass

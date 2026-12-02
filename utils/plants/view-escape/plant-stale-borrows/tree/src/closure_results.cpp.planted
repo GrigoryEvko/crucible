@@ -1,0 +1,81 @@
+// A closure that captures an owner by reference gives a View of the owner, so the
+// result of its call names the storage of the owner.  A change of the owner ends
+// the View, and a later read is a finding: a call at once (31), a named closure
+// (39), a default capture (46), an init capture of a reference (53), a helper that
+// takes the closure by value (60) and by a reference (68), and a move of the owner
+// into a scope that ends (78).
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+template <class Body>
+auto call_by_value(Body body) noexcept {
+    return body();
+}
+
+template <class Body>
+auto call_by_reference(Body& body) noexcept {
+    return body();
+}
+
+unsigned long at_once() noexcept {
+    Items items{};
+    auto view = [&items]() noexcept { return items.view(); }();
+    items = Items{};
+    return view.size();
+}
+
+unsigned long named() noexcept {
+    Items items{};
+    auto look = [&items]() noexcept { return items.view(); };
+    auto view = look();
+    items = Items{};
+    return view.size();
+}
+
+unsigned long default_capture() noexcept {
+    Items items{};
+    auto view = [&]() noexcept { return items.view(); }();
+    items = Items{};
+    return view.size();
+}
+
+unsigned long init_capture() noexcept {
+    Items items{};
+    auto view = [&ref = items]() noexcept { return ref.view(); }();
+    items = Items{};
+    return view.size();
+}
+
+unsigned long helper_by_value() noexcept {
+    Items items{};
+    auto view = call_by_value([&items]() noexcept { return items.view(); });
+    items = Items{};
+    return view.size();
+}
+
+unsigned long helper_by_reference() noexcept {
+    Items items{};
+    auto look = [&items]() noexcept { return items.view(); };
+    auto view = call_by_reference(look);
+    items = Items{};
+    return view.size();
+}
+
+unsigned long moved_away() noexcept {
+    Items items{};
+    auto view = [&items]() noexcept { return items.view(); }();
+    {
+        Items taken = std::move(items);
+        static_cast<void>(taken.size());
+    }
+    return view.size();
+}
+
+}  // namespace planted

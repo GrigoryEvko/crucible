@@ -1,0 +1,49 @@
+// A closure that captures an owner by reference gives a result that a change of
+// the owner leaves valid: a View read before the assignment, a size, a View
+// after a move of the owner into a local that lives on (the block stays), and a
+// View of a text whose class the captured array does not hold.
+#include <foundation/core/Array.h>
+#include <foundation/core/Text.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+unsigned long read_before_the_assignment() noexcept {
+    Items items{};
+    auto view = [&items]() noexcept { return items.view(); }();
+    unsigned long const count = view.size();
+    items = Items{};
+    return count + items.size();
+}
+
+unsigned long size_result() noexcept {
+    Items items{};
+    auto const count = [&items]() noexcept { return items.size(); }();
+    items = Items{};
+    return count + items.size();
+}
+
+unsigned long move_into_a_live_local() noexcept {
+    Items items{};
+    auto view = [&items]() noexcept { return items.view(); }();
+    Items moved = std::move(items);
+    return view.size() + moved.size();
+}
+
+unsigned long view_of_a_different_class() noexcept {
+    Items items{};
+    fc::FixedText<8> text{};
+    auto view = [&items, &text]() noexcept {
+        static_cast<void>(items.size());
+        return text.view();
+    }();
+    items = Items{};
+    return view.size();
+}
+
+}  // namespace planted

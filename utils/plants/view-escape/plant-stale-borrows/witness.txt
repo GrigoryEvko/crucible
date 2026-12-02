@@ -165,6 +165,13 @@
 # read of a View of the elements after the call is stale: a Ref by value (24), a Ref
 # by a forwarding reference (36), and a write through operator-> of a Ref of a holder
 # (45).
+#
+# In the unit closure_results a closure captures the array by reference and gives a
+# View of it, so the result of the call names the storage of the array, and a read
+# after a change of the array is stale: a call at once (31), a named closure (39), a
+# default capture (46), an init capture of a reference (53), a helper that takes the
+# closure by value (60) and by a reference (68), and a move of the array into a scope
+# that ends (78).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -636,3 +643,21 @@ finding ref_changes view-escape stale-borrow src/ref_changes.cpp:45:12 | borrow 
 error ref_changes src/ref_changes.cpp:24 | this use reads a borrow of items in view after a call of planted::reset_by_value with items
 error ref_changes src/ref_changes.cpp:36 | this use reads a borrow of items in view after a call of planted::reset_through with items
 error ref_changes src/ref_changes.cpp:45 | this use reads a borrow of holder.items in view after a call of planted::reset_a_member with holder
+
+compile closure_results src/closure_results.cpp
+flag closure_results -freflection
+exit closure_results fail
+finding closure_results view-escape stale-borrow src/closure_results.cpp:31:12 | borrow of items in view after an assignment of items
+finding closure_results view-escape stale-borrow src/closure_results.cpp:39:12 | borrow of items in view after an assignment of items
+finding closure_results view-escape stale-borrow src/closure_results.cpp:46:12 | borrow of items in view after an assignment of items
+finding closure_results view-escape stale-borrow src/closure_results.cpp:53:12 | borrow of items in view after an assignment of items
+finding closure_results view-escape stale-borrow src/closure_results.cpp:60:12 | borrow of items in view after an assignment of items
+finding closure_results view-escape stale-borrow src/closure_results.cpp:68:12 | borrow of items in view after an assignment of items
+finding closure_results view-escape stale-borrow src/closure_results.cpp:78:12 | borrow of items in view after the end of the scope of taken
+error closure_results src/closure_results.cpp:31 | this use reads a borrow of items in view after an assignment of items
+error closure_results src/closure_results.cpp:39 | this use reads a borrow of items in view after an assignment of items
+error closure_results src/closure_results.cpp:46 | this use reads a borrow of items in view after an assignment of items
+error closure_results src/closure_results.cpp:53 | this use reads a borrow of items in view after an assignment of items
+error closure_results src/closure_results.cpp:60 | this use reads a borrow of items in view after an assignment of items
+error closure_results src/closure_results.cpp:68 | this use reads a borrow of items in view after an assignment of items
+error closure_results src/closure_results.cpp:78 | this use reads a borrow of items in view after the end of the scope of taken

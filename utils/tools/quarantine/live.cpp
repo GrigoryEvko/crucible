@@ -16,7 +16,9 @@
 //     class of its parameter lends by its own class, because a mixin can cast
 //     *this to the derived class, and an empty base class reaches nothing.  A
 //     closure holds a loan of each object that it captures by reference, and the
-//     loans of each captured value.
+//     loans of each captured value.  The result of a call of a closure takes a
+//     loan of a captured object by the route of the result into that object, as
+//     a call that takes the object by a reference gives (add_capture_loans).
 //
 // Places
 //     A place is a root and a path.  The root is a local, a parameter or the slot
@@ -249,7 +251,9 @@
 //     because only the end of the unit knows whether the callee stores.  A
 //     closure with a declared
 //     result that holds a borrow gives its result the loans of its captures, and a
-//     generic closure gives none.  A call that consumes an owner beside a plain
+//     generic closure gives none.  A closure that captures two owners of one class
+//     by reference gives its result a loan of each one, as a call with two
+//     arguments of that class does (fail closed).  A call that consumes an owner beside a plain
 //     argument that borrows it ends the borrow when its body ends the owner, or
 //     when its body moves or lends the owner and a closure of a body captures the
 //     parameter of the borrow (the ends beside a borrow).  A capture names the
@@ -1774,8 +1778,16 @@ private:
         }
         if (!is_indirect_type(parameter)) {
             tree type = parameter != NULL_TREE ? parameter : TREE_TYPE(argument);
-            return borrow_route(result, type).reach != Reach::none ? loans_of_value(value_of_argument(argument))
-                                                                   : std::vector<int>{};
+            if (borrow_route(result, type).reach == Reach::none) {
+                return {};
+            }
+            std::vector<int> found;
+            for (int source : loans_of_value(value_of_argument(argument))) {
+                if (!add_capture_loans(source, result, found)) {
+                    add_index(found, source);
+                }
+            }
+            return found;
         }
         tree held = object_class_at(argument, TREE_TYPE(parameter));
         const BorrowRoute& route = borrow_route(result, held);
@@ -1810,27 +1822,10 @@ private:
             found.push_back(add_loan(std::move(loan)));
         }
         for (int source : loans_at(argument)) {
-            Loan derived = loans_[source];
-            // A closure that captures an object by reference lends the result
-            // that object only on the route of the result into the object.  A
-            // result that reaches only through the pointers of the captured
-            // object, as a set of tokens of a channel that a lease names,
-            // holds the loans of that object and no loan of it.
-            if (!is_into && derived.source == LoanSource::capture && derived.place != kNoPlace) {
-                tree const captured = places_.type(derived.place);
-                Reach const inner = captured != NULL_TREE && !is_indirect_type(captured)
-                                      ? borrow_route(result, captured).reach
-                                      : Reach::into;
-                if (inner == Reach::through) {
-                    for (int held : loans_of_place(derived.place)) {
-                        add_index(found, add_derived_loan(loans_[held], held));
-                    }
-                    continue;
-                }
-                if (inner == Reach::none) {
-                    continue;
-                }
+            if (!is_into && add_capture_loans(source, result, found)) {
+                continue;
             }
+            Loan derived = loans_[source];
             if (is_into) {
                 add_types(derived.route, copy.route);
                 derived.is_erased = copy.is_erased;
@@ -1842,6 +1837,45 @@ private:
             add_index(found, add_derived_loan(std::move(derived), source));
         }
         return found;
+    }
+
+    // A closure that captures an object by reference lends the result of a call
+    // the captured object only on the route of the result into that object.  A
+    // result that reaches only through the pointers of the captured object, as a
+    // set of tokens of a channel that a lease names, holds the loans of that object
+    // and no loan of it.  A result that reaches into the captured object holds a
+    // loan of it with that route, as an argument by a reference gives, so an end, a
+    // move or an assignment of the object ends the loan.  Adds the loans of the
+    // loan SOURCE to FOUND, and returns false when SOURCE is no capture of an object
+    // of a known class.
+    bool add_capture_loans(int source, tree result, std::vector<int>& found) {
+        Loan const known = loans_[source];
+        if (known.source != LoanSource::capture || known.place == kNoPlace) {
+            return false;
+        }
+        tree const captured = places_.type(known.place);
+        if (captured == NULL_TREE || is_indirect_type(captured)) {
+            return false;
+        }
+        BorrowRoute const inner = borrow_route(result, captured);
+        if (inner.reach == Reach::through) {
+            for (int held : loans_of_place(known.place)) {
+                add_index(found, add_derived_loan(loans_[held], held));
+            }
+        } else if (inner.reach == Reach::into) {
+            Loan made = known;
+            made.source = LoanSource::call;
+            made.closure = 0;
+            made.field = 0;
+            made.is_erased = inner.is_erased;
+            add_types(made.route, inner.route);
+            made.direct = inner.direct;
+            made.targets = inner.targets;
+            made.types = types_named_by(result);
+            made.is_class_borrow = CLASS_TYPE_P(result);
+            add_index(found, add_derived_loan(std::move(made), source));
+        }
+        return true;
     }
 
     // ── The stores ──
