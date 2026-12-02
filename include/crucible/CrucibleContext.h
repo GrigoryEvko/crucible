@@ -1375,10 +1375,8 @@ template <class Body>
     requires CompiledBody<Body, CrucibleContext::key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
 CRUCIBLE_INLINE CompiledAnswer<Body> CrucibleContext::with_compiled(Body&& body) & noexcept {
     using Answer = CompiledAnswer<Body>;
-    if (plan_.is_none()) [[unlikely]]
-        return Answer{::fixy::none};
-    CompiledScope scope{*this, ::fixy::erase_brand(::fixy::mint_view<ctx_mode::Compiled>(*this)),
-                        ::fixy::Option<DagRef<MemoryPlan const>>{plan_}.expect("the test above found the plan")};
+    CRUCIBLE_LET_ELSE(plan, ::fixy::Option<DagRef<MemoryPlan const>>{plan_}, Answer{::fixy::none});
+    CompiledScope scope{*this, ::fixy::erase_brand(::fixy::mint_view<ctx_mode::Compiled>(*this)), plan};
     if constexpr (std::is_void_v<std::invoke_result_t<Body&&, CompiledScope&>>) {
         static_cast<Body&&>(body)(scope);
         return Answer::some(::fixy::Unit{});

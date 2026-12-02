@@ -325,24 +325,28 @@ public:
         ::fixy::Option<ReplayStep> replayed = replay_.with_compiled(
             [schema_hash, shape_hash, &op, &bound = bound_scalars_] [[gnu::always_inline]] (
                 CompiledScope & scope) noexcept { return replay_op_(scope, schema_hash, shape_hash, op, bound); });
-        if (replayed.is_some()) [[likely]] {
-            const ReplayStep step = std::move(replayed).expect("the test above found the step of the scope");
-            if (step.status() == ReplayStatus::DIVERGED) [[unlikely]]
-                return handle_divergence_(fg, op);
-            return compiled_result_(step);
-        }
+        return std::move(replayed).match(
+            [this, &fg, &op] [[gnu::always_inline]] (ReplayStep step) -> DispatchResult {
+                if (step.status() == ReplayStatus::DIVERGED) [[unlikely]]
+                    return handle_divergence_(fg, op);
+                return compiled_result_(step);
+            },
+            [this, &fg, &op, scope_hash, callsite_hash, depth] [[gnu::always_inline]] () -> DispatchResult {
+                // The acquire load pairs with the release store on the
+                // background thread, so every byte of the region it wrote
+                // before that store is visible here.  A relaxed load could
+                // miss the store for one op and record it instead of
+                // aligning, which costs an extra op before alignment
+                // completes.
+                if (pending_region_.load_acquire().is_some() || pending_activation_.is_held()) [[unlikely]]
+                    return dispatch_transition_(fg, op, scope_hash, callsite_hash, depth);
 
-        // The acquire load pairs with the release store on the background
-        // thread, so every byte of the region it wrote before that store is
-        // visible here.  A relaxed load could miss the store for one op and
-        // record it instead of aligning, which costs an extra op before
-        // alignment completes.
-        if (pending_region_.load_acquire().is_some() || pending_activation_.is_held()) [[unlikely]]
-            return dispatch_transition_(fg, op, scope_hash, callsite_hash, depth);
-
-        (void)record_proven_(fg, op, scope_hash, callsite_hash, depth);
-        return {
-            .action = DispatchResult::Action::RECORD, .status = ReplayStatus::MATCH, .pad = {}, .op_index = OpIndex{}};
+                (void)record_proven_(fg, op, scope_hash, callsite_hash, depth);
+                return {.action = DispatchResult::Action::RECORD,
+                        .status = ReplayStatus::MATCH,
+                        .pad = {},
+                        .op_index = OpIndex{}};
+            });
     }
 
     // Both leaves of dispatch_op are memory-only: a ring append on one
