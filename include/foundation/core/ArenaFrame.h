@@ -22,6 +22,17 @@
 //                                   one compare
 //   branded.element(index)          the element at an index of the scope, as
 //                                   a holder of a store: no compare
+//   mint_partition_plan<Shapes...>(scope, count_of, alloc, scratch)
+//                                   the counts that count_of gives for each
+//                                   index of a branded scope, with the start
+//                                   and the total of each PartShape, in one
+//                                   pass, as an Option of a PartitionPlan
+//   mint_frame_partition<RunShapes<...>>(plan, runs...)
+//                                   the runs cut by the plan, each by one
+//                                   shape, as an Option of a FramePartition:
+//                                   one compare for each run
+//   partition.parts(index)          the parts of an index of the scope in each
+//                                   run, as runs of the frame: no compare
 //   frame.store(holder, &H::slot, value)
 //                                   fills a FrameLink or a FrameRunSlot of the
 //                                   holder with a value of the same frame
@@ -66,8 +77,9 @@
 //   (CRUCIBLE_SCOPE_BRAND of foundation/Brand.h), and no caller names it.  The
 //   rule brand-escape keeps a value that names the brand in its frame: no
 //   result of a body, no member and no object of static storage holds one.  So
-//   no class holds a FrameRef, a FrameRun or a FrameElement, and no object of
-//   an arena holds one either.  weaken() gives the family form of
+//   a class holds a FrameRef, a FrameRun or a FrameElement only when its
+//   template arguments give the brand, as FramePartition does, and no object
+//   of an arena holds one.  weaken() gives the family form of
 //   a FrameRef or a FrameRun for a read or for a result, and no door gives the
 //   brand back.  Two frames on one arena are two proofs of the same fact, so a
 //   frame in a frame on one arena is sound.  A call site that runs two times,
@@ -458,6 +470,342 @@ private:
 
     BrandedView<T, Brand> elements_;
 };
+
+// The positions of the counts of an index that cut one run of a partition, in
+// order: the shape of the parts of the run.  A shape <1, 2> cuts the part of
+// the count at position 1 and then the part of the count at position 2 from
+// the run, for each index.
+template <std::size_t... Positions>
+    requires(sizeof...(Positions) > 0)
+struct PartShape final {};
+
+// The shape of each run of a frame partition, as its position among the
+// shapes of the plan, in the order of the runs.
+template <std::size_t... ShapeOfRun>
+    requires(sizeof...(ShapeOfRun) > 0)
+struct RunShapes final {};
+
+namespace detail {
+
+// The count of the counts of each index that the counter of a plan gives
+// (PartitionPlan below): one for an ElementCount, and the count of the
+// elements of a Record of more than one ElementCount.  Each other type gives
+// zero, which no plan takes.
+template <class Counts>
+inline constexpr std::size_t count_width_v_ = 0;
+template <>
+inline constexpr std::size_t count_width_v_<ElementCount> = 1;
+template <class... Counts>
+    requires(sizeof...(Counts) > 1 && (std::same_as<Counts, ElementCount> && ...))
+inline constexpr std::size_t count_width_v_<Record<Counts...>> = sizeof...(Counts);
+
+// The count of the counts of each index that the counter CountOf gives for an
+// index of the scope Scope.
+template <class CountOf, class Scope>
+inline constexpr std::size_t count_width_of_ =
+    count_width_v_<std::remove_cvref_t<std::invoke_result_t<CountOf const&, BrandedIndex<Scope>>>>;
+
+// True when Shape is a PartShape whose positions are each below Width.
+template <class Shape, std::size_t Width>
+inline constexpr bool is_shape_within_ = false;
+template <std::size_t... Positions, std::size_t Width>
+inline constexpr bool is_shape_within_<PartShape<Positions...>, Width> = ((Positions < Width) && ...);
+
+// True when the runs of RunShapes are Runs runs, and each names a shape of
+// the Shapes shapes of a plan.
+template <class Shapes, std::size_t ShapeCount, std::size_t Runs>
+inline constexpr bool fits_shapes_ = false;
+template <std::size_t... ShapeOfRun, std::size_t ShapeCount, std::size_t Runs>
+inline constexpr bool fits_shapes_<RunShapes<ShapeOfRun...>, ShapeCount, Runs> =
+    sizeof...(ShapeOfRun) == Runs && ((ShapeOfRun < ShapeCount) && ...);
+
+// The count of the parts of a shape.
+template <class Shape>
+inline constexpr std::size_t shape_parts_v_ = 0;
+template <std::size_t... Positions>
+inline constexpr std::size_t shape_parts_v_<PartShape<Positions...>> = sizeof...(Positions);
+
+}  // namespace detail
+
+// The arguments of mint_partition_plan: a counter that gives, with no throw,
+// the counts of each index of the scope Scope as one ElementCount or as a
+// Record of more than one ElementCount, and that passes the gates of a body
+// (FrameGates of foundation/core/DoorGates.h), because the mint calls it for
+// each index; one shape or more, each of the positions of those counts; the
+// allocation capability; and a scratch arena whose array holds the plan.
+template <class CountOf, class Scope, class Marker, class Scratch, class... Shapes>
+concept CanMintPartitionPlan =
+    ::foundation::brand::IsBrand<Scope> && std::is_nothrow_invocable_v<CountOf const&, BrandedIndex<Scope>>
+    && (detail::count_width_of_<CountOf, Scope> > 0) && (sizeof...(Shapes) > 0)
+    && (detail::is_shape_within_<Shapes, detail::count_width_of_<CountOf, Scope>> && ...)
+    && FrameGates<CountOf> && AllocationCapability<Marker>
+    && requires(Scratch& scratch, Marker allocation) { scratch.array(allocation, std::size_t{1}, std::size_t{0}); };
+
+template <::foundation::brand::IsBrand Scope, std::size_t Width, class... Shapes>
+    requires(Width > 0 && sizeof...(Shapes) > 0 && (detail::is_shape_within_<Shapes, Width> && ...))
+class PartitionPlan;
+
+namespace detail {
+
+// The count of the shapes of a PartitionPlan, and zero for each other type.
+template <class Plan>
+inline constexpr std::size_t plan_shape_count_ = 0;
+template <class Scope, std::size_t Width, class... Shapes>
+inline constexpr std::size_t plan_shape_count_<PartitionPlan<Scope, Width, Shapes...>> = sizeof...(Shapes);
+
+}  // namespace detail
+
+// The arguments of mint_frame_partition: a PartitionPlan, the shape of each
+// run as a RunShapes that names one shape of the plan for each run, and the
+// count of the runs.
+template <class Plan, class Shapes, std::size_t Runs>
+concept CanMintFramePartition =
+    (detail::plan_shape_count_<Plan> > 0) && detail::fits_shapes_<Shapes, detail::plan_shape_count_<Plan>, Runs>;
+
+template <class Family, class Fresh, class Plan, class Shapes, class... Ts>
+class FramePartition;
+
+// The two mints of a partition (the definitions below).  The classes name
+// them as friends, so these declarations stand before the classes.
+template <class... Shapes, class U, ::foundation::brand::IsBrand Scope, class CountOf, class Marker, class Scratch>
+    requires CanMintPartitionPlan<CountOf, Scope, Marker, Scratch, Shapes...>
+[[nodiscard]] Option<PartitionPlan<Scope, detail::count_width_of_<CountOf, Scope>, Shapes...>>
+mint_partition_plan(BrandedView<U, Scope> const& scope, CountOf const& count_of, Marker allocation,
+                    Scratch& scratch CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+template <class Shapes, class Plan, ViewElement... Ts, ::foundation::brand::IsBrand Family,
+          ::foundation::brand::IsBrand Fresh>
+    requires CanMintFramePartition<Plan, Shapes, sizeof...(Ts)>
+[[nodiscard]] Option<FramePartition<Family, Fresh, Plan, Shapes, Ts...>>
+mint_frame_partition(Plan const& plan, FrameRun<Ts, Family, Fresh>... runs) noexcept;
+
+// The plan of a partition: the counts of each index of a branded scope, kept
+// one time, and for each shape the start of the parts of each index and the
+// total of the counts of the shape.  mint_partition_plan writes it in one pass
+// over the scope, in a run of a scratch arena: for each index, Width counts
+// and then one start for each shape.  The sums saturate, so a total that
+// passes the largest std::size_t stays there, and it is never the count of a
+// run.  The plan names the brand of the scope, so it stays in the scope, and
+// it reads its words while the scratch arena lives (CRUCIBLE_LIFETIMEBOUND of
+// the mint).  A plan copies, and each copy reads the same words.
+template <::foundation::brand::IsBrand Scope, std::size_t Width, class... Shapes>
+    requires(Width > 0 && sizeof...(Shapes) > 0 && (detail::is_shape_within_<Shapes, Width> && ...))
+class PartitionPlan final {
+public:
+    // The words of one index: Width counts, then one start for each shape.
+    static constexpr std::size_t row_words = Width + sizeof...(Shapes);
+
+private:
+    template <class... OtherShapes, class U, ::foundation::brand::IsBrand OtherScope, class CountOf, class Marker,
+              class Scratch>
+        requires CanMintPartitionPlan<CountOf, OtherScope, Marker, Scratch, OtherShapes...>
+    friend Option<PartitionPlan<OtherScope, detail::count_width_of_<CountOf, OtherScope>, OtherShapes...>>
+    mint_partition_plan(BrandedView<U, OtherScope> const& scope, CountOf const& count_of, Marker allocation,
+                        Scratch& scratch) noexcept;
+    template <class RunShapeList, class Plan, ViewElement... Ts, ::foundation::brand::IsBrand Family,
+              ::foundation::brand::IsBrand Fresh>
+        requires CanMintFramePartition<Plan, RunShapeList, sizeof...(Ts)>
+    friend Option<FramePartition<Family, Fresh, Plan, RunShapeList, Ts...>>
+    mint_frame_partition(Plan const& plan, FrameRun<Ts, Family, Fresh>... runs) noexcept;
+
+    constexpr PartitionPlan(View<std::size_t const> rows, FixedArray<std::size_t, sizeof...(Shapes)> totals) noexcept
+        : rows_{rows}, totals_{totals} {}
+
+    View<std::size_t const> rows_;
+    FixedArray<std::size_t, sizeof...(Shapes)> totals_;
+};
+
+// A partition of runs of a frame: the parts of each index of a branded scope
+// in each run, by the plan of the scope.  Each run takes the parts of one
+// shape of the plan (Shapes), in the order of the indexes, and the parts of
+// one index in the order of the shape.  mint_frame_partition checks one time
+// that each run holds the total of its shape.  So each part is a window of its
+// run with no Option and no check.  The partition names the brand of the frame
+// and of the scope, so it stays in the two of them.
+//
+// Cost: parts(index) reads the counts and the starts of one index, one load
+// each, for each run at one time.  So two runs that take one count get parts
+// of one size, and a check that compares those sizes folds.  The window of a
+// part has no compare in Release.
+template <::foundation::brand::IsBrand Family, ::foundation::brand::IsBrand Fresh, ::foundation::brand::IsBrand Scope,
+          std::size_t Width, class... Shapes, std::size_t... ShapeOfRun, ViewElement... Ts>
+class FramePartition<Family, Fresh, PartitionPlan<Scope, Width, Shapes...>, RunShapes<ShapeOfRun...>, Ts...> final {
+    using Plan = PartitionPlan<Scope, Width, Shapes...>;
+
+    // The shape of the run at Run.
+    template <std::size_t Run>
+    using shape_of_run_ = ::foundation::reflect::pack_at_t<
+        ::foundation::reflect::pack_at_t<
+            Run, ::foundation::reflect::Pack<std::integral_constant<std::size_t, ShapeOfRun>...>>::value,
+        ::foundation::reflect::Pack<Shapes...>>;
+
+public:
+    // The parts of one index: for each run, the runs of its shape.
+    using Parts =
+        Record<SplitParts<FrameRun<Ts, Family, Fresh>, detail::shape_parts_v_<::foundation::reflect::pack_at_t<
+                                                           ShapeOfRun, ::foundation::reflect::Pack<Shapes...>>>>...>;
+
+    // The parts of the index in each run, in the order of the runs.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Parts parts(BrandedIndex<Scope> index) & noexcept {
+        std::size_t const* const row = first_of_(detail::BaseLayerRead{}, rows_) + index.raw() * Plan::row_words;
+        return parts_of_(row, std::index_sequence_for<Ts...>{});
+    }
+
+private:
+    template <class RunShapeList, class OtherPlan, ViewElement... Us, ::foundation::brand::IsBrand OtherFamily,
+              ::foundation::brand::IsBrand OtherFresh>
+        requires CanMintFramePartition<OtherPlan, RunShapeList, sizeof...(Us)>
+    friend Option<FramePartition<OtherFamily, OtherFresh, OtherPlan, RunShapeList, Us...>>
+    mint_frame_partition(OtherPlan const& plan, FrameRun<Us, OtherFamily, OtherFresh>... runs) noexcept;
+
+    constexpr FramePartition(View<std::size_t const> rows, Record<FrameRun<Ts, Family, Fresh>...> runs) noexcept
+        : rows_{rows}, runs_{runs} {}
+
+    // The point that the mint proves unreachable: a window of a part that
+    // does not fit in its run.
+    template <class Run>
+    [[noreturn]] static Run unproven_part_() noexcept {
+        assume_unreachable();
+    }
+
+    // The window of count elements of run from offset, and offset past it.
+    // The plan wrote starts that do not decrease and counts whose sums are
+    // the starts of the next index, and the mint checked that the total of the
+    // shape is the count of the run.  So the window fits, and its none arm is
+    // the point that the mint proves unreachable: the optimizer removes the
+    // compare of the window.
+    template <class Element>
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr FrameRun<Element, Family, Fresh>
+    take_part_(FrameRun<Element, Family, Fresh>& run, std::size_t& offset, std::size_t count) noexcept {
+        std::size_t const start = offset;
+        offset = start + count;
+        CRUCIBLE_LET_ELSE(part, run.window(RunStart{ElementCount{start}}, ElementCount{count}),
+                          unproven_part_<FrameRun<Element, Family, Fresh>>());
+        return part;
+    }
+
+    // The parts of the run at Run for the row of one index, by the positions
+    // of its shape.  The braces take the parts in their order.
+    template <std::size_t Run, std::size_t... Positions>
+    [[nodiscard]] CRUCIBLE_INLINE constexpr auto run_parts_(std::size_t const* row,
+                                                            PartShape<Positions...> /*shape*/) noexcept {
+        using Element = ::foundation::reflect::pack_at_t<Run, ::foundation::reflect::Pack<Ts...>>;
+        constexpr std::size_t shape = ::foundation::reflect::pack_at_t<
+            Run, ::foundation::reflect::Pack<std::integral_constant<std::size_t, ShapeOfRun>...>>::value;
+        std::size_t offset = row[Width + shape];
+        FrameRun<Element, Family, Fresh>& run = runs_.at(index<Run>());
+        return SplitParts<FrameRun<Element, Family, Fresh>, sizeof...(Positions)>{
+            take_part_(run, offset, row[Positions])...};
+    }
+
+    // The parts of each run for the row of one index.  A member with the
+    // order as its argument, and no lambda, so the door inlines into a build
+    // loop.
+    template <std::size_t... Runs>
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Parts parts_of_(std::size_t const* row,
+                                                            std::index_sequence<Runs...> /*order*/) noexcept {
+        return Parts{run_parts_<Runs>(row, shape_of_run_<Runs>{})...};
+    }
+
+    View<std::size_t const> rows_;
+    Record<FrameRun<Ts, Family, Fresh>...> runs_;
+};
+
+namespace detail {
+
+// The count at Position of the counts of one index.
+template <std::size_t Position>
+    requires(Position == 0)
+[[nodiscard]] CRUCIBLE_INLINE constexpr std::size_t count_at_(ElementCount count) noexcept {
+    return count.raw();
+}
+template <std::size_t Position, class... Counts>
+[[nodiscard]] CRUCIBLE_INLINE constexpr std::size_t count_at_(Record<Counts...> const& counts) noexcept {
+    return counts.at(index<Position>()).raw();
+}
+
+// The sum of the counts of a shape in the row of one index, which saturates.
+template <std::size_t... Positions>
+[[nodiscard]] CRUCIBLE_INLINE constexpr std::size_t shape_sum_(std::size_t const* row,
+                                                               PartShape<Positions...> /*shape*/) noexcept {
+    std::size_t sum = 0;
+    ((sum = saturating_add(sum, row[Positions])), ...);
+    return sum;
+}
+
+// True when each run holds the total of its shape: one compare for each run.
+template <std::size_t ShapeCount, std::size_t... ShapeOfRun, class... Runs>
+[[nodiscard]] constexpr bool plan_fits_runs_(FixedArray<std::size_t, ShapeCount> const& totals,
+                                             RunShapes<ShapeOfRun...> /*shapes*/, Runs const&... runs) noexcept {
+    return ((runs.size() == totals.at(index<ShapeOfRun>())) && ...);
+}
+
+// Writes the row of one index: the Width counts, and then for each shape its
+// total so far as the start of the index, and adds the sum of the counts of
+// the shape to its total.  Members with the order as their argument, and no
+// lambda, so the writer inlines into the pass of the mint.
+template <class... Shapes, class Counts, std::size_t... Positions, std::size_t... Starts>
+CRUCIBLE_INLINE constexpr void
+write_plan_row_(Counts const& counts, std::size_t* row, FixedArray<std::size_t, sizeof...(Shapes)>& totals,
+                std::index_sequence<Positions...> /*counts*/, std::index_sequence<Starts...> /*shapes*/) noexcept {
+    ((row[Positions] = count_at_<Positions>(counts)), ...);
+    constexpr std::size_t width = sizeof...(Positions);
+    ((row[width + Starts] = totals.at(index<Starts>()),
+      totals.set(index<Starts>(), saturating_add(totals.at(index<Starts>()), shape_sum_(row, Shapes{})))),
+     ...);
+}
+
+}  // namespace detail
+
+// The plan of the counts that count_of gives for each index of scope, with
+// the starts and the totals of each shape of Shapes, or no value when the
+// plan does not fit in a View.  The mint calls count_of one time for each
+// index, in the order of the indexes, so a pass that the caller makes over the
+// scope can be the body of count_of.  The explicit arguments are the shapes,
+// so no caller names the brand of the scope.  Complexity: one call of count_of
+// for each index, O((Width + shapes) * count).
+template <class... Shapes, class U, ::foundation::brand::IsBrand Scope, class CountOf, class Marker, class Scratch>
+    requires CanMintPartitionPlan<CountOf, Scope, Marker, Scratch, Shapes...>
+[[nodiscard]] Option<PartitionPlan<Scope, detail::count_width_of_<CountOf, Scope>, Shapes...>>
+mint_partition_plan(BrandedView<U, Scope> const& scope, CountOf const& count_of, Marker allocation,
+                    Scratch& scratch CRUCIBLE_LIFETIMEBOUND) noexcept {
+    constexpr std::size_t width = detail::count_width_of_<CountOf, Scope>;
+    using Plan = PartitionPlan<Scope, width, Shapes...>;
+    std::size_t const count = scope.size();
+    if (count > max_view_count(sizeof(std::size_t)) / Plan::row_words) return none;
+    auto rows_run = scratch.array(allocation, count * Plan::row_words, std::size_t{0});
+    View<std::size_t> const rows = rows_run.view();
+    std::size_t* row = first_of_(detail::BaseLayerRead{}, rows);
+    FixedArray<std::size_t, sizeof...(Shapes)> totals{};
+    for (BrandedIndex<Scope> const index : scope.indices()) {
+        detail::write_plan_row_<Shapes...>(count_of(index), row, totals, std::make_index_sequence<width>{},
+                                           std::index_sequence_for<Shapes...>{});
+        row += Plan::row_words;
+    }
+    return Option<Plan>::some(Plan{View<std::size_t const>{rows}, totals});
+}
+
+// A temporary scratch arena ends at the end of the statement, before the plan
+// reads its words.
+template <class... Shapes, class U, ::foundation::brand::IsBrand Scope, class CountOf, class Marker, class Scratch>
+    requires(!std::is_lvalue_reference_v<Scratch>)
+void mint_partition_plan(BrandedView<U, Scope> const& scope, CountOf const& count_of, Marker allocation,
+                         Scratch&& scratch) =
+    delete("the plan reads its words in the scratch arena: name the arena, so it outlives the plan");
+
+// The partition of the runs by the plan, each run with the shape that Shapes
+// names for it, or no value when a run does not hold the total of its shape:
+// one compare for each run.  The runs are runs of one frame.
+template <class Shapes, class Plan, ViewElement... Ts, ::foundation::brand::IsBrand Family,
+          ::foundation::brand::IsBrand Fresh>
+    requires CanMintFramePartition<Plan, Shapes, sizeof...(Ts)>
+[[nodiscard]] Option<FramePartition<Family, Fresh, Plan, Shapes, Ts...>>
+mint_frame_partition(Plan const& plan, FrameRun<Ts, Family, Fresh>... runs) noexcept {
+    using Partition = FramePartition<Family, Fresh, Plan, Shapes, Ts...>;
+    return detail::plan_fits_runs_(plan.totals_, Shapes{}, runs...)
+             ? Option<Partition>::some(Partition{plan.rows_, Record<FrameRun<Ts, Family, Fresh>...>{runs...}})
+             : Option<Partition>{};
+}
 
 // The runs that one frame sealed for a parcel (the parcel).  It names the
 // brand of its frame, so it stays in the body that made it.

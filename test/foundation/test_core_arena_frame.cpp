@@ -31,6 +31,9 @@ using Bytes = fc::Quantity<fc::unit::Byte, std::size_t>;
 // The family of the arenas of the tests.
 struct[[= ::foundation::brand::arena_family_brand{}]] TestFamily final {};
 
+// The family of the scratch arenas that hold the starts of a partition.
+struct[[= ::foundation::brand::arena_family_brand{}]] ScratchFamily final {};
+
 // An object with a link slot and a run slot of the family.
 struct Node {
     std::uint32_t value = 0;
@@ -403,6 +406,133 @@ void test_parallel_gives_the_holders_of_a_scope() {
     CRUCIBLE_FATAL_INVARIANT(total == 6);
 }
 
+// A plan of one shape cuts a run into the part of each index of a scope, in
+// the order of the indexes.  Each part holds the count of its index, an index
+// of no count gives an empty part, and a write through a part writes the run.
+// The mint of the plan calls the counter one time for each index, in order.
+void test_partition_gives_the_part_of_each_index() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    fc::BumpArena<TestFamily> arena = fc::mint_bump_arena<TestFamily>(block);
+    fc::BumpArena<ScratchFamily> scratch = fc::mint_bump_arena<ScratchFamily>(block);
+    fc::FixedArray<std::uint32_t, 3> const counts{2u, 0u, 3u};
+    std::uint32_t const total = fc::mint_branded_scope(counts.view(), [alloc, &arena, &scratch](auto scope) noexcept {
+        std::uint32_t calls = 0;
+        auto plan = fc::mint_partition_plan<fc::PartShape<0>>(
+                        scope,
+                        [scope, &calls](auto index) noexcept {
+                            calls = calls * 10 + static_cast<std::uint32_t>(index.raw()) + 1;
+                            return fc::ElementCount{scope.at(index)};
+                        },
+                        alloc, scratch)
+                        .expect("the plan of three indexes fits in a View");
+        CRUCIBLE_FATAL_INVARIANT(calls == 123);
+        return fc::with_arena_frame(arena, [alloc, scope, &plan](auto& frame) noexcept {
+            auto items =
+                frame.template build_array<std::uint32_t>(alloc, fc::ElementCount{5}, [](fc::RunStart at) noexcept {
+                    return static_cast<std::uint32_t>(at.value().raw());
+                });
+            auto partition =
+                fc::mint_frame_partition<fc::RunShapes<0>>(plan, items).expect("the run holds the total of its shape");
+            std::uint32_t sum = 0;
+            for (auto const index : scope.indices()) {
+                auto parts = partition.parts(index);
+                auto part = parts.at(fc::index<0>()).at(fc::index<0>());
+                CRUCIBLE_FATAL_INVARIANT(part.size() == scope.at(index));
+                for (std::uint32_t& item : part.view()) {
+                    item += 10;
+                    sum += item;
+                }
+            }
+            // The parts are the first two items and then the last three, so
+            // the first item of the last part is the item at position 2.
+            bool const is_last_part_at_two = scope.index(2).match(
+                [&partition](auto index) noexcept {
+                    auto parts = partition.parts(index);
+                    auto last = parts.at(fc::index<0>()).at(fc::index<0>());
+                    return last.view().first().is_some_and([](auto const& first) noexcept { return *first == 12; });
+                },
+                [] noexcept { return false; });
+            CRUCIBLE_FATAL_INVARIANT(is_last_part_at_two);
+            return sum;
+        });
+    });
+    CRUCIBLE_FATAL_INVARIANT(total == 0 + 1 + 2 + 3 + 4 + 5 * 10);
+}
+
+// A plan of two shapes cuts two runs: the first run takes the two counts of
+// each index in their order, as the inputs and the outputs of an op, and the
+// second run takes the first count only.  The parts of one count in the two
+// runs have one size.
+void test_partition_gives_the_parts_of_each_run() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    fc::BumpArena<TestFamily> arena = fc::mint_bump_arena<TestFamily>(block);
+    fc::BumpArena<ScratchFamily> scratch = fc::mint_bump_arena<ScratchFamily>(block);
+    fc::FixedArray<std::uint32_t, 3> const counts{2u, 0u, 3u};
+    bool const is_in_order = fc::mint_branded_scope(counts.view(), [alloc, &arena, &scratch](auto scope) noexcept {
+        auto plan = fc::mint_partition_plan<fc::PartShape<0, 1>, fc::PartShape<0>>(
+                        scope,
+                        [scope](auto index) noexcept {
+                            return fc::Record<fc::ElementCount, fc::ElementCount>{fc::ElementCount{scope.at(index)},
+                                                                                  fc::ElementCount{1}};
+                        },
+                        alloc, scratch)
+                        .expect("the plan of three indexes fits in a View");
+        return fc::with_arena_frame(arena, [alloc, scope, &plan](auto& frame) noexcept {
+            auto items =
+                frame.template build_array<std::uint32_t>(alloc, fc::ElementCount{8}, [](fc::RunStart at) noexcept {
+                    return static_cast<std::uint32_t>(at.value().raw());
+                });
+            auto marks = frame.array(alloc, std::size_t{5}, std::uint64_t{7});
+            auto partition = fc::mint_frame_partition<fc::RunShapes<0, 1>>(plan, items, marks)
+                                 .expect("each run holds the total of its shape");
+            std::uint32_t next = 0;
+            bool is_next = true;
+            for (auto const index : scope.indices()) {
+                auto parts = partition.parts(index);
+                auto& item_parts = parts.at(fc::index<0>());
+                auto first = item_parts.at(fc::index<0>());
+                auto second = item_parts.at(fc::index<1>());
+                auto mark = parts.at(fc::index<1>()).at(fc::index<0>());
+                is_next =
+                    is_next && first.size() == scope.at(index) && second.size() == 1 && mark.size() == first.size();
+                for (std::uint32_t const item : first.view()) {
+                    is_next = is_next && item == next++;
+                }
+                for (std::uint32_t const item : second.view()) {
+                    is_next = is_next && item == next++;
+                }
+            }
+            return is_next && next == 8;
+        });
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_in_order);
+}
+
+// The mint of a partition gives no partition when a run does not hold the
+// total of its shape: a run with an element past the parts, and a run too
+// short for them.
+void test_partition_refuses_counts_of_another_sum() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    fc::BumpArena<TestFamily> arena = fc::mint_bump_arena<TestFamily>(block);
+    fc::BumpArena<ScratchFamily> scratch = fc::mint_bump_arena<ScratchFamily>(block);
+    fc::FixedArray<std::uint32_t, 3> const counts{2u, 0u, 3u};
+    bool const is_refused = fc::mint_branded_scope(counts.view(), [alloc, &arena, &scratch](auto scope) noexcept {
+        auto const count_of = [scope](auto index) noexcept { return fc::ElementCount{scope.at(index)}; };
+        auto plan = fc::mint_partition_plan<fc::PartShape<0>>(scope, count_of, alloc, scratch)
+                        .expect("the plan of three indexes fits in a View");
+        return fc::with_arena_frame(arena, [alloc, &plan](auto& frame) noexcept {
+            auto longer = frame.array(alloc, std::size_t{6}, std::uint32_t{0});
+            auto shorter = frame.array(alloc, std::size_t{4}, std::uint32_t{0});
+            auto exact = frame.array(alloc, std::size_t{5}, std::uint32_t{0});
+            return fc::mint_frame_partition<fc::RunShapes<0>>(plan, longer).is_none()
+                && fc::mint_frame_partition<fc::RunShapes<0>>(plan, shorter).is_none()
+                && fc::mint_frame_partition<fc::RunShapes<0, 0>>(plan, exact, longer).is_none()
+                && fc::mint_frame_partition<fc::RunShapes<0>>(plan, exact).is_some();
+        });
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_refused);
+}
+
 }  // namespace
 
 int main() {
@@ -420,5 +550,8 @@ int main() {
     test_frame_on_a_box_gives_the_box_back();
     test_parcel_carries_its_runs_to_a_second_frame();
     test_parallel_gives_the_holders_of_a_scope();
+    test_partition_gives_the_part_of_each_index();
+    test_partition_gives_the_parts_of_each_run();
+    test_partition_refuses_counts_of_another_sum();
     return 0;
 }

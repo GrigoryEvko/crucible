@@ -1179,6 +1179,14 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::BrandedFrameRun,
      "a run of a frame of an arena with the brand of one branded scope: a borrow, as a View is, that lives in the "
      "frame and in the scope"},
+    {^^::foundation::core::FramePartition,
+     "runs of a frame of an arena cut into the parts of each index of one branded scope, and the words of the "
+     "plan of the parts: a borrow, as a View is, that lives in the frame and in the scope"},
+    {^^::foundation::core::PartitionPlan,
+     "the counts and the starts of the parts of each index of one branded scope, in a scratch arena: a borrow, as "
+     "a View is, that lives in the scope"},
+    {^^::foundation::core::PartShape, "the positions of the counts of a part shape: a tag type with no state"},
+    {^^::foundation::core::RunShapes, "the shape of each run of a partition: a tag type with no state"},
     {^^::foundation::core::ArenaSeal,
      "the runs that one frame of an arena sealed for a parcel: it lives in the body of the frame, and it is never a "
      "value in a kernel signature"},

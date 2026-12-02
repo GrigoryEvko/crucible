@@ -3806,6 +3806,24 @@ foreach(_arena_frame_fixture neg_core_arena_parcel_seal_of_other_frame neg_core_
     "required for the satisfaction of .ArenaParcelBody<Body, Family, Fresh>."
     "is_seal_of_<.*evaluated to .false.")
 endforeach()
+# A plan takes the counts of the indexes of its own scope, each an
+# ElementCount, so its parts are the parts of its indexes.
+foreach(_arena_frame_fixture neg_core_partition_plan_raw_count neg_core_partition_plan_other_scope)
+  foundation_neg_compile_test(${_arena_frame_fixture}
+    "no matching function for call to .mint_partition_plan"
+    "required for the satisfaction of .CanMintPartitionPlan<CountOf, Scope, Marker, Scratch, Shapes ...>.")
+endforeach()
+# The plan reads its words in the scratch arena, so a temporary arena binds to
+# the deleted twin of the mint.
+foundation_neg_compile_test(neg_core_partition_plan_temporary_scratch
+  "use of deleted function .*mint_partition_plan"
+  "the plan reads its words in the scratch arena: name the arena, so it outlives the plan")
+# A partition takes one shape of its plan for each run.
+foreach(_arena_frame_fixture neg_core_frame_partition_shape_past_plan neg_core_frame_partition_run_count)
+  foundation_neg_compile_test(${_arena_frame_fixture}
+    "no matching function for call to .mint_frame_partition"
+    "required for the satisfaction of .CanMintFramePartition<Plan, Shapes, sizeof... \\(Ts\\)>.")
+endforeach()
 foundation_neg_compile_test(neg_core_arena_parcel_outside_frame
   "foundation::core::ArenaParcel<Family, Ts>::ArenaParcel\\(.*. is private within this context"
   "neg_core_arena_parcel_outside_frame\\.cpp:[0-9]+:[0-9]+: error")
