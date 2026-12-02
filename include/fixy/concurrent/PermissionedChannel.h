@@ -1160,13 +1160,15 @@ public:
     // becomes empty (foundation/ChannelBinding.h).  The producer door reads
     // the channel of the token, and an empty token ends the process there, in
     // each build.  The rule use-after-move refuses a use of a moved local, and
-    // it does not see a move through a callee that takes the token by lvalue
-    // reference.  Such a second use would open a second producer of one lane,
-    // a race on the head of the lane.  The test is one compare for each open
-    // of a producer, and no push or pop pays it.  The binding refers to its
-    // channel, so the rule view-escape refuses a token that a function gives
-    // back from a frame that owns the channel, and a holder that keeps the
-    // token through a setter is a route that it does not see.  The token holds
+    // the kind moved-use of the rule view-escape refuses a use after a move
+    // through a callee that takes the token by lvalue reference, through a
+    // closure, or through a second name.  Such a second use would open a second
+    // producer of one lane, a race on the head of the lane.  The test is one
+    // compare for each open of a producer, and no push or pop pays it.  The
+    // binding refers to its channel, so the rule view-escape refuses a token
+    // that a function gives back from a frame that owns the channel, and a
+    // holder that keeps the token through a setter is a route that it does not
+    // see.  The token holds
     // a binding and no Option of a Ref: the niche walk of such an Option reads
     // the channel, which is not complete while the token is.
     class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
@@ -1833,11 +1835,12 @@ public:
     // A move empties the source: its binding of the channel becomes empty
     // (foundation/ChannelBinding.h), and each door of an emptied lease ends
     // the process in each build.  The rule use-after-move refuses a use of a
-    // moved local, and it does not see a move through a callee that takes the
-    // lease by lvalue reference.  The binding refers to its channel, so the
-    // rule view-escape refuses a lease that a function gives back from a
-    // frame that owns the channel.  A holder that keeps the lease through a
-    // setter is a route that it does not see.
+    // moved local, and the kind moved-use of the rule view-escape refuses a use
+    // after a move through a callee that takes the lease by lvalue reference,
+    // through a closure, or through a second name.  The binding refers to its
+    // channel, so the rule view-escape refuses a lease that a function gives
+    // back from a frame that owns the channel.  A holder that keeps the lease
+    // through a setter is a route that it does not see.
     class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
                        [[= ::foundation::transfer::not_shareable{}]] ProducerLease final {
         // The exclusive of the pool of the channel, out of the pool.
