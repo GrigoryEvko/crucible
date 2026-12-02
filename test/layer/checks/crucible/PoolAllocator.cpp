@@ -1,6 +1,7 @@
 // The compile-time checks of crucible/PoolAllocator.h.
 
 #include <crucible/PoolAllocator.h>
+#include <foundation/core/LendTable.h>
 
 namespace crucible {
 
@@ -11,5 +12,24 @@ static_assert(alignof(PoolAllocator) == 8);
 // A view must not outlive the scope it was minted in, so storing one in a
 // field would let it escape. This walks the struct, nested members included.
 static_assert(::fixy::no_scoped_view_field_check<PoolAllocator>());
+
+// The lend row of the pool (foundation/core/LendTable.h).  The pool gives the
+// View of its bytes and of a slot, and the address of a slot, out of a call,
+// beside destroy and detach, which free the bytes.  The count of the lends
+// refuses a change only while a body door lends the pool, so the row is open,
+// and the kind stale-borrow of the plugin holds the route: a read of bytes()
+// after destroy() does not compile.  A class of the product states no storage
+// mark, because the plugin trusts a mark only in the base, so its step is
+// flow_kind.
+template <class Pool>
+concept GivesPoolBytes = requires(Pool const& pool) { pool.bytes(); };
+template <class Pool>
+concept FreesPoolBytes = requires(Pool& pool) { pool.destroy(); };
+static_assert(!::foundation::core::GivesBorrowOut<PoolAllocator> && GivesPoolBytes<PoolAllocator>
+              && FreesPoolBytes<PoolAllocator>);
+static_assert(::foundation::core::holds_row<PoolAllocator>(::foundation::core::LendClass::gives_out,
+                                                           ::foundation::core::StorageMark::bare,
+                                                           ::foundation::core::LendStep::flow_kind,
+                                                           ::foundation::core::LendRule::open));
 
 }  // namespace crucible

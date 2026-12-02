@@ -3,6 +3,7 @@
 #include <crucible/KernelCache.h>
 
 #include <foundation/Linear.h>
+#include <foundation/core/LendTable.h>
 
 #include <type_traits>
 #include <utility>
@@ -33,5 +34,18 @@ template <class Handle>
 concept PublishesByMove =
     requires(Handle& writer, RowHash row, KernelCache::KernelRef kernel) { std::move(writer).publish(row, kernel); };
 static_assert(!PublishesByName<Writer> && PublishesByMove<Writer>);
+
+// The lend row of the cache (foundation/core/LendTable.h).  lookup gives the
+// Ref of a kernel in the arena of the kernels out of a call, and no door of the
+// cache frees a kernel: a publish and a replace change only the word of a slot.
+// So the row agrees.
+template <class Cache>
+concept GivesKernel = requires(Cache const& cache, ::foundation::effects::cap::Nondet nondet, ContentHash content,
+                               RowHash row) { cache.lookup(nondet, content, row); };
+static_assert(!::foundation::core::GivesBorrowOut<KernelCache> && GivesKernel<KernelCache>);
+static_assert(::foundation::core::holds_row<KernelCache>(::foundation::core::LendClass::gives_out,
+                                                         ::foundation::core::StorageMark::bare,
+                                                         ::foundation::core::LendStep::flow_kind,
+                                                         ::foundation::core::LendRule::agrees));
 
 }  // namespace crucible::detail::kernel_cache_checks

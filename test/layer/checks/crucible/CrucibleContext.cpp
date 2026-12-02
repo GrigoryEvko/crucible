@@ -1,6 +1,7 @@
 // The compile-time checks of crucible/CrucibleContext.h.
 
 #include <crucible/CrucibleContext.h>
+#include <foundation/core/LendTable.h>
 
 namespace crucible {
 
@@ -91,5 +92,29 @@ static_assert(!ReadsAddress<CrucibleContext const&> && !ReadsAddress<CrucibleCon
 // The scope does not copy or move, and the key of a context costs no byte.
 static_assert(!std::is_copy_constructible_v<CompiledScope> && !std::is_move_constructible_v<CompiledScope>);
 static_assert(std::is_empty_v<::foundation::core::HolderKey<CrucibleContext>>);
+
+// The lend row of the context (foundation/core/LendTable.h).  The context gives
+// a reference to its pool, its engine and the holder of its lease out of a
+// call, and the address of a slot, beside deactivate, activate and
+// switch_region, which end the pool and the lease.  It lends its region only
+// to the body of with_active_region.  So the row is open, and the kind
+// stale-borrow of the plugin holds the route: a View of the pool read after
+// deactivate does not compile.  The context states the mark of a keyed owner
+// and no storage mark.
+template <class Context>
+concept GivesContextParts = requires(Context const& context) {
+    context.pool();
+    context.engine();
+    context.active_lease();
+};
+template <class Context>
+concept EndsContextPool = requires(Context& context) { context.deactivate(); };
+static_assert(!::foundation::core::GivesBorrowOut<CrucibleContext> && GivesContextParts<CrucibleContext>
+              && EndsContextPool<CrucibleContext>);
+static_assert(::foundation::core::states_mark<CrucibleContext, ^^::foundation::core::loan_key_mark>);
+static_assert(::foundation::core::holds_row<CrucibleContext>(::foundation::core::LendClass::gives_out,
+                                                             ::foundation::core::StorageMark::bare,
+                                                             ::foundation::core::LendStep::flow_kind,
+                                                             ::foundation::core::LendRule::open));
 
 }  // namespace crucible

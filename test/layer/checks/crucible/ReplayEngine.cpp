@@ -1,6 +1,7 @@
 // The compile-time checks of crucible/ReplayEngine.h.
 
 #include <crucible/ReplayEngine.h>
+#include <foundation/core/LendTable.h>
 
 namespace crucible {
 
@@ -39,5 +40,20 @@ static_assert(requires(::fixy::Option<MatchedOp> const& proof) {
     proof.begin();
     proof.end();
 });
+
+// The lend row of the engine (foundation/core/LendTable.h).  The engine owns
+// no storage: the entry of the matched op and the addresses that it gives out
+// of a call are borrows of the region of the lease of its context and of the
+// pool.  No door of the engine frees them: reset takes the cursor back, and only
+// the lease change of the context binds or clears the engine.  So the row of the
+// context holds the step of these borrows, as the row of a store does for a
+// Link.
+template <class Engine>
+concept GivesMatchedEntry = requires(Engine const& engine) { engine.current_entry(); };
+static_assert(!::foundation::core::GivesBorrowOut<ReplayEngine> && GivesMatchedEntry<ReplayEngine>);
+static_assert(::foundation::core::holds_row<ReplayEngine>(::foundation::core::LendClass::gives_out,
+                                                          ::foundation::core::StorageMark::bare,
+                                                          ::foundation::core::LendStep::flow_kind,
+                                                          ::foundation::core::LendRule::agrees));
 
 }  // namespace crucible

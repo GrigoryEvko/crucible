@@ -2429,6 +2429,11 @@ crucible_neg_compile_test(neg_held_regions_link_kept_past_its_lease
 crucible_neg_compile_test(neg_crucible_context_region_kept_past_its_lease
   "has no member named .active_region."
   "neg_crucible_context_region_kept_past_its_lease\\.cpp:17:[0-9]+: error:")
+# The store gate of a body of with_region refuses a body that captures the table
+# by a mutable reference, so no body ends the lease of the region that it reads.
+crucible_neg_compile_test(neg_held_regions_body_ends_its_own_lease
+  "use of deleted function"
+  "a body of with_region reads the region in the call")
 # The sweep releases a region when the count of its push left the uncompiled
 # queue, so only a push gives the count, and no code copies it.
 crucible_neg_compile_test(neg_queued_region_built_outside_push
