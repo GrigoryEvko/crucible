@@ -488,11 +488,11 @@ public:
         // goes on, and the audit log gains no event for a transition that
         // never happened.  The detach and the new mint run after the lock is
         // given back.
-        auto advanced =
+        auto const advanced =
             advance_locked(ctx, SwapFromState{SwapState::NewPathFlushing}, SwapToState{SwapState::Complete}, now);
-        if (advanced.is_err()) {
+        for (SwapError const error : advanced.err()) {
             return ::fixy::err(SwapRefused<::fixy::session::SessionHandle<Proto, OldResource, void, Policy>>{
-                std::move(current), std::move(advanced).err().expect("the test above found the error")});
+                std::move(current), error});
         }
         std::move(current).detach(::fixy::session::detach_reason::TransportClosedOutOfBand{});
         return ::fixy::session::mint_session<Proto, Policy, Ctx, NewResource>(ctx,

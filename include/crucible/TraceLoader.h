@@ -540,20 +540,18 @@ struct TraceName {
 // constant.
 [[nodiscard]] inline ::fixy::Result<TraceName, TraceLoadError>
 take_trace_name_(::fixy::View<std::byte const>& rest) noexcept {
-    if (rest.size() < kTraceNameHeadBytes) return ::fixy::err(TraceLoadError::NameTableTruncated);
-    const ::fixy::View<std::byte const, kTraceNameHeadBytes> head =
-        rest.template window<kTraceNameHeadBytes>(0).expect("the test above keeps the head in rest");
+    CRUCIBLE_LET_ELSE(head, rest.template window<kTraceNameHeadBytes>(0),
+                      ::fixy::err(TraceLoadError::NameTableTruncated));
     const auto raw_length = read_record_field_<uint16_t, sizeof(uint64_t)>(head);
     if (!kSchemaNameLenRange(raw_length)) return ::fixy::err(TraceLoadError::NameLengthPastLimit);
     const std::size_t length = ::fixy::mint_refined<kSchemaNameLenRange>(raw_length).value();
     const std::size_t after = kTraceNameHeadBytes + length;
-    if (after > rest.size()) return ::fixy::err(TraceLoadError::NameTableTruncated);
-    const TraceName name{
-        .hash = SchemaHash{read_record_field_<uint64_t, 0>(head)},
-        .characters = rest.window(kTraceNameHeadBytes, length).expect("the test above keeps the name in rest"),
-    };
-    rest = rest.window(after, rest.size() - after).expect("the test above keeps the name in rest");
-    return name;
+    CRUCIBLE_LET_ELSE(characters, rest.window(kTraceNameHeadBytes, length),
+                      ::fixy::err(TraceLoadError::NameTableTruncated));
+    CRUCIBLE_LET_ELSE(after_name, rest.window(after, rest.size() - after),
+                      ::fixy::err(TraceLoadError::NameTableTruncated));
+    rest = after_name;
+    return TraceName{.hash = SchemaHash{read_record_field_<uint64_t, 0>(head)}, .characters = characters};
 }
 
 // The characters of a name of the table as a text from outside the program,
@@ -687,6 +685,20 @@ using TraceNameHashes = ::fixy::HeapArray<uint64_t>;
         default:
             return;
     }
+}
+
+// The refusal of the name table: the report of error with the offset of the
+// table, and error for the Result of the check.
+[[nodiscard]] inline TraceLoadError refuse_name_table_(TraceLoadError error, uint64_t table_at) noexcept {
+    report_name_table_(error, table_at);
+    return error;
+}
+
+// The refusal of an image that ends inside its header: the report, and the
+// error for the Result of the check.
+[[gnu::cold, gnu::noinline]] [[nodiscard]] inline TraceLoadError refuse_truncated_header_() noexcept {
+    ::fixy::report(::fixy::Sink::Err, "load_trace: the header of the trace file is truncated\n");
+    return TraceLoadError::HeaderTruncated;
 }
 
 }  // namespace detail
@@ -830,24 +842,30 @@ inline auto CheckedTraceImage::check(CheckedTraceHeader const& header, ::fixy::V
     CheckedTraceImage checked{};
     checked.header_ = header;
     const std::size_t op_bytes = header.num_ops() * header.op_record_bytes();
-    checked.op_records_ = image.window(TRACE_HEADER_BYTES, op_bytes).expect("the records fit in the image");
-    checked.meta_records_ = image.window(TRACE_HEADER_BYTES + op_bytes, table_at - TRACE_HEADER_BYTES - op_bytes)
-                                .expect("the records fit in the image");
-    const ::fixy::View<std::byte const> table =
-        image.window(table_at, image.size() - table_at).expect("the table starts inside the image");
-    if (table.size() < detail::kTraceNameCountBytes) {
-        detail::report_name_table_(TraceLoadError::NameTableTruncated, table_at);
-        return Checked{::fixy::err(TraceLoadError::NameTableTruncated)};
-    }
-    const auto raw_num_names = detail::read_record_field_<uint32_t, 0>(
-        table.template window<detail::kTraceNameCountBytes>(0).expect("the test above keeps the count in the table"));
+    // The header check holds the records of the counts before table_at, and
+    // the test above holds table_at inside the image, so each window fits.
+    // The windows of data from the file stay total: a window that does not fit
+    // gives the error of a count past the file.
+    CRUCIBLE_LET_ELSE(op_records, image.window(TRACE_HEADER_BYTES, op_bytes),
+                      Checked{::fixy::err(TraceLoadError::CountPastFile)});
+    CRUCIBLE_LET_ELSE(meta_records,
+                      image.window(TRACE_HEADER_BYTES + op_bytes, table_at - TRACE_HEADER_BYTES - op_bytes),
+                      Checked{::fixy::err(TraceLoadError::CountPastFile)});
+    CRUCIBLE_LET_ELSE(table, image.window(table_at, image.size() - table_at),
+                      Checked{::fixy::err(TraceLoadError::CountPastFile)});
+    checked.op_records_ = op_records;
+    checked.meta_records_ = meta_records;
+    CRUCIBLE_LET_ELSE(count_field, table.template window<detail::kTraceNameCountBytes>(0),
+                      Checked{::fixy::err(detail::refuse_name_table_(TraceLoadError::NameTableTruncated, table_at))});
+    const auto raw_num_names = detail::read_record_field_<uint32_t, 0>(count_field);
     if (!kTraceNumNamesBound(raw_num_names)) {
         detail::report_name_table_(TraceLoadError::CountPastLimit, table_at);
         return Checked{::fixy::err(TraceLoadError::CountPastLimit)};
     }
     checked.num_names_ = ::fixy::mint_refined<kTraceNumNamesBound>(raw_num_names).value();
-    checked.names_ = table.window(detail::kTraceNameCountBytes, table.size() - detail::kTraceNameCountBytes)
-                         .expect("the count is the start of the table");
+    CRUCIBLE_LET_ELSE(names, table.window(detail::kTraceNameCountBytes, table.size() - detail::kTraceNameCountBytes),
+                      Checked{::fixy::err(detail::refuse_name_table_(TraceLoadError::NameTableTruncated, table_at))});
+    checked.names_ = names;
     // The first refusal of a name, and the count of the names before it.
     ::fixy::View<std::byte const> rest = checked.names_;
     ::fixy::Option<TraceLoadError> refusal = ::fixy::none;
@@ -879,12 +897,9 @@ inline auto CheckedTraceImage::check(CheckedTraceHeader const& header, ::fixy::V
 inline auto CheckedTraceImage::check(::fixy::View<std::byte const> image,
                                      ::foundation::effects::Alloc allocation) noexcept {
     using Checked = ::fixy::Result<CheckedTraceImage, TraceLoadError>;
-    if (image.size() < TRACE_HEADER_BYTES) {
-        ::fixy::report(::fixy::Sink::Err, "load_trace: the header of the trace file is truncated\n");
-        return Checked{::fixy::err(TraceLoadError::HeaderTruncated)};
-    }
-    const ::fixy::Result<CheckedTraceHeader, TraceLoadError> header = CheckedTraceHeader::check(
-        image.template window<TRACE_HEADER_BYTES>(0).expect("the test above keeps the header in the image"));
+    CRUCIBLE_LET_ELSE(header_bytes, image.template window<TRACE_HEADER_BYTES>(0),
+                      Checked{::fixy::err(detail::refuse_truncated_header_())});
+    const ::fixy::Result<CheckedTraceHeader, TraceLoadError> header = CheckedTraceHeader::check(header_bytes);
     return header.match(
         [image, allocation](CheckedTraceHeader const& checked_header) noexcept {
             return check(checked_header, image, allocation);

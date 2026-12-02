@@ -508,11 +508,10 @@ mint_mtls_config(MtlsCertificate ca_cert, MtlsCertificate client_cert, MtlsPriva
         .client_key = std::move(client_key),
         .policy = policy,
     };
-    ::fixy::Option<MtlsError> refusal = detail::refusal_of_mtls_config(config);
-    if (refusal.is_some()) {
+    for (MtlsError const refusal : detail::refusal_of_mtls_config(config)) {
         drop(std::move(config.ca_cert));
         drop(std::move(config.client_cert));
-        return ::fixy::err(std::move(refusal).expect("the test above found a refusal"));
+        return ::fixy::err(refusal);
     }
     return detail::MtlsDoor::declare_(std::move(config));
 }

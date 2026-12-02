@@ -704,10 +704,9 @@ inline TensorShape::TensorShape(UncheckedTensorMeta const& checked_fields) noexc
 // outside the process gives no generation.  Linear in kMaxTensorNDim.
 [[nodiscard]] inline ::fixy::Option<TensorMeta> decode_tensor_meta(UncheckedTensorMeta const& fields,
                                                                    ::fixy::Option<TensorDataKey> data_ptr) noexcept {
-    ::fixy::Option<TensorShape> shape = decode_tensor_shape(fields);
-    if (shape.is_none()) return ::fixy::none;
+    CRUCIBLE_LET_ELSE(shape, decode_tensor_shape(fields), ::fixy::none);
     TensorMeta meta{};
-    meta.set_shape(std::move(shape).expect("the test above found the shape"));
+    meta.set_shape(std::move(shape));
 
     // ScalarType and DeviceType are sparse, and a switch over the element
     // type ends the process for a value of no enumerator.  A device and a

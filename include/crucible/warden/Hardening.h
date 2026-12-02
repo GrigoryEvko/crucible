@@ -277,15 +277,17 @@ public:
         requires CtxFitsHardeningMint<Ctx>
     [[nodiscard]] static bool lock_region(Ctx const& ctx, AppliedPolicy& g, ::fixy::pages::PageRange range) noexcept {
         if (range.size() == 0) return false;
-        if (g.locked_.size() == HotRegionRegistry::max_regions) return false;
+        // The entry of the region comes first, so a full list refuses the
+        // region before a lock.  A lock that fails gives the entry back.
+        if (g.locked_.append(range).is_err()) return false;
         if (::fixy::pages::lock_pages_on_fault(ctx, range).is_err()) {
             ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const locked = ::fixy::pages::lock_pages(ctx, range);
             for (::foundation::os::Errno const error : locked.err()) {
                 detail::warn("mlock2/mlock", error);
+                static_cast<void>(g.locked_.take_last());
                 return false;
             }
         }
-        static_cast<void>(g.locked_.append(range).expect("the test above found a free entry for the region"));
         return true;
     }
 
