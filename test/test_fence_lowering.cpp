@@ -37,8 +37,32 @@ static_assert(mf::fence_arch_scope_consistent(FA::Gpu, MS::Cta));
 static_assert(!mf::fence_arch_scope_consistent(FA::X86, MS::Cta));
 static_assert(!mf::fence_strength_meets_scope(BS::ReleaseStore, MS::Gpu));
 
+namespace {
+
+// The static_asserts above exercise only the consteval path.  This runs the
+// same table with arguments that the constant folder cannot see, so a fault
+// of the run-time path fails the test.
+[[nodiscard]] int check_runtime_lowering() noexcept {
+    volatile auto strength_source = BS::AcqRel;
+    volatile auto scope_source = MS::Cta;
+    volatile auto arch_source = FA::Gpu;
+    mf::FenceSpec const spec = mf::fence_spec_for(static_cast<BS>(strength_source), static_cast<MS>(scope_source),
+                                                  static_cast<FA>(arch_source));
+    if (spec.kind != mf::FenceKind::GpuFence || spec.domain != mf::FenceDomain::GpuCta) return 2;
+    // The order of an AcqRel barrier is not SeqCst, so the mnemonic is the
+    // acquire-release fence of the CTA.
+    if (!(mf::fence_mnemonic(spec) == ::fixy::TextView{"fence.acq_rel.cta"})) return 3;
+    return 0;
+}
+
+}  // namespace
+
 int main() {
-    mf::runtime_smoke_test();
+    if (int const failed = check_runtime_lowering(); failed != 0) {
+        ::fixy::report(::fixy::Sink::Err, "fence: the run-time lowering of a CTA acq_rel fence is wrong ({})\n",
+                       failed);
+        return failed;
+    }
 
     // The volatile read forces the lookup out of a constant-evaluation context.
     volatile int sel = 0;

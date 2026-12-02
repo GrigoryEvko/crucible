@@ -282,31 +282,4 @@ template <BarrierStrength Strength, MemoryScope Scope, FenceArch Arch>
     }
 }
 
-// The static_asserts of the check file of this header exercise only the
-// consteval path. This runs the same table with non-constant arguments so a
-// fault in the runtime path is caught too.
-inline void runtime_smoke_test() noexcept {
-    volatile auto s = BarrierStrength::AcqRel;
-    volatile auto sc = MemoryScope::Cta;
-    volatile auto a = FenceArch::Gpu;
-    FenceSpec spec =
-        fence_spec_for(static_cast<BarrierStrength>(s), static_cast<MemoryScope>(sc), static_cast<FenceArch>(a));
-    // The volatile reads launder the arguments past the constant folder, which
-    // is the point of this function: the compiler cannot know what
-    // fence_spec_for returns here, so these are claims about its runtime
-    // output rather than facts.  Under [[assume]] they would state that output
-    // as a premise and let it propagate into the fence_mnemonic switch below,
-    // which turns the one fault this test exists to catch into a miscompile.
-    // They check in every build mode instead.
-    CRUCIBLE_FATAL_INVARIANT(spec.kind == FenceKind::GpuFence);
-    CRUCIBLE_FATAL_INVARIANT(spec.domain == FenceDomain::GpuCta);
-    const ::fixy::TextView m = fence_mnemonic(spec);
-    // The order of an AcqRel barrier is not SeqCst, so the mnemonic is the
-    // acquire-release fence of the CTA.  It is kept as a real check rather
-    // than a hint because nothing downstream consumes m, which leaves a hint
-    // with no optimization to inform and this function with one assertion
-    // fewer.
-    CRUCIBLE_FATAL_INVARIANT(m == ::fixy::TextView{"fence.acq_rel.cta"});
-}
-
 }  // namespace crucible::mimic

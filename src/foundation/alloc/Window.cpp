@@ -114,7 +114,7 @@ using Rung = core::Index<kRungCount>;
 // Writes the remedy of a refusal of each rung into the diagnostic (the full
 // window).  A text past the capacity keeps its first characters.
 CRUCIBLE_COLD void write_full_window(WindowDiagnostic& diagnostic, os::Errno refusal) noexcept {
-    Rung const first = Rung::check(kFirstRung).expect("the first rung is below kRungCount");
+    Rung const first{core::index<kFirstRung>()};
     static_cast<void>(core::format(detail::WindowRecordDoor::text_of(diagnostic),
                                    "foundation: the window door got no window of the allocator. The page source "
                                    "refused each size of the ladder from {} GiB to 1 GiB of address space, the last "
