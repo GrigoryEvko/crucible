@@ -263,7 +263,7 @@ template <class Handle>
 void keep(Handle& handle, Key key) noexcept {
     handle.run_on_publish_stage(
         [key](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
-            owner.keep_region(stage, key);
+            static_cast<void>(owner.keep_region(stage, key));
         });
 }
 
@@ -508,8 +508,8 @@ public:
             for (const ::fixy::Index<PUBLISHES> position : keys.indices()) {
                 lookups.set(position, keys.at(position).match(
                                           [&owner, &stage](Key key) noexcept {
-                                              return owner.region_of(stage, key).is_some() ? KeyLookup::value
-                                                                                           : KeyLookup::no_value;
+                                              return owner.holds_region(stage, key) ? KeyLookup::value
+                                                                                    : KeyLookup::no_value;
                                           },
                                           [] noexcept { return KeyLookup::no_key; }));
             }
@@ -887,7 +887,7 @@ template <class Handle>
     bool is_held = false;
     handle.run_on_publish_stage([&is_held, key](BackgroundThread::PublishStageView& owner,
                                                 BackgroundThread::PublishStage const& stage) noexcept {
-        is_held = owner.region_of(stage, key).is_some();
+        is_held = owner.holds_region(stage, key);
     });
     return is_held;
 }

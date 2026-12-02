@@ -142,12 +142,12 @@ bool Vigil::rollback() {
                 tx_log.region_of(stage, active)
                     .expect("no claim runs between the rollback and this read")
                     .expect("only a commit with a region makes a transaction active");
-            const DagRef<RegionNode const> restored_region =
-                bg.region_of(stage, key).expect("the marks of the log keep each region of the log in the store");
             // The foreground gets the region outside the publication slot, so
-            // the store keeps it until the foreground writes its leases again
-            // (the life of a region of BackgroundThread.h).
-            bg.keep_region(stage, key);
+            // keep_region marks it, and the store keeps it until the
+            // foreground writes its leases again (the life of a region of
+            // BackgroundThread.h).
+            const DagRef<RegionNode const> restored_region =
+                bg.keep_region(stage, key).expect("the marks of the log keep each region of the log in the store");
             return ::fixy::some(
                 RestoredRegion{.word = key.word(), .region = ::fixy::handle::mint_published(stage, restored_region)});
         });

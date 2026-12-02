@@ -540,12 +540,13 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
         ::fixy::address_of(parts.ops().get(0).expect("the region of the build holds op 0"));
 
     // The region of the publish holds the same ops, and a release to the end
-    // of the run moves the tail past it.
+    // of the run moves the tail past it.  The job keeps the region, so the
+    // link that it gives names a region that the store keeps.
     const crucible::ConstRegionLink published = stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
             owner.publish_region(bg, stage, std::move(parts), StreamPoint{});
             owner.release_meta_log(stage, MetaIndex{OPS});
-            return owner.active_region(stage);
+            return owner.keep_active_region(stage);
         });
     const crucible::DagRef<const crucible::RegionNode> region =
         crucible::ConstRegionLink{published}.expect("the publish gives the active region");
@@ -814,7 +815,7 @@ static void check_store_releases_what_left_the_queue(crucible::test::RigLog& met
             first_key.match(
                 [&owner, &stage, published, capacity](BackgroundThread::RegionKey key) noexcept {
                     const bool is_kept = published <= capacity;
-                    CRUCIBLE_TEST_ASSERT(kTest, owner.region_of(stage, key).is_some() == is_kept);
+                    CRUCIBLE_TEST_ASSERT(kTest, owner.holds_region(stage, key) == is_kept);
                     CRUCIBLE_TEST_ASSERT(kTest, owner.left_generation_of(stage, key).is_some() == is_kept);
                 },
                 [] noexcept {});
@@ -824,10 +825,12 @@ static void check_store_releases_what_left_the_queue(crucible::test::RigLog& met
             for (uint32_t age = 0; age < queued; ++age) {
                 const ::fixy::Index<PUBLISHES> pushed = ::fixy::Index<PUBLISHES>::check(publish.raw() - age)
                                                             .expect("the queue holds at most the published regions");
-                const crucible::DagRef<crucible::RegionNode const> node =
-                    owner.region_of(stage, owner.uncompiled_regions().at(stage, age))
+                const crucible::ContentHash content_hash =
+                    owner
+                        .with_region(stage, owner.uncompiled_regions().at(stage, age),
+                                     [](crucible::RegionNode const& node) noexcept { return node.content_hash; })
                         .expect("the store keeps each region of the queue");
-                CRUCIBLE_TEST_ASSERT(kTest, node->content_hash == hashes.at(pushed));
+                CRUCIBLE_TEST_ASSERT(kTest, content_hash == hashes.at(pushed));
             }
             CRUCIBLE_TEST_ASSERT(kTest, owner.regions_dropped_full(stage) == 0u);
         };

@@ -861,21 +861,25 @@ BackgroundThread::SweepStep BackgroundThread::find_sweep_step_(PublishStage cons
     return SweepStep::Release;
 }
 
-void BackgroundThread::keep_region(PublishStage const&, RegionKey key) noexcept {
-    region_store_.get(key).match([](auto memory) noexcept { memory->left_generation = RegionMemory::NOT_LEFT; },
-                                 [] noexcept {});
+ConstRegionLink BackgroundThread::keep_region(PublishStage const&, RegionKey key) noexcept {
+    const auto found = region_store_.get(key);
+    const ConstRegionLink kept = found.match(
+        [](auto memory) noexcept {
+            memory->left_generation = RegionMemory::NOT_LEFT;
+            return ConstRegionLink::some(memory->published.region);
+        },
+        []() noexcept -> ConstRegionLink { return ::fixy::none; });
     list_for_sweep_(key);
+    return kept;
 }
 
-ConstRegionLink BackgroundThread::region_of(PublishStage const&, RegionKey key) const noexcept {
-    const auto memory = region_store_.get(key);
-    return memory.match([](auto const& found) noexcept { return ConstRegionLink::some(found->published.region); },
-                        []() noexcept -> ConstRegionLink { return ::fixy::none; });
-}
-
-ConstRegionLink BackgroundThread::active_region(PublishStage const& stage) const noexcept {
-    return last_published_.match([this, &stage](RegionKey last) noexcept { return region_of(stage, last); },
+ConstRegionLink BackgroundThread::keep_active_region(PublishStage const& stage) noexcept {
+    return last_published_.match([this, &stage](RegionKey last) noexcept { return keep_region(stage, last); },
                                  []() noexcept -> ConstRegionLink { return ::fixy::none; });
+}
+
+bool BackgroundThread::holds_region(PublishStage const&, RegionKey key) const noexcept {
+    return region_store_.get(key).is_some();
 }
 
 uint32_t BackgroundThread::region_count(PublishStage const&) const noexcept {

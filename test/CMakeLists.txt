@@ -2412,6 +2412,15 @@ crucible_neg_compile_test(neg_started_background_thread_read_in_a_second_body
 crucible_neg_compile_test(neg_started_background_thread_outside_the_vigil
   "crucible::StartedBackgroundThread::StartedBackgroundThread\\(.* is private within this context"
   "neg_started_background_thread_outside_the_vigil\\.cpp:22:[0-9]+: error:")
+# A link of a region leaves a job of the publish stage only through keep_region,
+# which keeps the region in the store.  A read in the job takes with_region,
+# whose body gives no link out.
+crucible_neg_compile_test(neg_background_thread_job_gives_a_region_link
+  "has no member named .region_of."
+  "neg_background_thread_job_gives_a_region_link\\.cpp:21:[0-9]+: error:")
+crucible_neg_compile_test(neg_background_thread_region_body_gives_its_region
+  "use of deleted function"
+  "a body of with_region reads the region in the call")
 # The sweep releases a region when the count of its push left the uncompiled
 # queue, so only a push gives the count, and no code copies it.
 crucible_neg_compile_test(neg_queued_region_built_outside_push

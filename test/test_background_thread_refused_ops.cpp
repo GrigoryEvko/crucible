@@ -114,11 +114,12 @@ void check_refused_ops(TraceRig& rig, BackgroundThread const& bt, Stopped stoppe
                                                           BackgroundThread::PublishStage const& stage) noexcept {
         BackgroundThread::UncompiledRegions const& queue = view.uncompiled_regions();
         for (uint32_t age = 0; age < queue.size(); ++age) {
-            if (!is_one_iteration(view.region_of(stage, queue.at(stage, age))
-                                      .expect("the store keeps each region of the queue")
-                                      ->ops.view())) {
-                ++foreign_regions;
-            }
+            const bool is_one_loop = view.with_region(stage, queue.at(stage, age),
+                                                      [](crucible::RegionNode const& region) noexcept {
+                                                          return is_one_iteration(region.ops.view());
+                                                      })
+                                         .expect("the store keeps each region of the queue");
+            if (!is_one_loop) ++foreign_regions;
         }
     });
     CRUCIBLE_TEST_ASSERT(kTest, foreign_regions == 0 && "a region holds ops that are not one iteration of the loop");
