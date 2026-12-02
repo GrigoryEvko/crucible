@@ -122,7 +122,7 @@ struct RosterEntry {
 };
 
 // The count of the entries of the roster.
-constexpr std::size_t kRosterEntries = 12;
+constexpr std::size_t kRosterEntries = 11;
 
 // The reason of each tag with an empty row.
 constexpr ::fixy::FixedArray<RosterEntry, kRosterEntries> kEmptyRowRoster{
@@ -136,11 +136,6 @@ constexpr ::fixy::FixedArray<RosterEntry, kRosterEntries> kEmptyRowRoster{
                 "the tag of the slots of one call of a parallel tree form: the form mints the root in its body, the "
                 "grain loop or the split of mint_parallel_for gives each range or shard its slots, and the root "
                 "never leaves the call"},
-    RosterEntry{
-        "fixy::concurrent::detail::ParallelPointwiseShards",
-        "the tag of the slots of the shards of one call of the parallel pointwise walk: the form mints the root "
-        "in its body, the split of mint_parallel_for gives each shard its slot with its rows of the output, "
-        "and the root never leaves the call"},
     RosterEntry{"fixy::channels::swmr_session::detail::swmr_session_witness::WriterTag",
                 "a witness tag of fixy/channels/SwmrSession.h"},
     RosterEntry{"fixy::channels::swmr_session::detail::swmr_session_witness::ReaderTag",

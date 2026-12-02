@@ -48,7 +48,8 @@
 //     read_runs    where such a door takes the runs that its bodies read:
 //                  InReads for reads() of the door, InRunArgument for the run
 //                  argument of a grain loop, which the range of each body
-//                  holds.  The text of a refusal names the place
+//                  holds, and InWindows for windows() of a loop of cuts.
+//                  The text of a refusal names the place
 //
 // Rules (check_closure)
 //     1. A body that owns a linear value (is_linear_type of
@@ -142,6 +143,9 @@ enum class ReadRuns : unsigned char {
     // The run argument of the door, which the range of each body holds, such
     // as for_each_grain_range.
     InRunArgument = 1,
+    // windows() of the door, which lends each body its part of each input,
+    // such as for_each_cut.
+    InWindows = 2,
 };
 
 // The policy of a door (the policy of a door).
@@ -398,6 +402,11 @@ private:
                     append_("The value can refer to a run that a second body of this door writes while this body "
                             "reads it, and its type is not SendableBeside.  Read the run of the door through the "
                             "range of the body, or capture a value that refers only to an Atomic or a channel");
+                } else if (lends_exclusive_runs && policy.read_runs == ReadRuns::InWindows) {
+                    append_("The value can refer to a run that a second body of this door writes while this body "
+                            "reads it, and its type is not SendableBeside.  Give the run to the door in windows(), "
+                            "which lends the body its part of it, or capture a value that refers only to an Atomic "
+                            "or a channel");
                 } else if (lends_exclusive_runs) {
                     append_("The value can refer to a run that a second body of this door writes while this body "
                             "reads it, and its type is not SendableBeside.  Give the run to the door in reads(), "
@@ -416,6 +425,11 @@ private:
                             "while this body reads it, also through a borrow to const.  Read the run of the door "
                             "through the range of the body, capture a plain value by value, or use an Atomic or a "
                             "channel");
+                } else if (lends_exclusive_runs && policy.read_runs == ReadRuns::InWindows) {
+                    append_("The object of this borrow can lie in a run that a second body of this door writes "
+                            "while this body reads it, also through a borrow to const.  Give the run to the door in "
+                            "windows(), which lends the body its part of it, capture a plain value by value, or use "
+                            "an Atomic or a channel");
                 } else if (lends_exclusive_runs) {
                     append_("The object of this borrow can lie in a run that a second body of this door writes "
                             "while this body reads it, also through a borrow to const.  Give the run to the door in "

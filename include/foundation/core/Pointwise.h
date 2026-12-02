@@ -1425,20 +1425,21 @@ struct LaneStep {
     }
 };
 
-// The body of write_pointwise over the plain views: the shape check, the
-// alias proof, the plan and the path.  apart[i] is true when the type of
-// input i proves that it names the run of another frame.
+// The walk of write_pointwise over plain views of equal sizes, with no shape
+// check: the alias proof, the plan and the path.  apart[i] is true when the
+// type of input i proves that it names the run of another frame.  The caller
+// proves the sizes equal: write_pointwise_ compares them, and the loop of the
+// parallel walk cuts each view on axis 0 at the same units, after one compare
+// of the whole views.
 template <class Op, class T, std::size_t Rank, std::size_t... Is, class... Es>
-[[nodiscard]] constexpr Result<Unit, ShapeMismatch>
-write_pointwise_(Op const& op, std::index_sequence<Is...> sequence, bool const (&apart)[sizeof...(Es) + 1],
-                 StridedView<T, Rank> const& target, StridedView<Es, Rank> const&... sources) noexcept {
+constexpr void walk_pointwise_(Op const& op, std::index_sequence<Is...> sequence,
+                               bool const (&apart)[sizeof...(Es) + 1], StridedView<T, Rank> const& target,
+                               StridedView<Es, Rank> const&... sources) noexcept {
     using Lanes = StridedLanes<Rank>;
     constexpr std::size_t views = 1 + sizeof...(Es);
     constexpr bool is_lane_op = LaneOpOf<Op, T, std::remove_const_t<Es>...>;
-    Lanes const& shape = strided_lanes_of_(target);
-    if (!(same_sizes_(shape, strided_lanes_of_(sources)) && ...)) return err(ShapeMismatch{});
     std::size_t const count = target.count();
-    if (count == 0) return Unit{};
+    if (count == 0) return;
     T* const out = strided_first_of_(target);
     PointwisePlan<views, Lanes::capacity> const planned = plan_pointwise_(sequence, apart, target, sources...);
     WalkPlan<views, Lanes::capacity> const& plan = planned.plan;
@@ -1451,7 +1452,7 @@ write_pointwise_(Op const& op, std::index_sequence<Is...> sequence, bool const (
             ScalarStep<Op, T> step{op};
             run_walk_<WalkRows::Fixed>(step, sequence, plan, count, out, strided_first_of_(sources)...);
         }
-        return Unit{};
+        return;
     }
     if constexpr (is_lane_op) {
         if (plan.rank == 0) {
@@ -1468,6 +1469,17 @@ write_pointwise_(Op const& op, std::index_sequence<Is...> sequence, bool const (
             run_scalar_plan_(op, sequence, plan, planned.is_restrict, out, strided_first_of_(sources)...);
         }
     }
+}
+
+// The body of write_pointwise over the plain views: the shape check, and then
+// the walk.  Complexity: O(rank) for each input, and the cost of the walk.
+template <class Op, class T, std::size_t Rank, std::size_t... Is, class... Es>
+[[nodiscard]] constexpr Result<Unit, ShapeMismatch>
+write_pointwise_(Op const& op, std::index_sequence<Is...> sequence, bool const (&apart)[sizeof...(Es) + 1],
+                 StridedView<T, Rank> const& target, StridedView<Es, Rank> const&... sources) noexcept {
+    StridedLanes<Rank> const& shape = strided_lanes_of_(target);
+    if (!(same_sizes_(shape, strided_lanes_of_(sources)) && ...)) return err(ShapeMismatch{});
+    walk_pointwise_(op, sequence, apart, target, sources...);
     return Unit{};
 }
 

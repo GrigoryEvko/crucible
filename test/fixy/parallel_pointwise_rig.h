@@ -173,6 +173,7 @@ template <class E, std::size_t Rank, std::size_t Inputs, class Op>
         && parallel_agrees<BodyCoupling::WaitOnEachOther, 2, E>(ctx, drawn, op)
         && parallel_agrees<BodyCoupling::WaitOnEachOther, 3, E>(ctx, drawn, op)
         && parallel_agrees<BodyCoupling::WaitOnEachOther, 8, E>(ctx, drawn, op)
+        && parallel_agrees<BodyCoupling::WaitOnEachOther, 16, E>(ctx, drawn, op)
         && parallel_agrees<BodyCoupling::Independent, 4, E>(ctx, drawn, op);
 }
 

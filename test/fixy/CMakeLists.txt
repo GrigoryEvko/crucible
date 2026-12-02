@@ -8602,11 +8602,17 @@ fixy_neg_compile_test(neg_spawn_parallel_for_body_keeps_its_shard
 fixy_neg_compile_test(neg_spawn_grain_loop_body_keeps_its_range
   "static assertion failed: for_each_grain_range: the body captures .kept. \\(field __kept"
   "type foundation::core::Option<foundation::core::GrainRange<foundation::core::GrainInputs::Run, 64")
-# A grain loop is the one writer of each cut output, so a named output binds to
-# the deleted twin of cuts().
+# A loop is the one writer of each cut output, so a named output binds to the
+# deleted twin of cuts().
 fixy_neg_compile_test(neg_spawn_grain_loop_named_cut_output
-  "a grain loop is the one writer of each cut output: pass each output with std::move"
+  "a loop is the one writer of each cut output: pass each output with std::move"
   "fixy::spawn::cuts")
+# A body of a loop of cuts reads a run through a capture by a const reference,
+# in place of windows().  Rule 9 of foundation/Closure.h refuses the capture,
+# and the text names windows().
+fixy_neg_compile_test(neg_spawn_cut_loop_body_reads_a_capture
+  "static assertion failed: for_each_cut: the body captures .read. \\(field __read"
+  "Give the run to the door in windows\\(\\)")
 
 # The fourth part of the match of the reductions and their nets: the parallel
 # forms follow the tree plan and the scan plan of runs of some grains.  The

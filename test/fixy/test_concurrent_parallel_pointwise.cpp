@@ -6,7 +6,7 @@
 // copy of the run with write_pointwise on the calling thread, and a second
 // copy with the parallel form, and compares the two runs bit for bit.
 // WaitOnEachOther gives each shard its own thread, so the shards run at the
-// same time, for 1, 2, 3 and 8 shards.  Independent shards take the threads
+// same time, for 1, 2, 3, 8 and 16 shards.  Independent shards take the threads
 // of the parallelism rule, which gives more than one thread only to the walk
 // of past_private_cache.  The cases hold a first axis with fewer positions
 // than shards, a transposed input of the tile path, a broadcast input, a

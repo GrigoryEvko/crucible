@@ -4,8 +4,9 @@
 // Cores
 //   The bench states nine threads with CORES 9 in bench/CMakeLists.txt: the
 //   eight threads of the shards and the measuring thread.  The shards wait on
-//   each other (WaitOnEachOther), so mint_parallel_for gives each shard a
-//   thread of its own and runs no shard on the measuring thread.  A claim of
+//   each other (WaitOnEachOther), so the loop of the walk (for_each_cut of
+//   fixy/concurrent/Spawn.h) gives each shard a thread of its own and runs no
+//   shard on the measuring thread.  A claim of
 //   nine cores spans the two L3 groups of bench.slice.  The measuring thread
 //   takes the core of slot 0, the quietest core of the claim (the cores of a
 //   RUN of bench_harness.h).  A claim of eight cores of one group and one core
@@ -41,7 +42,8 @@
 //   The last three rows start and join 2, 4 and 8 threads of
 //   mint_parallel_for with an empty body, with the placement of the walk.  A
 //   line gives the median of each and the cost of one more thread from 2 to 8
-//   threads.  mint_parallel_for starts its threads in each call, so this cost
+//   threads.  mint_parallel_for and the loop of the walk share the fan-out of
+//   the runner of Spawn.h, which starts its threads in each call, so this cost
 //   is in each parallel row, and the parallelism rule reads its measure.
 //
 // Reference

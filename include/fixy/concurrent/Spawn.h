@@ -135,9 +135,8 @@
 //     shard runs, so an element that holds a writing View, or a reference to
 //     a plain object, lets two shards write one object with no capture.  So an
 //     element of a region is SendableBeside, or the region is const and its
-//     element is Shareable.  The parts of a form that cuts one output with a
-//     proof of its own state sendable{} with that proof (PointwiseRows of
-//     fixy/concurrent/ParallelPointwise.h).
+//     element is Shareable.  A form that cuts one output into the parts of its
+//     shards takes for_each_cut (design note 8), which cuts the output itself.
 //
 //     Reads holds a reference to each input, and the runner reads the inputs
 //     when the loop starts.  So an owner or a region that a door consumed in
@@ -178,6 +177,29 @@
 //     such a share is a deliberate cut, such as a ViewMut of slots cut from
 //     the run of the input.  The body obeys the policy of the body of
 //     mint_parallel_for, and a range of no grain gets no call.
+//
+//  8. for_each_cut is the loop of the same runner over the units of a plan
+//     of one unit in each grain, with no run and no slots: the plan holds the
+//     count of the units, cuts() holds the outputs that the ranges write, and
+//     windows() holds the inputs that the ranges read.  Range r holds the
+//     units [shard_start(units, Ranges, r), shard_start(units, Ranges,
+//     r + 1)).  A cut output is a ViewMut, cut at its elements, or a
+//     StridedViewMut of a static rank, cut on axis 0.  A window input is a
+//     StridedView of const elements of a static rank, cut on axis 0.  split_by
+//     cuts each one, and the body of range r gets the part of range r of each
+//     output and of each input, in their order.
+//
+//     The check comes first, one time for each call, on the calling thread,
+//     and an error writes nothing: a cut output of another count of units
+//     gives OutputCountMismatch, and a window of another count gives
+//     RunCountMismatch.  A window that shares a byte with a cut output gives
+//     PartialOverlap, unless the window is the output itself: the same first
+//     element, the same element type, the same sizes, and the same stride on
+//     each axis of more than one position.  Such a window is in place, and
+//     the part of range r of the window holds only elements that range r
+//     writes.  So no careless call ends the process.  The body obeys the
+//     policy of the body of a grain loop, and it reads each other run through
+//     windows().
 
 #include <fixy/Atom.h>
 #include <fixy/Axis.h>
@@ -801,6 +823,16 @@ inline constexpr ::foundation::closure::DoorPolicy grain_loop_body_policy{
     .read_runs = ::foundation::closure::ReadRuns::InRunArgument,
 };
 
+// The policy of the body of a loop of cuts (design note 8): the policy of the
+// body of a grain loop, and the bodies read their runs through windows().
+inline constexpr ::foundation::closure::DoorPolicy cut_loop_body_policy{
+    .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
+    .calls = ::foundation::closure::QttGrade::Omega,
+    .calls_one_object_concurrently = true,
+    .lends_runs = ::foundation::closure::RunLoan::Exclusive,
+    .read_runs = ::foundation::closure::ReadRuns::InWindows,
+};
+
 // Declared before the runner so that its friend declarations name these
 // two mints and nothing else.
 template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename T, typename Whole, typename Brand,
@@ -818,17 +850,36 @@ mint_parallel_for_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fix
                                       ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs, Body body,
                                       ::fixy::thread::ThreadOptions const& options) noexcept;
 
-// An output that a grain loop cuts at the grains of its ranges (design note
-// 7): a ViewMut, the one writer of its run.
+// An output that a loop cuts at the units of its ranges (design notes 7 and
+// 8): a ViewMut, the one writer of its run, or a StridedViewMut of a static
+// rank, the one writer of its elements, which the loop cuts on axis 0.
 template <class Out>
-concept CutOutput = ::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::ViewMut>;
+concept CutOutput = ::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::ViewMut>
+                 || (::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::StridedViewMut>
+                     && (Out::static_rank != ::foundation::core::dynamic_rank) && (Out::static_rank > 0));
 
-// The part of a cut output that one range of a grain loop writes.
+namespace detail {
+
+// The part of a cut output that one range writes: a ViewMut of a dynamic
+// extent, or a StridedViewMut of the type of the output.
+template <class Out>
+struct cut_part_ {
+    using type = Out;
+};
+
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+struct cut_part_<::foundation::core::ViewMut<T, Brand, Extent>> {
+    using type = ::foundation::core::ViewMut<T, Brand>;
+};
+
+}  // namespace detail
+
+// The part of a cut output that one range of a loop writes.
 template <CutOutput Out>
-using cut_part_t = ::foundation::core::ViewMut<typename Out::element_type, typename Out::brand_type>;
+using cut_part_t = typename detail::cut_part_<Out>::type;
 
-// The outputs of one grain loop (design note 7), which move into the loop.
-// The runner of the loop is the one reader of them.
+// The outputs of one loop of the runner (design notes 7 and 8), which move
+// into the loop.  The runner of the loop is the one reader of them.
 template <class... Outs>
     requires(CutOutput<Outs> && ...)
 class [[nodiscard]] Cuts final {
@@ -840,8 +891,8 @@ public:
     constexpr explicit Cuts(Outs&&... outs) noexcept : outs_{static_cast<Outs&&>(outs)...} {}
 };
 
-// The outputs of a grain loop, as an argument of the call of the loop (design
-// note 7).  Complexity: O(1).
+// The outputs of a loop, as an argument of the call of the loop (design notes
+// 7 and 8).  Complexity: O(1).
 template <class... Outs>
     requires(!std::is_lvalue_reference_v<Outs> && ...) && (CutOutput<Outs> && ...)
 [[nodiscard]] constexpr Cuts<Outs...> cuts(Outs&&... outs) noexcept {
@@ -851,14 +902,143 @@ template <class... Outs>
 // A named output binds to this twin, so the refusal gives its reason.
 template <class... Outs>
     requires(std::is_lvalue_reference_v<Outs> || ...)
-void cuts(Outs&&... outs) =
-    delete("a grain loop is the one writer of each cut output: pass each output with std::move");
+void cuts(Outs&&... outs) = delete("a loop is the one writer of each cut output: pass each output with std::move");
 
 // An output that cuts() does not admit binds to this twin.
 template <class... Outs>
     requires(!std::is_lvalue_reference_v<Outs> && ...) && (!(CutOutput<Outs> && ...))
-void cuts(Outs&&... outs) =
-    delete("cuts() admits a ViewMut, which the grain loop cuts at the grains of its ranges and lends part by part");
+void cuts(Outs&&... outs) = delete("cuts() admits a ViewMut and a StridedViewMut of a static rank, which the loop "
+                                   "cuts at the units of its ranges and lends part by part");
+
+// An input that a loop of cuts reads part by part (design note 8): a
+// StridedView of const elements of a static rank, which the loop cuts on axis
+// 0.  Its element is Shareable, and it names no object past its own bytes, as
+// an input of reads() does.
+template <class In>
+concept WindowInput = ::foundation::reflect::IsInstanceOf<In, ^^::foundation::core::StridedView>
+                   && (In::static_rank != ::foundation::core::dynamic_rank) && (In::static_rank > 0)
+                   && std::is_const_v<typename In::element_type> && detail::is_read_input_(^^In);
+
+// The inputs of one loop of cuts (design note 8): a copy of each view.  The
+// runner of the loop is the one reader of them.
+template <class... Ins>
+    requires(WindowInput<Ins> && ...)
+class [[nodiscard]] Windows final {
+    ::foundation::core::Record<Ins...> ins_;
+
+    friend class ParallelForRunner;
+
+public:
+    constexpr explicit Windows(Ins const&... ins) noexcept : ins_{ins...} {}
+};
+
+// The inputs of a loop of cuts, as an argument of the call of the loop
+// (design note 8).  Complexity: O(1).
+template <class... Ins>
+    requires(WindowInput<Ins> && ...)
+[[nodiscard]] constexpr Windows<Ins...> windows(Ins const&... ins) noexcept {
+    return Windows<Ins...>{ins...};
+}
+
+// An input that windows() does not admit binds to this twin.
+template <class... Ins>
+    requires(!(WindowInput<Ins> && ...))
+void windows(Ins const&... ins) =
+    delete("windows() admits a StridedView of const elements of a static rank, which the loop cuts on axis 0 as its "
+           "outputs.  Its element is Shareable, and it names no object past its own bytes.  Give the view() of a "
+           "StridedViewMut");
+
+namespace detail {
+
+// The count of the units of a cut output (design note 8): the count of a
+// ViewMut, or the size of axis 0 of a StridedViewMut.
+template <CutOutput Out>
+[[nodiscard]] constexpr std::size_t units_of_cut_(Out const& out) noexcept {
+    if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::ViewMut>) {
+        return out.size();
+    } else {
+        return out.size(::foundation::core::index<0>());
+    }
+}
+
+// True when a window is the written view in place: the same element type,
+// the same first element, the same sizes, and the same stride on each axis of
+// more than one position.  Each index of the window then names the element
+// that the same index of the written view names, so a part of the window
+// holds only elements of the same part of the written view.  Complexity:
+// O(rank).
+template <class E, std::size_t Rank, class T, std::size_t OutRank>
+[[nodiscard]] bool is_in_place_(::foundation::core::StridedView<E, Rank> const& window,
+                                ::foundation::core::StridedView<T, OutRank> const& written) noexcept {
+    namespace core = ::foundation::core;
+    if constexpr (Rank != OutRank || !std::same_as<std::remove_const_t<E>, std::remove_const_t<T>>) {
+        static_cast<void>(window);
+        static_cast<void>(written);
+        return false;
+    } else {
+        auto const& in = core::detail::strided_lanes_of_(window);
+        auto const& out = core::detail::strided_lanes_of_(written);
+        bool is_same = core::detail::strided_first_of_(window) == core::detail::strided_first_of_(written);
+        for (std::size_t axis = 0; axis < Rank; ++axis) {
+            is_same = is_same && in.sizes[axis] == out.sizes[axis]
+                   && (out.sizes[axis] <= 1 || in.strides[axis] == out.strides[axis]);
+        }
+        return is_same;
+    }
+}
+
+// True when a window shares a byte with a cut output and is not the output in
+// place (design note 8).  Complexity: O(rank).
+template <class In, CutOutput Out>
+[[nodiscard]] bool meets_cut_output_(In const& window, Out const& out) noexcept {
+    namespace core = ::foundation::core;
+    if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^core::ViewMut>) {
+        return core::shares_bytes(window, core::View<typename Out::element_type const>{out.view()});
+    } else {
+        auto const written = out.view();
+        return core::shares_bytes(window, written) && !is_in_place_(window, written);
+    }
+}
+
+}  // namespace detail
+
+// The call of a loop of cuts (design note 8): at most the cap of the factor of
+// the parallelism rule of ranges, a context that owns Bg, and a body that
+// takes Parts: the part of each cut output by value, and the part of each
+// window by a const reference or by value.
+template <std::size_t Ranges, typename Ctx, typename Body, typename... Parts>
+concept CutLoopCall =
+    (Ranges > 0) && (Ranges <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor) && eff::IsExecCtx<Ctx>
+    && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg> && std::is_nothrow_invocable_v<Body&, Parts...>;
+
+// The gate of for_each_cut: the call above, and a body that holds no linear
+// value by value, because each worker calls its copy of the body for each of
+// its ranges with no consume.
+template <std::size_t Ranges, typename Ctx, typename Body, typename... Parts>
+concept CtxFitsCutLoop = CutLoopCall<Ranges, Ctx, Body, Parts...> && ::foundation::linear::HoldsNoLinearValue<Body>
+                      && (Ranges == 1 || std::is_copy_constructible_v<Body>);
+
+// The gate of the door of a test (design note 5): the gate above, and a second
+// context that owns Test.
+template <std::size_t Ranges, typename Ctx, typename TestCtx, typename Body, typename... Parts>
+concept CtxFitsCutLoopWithThreadOptions =
+    CtxFitsCutLoop<Ranges, Ctx, Body, Parts...> && eff::CtxOwnsCapability<TestCtx, eff::Effect::Test>;
+
+// Declared before the runner so that its friend declarations name these
+// doors.
+template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename... Outs, typename... Ins, typename Body>
+    requires CtxFitsCutLoop<Ranges, Ctx, Body, cut_part_t<Outs>..., Ins const&...>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
+for_each_cut(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
+             Cuts<Outs...> outputs, Windows<Ins...> inputs, Body body) noexcept;
+
+template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename TestCtx, typename... Outs, typename... Ins,
+          typename Body>
+    requires CtxFitsCutLoopWithThreadOptions<Ranges, Ctx, TestCtx, Body, cut_part_t<Outs>..., Ins const&...>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
+for_each_cut_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
+                                 ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
+                                 Body body, ::fixy::thread::ThreadOptions const& options) noexcept;
 
 // A body of a Run plan: it takes the range of its grains, which writes their
 // slots, and the part of each cut output beside it.
@@ -881,13 +1061,15 @@ concept ScanGrainBody =
 // The call of a grain loop (design note 7): at most the cap of the factor of
 // the parallelism rule of ranges, a context that owns Bg, and a body that
 // takes the range of its kind by value.  A Run plan takes any count of cut
-// outputs, and a RunAndCarries plan takes one, the output of the scan.  A plan
-// of two runs (RunPair) has no loop, because the loop takes one run.
+// outputs, and a RunAndCarries plan takes one, the output of the scan.  Each
+// cut output is a ViewMut.  A plan of two runs (RunPair) has no loop, because
+// the loop takes one run.
 template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename T,
           typename SlotBrand, typename Body, typename... Outs>
 concept GrainLoopCall =
     (Ranges > 0) && (Ranges <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor)
     && eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
+    && (::foundation::reflect::IsInstanceOf<Outs, ^^::foundation::core::ViewMut> && ...)
     && ((Inputs == ::foundation::core::GrainInputs::Run && RunGrainBody<Grain, T, SlotBrand, Body, Outs...>)
         || (Inputs == ::foundation::core::GrainInputs::RunAndCarries && sizeof...(Outs) == 1
             && (ScanGrainBody<Grain, T, Body, Outs> && ...)));
@@ -948,6 +1130,21 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
         std::type_identity_t<::foundation::core::View<T const>> run,
         ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs, Body body) noexcept;
+
+    template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename... Outs, typename... Ins, typename Body>
+        requires CtxFitsCutLoop<Ranges, Ctx, Body, cut_part_t<Outs>..., Ins const&...>
+    friend ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
+    for_each_cut(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
+                 Cuts<Outs...> outputs, Windows<Ins...> inputs, Body body) noexcept;
+
+    template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename TestCtx, typename... Outs,
+              typename... Ins, typename Body>
+        requires CtxFitsCutLoopWithThreadOptions<Ranges, Ctx, TestCtx, Body, cut_part_t<Outs>..., Ins const&...>
+    friend ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
+    for_each_cut_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
+                                     ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs,
+                                     Windows<Ins...> inputs, Body body,
+                                     ::fixy::thread::ThreadOptions const& options) noexcept;
 
     // What one worker reads: the state of its loop, and the place of the
     // worker.  The frames and the state live in the frame of the loop, which
@@ -1216,18 +1413,37 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // of the slots and of each cut output, and the body.  It lives in the
     // frame of run_grains_, which waits until each worker has joined.
     template <::foundation::core::GrainInputs Inputs, std::size_t Grain, std::size_t Ranges, class T, class SlotParts,
-              class OutParts, class Body>
+              class OutParts, class Body, class Outputs>
     struct grain_loop_ {
+        static constexpr bool is_cut_loop = false;
         static constexpr ::foundation::core::GrainInputs inputs = Inputs;
         static constexpr std::size_t grain = Grain;
         static constexpr std::size_t ranges = Ranges;
         using element_type = T;
         using body_type = Body;
+        using outputs = Outputs;
 
         ::foundation::core::View<T const> run{};
         std::size_t grains = 0;
         SlotParts* slots = nullptr;
         OutParts* outs = nullptr;
+        Body const* body = nullptr;
+    };
+
+    // The state of a loop of cuts (design note 8): the count of the units, the
+    // parts of each cut output and of each window, and the body.  It lives in
+    // the frame of run_cuts_, which waits until each worker has joined.
+    template <std::size_t Ranges, class OutParts, class WindowParts, class Body, class Outputs, class Inputs>
+    struct cut_loop_ {
+        static constexpr bool is_cut_loop = true;
+        static constexpr std::size_t ranges = Ranges;
+        using body_type = Body;
+        using outputs = Outputs;
+        using windows = Inputs;
+
+        std::size_t units = 0;
+        OutParts* outs = nullptr;
+        WindowParts const* ins = nullptr;
         Body const* body = nullptr;
     };
 
@@ -1324,7 +1540,82 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     template <std::size_t Ranges, std::size_t Scale, class Out>
     [[nodiscard]] static ::foundation::core::SplitParts<cut_part_t<Out>, Ranges>
     cut_by_ranges_(Out&& whole, std::size_t grains) noexcept {
-        return ::foundation::core::split_by<Ranges>(static_cast<Out&&>(whole), range_cut_<Ranges, Scale>{grains});
+        if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::StridedViewMut>) {
+            return ::foundation::core::split_by<Ranges>(static_cast<Out&&>(whole), ::foundation::core::index<0>(),
+                                                        range_cut_<Ranges, Scale>{grains});
+        } else {
+            return ::foundation::core::split_by<Ranges>(static_cast<Out&&>(whole), range_cut_<Ranges, Scale>{grains});
+        }
+    }
+
+    // The parts of each window of a loop of cuts, at its units, on axis 0
+    // (design note 8).  Complexity: O(Ranges * rank) for each window.
+    template <std::size_t Ranges, class... Ins, std::size_t... Ws>
+    [[nodiscard]] static ::foundation::core::Record<::foundation::core::SplitParts<Ins, Ranges>...>
+    cut_windows_([[maybe_unused]] ::foundation::core::Record<Ins...> const& ins, [[maybe_unused]] std::size_t units,
+                 std::index_sequence<Ws...> /*windows*/) noexcept {
+        return ::foundation::core::Record<::foundation::core::SplitParts<Ins, Ranges>...>{
+            ::foundation::core::split_by<Ranges>(ins.at(::foundation::core::index<Ws>()),
+                                                 ::foundation::core::index<0>(), range_cut_<Ranges, 1>{units})...};
+    }
+
+    // Refuses the elements of a cut output that two ranges could share
+    // (design note 8).  windows() admits only inputs whose elements two ranges
+    // can read.
+    template <typename... Outs, typename... Ins>
+    static void check_cut_elements_(Cuts<Outs...> const& /*outputs*/, Windows<Ins...> const& /*inputs*/) noexcept {
+        static_assert((detail::is_shard_element_(^^typename Outs::element_type) && ...)
+                          && (detail::holds_its_objects_(^^typename Outs::element_type) && ...),
+                      "for_each_cut: each range reads its windows while a second range writes its outputs.  An "
+                      "element of a cut output is not SendableBeside, or it names an object past its own bytes, so "
+                      "two ranges could write one object, or the compare of the bytes could miss one.  Give the loop "
+                      "outputs of values that own their parts");
+    }
+
+    // Refuses a body of a loop of cuts that the policy of the loop refuses,
+    // with the message of the verdict.  The ranges write their outputs.
+    template <typename Body>
+    static void check_cut_body_() noexcept {
+        constexpr ::foundation::closure::ClosureVerdict verdict =
+            ::foundation::closure::check_closure(^^Body, cut_loop_body_policy, "for_each_cut");
+        static_assert(verdict.is_admitted(), verdict);
+    }
+
+    // True when a window shares a byte with a cut output of the loop and is
+    // not in place (design note 8).  Complexity: O(rank) for each output.
+    template <class In, class... Outs, std::size_t... Os>
+    [[nodiscard]] static bool meets_outputs_([[maybe_unused]] In const& window,
+                                             [[maybe_unused]] ::foundation::core::Record<Outs...> const& outs,
+                                             std::index_sequence<Os...> /*outputs*/) noexcept {
+        return (detail::meets_cut_output_(window, outs.at(::foundation::core::index<Os>())) || ...);
+    }
+
+    // The check of a loop of cuts on the calling thread, before a range
+    // starts (design note 8).  Each cut output holds the units of the plan,
+    // else OutputCountMismatch.  Each window holds the units of the plan on
+    // axis 0, else RunCountMismatch.  Each window shares no byte with a cut
+    // output, or it is the output in place, else PartialOverlap.
+    // Complexity: O(rank) for each output and each pair of a window and an
+    // output.
+    template <class... Outs, class... Ins, std::size_t... Os, std::size_t... Ws>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
+    check_cut_call_(::foundation::core::GrainPlan<1> plan,
+                    [[maybe_unused]] ::foundation::core::Record<Outs...> const& outs,
+                    [[maybe_unused]] ::foundation::core::Record<Ins...> const& ins,
+                    [[maybe_unused]] std::index_sequence<Os...> outputs,
+                    std::index_sequence<Ws...> /*windows*/) noexcept {
+        namespace core = ::foundation::core;
+        std::size_t const units = plan.units().raw();
+        if (((detail::units_of_cut_(outs.at(core::index<Os>())) != units) || ...)) {
+            return core::err(core::GrainError::OutputCountMismatch);
+        }
+        if (((ins.at(core::index<Ws>()).size(core::index<0>()) != units) || ...)) {
+            return core::err(core::GrainError::RunCountMismatch);
+        }
+        if ((meets_outputs_(ins.at(core::index<Ws>()), outs, outputs) || ...)) {
+            return core::err(core::GrainError::PartialOverlap);
+        }
+        return core::Unit{};
     }
 
     // The parts of each cut output, at the grains of Grain units.
@@ -1359,26 +1650,49 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         }
     }
 
-    // Runs on the thread of one worker of a grain loop.  The worker copies the
-    // body, and it runs each range whose index is its own modulo the thread
-    // count.
-    template <typename Loop, typename Outputs, std::size_t... Rs>
+    // The range Range of a loop of cuts (design note 8): the body gets the part
+    // of range Range of each cut output and of each window.  A range of no
+    // unit gets no call.  Complexity: O(1), and the cost of body.
+    template <std::size_t Range, typename Loop, typename Body, std::size_t... Os, std::size_t... Ws>
+    static void run_cut_range_(Loop const& loop, Body& body, std::index_sequence<Os...> /*outputs*/,
+                               std::index_sequence<Ws...> /*windows*/) noexcept {
+        namespace core = ::foundation::core;
+        std::size_t const first = ::fixy::detail::shard_start(loop.units, Loop::ranges, Range);
+        if (::fixy::detail::shard_start(loop.units, Loop::ranges, Range + 1) == first) return;
+        static_cast<void>(body(std::move(loop.outs->at(core::index<Os>()).at(core::index<Range>()))...,
+                               loop.ins->at(core::index<Ws>()).at(core::index<Range>())...));
+    }
+
+    // The range Range of a loop of either kind.
+    template <std::size_t Range, typename Loop, typename Body>
+    static void run_loop_range_(Loop const& loop, Body& body) noexcept {
+        if constexpr (Loop::is_cut_loop) {
+            run_cut_range_<Range>(loop, body, typename Loop::outputs{}, typename Loop::windows{});
+        } else {
+            run_range_<Range>(loop, body, typename Loop::outputs{});
+        }
+    }
+
+    // Runs on the thread of one worker of a grain loop or a loop of cuts.  The
+    // worker copies the body, and it runs each range whose index is its own
+    // modulo the thread count.
+    template <typename Loop, std::size_t... Rs>
     static void run_ranges_(worker_frame_<Loop> const& frame) noexcept {
         Loop const& loop = *frame.loop;
         typename Loop::body_type body = *loop.body;
-        ((Rs % frame.threads == frame.worker ? run_range_<Rs>(loop, body, Outputs{}) : static_cast<void>(0)), ...);
+        ((Rs % frame.threads == frame.worker ? run_loop_range_<Rs>(loop, body) : static_cast<void>(0)), ...);
     }
 
-    // The work of one worker of a grain loop.
-    template <typename Loop, typename Outputs, std::size_t... Rs>
+    // The work of one worker of a loop.
+    template <typename Loop, std::size_t... Rs>
     [[nodiscard]] static consteval auto choose_range_work_(std::index_sequence<Rs...> /*ranges*/) noexcept {
-        return &run_ranges_<Loop, Outputs, Rs...>;
+        return &run_ranges_<Loop, Rs...>;
     }
 
     // Runs each range on the calling thread, in range order.
-    template <typename Loop, typename Body, typename Outputs, std::size_t... Rs>
+    template <typename Loop, typename Body, std::size_t... Rs>
     static void run_ranges_inline_(Loop const& loop, Body& body, std::index_sequence<Rs...> /*ranges*/) noexcept {
-        (run_range_<Rs>(loop, body, Outputs{}), ...);
+        (run_loop_range_<Rs>(loop, body), ...);
     }
 
     // The body of for_each_grain_range (design note 7).  The check of the call
@@ -1403,16 +1717,50 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         auto slot_parts = cut_by_ranges_<Ranges, 1>(std::move(slots), grains);
         auto out_parts =
             cut_outputs_<Ranges, Grain>(std::move(outputs.outs_), grains, std::index_sequence_for<Outs...>{});
-        using Loop = grain_loop_<Inputs, Grain, Ranges, T, decltype(slot_parts), decltype(out_parts), Body>;
-        using Outputs = std::index_sequence_for<Outs...>;
+        using Loop = grain_loop_<Inputs, Grain, Ranges, T, decltype(slot_parts), decltype(out_parts), Body,
+                                 std::index_sequence_for<Outs...>>;
         Loop const loop{run, grains, &slot_parts, &out_parts, &body};
         bool const have_workers_run =
-            run_on_workers_<Coupling, Ranges, choose_range_work_<Loop, Outputs>(std::make_index_sequence<Ranges>{})>(
+            run_on_workers_<Coupling, Ranges, choose_range_work_<Loop>(std::make_index_sequence<Ranges>{})>(
                 ctx, budget, loop, options,
                 "for_each_grain_range: no worker of the ranges started.  The ranges wait on each other, so they "
                 "cannot run one after another on the calling thread");
         if (!have_workers_run) {
-            run_ranges_inline_<Loop, Body, Outputs>(loop, body, std::make_index_sequence<Ranges>{});
+            run_ranges_inline_<Loop, Body>(loop, body, std::make_index_sequence<Ranges>{});
+        }
+        return ::foundation::core::Unit{};
+    }
+
+    // The body of for_each_cut and of its door of a test (design note 8).  The
+    // check of the call comes first, and an error writes nothing.  Then the
+    // runner cuts each output and each window at the units of the ranges,
+    // keeps the parts in this frame, and lends the parts of range r to the
+    // body of range r alone.  The workers get the options.
+    template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename... Outs, typename... Ins, typename Body>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
+    run_cuts_(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
+              Cuts<Outs...>&& outputs, Windows<Ins...> const& inputs, Body& body,
+              ::fixy::thread::ThreadOptions const& options) noexcept {
+        check_cut_elements_(outputs, inputs);
+        check_cut_body_<Body>();
+        auto checked = check_cut_call_(plan, outputs.outs_, inputs.ins_, std::index_sequence_for<Outs...>{},
+                                       std::index_sequence_for<Ins...>{});
+        if (checked.is_err()) [[unlikely]] {
+            return checked;
+        }
+        std::size_t const units = plan.units().raw();
+        auto out_parts = cut_outputs_<Ranges, 1>(std::move(outputs.outs_), units, std::index_sequence_for<Outs...>{});
+        auto const window_parts = cut_windows_<Ranges>(inputs.ins_, units, std::index_sequence_for<Ins...>{});
+        using Loop = cut_loop_<Ranges, decltype(out_parts), std::remove_const_t<decltype(window_parts)>, Body,
+                               std::index_sequence_for<Outs...>, std::index_sequence_for<Ins...>>;
+        Loop const loop{units, &out_parts, &window_parts, &body};
+        bool const have_workers_run =
+            run_on_workers_<Coupling, Ranges, choose_range_work_<Loop>(std::make_index_sequence<Ranges>{})>(
+                ctx, budget, loop, options,
+                "for_each_cut: no worker of the ranges started.  The ranges wait on each other, so they cannot run "
+                "one after another on the calling thread");
+        if (!have_workers_run) {
+            run_ranges_inline_<Loop, Body>(loop, body, std::make_index_sequence<Ranges>{});
         }
         return ::foundation::core::Unit{};
     }
@@ -1505,5 +1853,43 @@ void for_each_grain_range(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget,
                           std::type_identity_t<::foundation::core::View<T const>> run,
                           ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs,
                           Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// The loop over the units of a plan, in Ranges ranges (design note 8).  The
+// call checks each cut output and each window one time, on the calling
+// thread, and gives a GrainError with no write.  Then range r holds the units
+// [shard_start(units, Ranges, r), shard_start(units, Ranges, r + 1)), and the
+// body of range r gets the part of range r of each cut output, which it
+// writes, and of each window, which it reads.  The coupling and the budget
+// give the threads, as for mint_parallel_for (design note 4).  The call
+// returns once each range has run its body.  Complexity: O(Ranges * rank) on
+// the calling thread, and the cost of each body.
+template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename... Outs, typename... Ins, typename Body>
+    requires CtxFitsCutLoop<Ranges, Ctx, Body, cut_part_t<Outs>..., Ins const&...>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
+for_each_cut(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
+             Cuts<Outs...> outputs, Windows<Ins...> inputs, Body body) noexcept {
+    return ParallelForRunner::run_cuts_<Coupling, Ranges>(ctx, budget, plan, std::move(outputs), inputs, body,
+                                                          ::fixy::thread::ThreadOptions{});
+}
+
+// for_each_cut with the options of its worker threads, for a test or a bench
+// (design note 5).  The test context is the authority of the options.
+template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename TestCtx, typename... Outs, typename... Ins,
+          typename Body>
+    requires CtxFitsCutLoopWithThreadOptions<Ranges, Ctx, TestCtx, Body, cut_part_t<Outs>..., Ins const&...>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
+for_each_cut_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
+                                 ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
+                                 Body body, ::fixy::thread::ThreadOptions const& options) noexcept {
+    static_cast<void>(test);
+    return ParallelForRunner::run_cuts_<Coupling, Ranges>(ctx, budget, plan, std::move(outputs), inputs, body, options);
+}
+
+// A body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename... Outs, typename... Ins, typename Body>
+    requires CutLoopCall<Ranges, Ctx, Body, cut_part_t<Outs>..., Ins const&...> && ::foundation::core::LinearBody<Body>
+void for_each_cut(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
+                  Cuts<Outs...> outputs, Windows<Ins...> inputs, Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace fixy::spawn
