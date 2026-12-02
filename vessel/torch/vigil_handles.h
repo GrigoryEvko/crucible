@@ -441,8 +441,8 @@ public:
     // the generation of no value (the default constructor).  Linear in the
     // slots.
     explicit VigilHandleTable(FreeVigilGeneration first) noexcept {
-        for (std::size_t position = 0; position < SlotCount; ++position) {
-            slots_.with_element(slot_index_(position), [first](VigilSlot& slot) noexcept { slot.start_at_(first); });
+        for (const SlotIndex at : ::fixy::IndexRange<SlotCount>{}) {
+            slots_.with_element(at, [first](VigilSlot& slot) noexcept { slot.start_at_(first); });
         }
     }
 
@@ -456,8 +456,8 @@ public:
     // answer can be old when the call returns, so a create asks it only to
     // skip the start of a Vigil that admit would end.  Linear in the slots.
     [[nodiscard]] bool has_free_slot() const noexcept {
-        for (std::size_t position = 0; position < SlotCount; ++position) {
-            if (slots_.at(slot_index_(position)).is_free()) return true;
+        for (const SlotIndex at : ::fixy::IndexRange<SlotCount>{}) {
+            if (slots_.at(at).is_free()) return true;
         }
         return false;
     }
@@ -468,34 +468,36 @@ public:
     // holds the producer role of another live Vigil.  The Vigil then ends
     // here.  Linear in the slots.
     [[nodiscard]] ::fixy::Result<VigilHandle, HandleRefusal> admit(::fixy::Box<Vigil>&& vigil) noexcept {
+        using Admitted = ::fixy::Result<VigilHandle, HandleRefusal>;
         VigilSlot::Owner owner = VigilSlot::owner_of(std::move(vigil));
-        for (std::size_t position = 0; position < SlotCount; ++position) {
-            const SlotIndex at = slot_index_(position);
-            ::fixy::Option<HeldVigil> reserved =
-                slots_.with_element(at, [at](VigilSlot& slot) noexcept { return slot.try_reserve(at); });
-            if (reserved.is_none()) continue;
-            return slots_.with_element(at, [&reserved, &owner](VigilSlot& slot) noexcept {
-                return slot.publish(std::move(reserved).expect("the test above found the reservation"),
-                                    std::move(owner));
-            });
-        }
-        const ::fixy::Box<Vigil> refused = VigilSlot::claim(std::move(owner));
-        return ::fixy::err(HandleRefusal::full);
+        return first_reserved_([this, &owner](HeldVigil&& reserved, SlotIndex at) noexcept {
+                   return slots_.with_element(at, [&reserved, &owner](VigilSlot& slot) noexcept {
+                       return slot.publish(std::move(reserved), std::move(owner));
+                   });
+               })
+            .match([](Admitted published) noexcept { return published; },
+                   [&owner] noexcept {
+                       const ::fixy::Box<Vigil> refused = VigilSlot::claim(std::move(owner));
+                       return Admitted{::fixy::err(HandleRefusal::full)};
+                   });
     }
 
     // The mint of the proof that the calling thread holds the Vigil of the
     // handle: the claim door of its slot (VigilSlot::try_hold).  stale for a
     // handle that names no slot of the table.
     [[nodiscard]] ::fixy::Result<HeldVigil, HandleRefusal> mint_held_vigil(VigilHandle handle) noexcept {
-        const std::uint64_t position = handle.raw() & kSlotIndexMask;
-        if (position >= SlotCount) return ::fixy::err(HandleRefusal::stale);
-        return slots_.with_element(slot_index_(position),
-                                   [handle](VigilSlot& slot) noexcept { return slot.try_hold(handle); });
+        return SlotIndex::check(handle.raw() & kSlotIndexMask)
+            .match(
+                [this, handle](SlotIndex at) noexcept {
+                    return slots_.with_element(at,
+                                               [handle](VigilSlot& slot) noexcept { return slot.try_hold(handle); });
+                },
+                [] noexcept { return ::fixy::Result<HeldVigil, HandleRefusal>{::fixy::err(HandleRefusal::stale)}; });
     }
 
     // The Vigil of the proof.
     [[nodiscard]] ::fixy::Ref<Vigil> vigil_of(HeldVigil const& held) const noexcept {
-        return slots_.at(slot_index_(held.handle().raw() & kSlotIndexMask)).vigil_of(held);
+        return slots_.at(slot_of_(held)).vigil_of(held);
     }
 
     // Ends the hold of the calling thread on the Vigil of the proof, and gives
@@ -505,9 +507,8 @@ public:
         Vigil& vigil = *vigil_of(held);
         if (is_busy(vigil)) return ::fixy::err(HandleRefusal::busy);
         vigil.release_producer_claim();
-        VigilSlot::Owner owner =
-            slots_.with_element(slot_index_(held.handle().raw() & kSlotIndexMask),
-                                [&held](VigilSlot& slot) noexcept { return slot.withdraw(std::move(held)); });
+        VigilSlot::Owner owner = slots_.with_element(
+            slot_of_(held), [&held](VigilSlot& slot) noexcept { return slot.withdraw(std::move(held)); });
         return VigilSlot::claim(std::move(owner));
     }
 
@@ -518,8 +519,7 @@ public:
         Vigil& vigil = *vigil_of(held);
         if (is_busy(vigil)) return ::fixy::err(HandleRefusal::busy);
         vigil.release_producer_claim();
-        slots_.with_element(slot_index_(held.handle().raw() & kSlotIndexMask),
-                            [&held](VigilSlot& slot) noexcept { slot.release(std::move(held)); });
+        slots_.with_element(slot_of_(held), [&held](VigilSlot& slot) noexcept { slot.release(std::move(held)); });
         return ::fixy::Unit{};
     }
 
@@ -529,19 +529,47 @@ public:
     // it on the cold path.  No value never ends the process, so the op then
     // runs eagerly and the Vigil records nothing.
     [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<::fixy::Ref<Vigil>> find_recording_vigil(VigilHandle handle) noexcept {
-        const std::uint64_t position = handle.raw() & kSlotIndexMask;
-        if (position >= SlotCount) return ::fixy::none;
-        ::fixy::Option<::fixy::Ref<Vigil>> held = slots_.at(slot_index_(position)).held_vigil(handle);
-        if (held.is_some()) [[likely]]
-            return held;
-        return claim_recording_vigil_(handle);
+        // The result holds a Ref, so the match reads a named Option.
+        const ::fixy::Option<SlotIndex> slot = SlotIndex::check(handle.raw() & kSlotIndexMask);
+        return slot.match(
+            [this, handle](SlotIndex at) noexcept {
+                ::fixy::Option<::fixy::Ref<Vigil>> held = slots_.at(at).held_vigil(handle);
+                if (held.is_some()) [[likely]]
+                    return held;
+                return claim_recording_vigil_(handle);
+            },
+            [] noexcept { return ::fixy::Option<::fixy::Ref<Vigil>>{::fixy::none}; });
     }
 
 private:
-    // The index of a position below SlotCount.  Each caller tests the
-    // position, or masks it, so the optimizer removes the check.
-    [[nodiscard]] static constexpr SlotIndex slot_index_(std::uint64_t position) noexcept {
-        return SlotIndex::check(position).expect("the caller keeps the position below the count of the slots");
+    // Gives the first reservation of a free slot to body by move, with the
+    // index of its slot, and gives the result of body.  No value when each
+    // slot holds a Vigil, another thread holds it, or it retired.  The walk
+    // stops at the first reservation, so body runs at most one time.  Linear
+    // in the slots.
+    template <class Body>
+    [[nodiscard]] ::fixy::Option<::fixy::Result<VigilHandle, HandleRefusal>>
+    first_reserved_(Body const& body) noexcept {
+        using Given = ::fixy::Option<::fixy::Result<VigilHandle, HandleRefusal>>;
+        for (const SlotIndex at : ::fixy::IndexRange<SlotCount>{}) {
+            Given given =
+                slots_.with_element(at, [at](VigilSlot& slot) noexcept { return slot.try_reserve(at); })
+                    .match(
+                        [&body, at](HeldVigil reserved) noexcept { return Given::some(body(std::move(reserved), at)); },
+                        [] noexcept { return Given{::fixy::none}; });
+            if (given.is_some()) return given;
+        }
+        return ::fixy::none;
+    }
+
+    // The index of the slot of a proof.  Each caller gives a proof that a door
+    // of this table made (mint_held_vigil or first_reserved_), so its index is
+    // below SlotCount.  The table of the process has kVigilSlots slots, so
+    // there the mask proves the index too, and the optimizer removes the
+    // check.
+    [[nodiscard]] static constexpr SlotIndex slot_of_(HeldVigil const& held) noexcept {
+        return SlotIndex::check(held.handle().raw() & kSlotIndexMask)
+            .expect("a proof names a slot of the table that made it");
     }
 
     // The cold path of find_recording_vigil: the claim of a free slot.
