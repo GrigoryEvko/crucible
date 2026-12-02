@@ -621,19 +621,16 @@ public:
         ::fixy::Option<HeadPosition> head_position = cipher_.with_mut(
             [&ctx, a, &loaded_arena](auto cipher) noexcept -> ::fixy::Option<HeadPosition> {
                 LoadArena arena = ::fixy::mint_box<::fixy::BumpArena<DagArena>>(a, LOAD_BLOCK_BYTES);
-                ::fixy::Option<DagRef<RegionNode>> head = load_head_(ctx, a, **cipher, *arena);
-                if (head.is_none()) return ::fixy::none;
-                const DagRef<RegionNode> region = std::move(head).expect("the test above found the head region");
+                CRUCIBLE_LET_ELSE(region, load_head_(ctx, a, **cipher, *arena), ::fixy::none);
                 HeadPosition const position = arena->position_of(region).expect("the arena of the load made its head");
                 loaded_arena = ::fixy::Option<LoadArena>::some(std::move(arena));
                 return ::fixy::Option<HeadPosition>::some(position);
             },
             [] noexcept -> ::fixy::Option<HeadPosition> { return ::fixy::none; });
-        if (head_position.is_none()) return false;
+        CRUCIBLE_LET_ELSE(position, std::move(head_position), false);
         LoadArena arena = std::move(loaded_arena).expect("the frame that gave a position gave its arena");
         const DagRef<RegionNode> region =
-            arena->at(std::move(head_position).expect("the test above found the position of the head"))
-                .expect("a position of the arena of the load names its head region");
+            arena->at(position).expect("a position of the arena of the load names its head region");
         // Each region cut before the load holds ops that ran before it.  The
         // lease of the region names a free slot of loads_, and the arena goes
         // to that slot after the lease.

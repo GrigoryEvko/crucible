@@ -253,9 +253,7 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
     [[nodiscard]] bool activate(HeldRegions::Holder const& source) CRUCIBLE_NO_THREAD_SAFETY {
         const DagRef<RegionNode const> region =
             table_->region_of(source).expect("the source of an activation holds a lease of the table of the context");
-        if (region->plan.is_none()) [[unlikely]]
-            return false;
-        const DagRef<MemoryPlan const> plan = region->plan.expect("the test above found the plan");
+        CRUCIBLE_LET_ELSE(plan, region->plan.option(), false);
 
         if (plan_.is_some()) stop_replay_();
         pool_.init(allocation_, *plan);
@@ -375,9 +373,7 @@ public:
         static constexpr ::foundation::core::Site here{};
         const DagRef<RegionNode const> alt =
             cache.region_of(*table_, slot).expect("the cache gives the slot of an entry that holds a lease");
-        if (alt->plan.is_none()) [[unlikely]]
-            return false;
-        const DagRef<MemoryPlan const> new_plan = alt->plan.expect("the test above found the plan");
+        CRUCIBLE_LET_ELSE(new_plan, alt->plan.option(), false);
         // The lease change of the guard and the write of the plan state the
         // pair of the new region on each path that gives true, so the check is
         // an oracle of the test builds.
