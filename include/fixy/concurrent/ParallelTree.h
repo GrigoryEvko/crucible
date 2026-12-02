@@ -394,6 +394,11 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typena
             return ::foundation::core::Record{std::move(parts.sum), std::move(parts.partials)};
         });
     static_cast<void>(storage);
+    // The form allocates the slots itself, one for each grain of the run, so
+    // the check of the loop reads data of the form one time for each call,
+    // outside each loop, and the expect never ends the process.  A type that
+    // carries the count is a plan that owns its run and allocates its slots,
+    // and it buys one compare and one cold branch for each call.
     return std::move(sum).expect("the form makes one slot for each grain of the run");
 }
 
@@ -419,6 +424,8 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typena
             return ::foundation::core::Record{std::move(parts.value), std::move(parts.partials)};
         });
     static_cast<void>(storage);
+    // The slots are data of the form, checked one time for each call, as in
+    // the sum form above.
     return std::move(value).expect("the form makes one slot for each grain of the run");
 }
 
