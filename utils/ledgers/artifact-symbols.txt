@@ -74,7 +74,6 @@ rule artifact-symbols
 @build/libcrucible_perf.a | host-ratchet | 1 | bpf_program__set_autoload | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libcrucible_perf.a | host-ratchet | 1 | libbpf_get_error | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libcrucible_perf.a | host-ratchet | 1 | libbpf_set_print | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | libc-allow | 1 | _Unwind_Resume | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libcrucible_perf.a | libc-allow | 1 | __stack_chk_fail | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libcrucible_perf.a | libc-ratchet | 1 | __vfprintf_chk | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libcrucible_perf.a | libc-ratchet | 1 | stderr | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import

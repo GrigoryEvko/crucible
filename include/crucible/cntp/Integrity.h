@@ -170,26 +170,29 @@ CRUCIBLE_HOT void process_stripe(::fixy::View<std::byte const, xxh_stripe_bytes>
 }
 
 // The step of the word at the constant position Word of a tail, when the
-// tail holds that word.
+// tail holds that word: one match of the window of the word, whose empty arm
+// is a tail that ends before it.
 template <std::size_t Word>
 [[nodiscard]] CRUCIBLE_HOT std::uint64_t tail_word(std::uint64_t hash, ::fixy::View<std::byte const> tail) noexcept {
-    if (tail.size() < (Word + 1) * 8) {
-        return hash;
-    }
-    hash ^= round64(0, load_le64(tail.window<8>(Word * 8).expect("the word lies inside the tail")));
-    return ::fixy::rotl(hash, 27) * xxh_prime64_1 + xxh_prime64_4;
+    return tail.window<8>(Word * 8).match(
+        [hash](::fixy::View<std::byte const, 8> word) noexcept {
+            std::uint64_t const mixed = hash ^ round64(0, load_le64(word));
+            return ::fixy::rotl(mixed, 27) * xxh_prime64_1 + xxh_prime64_4;
+        },
+        [hash] noexcept { return hash; });
 }
 
 // The step of the byte at the constant position Byte of the last bytes of a
-// tail, when they hold that byte.
+// tail, when they hold that byte: one match of the window of the byte.
 template <std::size_t Byte>
 [[nodiscard]] CRUCIBLE_HOT std::uint64_t tail_byte(std::uint64_t hash, ::fixy::View<std::byte const> bytes) noexcept {
-    if (bytes.size() <= Byte) {
-        return hash;
-    }
-    std::byte const byte = bytes.window<1>(Byte).expect("the byte lies inside the rest").at(::fixy::index<0>());
-    hash ^= static_cast<std::uint64_t>(byte) * xxh_prime64_5;
-    return ::fixy::rotl(hash, 11) * xxh_prime64_1;
+    return bytes.window<1>(Byte).match(
+        [hash](::fixy::View<std::byte const, 1> held) noexcept {
+            std::uint64_t const mixed =
+                hash ^ (static_cast<std::uint64_t>(held.at(::fixy::index<0>())) * xxh_prime64_5);
+            return ::fixy::rotl(mixed, 11) * xxh_prime64_1;
+        },
+        [hash] noexcept { return hash; });
 }
 
 // The tail of fewer than one stripe: each word of eight bytes, then a half
@@ -204,12 +207,15 @@ template <std::size_t Byte>
     hash = tail_word<1>(hash, tail);
     hash = tail_word<2>(hash, tail);
 
+    // The half of four bytes, when the rest holds one: one match of its
+    // window.
     ::fixy::View<std::byte const> const rest = tail.chunks<8>().rest();
-    if (rest.size() >= 4) {
-        hash ^=
-            static_cast<std::uint64_t>(load_le32(rest.window<4>(0).expect("the half starts the rest"))) * xxh_prime64_1;
-        hash = ::fixy::rotl(hash, 23) * xxh_prime64_2 + xxh_prime64_3;
-    }
+    hash = rest.window<4>(0).match(
+        [hash](::fixy::View<std::byte const, 4> half) noexcept {
+            std::uint64_t const mixed = hash ^ (static_cast<std::uint64_t>(load_le32(half)) * xxh_prime64_1);
+            return ::fixy::rotl(mixed, 23) * xxh_prime64_2 + xxh_prime64_3;
+        },
+        [hash] noexcept { return hash; });
 
     ::fixy::View<std::byte const> const bytes = rest.chunks<4>().rest();
     hash = tail_byte<0>(hash, bytes);
@@ -334,8 +340,9 @@ public:
         }
 
         hash += total_len_;
-        return admit_integrity_hash(detail::finalize_tail(
-            hash, memory_.view().window(0, held_bytes()).expect("the held bytes are part of the memory")));
+        // The held bytes are below one stripe, so the prefix of their count
+        // holds each of them.
+        return admit_integrity_hash(detail::finalize_tail(hash, memory_.view().prefix_up_to(held_bytes())));
     }
 
 private:
