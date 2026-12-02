@@ -142,19 +142,18 @@ public:
     // Records the outcome of one attach.  A clean link is kept.  Null, or a
     // pointer that encodes a negative errno, counts as one failure and is
     // not destroyed, because destroying the encoded form dereferences the
-    // integer.  True means that the link is kept.
+    // integer.  True means that the link is kept.  The object counts at most
+    // MaxLinks outcomes, so a caller that settles once more gets false: the
+    // door destroys a clean link and counts no failure, and attached() and
+    // attach_failures() stay within their bound.  The links of the counted
+    // outcomes are fewer than MaxLinks, so the list has room for a clean one.
     bool settle(bpf_link* link) noexcept {
-        CRUCIBLE_PRE(links_.size() + attach_failures_.get() < static_cast<std::size_t>(MaxLinks));
-        if (link == nullptr || libbpf_errno(link) != 0) {
-            attach_failures_.bump();
-            return false;
-        }
-        if (links_.append(HeldLink{.link = link}).is_err()) {
-            bpf_link__destroy(link);
-            attach_failures_.bump();
-            return false;
-        }
-        return true;
+        bool const is_clean = link != nullptr && libbpf_errno(link) == 0;
+        bool const is_counted = links_.size() + attach_failures_.get() < static_cast<std::size_t>(MaxLinks);
+        if (is_clean && is_counted && links_.append(HeldLink{.link = link}).is_ok()) return true;
+        if (is_clean) bpf_link__destroy(link);
+        if (is_counted) attach_failures_.bump();
+        return false;
     }
 
     // A facade with fewer than min_attached kept links is unavailable, and

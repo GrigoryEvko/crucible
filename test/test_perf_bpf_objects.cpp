@@ -6,8 +6,11 @@
 // and reads the head of its bytes: the ELF magic, the 64-bit class, the
 // little-endian data and the machine EM_BPF.  SenseHub v2 is not in the list,
 // because no configuration of the gate compiles it.  The test loads no
-// program, so it needs no capability.
+// program, so it needs no capability.  A BpfObject counts at most its bound of
+// outcomes, and a settle past the bound gets false, with no end of the
+// process.
 
+#include <crucible/perf/detail/BpfHub.h>
 #include <crucible/perf/detail/BpfLoader.h>
 #include <fixy/Core.h>
 
@@ -95,12 +98,26 @@ void test_continuous_monitoring_stubs() {
     ::fixy::check::pass(kTest, "  test_continuous_monitoring_stubs: PASSED\n");
 }
 
+// An object of two link slots counts two outcomes.  A third settle gets false
+// and counts no failure, so attach_failures() stays within its bound, and the
+// process goes on.  A failed attach gives libbpf no link, so each settle takes
+// the null link of a failure.
+void test_settle_refuses_an_outcome_past_the_bound() {
+    detail::BpfObject<2> object{};
+    for (int turn = 0; turn < 3; ++turn) {
+        CRUCIBLE_TEST_ASSERT(kTest, !object.settle(nullptr));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, object.attached().value() == 0 && object.attach_failures().value() == 2);
+    ::fixy::check::pass(kTest, "  test_settle_refuses_an_outcome_past_the_bound: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_perf_bpf_objects:\n");
     test_perf_programs();
     test_continuous_monitoring_stubs();
+    test_settle_refuses_an_outcome_past_the_bound();
     ::fixy::check::pass(kTest, "test_perf_bpf_objects: all PASSED\n");
     return 0;
 }
