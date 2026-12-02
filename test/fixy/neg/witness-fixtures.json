@@ -762,6 +762,11 @@
       "constructor": "(?<!~)\\bFrameElement\\("
     },
     {
+      "name": "neg_witness_core_framepartition_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bFramePartition\\("
+    },
+    {
       "name": "neg_witness_core_frameref_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bFrameRef\\("
@@ -880,6 +885,11 @@
       "name": "neg_witness_core_ownercore_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bOwnerCore\\("
+    },
+    {
+      "name": "neg_witness_core_partitionplan_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bPartitionPlan\\("
     },
     {
       "name": "neg_witness_core_ref_direct_construction",
@@ -2688,6 +2698,14 @@
     },
     {
       "type": "foundation::core::ArenaSeal<forge::arena, forge::brand, int>",
+      "header": "foundation/core/ArenaFrame.h"
+    },
+    {
+      "type": "foundation::core::PartitionPlan<forge::brand, 1, foundation::core::PartShape<0>>",
+      "header": "foundation/core/ArenaFrame.h"
+    },
+    {
+      "type": "foundation::core::FramePartition<forge::arena, forge::brand, foundation::core::PartitionPlan<forge::brand, 1, foundation::core::PartShape<0>>, foundation::core::RunShapes<0>, int>",
       "header": "foundation/core/ArenaFrame.h"
     },
     {
