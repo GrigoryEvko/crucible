@@ -130,6 +130,26 @@ template <class Body>
 using RegionReadAnswer =
     ::fixy::Option<::foundation::core::body_value_t<std::invoke_result_t<Body&&, RegionNode const&>>>;
 
+namespace detail {
+
+// True when an object of the type reaches one of the classes: through a Ref, a
+// reference, a pointer or a part of a class, such as a reference to a handle
+// of a thread or to a holder of it.  A class that the walk cannot read counts
+// as a reach, so each door that reads the answer fails closed.  It stands
+// outside BackgroundThread, whose transfer check reads each member template as
+// a door.
+template <std::meta::info... Classes>
+[[nodiscard]] consteval bool reaches_one_of(std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    return refl::any_component_satisfies<[](refl::TypeNode node) consteval {
+        const std::meta::info bare = refl::bare_type(node.type);
+        return ((bare == Classes) || ...) || refl::holds_unreadable_state(node);
+    },
+                                         refl::SpecializationRead::Instantiating>(type);
+}
+
+}  // namespace detail
+
 // The classes below hold the state and the messages of the pipeline.  Each one
 // owns its storage, and none borrows a part of a BackgroundThread.  They stand
 // outside that class, so the check of its doors reads only the nested classes
@@ -1010,16 +1030,10 @@ public:
                 std::invoke_result_t<Job&, PublishStageView&, PublishStage const&>>);
 
 private:
-    // True when an object of the type reaches a BackgroundThread: through a
-    // Ref, a reference, a pointer or a part of a class, such as a reference to a
-    // handle of the thread or to a holder of it.  A class that the walk cannot
-    // read counts as a reach, so the doors of it fail closed.
+    // True when an object of the type reaches a BackgroundThread, or a class
+    // that the walk cannot read (detail::reaches_one_of).
     [[nodiscard]] static consteval bool reaches_background_thread_(std::meta::info type) {
-        namespace refl = ::foundation::reflect;
-        return refl::any_component_satisfies<[](refl::TypeNode node) consteval {
-            return refl::bare_type(node.type) == ^^BackgroundThread || refl::holds_unreadable_state(node);
-        },
-                                             refl::SpecializationRead::Instantiating>(type);
+        return detail::reaches_one_of<^^BackgroundThread>(type);
     }
 
     // The door run_on_publish_stage of the handles and of the holder.  It runs
@@ -2201,14 +2215,10 @@ private:
     void run_pipeline_(::fixy::BgLoadCtx const& ctx) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // True when an object of the type reaches the state of the trace build or
-    // a BackgroundThread, or a class that the walk cannot read.
+    // a BackgroundThread, or a class that the walk cannot read
+    // (detail::reaches_one_of).
     [[nodiscard]] static consteval bool reaches_build_state_(std::meta::info type) {
-        namespace refl = ::foundation::reflect;
-        return refl::any_component_satisfies<[](refl::TypeNode node) consteval {
-            const std::meta::info bare = refl::bare_type(node.type);
-            return bare == ^^TraceBuildState || bare == ^^BackgroundThread || refl::holds_unreadable_state(node);
-        },
-                                             refl::SpecializationRead::Instantiating>(type);
+        return detail::reaches_one_of<^^TraceBuildState, ^^BackgroundThread>(type);
     }
 
 public:
