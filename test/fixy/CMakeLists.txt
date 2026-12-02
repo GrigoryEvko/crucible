@@ -7916,6 +7916,17 @@ fixy_neg_compile_test(neg_view_escape_named_option_of_a_holder_with_an_end
 fixy_neg_compile_test(neg_view_escape_ref_of_a_local_that_holds_a_borrow
   "neg_view_escape_ref_of_a_local_that_holds_a_borrow\\.cpp:17:[0-9]+: error: this function gives back a borrow of the local local"
   "and that object ends with the frame of the function")
+
+# A closure captures a HeapArray by reference and gives a View of it: a call at
+# once, and a helper that takes the closure by value.  The result of the call
+# names the block of the array, so the rule view-escape refuses the read of the
+# View after the assignment of the array.
+fixy_neg_compile_test(neg_view_escape_closure_result_past_an_assignment
+  "neg_view_escape_closure_result_past_an_assignment\\.cpp:15:[0-9]+: error: this use reads a borrow of items in view"
+  "after an assignment of items")
+fixy_neg_compile_test(neg_view_escape_closure_result_through_a_helper
+  "neg_view_escape_closure_result_through_a_helper\\.cpp:25:[0-9]+: error: this use reads a borrow of items in view"
+  "after an assignment of items")
 # A helper that stores the borrow of a Handle in a table gives the table a loan
 # of the Handle, so the rule refuses a read of the table after the end of the
 # Handle.
