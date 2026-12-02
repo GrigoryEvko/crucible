@@ -146,13 +146,10 @@ template <std::size_t MaxLive>
 // set, so a caller cannot mistake a saturated result for a real byte count
 // of 2^64-1.
 //
-// The algorithm itself lives in StorageNbytes.h, once, and this is the
-// public name for it. It used to live in both places: a transcription of the
-// same twelve overflow-checked steps stood here, and it was the copy the
-// runtime ran, while the differential fuzzer that pins scalar against vector
-// held the two copies over there. A divergence in the production copy was
-// unreportable by construction. Forwarding is what places this name on the
-// side of the comparison that has callers.
+// The algorithm lives in StorageNbytes.h, once, and this is the public name
+// for it.  The differential fuzzer compares the scalar form of that header
+// with its vector form, and this name forwards to the scalar form.  So the
+// form that the runtime calls is a form that the fuzzer compares.
 //
 // The rank of a descriptor is a TensorRank, which only a checked count of at
 // most kMaxTensorNDim builds, so the type holds the bound of each loop of the
@@ -874,20 +871,18 @@ public:
     // The tag a producer passes to say that it selects no numerics at all,
     // as opposed to having forgotten to pass the recipe it does have.
     //
-    // The two are the same 64 bits and always were, because the no-recipe
-    // path folds nothing.  What the tag buys is that they are no longer the
-    // same source code.  Under the old shape the recipe arrived through an
-    // optional method, so a producer that never called it got a
-    // recipe-blind cache key and no diagnostic: the whole runtime path did
-    // exactly that.  Under this shape omission does not compile, and the
-    // producers that genuinely have no recipe say so at the construction
-    // site, where a reader looking for the recipe finds the answer.
+    // The two give the same 64 bits, because the no-recipe path folds
+    // nothing, but they are two spellings in the source code.  Each
+    // constructor takes the recipe or this tag, so a producer that omits the
+    // recipe does not compile.  A producer that has no recipe says so at the
+    // construction site, where a reader looking for the recipe finds the
+    // answer.
     //
     // Passing this tag is a claim about the producer, not about the region:
     // "nothing in this build selects a numerical recipe, so every region it
-    // hashes is under the same unnamed numerics".  That claim holds today
-    // and stops holding the moment a recipe source exists.  The grep that
-    // finds every site to revisit then is `NoRecipe`.
+    // hashes is under the same unnamed numerics".  The claim stops holding
+    // when the producer gets a recipe source, and a search for `NoRecipe`
+    // finds each site to revisit then.
     struct NoRecipe {};
 
     ContentHashFold() = delete("a content hash is a numerics-specific cache key, so a fold has to "
@@ -941,13 +936,11 @@ private:
     // The fold order is part of the hash format.  Changing the order, or what
     // each step mixes in, invalidates every stored content hash.
     //
-    // Every step is the same chain: `state = fmix64(state ^ input)`.  Three
-    // different spellings used to live here — a wymix for tensors, an
-    // XOR-multiply for scalars, and a bare wymix for the schema hash —
-    // because wymix collapsed on a zero second operand and each site worked
-    // around it separately.  fmix64 is a permutation and has no absorbing
-    // value, so there is nothing left to work around and one spelling covers
-    // the whole fold.  See the fmix64 doc-block in foundation/reflect/Mix.h.
+    // Every step is the same chain: `state = fmix64(state ^ input)`, for the
+    // tensors, the scalars and the schema hash.  fmix64 is a permutation and
+    // has no absorbing value, so a zero input needs no special case, and one
+    // spelling covers the whole fold.  See the fmix64 doc-block in
+    // foundation/reflect/Mix.h.
     //
     // The count folds unconditionally, before the values, so that N arguments
     // differ from M even when the first min(N, M) agree, and so an op with

@@ -154,11 +154,11 @@ public:
     // before the replay context activates.  It equals the iteration
     // detector's signature length.
     static constexpr uint32_t ALIGNMENT_K = 5;
-    // The equality above was a comment until now, and a comment does not
-    // hold. The detector reports a boundary after K matching ops, and
-    // alignment then walks exactly that many entries of the published region
-    // to find where the boundary fell. Raise one without the other and
-    // alignment lands on the wrong op of every iteration.
+    // The static_assert below holds the equality above.  The detector
+    // reports a boundary after K matching ops, and alignment then walks
+    // exactly that many entries of the published region to find where the
+    // boundary fell.  Raise one without the other and alignment lands on the
+    // wrong op of every iteration.
     static_assert(ALIGNMENT_K == IterationDetector::K,
                   "Vigil::ALIGNMENT_K must equal IterationDetector::K.  Alignment replays the same "
                   "window the detector matched on, so the two lengths are one constant.");
@@ -290,9 +290,8 @@ public:
         // The cost is a relaxed load and a comparison on a path that already
         // writes a full cache line and issues two release stores.
         //
-        // Commit 498ad4d0 gave the torch adapter's backward windows one
-        // producer, recorded and replayed. The gate stays armed in release
-        // after that commit, for two reasons:
+        // The torch adapter records and replays its backward windows on one
+        // producer.  The gate stays armed in release for two reasons:
         //
         //  - The first call is the claim. is_producer_thread() reads the
         //    claimed id, and the unboxed kernels and the boxed fallback ask
@@ -693,7 +692,7 @@ public:
     // The data slots of the region of the last activation or switch, in the
     // order of the ops and of the slots, each with its value.  The activation
     // gives each slot the value of the recording, and the replay of each op
-    // writes the value of each data slot of the live op (bind_scalars_).  So
+    // writes the value of each data slot of the live op (replay_op_).  So
     // after the replay of an op, its slots hold the values of this iteration,
     // and a kernel of the region reads its scalar arguments here.  Each slot
     // keeps its value while the Vigil records after a divergence.
@@ -1468,8 +1467,8 @@ private:
 
     // Walks the region's ops to recover the storage address of each external
     // slot from the recorded tensor metadata, and lists each read of an
-    // external and each data slot for advance_and_bind_reads_ and
-    // bind_scalars_.  The replay resumes at op
+    // external and each data slot for replay_op_, which binds them for each
+    // op.  The replay resumes at op
     // resume_op, so each cursor starts at the first item of that op or of a
     // later op.  A read of an earlier op of this iteration keeps the recorded
     // address, and a data slot of an earlier op keeps the recorded value,
