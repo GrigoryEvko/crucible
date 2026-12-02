@@ -49,6 +49,23 @@ private:
     std::uint64_t label_ = 0;
 };
 
+// The Box channel is the carrier channel of the word of a Box.  A carrier
+// whose seal and open take no key of a carrier channel is no PayloadCarrier,
+// so no code outside a carrier channel opens a copy of its cell.
+struct KeylessCarrier {
+    using payload_type = fixy::Box<Parcel>;
+    using cell_type = ::foundation::core::BoxCell<Parcel, KeylessCarrier>;
+    template <c::ChannelForm Form>
+    using row_disciplines = typename c::BoxWordCarrier<Parcel>::template row_disciplines<Form>;
+    static cell_type seal(payload_type&& box) noexcept;
+    static payload_type open(cell_type&& cell) noexcept;
+};
+static_assert(c::PayloadCarrier<c::BoxWordCarrier<Parcel>>);
+static_assert(!c::PayloadCarrier<KeylessCarrier>);
+static_assert(
+    std::is_same_v<c::PermissionedBoxChannel<c::ChannelForm::wire, Parcel, 2, ParcelTag, BulkTag>,
+                   c::CarrierChannel<c::ChannelForm::wire, c::BoxWordCarrier<Parcel>, 2, ParcelTag, BulkTag>>);
+
 [[nodiscard]] fixy::Box<Parcel> make_parcel(std::uint64_t label) noexcept {
     return fixy::mint_box<Parcel>(eff::testing::test().alloc, label);
 }

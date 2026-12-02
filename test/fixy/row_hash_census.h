@@ -893,7 +893,7 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::concurrent::SpscRing, ^^::fixy::concurrent::SpscRing<int, 8>},
     {^^::fixy::concurrent::LaneRing, ^^::fixy::concurrent::LaneRing<int, 8, ::fixy::concurrent::LaneCount{2}, void>},
     {^^::fixy::concurrent::PermissionedChannel, ^^SpscWitness},
-    {^^::fixy::concurrent::PermissionedBoxChannel, ^^SpscBoxWitness},
+    {^^::fixy::concurrent::CarrierChannel, ^^SpscBoxWitness},
     {^^::fixy::concurrent::ProducerHandle, ^^SpscProducerHandleWitness},
     {^^::fixy::concurrent::ConsumerHandle, ^^SpscConsumerHandleWitness},
     {^^::fixy::concurrent::AtomicSnapshot, ^^SnapshotWitness},
@@ -1714,6 +1714,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::ChannelFrameKey,
      "the key of the claim doors of a channel: an empty class that only a frame door builds, and it lives for one "
      "call of the door"},
+    {^^::fixy::concurrent::CarrierCellKey,
+     "the key of the seal and the open of a payload carrier: an empty class that only a carrier channel builds, and "
+     "it lives for one call of the door"},
+    {^^::fixy::concurrent::BoxWordCarrier,
+     "the carrier of the word of a Box in a carrier channel: a class of static doors that is never a value"},
     {^^::fixy::channels::swmr_session::SwmrFrameKey,
      "the key of the claim doors of a session: an empty class that only a frame door builds, and it lives for one "
      "call of the door"},

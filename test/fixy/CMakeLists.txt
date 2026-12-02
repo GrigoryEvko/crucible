@@ -6986,7 +6986,12 @@ fixy_neg_compile_test(neg_channel_lease_binding_of_a_record_returned
 # gets a cell of a word that it does not open.
 fixy_neg_compile_test(neg_box_channel_lease_reaches_the_inner_drain
   "neg_box_channel_lease_reaches_the_inner_drain\\.cpp:[0-9]+:[0-9]+: error: "
-  "class fixy::concurrent::PermissionedBoxChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::ProducerLease. has no member named .claim_drain.")
+  "class fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::ProducerLease. has no member named .claim_drain.")
+# A cell of the Box carrier is trivially copyable, so only a carrier channel
+# opens a cell, with its key.  An open with no key gives the reason.
+fixy_neg_compile_test(neg_box_word_carrier_open_outside_a_channel
+  "use of deleted function .static void fixy::concurrent::BoxWordCarrier<T>::open\\(cell_type&&\\)"
+  "only a carrier channel opens a cell, because a copy of a cell opened a second time ends its object two times")
 # The drain of a ring of lanes and of a channel gives each item as a temporary
 # of the door, and try_receive_freeing and is_next_ready give the index of a
 # lane as a local of the ring.  Each door refuses a callable that takes that

@@ -1,50 +1,66 @@
 #pragma once
 
-// A channel of Box values, behind the permissions of PermissionedChannel, in
-// one of the forms of ChannelForm.  A cell of a ring holds only a trivially
-// copyable value, and a Box is no such value.  So the channel holds a
-// PermissionedChannel of the same form over the cells of the words of a Box
-// (the word of a Box of foundation/core/Ref.h), and the channel class is the
-// authority of those words.  Each end of this channel holds the end of the
-// same role of the inner channel.  The frame doors of fixy/concurrent/
-// PermissionedChannel.h open the ends and give each body a handle of its end,
-// as they do for that channel.
+// A channel of the payloads of a carrier, behind the permissions of
+// PermissionedChannel, in one of the forms of ChannelForm.  A cell of a ring
+// holds only a trivially copyable value, and a payload such as a Box is no
+// such value.  A carrier (PayloadCarrier) seals a payload into a cell and
+// opens a cell into its payload.  CarrierChannel holds a PermissionedChannel
+// of the same form over the cells of its carrier.  Each end of the carrier
+// channel holds the end of the same role of the inner channel.  The frame
+// doors of fixy/concurrent/PermissionedChannel.h open the ends and give each
+// body a handle of its end, as they do for that channel.  The Box channel
+// (PermissionedBoxChannel) is the carrier channel of the word of a Box
+// (BoxWordCarrier).
 //
 // Owners
 //     Each producer handle belongs to its producer thread, and the consumer
-//     handle belongs to the consumer thread.  A push gives the object of its
-//     Box to a word and seals the word into a cell.  The ring writes the cell
-//     and then publishes it with a release store: the head of the SPSC ring
-//     of a wire, or the turn word of the cell of the MPSC ring of a merge.  A
-//     pop reads that store with an acquire load before it reads the cell.  So
-//     the consumer sees each write to the object that its producer made before
-//     the push, and the Box of the pop owns the object alone.
+//     handle belongs to the consumer thread.  A push seals its payload into a
+//     cell.  The ring writes the cell and then publishes it with a release
+//     store: the head of the SPSC ring of a wire, or the turn word of the cell
+//     of the MPSC ring of a merge.  A pop reads that store with an acquire
+//     load before it reads the cell.  So the consumer sees each write to the
+//     payload that its producer made before the push, and the payload of the
+//     pop is the payload of the push.
 //
-// Words
-//     A word leaves the channel only as a Box.  A push that finds the ring
-//     full opens its own cell, which the ring did not copy, and gives its Box
-//     back in the Option of its result, so no object is lost.  A push that the
-//     ring takes opens no cell: the copy in the ring names the object.  The
-//     ring gives each cell to one pop, and the pop opens that cell one time,
-//     so each word is claimed one time.  The end of the channel drains the
-//     ring and claims the word of each cell that it still holds, and the Box
-//     of each claim ends its object.  The drain takes the exclusive of each
-//     role, as the drain of PermissionedChannel tells, so a live handle ends
-//     the process there.  The end of a linear object drops it, so the channel
-//     takes only a payload that is not linear (DroppableBoxPayload of
-//     foundation/core/Ref.h).
+// Cells
+//     A cell leaves the channel only as a payload.  A push that finds the
+//     ring full opens its own cell, which the ring did not copy, and gives its
+//     payload back in the Option of its result, so no payload is lost.  A push
+//     that the ring takes opens no cell: the copy in the ring names the
+//     payload.  The ring gives each cell to one pop, and the pop opens that
+//     cell one time.  The end of the channel drains the ring and opens each
+//     cell that it still holds, and the payload of each open ends there.  The
+//     drain takes the exclusive of each role, as the drain of
+//     PermissionedChannel tells, so a live handle ends the process there.
+//
+// Key of a carrier
+//     A copy of a cell names the payload of the cell a second time, and no
+//     type reads such a copy.  So the seal and the open of a carrier take the
+//     key CarrierCellKey, which only a carrier channel builds.  Only a carrier
+//     channel opens a cell, and it opens only a cell that it took out of its
+//     ring.
+//
+// Word of a Box
+//     BoxWordCarrier gives the object of a Box to a word and seals the word
+//     into a cell (the word of a Box of foundation/core/Ref.h).  The carrier
+//     class is the authority of the words.  The end of a channel ends a
+//     payload with no consume, and the end of a linear object drops it.  So
+//     the Box carrier takes only a payload that is not linear
+//     (DroppableBoxPayload of foundation/core/Ref.h).
 //
 // End of the stream
 //     The end of the last producer handle ends the last producer handle of
 //     the cells, so it closes the channel as fixy/concurrent/ChannelEnd.h
-//     tells.  try_receive of the consumer then gives each Box that the ring
-//     still holds, and NoItem::Closed after the last one.
+//     tells.  try_receive of the consumer then gives each payload that the
+//     ring still holds, and NoItem::Closed after the last one.
 
 #include <fixy/concurrent/ChannelEnd.h>
 #include <fixy/concurrent/PermissionedChannel.h>
+#include <fixy/concurrent/RingValue.h>
 #include <fixy/concurrent/WorkingSet.h>
 
 #include <foundation/Brand.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/ChannelBinding.h>
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
@@ -93,25 +109,25 @@ struct box_channel_disciplines<ChannelForm::merge> {
     using consumer = ::fixy::row_discipline::mpsc_box_consumer;
 };
 
-// The pops of a consumer handle of a Box channel, with the shape of
+// The pops of a consumer handle of a carrier channel, with the shape of
 // detail::consumer_pops of fixy/concurrent/PermissionedChannel.h: one
 // declaration of each pop, so fixy/concurrent/HandleTraits.h reads the pole
 // off the address of the member.  The handle gives the body of each pop in
 // its private pop_ and receive_, and it befriends its own specialization of
 // this base.
 template <ChannelForm Form, typename T, typename Handle>
-class box_consumer_pops;
+class carrier_consumer_pops;
 
 template <typename T, typename Handle>
-class box_consumer_pops<ChannelForm::wire, T, Handle> {
+class carrier_consumer_pops<ChannelForm::wire, T, Handle> {
 public:
-    // The oldest Box, or no value when the ring is empty.
+    // The oldest payload, or no value when the ring is empty.
     [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop() noexcept {
         return static_cast<Handle&>(*this).pop_();
     }
 
-    // The oldest Box, NoItem::Empty, or NoItem::Closed after the last Box of
-    // a closed channel.
+    // The oldest payload, NoItem::Empty, or NoItem::Closed after the last
+    // payload of a closed channel.
     [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive() noexcept {
         return static_cast<Handle&>(*this).receive_();
     }
@@ -120,7 +136,7 @@ public:
 // A pop of a merge takes the tag of Nondet, as the pop of the merge form of
 // PermissionedChannel does.
 template <typename T, typename Handle>
-class box_consumer_pops<ChannelForm::merge, T, Handle> {
+class carrier_consumer_pops<ChannelForm::merge, T, Handle> {
 public:
     [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop(::foundation::effects::cap::Nondet nondet) noexcept {
         return static_cast<Handle&>(*this).pop_(nondet);
@@ -134,19 +150,114 @@ public:
 
 }  // namespace detail
 
-// The object of a Box moves from the thread of a push to the thread of a pop,
-// so the payload is Sendable (foundation/Transfer.h).  The producer can end
-// before the pop, so the payload holds no borrow: it is SendableOwned.
-template <ChannelForm Form, ::foundation::core::DroppableBoxPayload T, std::size_t Capacity, typename UserTag,
+// The key of the seal and the open of a payload carrier (the definition
+// below).
+class CarrierCellKey;
+
+// A carrier moves a payload through the cells of a ring: the payload type,
+// the cell that the ring holds (a RingValue), the seal of a payload into a
+// cell, the open of a cell into its payload, and the row disciplines of each
+// form.  The seal and the open take the key of a carrier channel
+// (CarrierCellKey), so no code outside a carrier channel opens a cell.  A
+// cell that no door opens leaks its payload, so the channel opens each cell
+// that it takes from the ring: a pop, a full push, and the drain at its end.
+template <class Carrier>
+concept PayloadCarrier =
+    requires {
+        typename Carrier::payload_type;
+        typename Carrier::cell_type;
+        typename Carrier::template row_disciplines<ChannelForm::wire>;
+        typename Carrier::template row_disciplines<ChannelForm::merge>;
+    } && RingValue<typename Carrier::cell_type>
+    && requires(CarrierCellKey const& key, typename Carrier::payload_type&& payload,
+                typename Carrier::cell_type&& cell) {
+           {
+               Carrier::seal(key, static_cast<typename Carrier::payload_type&&>(payload))
+           } noexcept -> std::same_as<typename Carrier::cell_type>;
+           {
+               Carrier::open(key, static_cast<typename Carrier::cell_type&&>(cell))
+           } noexcept -> std::same_as<typename Carrier::payload_type>;
+       };
+
+template <ChannelForm Form, PayloadCarrier Carrier, std::size_t Capacity, typename UserTag,
           ::foundation::brand::IsFreshBrand Brand>
-    requires ::foundation::transfer::Sendable<T> && ::foundation::transfer::SendableOwned<T>
-class PermissionedBoxChannel : public ::foundation::Pinned<PermissionedBoxChannel<Form, T, Capacity, UserTag, Brand>> {
-    using cell_type = ::foundation::core::BoxCell<T, PermissionedBoxChannel>;
-    using cell_channel = PermissionedChannel<Form, cell_type, Capacity, UserTag, Brand>;
-    using disciplines = detail::box_channel_disciplines<Form>;
+class CarrierChannel;
+
+// The key of the seal and the open of a payload carrier (key of a carrier).
+// Its constructor is private, and its one friend is the class template
+// CarrierChannel, so only a carrier channel seals a payload or opens a cell.
+// The seal and the open take the key by reference to const, and the key does
+// not copy.  Its constructor is user-provided, and its seal makes its
+// assignment user-provided, so no byte route, such as std::bit_cast, builds
+// a key.  A specialization of CarrierChannel is a friend too, and the rule
+// specialization-home refuses each specialization outside this header.
+class CarrierCellKey final {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+    constexpr CarrierCellKey() noexcept {}
+
+    template <ChannelForm Form, PayloadCarrier Carrier, std::size_t Capacity, typename UserTag,
+              ::foundation::brand::IsFreshBrand Brand>
+    friend class CarrierChannel;
 
 public:
-    using value_type = ::foundation::core::Box<T>;
+    CarrierCellKey(CarrierCellKey const&) = delete("a key of a carrier lives in the frame of one seal or one open");
+    CarrierCellKey& operator=(CarrierCellKey const&) = delete("a key of a carrier does not change");
+    ~CarrierCellKey() = default;
+};
+
+// The carrier of the word of a Box (word of a Box).  seal gives the object of
+// a Box to a word and the word to a cell.  open opens a cell and claims its
+// word, so a new Box owns the object.  The class is the authority of the
+// words, and only its members build the key of a word.  The object of a Box
+// moves from the thread of a push to the thread of a pop, so the payload is
+// Sendable (foundation/Transfer.h).  The producer can end before the pop, so
+// the payload holds no borrow: it is SendableOwned.
+template <::foundation::core::DroppableBoxPayload T>
+    requires ::foundation::transfer::Sendable<T> && ::foundation::transfer::SendableOwned<T>
+class BoxWordCarrier final {
+public:
+    using payload_type = ::foundation::core::Box<T>;
+    using cell_type = ::foundation::core::BoxCell<T, BoxWordCarrier>;
+    template <ChannelForm Form>
+    using row_disciplines = detail::box_channel_disciplines<Form>;
+
+    // Gives the object of the Box to a word and the word to a cell, for a
+    // carrier channel.  The Box then holds no object.
+    [[nodiscard]] static cell_type seal(CarrierCellKey const& /*key*/, payload_type&& box) noexcept {
+        ::foundation::core::box_word_key<BoxWordCarrier> const word_key{};
+        return std::move(box).release_to_word(word_key).seal(word_key);
+    }
+
+    // Opens a cell that a carrier channel took out of its ring, or that a full
+    // ring did not copy, and claims its word.
+    [[nodiscard]] static payload_type open(CarrierCellKey const& /*key*/, cell_type&& cell) noexcept {
+        ::foundation::core::box_word_key<BoxWordCarrier> const word_key{};
+        return ::foundation::core::claim_box(std::move(cell).open(word_key), word_key);
+    }
+
+    // A call with no key comes from outside a carrier channel.  A cell is
+    // trivially copyable, so an open of a copy would end the object a second
+    // time, and a sealed cell that no channel opens leaks its object.
+    static void seal(payload_type&& box) = delete(
+        "only a carrier channel seals a Box into a cell, because a cell that no channel opens leaks its object: "
+        "move the Box through PermissionedBoxChannel");
+    static void open(cell_type&& cell) = delete(
+        "only a carrier channel opens a cell, because a copy of a cell opened a second time ends its object two "
+        "times: take the Box from a pop of PermissionedBoxChannel");
+};
+
+// The channel of the payloads of a carrier, over the plain channel of its
+// cells, in one form.
+template <ChannelForm Form, PayloadCarrier Carrier, std::size_t Capacity, typename UserTag,
+          ::foundation::brand::IsFreshBrand Brand>
+class CarrierChannel : public ::foundation::Pinned<CarrierChannel<Form, Carrier, Capacity, UserTag, Brand>> {
+    using cell_type = typename Carrier::cell_type;
+    using cell_channel = PermissionedChannel<Form, cell_type, Capacity, UserTag, Brand>;
+    using disciplines = typename Carrier::template row_disciplines<Form>;
+
+public:
+    using value_type = typename Carrier::payload_type;
     using user_tag = UserTag;
     using brand_type = Brand;
     using whole_tag = typename cell_channel::whole_tag;
@@ -159,32 +270,32 @@ public:
     using row_payload = value_type;
 
     // A wire channel starts with no handle.  The caller keeps both tokens.
-    PermissionedBoxChannel() noexcept
+    CarrierChannel() noexcept
         requires(Form == ChannelForm::wire)
     = default;
 
     // The pool of the inner merge channel parks the producer token of the
     // split root, and each producer handle holds one share of it.
-    explicit PermissionedBoxChannel(::foundation::permissions::Permission<producer_tag, Brand>&& producer_root) noexcept
+    explicit CarrierChannel(::foundation::permissions::Permission<producer_tag, Brand>&& producer_root) noexcept
         requires(Form == ChannelForm::merge)
         : cells_{std::move(producer_root)} {}
 
-    // Each object that the ring still holds ends here (the words).  The drop
+    // Each payload that the ring still holds ends here (cells).  The drop
     // holds no state, as the drain of a merge asks.  A destructor takes no
     // tag of Nondet, so a merge takes the lease of its producer root at rest:
     // each producer handle borrows the channel and ended before this end, and
     // a live one ends the process.  The root goes back to the pool after the
     // claim of the drain ends, because a deposit takes the claim of the
     // producer side.
-    ~PermissionedBoxChannel() {
+    ~CarrierChannel() {
         if constexpr (Form == ChannelForm::wire) {
             typename cell_channel::DrainClaim claim = cells_.claim_drain();
-            claim.drain(WordDrop{});
+            claim.drain(CellDrop{});
         } else {
             typename cell_channel::ProducerLease root = cells_.claim_producer_root_at_rest();
             {
                 typename cell_channel::DrainClaim claim = root.claim_drain();
-                claim.drain(WordDrop{});
+                claim.drain(CellDrop{});
             }
             std::move(root).deposit();
         }
@@ -194,11 +305,11 @@ public:
         typename cell_channel::ProducerEnd cells_;
 
         explicit ProducerEnd(typename cell_channel::ProducerEnd&& cells) noexcept : cells_{std::move(cells)} {}
-        friend class PermissionedBoxChannel;
+        friend class CarrierChannel;
 
     public:
         // A push touches the lines of the channel of the cells and one cell,
-        // and not the object of the Box.
+        // and not the payload behind the cell.
         static constexpr std::size_t per_call_working_set = cell_channel::ProducerEnd::per_call_working_set;
         using row_discipline = typename disciplines::producer;
         using row_payload = value_type;
@@ -232,25 +343,25 @@ public:
         // before the end of its scope.
         void close() && noexcept { std::move(cells_).close(); }
 
-        // Gives the object of the Box to the ring.  The result is empty when
-        // the ring took the object, and holds the same Box when the ring was
-        // full.  A full ring took no copy of the cell, so the open of the cell
-        // gives the one word of the object.
-        [[nodiscard, gnu::hot]] ::foundation::core::Option<value_type> try_push(value_type&& box) noexcept {
-            cell_type cell = seal_(std::move(box));
+        // Gives the payload to the ring.  The result is empty when the ring
+        // took the cell, and holds the same payload when the ring was full.
+        // A full ring took no copy of the cell, so the open of the cell gives
+        // the one payload back.
+        [[nodiscard, gnu::hot]] ::foundation::core::Option<value_type> try_push(value_type&& payload) noexcept {
+            cell_type cell = seal_(std::move(payload));
             if (cells_.try_push(cell)) [[likely]] {
                 return ::foundation::core::none;
             }
             return ::foundation::core::Option<value_type>::some(open_(std::move(cell)));
         }
 
-        // Gives the object of the Box to the ring, with the wait of
-        // push_waiting of the channel of the cells while the ring is full.
-        // The word of the Box is sealed one time, so a wait moves no Box.
+        // Gives the payload to the ring, with the wait of push_waiting of the
+        // channel of the cells while the ring is full.  The payload is sealed
+        // one time, so a wait moves no payload.
         template <WaitPolicy Policy, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy>
-        void push_waiting(Ctx const& ctx, EventCount& room, value_type&& box) noexcept {
-            cell_type const cell = seal_(std::move(box));
+        void push_waiting(Ctx const& ctx, EventCount& room, value_type&& payload) noexcept {
+            cell_type const cell = seal_(std::move(payload));
             ::fixy::concurrent::push_waiting<Policy>(ctx, cells_, room, cell);
         }
 
@@ -268,17 +379,17 @@ public:
     };
 
     class[[= ::foundation::linear::linear{}]] ConsumerEnd
-        : public detail::box_consumer_pops<Form, value_type, ConsumerEnd> {
+        : public detail::carrier_consumer_pops<Form, value_type, ConsumerEnd> {
         typename cell_channel::ConsumerEnd cells_;
 
         explicit ConsumerEnd(typename cell_channel::ConsumerEnd&& cells) noexcept : cells_{std::move(cells)} {}
-        friend class PermissionedBoxChannel;
-        friend class detail::box_consumer_pops<Form, value_type, ConsumerEnd>;
+        friend class CarrierChannel;
+        friend class detail::carrier_consumer_pops<Form, value_type, ConsumerEnd>;
 
-        // The bodies of the pops of detail::box_consumer_pops.  The pack holds
-        // the tag of Nondet for a merge and no value for a wire, and each pop
-        // gives it to the pop of the channel of the cells.  The ring gives
-        // each cell to one pop, and the pop opens it one time.
+        // The bodies of the pops of detail::carrier_consumer_pops.  The pack
+        // holds the tag of Nondet for a merge and no value for a wire, and
+        // each pop gives it to the pop of the channel of the cells.  The ring
+        // gives each cell to one pop, and the pop opens it one time.
         template <typename... PopTag>
         [[nodiscard, gnu::always_inline]] ::foundation::core::Option<value_type> pop_(PopTag... tag) noexcept {
             ::foundation::core::Option<cell_type> const popped = cells_.try_pop(tag...);
@@ -303,7 +414,7 @@ public:
         }
 
     public:
-        // A pop touches the same lines, and not the object of the Box.
+        // A pop touches the same lines, and not the payload behind the cell.
         static constexpr std::size_t per_call_working_set = cell_channel::ConsumerEnd::per_call_working_set;
         using row_discipline = typename disciplines::consumer;
         using row_payload = value_type;
@@ -337,9 +448,9 @@ public:
         // The closed state of the channel of the cells, with acquire order.
         [[nodiscard]] bool is_closed() const noexcept { return cells_.is_closed(); }
 
-        // The oldest Box, or NoItem::Closed after the last Box of a closed
-        // channel, with the wait of receive_waiting of the channel of the
-        // cells.
+        // The oldest payload, or NoItem::Closed after the last payload of a
+        // closed channel, with the wait of receive_waiting of the channel of
+        // the cells.
         template <WaitPolicy Policy, class Ctx, typename... PopTag>
             requires CtxFitsWaitPolicy<Ctx, Policy>
         [[nodiscard]] ::foundation::core::Result<value_type, NoItem> receive_waiting(Ctx const& ctx, EventCount& events,
@@ -363,9 +474,9 @@ public:
     // The handles that the frame doors of fixy/concurrent/
     // PermissionedChannel.h give a body on the scope brand Scope.
     template <::foundation::brand::IsBrand Scope>
-    using producer_handle = ProducerHandle<PermissionedBoxChannel, Scope>;
+    using producer_handle = ProducerHandle<CarrierChannel, Scope>;
     template <::foundation::brand::IsBrand Scope>
-    using consumer_handle = ConsumerHandle<PermissionedBoxChannel, Scope>;
+    using consumer_handle = ConsumerHandle<CarrierChannel, Scope>;
 
     // The claim doors of the ends.  Each takes the key of the frame doors and
     // gives it to the door of the inner channel, so only a frame door opens an
@@ -401,21 +512,21 @@ public:
 
     // The producer root of a merge while it is out of the pool of the inner
     // channel: the lease of the inner channel (the lease of fixy/concurrent/
-    // PermissionedChannel.h), behind the one door that a Box channel gives.
-    // While the root is out, the pool lends no share, so no Box lands.  The
-    // lease gives only its deposit.  The lease of the inner channel also
-    // gives the claim of a drain, whose drop gets each cell of a word, and a
-    // cell that the drop does not open leaks its object.  So no door of this
-    // lease reaches the inner lease.  Only the Box channel builds a lease,
-    // from the lease of its inner channel.  A lease is linear, as the inner
-    // lease is: the deposit consumes it.  A move empties the binding of the
-    // inner lease, so the deposit of an emptied lease ends the process.
+    // PermissionedChannel.h), behind the one door that a carrier channel
+    // gives.  While the root is out, the pool lends no share, so no payload
+    // lands.  The lease gives only its deposit.  The lease of the inner
+    // channel also gives the claim of a drain, whose drop gets each cell, and
+    // a cell that the drop does not open leaks its payload.  So no door of
+    // this lease reaches the inner lease.  Only the carrier channel builds a
+    // lease, from the lease of its inner channel.  A lease is linear, as the
+    // inner lease is: the deposit consumes it.  A move empties the binding of
+    // the inner lease, so the deposit of an emptied lease ends the process.
     class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
                        [[= ::foundation::transfer::not_shareable{}]] ProducerLease final {
         typename cell_channel::ProducerLease cells_;
 
         explicit ProducerLease(typename cell_channel::ProducerLease&& cells) noexcept : cells_{std::move(cells)} {}
-        friend class PermissionedBoxChannel;
+        friend class CarrierChannel;
 
     public:
         ProducerLease(ProducerLease const&) =
@@ -465,28 +576,35 @@ public:
     [[nodiscard]] bool is_closed() const noexcept { return cells_.is_closed(); }
 
 private:
-    // The two doors of the cells of this authority.  Only the members of this
-    // class build its key.  seal_ gives the object of a Box to a word and the
-    // word to a cell.  open_ opens a cell that the ring gave to one pop, or
-    // that a full ring did not copy, and claims its word.
-    [[nodiscard]] static cell_type seal_(value_type&& box) noexcept {
-        ::foundation::core::box_word_key<PermissionedBoxChannel> const key{};
-        return std::move(box).release_to_word(key).seal(key);
+    // The two doors of the cells of the carrier, with the key that only this
+    // class builds.  seal_ gives a payload to a cell.  open_ opens a cell that
+    // the ring gave to one pop, or that a full ring did not copy.
+    [[nodiscard]] static cell_type seal_(value_type&& payload) noexcept {
+        CarrierCellKey const key{};
+        return Carrier::seal(key, std::move(payload));
     }
 
     [[nodiscard]] static value_type open_(cell_type&& cell) noexcept {
-        ::foundation::core::box_word_key<PermissionedBoxChannel> const key{};
-        return ::foundation::core::claim_box(std::move(cell).open(key), key);
+        CarrierCellKey const key{};
+        return Carrier::open(key, std::move(cell));
     }
 
-    // The drop of the drain at the end: the object of each cell ends.  The
+    // The drop of the drain at the end: the payload of each cell ends.  The
     // class is empty, as the drain of a merge asks.
-    struct WordDrop final {
+    struct CellDrop final {
         void operator()(cell_type cell) const noexcept { static_cast<void>(open_(std::move(cell))); }
     };
 
     cell_channel cells_;
 };
+
+// The Box channel: the carrier channel of the word of a Box (BoxWordCarrier).
+// The constraints of the Box carrier stand here too, so the refusal of a
+// payload names the Box channel.
+template <ChannelForm Form, ::foundation::core::DroppableBoxPayload T, std::size_t Capacity, typename UserTag,
+          ::foundation::brand::IsFreshBrand Brand>
+    requires ::foundation::transfer::Sendable<T> && ::foundation::transfer::SendableOwned<T>
+using PermissionedBoxChannel = CarrierChannel<Form, BoxWordCarrier<T>, Capacity, UserTag, Brand>;
 
 // The Box channel of a whole root of type Root, as channel_t.
 template <::foundation::core::DroppableBoxPayload T, std::size_t Capacity, typename Root>
