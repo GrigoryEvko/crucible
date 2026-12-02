@@ -190,9 +190,11 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
                                      callsite_data, depth_data, totals, local_edges, fill);
         });
 
+    // The fill wrote each edge through the element door of the scratch, so the
+    // prefix of the count of the edges holds each edge of the build.
     const TraceGraphRef graph = build_trace_graph(
         a, scratch, TraceGraphShape{.num_ops = count, .num_slots = fill.num_slots, .max_meta_end = max_meta_end},
-        local_edges.window(0, fill.num_edges).expect("the edge scratch holds each edge of the build"));
+        local_edges.prefix_up_to(fill.num_edges));
     graph->content_hash = fill.content_hash;
 
     return BuiltTrace{
@@ -331,8 +333,9 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                 .window(::fixy::RunStart{::fixy::ElementCount{scalar_cursor}}, ::fixy::ElementCount{n_scalars})
                 .expect("the scan counted the scalars of each op");
         scalar_cursor += n_scalars;
-        ::fixy::copy(scalars.view(),
-                     re.scalar_values.view().window(0, n_scalars).expect("an entry stores five scalars"))
+        // The check above holds the count at most the five scalars of the
+        // entry, so the prefix of the count holds the scalars of the op.
+        ::fixy::copy(scalars.view(), re.scalar_values.view().prefix_up_to(n_scalars))
             .expect("the two runs hold the scalars of the op");
         TraceEntry::set_scalar_args(frame, op, scalars);
         // The tags and the data slots of the copied slots.
@@ -424,10 +427,14 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
         // i, and the op before them has the depth of op i or less.  The
         // stack keeps the ops whose nest is open, with depths that do not
         // decrease to its top.  O(1) amortized for each op.
-        while (nest_top > 0 && nest_stack.get(nest_top - 1).expect("the stack holds its top")->depth > te.depth)
+        // The first nest_top marks are the open stack, so the last of them is
+        // its top, and an empty stack has none.
+        while (nest_stack.prefix_up_to(nest_top).last().is_some_and(
+            [depth = te.depth](auto const& top) noexcept { return top->depth > depth; }))
             --nest_top;
+        const auto open_top = nest_stack.prefix_up_to(nest_top).last();
         const uint32_t nest_start =
-            nest_top == 0 ? 0 : nest_stack.get(nest_top - 1).expect("the stack holds its top")->op + 1;
+            open_top.match([](auto const& top) noexcept { return top->op + 1; }, [] noexcept { return uint32_t{0}; });
         *nest_stack.get(nest_top).expect("the stack holds at most one mark for each op") =
             NestMark{.op = i, .depth = te.depth};
         ++nest_top;
@@ -477,31 +484,35 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                     return true;
                 },
                 [] noexcept { return false; });
-            if (!is_known_storage && next_slot_raw < slot_cap) {
-                // First sight of an external storage, such as a parameter or
-                // a data-loader output.  The birth holds the op of the first
-                // sight while the build runs, for the rule of a storage that
-                // a nest makes below, and the region gives an external slot
-                // the birth zero.
-                SlotId new_slot{next_slot_raw++};
-                input_slot = new_slot;
-                SlotInfo& slot_info = *local_slots.get(new_slot.raw()).expect("a new slot is below slot_cap");
-                slot_info.birth_op = OpIndex{i};
-                slot_info.death_op = OpIndex{i};
-                slot_info.is_external = true;
-                slot_info.nbytes = input_span;
-                slot_info.dtype = input_meta.dtype;
-                slot_info.device_type = input_meta.device_type;
-                slot_info.device_idx = input_meta.device_idx;
-                slot_info.layout = input_meta.layout;
-                const InsertResult inserted =
-                    ptr_map_insert(state.scratch_map_, local_gen, input_key, OpIndex{}, 0, new_slot);
-                inserted.slot.match(
-                    [&state, i](uint64_t claimed) noexcept {
-                        state.scratch_map_.with_masked(claimed,
-                                                       [i](PtrSlot& slot) noexcept { slot.reader = OpIndex{i}; });
-                    },
-                    [] noexcept {});
+            if (!is_known_storage) {
+                // The slot of the count is the next free slot.  The run holds
+                // the slot_cap slots of this call, so a build with no free slot
+                // reads no slot.
+                for (auto const slot_info : local_slots.get(next_slot_raw)) {
+                    // First sight of an external storage, such as a parameter
+                    // or a data-loader output.  The birth holds the op of the
+                    // first sight while the build runs, for the rule of a
+                    // storage that a nest makes below, and the region gives an
+                    // external slot the birth zero.
+                    SlotId new_slot{next_slot_raw++};
+                    input_slot = new_slot;
+                    slot_info->birth_op = OpIndex{i};
+                    slot_info->death_op = OpIndex{i};
+                    slot_info->is_external = true;
+                    slot_info->nbytes = input_span;
+                    slot_info->dtype = input_meta.dtype;
+                    slot_info->device_type = input_meta.device_type;
+                    slot_info->device_idx = input_meta.device_idx;
+                    slot_info->layout = input_meta.layout;
+                    const InsertResult inserted =
+                        ptr_map_insert(state.scratch_map_, local_gen, input_key, OpIndex{}, 0, new_slot);
+                    inserted.slot.match(
+                        [&state, i](uint64_t claimed) noexcept {
+                            state.scratch_map_.with_masked(claimed,
+                                                           [i](PtrSlot& slot) noexcept { slot.reader = OpIndex{i}; });
+                        },
+                        [] noexcept {});
+                }
             }
         }
 
@@ -591,17 +602,17 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                 [] noexcept { return false; });
             if (is_same_storage) continue;
 
-            if (next_slot_raw < slot_cap) {
+            // The slot of the count is the next free slot, as for an input.
+            for (auto const slot_info : local_slots.get(next_slot_raw)) {
                 const SlotId new_slot{next_slot_raw++};
-                SlotInfo& slot_info = *local_slots.get(new_slot.raw()).expect("a new slot is below slot_cap");
-                slot_info.birth_op = OpIndex{i};
-                slot_info.death_op = OpIndex{i};
-                slot_info.is_external = false;
-                slot_info.nbytes = output_span;
-                slot_info.dtype = output_meta.dtype;
-                slot_info.device_type = output_meta.device_type;
-                slot_info.device_idx = output_meta.device_idx;
-                slot_info.layout = output_meta.layout;
+                slot_info->birth_op = OpIndex{i};
+                slot_info->death_op = OpIndex{i};
+                slot_info->is_external = false;
+                slot_info->nbytes = output_span;
+                slot_info->dtype = output_meta.dtype;
+                slot_info->device_type = output_meta.device_type;
+                slot_info->device_idx = output_meta.device_idx;
+                slot_info->layout = output_meta.layout;
                 output_slot = new_slot;
             }
             found.match(
@@ -631,8 +642,8 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
     // order of the slot ids.  compute_memory_plan sets the offset later.  An
     // external slot lives before the region, so its birth is op zero.
     const uint32_t num_slots = ::fixy::min(next_slot_raw, slot_cap);
-    const ::fixy::View<SlotInfo const> built_slots =
-        local_slots.window(0, num_slots).expect("the slots of the build are below slot_cap");
+    // The run holds slot_cap slots, so the prefix holds num_slots of them.
+    const ::fixy::View<SlotInfo const> built_slots = local_slots.prefix_up_to(num_slots);
     auto tensor_slots_frame_run = frame.array(a, num_slots, TensorSlot{});
     ::fixy::ArenaRun<TensorSlot, DagArena> tensor_slots_run = tensor_slots_frame_run.weaken();
     const ::fixy::View<TensorSlot> tensor_slots = tensor_slots_run.view();
