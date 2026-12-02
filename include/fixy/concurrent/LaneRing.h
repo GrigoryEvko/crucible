@@ -34,8 +34,9 @@
 //   each item that the producer pushed before its end.  A lane ends one time
 //   in a stream.  When each lane ended and the consumer took each item, the
 //   stream ended, and try_receive gives NoItem::Closed (fixy/concurrent/
-//   ChannelEnd.h).  drain empties the lanes and opens each lane again for a
-//   new stream.
+//   ChannelEnd.h).  drain empties the lanes.  When each lane ended, it opens
+//   each lane again for a new stream.  While a lane is open, the stream goes
+//   on: the drain keeps each open lane in the turn and each ended lane out.
 //
 // Room
 //   A pop takes one item of a lane and then one item of each other lane, so
@@ -59,8 +60,11 @@
 // Owner
 //   Owner, such as the lanes channel of fixy/concurrent/PermissionedChannel.h,
 //   mints the proofs of the ring (the writers).  Each thread can read the end
-//   of a lane and the end of the stream, so the producer door of a channel
-//   refuses a lane that ended.
+//   of a lane and the end of the stream.  The owner keeps the end of a lane
+//   one time in a stream: it mints one proof of a lane for each stream, and
+//   the end of the lane takes that proof.  The lanes channel holds the proof
+//   in the linear token of the lane, and the end of its producer handle ends
+//   the lane, so no token of an ended lane lives.
 //
 // Writers
 //   Each part of the ring has its writer in a type, so two threads can write
@@ -72,10 +76,10 @@
 //   of the SPSC ring of its lane: its head, its own copy of the head, its
 //   cache of the tail and the cells that it fills.  Each push takes the
 //   LaneProof of that lane, which only Owner mints, one time for each holder
-//   of the lane, such as under the claim of the lane of a channel.  The SPSC
-//   ring of the lane then takes the proof of its one producer (the proven form
-//   of fixy/concurrent/SpscRing.h).  The end of a lane takes the same proof,
-//   and the end word is atomic.  The consumer writes the consumer side of each
+//   of the lane, such as the token of the lane of a channel.  The SPSC ring
+//   of the lane then takes the proof of its one producer (the proven form of
+//   fixy/concurrent/SpscRing.h).  The end of a lane takes the same proof by
+//   value, and the end word is atomic.  The consumer writes the consumer side of each
 //   SPSC ring, the turn, the state of the tails and the lanes of the turn.
 //   Each pop takes the ConsumerProof, which only Owner mints for its one
 //   consumer.
@@ -138,6 +142,15 @@ enum class LaneEnd : std::uint8_t {
 enum class LaneTails : std::uint32_t {
     published = 0,
     deferred = 1,
+};
+
+// What a drain of a ring of lanes did with the lanes (the end of a lane).
+enum class LaneDrainEnd : std::uint8_t {
+    // Each lane ended, so the drain opened each lane for a new stream.
+    each_lane_opened = 0,
+    // A lane is open, so the drain kept each open lane in the turn and each
+    // ended lane out, and the stream goes on.
+    open_lanes_kept = 1,
 };
 
 namespace detail {
@@ -280,13 +293,11 @@ public:
     }
 
     // The producer of the lane of the proof ends it after its last push (the end
-    // of a lane).  A second end of one lane in a stream ends the process.  The
-    // end of a lane is an Atomic, which the consumer reads at the same time.
-    void end_lane(LaneProof const& proof) noexcept {
-        ::foundation::core::Atomic<LaneEnd>& end = *lane_of_(proof.lane()).end;
-        CRUCIBLE_FATAL_INVARIANT(end.load_acquire() == LaneEnd::open);
-        end.store_release(LaneEnd::ended);
-    }
+    // of a lane).  The end takes the proof, and Owner mints one proof of a lane
+    // for each stream, so a lane ends one time in a stream with no test here
+    // (the owner).  The end of a lane is an Atomic, which the consumer reads at
+    // the same time.
+    void end_lane(LaneProof proof) noexcept { lane_of_(proof.lane()).end->store_release(LaneEnd::ended); }
 
     // The next item of the merged stream (the order), NoItem::Empty while the
     // lane of the turn is empty and open, or NoItem::Closed after the last
@@ -353,13 +364,18 @@ public:
         return try_receive(proof).ok();
     }
 
-    // Gives each item that the lanes hold to drop, and then opens each lane
-    // again for a new stream, with the turn at lane 0.  The items come in the
-    // order of the order above, with each empty lane taken as ended.  That order is
-    // a function of the items of the lanes, so the drop can hold state.  Each
+    // Gives each item that the lanes hold to drop.  The items come in the
+    // order above, with each empty lane taken as ended.  That order is a
+    // function of the items of the lanes, so the drop can hold state.  Each
     // lane publishes its tail when it leaves the turn, so the drain ends with
-    // no deferred pop.  The proof names the one consumer, and the caller holds
-    // the ring alone: no push runs at the same time.  The drain borrows its
+    // no deferred pop.  Then the drain reads the end word of each lane, the
+    // read that try_receive gives NoItem::Closed from (is_each_lane_ended).
+    // When each lane ended, it opens each lane again for a new stream and
+    // gives each_lane_opened.  Else it puts each open lane back in the turn in
+    // the order of its index, keeps each ended lane out, and gives
+    // open_lanes_kept.  The turn then starts at its first lane.  The proof
+    // names the one consumer, and the caller holds the ring alone: no push
+    // and no end of a lane runs at the same time.  The drain borrows its
     // drop and calls it for each item, so the drop holds no linear value
     // (HoldsNoLinearValue of foundation/Linear.h).  Each item is a temporary
     // of the door, so a drop that takes it by reference stores no borrow
@@ -372,7 +388,7 @@ public:
     template <typename Drop>
         requires LaneDrainDrop<Drop, T> && ::foundation::linear::HoldsNoLinearValue<Drop>
               && ::foundation::core::LentArmStoresNoBorrow<Drop, T>
-    void drain(ConsumerProof const& /*proof*/, Drop&& drop) noexcept {
+    [[nodiscard]] LaneDrainEnd drain(ConsumerProof const& /*proof*/, Drop&& drop) noexcept {
         while (!turn_.is_empty()) {
             pop_lane_of_turn_().match(
                 [this, &drop](T item) noexcept {
@@ -381,7 +397,12 @@ public:
                 },
                 [this] noexcept { leave_turn_(); });
         }
-        open_each_lane_();
+        if (is_each_lane_ended()) {
+            open_each_lane_();
+            return LaneDrainEnd::each_lane_opened;
+        }
+        keep_open_lanes_();
+        return LaneDrainEnd::open_lanes_kept;
     }
 
     // Snapshots.  Each one reads the indexes of the producers, and the
@@ -405,13 +426,13 @@ public:
 
     [[nodiscard]] static constexpr std::size_t capacity() noexcept { return channel_capacity; }
 
-    // The end word of LANE, with acquire order (the owner).  The producer door
-    // of a channel reads it after it takes the claim of the lane, so the read
-    // comes after the end of the last producer of the lane.
+    // The end word of LANE, with acquire order (the owner).  A read while the
+    // producer of the lane runs is a snapshot.
     [[nodiscard]] LaneEnd end_of_lane(lane_index lane) const noexcept { return lanes_.at(lane).end->load_acquire(); }
 
-    // True when each lane ended, with acquire order (the owner).  Complexity:
-    // linear in the lanes.
+    // True when each lane ended, with acquire order (the owner).  The drain
+    // reads it to choose between a new stream and the stream that goes on.
+    // Complexity: linear in the lanes.
     [[nodiscard]] bool is_each_lane_ended() const noexcept {
         for (lane_type const& lane : lanes_) {
             if (lane.end->load_acquire() == LaneEnd::open) return false;
@@ -560,10 +581,38 @@ private:
     void open_each_lane_() noexcept {
         for (lane_index const lane : ::foundation::core::IndexRange<lane_count>{}) {
             lane_of_(lane).end->store_release(LaneEnd::open);
+        }
+        put_each_lane_in_turn_();
+    }
+
+    // Each lane is in the turn in the order of its index, and the turn is at
+    // its first position.  The lanes hold no deferred pop.
+    void put_each_lane_in_turn_() noexcept {
+        for (lane_index const lane : ::foundation::core::IndexRange<lane_count>{}) {
             live_.set(lane, TurnLane{.lane = lane});
         }
         turn_ = ::foundation::core::CyclicIndex<lane_count>{};
         tails_ = LaneTails::published;
+    }
+
+    // The turn of a drain that found an open lane: each lane in the order of
+    // its index, with each ended lane out, and the turn at its first lane.
+    // The drain took each item, so each lane is empty.  The walk visits the
+    // lanes in the order of their index, and the cursor names the lane of the
+    // walk: an open lane steps past, and an ended lane leaves the turn, so the
+    // next lane moves to the cursor.  After the last lane the cursor is at the
+    // first position again.  A lane ends only through its producer, and no
+    // producer runs during a drain, so each end word is stable here.
+    // Complexity: quadratic in the lanes at most.
+    CRUCIBLE_COLD void keep_open_lanes_() noexcept {
+        put_each_lane_in_turn_();
+        for (lane_index const lane : ::foundation::core::IndexRange<lane_count>{}) {
+            if (lane_of_(lane).end->load_acquire() == LaneEnd::ended) {
+                leave_turn_();
+            } else {
+                turn_.step();
+            }
+        }
     }
 
     // A lane of the turn.  The type of its index proves it a lane of the ring.

@@ -1058,20 +1058,26 @@ struct RowChannel<OpKind::LanesPermissionedPush, Threads, Root> {
     using type = ::fixy::concurrent::channel_t<Item, kLaneCapacity, Root, ::fixy::concurrent::LaneCount{Threads - 1}>;
 };
 
-// Opens the producer frame of the slot Slot of a permissioned row, and runs
-// the body on its handle: a share that the pool of a merge lends, or the lane
-// of the slot of a lanes channel.  The caller writes the body at the call, and
-// the frame door owns it.  No exclusive is out in the bench, so an empty lend
-// ends the process.  The handle ends at the end of the frame: a share goes
-// back to the pool, and the end of a lane ends the lane.
-template <OpKind Kind, std::size_t Slot, class Channel, class Body>
-void with_slot_producer(Channel& channel, Body&& body) noexcept {
+// The token of the producer of a slot of a merge row: none, because the pool
+// of a merge lends a share to each producer.  The producer of a slot of a
+// lanes row takes the token of its lane.
+struct NoSlotToken final {};
+
+// Opens the producer frame of a slot of a permissioned row, and runs the body
+// on its handle: a share that the pool of a merge lends, or the lane of the
+// token of the slot of a lanes channel.  The caller writes the body at the
+// call, and the frame door owns it.  No exclusive is out in the bench, so an
+// empty lend ends the process.  The handle ends at the end of the frame: a
+// share goes back to the pool, and the end of a lane ends the lane.
+template <OpKind Kind, class Channel, class SlotToken, class Body>
+void with_slot_producer(Channel& channel, SlotToken&& token, Body&& body) noexcept {
     eff::cap::Nondet const nondet = eff::testing::test().nondet;
     if constexpr (Kind == OpKind::LanesPermissionedPush) {
-        auto lent = ::fixy::concurrent::with_producer(
-            channel, nondet, typename Channel::lane_index{::fixy::index<Slot>()}, std::forward<Body>(body));
+        static_cast<void>(channel);
+        auto lent = ::fixy::concurrent::with_producer(nondet, std::move(token), std::forward<Body>(body));
         static_cast<void>(std::move(lent).expect("the channel lends the lane of a slot while no exclusive is out"));
     } else {
+        static_cast<void>(token);
         auto lent = ::fixy::concurrent::with_producer(channel, nondet, std::forward<Body>(body));
         static_cast<void>(std::move(lent).expect("the channel lends a producer while no exclusive is out"));
     }
@@ -1116,10 +1122,10 @@ template <class Measure, class Body, class... Rest>
 // row stops.  The lend comes before the worker counts itself ready, so it is
 // outside the windows.  The end goes back to the pool of the channel at the
 // end of its frame, and the end of a lane ends the lane.
-template <OpKind Kind, std::size_t Slot, class Channel>
-[[nodiscard]] auto make_beside_pusher(RowControl& control, Channel& channel) noexcept {
-    return [&control, &channel]() noexcept {
-        with_slot_producer<Kind, Slot>(channel, [&control](auto end) noexcept {
+template <OpKind Kind, std::size_t Slot, class Channel, class SlotToken>
+[[nodiscard]] auto make_beside_pusher(RowControl& control, Channel& channel, SlotToken token) noexcept {
+    return [&control, &channel, token = std::move(token)]() mutable noexcept {
+        with_slot_producer<Kind>(channel, std::move(token), [&control](auto end) noexcept {
             // Each worker writes only the line of its own slot, through the frame of its loop.
             run_producer_loop<Kind>(
                 control,
@@ -1185,37 +1191,60 @@ template <OpKind Kind, std::uint32_t Threads, class Consumer>
 // worker has joined.  The workers start and join in the inner body.  A report
 // owns its samples, so the row is no result of a frame: the inner body moves
 // it into result.
+template <OpKind Kind, std::uint32_t Threads, std::size_t... Producers, class Channel, class ConsumerToken,
+          class MainToken, class... WorkerTokens>
+[[nodiscard]] RowResult
+run_permissioned_row_on(bench::Spread const& spread, std::index_sequence<Producers...> /*pushers*/, Channel& channel,
+                        ConsumerToken consumer_perm, MainToken main_token, WorkerTokens... worker_tokens) {
+    RowControl control{};
+    bench::CpuId const main_cpu = spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
+    RowResult result{};
+    with_slot_producer<Kind>(
+        channel, std::move(main_token),
+        [&control, &spread, &channel, &result, main_cpu, consumer_perm = std::move(consumer_perm),
+         ... worker_tokens = std::move(worker_tokens)](auto producer) mutable noexcept {
+            ::fixy::concurrent::with_consumer(
+                channel, std::move(consumer_perm),
+                [&control, &spread, &channel, &result, &producer, main_cpu,
+                 ... worker_tokens = std::move(worker_tokens)](auto consumer) mutable noexcept {
+                    auto push = [&control, &producer] [[gnu::always_inline]] () noexcept {
+                        push_waiting(control, [&producer]() noexcept { return producer.try_push(Item{1}); });
+                    };
+                    auto measure = [&control, &spread, &push, main_cpu]() noexcept {
+                        while (control.ready.value.load_acquire() + 1 < Threads)
+                            CRUCIBLE_SPIN_PAUSE;
+                        return finish_row<Kind>(control, ThreadCount{Threads}, ConsumerPlace::LastSlot, main_cpu, push);
+                    };
+                    result = run_beside_workers(
+                        spread, bench::ThreadSlot{1}, measure,
+                        make_beside_pusher<Kind, Producers + 1>(control, channel, std::move(worker_tokens))...,
+                        make_beside_popper<Kind, Threads>(control, std::move(consumer)));
+                });
+        });
+    return result;
+}
+
+// The channel of the row and the token of each producer: the lanes channel and
+// the first set of its tokens, one for each producer slot, or the merge
+// channel and no token.
 template <OpKind Kind, std::uint32_t Threads, std::size_t... Producers>
 [[nodiscard, gnu::noinline]] RowResult run_permissioned_row(bench::Spread const& spread,
-                                                            std::index_sequence<Producers...> /*pushers*/) {
+                                                            std::index_sequence<Producers...> pushers) {
     auto root =
         perm::mint_permission_root<::fixy::concurrent::channel_tag::Whole<kRowForm<Kind>, PermissionedRowTag>>();
     using Channel = typename RowChannel<Kind, Threads, decltype(root)>::type;
-    RowControl control{};
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<typename Channel::producer_tag, typename Channel::consumer_tag>(std::move(root));
-    Channel channel{std::move(producer_root)};
-    bench::CpuId const main_cpu = spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
-    RowResult result{};
-    with_slot_producer<Kind, 0>(channel, [&control, &spread, &channel, &result, main_cpu,
-                                          consumer_perm = std::move(consumer_perm)](auto producer) mutable noexcept {
-        ::fixy::concurrent::with_consumer(
-            channel, std::move(consumer_perm),
-            [&control, &spread, &channel, &result, &producer, main_cpu](auto consumer) noexcept {
-                auto push = [&control, &producer] [[gnu::always_inline]] () noexcept {
-                    push_waiting(control, [&producer]() noexcept { return producer.try_push(Item{1}); });
-                };
-                auto measure = [&control, &spread, &push, main_cpu]() noexcept {
-                    while (control.ready.value.load_acquire() + 1 < Threads)
-                        CRUCIBLE_SPIN_PAUSE;
-                    return finish_row<Kind>(control, ThreadCount{Threads}, ConsumerPlace::LastSlot, main_cpu, push);
-                };
-                result = run_beside_workers(spread, bench::ThreadSlot{1}, measure,
-                                            make_beside_pusher<Kind, Producers + 1>(control, channel)...,
-                                            make_beside_popper<Kind, Threads>(control, std::move(consumer)));
-            });
-    });
-    return result;
+    if constexpr (Kind == OpKind::LanesPermissionedPush) {
+        auto parts = ::fixy::concurrent::mint_lanes_channel<Channel>(std::move(producer_root));
+        auto [main_token, ... worker_tokens] = parts.take_lanes().expect("the first take gives the first set");
+        return run_permissioned_row_on<Kind, Threads>(spread, pushers, parts.channel(), std::move(consumer_perm),
+                                                      std::move(main_token), std::move(worker_tokens)...);
+    } else {
+        Channel channel{std::move(producer_root)};
+        return run_permissioned_row_on<Kind, Threads>(spread, pushers, channel, std::move(consumer_perm), NoSlotToken{},
+                                                      (static_cast<void>(Producers), NoSlotToken{})...);
+    }
 }
 
 // The permissioned row of a count of threads, or no row for a count that the

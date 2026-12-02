@@ -2,7 +2,7 @@
 //
 // The walks on one thread check the order of the header: the turn over the
 // lanes, the wait on an open lane while other lanes hold items, a full lane,
-// the end of a lane, the end of the stream and the drain.  A walk checks the
+// the end of a lane, the end of the stream and the two ends of a drain.  A walk checks the
 // room: the publish of the tail of a lane at each tail_interval pops, and of
 // each lane before an Empty answer.  Three walks check the lanes that a receive
 // and a ready test tell.  The threaded case runs four producers and
@@ -146,7 +146,8 @@ void walk_end_of_lanes(::fixy::TestRunnerCtx const& test) noexcept {
 }
 
 // The drain gives the items in the order of the turn, with each empty lane
-// taken as ended, and then opens each lane again with the turn at lane 0.
+// taken as ended.  Each lane is open, so the drain keeps each lane in the
+// turn, with the turn at lane 0.
 void walk_drain(::fixy::TestRunnerCtx const& test) noexcept {
     Small ring{};
     push_each(ring, kSecond, ::fixy::FixedArray<Item, 1>{201});
@@ -157,9 +158,10 @@ void walk_drain(::fixy::TestRunnerCtx const& test) noexcept {
     push_each(ring, kFirst, ::fixy::FixedArray<Item, 2>{102, 103});
     push_each(ring, kSecond, ::fixy::FixedArray<Item, 1>{202});
     ::fixy::FixedList<Item, 8> drained{};
-    ring.drain(LanesOwner::consumer(ring), [&drained](Item item) noexcept {
+    cc::LaneDrainEnd const end = ring.drain(LanesOwner::consumer(ring), [&drained](Item item) noexcept {
         static_cast<void>(drained.append(item).expect("the walk drains at most eight items"));
     });
+    CRUCIBLE_TEST_ASSERT(test, end == cc::LaneDrainEnd::open_lanes_kept);
     ::fixy::FixedArray<Item, 4> const order{301, 102, 202, 103};
     CRUCIBLE_TEST_ASSERT(test, drained.size() == order.size());
     for (::fixy::Index<4> const position : order.indices()) {
@@ -168,12 +170,51 @@ void walk_drain(::fixy::TestRunnerCtx const& test) noexcept {
     }
     CRUCIBLE_TEST_ASSERT(test, ring.empty_approx(kNondet));
 
-    // Each lane is open again, and the turn starts at lane 0.
+    // Each lane is still in the turn, and the turn starts at lane 0.
     expect_receives(ring, ::fixy::FixedArray<Item, 1>{kEmpty});
     push_each(ring, kThird, ::fixy::FixedArray<Item, 1>{302});
     push_each(ring, kFirst, ::fixy::FixedArray<Item, 1>{104});
     push_each(ring, kSecond, ::fixy::FixedArray<Item, 1>{203});
     expect_receives(ring, ::fixy::FixedArray<Item, 4>{104, 203, 302, kEmpty});
+}
+
+// A drain while a lane is open keeps the stream: the ended lanes stay ended
+// and out of the turn, and the open lane stays in it.  After the end of the
+// last lane, the stream ends, and the next drain opens each lane for a new
+// stream.
+void walk_drain_of_ended_lanes(::fixy::TestRunnerCtx const& test) noexcept {
+    Small ring{};
+    push_each(ring, kFirst, ::fixy::FixedArray<Item, 1>{101});
+    push_each(ring, kSecond, ::fixy::FixedArray<Item, 2>{201, 202});
+    push_each(ring, kThird, ::fixy::FixedArray<Item, 1>{301});
+    ring.end_lane(LanesOwner::lane(ring, kFirst));
+    ring.end_lane(LanesOwner::lane(ring, kThird));
+    ::fixy::FixedList<Item, 8> drained{};
+    auto const keep = [&drained](Item item) noexcept {
+        static_cast<void>(drained.append(item).expect("the walk drains at most eight items"));
+    };
+    CRUCIBLE_TEST_ASSERT(test, ring.drain(LanesOwner::consumer(ring), keep) == cc::LaneDrainEnd::open_lanes_kept);
+    CRUCIBLE_TEST_ASSERT(test, drained.size() == 4 && !ring.is_each_lane_ended());
+    CRUCIBLE_TEST_ASSERT(test, ring.end_of_lane(kFirst) == cc::LaneEnd::ended);
+    CRUCIBLE_TEST_ASSERT(test, ring.end_of_lane(kSecond) == cc::LaneEnd::open);
+    CRUCIBLE_TEST_ASSERT(test, ring.end_of_lane(kThird) == cc::LaneEnd::ended);
+
+    // Only the second lane is in the turn.  Its producer pushes, and its end
+    // ends the stream.
+    expect_receives(ring, ::fixy::FixedArray<Item, 1>{kEmpty});
+    push_each(ring, kSecond, ::fixy::FixedArray<Item, 2>{203, 204});
+    expect_receives(ring, ::fixy::FixedArray<Item, 3>{203, 204, kEmpty});
+    ring.end_lane(LanesOwner::lane(ring, kSecond));
+    expect_receives(ring, ::fixy::FixedArray<Item, 1>{kClosed});
+
+    // Each lane ended, so the drain opens each lane, and a new stream starts at
+    // lane 0.
+    CRUCIBLE_TEST_ASSERT(test, ring.drain(LanesOwner::consumer(ring), keep) == cc::LaneDrainEnd::each_lane_opened);
+    CRUCIBLE_TEST_ASSERT(test, drained.size() == 4 && !ring.is_each_lane_ended());
+    push_each(ring, kThird, ::fixy::FixedArray<Item, 1>{302});
+    push_each(ring, kSecond, ::fixy::FixedArray<Item, 1>{205});
+    push_each(ring, kFirst, ::fixy::FixedArray<Item, 1>{102});
+    expect_receives(ring, ::fixy::FixedArray<Item, 4>{102, 205, 302, kEmpty});
 }
 
 // A ring of two lanes of 16 cells, which publishes the tail of a lane at each
@@ -366,13 +407,6 @@ void walk_freed_lane_behind_an_end(::fixy::TestRunnerCtx const& test) noexcept {
     }
     CRUCIBLE_TEST_ASSERT(test, receive_step(ring) == (Step{.code = 103, .freed = kFirstBit}));
     CRUCIBLE_TEST_ASSERT(test, receive_step(ring) == Step{.code = kEmpty});
-}
-
-// A lane ends one time in a stream, and a second end ends the process.
-void second_end() noexcept {
-    Small ring{};
-    ring.end_lane(LanesOwner::lane(ring, kSecond));
-    ring.end_lane(LanesOwner::lane(ring, kSecond));
 }
 
 // ── The threaded case ───────────────────────────────────────────────────
@@ -664,12 +698,12 @@ int main() {
     walk_turn_wait_and_full_lane(test);
     walk_end_of_lanes(test);
     walk_drain(test);
+    walk_drain_of_ended_lanes(test);
     walk_room_after_empty(test);
     walk_freed_lanes(test);
     walk_freed_lanes_past_an_end(test, EndDoor::receive);
     walk_freed_lanes_past_an_end(test, EndDoor::is_next_ready);
     walk_freed_lane_behind_an_end(test);
-    ::fixy::check::expect_dies(test, second_end, ::fixy::TextView{"end.load_acquire() == LaneEnd::open"});
     threaded_streams_equal_the_oracle(test, ctx);
     ::fixy::check::pass(test, "test_lane_ring: PASSED\n");
     return 0;

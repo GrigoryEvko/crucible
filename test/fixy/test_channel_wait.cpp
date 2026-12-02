@@ -122,8 +122,11 @@ template <class Policy, class Consumer, typename... PopTag>
 }
 
 // Ends the test when the producer door of a merge or of a lanes channel lent
-// no producer.  No root is out of the pool in these tests.
-void expect_lent(::fixy::Option<::fixy::Unit> lent) noexcept {
+// no producer.  No root is out of the pool in these tests.  The door of a
+// lanes channel gives the token back in its refusal, and the token ends with
+// the process.
+template <class Lent>
+void expect_lent(Lent lent) noexcept {
     static_cast<void>(std::move(lent).expect("the pool lends a producer while its root is in the pool"));
 }
 
@@ -296,37 +299,42 @@ void expect_the_turn_of_two_lanes(::fixy::BgLoadCtx const& ctx, std::uint64_t se
     using TwoLanes = cc::channel_t<Item, 8, decltype(root), cc::LaneCount{2}>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<TwoLanes::producer_tag, TwoLanes::consumer_tag>(std::move(root));
-    TwoLanes channel{std::move(producer_root)};
+    auto parts = cc::mint_lanes_channel<TwoLanes>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first_token, second_token] = parts.take_lanes().expect("the first take gives the first set");
     cc::EventCount events{};
     // The lend of a lane reads the schedule, so it takes the tag of Nondet.
     eff::cap::Nondet const lend = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
     // The frame of each producer opens in the frame of the one before it, and
     // the innermost body takes the consumer and the first producer by move.
-    cc::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel, &events, lend, seed](auto consumer) noexcept {
-        static_assert(CanReceiveWaiting<decltype(consumer), ParkAtOnce, ::fixy::BgLoadCtx>);
-        expect_lent(cc::with_producer(
-            channel, lend, typename TwoLanes::lane_index{::fixy::index<0>()},
-            [&ctx, &channel, &events, lend, seed,
-             consumer = std::move(consumer)](auto first_producer) mutable noexcept {
-                expect_lent(cc::with_producer(
-                    channel, lend, typename TwoLanes::lane_index{::fixy::index<1>()},
-                    [&ctx, &events, seed, consumer = std::move(consumer),
-                     first_producer = std::move(first_producer)](auto second_producer) mutable noexcept {
-                        auto receive_beside_second =
-                            make_receive_beside(ctx, events, std::move(consumer),
-                                                make_producer(events, std::move(second_producer), Lane::second, seed));
-                        auto values = ::fixy::thread::run_beside(
-                                          ctx, ::fixy::thread::ThreadOptions{},
-                                          make_producer(events, std::move(first_producer), Lane::first, seed),
-                                          std::move(receive_beside_second))
-                                          .expect("the thread door starts the first producer");
-                        Received const received = values.at(::fixy::index<1>());
-                        CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
-                        CRUCIBLE_FATAL_INVARIANT(received.is_in_turn);
-                        CRUCIBLE_FATAL_INVARIANT(received.count == 2 * kItems);
-                    }));
-            }));
-    });
+    cc::with_consumer(
+        channel, std::move(consumer_perm),
+        [&ctx, &events, lend, seed, first_token = std::move(first_token),
+         second_token = std::move(second_token)](auto consumer) mutable noexcept {
+            static_assert(CanReceiveWaiting<decltype(consumer), ParkAtOnce, ::fixy::BgLoadCtx>);
+            expect_lent(cc::with_producer(
+                lend, std::move(first_token),
+                [&ctx, &events, lend, seed, second_token = std::move(second_token),
+                 consumer = std::move(consumer)](auto first_producer) mutable noexcept {
+                    expect_lent(cc::with_producer(
+                        lend, std::move(second_token),
+                        [&ctx, &events, seed, consumer = std::move(consumer),
+                         first_producer = std::move(first_producer)](auto second_producer) mutable noexcept {
+                            auto receive_beside_second = make_receive_beside(
+                                ctx, events, std::move(consumer),
+                                make_producer(events, std::move(second_producer), Lane::second, seed));
+                            auto values = ::fixy::thread::run_beside(
+                                              ctx, ::fixy::thread::ThreadOptions{},
+                                              make_producer(events, std::move(first_producer), Lane::first, seed),
+                                              std::move(receive_beside_second))
+                                              .expect("the thread door starts the first producer");
+                            Received const received = values.at(::fixy::index<1>());
+                            CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
+                            CRUCIBLE_FATAL_INVARIANT(received.is_in_turn);
+                            CRUCIBLE_FATAL_INVARIANT(received.count == 2 * kItems);
+                        }));
+                }));
+        });
 }
 
 }  // namespace

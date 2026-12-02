@@ -1,6 +1,7 @@
 // A producer of a parked lanes channel parks on the count of room of its lane,
-// so the producer door names the lane.  A door with no lane, as the door of a
-// merge, does not compile.
+// so the producer door takes the token of a lane, which names the lane.  A
+// door with the channel and no token, as the door of a merge, does not
+// compile.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -22,9 +23,9 @@ int main() {
     using Parked = cc::ParkedChannel<cc::channel_t<std::uint64_t, 2, decltype(root), cc::LaneCount{2}>>;
     auto tokens =
         ::foundation::permissions::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(tokens.at(::foundation::core::index<0>()))};
+    auto parts = cc::mint_lanes_channel<Parked>(std::move(tokens.at(::foundation::core::index<0>())));
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
-    static_cast<void>(cc::with_producer(channel, eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx),
+    static_cast<void>(cc::with_producer(parts.channel(), eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx),
                                         [&ctx](auto producer) noexcept -> void { std::move(producer).close(ctx); }));
     return 0;
 }

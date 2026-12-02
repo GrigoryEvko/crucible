@@ -32,11 +32,12 @@
 //             Nondet.  In the net of a program the channel is a fixed join of
 //             its lanes, and not a merge agent.  The count of the lanes is
 //             the sixth parameter, and Capacity is the capacity of each lane.
-//             The caller names the lane of each producer handle, so the lane
-//             of a producer is an input of the program, and not a result of
-//             the schedule.  A claim of each lane keeps one live producer of
-//             a lane.  The consumer waits for the lane of its turn (the stall
-//             of LaneRing.h), so each lane needs a producer that ends it.
+//             The lane of each producer handle is an input of the program,
+//             and not a result of the schedule.  Each lane has one linear
+//             token (the lane tokens below), so each lane has one live
+//             producer.  The consumer waits for the lane of its turn (the
+//             stall of LaneRing.h), so each lane needs a producer that ends
+//             it.
 //     In each form the consumer side is linear, because the pop of each ring
 //     assumes one consumer: the tail has one writer and no synchronization.
 //
@@ -62,9 +63,29 @@
 //     the last item (fixy/concurrent/ChannelEnd.h).  A release does not close
 //     the channel, and the next producer handle opens it again.  A channel of
 //     lanes closes when each lane ended: the end of a producer handle ends
-//     its lane (the end of a lane of fixy/concurrent/LaneRing.h).  A lane
-//     ends one time in a stream, so the producer door refuses a lane that
-//     ended, and the drain of the channel opens each lane again.
+//     its lane (the end of a lane of fixy/concurrent/LaneRing.h).
+//
+// Lane tokens
+//     A lanes channel holds one linear token for each lane of a stream
+//     (LaneToken).  A token holds the channel and the proof of its lane, so
+//     it opens a producer of that lane of that channel only: the producer
+//     door takes the token and no channel.  Two channels of one type have
+//     tokens of one type, and the token of a lane of one of them opens no
+//     producer of the other.  mint_lanes_channel builds the channel and the
+//     first set of its tokens, one for each lane.  The producer door takes a
+//     token by move, and the end of its handle ends the lane and the token.
+//     So a lane ends one time in a stream, and no token of an ended lane
+//     lives.  A token that ends with no producer ends its lane, so a dropped
+//     token leaves no lane open.  A refused lend gives the token back.  The
+//     drain of the channel
+//     gives a new set when each lane ended, and no set while a lane is open:
+//     the stream then goes on, and each open lane keeps its token.  The drain
+//     knows that each lane ended from the end word of each lane, the read
+//     that try_receive gives NoItem::Closed from.  A move of a token empties
+//     the source, and the producer door ends the process on an empty token:
+//     the rule use-after-move does not see a move through a callee that takes
+//     the token by lvalue reference.  A merge form of a later door, which
+//     takes a set of lanes, is a second source of the same token.
 //
 // Frame doors
 //     A frame door opens the end of one role, gives its body a handle of that
@@ -82,7 +103,7 @@
 //     each level.  The doors:
 //         with_producer(channel, token, body)          a wire
 //         with_producer(channel, nondet, body)         a merge
-//         with_producer(channel, nondet, lane, body)   a lanes channel
+//         with_producer(nondet, lane token, body)      a lanes channel
 //         with_consumer(channel, token, body)          each form
 //         with_ends(channel, producer token, consumer token, body)
 //                                                      a wire
@@ -217,13 +238,11 @@ namespace detail {
 // whole producer side of a wire.
 struct no_producer_pool {};
 
-// The lane of a producer handle and the claims of the lanes, for a form with
-// no lanes: none.  The handle of each such form builds it from the first
-// index.
+// The lane of a producer handle, for a form with no lanes: none.  The handle
+// of each such form builds it from the first index.
 struct no_lane {
     constexpr explicit no_lane(::foundation::core::StaticIndex<0> /*first*/) noexcept {}
 };
-struct no_lane_claims {};
 
 // The two texts of a refusal of a pooled form, one for each form.  A caller
 // names each field, so the two texts cannot swap.
@@ -233,8 +252,8 @@ struct PooledTexts {
 };
 
 // What a form chooses: the ring, the share that a producer handle holds, the
-// pool of the producer side, the lane of a producer handle, the claims of the
-// lanes, the row disciplines, and the cache lines of one call of each handle.
+// pool of the producer side, the lane of a producer handle, the row
+// disciplines, and the cache lines of one call of each handle.
 // Owner is the channel.  The ring of a wire names it, so only the channel
 // makes the proofs of the two sides of that ring.  The ring of lanes names it,
 // so only the channel reads the end of a lane.
@@ -250,7 +269,6 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     using producer_share = ::foundation::permissions::Permission<ProducerTag, Brand>;
     using producer_pool = no_producer_pool;
     using lane = no_lane;
-    using lane_claims = no_lane_claims;
     using channel_discipline = ::fixy::row_discipline::spsc_channel;
     using producer_discipline = ::fixy::row_discipline::spsc_producer;
     using consumer_discipline = ::fixy::row_discipline::spsc_consumer;
@@ -271,7 +289,6 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, LaneCount{1}, Produce
     using producer_share = ::foundation::permissions::SharedPermissionGuard<ProducerTag, Brand>;
     using producer_pool = ::foundation::permissions::SharedPermissionPool<ProducerTag, Brand>;
     using lane = no_lane;
-    using lane_claims = no_lane_claims;
     using channel_discipline = ::fixy::row_discipline::mpsc_channel;
     using producer_discipline = ::fixy::row_discipline::mpsc_producer;
     using consumer_discipline = ::fixy::row_discipline::mpsc_consumer;
@@ -286,12 +303,12 @@ struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, B
     using ring_type = LaneRing<T, Capacity, Lanes, Owner>;
     // The producer handle holds one share of the pool, which parks the
     // producer token, and the proof of its lane.  The channel mints the proof
-    // under the claim of the lane, so one live producer handle holds the
-    // proof of each lane (the writers of fixy/concurrent/LaneRing.h).
+    // into the token of the lane, one time for each lane of a stream, so one
+    // live producer handle holds the proof of each lane (the writers of
+    // fixy/concurrent/LaneRing.h).
     using producer_share = ::foundation::permissions::SharedPermissionGuard<ProducerTag, Brand>;
     using producer_pool = ::foundation::permissions::SharedPermissionPool<ProducerTag, Brand>;
     using lane = typename ring_type::LaneProof;
-    using lane_claims = ::foundation::core::FixedArray<::foundation::EndpointClaim, static_cast<std::size_t>(Lanes)>;
     using channel_discipline = ::fixy::row_discipline::lanes_channel;
     using producer_discipline = ::fixy::row_discipline::lanes_producer;
     using consumer_discipline = ::fixy::row_discipline::lanes_consumer;
@@ -415,6 +432,106 @@ using producer_handle_of_t = typename Channel::template producer_handle<Scope>;
 template <class Channel, class Scope>
 using consumer_handle_of_t = typename Channel::template consumer_handle<Scope>;
 
+// One type for each lane of a set of lane tokens.
+template <class Token, std::size_t Lane>
+struct token_of_lane_ {
+    using type = Token;
+};
+
+template <class Token, class Lanes>
+struct lane_tokens_;
+
+template <class Token, std::size_t... Lane>
+struct lane_tokens_<Token, std::index_sequence<Lane...>> {
+    using type = ::foundation::core::Record<typename token_of_lane_<Token, Lane>::type...>;
+};
+
+}  // namespace detail
+
+// A set of lane tokens of a lanes channel: one token for each lane, in the
+// order of the lanes (lane tokens).  A caller takes the tokens with a binding,
+// auto [first, second] = std::move(tokens).  The alias stands outside the
+// channel, so no class of the channel names a Record of its tokens while the
+// channel is incomplete.
+template <class Channel>
+using lane_tokens_t =
+    typename detail::lane_tokens_<typename Channel::LaneToken,
+                                  std::make_index_sequence<static_cast<std::size_t>(Channel::lane_count)>>::type;
+
+// A token of a lane that a door takes by move: the token of a lanes channel,
+// as an rvalue (lane tokens).  The token names its channel, and the channel
+// names its token type.
+template <class Token>
+concept LaneTokenByMove = !std::is_reference_v<Token> && !std::is_const_v<Token> && requires {
+    typename Token::channel_type;
+    typename Token::channel_type::lane_token;
+} && std::same_as<Token, typename Token::channel_type::lane_token>;
+
+namespace detail {
+
+template <class Lent>
+inline constexpr bool is_option_v = false;
+template <class Payload>
+inline constexpr bool is_option_v<::foundation::core::Option<Payload>> = true;
+
+}  // namespace detail
+
+// The key of the claim doors of a channel (the definition below).
+class ChannelFrameKey;
+
+// A token of a lane whose channel can refuse the lend of a producer: the lend
+// of the channel gives an Option of a share, which is no value while the
+// producer root is out of the pool.  A channel whose lend gives the share
+// itself, such as the parked form of fixy/concurrent/ParkedChannel.h, which
+// has no door that takes its root out, lends with no refusal.
+template <class Token>
+concept LaneLendCanRefuse =
+    LaneTokenByMove<Token>
+    && requires(ChannelFrameKey const& key, ::foundation::effects::cap::Nondet nondet, Token const& token) {
+           requires detail::is_option_v<decltype(Token::channel_type::lend_producer(key, nondet, token))>;
+       };
+
+// The refusal of the producer door of a lanes channel while the producer root
+// is out of the pool: the token of the lane, which no door used, and the body
+// when the door gives it back (LendGivesBodyBack).  The caller opens the lane
+// with the token after the deposit of the root.  Body is void for a body that
+// ended in the door.  The caller names each field, so the token and the body
+// cannot swap.
+template <class Token, class Body>
+struct RefusedLaneLend {
+    Token token;
+    Body body;
+};
+
+template <class Token>
+struct RefusedLaneLend<Token, void> {
+    Token token;
+};
+
+namespace detail {
+
+// The result of the producer door of a lanes channel: the value of the body,
+// or the refusal with the token, and with the body that the door gives back.
+// The token comes back on each refusal, so the result is a Result for each
+// body.
+template <class Token, class Body, class Given>
+using lane_lend_result_t = ::foundation::core::Result<
+    ::foundation::core::body_value_t<Given>,
+    RefusedLaneLend<Token, std::conditional_t<LendGivesBodyBack<Body>, std::remove_cvref_t<Body>, void>>>;
+
+// The result of a producer door of a lanes channel that lent no producer: the
+// token back, with the body or after the end of the body in the door.
+template <class Token, class Body, class Given>
+[[nodiscard]] constexpr lane_lend_result_t<Token, Body, Given> refuse_lane_lend_(Token&& token, Body&& body) noexcept {
+    if constexpr (LendGivesBodyBack<Body>) {
+        return ::foundation::core::err(RefusedLaneLend<Token, std::remove_cvref_t<Body>>{
+            .token = static_cast<Token&&>(token), .body = static_cast<Body&&>(body)});
+    } else {
+        end_unlent_body_(static_cast<Body&&>(body));
+        return ::foundation::core::err(RefusedLaneLend<Token, void>{.token = static_cast<Token&&>(token)});
+    }
+}
+
 }  // namespace detail
 
 // The producer door of a wire (frame doors).  The producer token opens the
@@ -439,19 +556,32 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
 [[nodiscard]] auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
     -> detail::lend_result_t<Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>>>;
 
-// The producer door of a lanes channel (frame doors).  It lends a share of
-// the pool for the producer of the lane, and it gives no value while the
-// producer root is out of the pool.  Then a body that holds a linear value and
-// no borrow comes back in the error of the result (lend_result_t), and each
-// other body ends in the door: a borrowing body ends each linear value through
-// its own drop door.  That end is sound, because no value that owes a consume
-// can end there (LendDoorBody).
-template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::lanes>
-         && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
-[[nodiscard]] auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet,
-                                 typename Channel::lane_index lane, Body&& body) noexcept
-    -> detail::lend_result_t<Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>>>;
+// The producer door of a lanes channel (frame doors).  The token of a lane
+// names its channel, so the door takes no channel (lane tokens).  It lends a
+// share of the pool of that channel for the producer of the lane, and it
+// refuses while the producer root is out of the pool.  The refusal gives the
+// token back (RefusedLaneLend).  A body that holds a linear value and no
+// borrow comes back beside the token, and each other body ends in the door: a
+// borrowing body ends each linear value through its own drop door.  That end
+// is sound, because no value that owes a consume can end there
+// (LendDoorBody).  The handle holds the proof of the lane, and its end ends
+// the lane and the token.
+template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && LaneLendCanRefuse<Token>
+         && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
+         && LendDoorBody<Body>
+[[nodiscard]] auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
+    -> detail::lane_lend_result_t<
+        Token, Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>>>;
+
+// The producer door of a lanes channel whose lend does not refuse, such as
+// the parked form (LaneLendCanRefuse).  It gives the result of the body, as
+// the door of a wire does, and no refusal drops the body.
+template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token> && (!LaneLendCanRefuse<Token>)
+         && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
+auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
+    -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>>;
 
 // The consumer door of each form (frame doors).  The consumer token opens the
 // end, and the body gets its handle.
@@ -492,10 +622,10 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
 void with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet,
                    Body&& body) = delete(CRUCIBLE_HANDLE_FRAME_NAMED_BODY_REFUSAL);
 
-template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::lanes>
-             && HandleNamedFrameBody<Body, detail::producer_handle_of_t<Channel, Scope>>
-void with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, typename Channel::lane_index lane,
+template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token>
+             && HandleNamedFrameBody<Body, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
+void with_producer(::foundation::effects::cap::Nondet nondet, Token&& token,
                    Body&& body) = delete(CRUCIBLE_HANDLE_FRAME_NAMED_BODY_REFUSAL);
 
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
@@ -560,12 +690,20 @@ class ChannelFrameKey final {
     friend auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
         -> detail::lend_result_t<Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>>>;
 
-    template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
-        requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::lanes>
-             && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
-    friend auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet,
-                              typename Channel::lane_index lane, Body&& body) noexcept
-        -> detail::lend_result_t<Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>>>;
+    template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope>
+        requires(sizeof...(Refused) == 0) && LaneLendCanRefuse<Token>
+             && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
+             && LendDoorBody<Body>
+    friend auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
+        -> detail::lane_lend_result_t<
+            Token, Body,
+            std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>>>;
+
+    template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope>
+        requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token> && (!LaneLendCanRefuse<Token>)
+             && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
+    friend auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
+        -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>>;
 
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0)
@@ -592,6 +730,78 @@ public:
     ChannelFrameKey(ChannelFrameKey const&) = delete("a key of the frame doors lives in the frame of one door call");
     ChannelFrameKey& operator=(ChannelFrameKey const&) = delete("a key of the frame doors does not change");
     ~ChannelFrameKey() = default;
+};
+
+template <class Channel>
+class LanesBuildKey;
+
+// A channel of the lanes form that mint_lanes_channel builds: the lanes
+// channel of this header, or a channel that holds one, such as the parked
+// form of fixy/concurrent/ParkedChannel.h.  Its constructor takes the key of
+// the mint and the producer root.
+template <class Channel>
+concept LanesChannelOfParts =
+    ChannelOfForm<Channel, ChannelForm::lanes>
+    && std::is_constructible_v<
+        Channel, LanesBuildKey<Channel> const&,
+        ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&&>;
+
+template <class Channel>
+    requires LanesChannelOfParts<Channel>
+class LanesChannelParts;
+
+// The mint of a lanes channel and of the first set of its lane tokens (lane
+// tokens).  The parts come back as a prvalue, so the channel does not move:
+//     auto parts = mint_lanes_channel<Lanes>(std::move(producer_root));
+//     auto [first, second, third] = parts.take_lanes().expect("the first take gives the first set");
+//     with_consumer(parts.channel(), std::move(consumer_token), body);
+template <class Channel>
+    requires LanesChannelOfParts<Channel>
+[[nodiscard]] auto
+mint_lanes_channel(::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&&
+                       producer_root) noexcept -> LanesChannelParts<Channel>;
+
+// The key of the lanes constructor of Channel and of the first set of its
+// lane tokens.  Its constructor is private, and mint_lanes_channel and the
+// parts that the mint gives are its friends, so only the mint builds a lanes
+// channel, and only its parts mint the first set, one time.  The key
+// names its channel and conveys an authority, and no thread builds one from
+// nothing, so it is a proof of its channel (the proof of a door of
+// foundation/Transfer.h), and the door of the first set takes it.  A door
+// takes the key by reference to const, and the key does not copy.  A channel
+// that holds a lanes channel, such as the parked form, gets the key of its
+// inner channel from its own key (inner).  The seal closes the byte routes to
+// a key.
+template <class Channel>
+class[[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] LanesBuildKey final {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+    constexpr LanesBuildKey() noexcept {}
+
+    template <class Lanes>
+        requires LanesChannelOfParts<Lanes>
+    friend auto
+    mint_lanes_channel(::foundation::permissions::Permission<typename Lanes::producer_tag, typename Lanes::brand_type>&&
+                           producer_root) noexcept -> LanesChannelParts<Lanes>;
+    template <class Lanes>
+        requires LanesChannelOfParts<Lanes>
+    friend class LanesChannelParts;
+    template <class Outer>
+    friend class LanesBuildKey;
+
+public:
+    LanesBuildKey(LanesBuildKey const&) = delete("a key of a lanes channel lives for one call of its mint");
+    LanesBuildKey& operator=(LanesBuildKey const&) = delete("a key of a lanes channel does not change");
+    ~LanesBuildKey() = default;
+
+    // The key of the lanes channel that Channel holds as its inner channel,
+    // for the constructor of Channel.  The result type is deduced, so a
+    // channel with no inner channel names no key of one.
+    [[nodiscard]] constexpr auto inner() const noexcept
+        requires requires { typename Channel::inner_channel_type; }
+    {
+        return LanesBuildKey<typename Channel::inner_channel_type>{};
+    }
 };
 
 // UserTag and Brand have no default.  A default tag would give every channel
@@ -645,15 +855,15 @@ public:
     // on a stable one.
 
 private:
-    // The parts that a producer of each form writes: the ring, the roster of
-    // the producers and the claims of the lanes.  A producer handle of a merge
-    // or a lanes channel binds only this part.  For those two forms each part
-    // of it is Synchronized: the ring by its tickets or by the proofs of its
-    // lanes, and the roster and the claims by their atomic cells.  So two
-    // producer handles write it at the same time with no proof, and a producer
-    // handle reaches no other part of the channel, such as the pool of its
-    // shares.  The identity names the channel for the pipelines, through a
-    // pointer to const, which writes nothing.
+    // The parts that a producer of each form writes: the ring and the roster
+    // of the producers.  A producer handle of a merge or a lanes channel binds
+    // only this part.  For those two forms each part of it is Synchronized:
+    // the ring by its tickets or by the proofs of its lanes, and the roster by
+    // its atomic cells.  So two producer handles write it at the same time
+    // with no proof, and a producer handle reaches no other part of the
+    // channel, such as the pool of its shares.  The identity names the
+    // channel for the pipelines, through a pointer to const, which writes
+    // nothing.
     class ProducerSide {
     public:
         explicit ProducerSide(PermissionedChannel const& channel) noexcept : identity_{__builtin_addressof(channel)} {}
@@ -670,17 +880,15 @@ private:
 
         // The end of a producer handle of a merge or a lanes channel with its
         // share.  The last producer of a merge closes the channel.  A producer
-        // of the lanes form ends its lane and then gives the claim of the lane
-        // back, so the next claim of the lane reads the end.  A handle ends one
-        // time, so the end is cold, and a stage that holds the handle keeps one
-        // call in place of the loop of the roster.
-        CRUCIBLE_COLD void end_producer(typename parts::lane const& lane) noexcept
+        // of the lanes form ends its lane with the proof that the token of the
+        // lane gave its handle (lane tokens).  A handle ends one time, so the
+        // end is cold, and a stage that holds the handle keeps one call in
+        // place of the loop of the roster.
+        CRUCIBLE_COLD void end_producer(typename parts::lane&& lane) noexcept
             requires(is_pooled)
         {
             if constexpr (Form == ChannelForm::lanes) {
-                ring_.end_lane(lane);
-                lane_claims_.with_element(lane.lane(),
-                                          [](::foundation::EndpointClaim& claim) noexcept { claim.release(); });
+                ring_.end_lane(static_cast<typename parts::lane&&>(lane));
             } else {
                 static_cast<void>(lane);
                 producers_.end_producer();
@@ -697,9 +905,6 @@ private:
         // The live producer handles of a wire or a merge.  A lanes channel
         // tells its end through the end words of its lanes.
         ProducerRoster producers_;
-        // The claim of each lane of the lanes form, which its producer handle
-        // holds for its life.
-        [[no_unique_address]] typename parts::lane_claims lane_claims_;
         ::foundation::ChannelIdentity<PermissionedChannel> const identity_;
     };
 
@@ -719,8 +924,118 @@ public:
     // split root, and each producer handle holds one share of it.  No default
     // constructor builds such a channel with an empty pool.
     explicit PermissionedChannel(::foundation::permissions::Permission<producer_tag, Brand>&& producer_root) noexcept
-        requires(is_pooled)
+        requires(Form == ChannelForm::merge)
         : producer_pool_{std::move(producer_root)} {}
+
+    // A lanes channel comes only from mint_lanes_channel, which builds the
+    // first set of its lane tokens beside it (lane tokens).  So no lanes
+    // channel lives with no set, and no second first set exists.
+    PermissionedChannel(LanesBuildKey<PermissionedChannel> const& /*key*/,
+                        ::foundation::permissions::Permission<producer_tag, Brand>&& producer_root) noexcept
+        requires(Form == ChannelForm::lanes)
+        : producer_pool_{std::move(producer_root)} {}
+
+    // The share that a producer handle of a merge or a lanes channel holds,
+    // and the token of a producer handle of a wire.
+    using producer_share = typename parts::producer_share;
+
+    // The token of one lane of a lanes channel in one stream (lane tokens):
+    // the linear authority of the one producer of that lane.  It holds the
+    // channel and the proof of the lane.  Only the channel mints a token, one
+    // for each lane of a stream: in the first set, which mint_lanes_channel
+    // gives, and in the set that a drain gives after each lane ended.  The
+    // producer door takes it by move, and the end of the handle ends the lane
+    // and the token.  A token that ends with no producer ends its lane (the
+    // destructor).  The class stands in each form, and only the lanes form
+    // mints one.
+    //
+    // A move empties the source: the binding of the channel of the source
+    // becomes empty (foundation/ChannelBinding.h).  The producer door reads
+    // the channel of the token, and an empty token ends the process there, in
+    // each build.  The rule use-after-move refuses a use of a moved local, and
+    // it does not see a move through a callee that takes the token by lvalue
+    // reference.  Such a second use would open a second producer of one lane,
+    // a race on the head of the lane.  The test is one compare for each open
+    // of a producer, and no push or pop pays it.  The binding refers to its
+    // channel, so the rule view-escape refuses a token that a function gives
+    // back from a frame that owns the channel, and a holder that keeps the
+    // token through a setter is a route that it does not see.  The token holds
+    // a binding and no Option of a Ref: the niche walk of such an Option reads
+    // the channel, which is not complete while the token is.
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
+                       [[= ::foundation::transfer::not_shareable{}]] LaneToken final {
+        // The channel of the token, and no channel after a move.
+        ::foundation::ChannelBinding<PermissionedChannel> channel_;
+        // The proof of the lane, which the handle of the lane holds for its
+        // life (the writers of fixy/concurrent/LaneRing.h).
+        typename parts::lane proof_;
+
+        LaneToken(PermissionedChannel& channel, lane_index lane) noexcept
+            : channel_{channel, ::foundation::BindingKey<PermissionedChannel>{}},
+              proof_{PermissionedChannel::prove_lane_(lane)} {}
+        friend class PermissionedChannel;
+
+        // The channel of the token, for the producer doors.  A token that a
+        // move emptied ends the process (the move above).
+        [[nodiscard]] PermissionedChannel& channel_of_() const noexcept {
+            if (!channel_.is_bound()) [[unlikely]] {
+                emptied_token_abort_();
+            }
+            return *channel_;
+        }
+
+        // The proof of the lane, for the handle of the lane.  The call ends
+        // the token: it holds no channel after it, so its end ends no lane.
+        [[nodiscard]] typename parts::lane take_proof_() && noexcept {
+            channel_.unbind();
+            return static_cast<typename parts::lane&&>(proof_);
+        }
+
+        [[noreturn]] CRUCIBLE_COLD static void emptied_token_abort_() noexcept {
+            ::foundation::core::fatal("a producer door took a lane token that a move emptied, and a second producer of "
+                                      "its lane would race with the first.  Give the door the token that the move "
+                                      "filled.");
+        }
+
+    public:
+        using channel_type = PermissionedChannel;
+
+        LaneToken(LaneToken const&) = delete("a lane token is the authority of the one producer of its lane, and a "
+                                             "copy would give a second producer");
+        LaneToken& operator=(LaneToken const&) = delete("a lane token names one lane of one channel for its life");
+        LaneToken(LaneToken&&) noexcept = default;
+        LaneToken& operator=(LaneToken&&) = delete("a lane token names one lane of one channel for its life");
+
+        // The end of a token that opened no producer ends its lane, as a
+        // producer that closes at once does: one release store of the end
+        // word of the lane.  So a token that a caller drops, or that a refused
+        // lend drops with the body that held it, leaves no lane open, and the
+        // stream goes on with no stall.  The end notifies no one.  This
+        // channel holds no event count: its consumer reads the end word at
+        // its next receive, as it reads each end of a lane.  A consumer that
+        // parks with receive_waiting parks on a count of its caller, and only
+        // that caller can notify it, after a drop or a refused lend as after
+        // a close.  The parked form, which holds its counts, gives its token
+        // no such end.  A token that a move emptied, or that gave its proof
+        // to a handle, holds no channel and ends nothing.
+        ~LaneToken() {
+            if (channel_.is_bound()) {
+                channel_->side_.ring_.end_lane(static_cast<typename parts::lane&&>(proof_));
+            }
+        }
+
+        // The lane of the token.
+        [[nodiscard]] constexpr lane_index lane() const noexcept { return proof_.lane(); }
+    };
+    using lane_token = LaneToken;
+
+    // The first set of the lane tokens, one for each lane, for the parts of
+    // mint_lanes_channel, which alone holds the key.
+    [[nodiscard]] auto first_lane_tokens_(LanesBuildKey<PermissionedChannel> const& /*key*/) noexcept
+        requires(Form == ChannelForm::lanes)
+    {
+        return mint_lane_tokens_();
+    }
 
     class[[= ::foundation::linear::linear_when<Form == ChannelForm::wire>]] ProducerEnd {
         // The move clears the binding, so a moved-from handle cannot push: a
@@ -759,9 +1074,13 @@ public:
         }
 
         // The end of the producer of this handle (ProducerSide::end_producer).
+        // A producer of the lanes form gives the proof of its lane to the end
+        // of the lane.  The close unbinds the handle after the call, and the
+        // destructor calls it only on a bound handle, so a handle ends its
+        // producer one time.
         void end_() noexcept {
             if constexpr (is_pooled) {
-                ch_->end_producer(lane_);
+                ch_->end_producer(static_cast<typename parts::lane&&>(lane_));
             } else {
                 ch_->end_producer_(lane_);
             }
@@ -1077,35 +1396,36 @@ public:
         return ::foundation::core::Option<ProducerEnd>::some(ProducerEnd{*this, std::move(lent)});
     }
 
-    // The producer door of a lanes channel.  It lends a pool share for the
-    // producer of lane, and it refuses while the producer root is out of the
-    // pool.  It takes the claim of the lane, so a second live producer handle
-    // of one lane ends the process here.  A lane ends one time in a stream, so
-    // a producer handle of a lane that ended ends the process too.  The claim
-    // of the lane orders the read of its end after the end of its last
-    // producer handle, so the read is no snapshot.
+    // The lend of the producer door of a lanes channel: a pool share of the
+    // channel of the token for the producer of its lane, or no value while
+    // the producer root is out of the pool (lane tokens).  The door reads the
+    // channel from the token, so a token opens only its own channel, and a
+    // token that a move emptied ends the process here.  The token stays with
+    // the caller, so a refusal gives it back.
     //
     // A claim door (the doors of a synchronized class of foundation/
-    // Transfer.h): one compare-exchange of the pool makes the share, and the
-    // handle holds it.  After the compare-exchange the door takes the atomic
-    // claim of the lane, reads the end of the lane under that claim, and
-    // builds the handle.  The lend reads the schedule, as the lend of a merge
-    // does, so the door takes the tag of Nondet.
-    [[nodiscard]] ::foundation::core::Option<ProducerEnd>
-    producer(ChannelFrameKey const& /*key*/, ::foundation::effects::cap::Nondet nondet, lane_index lane) noexcept
+    // Transfer.h): one compare-exchange of the pool makes the share.  The
+    // lend reads the schedule, as the lend of a merge does, so the door takes
+    // the tag of Nondet.
+    [[nodiscard]] static ::foundation::core::Option<producer_share>
+    lend_producer(ChannelFrameKey const& /*key*/, ::foundation::effects::cap::Nondet nondet,
+                  LaneToken const& token) noexcept
         requires(Form == ChannelForm::lanes)
     {
-        CRUCIBLE_TRY(lent, producer_pool_.lend(nondet));
-        // The claim of a lane is an atomic claim, so two threads can take the
-        // claims of two lanes through the element door at the same time.
-        side_.lane_claims_.with_element(lane, [](::foundation::EndpointClaim& claim) noexcept {
-            claim.take("two live producer handles of one lane of a lanes channel.");
-        });
-        if (side_.ring_.end_of_lane(lane) == LaneEnd::ended) [[unlikely]] {
-            ::foundation::core::fatal("a producer handle of a lane that ended. A lane ends one time in a stream, and "
-                                      "the drain of the channel opens each lane again.");
-        }
-        return ::foundation::core::Option<ProducerEnd>::some(ProducerEnd{*this, std::move(lent), prove_lane_(lane)});
+        return token.channel_of_().producer_pool_.lend(nondet);
+    }
+
+    // The producer door of a lanes channel, after the lend: the end of the
+    // producer of the lane of the token, on the channel of the token, with
+    // the share of the lend.  The token gives the end the proof of its lane
+    // and ends here.  The token is the one producer of its lane in its
+    // stream, so the door takes no claim and reads no end of the lane.
+    [[nodiscard]] static ProducerEnd producer(ChannelFrameKey const& /*key*/, producer_share&& share,
+                                              LaneToken&& token) noexcept
+        requires(Form == ChannelForm::lanes)
+    {
+        PermissionedChannel& channel = token.channel_of_();
+        return ProducerEnd{channel, std::move(share), static_cast<LaneToken&&>(token).take_proof_()};
     }
 
     // Takes the claim of the consumer role first, so a second live consumer
@@ -1141,8 +1461,8 @@ public:
     // holder of the ring holds each role of the channel, and the ring gives
     // the push of each form.  Each push makes the proof of its writer here:
     // the proof of the producer of a wire, and the proof of a lane of a lanes
-    // channel under the claim of the lane.  A push of a merge claims its ticket
-    // itself.  The ring is a proof of the channel (the proof of a door of
+    // channel for one push.  A push of a merge claims its ticket itself.  The
+    // ring is a proof of the channel (the proof of a door of
     // foundation/Transfer.h): only the access builds it, it belongs to the
     // thread of the access, and it does not copy or move, so it lives only in
     // the frame of the access.
@@ -1176,17 +1496,14 @@ public:
         }
 
         // Pushes item into LANE, or gives false when the lane is full.  The
-        // claim of the lane and the proof of the lane last for the push.
+        // proof of the lane lasts for the push.  The access holds the lease of
+        // the producer root, which the pool gave with no producer handle out
+        // and lends no share while it is out, so no producer of the lane runs
+        // during the push.
         [[nodiscard]] bool try_push(lane_index lane, T const& item) noexcept
             requires(Form == ChannelForm::lanes)
         {
-            channel_.side_.lane_claims_.with_element(lane, [](::foundation::EndpointClaim& claim) noexcept {
-                claim.take("a push of a recombined access into a lane while a producer handle of the lane lives.");
-            });
-            bool const is_pushed = channel_.side_.ring_.try_push(PermissionedChannel::prove_lane_(lane), item);
-            channel_.side_.lane_claims_.with_element(
-                lane, [](::foundation::EndpointClaim& claim) noexcept { claim.release(); });
-            return is_pushed;
+            return channel_.side_.ring_.try_push(PermissionedChannel::prove_lane_(lane), item);
         }
 
         [[nodiscard]] std::size_t size_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
@@ -1337,21 +1654,31 @@ public:
         // end with acquire order, so the drain finds each item.  The order of
         // the items of a merge reads the merge, so its drop holds no state, as
         // the drain of the MPSC ring asks.  The drain of a lanes channel gives
-        // the items in the order of the turn, and then opens each lane again
-        // for a new stream (the drain of fixy/concurrent/LaneRing.h), so its
-        // drop can hold state.  An owner of items that end only through a door,
-        // such as the cells of a Box channel, calls it at its own end.  The
-        // drain borrows its drop and calls it for each item, so the drop holds
-        // no linear value (HoldsNoLinearValue of foundation/Linear.h).  Each
-        // item is a temporary of the door, so a drop that takes it by
-        // reference stores no borrow outside the call (LentArmStoresNoBorrow
-        // of foundation/core/Choice.h).  Complexity: linear in the count of
+        // the items in the order of the turn, so its drop can hold state.
+        // Then it reads the end word of each lane, the read that try_receive
+        // gives NoItem::Closed from (the drain of fixy/concurrent/
+        // LaneRing.h).  When each lane ended, each token of the stream ended
+        // with its lane, so the drain opens each lane for a new stream and
+        // gives a new set of lane tokens.  While a lane is open, its token
+        // lives, so the drain gives no set: the stream goes on, each open lane
+        // stays in the turn, and each ended lane stays out (lane tokens).  The
+        // drain of a wire and of a merge gives nothing.  An owner of items
+        // that end only through a door, such as the cells of a Box channel,
+        // calls it at its own end.  The drain borrows its drop and calls it
+        // for each item, so the drop holds no linear value
+        // (HoldsNoLinearValue of foundation/Linear.h).  Each item is a
+        // temporary of the door, so a drop that takes it by reference stores
+        // no borrow outside the call (LentArmStoresNoBorrow of
+        // foundation/core/Choice.h).  The result type is deduced, so no
+        // declaration of the channel names a set of its tokens.  The new set
+        // names only the channel, so it lives past the end of the claim and
+        // past the deposit of the lease.  Complexity: linear in the count of
         // the items.
         template <typename Drop>
             requires ChannelDrainDrop<Drop, T, Form> && ::foundation::linear::HoldsNoLinearValue<Drop>
                   && ::foundation::core::LentArmStoresNoBorrow<Drop, T>
-        void drain(Drop&& drop) noexcept {
-            channel_->drain_(std::forward<Drop>(drop));
+        auto drain(Drop&& drop) noexcept {
+            return channel_->drain_(std::forward<Drop>(drop));
         }
 
     private:
@@ -1463,9 +1790,11 @@ private:
     // The body of DrainClaim::drain, which only a claim of this channel
     // calls.  The claim holds the role of the consumer, so a wire drains with
     // the proof of the one consumer of its ring (the proven form of
-    // fixy/concurrent/SpscRing.h).
+    // fixy/concurrent/SpscRing.h).  A lanes channel gives a new set of lane
+    // tokens when the drain of its ring opened each lane, and no set when it
+    // kept the open lanes.
     template <typename Drop>
-    void drain_(Drop&& drop) noexcept {
+    auto drain_(Drop&& drop) noexcept {
         if constexpr (Form == ChannelForm::wire) {
             // Each popped item goes to drop, and the first empty pop ends the
             // drain.
@@ -1479,9 +1808,26 @@ private:
                                     },
                                     [] noexcept { return false; });
             }
-        } else {
+        } else if constexpr (Form == ChannelForm::merge) {
             side_.ring_.drain(prove_consumer_(), std::forward<Drop>(drop));
+        } else {
+            using tokens = ::foundation::core::Option<lane_tokens_t<PermissionedChannel>>;
+            if (side_.ring_.drain(prove_consumer_(), std::forward<Drop>(drop)) == LaneDrainEnd::open_lanes_kept) {
+                return tokens{::foundation::core::none};
+            }
+            return tokens::some(mint_lane_tokens_());
         }
+    }
+
+    // A set of lane tokens, one for each lane, in the order of the lanes
+    // (lane tokens).  The callers mint a set only for a new stream: the first
+    // set of mint_lanes_channel, and the set of a drain after each lane ended.
+    [[nodiscard]] auto mint_lane_tokens_() noexcept
+        requires(Form == ChannelForm::lanes)
+    {
+        return [this]<std::size_t... Lane>(std::index_sequence<Lane...>) noexcept {
+            return lane_tokens_t<PermissionedChannel>{LaneToken{*this, ::foundation::core::index<Lane>()}...};
+        }(std::make_index_sequence<static_cast<std::size_t>(lane_count)>{});
     }
 
     // The proofs of the two sides of the ring of a wire (the proven form of
@@ -1506,10 +1852,10 @@ private:
 
     // The proof of a lane of the lanes form (the writers of
     // fixy/concurrent/LaneRing.h).  The ring names this channel as its owner,
-    // so only this channel mints it.  Each caller holds the claim of the lane:
-    // the producer door, which gives the proof to the handle for its life, and
-    // the push of a recombined access, which ends the proof and the claim
-    // after the push.
+    // so only this channel mints it.  Two callers mint one: the token of a
+    // lane, which holds the proof for one stream and gives it to the handle of
+    // the lane for its life, and the push of a recombined access, which ends
+    // the proof after the push while the lease keeps each producer out.
     [[nodiscard]] static constexpr auto prove_lane_(lane_index lane) noexcept
         requires(Form == ChannelForm::lanes)
     {
@@ -1560,8 +1906,7 @@ private:
         }
     }
 
-    // The ring, the roster of the producers and the claims of the lanes
-    // (ProducerSide).
+    // The ring and the roster of the producers (ProducerSide).
     ProducerSide side_{*this};
     // The claim of the producer side.  A wire producer handle holds it for its
     // life.  On a pooled form, the recombined access, the drain and the deposit
@@ -1797,25 +2142,42 @@ auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, 
     }
 }
 
-template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
-    requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::lanes>
-         && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
-auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, typename Channel::lane_index lane,
-                   Body&& body) noexcept
-    -> detail::lend_result_t<Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>>> {
+template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope>
+    requires(sizeof...(Refused) == 0) && LaneLendCanRefuse<Token>
+         && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
+         && LendDoorBody<Body>
+auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
+    -> detail::lane_lend_result_t<
+        Token, Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>>> {
+    using Channel = typename Token::channel_type;
     using handle_type = detail::producer_handle_of_t<Channel, Scope>;
     using result_type = std::invoke_result_t<Body&&, handle_type>;
+    using lend_result = detail::lane_lend_result_t<Token, Body, result_type>;
     ChannelFrameKey const key{};
-    CRUCIBLE_LET_ELSE(lent, channel.producer(key, nondet, lane),
-                      detail::refuse_lend_<Body, result_type>(static_cast<Body&&>(body)));
-    handle_type handle = ChannelFrameKey::build_handle_<handle_type>(std::move(lent));
+    CRUCIBLE_LET_ELSE(
+        lent, Channel::lend_producer(key, nondet, token),
+        detail::refuse_lane_lend_<Token, Body, result_type>(static_cast<Token&&>(token), static_cast<Body&&>(body)));
+    handle_type handle = ChannelFrameKey::build_handle_<handle_type>(
+        Channel::producer(key, std::move(lent), static_cast<Token&&>(token)));
     if constexpr (std::is_void_v<result_type>) {
         ::foundation::linear::call_once(static_cast<Body&&>(body), std::move(handle));
-        return detail::lent_value_<Body, result_type>(::foundation::core::Unit{});
+        return lend_result{::foundation::core::Unit{}};
     } else {
-        return detail::lent_value_<Body, result_type>(
-            ::foundation::linear::call_once(static_cast<Body&&>(body), std::move(handle)));
+        return lend_result{::foundation::linear::call_once(static_cast<Body&&>(body), std::move(handle))};
     }
+}
+
+template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope>
+    requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token> && (!LaneLendCanRefuse<Token>)
+         && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
+auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
+    -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>> {
+    using Channel = typename Token::channel_type;
+    ChannelFrameKey const key{};
+    auto lent = Channel::lend_producer(key, nondet, token);
+    return ::foundation::linear::call_once(static_cast<Body&&>(body),
+                                           ChannelFrameKey::build_handle_<detail::producer_handle_of_t<Channel, Scope>>(
+                                               Channel::producer(key, std::move(lent), static_cast<Token&&>(token))));
 }
 
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
@@ -1878,6 +2240,64 @@ void push_waiting(Ctx const& ctx, Producer& producer, EventCount& room,
     // linear value of its caller.
     wait_for<Policy>(ctx, room,
                      [handle = ::foundation::core::to(producer), &item]() noexcept { return handle->try_push(item); });
+}
+
+// Whether the parts of a lanes channel gave the first set of its lane tokens.
+enum class FirstLanes : std::uint8_t {
+    held = 0,
+    taken = 1,
+};
+
+// The result of mint_lanes_channel: the channel, and the right to the first
+// set of its lane tokens (lane tokens).  The channel cannot move, so neither
+// can this holder, and it comes back as a prvalue.  Each part leaves only
+// through a member door, which names the parts as its object: channel() lends
+// the channel, and take_lanes() mints the first set from the channel one time,
+// and gives no value after that.  So the result of each door holds a loan of
+// the parts, and the rule view-escape refuses a token or a borrow of the
+// channel that leaves the frame of the parts.  The parts hold no token: a
+// holder of a token would read to that rule as a borrow of a channel outside
+// it.  The end of the parts ends the channel.  A set that no caller took ends
+// with no token, and its lanes stay open, as a lane that no producer opens.
+template <class Channel>
+    requires LanesChannelOfParts<Channel>
+class [[nodiscard]] LanesChannelParts final {
+public:
+    // The parts of a lanes channel, for the mint, which alone holds the key.
+    LanesChannelParts(LanesBuildKey<Channel> const& key,
+                      ::foundation::permissions::Permission<typename Channel::producer_tag,
+                                                            typename Channel::brand_type>&& producer_root) noexcept
+        : channel_{key, std::move(producer_root)} {}
+
+    LanesChannelParts(LanesChannelParts const&) = delete("the parts hold one channel and its one first set");
+    LanesChannelParts& operator=(LanesChannelParts const&) = delete("the parts hold one channel for its life");
+    ~LanesChannelParts() = default;
+
+    // The channel of the parts, for the doors of the channel.
+    [[nodiscard]] Channel& channel() & noexcept { return channel_; }
+
+    // The first set of the lane tokens, one time: a second take gives no
+    // value.  The state is own state of the parts, and no test of a second
+    // object.
+    [[nodiscard]] ::foundation::core::Option<lane_tokens_t<Channel>> take_lanes() & noexcept {
+        using first_set = ::foundation::core::Option<lane_tokens_t<Channel>>;
+        if (first_lanes_ == FirstLanes::taken) return first_set{::foundation::core::none};
+        first_lanes_ = FirstLanes::taken;
+        return first_set::some(channel_.first_lane_tokens_(LanesBuildKey<Channel>{}));
+    }
+
+private:
+    Channel channel_;
+    FirstLanes first_lanes_ = FirstLanes::held;
+};
+
+template <class Channel>
+    requires LanesChannelOfParts<Channel>
+auto mint_lanes_channel(::foundation::permissions::Permission<typename Channel::producer_tag,
+                                                              typename Channel::brand_type>&& producer_root) noexcept
+    -> LanesChannelParts<Channel> {
+    LanesBuildKey<Channel> const key{};
+    return LanesChannelParts<Channel>{key, std::move(producer_root)};
 }
 
 namespace detail {

@@ -175,27 +175,58 @@ static_assert(GivesRecombinedAccess<Wire> && !GivesRecombinedAccess<Merge> && !G
 static_assert(!GivesLeasedAccess<Wire> && GivesLeasedAccess<Merge> && GivesLeasedAccess<Lanes>);
 static_assert(HasRootDoors<Merge> && HasRootDoors<Lanes> && !HasRootDoors<Wire>);
 
-// The producer door of a lanes channel takes the lane, and the other forms
-// take none.
-template <typename Channel>
-concept LendsALane =
-    requires(Channel& channel, ::foundation::effects::cap::Nondet nondet, typename Channel::lane_index lane) {
-        with_producer(channel, nondet, lane, [](auto /*producer*/) noexcept {});
-    };
-static_assert(LendsALane<Lanes> && !LendsALane<Merge> && !LendsALane<Wire>);
+// A producer door that the arguments open, with a body that takes the handle.
+// The arguments come as their types say: an rvalue for a type with no
+// reference, and an lvalue for an lvalue reference.
+template <typename... Arguments>
+concept OpensAProducer = requires(Arguments&&... arguments) {
+    with_producer(static_cast<Arguments&&>(arguments)..., [](auto /*producer*/) noexcept {});
+};
+using Nondet = ::foundation::effects::cap::Nondet;
+
+// The producer door of a lanes channel takes the token of a lane by move and
+// no channel, so a token opens only the channel that it names.  No door takes
+// a channel and a token, or a lane index, or a token that the caller keeps.
+static_assert(OpensAProducer<Nondet, Lanes::LaneToken> && !OpensAProducer<Nondet, Lanes::LaneToken&>);
+static_assert(!OpensAProducer<Lanes&, Nondet, Lanes::LaneToken> && !OpensAProducer<Lanes&, Nondet, Lanes::lane_index>);
+// The pool of a lanes channel refuses a lend while its root is out, so the
+// door gives the token back in its refusal.
+static_assert(LaneLendCanRefuse<Lanes::LaneToken>);
+
+// A token is linear, does not copy and is no target of an assignment, and
+// only the channel builds one: one set from the mint, and one from a drain.
+// It holds the binding of its channel and the proof of its lane.
+static_assert(::foundation::linear::is_linear_type(^^Lanes::LaneToken));
+static_assert(!std::is_copy_constructible_v<Lanes::LaneToken> && !std::is_move_assignable_v<Lanes::LaneToken>
+              && std::is_nothrow_move_constructible_v<Lanes::LaneToken>);
+static_assert(!std::is_constructible_v<Lanes::LaneToken, Lanes&, Lanes::lane_index>);
+static_assert(sizeof(Lanes::LaneToken) == 2 * sizeof(void*));
+static_assert(std::is_same_v<lane_tokens_t<Lanes>,
+                             ::foundation::core::Record<Lanes::LaneToken, Lanes::LaneToken, Lanes::LaneToken>>);
+// A lanes channel comes only from mint_lanes_channel with its first set: no
+// constructor takes the producer root alone, and no code builds the key.
+static_assert(
+    !std::is_constructible_v<Lanes, ::foundation::permissions::Permission<Lanes::producer_tag, WitnessBrand>&&>);
+static_assert(
+    std::is_constructible_v<Merge, ::foundation::permissions::Permission<Merge::producer_tag, WitnessBrand>&&>);
+static_assert(!std::is_default_constructible_v<LanesBuildKey<Lanes>>
+              && !std::is_copy_constructible_v<LanesBuildKey<Lanes>>);
+static_assert(LanesChannelOfParts<Lanes> && !LanesChannelOfParts<Merge> && !LanesChannelOfParts<Wire>);
+// The parts of the mint do not copy or move, and each part leaves through a
+// door that names the parts: the channel by reference, and the first set in
+// an Option.
+static_assert(!std::is_move_constructible_v<LanesChannelParts<Lanes>>
+              && !std::is_copy_constructible_v<LanesChannelParts<Lanes>>);
+static_assert(std::is_same_v<decltype(std::declval<LanesChannelParts<Lanes>&>().channel()), Lanes&>);
+static_assert(std::is_same_v<decltype(std::declval<LanesChannelParts<Lanes>&>().take_lanes()),
+                             ::foundation::core::Option<lane_tokens_t<Lanes>>>);
 
 // The lend of a producer share and the withdraw of the producer root read the
 // schedule, so each pooled door takes the tag of Nondet, and a call with no
 // tag finds no door.
 template <typename Channel>
-concept LendsWithNoTag = requires(Channel& channel) { with_producer(channel, [](auto /*producer*/) noexcept {}); };
-template <typename Channel>
-concept LendsWithTag = requires(Channel& channel, ::foundation::effects::cap::Nondet nondet) {
-    with_producer(channel, nondet, [](auto /*producer*/) noexcept {});
-};
-template <typename Channel>
 concept WithdrawsRootWithNoTag = requires(Channel& channel) { channel.try_withdraw_producer_root(); };
-static_assert(LendsWithTag<Merge> && !LendsWithNoTag<Merge> && !LendsWithNoTag<Lanes>);
+static_assert(OpensAProducer<Merge&, Nondet> && !OpensAProducer<Merge&> && !OpensAProducer<Lanes&>);
 static_assert(!WithdrawsRootWithNoTag<Merge> && !WithdrawsRootWithNoTag<Lanes>);
 
 // The claim of a drain of a pooled form takes the lease of the producer root,

@@ -5697,8 +5697,8 @@ fixy_neg_compile_test(neg_parked_merge_pop_without_nondet
 fixy_neg_compile_test(neg_parked_merge_producer_release
   "no matching function for call to .*release"
   "is_pooled")
-# A parked producer of a lane has no release, and its producer door names the
-# lane.
+# A parked producer of a lane has no release, and its producer door takes the
+# token of the lane.
 fixy_neg_compile_test(neg_parked_lanes_producer_release
   "no matching function for call to .*release"
   "is_pooled")
@@ -6990,6 +6990,34 @@ fixy_neg_compile_test(neg_channel_freed_keeps_a_lane
 fixy_neg_compile_test(neg_channel_next_ready_keeps_a_lane
   "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::lanes, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::ConsumerEnd::is_next_ready\\("
   "required for the satisfaction of .LentArmStoresNoBorrow<Freed, ")
+# The token of a lane: the producer door takes it by move and no channel, a
+# copy is deleted, the mint builds only a lanes channel of its own root, and
+# the token of a parked lanes channel owes a consume.
+fixy_neg_compile_test(neg_lanes_token_at_the_door_of_another_channel
+  "no matching function for call to .with_producer\\(.anonymous.::Lanes&, foundation::effects::cap::Nondet&, "
+  "candidate expects 3 arguments, 4 provided")
+fixy_neg_compile_test(neg_lanes_token_copy
+  "use of deleted function .fixy::concurrent::PermissionedChannel<Form, T, Capacity, UserTag, Brand, Lanes>::LaneToken::LaneToken\\(const "
+  "a lane token is the authority of the one producer of its lane, and a copy would give a second producer")
+fixy_neg_compile_test(neg_lanes_token_kept_at_the_door
+  "no matching function for call to .with_producer\\(foundation::effects::cap::Nondet&, "
+  "required for the satisfaction of .LaneTokenByMove<Token>. .with Token = fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::lanes, int, 8, <unnamed>::UserTag, <unnamed>::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::LaneToken&.")
+fixy_neg_compile_test(neg_lanes_mint_of_a_merge
+  "no matching function for call to .mint_lanes_channel<Merge>\\("
+  "required for the satisfaction of .LanesChannelOfParts<Channel>. .with Channel = fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, ")
+fixy_neg_compile_test(neg_lanes_mint_with_another_root
+  "invalid initialization of reference of type .foundation::permissions::Permission<fixy::concurrent::channel_tag::Producer<fixy::concurrent::ChannelForm::lanes, LanesTag>, "
+  "in passing argument 1 of .fixy::concurrent::LanesChannelParts<Channel> fixy::concurrent::mint_lanes_channel\\(")
+fixy_neg_compile_test(neg_lanes_token_past_its_channel
+  "neg_lanes_token_past_its_channel.cpp:25:29: error: this function gives back a borrow of the local parts, and that object ends with the frame of the function"
+  "a View, a Ref and an address own nothing, so a read of the result reads the dead stack frame of the call")
+# A named local that holds the first set is a borrow of the parts too.
+fixy_neg_compile_test(neg_lanes_token_set_named_local_returned
+  "neg_lanes_token_set_named_local_returned\\.cpp:30:[0-9]+: error: this function gives back a borrow of the local parts"
+  "and that object ends with the frame of the function")
+fixy_neg_compile_test(neg_parked_lanes_token_dropped
+  "use of deleted function .constexpr void foundation::linear::drop\\(T&&\\) .with T = fixy::concurrent::ParkedChannel<"
+  "LaneToken.*the drop door ends no class that owes a consume at its end")
 # The recombined access lends its body a ring in the frame of the access, and
 # the claims of the roles end with it.  The access refuses a body that captures
 # by reference an Option of a View, which the caller reads after the access.

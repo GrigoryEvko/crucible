@@ -1671,6 +1671,15 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::RefusedLend,
      "the refusal of a lend door: the body that no door called, the error of the result of a call and never a "
      "kernel signature argument"},
+    {^^::fixy::concurrent::RefusedLaneLend,
+     "the refusal of the producer door of a lanes channel: the token of the lane and the body that no door called, "
+     "the error of the result of a call and never a kernel signature argument"},
+    {^^::fixy::concurrent::LanesBuildKey,
+     "the key of a lanes channel and of its first set of tokens: an empty class that only the mint and its parts "
+     "build, and it lives for one call"},
+    {^^::fixy::concurrent::LanesChannelParts,
+     "the result of the mint of a lanes channel: the channel and the right to its first set of tokens, a local of "
+     "its caller and never a kernel signature argument"},
     {^^::fixy::concurrent::SpscSplitBrand,
      "the brand of the Ref of an end: an empty class that is never a value, and the end folds it"},
     {^^::fixy::concurrent::ParkedChannel,

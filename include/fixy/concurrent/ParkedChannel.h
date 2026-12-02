@@ -83,6 +83,14 @@
 // Lanes form
 //     A producer handle of a lanes channel holds one lane, and it parks on the
 //     count of room of that lane.  At most one producer waits on each count.
+//     mint_lanes_channel of fixy/concurrent/PermissionedChannel.h builds a
+//     parked lanes channel and the first set of its lane tokens.  A parked
+//     token holds the parked channel and the token of the same lane of the
+//     inner channel, so the producer door reads the parked channel from it,
+//     as the door of a plain lanes channel reads its channel.  A parked token
+//     owes a consume: the producer door, or close(ctx) &&, which ends its
+//     lane and notifies items.  The parked channel takes its root out of its
+//     pool on no path, so its producer door lends with no refusal.
 //     The consumer reads the lanes in the order of the turn, and it parks on
 //     the one count of items while the lane of the turn is empty and open.  So
 //     each push notifies items, and so does the end of a lane: close(ctx) &&
@@ -228,6 +236,7 @@ public:
     using consumer_tag = typename Channel::consumer_tag;
     static constexpr ChannelForm channel_form = Channel::channel_form;
     static constexpr std::size_t channel_capacity = Channel::channel_capacity;
+    static constexpr LaneCount lane_count = Channel::lane_count;
 
     // The index of a count of room, which is the index of its lane in the
     // lanes form.  Each other form has one count of room, and no door of it
@@ -267,8 +276,100 @@ public:
     // The pool of a merge or of a lanes channel parks the producer root, and
     // each producer handle holds one share of it.
     explicit ParkedChannel(::foundation::permissions::Permission<producer_tag, brand_type>&& producer_root) noexcept
-        requires is_pooled
+        requires is_merge
         : inner_{std::move(producer_root)} {}
+
+    // A parked lanes channel comes only from mint_lanes_channel, as a plain
+    // lanes channel does, and the key of the mint gives the key of the inner
+    // channel.
+    ParkedChannel(LanesBuildKey<ParkedChannel> const& key,
+                  ::foundation::permissions::Permission<producer_tag, brand_type>&& producer_root) noexcept
+        requires is_lanes
+        : inner_{key.inner(), std::move(producer_root)} {}
+
+    // The channel that the parked channel holds, whose key the key of a
+    // parked lanes channel gives.
+    using inner_channel_type = Channel;
+
+    // The share of the pool that a producer handle of a merge or of a lanes
+    // channel holds.  Only the lanes form names it in a door.
+    using producer_share = ::foundation::permissions::SharedPermissionGuard<producer_tag, brand_type>;
+
+    // The token of one lane of a parked lanes channel (the lanes form): the
+    // parked channel and the token of the same lane of the inner channel.
+    // Only the parked channel mints one, from a token of its own inner
+    // channel, so the two name one channel.  A move moves the inner token,
+    // which empties its source, and empties the parked channel of the source.
+    //
+    // A token owes a consume at its end: the producer door, or close(ctx).
+    // An end with no door would end the lane through the inner token and
+    // notify no one, and a consumer that parks on items while that lane is
+    // the lane of its turn would never wake.  So the generic drop door and
+    // end_unrun_body refuse a parked token at compile time.  The lend of the
+    // parked channel does not refuse (lend_producer), so no refusal path of
+    // the producer door ends a body that holds a token.  The class stands in
+    // each form, and only the lanes form mints one.
+    class[[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
+         [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] LaneToken final {
+        using inner_token = typename Channel::LaneToken;
+
+        // The parked channel of the token, and no channel after a move
+        // (foundation/ChannelBinding.h).
+        ::foundation::ChannelBinding<ParkedChannel> channel_;
+        inner_token inner_;
+
+        LaneToken(ParkedChannel& channel, inner_token&& inner) noexcept
+            : channel_{channel, ::foundation::BindingKey<ParkedChannel>{}}, inner_{static_cast<inner_token&&>(inner)} {}
+        friend class ParkedChannel;
+
+        // The parked channel of the token, for the producer door and the
+        // close.  The inner token of a token that a move emptied is empty too,
+        // and the lend of the producer door ends the process on it first.
+        [[nodiscard]] ParkedChannel& channel_of_() const noexcept { return *channel_; }
+
+        // The inner token, for the producer door of the inner channel.  The
+        // call ends the token.
+        [[nodiscard]] inner_token take_inner_() && noexcept {
+            channel_.unbind();
+            return static_cast<inner_token&&>(inner_);
+        }
+
+    public:
+        using channel_type = ParkedChannel;
+
+        LaneToken(LaneToken const&) = delete("a lane token is the authority of the one producer of its lane, and a "
+                                             "copy would give a second producer");
+        LaneToken& operator=(LaneToken const&) = delete("a lane token names one lane of one channel for its life");
+        LaneToken(LaneToken&&) noexcept = default;
+        LaneToken& operator=(LaneToken&&) = delete("a lane token names one lane of one channel for its life");
+        ~LaneToken() = default;
+
+        // The lane of the token.
+        [[nodiscard]] constexpr lane_index lane() const noexcept { return inner_.lane(); }
+
+        // Ends the lane of a token that opens no producer, and then notifies
+        // items, as the close of a producer does, so a consumer that parks on
+        // the lane of its turn reads the end.  The inner token ends the lane
+        // at its end.
+        template <class Ctx>
+            requires ::fixy::futex::CtxMayUseFutex<Ctx>
+        void close(Ctx const& ctx) && noexcept {
+            ParkedChannel& channel = channel_of_();
+            channel_.unbind();
+            ::foundation::linear::drop(static_cast<inner_token&&>(inner_));
+            channel.items_.notify_one(ctx);
+        }
+    };
+    using lane_token = LaneToken;
+
+    // The first set of the lane tokens, one for each lane, for the parts of
+    // mint_lanes_channel: each token of the inner set in a parked token.
+    [[nodiscard]] auto first_lane_tokens_(LanesBuildKey<ParkedChannel> const& key) noexcept
+        requires is_lanes
+    {
+        auto [... inner] = inner_.first_lane_tokens_(key.inner());
+        return lane_tokens_t<ParkedChannel>{LaneToken{*this, static_cast<typename Channel::LaneToken&&>(inner)}...};
+    }
 
     // The key of the constructor of a parked handle (shape).  It holds the
     // end that a claim door opened.  Only the parked channel builds a key, and
@@ -820,16 +921,37 @@ public:
             HandleKey<ProducerEnd>{ProducerEnd{std::move(lent), *this}});
     }
 
-    // The producer door of a lanes channel, for the producer of lane.  It
-    // lends as the door of a merge does, and the door of the inner channel
-    // takes the claim of the lane.
-    [[nodiscard]] ::foundation::core::Option<HandleKey<ProducerEnd>>
-    producer(ChannelFrameKey const& key, ::foundation::effects::cap::Nondet nondet, lane_index lane) noexcept
+    // The lend of the producer door of a parked lanes channel: the lend of the
+    // inner channel for the inner token (the lanes form).  The inner door
+    // ends the process on a token that a move emptied.  The pool refuses a
+    // lend only while its producer root is out, and no door of the parked
+    // channel takes the root out: the inner channel is a private member, and
+    // its root doors (try_withdraw_producer_root, claim_producer_root_at_rest,
+    // claim_drain, with_recombined_access) have no caller here.  So the lend
+    // gives the share itself, and the producer door of a parked token has no
+    // refusal (LaneLendCanRefuse of fixy/concurrent/PermissionedChannel.h).
+    // The expect states that fact, and its test is the test of the out bit
+    // that the lend of the pool makes anyway.
+    [[nodiscard]] static producer_share lend_producer(ChannelFrameKey const& key,
+                                                      ::foundation::effects::cap::Nondet nondet,
+                                                      LaneToken const& token) noexcept
         requires is_lanes
     {
-        CRUCIBLE_TRY(lent, inner_.producer(key, nondet, lane));
-        return ::foundation::core::Option<HandleKey<ProducerEnd>>::some(
-            HandleKey<ProducerEnd>{ProducerEnd{std::move(lent), *this}});
+        ::foundation::core::Option<producer_share> lent = Channel::lend_producer(key, nondet, token.inner_);
+        return std::move(lent).expect("the parked channel holds its producer root in its pool for its life, "
+                                      "because no door of it takes the root out");
+    }
+
+    // The producer door of a parked lanes channel, after the lend: the end of
+    // the inner channel for the inner token, in a parked end of the parked
+    // channel of the token.  The token ends here.
+    [[nodiscard]] static HandleKey<ProducerEnd> producer(ChannelFrameKey const& key, producer_share&& share,
+                                                         LaneToken&& token) noexcept
+        requires is_lanes
+    {
+        ParkedChannel& channel = token.channel_of_();
+        return HandleKey<ProducerEnd>{ProducerEnd{
+            Channel::producer(key, std::move(share), static_cast<LaneToken&&>(token).take_inner_()), channel}};
     }
 
     // The claim of the consumer role comes first, so a second live consumer

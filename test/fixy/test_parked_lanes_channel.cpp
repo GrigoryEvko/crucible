@@ -9,8 +9,10 @@
 // its park.  Without the notify, the waiter stays parked, and the test then
 // fails at the timeout of the test preset.  The notifies are: the publish at
 // the interval of a lane, the publish of each lane at an Empty answer of a
-// receive and of a wait with no pop, the push, the end of a lane, and the
-// close of the consumer for each lane.
+// receive and of a wait with no pop, the push, the end of a lane, the close of
+// the token of a lane that opens no producer, and the close of the consumer
+// for each lane.  Each producer thread takes the token of its lane from the
+// first set of mint_lanes_channel.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -106,13 +108,6 @@ void delay(::crucible::test::PhiloxStream& delays) noexcept {
     }
 }
 
-// The lent value of a producer frame.  A test lends while the root is in the
-// pool, so an empty lend ends the process.
-template <class Value>
-[[nodiscard]] Value expect_lent(::fixy::Option<Value>&& lent) noexcept {
-    return std::move(lent).expect("the channel lends a producer while its root is in the pool");
-}
-
 // The counts of the items of the lanes of a case.
 using LaneLengths = ::fixy::FixedArray<std::uint64_t, static_cast<std::size_t>(kLanes)>;
 
@@ -166,12 +161,14 @@ template <class Consumer>
 }
 
 // The body of the producer thread of a lane: it opens the frame of the lane
-// and gives the handle to the body, which ends it.
-template <class Parked, class Body>
-[[nodiscard]] auto feed(Parked& channel, Lane lane, Body body) noexcept {
-    return [&channel, lane, body](::fixy::BgLoadCtx const& bg) noexcept {
-        static_cast<void>(expect_lent(cc::with_producer(
-            channel, nondet_of(bg), lane, [&bg, &body](auto handle) noexcept { body(bg, std::move(handle)); })));
+// with the token of the lane and gives the handle to the body, which ends it.
+// The parked channel lends with no refusal, so the door gives the result of
+// the body.
+template <class Token, class Body>
+[[nodiscard]] auto feed(Token token, Body body) noexcept {
+    return [token = std::move(token), body](::fixy::BgLoadCtx const& bg) mutable noexcept {
+        cc::with_producer(nondet_of(bg), std::move(token),
+                          [&bg, &body](auto handle) noexcept { body(bg, std::move(handle)); });
     };
 }
 
@@ -215,7 +212,9 @@ void expect_three_lanes_through_full_lanes(::fixy::BgLoadCtx const& ctx) {
     static_assert(Parked::is_lanes && Parked::is_pooled && !Parked::is_merge && !Parked::moves_its_items);
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(producer_root)};
+    auto parts = cc::mint_lanes_channel<Parked>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first, second, third] = parts.take_lanes().expect("the first take gives the first set");
     LaneLengths const lengths{700, 1000, 300};
     auto push_each = [&lengths](Lane lane, std::uint64_t seed) noexcept {
         return [&lengths, lane, seed](::fixy::BgLoadCtx const& bg, auto handle) noexcept {
@@ -229,14 +228,16 @@ void expect_three_lanes_through_full_lanes(::fixy::BgLoadCtx const& ctx) {
         };
     };
     std::uint64_t const received = cc::with_consumer(
-        channel, std::move(consumer_perm), [&ctx, &channel, &push_each, &lengths](auto consumer) noexcept {
+        channel, std::move(consumer_perm),
+        [&ctx, &push_each, &lengths, first = std::move(first), second = std::move(second),
+         third = std::move(third)](auto consumer) mutable noexcept {
             auto drain = [&lengths, owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
                 return receive_rest(bg, std::move(owned), Oracle{lengths}, Pace::with_delays);
             };
             auto joined = ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{},
-                                                     feed(channel, kFirst, push_each(kFirst, 92)),
-                                                     feed(channel, kSecond, push_each(kSecond, 93)),
-                                                     feed(channel, kThird, push_each(kThird, 94)), std::move(drain))
+                                                     feed(std::move(first), push_each(kFirst, 92)),
+                                                     feed(std::move(second), push_each(kSecond, 93)),
+                                                     feed(std::move(third), push_each(kThird, 94)), std::move(drain))
                               .expect("the test starts the three producers and the consumer");
             return joined.at(::fixy::index<3>());
         });
@@ -277,7 +278,9 @@ void expect_an_empty_answer_wakes_the_producer_of_another_lane(::fixy::BgLoadCtx
     using Parked = ParkedLanes<decltype(root)>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(producer_root)};
+    auto parts = cc::mint_lanes_channel<Parked>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first, second, third] = parts.take_lanes().expect("the first take gives the first set");
     LaneFlags flags{};
     LaneLengths const lengths{2, kLaneCells + 1, 0};
     auto push_after_the_second_lane = [&flags](::fixy::BgLoadCtx const& bg, auto handle) noexcept {
@@ -288,7 +291,8 @@ void expect_an_empty_answer_wakes_the_producer_of_another_lane(::fixy::BgLoadCtx
     };
     std::uint64_t const received = cc::with_consumer(
         channel, std::move(consumer_perm),
-        [&ctx, &channel, &flags, &push_after_the_second_lane, &lengths, door](auto consumer) noexcept {
+        [&ctx, &channel, &flags, &push_after_the_second_lane, &lengths, door, first = std::move(first),
+         second = std::move(second), third = std::move(third)](auto consumer) mutable noexcept {
             auto drain = [&channel, &lengths, door,
                           owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
                 wait_for_a_parked_producer(channel, nondet_of(bg), kSecond);
@@ -307,9 +311,9 @@ void expect_an_empty_answer_wakes_the_producer_of_another_lane(::fixy::BgLoadCtx
                 return receive_rest(bg, std::move(owned), oracle, Pace::at_once);
             };
             auto joined = ::fixy::thread::run_joined(
-                              ctx, ::fixy::thread::ThreadOptions{}, feed(channel, kFirst, push_after_the_second_lane),
-                              feed(channel, kSecond, ParkOnFullLane{.lane = kSecond, .flags = flags}),
-                              feed(channel, kThird, EndLane{.flags = flags}), std::move(drain))
+                              ctx, ::fixy::thread::ThreadOptions{}, feed(std::move(first), push_after_the_second_lane),
+                              feed(std::move(second), ParkOnFullLane{.lane = kSecond, .flags = flags}),
+                              feed(std::move(third), EndLane{.flags = flags}), std::move(drain))
                               .expect("the test starts the three producers and the consumer");
             return joined.at(::fixy::index<3>());
         });
@@ -325,7 +329,9 @@ void expect_the_interval_wakes_the_producer(::fixy::BgLoadCtx const& ctx) {
     using Parked = ParkedLanes<decltype(root)>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(producer_root)};
+    auto parts = cc::mint_lanes_channel<Parked>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first, second, third] = parts.take_lanes().expect("the first take gives the first set");
     LaneFlags flags{};
     LaneLengths const lengths{6, kLaneCells + 1, 0};
     auto push_six = [&flags](::fixy::BgLoadCtx const& bg, auto handle) noexcept {
@@ -336,7 +342,9 @@ void expect_the_interval_wakes_the_producer(::fixy::BgLoadCtx const& ctx) {
         std::move(handle).close(bg);
     };
     std::uint64_t const received = cc::with_consumer(
-        channel, std::move(consumer_perm), [&ctx, &channel, &flags, &push_six, &lengths](auto consumer) noexcept {
+        channel, std::move(consumer_perm),
+        [&ctx, &channel, &flags, &push_six, &lengths, first = std::move(first), second = std::move(second),
+         third = std::move(third)](auto consumer) mutable noexcept {
             auto drain = [&channel, &flags, &lengths,
                           owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
                 wait_until(flags.has_filled);
@@ -350,9 +358,9 @@ void expect_the_interval_wakes_the_producer(::fixy::BgLoadCtx const& ctx) {
                 return receive_rest(bg, std::move(owned), oracle, Pace::at_once);
             };
             auto joined =
-                ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, feed(channel, kFirst, push_six),
-                                           feed(channel, kSecond, ParkOnFullLane{.lane = kSecond, .flags = flags}),
-                                           feed(channel, kThird, EndLane{.flags = flags}), std::move(drain))
+                ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, feed(std::move(first), push_six),
+                                           feed(std::move(second), ParkOnFullLane{.lane = kSecond, .flags = flags}),
+                                           feed(std::move(third), EndLane{.flags = flags}), std::move(drain))
                     .expect("the test starts the three producers and the consumer");
             return joined.at(::fixy::index<3>());
         });
@@ -368,7 +376,9 @@ void expect_the_end_of_a_lane_wakes_the_consumer(::fixy::BgLoadCtx const& ctx) {
     using Parked = ParkedLanes<decltype(root)>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(producer_root)};
+    auto parts = cc::mint_lanes_channel<Parked>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first, second, third] = parts.take_lanes().expect("the first take gives the first set");
     LaneFlags flags{};
     LaneLengths const lengths{0, 1, 0};
     auto end_after_the_park = [&channel](::fixy::BgLoadCtx const& bg, auto handle) noexcept {
@@ -382,7 +392,8 @@ void expect_the_end_of_a_lane_wakes_the_consumer(::fixy::BgLoadCtx const& ctx) {
     };
     std::uint64_t const received = cc::with_consumer(
         channel, std::move(consumer_perm),
-        [&ctx, &channel, &flags, &end_after_the_park, &push_one, &lengths](auto consumer) noexcept {
+        [&ctx, &flags, &end_after_the_park, &push_one, &lengths, first = std::move(first), second = std::move(second),
+         third = std::move(third)](auto consumer) mutable noexcept {
             auto drain = [&flags, &lengths, owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
                 // No other change of the channel wakes the consumer after its
                 // park.
@@ -390,11 +401,11 @@ void expect_the_end_of_a_lane_wakes_the_consumer(::fixy::BgLoadCtx const& ctx) {
                 wait_for_ended_lanes(flags, 1);
                 return receive_rest(bg, std::move(owned), Oracle{lengths}, Pace::at_once);
             };
-            auto joined =
-                ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{},
-                                           feed(channel, kFirst, end_after_the_park), feed(channel, kSecond, push_one),
-                                           feed(channel, kThird, EndLane{.flags = flags}), std::move(drain))
-                    .expect("the test starts the three producers and the consumer");
+            auto joined = ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{},
+                                                     feed(std::move(first), end_after_the_park),
+                                                     feed(std::move(second), push_one),
+                                                     feed(std::move(third), EndLane{.flags = flags}), std::move(drain))
+                              .expect("the test starts the three producers and the consumer");
             return joined.at(::fixy::index<3>());
         });
     CRUCIBLE_FATAL_INVARIANT(received == 1);
@@ -407,7 +418,9 @@ void expect_a_push_wakes_the_consumer(::fixy::BgLoadCtx const& ctx) {
     using Parked = ParkedLanes<decltype(root)>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(producer_root)};
+    auto parts = cc::mint_lanes_channel<Parked>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first, second, third] = parts.take_lanes().expect("the first take gives the first set");
     LaneFlags flags{};
     auto push_after_the_park = [&channel, &flags](::fixy::BgLoadCtx const& bg, auto handle) noexcept {
         wait_for_a_parked_consumer(channel, nondet_of(bg));
@@ -416,7 +429,9 @@ void expect_a_push_wakes_the_consumer(::fixy::BgLoadCtx const& ctx) {
         std::move(handle).close(bg);
     };
     cc::with_consumer(
-        channel, std::move(consumer_perm), [&ctx, &channel, &flags, &push_after_the_park](auto consumer) noexcept {
+        channel, std::move(consumer_perm),
+        [&ctx, &flags, &push_after_the_park, first = std::move(first), second = std::move(second),
+         third = std::move(third)](auto consumer) mutable noexcept {
             auto drain = [&flags, owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
                 wait_for_ended_lanes(flags, 2);
                 CRUCIBLE_FATAL_INVARIANT(owned.template receive_waiting<ParkAtOnce>(bg)
@@ -427,9 +442,9 @@ void expect_a_push_wakes_the_consumer(::fixy::BgLoadCtx const& ctx) {
                 std::move(owned).close(bg);
             };
             static_cast<void>(::fixy::thread::run_joined(
-                                  ctx, ::fixy::thread::ThreadOptions{}, feed(channel, kFirst, push_after_the_park),
-                                  feed(channel, kSecond, EndLane{.flags = flags}),
-                                  feed(channel, kThird, EndLane{.flags = flags}), std::move(drain))
+                                  ctx, ::fixy::thread::ThreadOptions{}, feed(std::move(first), push_after_the_park),
+                                  feed(std::move(second), EndLane{.flags = flags}),
+                                  feed(std::move(third), EndLane{.flags = flags}), std::move(drain))
                                   .expect("the test starts the three producers and the consumer"));
         });
 }
@@ -441,7 +456,9 @@ void expect_a_consumer_close_wakes_each_lane(::fixy::BgLoadCtx const& ctx) {
     using Parked = ParkedLanes<decltype(root)>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(producer_root)};
+    auto parts = cc::mint_lanes_channel<Parked>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first, second, third] = parts.take_lanes().expect("the first take gives the first set");
     ::fixy::Atomic<std::uint64_t> gone{0};
     auto wait_for_the_close = [&gone](Lane lane) noexcept {
         return [&gone, lane](::fixy::BgLoadCtx const& bg, auto handle) noexcept {
@@ -456,20 +473,24 @@ void expect_a_consumer_close_wakes_each_lane(::fixy::BgLoadCtx const& ctx) {
             std::move(handle).close(bg);
         };
     };
-    cc::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel, &wait_for_the_close](auto consumer) noexcept {
-        auto close_after_the_waits = [&channel,
-                                      owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
-            for (Lane const lane : ::fixy::FixedArray<Lane, 3>{kFirst, kSecond, kThird}) {
-                wait_for_a_parked_producer(channel, nondet_of(bg), lane);
-            }
-            std::move(owned).close(bg);
-        };
-        static_cast<void>(::fixy::thread::run_joined(
-                              ctx, ::fixy::thread::ThreadOptions{}, feed(channel, kFirst, wait_for_the_close(kFirst)),
-                              feed(channel, kSecond, wait_for_the_close(kSecond)),
-                              feed(channel, kThird, wait_for_the_close(kThird)), std::move(close_after_the_waits))
-                              .expect("the test starts the three producers and the consumer"));
-    });
+    cc::with_consumer(
+        channel, std::move(consumer_perm),
+        [&ctx, &channel, &wait_for_the_close, first = std::move(first), second = std::move(second),
+         third = std::move(third)](auto consumer) mutable noexcept {
+            auto close_after_the_waits = [&channel,
+                                          owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+                for (Lane const lane : ::fixy::FixedArray<Lane, 3>{kFirst, kSecond, kThird}) {
+                    wait_for_a_parked_producer(channel, nondet_of(bg), lane);
+                }
+                std::move(owned).close(bg);
+            };
+            static_cast<void>(::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{},
+                                                         feed(std::move(first), wait_for_the_close(kFirst)),
+                                                         feed(std::move(second), wait_for_the_close(kSecond)),
+                                                         feed(std::move(third), wait_for_the_close(kThird)),
+                                                         std::move(close_after_the_waits))
+                                  .expect("the test starts the three producers and the consumer"));
+        });
     CRUCIBLE_FATAL_INVARIANT(gone.load_acquire() == 3);
 }
 
@@ -508,22 +529,72 @@ void expect_the_doors_of_one_thread(::fixy::BgLoadCtx const& ctx) {
     using Parked = ParkedLanes<decltype(root)>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(producer_root)};
-    static_cast<void>(expect_lent(cc::with_producer(
-        channel, nondet_of(ctx), kFirst,
-        [&ctx, &channel, token = std::move(consumer_perm)](auto first) mutable noexcept {
-            static_cast<void>(expect_lent(cc::with_producer(
-                channel, nondet_of(ctx), kSecond,
-                [&ctx, &channel, first_ref = ::fixy::to(first),
-                 token = std::move(token)](auto second) mutable noexcept {
-                    cc::with_consumer(channel, std::move(token),
+    auto parts = cc::mint_lanes_channel<Parked>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first_token, second_token, third_token] = parts.take_lanes().expect("the first take gives the first set");
+    // The body of the first lane holds the token of the second lane.  The
+    // parked channel lends with no refusal, so no door ends that body.
+    cc::with_producer(nondet_of(ctx), std::move(first_token),
+                      [&ctx, &channel, second_token = std::move(second_token),
+                       token = std::move(consumer_perm)](auto first) mutable noexcept {
+                          cc::with_producer(
+                              nondet_of(ctx), std::move(second_token),
+                              [&ctx, &channel, first_ref = ::fixy::to(first),
+                               token = std::move(token)](auto second) mutable noexcept {
+                                  cc::with_consumer(
+                                      channel, std::move(token),
                                       [&ctx, first_ref, second_ref = ::fixy::to(second)](auto consumer) noexcept {
                                           check_doors(ctx, first_ref, second_ref, std::move(consumer));
                                       });
-                    std::move(second).close(ctx);
-                })));
-            std::move(first).close(ctx);
-        })));
+                                  std::move(second).close(ctx);
+                              });
+                          std::move(first).close(ctx);
+                      });
+    // The third lane opened no producer: its token ends the lane at its close.
+    std::move(third_token).close(ctx);
+    CRUCIBLE_FATAL_INVARIANT(channel.is_closed());
+}
+
+// The close of a token that opens no producer ends its lane and notifies
+// items, so a consumer that parks on that lane of its turn wakes and reads the
+// item of the next lane, and then the end of the stream.
+void expect_the_close_of_a_token_wakes_the_consumer(::fixy::BgLoadCtx const& ctx) {
+    auto root = perm::mint_permission_root<RootTag>();
+    using Parked = ParkedLanes<decltype(root)>;
+    auto [producer_root, consumer_perm] =
+        perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
+    auto parts = cc::mint_lanes_channel<Parked>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first, second, third] = parts.take_lanes().expect("the first take gives the first set");
+    LaneFlags flags{};
+    LaneLengths const lengths{0, 1, 0};
+    auto push_one = [&flags](::fixy::BgLoadCtx const& bg, auto handle) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(handle.try_push(bg, item_of(kSecond, 0)).is_ok());
+        std::move(handle).close(bg);
+        flags.has_pushed.store_release(true);
+    };
+    std::uint64_t const received = cc::with_consumer(
+        channel, std::move(consumer_perm),
+        [&ctx, &channel, &flags, &push_one, &lengths, first = std::move(first), second = std::move(second),
+         third = std::move(third)](auto consumer) mutable noexcept {
+            auto drain = [&flags, &lengths, owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+                wait_until(flags.has_pushed);
+                wait_for_ended_lanes(flags, 1);
+                return receive_rest(bg, std::move(owned), Oracle{lengths}, Pace::at_once);
+            };
+            // The first lane opens no producer: its token closes after the
+            // consumer parks on it.
+            auto close_first = [&channel, token = std::move(first)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+                wait_for_a_parked_consumer(channel, nondet_of(bg));
+                std::move(token).close(bg);
+            };
+            auto joined = ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, std::move(close_first),
+                                                     feed(std::move(second), push_one),
+                                                     feed(std::move(third), EndLane{.flags = flags}), std::move(drain))
+                              .expect("the test starts the three producers and the consumer");
+            return joined.at(::fixy::index<3>());
+        });
+    CRUCIBLE_FATAL_INVARIANT(received == 1);
 }
 
 }  // namespace
@@ -538,5 +609,6 @@ int main() {
     expect_a_push_wakes_the_consumer(ctx);
     expect_a_consumer_close_wakes_each_lane(ctx);
     expect_the_doors_of_one_thread(ctx);
+    expect_the_close_of_a_token_wakes_the_consumer(ctx);
     return 0;
 }

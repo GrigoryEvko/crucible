@@ -1,6 +1,6 @@
 // A producer of a lanes channel holds a share of the pool of the producer
-// root, and no token, so a parked producer of a lane has close and no release.
-// The same body with close compiles.
+// root, and no Permission of the producer, so a parked producer of a lane has
+// close and no release.  The same body with close compiles.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -22,11 +22,11 @@ int main() {
     using Parked = cc::ParkedChannel<cc::channel_t<std::uint64_t, 2, decltype(root), cc::LaneCount{2}>>;
     auto tokens =
         ::foundation::permissions::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(tokens.at(::foundation::core::index<0>()))};
+    auto parts = cc::mint_lanes_channel<Parked>(std::move(tokens.at(::foundation::core::index<0>())));
+    auto lanes = parts.take_lanes().expect("the first take gives the first set");
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
-    constexpr Parked::lane_index lane{::fixy::index<1>()};
-    static_cast<void>(
-        cc::with_producer(channel, eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx), lane,
-                          [](auto producer) noexcept -> void { static_cast<void>(std::move(producer).release()); }));
+    cc::with_producer(eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx),
+                      std::move(lanes.at(::foundation::core::index<1>())),
+                      [](auto producer) noexcept -> void { static_cast<void>(std::move(producer).release()); });
     return 0;
 }

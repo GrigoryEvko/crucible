@@ -37,8 +37,6 @@ namespace perm = ::foundation::permissions;
 using Item = std::uint64_t;
 constexpr std::size_t kCapacity = 1024;
 constexpr cc::LaneCount kLanes{2};
-constexpr cc::LaneIndex<kLanes> kFirstLane{::fixy::index<0>()};
-constexpr cc::LaneIndex<kLanes> kSecondLane{::fixy::index<1>()};
 
 struct WireBenchTag {};
 struct MergeBenchTag {};
@@ -193,16 +191,19 @@ void report_lanes() noexcept {
     using Lanes = cc::channel_t<Item, kCapacity, decltype(root), kLanes>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Lanes::producer_tag, Lanes::consumer_tag>(std::move(root));
-    Lanes channel{std::move(producer_root)};
+    auto parts = cc::mint_lanes_channel<Lanes>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first_token, second_token] = parts.take_lanes().expect("the first take gives the first set");
     // The lend of a lane reads the schedule, so it takes the tag of Nondet.
     ::foundation::effects::cap::Nondet const lend = ::foundation::effects::testing::test().nondet;
     // The frame of each lane and the consumer frame open before the row, and
     // the row runs in the innermost body.
     auto first_lent = cc::with_producer(
-        channel, lend, kFirstLane,
-        [&channel, lend, consumer_perm = std::move(consumer_perm)](auto first) mutable noexcept {
+        lend, std::move(first_token),
+        [&channel, lend, second_token = std::move(second_token),
+         consumer_perm = std::move(consumer_perm)](auto first) mutable noexcept {
             auto second_lent = cc::with_producer(
-                channel, lend, kSecondLane,
+                lend, std::move(second_token),
                 [&channel, &first, consumer_perm = std::move(consumer_perm)](auto second) mutable noexcept {
                     cc::with_consumer(channel, std::move(consumer_perm), [&first, &second](auto consumer) noexcept {
                         bench::Report const row =
@@ -225,7 +226,7 @@ void report_lanes() noexcept {
                 });
             static_cast<void>(std::move(second_lent).expect("the pool lends the producer of the second lane"));
         });
-    static_cast<void>(std::move(first_lent).expect("the pool lends the producer of the first lane"));
+    std::move(first_lent).expect("the pool lends the producer of the first lane");
 }
 
 // The parked lanes beside the plain lanes: each push notifies the count of
@@ -237,7 +238,9 @@ void report_parked_lanes() noexcept {
     using Lanes = cc::ParkedChannel<cc::channel_t<Item, kCapacity, decltype(root), kLanes>>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Lanes::producer_tag, Lanes::consumer_tag>(std::move(root));
-    Lanes channel{std::move(producer_root)};
+    auto parts = cc::mint_lanes_channel<Lanes>(std::move(producer_root));
+    auto& channel = parts.channel();
+    auto [first_token, second_token] = parts.take_lanes().expect("the first take gives the first set");
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     ::foundation::effects::cap::Nondet const lend = ::foundation::effects::testing::test().nondet;
     auto measure = [&ctx](auto first, auto second, auto consumer) noexcept {
@@ -254,25 +257,25 @@ void report_parked_lanes() noexcept {
             });
         print_row("parked lanes push into two lanes then two receives", row);
     };
-    auto first_lent = cc::with_producer(
-        channel, lend, kFirstLane,
-        [&channel, &ctx, &measure, lend, token = std::move(consumer_perm)](auto first) mutable noexcept {
-            auto second_lent =
-                cc::with_producer(channel, lend, kSecondLane,
-                                  [&channel, &ctx, &measure, first_ref = ::fixy::to(first),
-                                   token = std::move(token)](auto second) mutable noexcept {
-                                      cc::with_consumer(channel, std::move(token),
-                                                        [&ctx, &measure, first_ref,
-                                                         second_ref = ::fixy::to(second)](auto consumer) noexcept {
-                                                            measure(first_ref, second_ref, ::fixy::to(consumer));
-                                                            std::move(consumer).close(ctx);
-                                                        });
-                                      std::move(second).close(ctx);
-                                  });
-            static_cast<void>(std::move(second_lent).expect("the pool lends the producer of the second lane"));
-            std::move(first).close(ctx);
-        });
-    static_cast<void>(std::move(first_lent).expect("the pool lends the producer of the first lane"));
+    // The parked channel lends with no refusal, so each door gives the result
+    // of its body.
+    cc::with_producer(lend, std::move(first_token),
+                      [&channel, &ctx, &measure, lend, second_token = std::move(second_token),
+                       token = std::move(consumer_perm)](auto first) mutable noexcept {
+                          cc::with_producer(lend, std::move(second_token),
+                                            [&channel, &ctx, &measure, first_ref = ::fixy::to(first),
+                                             token = std::move(token)](auto second) mutable noexcept {
+                                                cc::with_consumer(
+                                                    channel, std::move(token),
+                                                    [&ctx, &measure, first_ref,
+                                                     second_ref = ::fixy::to(second)](auto consumer) noexcept {
+                                                        measure(first_ref, second_ref, ::fixy::to(consumer));
+                                                        std::move(consumer).close(ctx);
+                                                    });
+                                                std::move(second).close(ctx);
+                                            });
+                          std::move(first).close(ctx);
+                      });
 }
 
 }  // namespace
