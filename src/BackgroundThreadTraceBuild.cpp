@@ -442,39 +442,42 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
             const PtrMapKey input_key = storage_key(input_meta);
             const uint64_t input_span = span_bytes_of_(input_meta);
             const PtrSlotPosition found = ptr_map_find(state.scratch_map_, local_gen, input_key);
-            if (found.is_some()) {
-                // A storage that an op of the region wrote, or an external
-                // storage that an op read before.  The op is a reader of the
-                // storage, so an output of the op on it is the same storage.
-                // The build reads a copy of the entry, and the element door
-                // of the map writes the reader in place.
-                const uint64_t position = PtrSlotPosition{found}.expect("the test above found the entry");
-                const PtrSlot entry = state.scratch_map_.read_masked(position);
-                state.scratch_map_.with_masked(position, [i](PtrSlot& slot) noexcept { slot.reader = OpIndex{i}; });
-                producer = entry.op_index;
-                input_slot = entry.slot_id;
-                if (entry.op_index.is_valid()) {
-                    // The edge scratch holds an edge for each input and each
-                    // output, and the check of the element ends the process
-                    // in each build when the count reaches its end.  The
-                    // check does not depend on the contract evaluation
-                    // semantic, which is a per-target build option.
-                    *local_edges.get(num_edges).expect(
-                        "the edge scratch holds an edge for each input and each output") =
-                        Edge{.src = OpIndex{entry.op_index.raw()},
-                             .dst = OpIndex{i},
-                             .src_port = entry.port,
-                             .dst_port = static_cast<uint8_t>(j),
-                             .kind = EdgeKind::DATA_FLOW,
-                             .pad = 0};
-                    ++num_edges;
-                }
-                // A slot id at or past slot_cap names no slot of this call.
-                for (auto slot_info : local_slots.get(entry.slot_id.raw())) {
-                    if (slot_info->death_op < OpIndex{i}) slot_info->death_op = OpIndex{i};
-                    slot_info->nbytes = ::fixy::max(slot_info->nbytes, input_span);
-                }
-            } else if (next_slot_raw < slot_cap) {
+            bool const is_known_storage = found.match(
+                [&](uint64_t position) noexcept {
+                    // A storage that an op of the region wrote, or an external
+                    // storage that an op read before.  The op is a reader of the
+                    // storage, so an output of the op on it is the same storage.
+                    // The build reads a copy of the entry, and the element door
+                    // of the map writes the reader in place.
+                    const PtrSlot entry = state.scratch_map_.read_masked(position);
+                    state.scratch_map_.with_masked(position, [i](PtrSlot& slot) noexcept { slot.reader = OpIndex{i}; });
+                    producer = entry.op_index;
+                    input_slot = entry.slot_id;
+                    if (entry.op_index.is_valid()) {
+                        // The edge scratch holds an edge for each input and each
+                        // output, and the check of the element ends the process
+                        // in each build when the count reaches its end.  The
+                        // check does not depend on the contract evaluation
+                        // semantic, which is a per-target build option.
+                        *local_edges.get(num_edges).expect(
+                            "the edge scratch holds an edge for each input and each output") =
+                            Edge{.src = OpIndex{entry.op_index.raw()},
+                                 .dst = OpIndex{i},
+                                 .src_port = entry.port,
+                                 .dst_port = static_cast<uint8_t>(j),
+                                 .kind = EdgeKind::DATA_FLOW,
+                                 .pad = 0};
+                        ++num_edges;
+                    }
+                    // A slot id at or past slot_cap names no slot of this call.
+                    for (auto slot_info : local_slots.get(entry.slot_id.raw())) {
+                        if (slot_info->death_op < OpIndex{i}) slot_info->death_op = OpIndex{i};
+                        slot_info->nbytes = ::fixy::max(slot_info->nbytes, input_span);
+                    }
+                    return true;
+                },
+                [] noexcept { return false; });
+            if (!is_known_storage && next_slot_raw < slot_cap) {
                 // First sight of an external storage, such as a parameter or
                 // a data-loader output.  The birth holds the op of the first
                 // sight while the build runs, for the rule of a storage that
@@ -539,52 +542,54 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                 const PtrSlot entry = state.scratch_map_.read_masked(position);
                 return entry.op_index.is_valid() && entry.op_index.raw() >= nest_start;
             });
-            const bool is_same_storage = found.is_some_and([&](uint64_t position) noexcept {
+            const PtrSlotPosition same_storage = PtrSlotPosition{found}.filter([&](uint64_t const& position) noexcept {
                 const PtrSlot entry = state.scratch_map_.read_masked(position);
                 return entry.slot_id.is_valid()
                     && (output_key.generation.is_known() || entry.reader == OpIndex{i}
                         || (output_meta.flags & meta_flags::IS_VIEW) != 0 || is_written_in_the_nest);
             });
-            if (is_same_storage) {
-                // The build reads a copy of the entry, and the element door
-                // writes the op and the port in place.
-                const uint64_t position = PtrSlotPosition{found}.expect("the test above found the entry");
-                const PtrSlot entry = state.scratch_map_.read_masked(position);
-                output_slot = entry.slot_id;
-                // A slot id at or past slot_cap names no slot of this call.
-                for (auto slot_info : local_slots.get(entry.slot_id.raw())) {
-                    if (slot_info->death_op < OpIndex{i}) slot_info->death_op = OpIndex{i};
-                    slot_info->nbytes = ::fixy::max(slot_info->nbytes, output_span);
-                    // An op of the nest met the storage first, as an input,
-                    // and the op returns it with no read of its own.  A
-                    // storage that lived before the op reaches its nest only
-                    // through the inputs of the op, so the op made this
-                    // storage, as addmm makes the result that its nested
-                    // copy_ writes in place.  The storage is internal, and it
-                    // is born at its first sight.
-                    const bool is_made_in_the_nest =
-                        slot_info->is_external && entry.reader != OpIndex{i} && slot_info->birth_op.raw() >= nest_start;
-                    if (is_made_in_the_nest) slot_info->is_external = false;
-                }
-                if (entry.op_index.is_valid() && entry.op_index != OpIndex{i}) {
-                    // The same bound as the data-flow edge above, with the
-                    // same check of the element.
-                    *local_edges.get(num_edges).expect(
-                        "the edge scratch holds an edge for each input and each output") =
-                        Edge{.src = OpIndex{entry.op_index.raw()},
-                             .dst = OpIndex{i},
-                             .src_port = entry.port,
-                             .dst_port = static_cast<uint8_t>(j),
-                             .kind = EdgeKind::ALIAS,
-                             .pad = 0};
-                    ++num_edges;
-                }
-                state.scratch_map_.with_masked(position, [i, j](PtrSlot& slot) noexcept {
-                    slot.op_index = OpIndex{i};
-                    slot.port = static_cast<uint8_t>(j);
-                });
-                continue;
-            }
+            bool const is_same_storage = same_storage.match(
+                [&](uint64_t position) noexcept {
+                    // The build reads a copy of the entry, and the element door
+                    // writes the op and the port in place.
+                    const PtrSlot entry = state.scratch_map_.read_masked(position);
+                    output_slot = entry.slot_id;
+                    // A slot id at or past slot_cap names no slot of this call.
+                    for (auto slot_info : local_slots.get(entry.slot_id.raw())) {
+                        if (slot_info->death_op < OpIndex{i}) slot_info->death_op = OpIndex{i};
+                        slot_info->nbytes = ::fixy::max(slot_info->nbytes, output_span);
+                        // An op of the nest met the storage first, as an input,
+                        // and the op returns it with no read of its own.  A
+                        // storage that lived before the op reaches its nest only
+                        // through the inputs of the op, so the op made this
+                        // storage, as addmm makes the result that its nested
+                        // copy_ writes in place.  The storage is internal, and it
+                        // is born at its first sight.
+                        const bool is_made_in_the_nest = slot_info->is_external && entry.reader != OpIndex{i}
+                                                      && slot_info->birth_op.raw() >= nest_start;
+                        if (is_made_in_the_nest) slot_info->is_external = false;
+                    }
+                    if (entry.op_index.is_valid() && entry.op_index != OpIndex{i}) {
+                        // The same bound as the data-flow edge above, with the
+                        // same check of the element.
+                        *local_edges.get(num_edges).expect(
+                            "the edge scratch holds an edge for each input and each output") =
+                            Edge{.src = OpIndex{entry.op_index.raw()},
+                                 .dst = OpIndex{i},
+                                 .src_port = entry.port,
+                                 .dst_port = static_cast<uint8_t>(j),
+                                 .kind = EdgeKind::ALIAS,
+                                 .pad = 0};
+                        ++num_edges;
+                    }
+                    state.scratch_map_.with_masked(position, [i, j](PtrSlot& slot) noexcept {
+                        slot.op_index = OpIndex{i};
+                        slot.port = static_cast<uint8_t>(j);
+                    });
+                    return true;
+                },
+                [] noexcept { return false; });
+            if (is_same_storage) continue;
 
             if (next_slot_raw < slot_cap) {
                 const SlotId new_slot{next_slot_raw++};
@@ -599,18 +604,19 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                 slot_info.layout = output_meta.layout;
                 output_slot = new_slot;
             }
-            if (found.is_some()) {
-                state.scratch_map_.with_masked(PtrSlotPosition{found}.expect("the test above found the entry"),
-                                               [i, j, new_output = output_slot](PtrSlot& slot) noexcept {
-                                                   slot.op_index = OpIndex{i};
-                                                   slot.port = static_cast<uint8_t>(j);
-                                                   slot.slot_id = new_output;
-                                                   slot.reader = OpIndex{};
-                                               });
-            } else {
-                (void)ptr_map_insert(state.scratch_map_, local_gen, output_key, OpIndex{i}, static_cast<uint8_t>(j),
-                                     output_slot);
-            }
+            found.match(
+                [&state, i, j, new_output = output_slot](uint64_t position) noexcept {
+                    state.scratch_map_.with_masked(position, [i, j, new_output](PtrSlot& slot) noexcept {
+                        slot.op_index = OpIndex{i};
+                        slot.port = static_cast<uint8_t>(j);
+                        slot.slot_id = new_output;
+                        slot.reader = OpIndex{};
+                    });
+                },
+                [&] noexcept {
+                    static_cast<void>(ptr_map_insert(state.scratch_map_, local_gen, output_key, OpIndex{i},
+                                                     static_cast<uint8_t>(j), output_slot));
+                });
         }
 
         // The entry holds each of its arrays now, with the producer and the

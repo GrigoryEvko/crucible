@@ -200,13 +200,15 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
             }
             return;
         }
-        ::fixy::Option<uint64_t> end = ::fixy::checked_add(pool_end, aligned_size);
-        if (end.is_none()) [[unlikely]] {
-            is_pool_end_past_range = true;
-            return;
-        }
-        slot_at(s).offset_bytes = pool_end;
-        pool_end = std::move(end).expect("the test above found the end");
+        // The slot takes the end of the pool, which moves past it, or the pool
+        // end passes the range of 64 bits, and the plan fails.
+        ::fixy::checked_add(pool_end, aligned_size)
+            .match(
+                [&](uint64_t end) noexcept {
+                    slot_at(s).offset_bytes = pool_end;
+                    pool_end = end;
+                },
+                [&is_pool_end_past_range] noexcept { is_pool_end_past_range = true; });
     };
 
     struct DyingInfo {
