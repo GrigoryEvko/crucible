@@ -559,6 +559,15 @@ PROBES: tuple[Probe, ...] = (
         "cursor.  Outside the loops, the family side compares the end pointer with the start, and the raw side "
         "tests the byte count",
     ),
+    Probe(
+        "view_loop_opaque",
+        "a range-for over a View with an opaque call in its body is the loop of a raw pointer: the cursor stays in "
+        "registers, so the loop tests the end one time for each step and keeps no check of a read or a step",
+    ),
+    Probe(
+        "kept_cursor_next",
+        "the next element of a kept cursor is one compare of the position with the end, one load and one step",
+    ),
     Probe("view_window", "window gives its Option with no test of the niche of the Option"),
     Probe("view_prefix_up_to", "prefix_up_to is one compare and one select of the smaller count, as the raw min"),
     Probe(

@@ -347,6 +347,34 @@ using ShapeRefOption = fixy::Option<fixy::Ref<Payload, RefProbeBrand>>;
     return sum;
 }
 
+// The sink of the probes of a loop with an opaque call.  noipa keeps its body
+// out of each caller, so a call of it is opaque, as a call of a function of a
+// different unit is.
+[[gnu::noipa]] void shape_sink(std::uint32_t element) noexcept { static_cast<void>(element); }
+
+// A range-for over a View with an opaque call in its body.  The cursor stays
+// in registers, so the loop tests the end one time for each step, and the
+// optimizer removes the checks of the read and of the step.  The View has a
+// fixed extent, so neither side tests for an empty run before the loop, and
+// the compare reads the loop alone.
+[[gnu::used]] void view_loop_opaque(fixy::View<std::uint32_t const, 64> view) noexcept {
+    for (std::uint32_t const element : view) {
+        shape_sink(element);
+    }
+}
+
+// The next element of a cursor that a holder keeps in memory between two
+// calls.  take_next tests the end one time, and the read and the step fold
+// into that test.  The step comes before the opaque call.
+[[gnu::used]] bool kept_cursor_next(::foundation::core::ViewCursor<std::uint32_t const>& cursor) noexcept {
+    return take_next(cursor).match(
+        [](auto element) noexcept {
+            shape_sink(*element);
+            return true;
+        },
+        [] noexcept { return false; });
+}
+
 [[gnu::used]] fixy::Option<fixy::View<std::uint32_t const>>
 view_window(fixy::View<std::uint32_t const> view, std::size_t offset, std::size_t count) noexcept {
     return view.window(offset, count);
@@ -2087,6 +2115,26 @@ struct RawCycle {
         sum += *cursor;
     }
     return sum;
+}
+
+[[gnu::used]] void view_loop_opaque_raw(std::uint32_t const* first) noexcept {
+    for (std::uint32_t const* cursor = first; cursor != first + 64; ++cursor) {
+        shape_sink(*cursor);
+    }
+}
+
+// The cursor that a holder keeps: the position and the end.
+struct RawCursor final {
+    std::uint32_t const* at;
+    std::uint32_t const* end;
+};
+
+[[gnu::used]] bool kept_cursor_next_raw(RawCursor& cursor) noexcept {
+    if (cursor.at == cursor.end) return false;
+    std::uint32_t const* const element = cursor.at;
+    ++cursor.at;
+    shape_sink(*element);
+    return true;
 }
 
 [[gnu::used]] RawWindow view_window_raw(std::uint32_t const* first, std::size_t size, std::size_t offset,
