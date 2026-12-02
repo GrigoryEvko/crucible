@@ -588,16 +588,19 @@ void with_split(Body body) noexcept {
 
 // A move empties a token, so the old name of a moved token opens no side.  Each
 // violation runs in a child process, which ends by the abort of the fatal
-// invariant at the door.  The first two violations are the two shapes that
-// compile with only a counted line of the rule must-consume: a callee that
-// moves the token out of a reference, and a try_ call that fails.
+// invariant at the door.  The first two violations are the two shapes that the
+// kind moved-use of the rule view-escape refuses, so they stand in PROBE
+// regions: a callee that moves the token out of a reference, and a try_ call
+// that fails.
 void old_name_of_a_moved_token_ends_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
             with_split([](auto& split, auto& producer, auto&) noexcept {
                 auto taken = take_token_through_reference(producer);
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the old name of a moved token opens no side")
                 BorrowsProducer{}(split, producer);
+                CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                 static_cast<void>(taken);
             });
         },
@@ -606,7 +609,11 @@ void old_name_of_a_moved_token_ends_the_process(::fixy::TestRunnerCtx const& tes
         test,
         [] noexcept {
             with_split([](auto& split, auto& producer, auto&) noexcept {
-                if (!try_end_token(std::move(producer))) BorrowsProducer{}(split, producer);
+                if (!try_end_token(std::move(producer))) {
+                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the old name of a moved token opens no side")
+                    BorrowsProducer{}(split, producer);
+                    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+                }
             });
         },
         kForeignToken);

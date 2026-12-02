@@ -8,6 +8,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/Machine.h>
 #include <fixy/check/Check.h>
+#include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 
 #include <utility>
@@ -77,7 +78,10 @@ int check_assignment_builds_again(TestRunnerCtx const& test) {
 
     // A self assignment keeps the flag, so the read after it does not abort.
     assign_from(holder.machine, holder.machine);
-    return holder.machine.data().value == 1 ? 0 : 23;
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
+    bool const is_kept = holder.machine.data().value == 1;
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return is_kept ? 0 : 23;
 }
 
 }  // namespace

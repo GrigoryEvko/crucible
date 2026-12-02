@@ -12,6 +12,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 
 namespace {
@@ -239,7 +240,9 @@ int main() {
     const auto pre_self_move_count = assigned_into.coverage().attached_count();
     const auto move_into = [] [[gnu::noinline]] (auto& target, auto& source) noexcept { target = std::move(source); };
     move_into(assigned_into, assigned_into);
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
     const auto post_self_move_count = assigned_into.coverage().attached_count();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     if (pre_self_move_count != post_self_move_count) {
         ::fixy::report(::fixy::Sink::Err,
                        "self-assignment perturbed the state: {} attached became "

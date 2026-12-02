@@ -13,6 +13,7 @@
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/Quarantine.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
 
@@ -125,8 +126,8 @@ void root_at_rest_while_a_producer_lives() {
 // A producer door that takes a token that a move emptied ends the process:
 // the old name of the token would open a second producer of its lane.  A
 // callee that takes the token by reference moves it into the door, and the
-// caller gives the old name to the callee again.  The rule use-after-move
-// does not see that second use.
+// caller gives the old name to the callee again.  The kind moved-use of the
+// rule view-escape refuses that second use, so it stands in a PROBE region.
 void emptied_token_at_the_door() {
     auto root = perm::mint_permission_root<RootTag>();
     using Lanes = c::channel_t<int, 4, decltype(root), kLanes>;
@@ -141,8 +142,10 @@ void emptied_token_at_the_door() {
         expect_lent(c::with_producer(kNondet, std::move(token), [](auto /*held*/) noexcept {}));
     };
     open_through(first);
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a producer door that takes a token that a move emptied ends the process")
     open_through(first);
     ::foundation::linear::drop(std::move(first));
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
 // A refused door ends the process, so each attack runs in a child through

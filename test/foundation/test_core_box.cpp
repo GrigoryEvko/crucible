@@ -7,6 +7,7 @@
 #include <fixy/check/Check.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
@@ -150,7 +151,9 @@ void test_self_move_assignment_keeps_the_object() {
         Box<CountedObject> held = mint_box<CountedObject>(alloc, 7);
         move_into(held, held);
         CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(held->label() == 7);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
 }
@@ -205,36 +208,53 @@ void test_consume_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
 }
 
 // The death test borrows a moved-from Box on purpose: each build tests for
-// the object, so the borrow ends the process and reads no null pointer.
+// the object, so the borrow ends the process and reads no null pointer.  Each
+// body moves its own Box, so no body reads a Box that a different body moved.
 void test_borrow_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
-    Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
-    Box<int> target{std::move(source)};
     ::fixy::check::expect_dies(
         test,
-        [&source] noexcept {
+        [] noexcept {
+            Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
+            Box<int> const target{std::move(source)};
             static_cast<void>(
                 ::foundation::core::with_mut(std::move(source), [](int& object) noexcept { return object; }));
         },
         ::foundation::core::TextView{
             "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
     ::fixy::check::expect_dies(
-        test, [&source] noexcept { static_cast<void>(*source); },
-        ::foundation::core::TextView{
-            "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
-    Box<int> const& fixed_source = source;
-    ::fixy::check::expect_dies(
         test,
-        [&fixed_source] noexcept {
-            static_cast<void>(
-                ::foundation::core::with_view(fixed_source, [](int const& object) noexcept { return object; }));
+        [] noexcept {
+            Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
+            Box<int> const target{std::move(source)};
+            static_cast<void>(*source);
         },
         ::foundation::core::TextView{
             "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
     ::fixy::check::expect_dies(
-        test, [&fixed_source] noexcept { static_cast<void>(*fixed_source); },
+        test,
+        [] noexcept {
+            Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
+            Box<int> const& fixed_source = source;
+            Box<int> const target{std::move(source)};
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: consume() and a borrow of a moved-from Box abort")
+            static_cast<void>(
+                ::foundation::core::with_view(fixed_source, [](int const& object) noexcept { return object; }));
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+        },
         ::foundation::core::TextView{
             "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
-    CRUCIBLE_FATAL_INVARIANT(*target == 2);
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
+            Box<int> const& fixed_source = source;
+            Box<int> const target{std::move(source)};
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: consume() and a borrow of a moved-from Box abort")
+            static_cast<void>(*fixed_source);
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+        },
+        ::foundation::core::TextView{
+            "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
 }
 
 // The frame door of a Box lends the object to a body and gives the Box back:

@@ -6,6 +6,7 @@
 #include <fixy/Tagged.h>
 #include <fixy/Tags.h>
 #include <fixy/check/Check.h>
+#include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 #include "padding_bytes.h"
 #include "write_section_overlap.h"
@@ -56,7 +57,9 @@ static constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::
 
 // Takes the section away from its caller.  The move leaves the section of the
 // caller with no binding, through a route that the rule use-after-move does
-// not read: a callee that takes the section by an lvalue reference.
+// not read: a callee that takes the section by an lvalue reference.  The kind
+// moved-use of the rule view-escape refuses the use after the call, so the use
+// stands in a PROBE region.
 static void take_section_away(crucible::WriteSection<crucible::CKernelTable>& section) noexcept {
     crucible::WriteSection<crucible::CKernelTable> const taken{std::move(section)};
 }
@@ -69,7 +72,9 @@ static void register_through_a_moved_section() noexcept {
     static_cast<void>(table.try_enter_write_section(kTest).match(
         [&table, &view](crucible::WriteSection<crucible::CKernelTable> section) noexcept {
             take_section_away(section);
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a writer door refuses a section that a move emptied")
             table.register_op(section, view, crucible::SchemaHash{0x61}, crucible::CKernelId::GEMM_MM);
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             return true;
         },
         [] noexcept { return false; }));

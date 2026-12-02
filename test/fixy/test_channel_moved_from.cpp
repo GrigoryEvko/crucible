@@ -25,12 +25,11 @@
 // The static rules refuse a use of a moved-from end through a pointer or
 // through a reference that a call gives back, for each linear end, and
 // through a Ref of to() for each end (the fixture
-// neg_core_ref_of_a_moved_owner holds that shape).  Two
-// shapes compile on each end, with only a counted line of the rule
-// must-consume: a callee that takes the end by an lvalue reference and moves
-// it out, and a try_ call that takes the end by value and fails.  The merge
-// producer is not linear, so each shape compiles on it with no line.  The
-// attacks below run these shapes, and the binding ends each of them.
+// neg_core_ref_of_a_moved_owner holds that shape).  The kind moved-use of the
+// rule view-escape refuses two more shapes on each end, linear or not: a
+// callee that takes the end by an lvalue reference and moves it out, and a
+// try_ call that takes the end by value and fails.  The attacks below run
+// these shapes in PROBE regions, and the binding ends each of them.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -42,6 +41,7 @@
 
 #include <foundation/ChannelBinding.h>
 #include <foundation/Linear.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -233,9 +233,11 @@ void spsc_producer_moved_through_callee() {
     c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                  [](auto producer, auto consumer) noexcept {
                      auto taken = take_through_reference(producer);
+                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
                      static_cast<void>(producer.try_push(1));
                      ::foundation::linear::drop(std::move(taken));
                      ::foundation::linear::drop(std::move(producer));
+                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                      ::foundation::linear::drop(std::move(consumer));
                  });
 }
@@ -247,14 +249,16 @@ void spsc_producer_moved_by_failed_try() {
     c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                  [](auto producer, auto consumer) noexcept {
                      if (!try_end_linear(std::move(producer))) {
+                         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
                          static_cast<void>(opaque_ref(producer).try_push(1));
+                         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                      }
                      ::foundation::linear::drop(std::move(consumer));
                  });
 }
 
-// The MPSC producer is not linear, so each shape compiles with no line of a
-// rule.  The binding is its one guard.
+// The MPSC producer is not linear, and the kind moved-use refuses each shape on
+// it too.  At run time the binding is its one guard.
 template <typename Shape>
 void with_mpsc_producer(Shape shape) {
     auto [producer_root, consumer_perm] = mpsc_halves();
@@ -269,33 +273,39 @@ void with_mpsc_producer(Shape shape) {
 void mpsc_producer_moved_through_callee() {
     with_mpsc_producer([](auto& producer) noexcept {
         [[maybe_unused]] auto const taken = take_through_reference(producer);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
         static_cast<void>(producer.try_push(1));
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });
 }
 
 void mpsc_producer_moved_by_failed_try() {
     with_mpsc_producer([](auto& producer) noexcept {
         if (!try_end_shared(std::move(producer))) {
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
             static_cast<void>(opaque_ref(producer).try_push(1));
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         }
     });
 }
 
 // The lease of the producer root of a merge moved out through a callee, then
-// given to a door under its old name.  The lease is linear, so the shape
-// compiles with a counted line of the rule must-consume.  The lease holds its
-// channel through the binding, and each door of the emptied lease ends the
-// process before it takes a claim.
+// given to a door under its old name.  The kind moved-use refuses the shape,
+// so it stands in a PROBE region.  The lease holds its channel through the
+// binding, and each door of the emptied lease ends the process before it
+// takes a claim.
 void mpsc_lease_moved_through_callee() {
     auto [producer_root, consumer_perm] = mpsc_halves();
     ::foundation::linear::drop(std::move(consumer_perm));
     Mpsc channel{std::move(producer_root)};
     auto lease = channel.try_withdraw_producer_root(::foundation::effects::testing::test().nondet)
                      .expect("the root comes out with no producer out");
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
     auto taken = take_through_reference(lease);
     { [[maybe_unused]] Mpsc::DrainClaim const claim = opaque_ref(lease).claim_drain(); }
     std::move(taken).deposit();
     std::move(lease).deposit();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
 // The producer end of a Box channel holds an SPSC producer, so its binding is
@@ -310,9 +320,11 @@ void box_producer_moved_through_callee() {
     c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                  [](auto producer, auto consumer) noexcept {
                      auto taken = take_through_reference(producer);
+                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
                      static_cast<void>(producer.try_push(make_boxed(1)));
                      ::foundation::linear::drop(std::move(taken));
                      ::foundation::linear::drop(std::move(producer));
+                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                      ::foundation::linear::drop(std::move(consumer));
                  });
 }
@@ -323,7 +335,9 @@ void box_producer_moved_by_failed_try() {
     c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                  [](auto producer, auto consumer) noexcept {
                      if (!try_end_linear(std::move(producer))) {
+                         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
                          static_cast<void>(opaque_ref(producer).try_push(make_boxed(1)));
+                         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                      }
                      ::foundation::linear::drop(std::move(consumer));
                  });
@@ -339,9 +353,11 @@ void owner_end_moved_through_callee() {
     Deque deque{};
     auto ends = c::mint_chase_lev_ends(deque);
     DequeOwner taken = take_through_reference(ends.owner);
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
     static_cast<void>(ends.owner.push_bottom(1));
     ::foundation::linear::drop(std::move(taken));
     ::foundation::linear::drop(std::move(ends.owner));
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
 // The OwnerEnd moved into a try_ call that fails, then popped.
@@ -349,7 +365,9 @@ void owner_end_moved_by_failed_try() {
     Deque deque{};
     auto ends = c::mint_chase_lev_ends(deque);
     if (!try_end_linear(std::move(ends.owner))) {
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
         static_cast<void>(opaque_ref(ends.owner).pop_bottom());
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
 }
 
@@ -361,6 +379,7 @@ void owner_end_second_writer_on_two_threads() {
     Deque deque{};
     auto ends = c::mint_chase_lev_ends(deque);
     DequeOwner moved = take_through_reference(ends.owner);
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
     auto const old_name = ::foundation::core::to(ends.owner);
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     auto values = ::fixy::thread::run_beside(
@@ -384,6 +403,7 @@ void owner_end_second_writer_on_two_threads() {
                       .expect("the thread door starts the thread that pushes");
     static_cast<void>(values);
     ::foundation::linear::drop(std::move(ends.owner));
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
 // A use that the binding catches ends the process, so each attack runs in a

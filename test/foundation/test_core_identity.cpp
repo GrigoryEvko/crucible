@@ -4,6 +4,7 @@
 #include <foundation/core/Identity.h>
 
 #include <foundation/Platform.h>
+#include <foundation/Quarantine.h>
 
 #include <utility>
 
@@ -105,7 +106,9 @@ void test_self_move_keeps() {
     Identity const identity = mint_identity();
     UniqueIdentity right{identity};
     assign_under_two_names(right, right);
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
     CRUCIBLE_FATAL_INVARIANT(right.names(identity));
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
 // Empties the right under the first name, and counts the fresh Identities that

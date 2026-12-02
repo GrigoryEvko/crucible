@@ -10,9 +10,10 @@
 // reference that a call gives, and two fixtures hold that
 // (neg_share_pool_deposit_through_a_ref_after_a_move and
 // neg_share_pool_deposit_through_a_returned_reference_after_a_move).  The
-// two others compile, and they run here: a callee that takes the lease by
-// reference, and a try_ function that takes the lease by value.  Each one
-// has a second upgrade between the two deposits.  A deposit that passed would
+// two others run here: a callee that takes the lease by reference, which
+// compiles, and a try_ function that takes the lease by value, which the kind
+// moved-use of the rule view-escape refuses, so it stands in a PROBE region.
+// Each one has a second upgrade between the two deposits.  A deposit that passed would
 // clear the bit of the second lease, and the pool would then lend a share
 // beside a live exclusive.
 //
@@ -26,6 +27,7 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
@@ -79,7 +81,9 @@ void deposit_after_a_try_that_took_the_lease() {
     auto lease = pool.try_upgrade(test).expect("an idle pool gives its exclusive");
     if (!try_give_back(pool, std::move(lease))) {
         auto second = pool.try_upgrade(test).expect("the pool took its exclusive back");
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a second deposit of a lease that a try_ function took ends the process")
         pool.deposit_exclusive(std::move(lease));
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         pool.deposit_exclusive(std::move(second));
     }
 }

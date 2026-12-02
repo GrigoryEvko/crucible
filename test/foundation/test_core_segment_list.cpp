@@ -548,18 +548,25 @@ void test_cursors_at_their_end_die() {
         expected);
 }
 
-// A walk of a list that moved away ends the process at its next segment, for
-// each form of the walk.
-void test_a_walk_of_a_moved_list_dies() {
-    constexpr TextView expected{
-        "foundation: fatal: a walk reached a segment of a SegmentList that moved away during the walk"};
+// A list of 100 values, for one walk that moves the list away.
+[[nodiscard]] SegmentList<std::uint64_t> make_hundred_values() noexcept {
     SegmentList<std::uint64_t> list;
     for (std::uint64_t value = 0; value != 100; ++value) {
         list.append(kAlloc, value);
     }
+    return list;
+}
+
+// A walk of a list that moved away ends the process at its next segment, for
+// each form of the walk.  Each body moves its own list, so no body reads a list
+// that a different body moved.
+void test_a_walk_of_a_moved_list_dies() {
+    constexpr TextView expected{
+        "foundation: fatal: a walk reached a segment of a SegmentList that moved away during the walk"};
     ::fixy::check::expect_dies(
         kTest,
-        [&list] noexcept {
+        [] noexcept {
+            SegmentList<std::uint64_t> list = make_hundred_values();
             auto walk = through(list).walk();
             SegmentList<std::uint64_t> const moved{std::move(list)};
             static_cast<void>(std::move(walk).fold(std::uint64_t{0}, kAdd));
@@ -567,7 +574,8 @@ void test_a_walk_of_a_moved_list_dies() {
         expected);
     ::fixy::check::expect_dies(
         kTest,
-        [&list] noexcept {
+        [] noexcept {
+            SegmentList<std::uint64_t> list = make_hundred_values();
             auto cursor = through(list).begin();
             SegmentList<std::uint64_t> const moved{std::move(list)};
             for (int step = 0; step != 33; ++step) {
@@ -577,7 +585,8 @@ void test_a_walk_of_a_moved_list_dies() {
         expected);
     ::fixy::check::expect_dies(
         kTest,
-        [&list] noexcept {
+        [] noexcept {
+            SegmentList<std::uint64_t> list = make_hundred_values();
             auto runs = through(list).segments();
             SegmentList<std::uint64_t> const moved{std::move(list)};
             static_cast<void>(*runs.begin());

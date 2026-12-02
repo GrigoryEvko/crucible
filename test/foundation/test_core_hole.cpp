@@ -227,7 +227,9 @@ void test_spend_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
             CountedHole hole =
                 mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
             consume_two_times(hole);
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a second spend of a moved-from Hole aborts")
             std::move(hole).consume();
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         },
         ::foundation::core::TextView{
             "foundation: fatal: a spend of a Hole that holds no storage: the Hole was moved from or spent"});
@@ -237,7 +239,9 @@ void test_spend_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
             CountedHole hole =
                 mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
             build_in_spent_hole(hole);
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a second spend of a moved-from Hole aborts")
             std::move(hole).consume();
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         },
         ::foundation::core::TextView{
             "foundation: fatal: a spend of a Hole that holds no storage: the Hole was moved from or spent"});

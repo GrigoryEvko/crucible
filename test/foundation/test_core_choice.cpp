@@ -219,7 +219,9 @@ void test_owning_assignment() {
         target = static_cast<Option<CountedOwner>&&>(source);
         CRUCIBLE_FATAL_INVARIANT(live_owners == 1 && source.is_none() && handle_of(target) == 22);
         move_into(target, target);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(live_owners == 1 && handle_of(target) == 22);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         Option<CountedOwner> empty{};
         target = static_cast<Option<CountedOwner>&&>(empty);
         CRUCIBLE_FATAL_INVARIANT(live_owners == 0 && target.is_none());

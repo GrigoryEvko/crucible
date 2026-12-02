@@ -232,7 +232,9 @@ struct BoxProbe {
             Box<BoxNode> head = make_chain(1, 3);
             move_into(head, head);
             CRUCIBLE_FATAL_INVARIANT(live_nodes == 3);
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
             CRUCIBLE_FATAL_INVARIANT(label_in(head) == 1);
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         }
         CRUCIBLE_FATAL_INVARIANT(live_nodes == 0);
     }
@@ -375,7 +377,9 @@ struct ElementArms {
         {
             Owner held = Probe::make(2);
             move_into(held, held);
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
             CRUCIBLE_FATAL_INVARIANT(held.size() == 2);
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             CRUCIBLE_FATAL_INVARIANT(live_nodes == 2);
         }
         CRUCIBLE_FATAL_INVARIANT(live_nodes == 0);
@@ -553,7 +557,9 @@ struct SlotMapProbe {
             Holder held{};
             fill_probe_map(held.child, 2);
             move_into(held.child, held.child);
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
             CRUCIBLE_FATAL_INVARIANT(held.child.size() == 2);
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             CRUCIBLE_FATAL_INVARIANT(live_nodes == 2);
         }
         CRUCIBLE_FATAL_INVARIANT(live_nodes == 0);
@@ -694,7 +700,9 @@ struct GrowTextProbe {
     static void self_move() {
         Owner held = make('a');
         move_into(held, held);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(held.size() == 1);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
 
     static void child_move() {}
@@ -749,7 +757,9 @@ struct HeapTextProbe {
     static void self_move() {
         Owner held = make('a');
         move_into(held, held);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(held.size() == 1);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
 
     static void child_move() {}
@@ -793,8 +803,10 @@ struct AlignedBytesProbe {
     static void self_move() {
         Owner held = zeroed(::foundation::core::ByteCount{64}, ::foundation::alloc::Alignment{64});
         move_into(held, held);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(held.size() == 64);
         CRUCIBLE_FATAL_INVARIANT(held.alignment() == 64);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
 
     static void child_move() {}
@@ -856,10 +868,14 @@ struct SmallListProbe {
     static void self_move() {
         Owner inline_held = make(1, 2);
         move_into(inline_held, inline_held);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(inline_held.size() == 2 && sum_of(inline_held) == 3);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         Owner heap_held = make(1, 5);
         move_into(heap_held, heap_held);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(heap_held.size() == 5 && sum_of(heap_held) == 15);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
 
     static void child_move() {}
@@ -910,7 +926,9 @@ struct HeapBitSetProbe {
     static void self_move() {
         Owner held = make(70);
         move_into(held, held);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(held.extent().raw() == 70 && held.test(SlotId{69}));
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
 
     static void child_move() {}
@@ -952,7 +970,9 @@ struct SwissTableBufferProbe {
     static void self_move() {
         Owner held = Owner::allocate(16);
         move_into(held, held);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(held.capacity() == 16);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
 
     static void child_move() {}
@@ -1001,7 +1021,9 @@ struct OwnedMmapProbe {
     static void self_move() {
         Owner held{};
         move_into(held, held);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(!held.is_mapped() && held.size() == 0);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
 
     // A child move needs an OwnedMmap that lives in the pages of a mapping.

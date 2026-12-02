@@ -579,8 +579,9 @@ static void test_second_writer_beside_the_sole_writer_ends_the_process() {
 
 // Takes the section away from its caller.  The move leaves the section of
 // the caller with no binding.  The rule use-after-move reads no move through
-// a callee that takes the section by an lvalue reference, so this is the
-// route that the precondition of a writer door refuses at run time.
+// a callee that takes the section by an lvalue reference.  The kind moved-use
+// of the rule view-escape refuses the use after the call, so the use stands in
+// a PROBE region, and the precondition of a writer door refuses it at run time.
 static void take_section_away(WriteSection<SchemaTable>& section) noexcept {
     WriteSection<SchemaTable> const taken{std::move(section)};
 }
@@ -594,7 +595,11 @@ static void register_through_a_moved_section() noexcept {
     static_cast<void>(table.try_enter_write_section(kTest).match(
         [&table, &view](WriteSection<SchemaTable> section) noexcept {
             take_section_away(section);
-            return table.register_name(section, test_ctx().alloc, view, S(H(0x61), "aten::moved")).is_ok();
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a writer door refuses a section that a move emptied")
+            bool const is_registered =
+                table.register_name(section, test_ctx().alloc, view, S(H(0x61), "aten::moved")).is_ok();
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            return is_registered;
         },
         [] noexcept { return false; }));
 }
