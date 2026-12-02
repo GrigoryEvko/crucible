@@ -83,7 +83,9 @@
 //                    by an rvalue reference to a value that holds no borrow,
 //                    or a capture by value of a closure
 //   stored-borrow    a store of a value with such an origin into an object
-//                    that outlives the frame (the stores)
+//                    that outlives the frame, and a store of a borrow of an
+//                    object of the caller into an object of static or
+//                    thread storage (the stores)
 //   The entity is the object.  A parameter by an rvalue reference is often a
 //   forwarding T&& that deduced a value: the caller gave a temporary, which
 //   ends with the full expression of the call.  A result by an rvalue
@@ -127,6 +129,16 @@
 //   value.  A store through a capture by reference of a closure, through a
 //   local pointer or through a local reference names no such object, so the
 //   rule does not read it.
+//   An object of static or thread storage also outlives each caller.  So for a
+//   store into such an object, the walk gives the objects of the caller as
+//   origins too: a parameter by reference, a capture by reference and the
+//   object parameter this.  Such a store admits only an origin of static
+//   storage, and a store into an object of thread storage also an origin of
+//   thread storage.  So a static closure that captures a parameter by
+//   reference, and a static reference bound to a parameter, are a finding: the
+//   first call binds the static, and a later call reads the object of an
+//   earlier caller after its end.  A store whose value has no origin, such as
+//   the reference of a call with no argument, gives no finding.
 //
 // Statics
 //   An object of static or thread storage duration lives past each frame, so
@@ -761,6 +773,11 @@ public:
                     && (reads_reference_parameters_ || ends_with_frame(expression))) {
                     out.push_back(expression);
                 }
+                // The object parameter this as a value names the object of the
+                // caller, as a parameter by reference does.
+                if (reads_object_parameter_ && is_this_parameter(expression)) {
+                    out.push_back(expression);
+                }
                 return;
             case VAR_DECL:
             case RESULT_DECL: {
@@ -1132,6 +1149,9 @@ public:
     // names too, for the borrowed parameters, and not only the objects that
     // end with the frame.
     bool reads_reference_parameters_ = false;
+    // True when the walk gives the object parameter this as the origin of a
+    // value of this, for the stores into an object of static or thread storage.
+    bool reads_object_parameter_ = false;
 
 private:
     tree function_;
@@ -1156,8 +1176,14 @@ std::string object_text(tree decl) {
     if (DECL_NAME(decl) != NULL_TREE && VAR_P(decl) && is_capture_proxy(decl)) {
         return "the capture " + identifier_text(DECL_NAME(decl));
     }
+    if (TREE_CODE(decl) == PARM_DECL && is_this_parameter(decl)) {
+        return "the object of the member function";
+    }
     if (DECL_ARTIFICIAL(decl) || DECL_NAME(decl) == NULL_TREE) {
         return "a temporary";
+    }
+    if (VAR_P(decl) && DECL_THREAD_LOCAL_P(decl)) {
+        return "the thread_local " + identifier_text(DECL_NAME(decl));
     }
     return (TREE_CODE(decl) == PARM_DECL ? "the parameter " : "the local ") + identifier_text(DECL_NAME(decl));
 }
@@ -1306,13 +1332,26 @@ std::string place_text(tree place) {
         return "the object of the member function";
     }
     std::string const name = DECL_NAME(place) != NULL_TREE ? identifier_text(DECL_NAME(place)) : "(unnamed)";
-    return (TREE_CODE(place) == PARM_DECL ? "the parameter " : "the static ") + name;
+    if (TREE_CODE(place) == PARM_DECL) {
+        return "the parameter " + name;
+    }
+    return (DECL_THREAD_LOCAL_P(place) ? "the thread_local " : "the static ") + name;
+}
+
+// True when the object ORIGIN outlives the object of static or thread storage
+// PLACE: an object of static storage, and for a place of thread storage also an
+// object of thread storage (the stores).
+bool outlives_static_place(tree origin, tree place) {
+    return VAR_P(origin) && (TREE_STATIC(origin) || DECL_EXTERNAL(origin))
+        && (!DECL_THREAD_LOCAL_P(origin) || DECL_THREAD_LOCAL_P(place));
 }
 
 // Gives the line stored-borrow for each store of STORES whose value has an
-// origin that ends with the frame (the stores).  A store into the object of
-// a move or a copy takes the borrows of its source parameter, which names an
-// object of the caller, so it gives no origin.
+// origin that can end before the object of the store (the stores): an origin
+// that ends with the frame, and for an object of static or thread storage each
+// origin that does not outlive it, such as an object of the caller.  A store
+// into the object of a move or a copy takes the borrows of its source
+// parameter.
 void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree function) {
     for (const Store& store : stores) {
         std::vector<tree> found;
@@ -1321,8 +1360,14 @@ void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree fu
         } else {
             origins.add_origins(store.value, found, 0);
         }
+        bool const is_static_place = VAR_P(store.place);
         for (tree origin : found) {
-            if (origin == NULL_TREE || origin == store.place || !origins.ends_with_frame(origin)) {
+            if (origin == NULL_TREE || origin == store.place) {
+                continue;
+            }
+            bool const ends_first =
+                origins.ends_with_frame(origin) || (is_static_place && !outlives_static_place(origin, store.place));
+            if (!ends_first) {
                 continue;
             }
             location_t location = store.location != UNKNOWN_LOCATION ? store.location : DECL_SOURCE_LOCATION(function);
@@ -1437,7 +1482,11 @@ void read_body(tree function) {
     // The walk of the stores reads the runs outside, and the walk of the
     // returns does not, so each one records the locals of its own reading.
     if (!stores.empty()) {
+        // The walk of the stores gives the objects of the caller too, because
+        // a store into an object of static or thread storage outlives them.
         OriginWalk store_origins{function, OutsideRuns::read};
+        store_origins.reads_reference_parameters_ = true;
+        store_origins.reads_object_parameter_ = true;
         store_origins.record_locals(body);
         check_stores(store_origins, stores, function);
     }
@@ -1731,12 +1780,23 @@ void report_view_escape(const Finding& finding) {
     }
     if (finding.kind == Kind::stored_borrow) {
         error_at(finding.spelling,
-                 "this function stores a %s, and the borrowed object ends with the frame of the function",
+                 "this function stores a %s, and the borrowed object can end before the object that keeps the "
+                 "borrow",
                  finding.entity.c_str());
-        inform(finding.spelling, "a View, a Ref and an address own nothing, so a later read of the store reads the "
-                                 "dead stack frame of the call");
-        inform(finding.spelling, "store a value that owns its storage, or a borrow of an object that outlives the "
-                                 "store, such as an object of the caller or a member that the object holds");
+        // The entity names the place of the store by place_text.
+        if (finding.entity.find(" into the static ") != std::string::npos
+            || finding.entity.find(" into the thread_local ") != std::string::npos) {
+            inform(finding.spelling,
+                   "an object of static or thread storage lives past each call, so a later read of the store reads "
+                   "an object of an earlier caller or of a frame that ended");
+            inform(finding.spelling, "keep the borrow in an object of automatic storage, or borrow an object of "
+                                     "static storage, such as through %<ref_of_static%>");
+        } else {
+            inform(finding.spelling, "a View, a Ref and an address own nothing, so a later read of the store reads "
+                                     "the dead stack frame of the call");
+            inform(finding.spelling, "store a value that owns its storage, or a borrow of an object that outlives the "
+                                     "store, such as an object of the caller or a member that the object holds");
+        }
         inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
         inform(finding.spelling, "a run-time test of a stored borrow takes a route that the plugin does not see by "
                                  "design, such as a number word");

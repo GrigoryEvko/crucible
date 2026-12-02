@@ -12,7 +12,8 @@
 # pointer member is the kind raw-pointer-object of the rule quarantine.  The
 # two Refs of a holder in the objects of lines 34 and 43 have no brand of
 # static storage, so each one is also the kind static-borrow of the rule
-# view-escape.
+# view-escape.  The initializer of the object of line 43 stores a borrow of a
+# parameter, so it is the kind stored-borrow of that rule too.
 compile report src/keyed.cpp errors=report
 flag report -freflection
 exit report fail
@@ -30,6 +31,7 @@ finding report view-escape static-borrow src/keyed.cpp:34:33 | planted::g_holder
 finding report process-wide-state loan-key-static src/keyed.cpp:43:27 | planted::keep()::by_const_ref
 finding report process-wide-state unmarked-static src/keyed.cpp:43:27 | planted::keep()::by_const_ref
 finding report view-escape static-borrow src/keyed.cpp:43:27 | planted::keep()::by_const_ref
+finding report view-escape stored-borrow src/keyed.cpp:43:73 | borrow of the parameter held into the static by_const_ref
 finding report quarantine raw-pointer-object src/keyed.cpp:51:13 | holder
 finding report process-wide-state loan-key-static src/keyed.cpp:62:22 | planted::g_const_by_ref
 finding report process-wide-state loan-key-static src/keyed.cpp:63:21 | planted::g_const_by_pointer

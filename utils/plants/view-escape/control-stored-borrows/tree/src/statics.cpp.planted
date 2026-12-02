@@ -1,0 +1,38 @@
+// Stores into an object of static or thread storage of a borrow of an object
+// that outlives it, and a store of a borrow of the caller into an object of
+// the caller.  No line names the rule view-escape.
+
+namespace planted {
+
+struct Counter {
+    int count = 0;
+};
+
+Counter global_counter{3};
+thread_local Counter thread_counter{4};
+
+[[nodiscard]] Counter& instance() noexcept;
+
+// A static reference to an object of static storage.
+int read_global() noexcept {
+    static Counter const& alias = global_counter;
+    return alias.count;
+}
+
+// A static reference to the result of a call with no argument.
+int read_instance() noexcept {
+    static Counter const& alias = instance();
+    return alias.count;
+}
+
+// A thread_local pointer to an object of thread storage.
+int read_thread() noexcept {
+    thread_local Counter* kept = nullptr;
+    kept = &thread_counter;
+    return kept->count;
+}
+
+// A store into a parameter of a borrow of a second parameter.
+void keep_second(Counter*& out, Counter& counter) noexcept { out = &counter; }
+
+}  // namespace planted

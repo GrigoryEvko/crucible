@@ -10,7 +10,10 @@ Rule
     that outlives the frame: the object of a parameter by reference, a member
     of the object of a member function, or an object of static or thread
     storage (escape.cpp, the stores).  A later read of the store reads a dead
-    stack frame.  The kind static-borrow is an object of static or thread
+    stack frame.  A store into an object of static or thread storage of a
+    borrow of an object of the caller, a parameter by reference, a capture by
+    reference or this, is the kind stored-borrow too, because a later call reads
+    the object of an earlier caller.  The kind static-borrow is an object of static or thread
     storage whose type holds a borrow with no brand of static storage.  The
     kind stale-borrow is a use of a name after an event that ends the object
     that the name borrows: a move, an assignment, a call or the end of a scope
@@ -54,9 +57,9 @@ MESSAGES = {
         "CRUCIBLE_LIFETIMEBOUND marks"
     ),
     "stored-borrow": (
-        "a function stores a borrow of an object that ends with its frame ({entity}), so a later read of the store "
-        "reads a dead stack frame.  Store a value that owns its storage, or a borrow of an object that outlives the "
-        "store"
+        "a function stores a borrow of an object that can end before the object of the store ({entity}), so a later "
+        "read of the store reads an ended object.  Store a value that owns its storage, or a borrow of an object that "
+        "outlives the store"
     ),
     "static-borrow": (
         "an object of static or thread storage holds a borrow that names no object of static storage ({entity}), so "

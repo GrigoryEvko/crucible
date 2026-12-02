@@ -1,0 +1,59 @@
+// Stores into an object of static or thread storage of a borrow of an object
+// of the caller.  The first call binds the static, and a later call reads the
+// object of an earlier caller after its end.  Each store is the kind
+// stored-borrow (the stores of escape.cpp).
+
+namespace planted {
+
+struct Counter {
+    int count = 0;
+};
+
+struct Holder {
+    Counter& counter;
+};
+
+[[nodiscard]] Counter& pick(Counter& counter) noexcept;
+
+// A static closure that captures a parameter by reference.
+int read_closure(Counter& counter) noexcept {
+    static auto const look = [&counter]() noexcept { return counter.count; };
+    return look();
+}
+
+// A static reference bound to a parameter.
+int read_alias(Counter& counter) noexcept {
+    static Counter const& alias = counter;
+    return alias.count;
+}
+
+// A static pointer that takes the address of a parameter.
+int read_pointer(Counter& counter) noexcept {
+    static Counter* kept = nullptr;
+    kept = &counter;
+    return kept->count;
+}
+
+// A thread_local pointer that takes the object of a member function.
+struct Node {
+    int value = 0;
+    int keep() noexcept {
+        thread_local Node* current = nullptr;
+        current = this;
+        return current->value;
+    }
+};
+
+// A static holder with a reference member bound to a parameter.
+int read_holder(Counter& counter) noexcept {
+    static Holder holder{counter};
+    return holder.counter.count;
+}
+
+// A static reference to the result of a call that takes a parameter.
+int read_pick(Counter& counter) noexcept {
+    static Counter const& alias = pick(counter);
+    return alias.count;
+}
+
+}  // namespace planted

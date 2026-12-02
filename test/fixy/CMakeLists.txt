@@ -7835,7 +7835,7 @@ fixy_neg_compile_test(neg_os_handle_ref_of_local
   "and that object ends with the frame of the function")
 fixy_neg_compile_test(neg_os_handle_ref_stored_from_local
   "neg_os_handle_ref_stored_from_local\\.cpp:19:[0-9]+: error: this function stores a borrow of the local owner into the parameter kept"
-  "and the borrowed object ends with the frame of the function")
+  "and the borrowed object can end before the object that keeps the borrow")
 # A helper that stores the borrow of a Handle in a table gives the table a loan
 # of the Handle, so the rule refuses a read of the table after the end of the
 # Handle.

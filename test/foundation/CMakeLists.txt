@@ -4073,7 +4073,17 @@ foundation_neg_compile_test(neg_core_build_key_builds_a_second_object
   "a build key is for one object: the constructor takes it in its place")
 foundation_neg_compile_test(neg_core_build_key_kept_by_a_closure
   "this function stores a borrow of the parameter .*key.* into the object of the member function"
-  "the borrowed object ends with the frame of the function")
+  "the borrowed object can end before the object that keeps the borrow")
+# A static closure that captures a parameter by reference, and a static
+# reference bound to a parameter.  The first call binds the static to the
+# object of its caller, and a later call reads that object after its end, so
+# the store walk of the rule view-escape refuses each store.
+foundation_neg_compile_test(neg_core_static_closure_of_a_parameter
+  "neg_core_static_closure_of_a_parameter\\.cpp:14:[0-9]+: error: this function stores a borrow of the parameter counter into the static look"
+  "and the borrowed object can end before the object that keeps the borrow")
+foundation_neg_compile_test(neg_core_static_reference_of_a_parameter
+  "neg_core_static_reference_of_a_parameter\\.cpp:13:[0-9]+: error: this function stores a borrow of the parameter counter into the static alias"
+  "and the borrowed object can end before the object that keeps the borrow")
 foundation_neg_compile_test(neg_core_build_key_ref_kept
   "static assertion failed: a Ref of a build key would keep a borrow of the key past the constructor that takes it"
   "In instantiation of .class foundation::core::Ref<foundation::core::ArenaBuildKey<Family, .anonymous.::Node>")

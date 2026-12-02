@@ -22,3 +22,20 @@ exit stores pass
 compile empty src/empty.cpp
 flag empty -freflection
 exit empty pass
+
+# A store into an object of static or thread storage of a borrow of an object
+# that outlives it gives no line of the rule view-escape: a static reference to
+# an object of static storage (18), a static reference to the result of a call
+# with no argument (24), and a thread_local pointer to an object of thread
+# storage (31).  A store into a parameter of a borrow of a second parameter
+# (36) keeps an object of the caller in an object of the caller, and the rule
+# admits it, as it admits a return of such a borrow.  The rule
+# process-wide-state names each object that can change and has no marker.
+
+compile statics src/statics.cpp
+flag statics -freflection
+exit statics pass
+finding statics process-wide-state unmarked-static src/statics.cpp:11:9 | planted::global_counter
+finding statics process-wide-state unmarked-static src/statics.cpp:12:22 | planted::thread_counter
+finding statics quarantine raw-pointer-object src/statics.cpp:30:27 | kept
+finding statics process-wide-state unmarked-static src/statics.cpp:30:27 | planted::read_thread()::kept

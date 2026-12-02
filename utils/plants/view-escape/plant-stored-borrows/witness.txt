@@ -20,14 +20,15 @@ finding stores view-escape stored-borrow src/stores.cpp:61:50 | borrow of the lo
 finding stores view-escape stored-borrow src/stores.cpp:68:102 | borrow of the local local into the object of the member function
 finding stores process-wide-state unmarked-static src/stores.cpp:59:32 | planted::keep_in_static()::kept
 finding stores view-escape static-borrow src/stores.cpp:59:32 | planted::keep_in_static()::kept
-error stores src/stores.cpp:31 | this function stores a borrow of the local local into the parameter out, and the borrowed object ends with the frame of the function
-error stores src/stores.cpp:36 | this function stores a borrow of the local local into the parameter out, and the borrowed object ends with the frame of the function
-error stores src/stores.cpp:43 | this function stores a borrow of the local local into the object of the member function, and the borrowed object ends with the frame of the function
-error stores src/stores.cpp:52 | this function stores a borrow of the parameter list into the object of the member function, and the borrowed object ends with the frame of the function
+error stores src/stores.cpp:31 | this function stores a borrow of the local local into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error stores src/stores.cpp:36 | this function stores a borrow of the local local into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error stores src/stores.cpp:43 | this function stores a borrow of the local local into the object of the member function, and the borrowed object can end before the object that keeps the borrow
+error stores src/stores.cpp:52 | this function stores a borrow of the parameter list into the object of the member function, and the borrowed object can end before the object that keeps the borrow
 error stores src/stores.cpp:59 | an object of static or thread storage duration holds a borrow that names no object of static storage: planted::keep_in_static()::kept
-error stores src/stores.cpp:61 | this function stores a borrow of the local local into the static kept, and the borrowed object ends with the frame of the function
-error stores src/stores.cpp:68 | this function stores a borrow of the local local into the object of the member function, and the borrowed object ends with the frame of the function
+error stores src/stores.cpp:61 | this function stores a borrow of the local local into the static kept, and the borrowed object can end before the object that keeps the borrow
+error stores src/stores.cpp:68 | this function stores a borrow of the local local into the object of the member function, and the borrowed object can end before the object that keeps the borrow
 text stores | a later read of the store reads the dead stack frame of the call
+text stores | an object of static or thread storage lives past each call, so a later read of the store reads an object of an earlier caller or of a frame that ended
 
 compile syntax src/stores.cpp out=no stage=syntax errors=stores notes=stores
 flag syntax -freflection
@@ -56,5 +57,31 @@ flag empty -freflection
 exit empty fail
 finding empty view-escape stored-borrow src/empty.cpp:26:49 | borrow of the parameter given into the object of the member function
 finding empty view-escape stored-borrow src/empty.cpp:31:45 | borrow of the parameter given into the object of the member function
-error empty src/empty.cpp:26 | this function stores a borrow of the parameter given into the object of the member function, and the borrowed object ends with the frame of the function
-error empty src/empty.cpp:31 | this function stores a borrow of the parameter given into the object of the member function, and the borrowed object ends with the frame of the function
+error empty src/empty.cpp:26 | this function stores a borrow of the parameter given into the object of the member function, and the borrowed object can end before the object that keeps the borrow
+error empty src/empty.cpp:31 | this function stores a borrow of the parameter given into the object of the member function, and the borrowed object can end before the object that keeps the borrow
+
+# A store into an object of static or thread storage of a borrow of an object
+# of the caller is an error in each mode, because the first call binds the
+# static, and a later call reads the object of an earlier caller after its
+# end: a static closure that captures a parameter by reference (20), a static
+# reference bound to a parameter (26), a static pointer that takes the address
+# of a parameter (33), a thread_local pointer that takes the object of a member
+# function (42), a static holder with a reference member bound to a parameter
+# (49), and a static reference to the result of a call that takes a parameter
+# (55).  The plugin of main gave none of these lines.  The rule
+# process-wide-state names each object that can change and has no marker.
+
+compile statics src/statics.cpp errors=statics
+flag statics -freflection
+exit statics fail
+finding statics view-escape stored-borrow src/statics.cpp:20:76 | borrow of the parameter counter into the static look
+finding statics view-escape stored-borrow src/statics.cpp:26:35 | borrow of the parameter counter into the static alias
+finding statics quarantine raw-pointer-object src/statics.cpp:32:21 | kept
+finding statics process-wide-state unmarked-static src/statics.cpp:32:21 | planted::read_pointer()::kept
+finding statics view-escape stored-borrow src/statics.cpp:33:10 | borrow of the parameter counter into the static kept
+finding statics quarantine raw-pointer-object src/statics.cpp:41:28 | current
+finding statics process-wide-state unmarked-static src/statics.cpp:41:28 | planted::Node::keep()::current
+finding statics view-escape stored-borrow src/statics.cpp:42:17 | borrow of the object of the member function into the thread_local current
+finding statics process-wide-state unmarked-static src/statics.cpp:49:19 | planted::read_holder()::holder
+finding statics view-escape stored-borrow src/statics.cpp:49:33 | borrow of the parameter counter into the static holder
+finding statics view-escape stored-borrow src/statics.cpp:55:47 | borrow of the parameter counter into the static alias

@@ -290,7 +290,9 @@ BORROW_LOOP_ERROR = "this body of a loop over a sum writes the sum that the loop
 ESCAPE_RULE = "view-escape"
 ESCAPE_ERRORS = {
     "escaped-borrow": "this function gives back a {entity}, and that object ends with the frame of the function",
-    "stored-borrow": "this function stores a {entity}, and the borrowed object ends with the frame of the function",
+    "stored-borrow": (
+        "this function stores a {entity}, and the borrowed object can end before the object that keeps the borrow"
+    ),
     "static-borrow": (
         "an object of static or thread storage duration holds a borrow that names no object of static storage: {entity}"
     ),

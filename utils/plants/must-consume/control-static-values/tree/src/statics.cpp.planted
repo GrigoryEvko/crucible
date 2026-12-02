@@ -41,9 +41,9 @@ int read_kept() noexcept {
 
 // A static const reference to a token, a static closure that holds a
 // reference to a token, and a token in a body, which a consumer takes.
-int read_statics(Token& lent) noexcept {
+int read_statics() noexcept {
     static Token const& alias = slot();
-    static auto const look = [&lent]() noexcept { return lent.handle; };
+    static auto const look = [&held = slot()]() noexcept { return held.handle; };
     Token local{3};
     return global_plain.word + alias.handle + look() + end_token(std::move(local));
 }

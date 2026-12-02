@@ -2575,11 +2575,13 @@ crucible_neg_compile_test(neg_trace_num_metas_uint32_max
   "__builtin_trap.*is not a constant expression"
   "mint_refined<BoundedAbove<16777216>\\(\\), unsigned int>\\(4294967295\\)")
 # A static of a const Ref of the consumer side of a trace ring: the const of a
-# Ref is shallow, so the static reaches the keyed side (loan-key-static), and it
-# holds a borrow with no brand of static storage (static-borrow).
+# Ref is shallow, so the static reaches the keyed side (loan-key-static), it
+# holds a borrow with no brand of static storage (static-borrow), and its
+# initializer stores a borrow of a parameter (stored-borrow).
 crucible_neg_compile_test(neg_trace_ring_side_in_static_const_ref
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .*by_const_ref"
-  "an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const, so a body with no capture reaches it: .*by_const_ref")
+  "an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const, so a body with no capture reaches it: .*by_const_ref"
+  "this function stores a borrow of the parameter side into the static by_const_ref, and the borrowed object can end before the object that keeps the borrow")
 crucible_neg_compile_test(neg_trace_num_names_above_max
   "__builtin_trap.*is not a constant expression"
   "mint_refined<BoundedAbove<66048>\\(\\), unsigned int>\\(\\(\\(\\(uint32_t\\)crucible::TRACE_NAMES_MAX\\) \\+ 1\\)\\)")

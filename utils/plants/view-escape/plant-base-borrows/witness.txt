@@ -29,7 +29,7 @@ error bases src/bases.cpp:69 | this function gives back a borrow of the local it
 error bases src/bases.cpp:72 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
 error bases src/bases.cpp:76 | this function gives back a borrow of the local items, and that object ends with the frame of the function
 error bases src/bases.cpp:81 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
-error bases src/bases.cpp:88 | this function stores a borrow of the local items into the parameter out, and the borrowed object ends with the frame of the function
+error bases src/bases.cpp:88 | this function stores a borrow of the local items into the parameter out, and the borrowed object can end before the object that keeps the borrow
 error bases src/bases.cpp:99 | this function gives back a borrow of the local items, and that object ends with the frame of the function
 
 compile members src/members.cpp
@@ -47,7 +47,7 @@ error members src/members.cpp:54 | this function gives back a borrow of the loca
 error members src/members.cpp:57 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
 error members src/members.cpp:61 | this function gives back a borrow of the local items, and that object ends with the frame of the function
 error members src/members.cpp:66 | this function gives back a borrow of the parameter items, and that object ends with the frame of the function
-error members src/members.cpp:73 | this function stores a borrow of the local items into the parameter out, and the borrowed object ends with the frame of the function
+error members src/members.cpp:73 | this function stores a borrow of the local items into the parameter out, and the borrowed object can end before the object that keeps the borrow
 
 compile mixins src/mixins.cpp
 flag mixins -freflection
