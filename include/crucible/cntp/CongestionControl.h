@@ -161,6 +161,33 @@ template <class Module>
 concept CustomCcModule = requires { Module::congestion_control_name(); }
                       && requires { requires KernelCcName::from(Module::congestion_control_name()).is_ok(); };
 
+namespace detail {
+
+// admit_kernel_cc_name_ calls this function when from() refuses a name that
+// the build gives.  It has no definition, so the call is no constant
+// expression, and the error of the compiler names the rule.
+void kernel_cc_name_of_the_build_breaks_the_name_rule() noexcept;
+
+// The name of a check of from() that the build evaluates: a literal, or the
+// name of a constant algorithm or module.  The function is consteval, so the
+// check runs at compile time only, and the code that runs holds the name.
+[[nodiscard]] consteval KernelCcName admit_kernel_cc_name_(::fixy::Result<KernelCcName, CcError> admitted) noexcept {
+    return std::move(admitted).match([](KernelCcName name) noexcept { return name; },
+                                     [](CcError) noexcept {
+                                         kernel_cc_name_of_the_build_breaks_the_name_rule();
+                                         return KernelCcName{};
+                                     });
+}
+
+}  // namespace detail
+
+// The name of a literal, with the check of from() at compile time.  A
+// literal that breaks the rule stops the build at the call, and a literal of
+// more than max_bytes - 1 characters converts to no parameter.
+[[nodiscard]] consteval KernelCcName kernel_cc_name(::fixy::TextLiteral<KernelCcName::max_bytes - 1> literal) noexcept {
+    return detail::admit_kernel_cc_name_(KernelCcName::from(literal.view()));
+}
+
 [[nodiscard]] constexpr ::fixy::Result<KernelCcName, CcError> kernel_name_for(CcAlgorithm algorithm) noexcept {
     // The in-tree "bbr" module is BBRv1, so Bbr1 owns that literal name.
     // BBRv3 registers as "bbr3" and comes from an out-of-tree patchset.
@@ -220,7 +247,7 @@ template <CcAlgorithm Algorithm, LinkClass Link>
 [[nodiscard]] constexpr DeclaredCcChoice mint_cc_choice() noexcept {
     return detail::CcChoiceDoor::declare_(CcSelection{
         .algorithm = Algorithm,
-        .kernel_name = kernel_name_for(Algorithm).expect("each algorithm other than Custom has a kernel name"),
+        .kernel_name = detail::admit_kernel_cc_name_(kernel_name_for(Algorithm)),
     });
 }
 
@@ -230,8 +257,7 @@ template <class Module, LinkClass Link>
     static_cast<void>(Link);
     return detail::CcChoiceDoor::declare_(CcSelection{
         .algorithm = CcAlgorithm::Custom,
-        .kernel_name = KernelCcName::from(Module::congestion_control_name())
-                           .expect("the constraint CustomCcModule admits the name"),
+        .kernel_name = detail::admit_kernel_cc_name_(KernelCcName::from(Module::congestion_control_name())),
     });
 }
 

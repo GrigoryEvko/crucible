@@ -60,6 +60,9 @@ cntp::CcError error_of(::fixy::Result<Value, cntp::CcError> result) {
 void test_name_admission() {
     cntp::KernelCcName const cubic = take(cntp::KernelCcName::from("cubic"));
     CRUCIBLE_TEST_ASSERT(kTest, cubic.view() == "cubic");
+    // The name of a literal passes the same check at compile time.
+    cntp::KernelCcName const literal = cntp::kernel_cc_name("cubic");
+    CRUCIBLE_TEST_ASSERT(kTest, literal.view() == "cubic");
 
     CRUCIBLE_TEST_ASSERT(kTest, error_of(cntp::KernelCcName::from("cu bic")) == cntp::CcError::InvalidAlgorithmName);
     CRUCIBLE_TEST_ASSERT(kTest, error_of(cntp::KernelCcName::from("Cubic")) == cntp::CcError::InvalidAlgorithmName);

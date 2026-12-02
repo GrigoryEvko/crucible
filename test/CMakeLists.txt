@@ -3006,6 +3006,11 @@ crucible_neg_compile_test(neg_observe_mint_canopy_metrics_reader_ctx_without_non
 #     tag is no declared choice.
 #   * neg_congestion_control_key_outside_mint: only a mint of a choice writes
 #     the key of its tag.
+#   * neg_congestion_control_literal_name_breaks_rule: kernel_cc_name checks
+#     a literal at compile time.
+crucible_neg_compile_test(neg_congestion_control_literal_name_breaks_rule
+  "call to non-.constexpr. function .void crucible::cntp::detail::kernel_cc_name_of_the_build_breaks_the_name_rule\\(\\)."
+  "kernel_cc_name")
 crucible_neg_compile_test(neg_congestion_control_foreign_tag
   "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::CcAlgorithm>. to non-scalar type"
   "Tagged<\\[\\.\\.\\.\\],crucible::cntp::declared::CcChoice>. requested")
