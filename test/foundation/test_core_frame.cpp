@@ -20,6 +20,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
+#include "philox_stream.h"
 
 #include <cstddef>
 #include <type_traits>
@@ -340,6 +341,102 @@ void test_splits() {
     });
     CRUCIBLE_TEST_ASSERT(
         kTest, holds_each(chunked, [](std::size_t position) noexcept { return 1 + static_cast<int>(position / 4); }));
+}
+
+// The cuts of a property test of split_by: each position is a drawn value
+// from zero to past the end of the run, in no order, so the door clamps some
+// of them.  The position of the cut 0 is not read.
+template <std::size_t Parts>
+struct DrawnCuts {
+    FixedArray<std::size_t, Parts> positions{};
+
+    [[nodiscard]] std::size_t operator()(::foundation::core::Index<Parts> cut) const noexcept {
+        return positions.view().at(cut);
+    }
+};
+
+// The part of the element at position of a run of count elements by the
+// clamp of split_by: the last part whose clamped cut is at or before it.  The
+// oracle of the property test.
+template <std::size_t Parts>
+[[nodiscard]] std::size_t part_of_position(DrawnCuts<Parts> const& cuts, std::size_t count,
+                                           std::size_t position) noexcept {
+    std::size_t before = 0;
+    std::size_t part = 0;
+    std::size_t cut = 0;
+    for (std::size_t const wanted : cuts.positions.view()) {
+        if (cut != 0) {
+            std::size_t const clamped = wanted < before ? before : (wanted < count ? wanted : count);
+            if (position >= clamped) part = cut;
+            before = clamped;
+        }
+        ++cut;
+    }
+    return part;
+}
+
+// True when split_by of a run of count elements at drawn cuts gives the parts
+// of the oracle.  The parts of a View hold the positions of the run in order,
+// each in its part, so they cover the run with no gap and no overlap.  The
+// parts of a ViewMut write the number of their part into each of their
+// elements, and each element then holds the number of its part.
+template <std::size_t Parts>
+[[nodiscard]] bool split_by_covers(std::size_t count, ::crucible::test::PhiloxStream& stream) noexcept {
+    DrawnCuts<Parts> cuts{};
+    cuts.positions = ::foundation::core::build_fixed_array<std::size_t, Parts>([&stream, count](auto whole) noexcept {
+        for (std::size_t& position : whole) {
+            position = stream.below(count + 9);
+        }
+    });
+    HeapArray<std::size_t> const positions = ::foundation::core::mint_heap_array_with<std::size_t>(
+        allocation(), count, [](std::size_t position) noexcept { return position; });
+    auto const [... parts] = ::foundation::core::split_by<Parts>(View<std::size_t const>{positions.view()}, cuts);
+    std::size_t next = 0;
+    std::size_t part = 0;
+    bool is_covered = true;
+    auto const check_part = [&cuts, count, &next, &part, &is_covered](View<std::size_t const> run) noexcept {
+        for (std::size_t const value : run) {
+            is_covered = is_covered && value == next && part_of_position(cuts, count, next) == part;
+            ++next;
+        }
+        ++part;
+    };
+    (check_part(parts), ...);
+    is_covered = is_covered && next == count && part == Parts;
+
+    HeapArray<std::size_t> marks = ::foundation::core::mint_heap_array(allocation(), count, Parts);
+    marks = with_mut(std::move(marks), [&cuts](auto whole) noexcept {
+        auto [... pieces] = ::foundation::core::split_by<Parts>(std::move(whole), cuts);
+        std::size_t number = 0;
+        auto const mark = [&number](auto piece) noexcept {
+            for (std::size_t& element : piece) {
+                element = number;
+            }
+            ++number;
+        };
+        (mark(std::move(pieces)), ...);
+    });
+    std::size_t position = 0;
+    for (std::size_t const marked : marks.view()) {
+        is_covered = is_covered && marked == part_of_position(cuts, count, position);
+        ++position;
+    }
+    return is_covered;
+}
+
+// split_by covers each run with no gap and no overlap, for runs of 0 to 100
+// elements, 1, 2, 3 and 16 parts, and drawn cuts.
+void test_split_by() {
+    ::crucible::test::PhiloxStream stream{0x5B1E0001u};
+    FixedArray<std::size_t, 6> const counts{0, 1, 2, 7, 64, 100};
+    for (std::size_t const count : counts.view()) {
+        for (int draw = 0; draw < 4; ++draw) {
+            CRUCIBLE_TEST_ASSERT(kTest, split_by_covers<1>(count, stream));
+            CRUCIBLE_TEST_ASSERT(kTest, split_by_covers<2>(count, stream));
+            CRUCIBLE_TEST_ASSERT(kTest, split_by_covers<3>(count, stream));
+            CRUCIBLE_TEST_ASSERT(kTest, split_by_covers<16>(count, stream));
+        }
+    }
 }
 
 // The ops of the doors of a kernel.  Each holds no state.
@@ -1008,6 +1105,7 @@ int main() {
     test_one_of();
     test_brands_and_shape();
     test_splits();
+    test_split_by();
     test_write_each();
     test_update_each();
     test_copy_between_frames();

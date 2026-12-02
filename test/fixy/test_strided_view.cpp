@@ -1360,6 +1360,79 @@ void split_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
                                    && outcomes.other >= kOutcomeFloor);
 }
 
+// The count of the parts of the property of split_by.
+constexpr std::size_t kCutParts = 4;
+
+// The cuts of the property of split_by: a drawn position for each cut from 1
+// to kCutParts - 1, in no order and up to two past the size of the axis, so
+// the door clamps some of them.  Lane 0 is not read.
+struct DrawnCuts {
+    Lanes positions{};
+
+    [[nodiscard]] std::size_t operator()(::fixy::Index<kCutParts> cut) const noexcept {
+        return lane(positions, cut.raw());
+    }
+};
+
+// split_by of a view and of a unique view of a drawn layout, on a drawn axis,
+// at drawn cuts, gives the parts of the model.  Part p holds the positions
+// [cut(p), cut(p + 1)) of the axis, with each cut clamped between the cut
+// before it and the size of the axis, so the parts cover the axis with no gap
+// and no overlap, and each keeps the other axes and the strides.
+void split_by_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
+    constexpr std::size_t kRank = 3;
+    std::size_t empty_parts = 0;
+    property(test, kSeed + 8, kRuns, [&empty_parts](Draw& draw) noexcept {
+        Layout const layout = draw_fitting_layout_of_rank(draw, kRank);
+        std::size_t const axis = draw.integer<std::size_t>(0, kRank - 1);
+        std::size_t const size = lane(layout.sizes, axis);
+        DrawnCuts cuts{};
+        // The clamped cuts of the model: bound p is the cut p, and bound
+        // kCutParts is the size.
+        Lanes bounds{};
+        for (std::size_t cut = 1; cut < kCutParts; ++cut) {
+            std::size_t const wanted = draw.integer<std::size_t>(0, size + 2);
+            set_lane(cuts.positions, cut, wanted);
+            std::size_t const before = lane(bounds, cut - 1);
+            set_lane(bounds, cut, wanted < before ? before : (wanted < size ? wanted : size));
+        }
+        set_lane(bounds, kCutParts, size);
+        if (!passes_sorted_strides(layout)) return true;
+        ::fixy::FixedArray<std::size_t, kRank> const shape{lane(layout.sizes, 0), lane(layout.sizes, 1),
+                                                           lane(layout.sizes, 2)};
+        ::fixy::FixedArray<std::size_t, kRank> const steps{lane(layout.strides, 0), lane(layout.strides, 1),
+                                                           lane(layout.strides, 2)};
+        Run const source = make_run();
+        auto fresh = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::uint32_t, kRun>);
+        fresh.with_mut([&source](auto run) noexcept { ::fixy::copy(std::move(run), source.view()); });
+        return fresh.with_mut([&](auto run) noexcept {
+            auto unique = ::fixy::mint_strided_view_mut(std::move(run), shape.view(), steps.view(), layout.offset)
+                              .expect("the layout passes the test of the mint");
+            ::fixy::Index<kRank> const cut = ::fixy::Index<kRank>::check(axis).expect("the axis is below the rank");
+            auto const [... views] = ::foundation::core::split_by<kCutParts>(unique.view(), cut, cuts);
+            auto const [... uniques] = ::foundation::core::split_by<kCutParts>(std::move(unique), cut, cuts);
+            std::size_t part = 0;
+            bool is_agreed = true;
+            auto const compare = [&](auto const& plain, auto const& owned) noexcept {
+                std::size_t const begin = lane(bounds, part);
+                std::size_t const end = lane(bounds, part + 1);
+                Layout model = layout;
+                set_lane(model.sizes, axis, end - begin);
+                model.offset = layout.offset + begin * lane(layout.strides, axis);
+                Sequence const expected = model_sequence(model);
+                empty_parts += begin == end ? 1 : 0;
+                is_agreed = is_agreed && same_sequence(walk_sequence(plain), expected)
+                         && same_sequence(walk_sequence(owned.view()), expected);
+                ++part;
+            };
+            (compare(views, uniques), ...);
+            return is_agreed;
+        });
+    });
+    pass(test, "  split_by_agrees_with_model: {} empty parts\n", empty_parts);
+    CRUCIBLE_TEST_ASSERT(test, empty_parts >= kOutcomeFloor);
+}
+
 }  // namespace
 
 int main() {
@@ -1391,6 +1464,7 @@ int main() {
     reshape_agrees_with_oracle(test);
     unique_door_agrees_with_model(test);
     split_agrees_with_model(test);
+    split_by_agrees_with_model(test);
     pass(test, "test_strided_view: all tests passed\n");
     return 0;
 }

@@ -176,6 +176,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 namespace foundation::core {
 
@@ -522,12 +523,59 @@ template <class Body, class T, class Brand, std::size_t Extent>
 concept KeepsNoLentRun = (!detail::is_scope_brand_(^^Brand))
                       || ReachesNoWriterOf<std::remove_cvref_t<Body>, ViewMut<T, Brand, Extent>, Brand>;
 
+// A rule of the cuts of a run into Parts parts (split_by below): rule(cut)
+// gives the position of the cut between the part cut - 1 and the part cut,
+// for each cut from 1 to Parts - 1.  The door clamps each position between
+// the cut before it and the count of the run, so a rule can give any
+// position, and the parts still cover the run with no gap and no overlap.
+// The rule passes the gates of a body (FrameGates of
+// foundation/core/DoorGates.h): the door calls it many times and ends it, so
+// it holds no linear value by value, and it stores no borrow outside the
+// door.  The count of the parts has the name Count, as the bound of
+// Index<Count> has.  GCC prints a type of an index at this place of a
+// template with the name of its first spelling, and some fixtures read that
+// name.
+template <class Rule, std::size_t Count>
+concept CutRule =
+    IndexCount<Count> && std::is_nothrow_invocable_r_v<std::size_t, Rule const&, Index<Count>> && FrameGates<Rule>;
+
+namespace detail {
+
+// The type of each part of a split, at each position of the parts.
+template <class Part, std::size_t Position>
+using split_part_at_ = Part;
+
+template <class Part, class Positions>
+struct split_parts_;
+
+template <class Part, std::size_t... Positions>
+struct split_parts_<Part, std::index_sequence<Positions...>> {
+    using type = Record<split_part_at_<Part, Positions>...>;
+};
+
+}  // namespace detail
+
+// The Parts parts of a split by a rule: a Record of Parts parts of the type
+// Part, in the order of the run.
+template <class Part, std::size_t Parts>
+using SplitParts = typename detail::split_parts_<Part, std::make_index_sequence<Parts>>::type;
+
+// The split of a View by a rule (the definition below).  View names it as a
+// friend, so this declaration stands before the View.
+template <std::size_t Parts, class T, std::size_t Extent, class Rule>
+    requires CutRule<Rule, Parts>
+[[nodiscard]] constexpr SplitParts<View<T>, Parts> split_by(View<T, Extent> run, Rule rule) noexcept;
+
 // The splits and the reborrow of a ViewMut (the definitions below).
 // RegionFrameKeyDoor names them as friends, so these declarations stand
 // before the door.
 template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 [[nodiscard]] constexpr Option<Record<ViewMut<T, Brand, dynamic_extent>, ViewMut<T, Brand, dynamic_extent>>>
 split_at(ViewMut<T, Brand, Extent>&& whole, std::size_t offset) noexcept;
+template <std::size_t Parts, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Rule>
+    requires CutRule<Rule, Parts>
+[[nodiscard]] constexpr SplitParts<ViewMut<T, Brand, dynamic_extent>, Parts> split_by(ViewMut<T, Brand, Extent>&& whole,
+                                                                                      Rule const& rule) noexcept;
 template <std::size_t Offset, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
     requires(Extent != dynamic_extent && Offset > 0 && Offset < Extent)
 [[nodiscard]] constexpr Record<ViewMut<T, Brand, Offset>, ViewMut<T, Brand, Extent - Offset>>
@@ -599,7 +647,7 @@ template <class T, class Brand, std::size_t Extent>
 // builds a ViewMut or a RefMut only over a part of the run of that ViewMut,
 // with its brand.  The body of erase_brand builds the ViewMut of the whole
 // run on the erased identity, and it consumes the source.  ViewMut,
-// ViewMutChunks, the two forms of split_at, split_chunks, the two forms of
+// ViewMutChunks, the two forms of split_at, split_by, split_chunks, the two forms of
 // take_window, take_prefix_up_to, for_each_chunk, for_each_chunk_pair,
 // reborrow, the byte_view of a ViewMut and the body of erase_brand are its
 // friends.  A home owner row of utils/rule-table.txt keeps this definition in
@@ -617,6 +665,10 @@ class RegionFrameKeyDoor final : ::foundation::NoObject<RegionFrameKeyDoor> {
         requires(Extent != dynamic_extent && Offset > 0 && Offset < Extent)
     friend constexpr auto ::foundation::core::split_at(ViewMut<T, Brand, Extent>&& whole) noexcept
         -> Record<ViewMut<T, Brand, Offset>, ViewMut<T, Brand, Extent - Offset>>;
+    template <std::size_t Parts, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Rule>
+        requires CutRule<Rule, Parts>
+    friend constexpr auto ::foundation::core::split_by(ViewMut<T, Brand, Extent>&& whole, Rule const& rule) noexcept
+        -> SplitParts<ViewMut<T, Brand, dynamic_extent>, Parts>;
     template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
     friend constexpr auto ::foundation::core::split_chunks(ViewMut<T, Brand, Extent>&& whole,
                                                            std::size_t width) noexcept -> ViewMutChunks<T, Brand>;
@@ -794,6 +846,10 @@ class[[= ::foundation::transfer::refers{^^T}]] View {
                                                                           Body& body) noexcept;
     template <class U, class Brand, std::size_t OtherExtent>
     friend constexpr View<U, OtherExtent> detail::run_of_(ViewMut<U, Brand, OtherExtent> const& view) noexcept;
+    template <std::size_t Parts, class U, std::size_t OtherExtent, class Rule>
+        requires CutRule<Rule, Parts>
+    friend constexpr auto ::foundation::core::split_by(View<U, OtherExtent> run, Rule rule) noexcept
+        -> SplitParts<View<U>, Parts>;
     template <class U>
         requires ForeignElement<U>
     friend View<U const> mint_foreign_view(U const* first, std::size_t count) noexcept;
@@ -1353,6 +1409,13 @@ public:
 //   split_at<Offset>(std::move(view))
 //                            the same two parts of a ViewMut of a fixed
 //                            extent, each of a fixed extent, with no check
+//   split_by<Parts>(std::move(view), rule)
+//                            the Parts parts at the cuts of rule, each a
+//                            ViewMut of a dynamic extent, with no check: the
+//                            door clamps each cut, so the parts cover the run
+//                            with no gap and no overlap for each rule.
+//                            split_by<Parts>(view, rule) cuts a View the same
+//                            way
 //   split_chunks(std::move(view), width)
 //                            the range of the parts of width elements, and a
 //                            last part of the rest
@@ -1658,6 +1721,74 @@ split_at(ViewMut<T, Brand, Extent>&& whole) noexcept {
         ViewMut<T, Brand, Extent - Offset>{RegionFrameKeyDoor::key_(), run.template suffix<Extent - Offset>()}};
 }
 
+namespace detail {
+
+// The position of the cut Cut of a split of count elements into Parts parts,
+// with the cut before it at before: the position of the rule, clamped to
+// [before, count].  The cut Parts is the end of the run.  Complexity: O(1).
+template <std::size_t Parts, std::size_t Cut, class Rule>
+[[nodiscard]] constexpr std::size_t cut_position_(Rule const& rule, std::size_t before, std::size_t count) noexcept {
+    if constexpr (Cut == Parts) {
+        return count;
+    } else {
+        std::size_t const wanted = rule(Index<Parts>{index<Cut>()});
+        if (wanted < before) return before;
+        return wanted < count ? wanted : count;
+    }
+}
+
+// The Parts + 1 cuts of a split by a rule, from the cut 0 to the cut Parts.
+template <std::size_t Parts>
+struct CutPositions {
+    std::size_t at[Parts + 1]{};
+};
+
+// The cuts of a split of count elements into Parts parts by rule, each
+// clamped by cut_position_.  The cuts are values, so the parts that a split
+// makes from them hold no borrow of the rule.  Complexity: O(Parts).
+template <std::size_t Parts, class Rule, std::size_t... Positions>
+[[nodiscard]] constexpr CutPositions<Parts> cut_positions_(Rule const& rule, std::size_t count,
+                                                           std::index_sequence<Positions...> /*parts*/) noexcept {
+    CutPositions<Parts> cuts{};
+    ((cuts.at[Positions + 1] = cut_position_<Parts, Positions + 1>(rule, cuts.at[Positions], count)), ...);
+    return cuts;
+}
+
+}  // namespace detail
+
+// The Parts parts of run at the cuts of rule: part p holds the elements
+// [cut(p), cut(p + 1)), with cut(0) = 0, cut(Parts) = run.size(), and each
+// other cut(p) the position rule(p) clamped to [cut(p - 1), run.size()].  So
+// the cuts never decrease and never pass the run, and the parts cover the run
+// with no gap and no overlap for each rule.  A part between two equal cuts
+// holds no element.  The clamp is the proof of each part, so the split gives
+// no Option and has no check.  Complexity: O(Parts), and Parts - 1 calls of
+// rule.
+template <std::size_t Parts, class T, std::size_t Extent, class Rule>
+    requires CutRule<Rule, Parts>
+[[nodiscard]] constexpr SplitParts<View<T>, Parts> split_by(View<T, Extent> run, Rule rule) noexcept {
+    detail::CutPositions<Parts> const cuts =
+        detail::cut_positions_<Parts>(rule, run.size(), std::make_index_sequence<Parts>{});
+    return [run, cuts]<std::size_t... Positions>(std::index_sequence<Positions...> /*parts*/) noexcept {
+        return SplitParts<View<T>, Parts>{
+            View<T>{run.first_ + cuts.at[Positions], cuts.at[Positions + 1] - cuts.at[Positions]}...};
+    }(std::make_index_sequence<Parts>{});
+}
+
+// The Parts parts of the run of whole at the cuts of rule, by the split, as
+// split_by of a View gives them.  Each part has a dynamic extent and the
+// brand of whole.  The door consumes whole, as a split does, so the parts are
+// the writers of its run, and they share no element.  Complexity: O(Parts),
+// and Parts - 1 calls of rule.
+template <std::size_t Parts, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Rule>
+    requires CutRule<Rule, Parts>
+[[nodiscard]] constexpr SplitParts<ViewMut<T, Brand, dynamic_extent>, Parts> split_by(ViewMut<T, Brand, Extent>&& whole,
+                                                                                      Rule const& rule) noexcept {
+    detail::FrameKey const key = RegionFrameKeyDoor::key_();
+    auto const [... parts] = split_by<Parts>(View<T>{detail::take_run_(whole)}, rule);
+    return SplitParts<ViewMut<T, Brand>, Parts>{ViewMut<T, Brand>{key, parts}...};
+}
+
 // The range of the parts of width elements of the run of whole, from the
 // first element, and a last part of the size() % width elements when that
 // count is not zero, by the split.  Each part has a dynamic extent and the
@@ -1809,6 +1940,12 @@ void split_at(ViewMut<T, Brand, Extent>&,
 template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 void split_at(ViewMut<T, Brand, Extent> const&,
               std::size_t) = delete("a const ViewMut writes nothing, so it gives no writer of a part");
+template <std::size_t Parts, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Rule>
+void split_by(ViewMut<T, Brand, Extent>&,
+              Rule const&) = delete("a split takes the ViewMut by move: pass std::move(view)");
+template <std::size_t Parts, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Rule>
+void split_by(ViewMut<T, Brand, Extent> const&,
+              Rule const&) = delete("a const ViewMut writes nothing, so it gives no writer of a part");
 template <std::size_t Offset, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 void split_at(ViewMut<T, Brand, Extent>&) = delete("a split takes the ViewMut by move: pass std::move(view)");
 template <std::size_t Offset, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>

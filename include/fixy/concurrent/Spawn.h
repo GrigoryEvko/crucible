@@ -165,8 +165,10 @@
 //     process.
 //
 //     The runner then cuts the slots and each cut output at the grains of the
-//     ranges with split_at, keeps the parts in its frame, and lends the parts
-//     of range r to the body of range r alone.  The body gets a GrainRange,
+//     ranges with split_by of foundation/core/Region.h, which clamps each
+//     cut, so the cut has no check.  It keeps the parts in its frame, and
+//     lends the parts of range r to the body of range r alone.  The body gets
+//     a GrainRange,
 //     which only the runner mints with no check (GrainRangeKeyDoor), and the
 //     part of each cut output of a Run plan beside it.  The slots and the
 //     cut outputs are ViewMuts, each the one writer of its run, so they share
@@ -1195,18 +1197,19 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         return ::fixy::OwnedRegion<T, Whole, Brand>::recombine(std::move(parts.witness), std::move(parts.shards));
     }
 
-    // The part of one range of an output: a ViewMut of a dynamic extent, at
-    // the position Range of the parts of the ranges.
-    template <class Part, std::size_t Range>
-    using part_at_ = Part;
-
-    // The rest of an output that a cut has not given to a range yet, the
-    // position of its first unit in the output, and the count of the grains.
-    template <class U, class Brand>
-    struct cut_cursor_ {
-        ::foundation::core::ViewMut<U, Brand> rest;
-        std::size_t begin = 0;
+    // The rule of the cuts of the ranges of a loop over grains grains, with
+    // Scale units in each grain (CutRule of foundation/core/Region.h): the cut
+    // of the range r is the first unit of its first grain,
+    // shard_start(grains, Ranges, r) * Scale.  split_by clamps the cut of the
+    // last grain to the units of an output, so the last part ends at the last
+    // unit.
+    template <std::size_t Ranges, std::size_t Scale>
+    struct range_cut_ {
         std::size_t grains = 0;
+
+        [[nodiscard]] constexpr std::size_t operator()(::foundation::core::Index<Ranges> range) const noexcept {
+            return ::fixy::detail::shard_start(grains, Ranges, range.raw()) * Scale;
+        }
     };
 
     // The state of a grain loop: the run, the count of its grains, the parts
@@ -1313,47 +1316,24 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         }
     }
 
-    // The part of the range Range of the rest of a cut: the units of the rest
-    // up to the end of the grains of the range, with Scale units in each grain,
-    // and the last part ends at the units of the output.  The cursor keeps the
-    // units after the part.  The check of the call puts each cut inside the
-    // output.  Complexity: O(1).
-    template <std::size_t Ranges, std::size_t Scale, std::size_t Range, class U, class Brand>
-    [[nodiscard]] static ::foundation::core::ViewMut<U, Brand> cut_next_(cut_cursor_<U, Brand>& cursor) noexcept {
-        std::size_t const units = cursor.begin + cursor.rest.size();
-        std::size_t const limit = ::fixy::detail::shard_start(cursor.grains, Ranges, Range + 1) * Scale;
-        std::size_t const end = limit < units ? limit : units;
-        auto [own, next] = ::foundation::core::split_at(std::move(cursor.rest), end - cursor.begin)
-                               .expect("the cut of a range lies inside the units that are left");
-        cursor.rest = std::move(next);
-        cursor.begin = end;
-        return std::move(own);
+    // Cuts whole at the grains of the ranges, with Scale units in each grain:
+    // part r holds the units of the grains [shard_start(grains, Ranges, r),
+    // shard_start(grains, Ranges, r + 1)), and the last part ends at the last
+    // unit.  split_by clamps each cut, so the parts cover whole with no gap
+    // and no overlap, and the cut has no check.  Complexity: O(Ranges).
+    template <std::size_t Ranges, std::size_t Scale, class Out>
+    [[nodiscard]] static ::foundation::core::SplitParts<cut_part_t<Out>, Ranges>
+    cut_by_ranges_(Out&& whole, std::size_t grains) noexcept {
+        return ::foundation::core::split_by<Ranges>(static_cast<Out&&>(whole), range_cut_<Ranges, Scale>{grains});
     }
-
-    // Cuts whole at the grains of the ranges: part r holds the units of the
-    // grains [shard_start(grains, Ranges, r), shard_start(grains, Ranges,
-    // r + 1)).  A braced list runs its parts in order, so each part starts at
-    // the end of the part before it.  Complexity: O(Ranges).
-    template <std::size_t Ranges, std::size_t Scale, class U, class Brand, std::size_t Extent, std::size_t... Rs>
-    [[nodiscard]] static ::foundation::core::Record<part_at_<::foundation::core::ViewMut<U, Brand>, Rs>...>
-    cut_at_grains_(::foundation::core::ViewMut<U, Brand, Extent>&& whole, std::size_t grains,
-                   std::index_sequence<Rs...> /*ranges*/) noexcept {
-        cut_cursor_<U, Brand> cursor{::foundation::core::ViewMut<U, Brand>{std::move(whole)}, 0, grains};
-        return ::foundation::core::Record<part_at_<::foundation::core::ViewMut<U, Brand>, Rs>...>{
-            cut_next_<Ranges, Scale, Rs>(cursor)...};
-    }
-
-    // The parts of the ranges of one output.
-    template <class Part, std::size_t... Rs>
-    using range_parts_ = ::foundation::core::Record<part_at_<Part, Rs>...>;
 
     // The parts of each cut output, at the grains of Grain units.
-    template <std::size_t Ranges, std::size_t Grain, class... Outs, std::size_t... Os, std::size_t... Rs>
-    [[nodiscard]] static ::foundation::core::Record<range_parts_<cut_part_t<Outs>, Rs...>...>
+    template <std::size_t Ranges, std::size_t Grain, class... Outs, std::size_t... Os>
+    [[nodiscard]] static ::foundation::core::Record<::foundation::core::SplitParts<cut_part_t<Outs>, Ranges>...>
     cut_outputs_([[maybe_unused]] ::foundation::core::Record<Outs...>&& outs, [[maybe_unused]] std::size_t grains,
-                 std::index_sequence<Os...> /*outputs*/, [[maybe_unused]] std::index_sequence<Rs...> ranges) noexcept {
-        return ::foundation::core::Record<range_parts_<cut_part_t<Outs>, Rs...>...>{
-            cut_at_grains_<Ranges, Grain>(std::move(outs.at(::foundation::core::index<Os>())), grains, ranges)...};
+                 std::index_sequence<Os...> /*outputs*/) noexcept {
+        return ::foundation::core::Record<::foundation::core::SplitParts<cut_part_t<Outs>, Ranges>...>{
+            cut_by_ranges_<Ranges, Grain>(std::move(outs.at(::foundation::core::index<Os>())), grains)...};
     }
 
     // The range Range of a grain loop (design note 7): the body gets the range
@@ -1420,9 +1400,9 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         }
         check_run_apart_<Inputs>(run, slots, outputs.outs_, std::index_sequence_for<Outs...>{});
         std::size_t const grains = plan.grain_count();
-        auto slot_parts = cut_at_grains_<Ranges, 1>(std::move(slots), grains, std::make_index_sequence<Ranges>{});
-        auto out_parts = cut_outputs_<Ranges, Grain>(
-            std::move(outputs.outs_), grains, std::index_sequence_for<Outs...>{}, std::make_index_sequence<Ranges>{});
+        auto slot_parts = cut_by_ranges_<Ranges, 1>(std::move(slots), grains);
+        auto out_parts =
+            cut_outputs_<Ranges, Grain>(std::move(outputs.outs_), grains, std::index_sequence_for<Outs...>{});
         using Loop = grain_loop_<Inputs, Grain, Ranges, T, decltype(slot_parts), decltype(out_parts), Body>;
         using Outputs = std::index_sequence_for<Outs...>;
         Loop const loop{run, grains, &slot_parts, &out_parts, &body};
