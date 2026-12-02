@@ -1,6 +1,7 @@
 # The classes of finding of violations.cpp, and the uses that the plugin must
 # not report: a fundamental type through a typedef, an admitted name, base code
-# and a default argument that the base spells.  The dependent member on line
+# and a default argument that the base spells.  A string_view of a std::string
+# parameter by a const reference is a missing-mark of lifetime-twin.  The dependent member on line
 # 80 is a finding at the member, from its instantiation on line 83.  Each stage
 # of the unit gives the same findings.  The entity of an object
 # holds no printed type: a library class, the name of a raw declaration, or
@@ -39,6 +40,7 @@ finding report quarantine std-entity violations.cpp:80:22 | std::vector::size
 finding report quarantine std-entity violations.cpp:83:13 | std::size_t
 finding report quarantine std-object violations.cpp:89:18 | std::basic_string_view
 finding report quarantine std-object violations.cpp:89:45 | std::basic_string
+finding report lifetime-twin missing-mark violations.cpp:89:45 | probe::view_of() parameter 1
 finding report quarantine std-object violations.cpp:95:43 | std::atomic
 finding report quarantine std-entity violations.cpp:95:73 | std::__atomic_base::load
 finding report quarantine std-entity violations.cpp:100:13 | std::size_t

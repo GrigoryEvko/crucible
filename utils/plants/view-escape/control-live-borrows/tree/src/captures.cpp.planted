@@ -1,0 +1,35 @@
+// A closure that captures the lease of the producer root by reference gives the
+// claim of a drain.  The claim names the channel through its Ref and no part of
+// the lease, so the deposit of the lease ends no borrow of the claim.
+#include <fixy/concurrent/PermissionedChannel.h>
+#include <foundation/Linear.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/permissions/Permission.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace c = ::fixy::concurrent;
+namespace perm = ::foundation::permissions;
+
+struct MetaTag {};
+
+[[nodiscard]] auto meta_root() noexcept {
+    return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, MetaTag>>();
+}
+
+using Merge = c::channel_t<int, 8, decltype(meta_root())>;
+
+void drain_after_the_deposit() noexcept {
+    auto tokens = perm::mint_permission_split<Merge::producer_tag, Merge::consumer_tag>(meta_root());
+    Merge merge{std::move(tokens.at(::foundation::core::index<0>()))};
+    ::foundation::linear::drop(std::move(tokens.at(::foundation::core::index<1>())));
+    auto root = merge.try_withdraw_producer_root(::foundation::effects::testing::test().nondet)
+                    .expect("the root comes out");
+    auto claim = [&merge, &root]() noexcept { return merge.claim_drain(root); }();
+    merge.deposit_producer_root(std::move(root));
+    claim.drain([](int /*item*/) noexcept {});
+}
+
+}  // namespace planted

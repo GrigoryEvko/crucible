@@ -1,0 +1,71 @@
+// A borrow of an object of the caller that a carrier holds.  No return names an
+// object that ends with the frame: a View of a parameter read through a local
+// reference, a copy of it read through a local reference, a name of a binding of
+// a Record of it, a named holder and a named Option of a holder of it, a copy of
+// a part of a parameter through a local reference that a door gives, and the View
+// that a local holder of it keeps.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Ints = fc::View<int const>;
+
+struct Holder {
+    Ints ints;
+    explicit Holder(Ints given) noexcept : ints{given} {}
+    Holder(Holder&&) noexcept = default;
+    Holder(Holder const&) = delete;
+    ~Holder() {}
+};
+
+struct Carrier {
+    Ints ints;
+};
+
+struct Parts {
+    Carrier carrier_{};
+    [[nodiscard]] Carrier& carrier() noexcept { return carrier_; }
+};
+
+Ints through_a_reference(Ints const& given) {
+    Ints const& alias = given;
+    return alias;
+}
+
+Ints through_a_copy(Ints const& given) {
+    Ints copy = given;
+    Ints& alias = copy;
+    return alias;
+}
+
+Ints binding(Ints const& given) {
+    auto [view] = fc::Record<Ints>{given};
+    return view;
+}
+
+Holder named_holder(Ints const& given) {
+    Holder holder{given};
+    return holder;
+}
+
+fc::Option<Holder> named_option(Ints const& given) {
+    auto option = fc::Option<Holder>::some(Holder{given});
+    return option;
+}
+
+Carrier copy_through_a_part(Parts& given) {
+    auto& carrier = given.carrier();
+    return carrier;
+}
+
+Ints view_that_a_holder_keeps(Ints const& given) {
+    Carrier holder{given};
+    return holder.ints;
+}
+
+}  // namespace planted

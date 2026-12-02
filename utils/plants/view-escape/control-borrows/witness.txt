@@ -3,7 +3,9 @@
 # parameter by value holds, a window of a View, an erased Ref of a parameter by
 # reference, a value that a local list holds, and a local list by value.  The unit names
 # has a local reference to an object that stays, and a local reference whose value stays
-# in the function.
+# in the function.  The unit carriers gives back a borrow of an object of the caller
+# through a carrier: a local reference, a copy, a binding of a Record, a named
+# holder, a named Option of a holder and a copy of a part through a door.
 
 compile borrows src/borrows.cpp
 flag borrows -freflection
@@ -12,3 +14,7 @@ exit borrows pass
 compile names src/names.cpp
 flag names -freflection
 exit names pass
+
+compile carriers src/carriers.cpp
+flag carriers -freflection
+exit carriers pass

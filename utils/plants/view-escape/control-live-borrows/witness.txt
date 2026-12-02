@@ -60,7 +60,9 @@
 # part lives while the borrow of the member is in use.  In the unit
 # named_part_moves std::move of the reference that std::get gives names the part:
 # the new owner lives on, and a move of a part of a different pair leaves the
-# borrow alone.
+# borrow alone.  In the unit captures a closure that captures the lease of a
+# producer root by reference gives the claim of a drain, which names the channel
+# and no part of the lease, so the deposit of the lease ends no borrow of the claim.
 
 compile live src/live.cpp
 flag live -freflection
@@ -153,3 +155,7 @@ exit door_moves pass
 compile named_part_moves src/named_part_moves.cpp
 flag named_part_moves -freflection
 exit named_part_moves pass
+
+compile captures src/captures.cpp
+flag captures -freflection
+exit captures pass

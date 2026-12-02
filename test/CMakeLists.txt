@@ -4961,7 +4961,8 @@ crucible_neg_compile_test(neg_pool_allocator_mint_initialized_view_cross_carrier
   "from expression of type .fixy::ScopedView<crucible::PoolAllocator, crucible::pool_state::Initialized>.")
 crucible_neg_compile_test(neg_pool_allocator_mint_initialized_view_in_field
   "static assertion failed: Type contains a fixy::ScopedView<> in some field"
-  "! fixy::contains_scoped_view<OffendingPoolContainer>\\(\\). evaluates to false")
+  "! fixy::contains_scoped_view<OffendingPoolContainer>\\(\\). evaluates to false"
+  "neg_pool_allocator_mint_initialized_view_in_field\\.cpp:34:[0-9]+: error: this function gives back a borrow of the local pool")
 # The roster test of the product borrows stops at a planted class that holds a
 # View with no row, and at a planted class that the unit cannot read.  The
 # fixture includes the test, so it needs the list of the product headers.

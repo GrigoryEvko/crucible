@@ -1,0 +1,98 @@
+// A borrow of a local that a carrier holds.  Each return is a finding: a name of
+// a structured binding of a Record of a View, a View read through a local
+// reference, a View read through a reference that a door of a part of a Record
+// gives, a named holder that a constructor builds, a named Option of a holder with
+// an end, a Ref of a local class that holds a borrow, a Ref of a local View, a
+// Ref of a part of a local through a local reference that a door gives, and a
+// View of the elements of a local owner whose elements hold a View.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Ints = fc::View<int const>;
+
+struct Holder {
+    Ints ints;
+    explicit Holder(Ints given) noexcept : ints{given} {}
+    Holder(Holder&&) noexcept = default;
+    Holder(Holder const&) = delete;
+    ~Holder() {}
+};
+
+struct Carrier {
+    Ints ints;
+};
+
+struct Parts {
+    Carrier carrier_{};
+    [[nodiscard]] Carrier& carrier() noexcept { return carrier_; }
+};
+
+Ints binding() {
+    fc::FixedArray<int, 4> const array{};
+    auto [view] = fc::Record<Ints>{array.view()};
+    return view;
+}
+
+Ints through_a_reference() {
+    fc::FixedArray<int, 4> const array{};
+    Ints view = array.view();
+    Ints& alias = view;
+    return alias;
+}
+
+Ints through_a_part() {
+    fc::FixedArray<int, 4> const array{};
+    fc::Record<Ints> record{array.view()};
+    Ints& part = record.at(fc::index<0>());
+    return part;
+}
+
+Holder named_holder() {
+    fc::FixedArray<int, 4> const array{};
+    Holder holder{array.view()};
+    return holder;
+}
+
+fc::Option<Holder> named_option() {
+    fc::FixedArray<int, 4> const array{};
+    auto option = fc::Option<Holder>::some(Holder{array.view()});
+    return option;
+}
+
+auto ref_of_a_carrier() {
+    Carrier local{};
+    return fc::to(local);
+}
+
+auto ref_of_a_view() {
+    fc::FixedArray<int, 4> const array{};
+    Ints view = array.view();
+    return fc::to(view);
+}
+
+auto ref_through_a_part() {
+    Parts parts{};
+    auto& carrier = parts.carrier();
+    return fc::to(carrier);
+}
+
+class Elements {
+public:
+    [[nodiscard]] fc::View<Carrier const> carriers() const noexcept { return carriers_.view(); }
+
+private:
+    fc::FixedArray<Carrier, 2> carriers_{};
+};
+
+auto view_of_the_elements() {
+    Elements elements{};
+    return elements.carriers();
+}
+
+}  // namespace planted

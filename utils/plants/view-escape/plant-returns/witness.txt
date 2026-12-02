@@ -15,7 +15,13 @@
 # pointer (26).  A door gives a class with one View (48) and a class with an
 # array of Views (54) of a local array.  The walk of the borrowed parameters
 # reads the same targets, so each door is a missing-mark of the rule
-# lifetime-twin.
+# lifetime-twin.  The unit carriers gives back a borrow of a local through a
+# carrier: a name of a binding of a Record of a View (39), a View read through a
+# local reference (46) and through a door of a part (53), a named holder that a
+# constructor builds (59), a named Option of a holder with an end (65), a Ref of a
+# local that holds a View (70), a Ref of a local View (76), a Ref of a part of a
+# local through a local reference (82), and a View of the elements of a local
+# owner whose elements hold a View (95).
 
 compile returns src/returns.cpp
 flag returns -freflection
@@ -80,3 +86,25 @@ error bases include/foundation/PlantedReturns.h:19 | this function gives back a 
 error bases include/foundation/PlantedReturns.h:26 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error bases include/foundation/PlantedReturns.h:48 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error bases include/foundation/PlantedReturns.h:54 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+
+compile carriers src/carriers.cpp
+flag carriers -freflection
+exit carriers fail
+finding carriers view-escape escaped-borrow src/carriers.cpp:39:12 | borrow of the local array
+finding carriers view-escape escaped-borrow src/carriers.cpp:46:12 | borrow of the local array
+finding carriers view-escape escaped-borrow src/carriers.cpp:53:12 | borrow of the local array
+finding carriers view-escape escaped-borrow src/carriers.cpp:59:12 | borrow of the local array
+finding carriers view-escape escaped-borrow src/carriers.cpp:65:12 | borrow of the local array
+finding carriers view-escape escaped-borrow src/carriers.cpp:70:24 | borrow of the local local
+finding carriers view-escape escaped-borrow src/carriers.cpp:76:23 | borrow of the local view
+finding carriers view-escape escaped-borrow src/carriers.cpp:82:26 | borrow of the local parts
+finding carriers view-escape escaped-borrow src/carriers.cpp:95:30 | borrow of the local elements
+error carriers src/carriers.cpp:39 | this function gives back a borrow of the local array, and that object ends with the frame of the function
+error carriers src/carriers.cpp:46 | this function gives back a borrow of the local array, and that object ends with the frame of the function
+error carriers src/carriers.cpp:53 | this function gives back a borrow of the local array, and that object ends with the frame of the function
+error carriers src/carriers.cpp:59 | this function gives back a borrow of the local array, and that object ends with the frame of the function
+error carriers src/carriers.cpp:65 | this function gives back a borrow of the local array, and that object ends with the frame of the function
+error carriers src/carriers.cpp:70 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error carriers src/carriers.cpp:76 | this function gives back a borrow of the local view, and that object ends with the frame of the function
+error carriers src/carriers.cpp:82 | this function gives back a borrow of the local parts, and that object ends with the frame of the function
+error carriers src/carriers.cpp:95 | this function gives back a borrow of the local elements, and that object ends with the frame of the function

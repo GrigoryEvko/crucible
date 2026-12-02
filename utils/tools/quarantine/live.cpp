@@ -1811,6 +1811,26 @@ private:
         }
         for (int source : loans_at(argument)) {
             Loan derived = loans_[source];
+            // A closure that captures an object by reference lends the result
+            // that object only on the route of the result into the object.  A
+            // result that reaches only through the pointers of the captured
+            // object, as a set of tokens of a channel that a lease names,
+            // holds the loans of that object and no loan of it.
+            if (!is_into && derived.source == LoanSource::capture && derived.place != kNoPlace) {
+                tree const captured = places_.type(derived.place);
+                Reach const inner = captured != NULL_TREE && !is_indirect_type(captured)
+                                      ? borrow_route(result, captured).reach
+                                      : Reach::into;
+                if (inner == Reach::through) {
+                    for (int held : loans_of_place(derived.place)) {
+                        add_index(found, add_derived_loan(loans_[held], held));
+                    }
+                    continue;
+                }
+                if (inner == Reach::none) {
+                    continue;
+                }
+            }
             if (is_into) {
                 add_types(derived.route, copy.route);
                 derived.is_erased = copy.is_erased;
