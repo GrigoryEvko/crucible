@@ -1,5 +1,6 @@
 // Tests of foundation/core/Scan.h: the sum scans against a naive fold of the
-// blocks of the stated order, the scan in place, the split into grains for
+// blocks of the stated order, the scan in place and its door against the scan
+// of two runs, the split into grains for
 // 1, 2, 4, 8 and 64 shards in drawn orders, the error bound, and the plan of
 // larger scans.
 
@@ -53,10 +54,13 @@ using ::foundation::core::View;
     return ::fixy::bit_cast<std::uint32_t>(left) == ::fixy::bit_cast<std::uint32_t>(right);
 }
 
-[[nodiscard]] bool same_runs(View<float const> left, View<float const> right) noexcept {
+// True when the two runs of floats or of doubles hold one count and the same
+// bits at each position.
+template <class T>
+[[nodiscard]] bool same_runs(View<T const> left, View<T const> right) noexcept {
     if (left.size() != right.size()) return false;
     for (auto const [first, second] : left.walk().try_zip(right.walk()).expect("the two runs have one count")) {
-        if (!same_bits(*first, *second)) return false;
+        if (::crucible::test::float_bits(*first) != ::crucible::test::float_bits(*second)) return false;
     }
     return true;
 }
@@ -308,6 +312,67 @@ void test_scan_in_place_and_under_append() {
                                           View<float const>{out.view()}.window(0, 1777).expect("the part fits")));
 }
 
+// True when the exclusive sum scan of part in place gives the bits of
+// scan_exclusive_sums of part into a second run, and of scan_exclusive_sums
+// with the View of the run of its output as its input.
+template <class T>
+[[nodiscard]] bool is_in_place_scan_of_two_runs(View<T const> const part) noexcept {
+    std::size_t const count = part.size();
+    HeapArray<T> two_runs = ::foundation::core::mint_heap_array(test_alloc(), count, T{});
+    bool const is_scanned = scan_into(two_runs, count, [&part](auto out) noexcept {
+        return ::foundation::core::scan_exclusive_sums(part, std::move(out));
+    });
+    auto [is_aliased_scanned, aliased] = ::foundation::core::with_mut(
+        ::foundation::core::mint_heap_array_copy<T>(test_alloc(), part), [](auto whole) noexcept {
+            View<T const> const in{whole.view()};
+            return ::foundation::core::scan_exclusive_sums(in, std::move(whole)).is_ok();
+        });
+    HeapArray<T> const in_place = ::foundation::core::with_mut(
+        ::foundation::core::mint_heap_array_copy<T>(test_alloc(), part),
+        [](auto whole) noexcept { ::foundation::core::scan_exclusive_sums_in_place(std::move(whole)); });
+    View<T const> const got{in_place.view()};
+    return is_scanned && is_aliased_scanned && same_runs(got, View<T const>{two_runs.view()})
+        && same_runs(got, View<T const>{aliased.view()});
+}
+
+// The exclusive sum scan in place gives the bits of the scan of two runs: for
+// the counts to 3, around a vector of 8 and of 16 lanes, around a block of 64
+// elements and around a grain of the parallel forms, on drawn floats with the
+// special values, on the same values as doubles, and on runs of zeros of each
+// sign.
+void test_exclusive_scan_in_place_gives_the_bits_of_two_runs() {
+    constexpr std::size_t kParallelGrain = std::size_t{1} << 14;
+    HeapArray<float> run = draw_floats(kParallelGrain + 1, 0x5CA4000Bu);
+    run = ::foundation::core::with_mut(std::move(run),
+                                       [](auto cells) noexcept { ::crucible::test::put_specials(cells, 0x5CA4000Cu); });
+    View<float const> const all{run.view()};
+    HeapArray<double> const wide = ::foundation::core::mint_heap_array_with<double>(
+        test_alloc(), all.size(), [all](std::size_t position) noexcept {
+            return static_cast<double>(*all.get(position).expect("the position is in the run"));
+        });
+    View<double const> const wide_all{wide.view()};
+    auto const check_count = [all, wide_all](std::size_t count) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, is_in_place_scan_of_two_runs(all.window(0, count).expect("the part fits")));
+        CRUCIBLE_TEST_ASSERT(kTest, is_in_place_scan_of_two_runs(wide_all.window(0, count).expect("the part fits")));
+    };
+    ::fixy::FixedArray<std::size_t, 17> const counts{0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100};
+    ::fixy::FixedArray<std::size_t, 3> const grain_counts{kParallelGrain - 1, kParallelGrain, kParallelGrain + 1};
+    for (std::size_t const count : counts) {
+        check_count(count);
+    }
+    for (std::size_t const count : grain_counts) {
+        check_count(count);
+    }
+    ::fixy::FixedArray<ZeroRun, 4> const kinds{ZeroRun::Positive, ZeroRun::Negative, ZeroRun::Alternating,
+                                               ZeroRun::Cancelling};
+    for (ZeroRun const kind : kinds) {
+        for (std::size_t const count : ::fixy::FixedArray<std::size_t, 6>{0, 1, 2, 17, 1024, 1025}) {
+            HeapArray<float> const zeros_of_kind = zero_run(kind, count, 0x5CA4000Du + count);
+            CRUCIBLE_TEST_ASSERT(kTest, is_in_place_scan_of_two_runs(View<float const>{zeros_of_kind.view()}));
+        }
+    }
+}
+
 [[nodiscard]] HeapArray<std::size_t> draw_order(std::size_t count, ::crucible::test::PhiloxStream& stream) noexcept {
     HeapArray<std::size_t> order = ::foundation::core::mint_heap_array(test_alloc(), count, std::size_t{0});
     order = ::foundation::core::with_mut(std::move(order), [&stream, count](auto slots) noexcept {
@@ -360,8 +425,7 @@ template <std::size_t Grain>
         });
     }
     carries = ::foundation::core::with_mut(std::move(carries), [](auto whole) noexcept {
-        View<float const> const in{whole.view()};
-        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::scan_exclusive_sums(in, std::move(whole)).is_ok());
+        ::foundation::core::scan_exclusive_sums_in_place(std::move(whole));
     });
     HeapArray<float> out = zeros(run.size());
     HeapArray<std::size_t> const shard_order = draw_order(shards, stream);
@@ -731,6 +795,7 @@ int main() {
     test_sum_scan_lanes_agree_with_the_recursion();
     test_sum_scan_lanes_keep_the_sign_of_zero();
     test_scan_in_place_and_under_append();
+    test_exclusive_scan_in_place_gives_the_bits_of_two_runs();
     test_grains_give_the_bits_of_the_scan();
     test_scan_error_stays_inside_the_bound();
     test_large_plans_agree_with_the_scans();

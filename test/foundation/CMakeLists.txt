@@ -6856,6 +6856,14 @@ foundation_neg_compile_test(neg_core_scan_grain_range_named_output
 foundation_neg_compile_test(neg_core_scan_grain_range_plain_carries
   "no matching function for call to .mint_scan_grain_range<2>\\("
   "is not derived from .foundation::core::Side<foundation::core::side::Carries, foundation::core::View<const T> >.")
+# The scan in place takes the ViewMut by move, so the scan is the one writer of
+# the run.  A named ViewMut and a const one do not compile.
+foundation_neg_compile_test(neg_core_scan_in_place_named_run
+  "use of deleted function .void foundation::core::(target_[a-z0-9]+::)?scan_exclusive_sums_in_place\\(foundation::core::ViewMut<T, Brand, Extent>&\\)"
+  "the scan in place takes the one writer of the run by move: pass std::move\\(run\\)")
+foundation_neg_compile_test(neg_core_scan_in_place_const_run
+  "use of deleted function .void foundation::core::(target_[a-z0-9]+::)?scan_exclusive_sums_in_place\\(const foundation::core::ViewMut<T, Brand, Extent>&\\)"
+  "a const ViewMut writes nothing, so it gives no writer to the scan in place")
 foundation_neg_compile_test(neg_core_strided_split_named
   "use of deleted function .void foundation::core::split_at\\(StridedViewMut<T, Rank, Brand>&,"
   "a split takes the StridedViewMut by move: pass std::move\\(view\\)")

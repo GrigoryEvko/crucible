@@ -77,6 +77,7 @@ using ::foundation::core::scan_exclusive_grains;
 using ::foundation::core::scan_exclusive_sum_grains;
 using ::foundation::core::scan_exclusive_sums;
 using ::foundation::core::scan_exclusive_sums_in_lanes;
+using ::foundation::core::scan_exclusive_sums_in_place;
 using ::foundation::core::scan_inclusive;
 using ::foundation::core::scan_inclusive_grains;
 using ::foundation::core::scan_inclusive_sum_grains;

@@ -337,12 +337,9 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
         return TreeScanParts<T, Whole, Brand>{std::move(summed_result).map_err(detail::scan_error_of_),
                                               std::move(summed)};
     }
-    // The exclusive scan of the slots in place: the input is the run of the
-    // output, which each scan permits.
+    // The exclusive scan of the slots in place, which gives no error.
     auto scanned = ::fixy::with_mut(std::move(summed), [](auto slots) noexcept {
-        ::foundation::core::View<T const> const sums{slots.view()};
-        static_cast<void>(::foundation::core::scan_exclusive_sums(sums, std::move(slots))
-                              .expect("the slots are the input of their own scan"));
+        ::foundation::core::scan_exclusive_sums_in_place(std::move(slots));
     });
     // The scan of each grain with its carry: the loop reads the slots as the
     // carries and cuts out at the grains of the ranges.

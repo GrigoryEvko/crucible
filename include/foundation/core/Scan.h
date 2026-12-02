@@ -12,6 +12,8 @@
 //                                            the forms _in_lanes<L> for a test
 //                                            of the rule that the lanes change
 //                                            no bit
+//   scan_exclusive_sums_in_place(run)        the exclusive sum scan of one run
+//                                            into itself, with no error
 //   scan_inclusive_grains(range, combine), scan_exclusive_grains(...),
 //   scan_inclusive_sum_grains(range), scan_exclusive_sum_grains(range)
 //                                            the scan of a range of grains of
@@ -113,7 +115,9 @@
 //   out, and an in that shares some other elements with out gives
 //   PartialOverlap.  An in at a shift before out would name the elements that
 //   the scan writes before it reads them.  The check is one compare of the
-//   counts and one of the bytes for each call.
+//   counts and one of the bytes for each call.  scan_exclusive_sums_in_place
+//   takes one run, which is its input and its output, so it has no check and
+//   no Result.
 //
 // Target
 //   The sum scans and their grain forms read the vector width of the target.
@@ -459,6 +463,34 @@ template <class T, class Brand, std::size_t Extent>
 [[nodiscard]] Result<Unit, ScanError> scan_exclusive_sums(View<T const> in, ViewMut<T, Brand, Extent> out) noexcept {
     return scan_exclusive_sums_in_lanes<simd::native_lanes<T>>(in, std::move(out));
 }
+
+// The exclusive sum scan of run into itself: run[k] takes the sum of the
+// elements before k by the order, and run[0] takes +0.  The bits are the bits
+// of scan_exclusive_sums with the View of the run as its input, the input that
+// each scan permits.  The run is the input and the output, so the counts agree
+// and no other run can overlap it: the door checks nothing and gives no error.
+// It takes the one writer of the run by move.  Complexity: O(n), as
+// scan_exclusive_sums.
+template <class T, class Brand, std::size_t Extent>
+    requires TreeSumElement<T>
+void scan_exclusive_sums_in_place(ViewMut<T, Brand, Extent>&& run) noexcept {
+    View<T> const values{detail::take_run_(run)};
+    T* const first = first_of_(detail::BaseLayerRead{}, values);
+    detail::sum_scan_lanes_<ScanKind::Exclusive, T, simd::native_lanes<T>>(first, first, values.size(),
+                                                                           static_cast<T const*>(nullptr));
+}
+
+// A named ViewMut stays with its holder, so the holder would keep a second
+// writer of the scanned run.  A const ViewMut writes nothing, so it gives the
+// scan no writer.
+template <class T, class Brand, std::size_t Extent>
+    requires TreeSumElement<T>
+void scan_exclusive_sums_in_place(ViewMut<T, Brand, Extent>& run) =
+    delete("the scan in place takes the one writer of the run by move: pass std::move(run)");
+template <class T, class Brand, std::size_t Extent>
+    requires TreeSumElement<T>
+void scan_exclusive_sums_in_place(ViewMut<T, Brand, Extent> const& run) =
+    delete("a const ViewMut writes nothing, so it gives no writer to the scan in place");
 
 }  // namespace CRUCIBLE_SIMD_TARGET
 
