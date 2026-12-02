@@ -253,10 +253,10 @@ inline constexpr std::size_t kTraceScalarBlockBytes = sizeof(int64_t) * decltype
 // The Bytes bytes at the offset Offset of a record.  The bound of the
 // template proves that they lie inside the record.
 template <std::size_t Offset, std::size_t Bytes, std::size_t RecordBytes>
-    requires(Offset <= RecordBytes && Bytes <= RecordBytes - Offset)
+    requires(Bytes > 0 && Offset <= RecordBytes && Bytes <= RecordBytes - Offset)
 [[nodiscard]] inline ::fixy::View<std::byte const, Bytes>
 record_block_(::fixy::View<std::byte const, RecordBytes> record) noexcept {
-    return record.template window<Bytes>(Offset).expect("the bound of the template puts the block inside its record");
+    return record.template window_at<Offset, Bytes>();
 }
 
 // The field of the type Field at the offset Offset of a record.  The copy of
@@ -998,9 +998,7 @@ template <std::size_t Offset, class Field, class Brand, std::size_t RecordBytes>
 inline void write_record_field_(::fixy::ViewMut<std::byte, Brand, RecordBytes>& record, Field const& value) noexcept {
     record = ::fixy::reborrow(std::move(record), [&value](auto lent) noexcept {
         const auto image = ::fixy::bit_cast<::fixy::FixedArray<std::byte, sizeof(Field)>>(value);
-        ::fixy::copy(::fixy::take_window<sizeof(Field)>(std::move(lent), Offset)
-                         .expect("the bound of the template puts the field inside its record"),
-                     image.view());
+        ::fixy::copy(::fixy::take_window_at<Offset, sizeof(Field)>(std::move(lent)), image.view());
     });
 }
 
