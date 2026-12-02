@@ -45,6 +45,11 @@
 //                       result is the count of the list.  try_map_list takes a
 //                       fn that gives a Result, and the first error of fn is
 //                       its result
+//   widen_list<N>(std::move(list))
+//                       each element, in order, into a new list of a capacity
+//                       N at least the capacity of the list, with no Option:
+//                       the count of the list is at most its capacity, so at
+//                       most N.  A smaller N is refused at compile time
 //   std::move(list).expect_empty(why)
 //                       ends an empty list, and ends the process with why
 //                       when the list still holds an element.  A list of a
@@ -312,6 +317,12 @@ template <class T, std::size_t N, ListTryMapFunction<T> Fn>
                                detail::result_error_t<detail::mapped_element_t<Fn, T>>>
 try_map_list(FixedList<T, N>&& list, Fn const& fn) noexcept;
 
+// The widen of a list (the definition below).  FixedList names it as a
+// friend, so this declaration stands before the list.
+template <std::size_t N, class T, std::size_t M>
+    requires(M <= N) && DroppablePayload<T>
+[[nodiscard]] constexpr FixedList<T, N> widen_list(FixedList<T, M>&& list) noexcept;
+
 template <class T, std::size_t N>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && std::is_nothrow_move_constructible_v<T>
 class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
@@ -343,6 +354,10 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     friend constexpr Result<FixedList<detail::result_value_t<detail::mapped_element_t<Fn, Source>>, Count>,
                             detail::result_error_t<detail::mapped_element_t<Fn, Source>>>
     try_map_list(FixedList<Source, Count>&& list, Fn const& fn) noexcept;
+    // The widen starts each element of the list that it gives in its slot.
+    template <std::size_t Capacity, class Element, std::size_t Count>
+        requires(Count <= Capacity) && DroppablePayload<Element>
+    friend constexpr FixedList<Element, Capacity> widen_list(FixedList<Element, Count>&& list) noexcept;
 
     // The View of the elements, which view() of the base gives.  A change of
     // the list ends what it borrows.  The count is at most N, and the first
@@ -990,6 +1005,30 @@ try_map_list(FixedList<T, N>&& list, Fn const& fn) noexcept {
     return static_cast<FixedList<Mapped, N>&&>(mapped);
 }
 
+// Each element of list, in order, into a new list of the capacity N.  The
+// count of list is at most M, and M is at most N, so each element fits, and
+// the door gives the list with no Option and no check.  The list moves into
+// the door, as for map_list, and the door ends it.  Complexity:
+// O(list.size()) moves.
+template <std::size_t N, class T, std::size_t M>
+    requires(M <= N) && DroppablePayload<T>
+constexpr FixedList<T, N> widen_list(FixedList<T, M>&& list) noexcept {
+    FixedList<T, N> widened{};
+    static_cast<FixedList<T, M>&&>(list).drain([&widened](T element) noexcept {
+        widened.start_slot_(widened.size(), static_cast<T&&>(element));
+        ++widened.count_;
+    });
+    return widened;
+}
+
+// A list of a larger capacity can hold more elements than the new list, so a
+// smaller N binds to this overload, and the refusal gives its reason.
+template <std::size_t N, class T, std::size_t M>
+    requires(M > N)
+void widen_list(FixedList<T, M>&& list) =
+    delete("widen_list gives a list of a capacity at least the capacity of the list: a smaller capacity can hold "
+           "fewer elements than the list, so take the elements with drain and refuse each one past the capacity");
+
 // A named list binds to these overloads, so the refusal gives its reason.
 template <class T, std::size_t N, ListMapFunction<T> Fn>
     requires DroppablePayload<T>
@@ -1001,5 +1040,9 @@ template <class T, std::size_t N, ListTryMapFunction<T> Fn>
 void try_map_list(FixedList<T, N> const& list, Fn const& fn) =
     delete("try_map_list takes the list by move, so fn reaches no element of it through a different name: give "
            "std::move(list), or a copy of the list");
+template <std::size_t N, class T, std::size_t M>
+    requires(M <= N) && DroppablePayload<T>
+void widen_list(FixedList<T, M> const& list) =
+    delete("widen_list takes the list by move, as map_list does: give std::move(list), or a copy of the list");
 
 }  // namespace foundation::core

@@ -337,6 +337,7 @@ using ::foundation::core::View;
 using ::foundation::core::ViewMut;
 using ::foundation::core::ViewMutChunks;
 using ::foundation::core::Walk;
+using ::foundation::core::widen_list;
 using ::foundation::core::with_mut;
 using ::foundation::core::write_each;
 using ::foundation::core::WindowPartText;

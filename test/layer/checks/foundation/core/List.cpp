@@ -363,6 +363,25 @@ static_assert(std::is_same_v<decltype(map_list(std::declval<FixedList<int, 4>>()
                                                [](int value) noexcept { return static_cast<long>(value); })),
                              FixedList<long, 4>>);
 
+// widen_list gives the elements of a list, in order, in a list of a capacity
+// at least its own, with no Option, in a constant evaluation too.  The first
+// digit is the count.  The fixtures neg_core_fixed_list_widen_to_smaller and
+// neg_core_fixed_list_widen_of_named_list show the refusals of a smaller
+// capacity and of a named list.
+[[nodiscard]] consteval int widens_each_element() noexcept {
+    FixedList<int, 2> pair{};
+    static_cast<void>(pair.append(4).expect("the list has room"));
+    static_cast<void>(pair.append(7).expect("the list has room"));
+    FixedList<int, 5> const wide = widen_list<5>(std::move(pair));
+    int digits = static_cast<int>(wide.size());
+    for (int const value : wide) {
+        digits = digits * 10 + value;
+    }
+    return digits;
+}
+static_assert(widens_each_element() == 247);
+static_assert(std::is_same_v<decltype(widen_list<8>(std::declval<FixedList<int, 4>>())), FixedList<int, 8>>);
+
 }  // namespace detail::list_checks
 
 }  // namespace foundation::core

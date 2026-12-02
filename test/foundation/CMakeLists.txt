@@ -7030,6 +7030,14 @@ foundation_neg_compile_test(neg_core_fixed_list_map_of_named_list
 foundation_neg_compile_test(neg_core_fixed_list_try_map_without_result
   "no matching function for call to .try_map_list"
   "neg_core_fixed_list_try_map_without_result\\.cpp:10:")
+# widen_list refuses a capacity below the capacity of the list, and it takes
+# the list by move.
+foundation_neg_compile_test(neg_core_fixed_list_widen_to_smaller
+  "use of deleted function .*widen_list"
+  "a smaller capacity can hold fewer elements than the list")
+foundation_neg_compile_test(neg_core_fixed_list_widen_of_named_list
+  "use of deleted function .*widen_list"
+  "widen_list takes the list by move, as map_list does")
 foundation_neg_compile_test(neg_core_fixed_list_update_without_assignment
   "use of deleted function .void foundation::core::FixedList<T, N>::update\\(foundation::core::Index<Count>, Body&&\\) &"
   "update gives the body a copy of the element and assigns the copy back")

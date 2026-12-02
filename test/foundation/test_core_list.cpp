@@ -871,6 +871,36 @@ void test_map_list_and_try_map_list() {
     CRUCIBLE_TEST_ASSERT(kTest, ends == 6);
 }
 
+// widen_list gives the elements of a list, in order, in a list of a capacity
+// that is at least the capacity of the list, with the same count.  A full list
+// widens too, and the new list takes more elements.  The list moves into the
+// door, and each of its elements ends one time, at the end of the new list.
+void test_widen_list() {
+    FixedList<int, 3> full{};
+    for (int value = 1; value <= 3; ++value) {
+        static_cast<void>(full.append(value).expect("the list has room"));
+    }
+    FixedList<int, 6> wide = ::fixy::widen_list<6>(std::move(full));
+    CRUCIBLE_TEST_ASSERT(kTest, wide.size() == 3 && digits_of(wide) == 123);
+    static_cast<void>(wide.append(4).expect("the wide list has room"));
+    CRUCIBLE_TEST_ASSERT(kTest, digits_of(wide) == 1234);
+    FixedList<int, 6> const empty = ::fixy::widen_list<6>(FixedList<int, 6>{});
+    CRUCIBLE_TEST_ASSERT(kTest, empty.size() == 0);
+
+    int ends = 0;
+    {
+        auto const counter = ::foundation::core::to(ends);
+        using Element = Counted<decltype(counter)>;
+        FixedList<Element, 2> list{};
+        for (int turn = 0; turn < 2; ++turn) {
+            static_cast<void>(list.append(Element{counter}).expect("the list has room"));
+        }
+        FixedList<Element, 4> const widened = ::fixy::widen_list<4>(std::move(list));
+        CRUCIBLE_TEST_ASSERT(kTest, widened.size() == 2 && ends == 0);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, ends == 2);
+}
+
 // A list of the first count numbers from 1, for a constant evaluation.
 constexpr FixedList<int, 4> list_of(int count) noexcept {
     FixedList<int, 4> list;
@@ -931,6 +961,7 @@ int main() {
     test_move_to_back_ends_each_element_once();
     test_a_predicate_that_changes_the_list_ends_the_process();
     test_map_list_and_try_map_list();
+    test_widen_list();
     test_view_of_a_static_list_is_constant();
     ::fixy::check::pass(kTest, "test_core_list: all tests passed\n");
     return 0;
