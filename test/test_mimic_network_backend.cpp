@@ -29,11 +29,16 @@ namespace mb = crucible::mimic::_wip::network;
 
 namespace {
 
+// The CogMimic borrows its identity, as mint_cog_mimic does, so the helper
+// refuses a temporary identity.
 template <cog::CogKind Kind>
-crucible::mimic::CogMimic<Kind> mimic_for(cog::CogIdentity const& identity) {
+crucible::mimic::CogMimic<Kind> mimic_for(cog::CogIdentity const& identity CRUCIBLE_LIFETIMEBOUND) {
     return crucible::mimic::mint_cog_mimic<Kind>(::fixy::ColdInitCtx{::foundation::effects::testing::init()}, identity,
                                                  cog::caps_for_t<Kind>{}, cog::OpcodeLatencyTable<Kind>{});
 }
+template <cog::CogKind Kind>
+crucible::mimic::CogMimic<Kind> mimic_for(cog::CogIdentity const&& identity) =
+    delete("the CogMimic borrows its identity, so a temporary dangles at the end of the full expression");
 
 template <cog::CogKind Kind>
 cog::CogIdentity identity_for(cog::Uuid uuid) {

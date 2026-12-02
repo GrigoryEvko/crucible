@@ -6,10 +6,12 @@
 // are not answered entirely by constant folding.
 
 #include <crucible/cog/CogIdentity.h>
+#include <crucible/topology/Discovery.h>
 #include <crucible/topology/TopologyGraph.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/core/Choice.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/reflect/EnumName.h>
 
@@ -23,6 +25,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 }  // namespace
 
 namespace cog = crucible::cog;
+namespace topology = crucible::topology;
 
 // Each enumerator's name comes back through a volatile, so the lookup runs
 // at run time as well as in the constant folder.
@@ -133,68 +136,98 @@ static void test_is_compute_kind_partitioning() {
     ::fixy::check::pass(kTest, "  test_is_compute_kind_partitioning:   PASSED\n");
 }
 
+// The fact of a node of the kind with the uuid.
+[[nodiscard]] static topology::DiscoveryNodeFact node_fact(cog::Uuid uuid, cog::CogKind kind) {
+    return topology::DiscoveryNodeFact{.uuid = uuid, .kind = kind};
+}
+
+// A package names its two GPUs as its children and its two PCIe edges as its
+// neighbors one hardware hop away, and a GPU names the package as its
+// parent.  Each one is a position in a table of the graph of the snapshot.
 static void test_cog_identity_topology_links() {
-    cog::CogIdentity gpu0{};
-    gpu0.uuid = cog::Uuid{1, 0};
-    gpu0.level = cog::CogLevel::L0_Atomic;
-    gpu0.kind = cog::CogKind::Gpu;
+    ::fixy::ColdInitCtx ctx{::foundation::effects::testing::init()};
+    auto snapshot = topology::mint_discovery_snapshot<4, 4>(ctx);
+    static_cast<void>(
+        snapshot.add_node(node_fact(cog::Uuid{0, 1}, cog::CogKind::GpuPackage)).expect("room for the package"));
+    static_cast<void>(snapshot.add_node(node_fact(cog::Uuid{1, 0}, cog::CogKind::Gpu)).expect("room for GPU 0"));
+    static_cast<void>(snapshot.add_node(node_fact(cog::Uuid{2, 0}, cog::CogKind::Gpu)).expect("room for GPU 1"));
+    static_cast<void>(
+        snapshot.add_edge(topology::DiscoveryEdgeFact{.from_node = 0, .to_node = 1, .kind = topology::LinkKind::PciE})
+            .expect("room for edge 0"));
+    static_cast<void>(
+        snapshot.add_edge(topology::DiscoveryEdgeFact{.from_node = 0, .to_node = 2, .kind = topology::LinkKind::PciE})
+            .expect("room for edge 1"));
 
-    cog::CogIdentity gpu1{};
-    gpu1.uuid = cog::Uuid{2, 0};
-    gpu1.level = cog::CogLevel::L0_Atomic;
-    gpu1.kind = cog::CogKind::Gpu;
+    cog::CogIdentity package = *snapshot.nodes().get(0).expect("the snapshot holds the package");
+    package.children = topology::NodeRun{.first = topology::NodeId{1}, .count = topology::RunCount{std::uint32_t{2}}};
+    package.neighbors_l2 =
+        topology::EdgeRun{.first = topology::EdgeId{0}, .count = topology::RunCount{std::uint32_t{2}}};
+    cog::CogIdentity child = *snapshot.nodes().get(1).expect("the snapshot holds GPU 0");
+    child.parent = topology::NodeId{0};
+    bool const is_read = snapshot.with_graph(ctx, [&package, &child](topology::TopologyGraph const& graph) noexcept {
+        // The volatile barrier stops the walk below from being folded out.
+        volatile std::size_t observed_children = graph.nodes_in(package.children).size();
+        CRUCIBLE_TEST_ASSERT(kTest, observed_children == 2);
+        std::size_t walked = 0;
+        for (cog::CogIdentity const& gpu : graph.nodes_in(package.children)) {
+            CRUCIBLE_TEST_ASSERT(kTest, gpu.level == cog::CogLevel::L0_Atomic);
+            CRUCIBLE_TEST_ASSERT(kTest, gpu.kind == cog::CogKind::Gpu);
+            CRUCIBLE_TEST_ASSERT(kTest, !gpu.uuid.is_zero());
+            ++walked;
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, walked == 2);
 
-    const ::foundation::core::FixedArray<cog::CogIdentity, 2> gpu_children{gpu0, gpu1};
+        // The package is a root, and the GPU names the package as its parent.
+        CRUCIBLE_TEST_ASSERT(kTest, package.parent.is_none());
+        topology::NodeRun const parent_run{.first = child.parent, .count = topology::RunCount{std::uint32_t{1}}};
+        ::fixy::View<cog::CogIdentity const> const parent = graph.nodes_in(parent_run);
+        CRUCIBLE_TEST_ASSERT(kTest, parent.size() == 1);
+        CRUCIBLE_TEST_ASSERT(kTest, (*parent.get(0).expect("the run holds the parent")).uuid == package.uuid);
 
-    cog::CogIdentity package{};
-    package.uuid = cog::Uuid{0, 1};
-    package.level = cog::CogLevel::L1_Component;
-    package.kind = cog::CogKind::GpuPackage;
-    package.children = gpu_children.view();
+        // The neighbor runs name the edges of the graph.
+        CRUCIBLE_TEST_ASSERT(kTest, graph.edges_in(package.neighbors_l2).size() == 2);
+        CRUCIBLE_TEST_ASSERT(kTest, graph.edges_in(package.neighbors_l3).size() == 0);
 
-    // The volatile barrier stops the walk below from being folded out.
-    volatile std::size_t observed_children = package.children.size();
-    CRUCIBLE_TEST_ASSERT(kTest, observed_children == 2);
-
-    std::size_t walked = 0;
-    for (cog::CogIdentity const& child : package.children) {
-        CRUCIBLE_TEST_ASSERT(kTest, child.level == cog::CogLevel::L0_Atomic);
-        CRUCIBLE_TEST_ASSERT(kTest, child.kind == cog::CogKind::Gpu);
-        CRUCIBLE_TEST_ASSERT(kTest, !child.uuid.is_zero());
-        ++walked;
-    }
-    CRUCIBLE_TEST_ASSERT(kTest, walked == 2);
-
-    CRUCIBLE_TEST_ASSERT(kTest, package.parent.is_none());
-
-    CRUCIBLE_TEST_ASSERT(kTest, package.neighbors_l2.size() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, package.neighbors_l3.size() == 0);
-
-    // A child names its package as its parent.
-    cog::CogIdentity child = gpu0;
-    child.parent = ::fixy::some(::fixy::Ref<const cog::CogIdentity>{::fixy::erase_brand(::fixy::to(package))});
-    CRUCIBLE_TEST_ASSERT(kTest, child.parent.match(
-                                    [&package](::fixy::Ref<const cog::CogIdentity> parent) noexcept {
-                                        return ::fixy::same_object(parent, ::fixy::to(package));
-                                    },
-                                    []() noexcept { return false; }));
-
-    // The neighbor views hold the edges of the topology graph.
-    const ::foundation::core::FixedArray<crucible::topology::TopologyEdge, 2> edges{};
-    package.neighbors_l2 = edges.view();
-    CRUCIBLE_TEST_ASSERT(kTest, package.neighbors_l2.size() == 2);
-    CRUCIBLE_TEST_ASSERT(kTest, package.neighbors_l3.size() == 0);
-
+        // A run past a table names no element.
+        topology::NodeRun const past_nodes{.first = topology::NodeId{2}, .count = topology::RunCount{std::uint32_t{2}}};
+        topology::EdgeRun const past_edges{.first = topology::EdgeId::none(),
+                                           .count = topology::RunCount{std::uint32_t{1}}};
+        CRUCIBLE_TEST_ASSERT(kTest, graph.nodes_in(past_nodes).size() == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, graph.edges_in(past_edges).size() == 0);
+        return true;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_read);
     ::fixy::check::pass(kTest, "  test_cog_identity_topology_links:    PASSED\n");
 }
 
+// An identity copied out of a snapshot holds no borrow, so it stays whole
+// after the snapshot ends.  The snapshot holds 4 nodes, so its frame fits the
+// fake stack of ASan, which would report a read of the ended frame.
+[[nodiscard, gnu::noinline]] static cog::CogIdentity copy_first_identity(::fixy::ColdInitCtx const& ctx) {
+    auto snapshot = topology::mint_discovery_snapshot<4, 4>(ctx);
+    static_cast<void>(snapshot.add_node(node_fact(cog::Uuid{7, 9}, cog::CogKind::NicPort)).expect("room"));
+    return *snapshot.nodes().get(0).expect("the snapshot holds node 0");
+}
+
+static void test_identity_outlives_its_snapshot() {
+    static_assert(::foundation::core::HoldsNoBorrow<cog::CogIdentity>);
+    ::fixy::ColdInitCtx ctx{::foundation::effects::testing::init()};
+    cog::CogIdentity const kept = copy_first_identity(ctx);
+    CRUCIBLE_TEST_ASSERT(kTest, kept.uuid == (cog::Uuid{7, 9}));
+    CRUCIBLE_TEST_ASSERT(kTest, kept.kind == cog::CogKind::NicPort);
+    CRUCIBLE_TEST_ASSERT(kTest, kept.level == cog::CogLevel::L0_Atomic);
+    CRUCIBLE_TEST_ASSERT(kTest, kept.parent.is_none());
+    ::fixy::check::pass(kTest, "  test_identity_outlives_its_snapshot: PASSED\n");
+}
+
 int main() {
-    ::fixy::report(::fixy::Sink::Out, "test_cog_identity: 5 groups\n");
+    ::fixy::report(::fixy::Sink::Out, "test_cog_identity: 6 groups\n");
     test_names_at_run_time();
     test_uuid_layout();
     test_cog_identity_runtime();
     test_is_compute_kind_partitioning();
     test_cog_identity_topology_links();
-    ::fixy::check::pass(kTest, "test_cog_identity: 5 groups, all passed\n");
+    test_identity_outlives_its_snapshot();
+    ::fixy::check::pass(kTest, "test_cog_identity: 6 groups, all passed\n");
     return 0;
 }

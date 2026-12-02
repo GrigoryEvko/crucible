@@ -345,13 +345,12 @@ template <std::size_t MaxNodes = default_discovery_nodes, std::size_t MaxEdges =
 // one, so a snapshot exists only where an initialisation context exists.
 //
 // The snapshot owns each vendor text: each node fact holds a copy.  The
-// vendor and model views of each identity name the texts of the fact at the
-// same index in this snapshot.  So a snapshot never copies and never moves: a
-// copy or a moved snapshot would hold views into its source.  The mint gives
-// the snapshot as a value that the caller names, and no later move exists.
-// HoldsNoBorrow holds for each vendor text of a fact, and not for a snapshot:
-// an identity holds views by its type, its vendor and model views into the
-// snapshot itself, and its parent, children and neighbor views.
+// identity at a position names no text: a reader reads the texts of the fact
+// at the same position.  So a snapshot holds no borrow.  The snapshot holds
+// each of its tables in place, more than 100 KB for the default shape, so a
+// copy or a move copies each byte, and the snapshot does neither.  The mint
+// gives the snapshot as a value that the caller names, and no later move
+// exists.
 template <std::size_t MaxNodes, std::size_t MaxEdges>
     requires DiscoveryShape<MaxNodes, MaxEdges>
 class DiscoverySnapshot {
@@ -363,13 +362,15 @@ class DiscoverySnapshot {
 
 public:
     DiscoverySnapshot(DiscoverySnapshot const&) =
-        delete("each identity views the texts of the facts of its snapshot, so a copy would view its source");
+        delete("a snapshot holds its tables in place, so a copy copies each byte: pass the snapshot by reference");
     DiscoverySnapshot& operator=(DiscoverySnapshot const&) =
-        delete("each identity views the texts of the facts of its snapshot, so a copy would view its source");
-    DiscoverySnapshot(DiscoverySnapshot&&) =
-        delete("each identity views the texts of the facts of its snapshot, so a moved snapshot would view its source");
-    DiscoverySnapshot& operator=(DiscoverySnapshot&&) =
-        delete("each identity views the texts of the facts of its snapshot, so a moved snapshot would view its source");
+        delete("a snapshot holds its tables in place, so a copy copies each byte: pass the snapshot by reference");
+    DiscoverySnapshot(DiscoverySnapshot&&) = delete(
+        "a snapshot holds its tables in place, so a move copies each byte: keep the snapshot where the mint "
+        "puts it");
+    DiscoverySnapshot& operator=(DiscoverySnapshot&&) = delete(
+        "a snapshot holds its tables in place, so a move copies each byte: keep the snapshot where the mint "
+        "puts it");
 
     // Each count is at most the capacity of its table, so each window fits.
     [[nodiscard]] constexpr ::fixy::View<cog::CogIdentity const> nodes() const noexcept {
@@ -413,8 +414,6 @@ public:
                              .uuid = held.uuid,
                              .level = held.level,
                              .kind = held.kind,
-                             .vendor = vendor_view(held.vendor),
-                             .model = vendor_view(held.model),
                              .firmware_revision = firmware_claim(held),
                              .bios_revision = {},
                          });
@@ -436,8 +435,6 @@ public:
             node.uuid = held.uuid;
             node.level = held.level;
             node.kind = held.kind;
-            node.vendor = vendor_view(held.vendor);
-            node.model = vendor_view(held.model);
             node.firmware_revision = firmware_revision;
         });
         return ::fixy::Unit{};
@@ -508,16 +505,6 @@ private:
     firmware_claim(DiscoveryNodeFact const& fact) noexcept {
         return ::fixy::mint_tagged<::fixy::tags::source::Vendor>(stable_discovery_hash(fact.firmware.value().view()));
     }
-
-    // The view of a vendor text of a fact of this snapshot, for an identity of
-    // this snapshot.  The snapshot never moves, so the view lives as long as
-    // the snapshot.
-    [[nodiscard]] static constexpr cog::VendorClaim<::fixy::TextView> vendor_view(VendorDiscoveryString const& text
-                                                                                  CRUCIBLE_LIFETIMEBOUND) noexcept {
-        return ::fixy::mint_tagged<::fixy::tags::source::Vendor>(text.value().view());
-    }
-    static cog::VendorClaim<::fixy::TextView> vendor_view(VendorDiscoveryString const&& text) =
-        delete("a view of a temporary vendor text dangles at the end of the full expression");
 
     ::fixy::FixedArray<DiscoveryNodeFact, MaxNodes> node_facts_{};
     ::fixy::FixedArray<DiscoveryEdgeFact, MaxEdges> edge_facts_{};

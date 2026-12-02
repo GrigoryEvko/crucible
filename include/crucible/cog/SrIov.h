@@ -169,8 +169,6 @@ using DeclaredSrIovPlan = ::fixy::Tagged<SrIovPlan, declared::SrIov>;
                    ::foundation::reflect::fmix64(physical.uuid.lo ^ 0x56465f434f47ULL ^ index.value())};
     vf.level = CogLevel::L0_Atomic;
     vf.kind = CogKind::NicPort;
-    vf.vendor = physical.vendor;
-    vf.model = physical.model;
     vf.firmware_revision = physical.firmware_revision;
     vf.bios_revision = physical.bios_revision;
     return vf;

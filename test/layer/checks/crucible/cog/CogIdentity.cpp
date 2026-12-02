@@ -2,6 +2,8 @@
 
 #include <crucible/cog/CogIdentity.h>
 
+#include <foundation/core/Choice.h>
+
 namespace crucible::cog {
 
 static_assert(sizeof(Uuid) == 16, "Uuid must stay two 64-bit words with no padding. The serialized "
@@ -11,10 +13,21 @@ static_assert(std::is_standard_layout_v<Uuid>);
 
 static_assert(std::is_trivially_destructible_v<CogIdentity>,
               "CogIdentity owns no resource, so it must stay trivially destructible.");
-// An identity points at its parent and borrows its children and
-// neighbours through spans, so it never travels as raw bytes.
 static_assert(std::is_standard_layout_v<CogIdentity>, "CogIdentity must stay standard-layout, so that offsetof "
                                                       "stays valid on every field.");
+// An identity names its parent, its children and its neighbor edges by
+// positions, so a copy of it outlives each table of its graph.  Many holders,
+// such as the slots of a health scorer, keep a copy past the snapshot that
+// gave it.
+static_assert(::foundation::core::HoldsNoBorrow<CogIdentity>,
+              "CogIdentity holds a borrow, so a copy of it can outlive the owner of the borrow: name a node or an "
+              "edge by its position, and keep each text in the DiscoveryNodeFact that owns it");
+// The IR001 content key of a point-to-point node folds the size of its
+// attributes, which hold an identity, so the size of the identity is a part of
+// the key.  A field that changes the size takes its bytes from pad_tail.
+static_assert(sizeof(CogIdentity) == 128,
+              "CogIdentity must stay 128 bytes, or the IR001 key of each point-to-point node changes: take the "
+              "bytes of a new field from pad_tail");
 
 namespace detail::cog_identity_self_test {
 

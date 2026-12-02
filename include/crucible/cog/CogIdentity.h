@@ -16,10 +16,10 @@
 #include <type_traits>
 #include <utility>
 
-// A CogIdentity holds its neighbor edges as Views of TopologyEdge, which
-// crucible/topology/TopologyEdge.h defines.  So the edge is complete in each
-// unit that holds a CogIdentity, and a walk of the parts of a capture, such
-// as the store check of a frame door, reads it.
+// A CogIdentity names its parent, its children and its neighbor edges by
+// their positions in the tables of a topology graph: NodeId, NodeRun and
+// EdgeRun of crucible/topology/TopologyEdge.h.  A position names no object,
+// so an identity holds no borrow, and a copy of it outlives each table.
 
 namespace crucible::cog {
 
@@ -226,22 +226,25 @@ concept IsComputeKind = cog_family_v<K> == CogFamily::Compute;
 template <typename T>
 using VendorClaim = ::fixy::Tagged<T, ::fixy::tags::source::Vendor>;
 
-// pad holds the six bytes after the kind, so the identity has no padding
+// pad holds the two bytes after the kind, so the identity has no padding
 // byte.  A discovery snapshot holds 64 identities, and with
 // -ftrivial-auto-var-init=zero GCC writes zero to each padding hole of each
 // one in an automatic snapshot, one store for each hole.
 // test/test_topology_discovery.cpp makes sure that the identity has no
 // padding byte.
+//
+// The texts of a discovered Cog, such as its vendor and its model, are in
+// the DiscoveryNodeFact at the same position of its discovery snapshot
+// (crucible/topology/Discovery.h), which owns them.
 struct CogIdentity {
     Uuid uuid;
     CogLevel level = CogLevel::L0_Atomic;
     CogKind kind = CogKind::Gpu;
-    ::fixy::FixedArray<std::uint8_t, 6> pad{};
+    ::fixy::FixedArray<std::uint8_t, 2> pad{};
 
-    // The character storage behind these views lives in the topology
-    // arena, which must outlive this identity.
-    VendorClaim<::fixy::TextView> vendor{};
-    VendorClaim<::fixy::TextView> model{};
+    // The position of the parent in the node table of the graph of this
+    // identity.  None means that this Cog is a root.
+    topology::NodeId parent{};
 
     // Opaque to this file. A vendor encodes a version number, a build
     // number or a hash of the image as it pleases, and the only
@@ -249,19 +252,22 @@ struct CogIdentity {
     VendorClaim<std::uint64_t> firmware_revision{};
     VendorClaim<std::uint64_t> bios_revision{};
 
-    // No parent means this Cog is a root. The topology arena that
-    // owns both the parent and the children guarantees that the graph
-    // has no cycles, that a parent lists exactly the children which
-    // point back at it, and that the storage outlives every identity
-    // referring to it.
-    ::fixy::Option<::fixy::Ref<const CogIdentity>> parent{};
-    ::fixy::View<const CogIdentity> children{};
+    // The positions of the children in the node table of the graph of this
+    // identity.
+    topology::NodeRun children{};
 
-    // Peers one hardware hop away, such as two GPUs on one switch, and
-    // peers one network hop away, such as two NICs behind one
-    // top-of-rack switch.
-    ::fixy::View<const topology::TopologyEdge> neighbors_l2{};
-    ::fixy::View<const topology::TopologyEdge> neighbors_l3{};
+    // The positions in the edge table of the graph of the edges to peers one
+    // hardware hop away, such as two GPUs on one switch, and to peers one
+    // network hop away, such as two NICs behind one top-of-rack switch.
+    topology::EdgeRun neighbors_l2{};
+    topology::EdgeRun neighbors_l3{};
+
+    // pad_tail keeps the identity at 128 bytes.  The IR001 content key of a
+    // point-to-point node folds sizeof(PointToPointAttrs), which holds an
+    // identity (crucible/forge/Ir001/Comm.h).  So a change of this size
+    // changes the key and the attr_words of each such node.  The check file
+    // of this header pins the size.
+    ::fixy::FixedArray<std::uint8_t, 64> pad_tail{};
 };
 
 // The key a compiled-kernel cache looks up. The same physical Cog on

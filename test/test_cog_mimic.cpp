@@ -52,16 +52,24 @@ constexpr cog::CogIdentity identity_of(std::uint64_t low, std::uint64_t firmware
     return identity;
 }
 
+// The CogMimic of each helper borrows its identity, as mint_cog_mimic does, so
+// each helper refuses a temporary identity.
 template <cog::CogKind Kind>
-constexpr mimic::CogMimic<Kind> mint_with_default_caps(cog::CogIdentity const& identity) {
+constexpr mimic::CogMimic<Kind> mint_with_default_caps(cog::CogIdentity const& identity CRUCIBLE_LIFETIMEBOUND) {
     return mimic::mint_cog_mimic<Kind>(init_context(), identity, cog::caps_for_t<Kind>{},
                                        cog::OpcodeLatencyTable<Kind>{});
 }
+template <cog::CogKind Kind>
+mimic::CogMimic<Kind> mint_with_default_caps(cog::CogIdentity const&& identity) =
+    delete("the CogMimic borrows its identity, so a temporary dangles at the end of the full expression");
 
-constexpr mimic::CogMimic<cog::CogKind::Gpu> mint_gpu(cog::CogIdentity const& identity, cog::GpuTargetCaps caps) {
+constexpr mimic::CogMimic<cog::CogKind::Gpu> mint_gpu(cog::CogIdentity const& identity CRUCIBLE_LIFETIMEBOUND,
+                                                      cog::GpuTargetCaps caps) {
     return mimic::mint_cog_mimic<cog::CogKind::Gpu>(init_context(), identity, caps,
                                                     cog::OpcodeLatencyTable<cog::CogKind::Gpu>{});
 }
+mimic::CogMimic<cog::CogKind::Gpu> mint_gpu(cog::CogIdentity const&& identity, cog::GpuTargetCaps caps) =
+    delete("the CogMimic borrows its identity, so a temporary dangles at the end of the full expression");
 
 // Firmware drift rotates the per-Cog key and leaves the federation key
 // stable, at compile time as well as at run time.

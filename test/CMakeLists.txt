@@ -1726,8 +1726,7 @@ crucible_neg_compile_test(neg_topology_graph_body_stores_view
 #     slot and one edge slot.
 #   * neg_topology_discovery_snapshot_copy and
 #     neg_topology_discovery_snapshot_returned — a snapshot never copies or
-#     moves, because each identity views the texts of the facts of its
-#     snapshot.
+#     moves, because it holds each of its tables in place.
 crucible_neg_compile_test(neg_topology_discovery_mint_test_ctx
     "no matching function for call to .mint_discovery_snapshot<1, 1>.fixy::TestRunnerCtx&"
     "CtxFitsDiscoveryInit<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test")
@@ -1741,10 +1740,10 @@ crucible_neg_compile_test(neg_topology_discovery_zero_nodes
     "no matching function for call to .mint_discovery_snapshot<0, 1>.fixy::ColdInitCtx&"
     "required for the satisfaction of .DiscoveryShape<MaxNodes, MaxEdges>. \\[with MaxNodes = 0; MaxEdges = 1\\]")
 crucible_neg_compile_test(neg_topology_discovery_snapshot_copy
-    "each identity views the texts of the facts of its snapshot, so a copy would view its source"
+    "a snapshot holds its tables in place, so a copy copies each byte: pass the snapshot by reference"
     "neg_topology_discovery_snapshot_copy\\.cpp:[0-9]+:[0-9]+: error:")
 crucible_neg_compile_test(neg_topology_discovery_snapshot_returned
-    "each identity views the texts of the facts of its snapshot, so a moved snapshot would view its source"
+    "a snapshot holds its tables in place, so a move copies each byte: keep the snapshot where the mint puts it"
     "neg_topology_discovery_snapshot_returned\\.cpp:[0-9]+:[0-9]+: error:")
 
 # ─── topology::Health ─────────────────────────────────────────────────

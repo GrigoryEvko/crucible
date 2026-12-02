@@ -1,10 +1,9 @@
 #pragma once
 
-// The ids, the kinds of a link and the edge of the topology graph.  A
-// CogIdentity holds its neighbor edges as Views of TopologyEdge, so
-// crucible/cog/CogIdentity.h includes this header, and the edge is complete
-// in each unit that holds a CogIdentity.  crucible/topology/TopologyGraph.h
-// holds the graph of the nodes and the edges.
+// The ids, the runs of ids, the kinds of a link and the edge of the topology
+// graph.  A CogIdentity names its parent, its children and its neighbor edges
+// by the positions of this header, so crucible/cog/CogIdentity.h includes it.
+// crucible/topology/TopologyGraph.h holds the graph of the nodes and the edges.
 
 #include <crucible/cog/Calibrated.h>
 #include <fixy/Core.h>
@@ -39,6 +38,24 @@ struct NodeId {
     [[nodiscard]] static constexpr NodeId none() noexcept { return NodeId{UINT32_MAX}; }
 
     constexpr auto operator<=>(NodeId const&) const = default;
+};
+
+// The count of the positions of a run of a graph.
+using RunCount = ::fixy::Quantity<::fixy::unit::Element, std::uint32_t>;
+
+// The count positions of the node table of a graph from first.  A position
+// names no object, so a run holds no borrow.  A run of no positions names no
+// node.  TopologyGraph::nodes_in gives the nodes of a run.
+struct NodeRun {
+    NodeId first{};
+    RunCount count{std::uint32_t{0}};
+};
+
+// The count positions of the edge table of a graph from first, as NodeRun is
+// for the node table.  TopologyGraph::edges_in gives the edges of a run.
+struct EdgeRun {
+    EdgeId first{};
+    RunCount count{std::uint32_t{0}};
 };
 
 // foundation::core::enum_name_text gives the log spelling of the three enums

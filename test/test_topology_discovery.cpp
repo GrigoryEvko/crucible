@@ -6,6 +6,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/core/Choice.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstdio>
@@ -83,8 +84,8 @@ static void test_lspci_and_graph_materialization() {
     CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.nodes(), 0).kind == cog::CogKind::PcieRoot);
     CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.nodes(), 1).kind == cog::CogKind::NicPort);
     CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.nodes(), 2).kind == cog::CogKind::Gpu);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         element_at(snapshot.nodes(), 1).vendor.value() == ::fixy::TextView{"Mellanox Technologies"});
+    CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.node_facts(), 1).vendor.value().view()
+                                    == ::fixy::TextView{"Mellanox Technologies"});
 
     bool const is_graph_read = snapshot.with_graph(ctx, [](topology::TopologyGraph const& graph) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, graph.node_count() == 3);
@@ -255,8 +256,8 @@ static void test_graceful_empty_live_discovery() {
 
 // Each vendor text of a snapshot stays readable after the end of the buffer
 // that its parser read.  Each of the three parsers reads a heap text that
-// ends before the reads, and each vendor text of a fact and of an identity
-// comes from one of them.
+// ends before the reads, and each vendor text of a fact comes from one of
+// them.
 static void test_vendor_texts_outlive_their_input() {
     eff::ColdInitCtx ctx{::foundation::effects::testing::init()};
     auto snapshot = topology::mint_discovery_snapshot(ctx);
@@ -291,28 +292,14 @@ static void test_vendor_texts_outlive_their_input() {
     CRUCIBLE_TEST_ASSERT(kTest, local.bus_info.value().view() == ::fixy::TextView{"0000:65:00.1"});
     CRUCIBLE_TEST_ASSERT(kTest, peer.model.value().view() == ::fixy::TextView{"tor-a"});
     CRUCIBLE_TEST_ASSERT(kTest, peer.bus_info.value().view() == ::fixy::TextView{"ifname swp17"});
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         element_at(snapshot.nodes(), 0).vendor.value() == ::fixy::TextView{"Mellanox Technologies"});
-    CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.nodes(), 0).model.value() == ::fixy::TextView{"ConnectX-6 Dx"});
-    CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.nodes(), 1).model.value() == ::fixy::TextView{"tor-a"});
     ::fixy::check::pass(kTest, "  test_vendor_texts_outlive_their_input: PASSED\n");
 }
 
-// True when the view names the characters of the vendor text of a fact: the
-// same first character and the same count.  The text is not empty.
-[[nodiscard]] static bool names_text_of(cog::VendorClaim<::fixy::TextView> const& view,
-                                        topology::VendorDiscoveryString const& text) {
-    ::fixy::TextView const named = view.value();
-    ::fixy::TextView const held = text.value().view();
-    return named.size() == held.size() && held.size() != 0
-        && ::fixy::address_of(::fixy::to(*named.begin())) == ::fixy::address_of(::fixy::to(*held.begin()));
-}
-
-// Each vendor and model view of each identity names the text of the fact at
-// the same index of the snapshot, so it lies in the storage of that snapshot
-// and in no text of a tool.  An update of a node points the views at the new
-// texts of its fact.
-static void test_identity_texts_name_the_facts_of_their_snapshot() {
+// Each identity of a snapshot holds the uuid, the level, the kind and the
+// hash of the firmware text of the fact at the same position, and an update
+// of a node writes them again.  The identity holds no text and no borrow: a
+// reader reads the texts of the fact.
+static void test_identity_matches_the_fact_of_its_position() {
     eff::ColdInitCtx ctx{::foundation::effects::testing::init()};
     auto snapshot = topology::mint_discovery_snapshot(ctx);
     constexpr ::fixy::TextView lspci = "Slot:\t0000:00:00.0\n"
@@ -331,13 +318,19 @@ static void test_identity_texts_name_the_facts_of_their_snapshot() {
     static_cast<void>(topology::parse_ethtool_info(topology::tag_external_discovery_text(info), snapshot, 1)
                           .expect("the driver info parses"));
     CRUCIBLE_TEST_ASSERT(kTest, snapshot.node_count() == 2);
+    static_assert(::foundation::core::HoldsNoBorrow<cog::CogIdentity>);
     for (std::size_t position = 0; position < snapshot.node_count(); ++position) {
         cog::CogIdentity const& identity = element_at(snapshot.nodes(), position);
         topology::DiscoveryNodeFact const& fact = element_at(snapshot.node_facts(), position);
-        CRUCIBLE_TEST_ASSERT(kTest, names_text_of(identity.vendor, fact.vendor));
-        CRUCIBLE_TEST_ASSERT(kTest, names_text_of(identity.model, fact.model));
+        CRUCIBLE_TEST_ASSERT(kTest, identity.uuid == fact.uuid);
+        CRUCIBLE_TEST_ASSERT(kTest, identity.level == fact.level);
+        CRUCIBLE_TEST_ASSERT(kTest, identity.kind == fact.kind);
+        CRUCIBLE_TEST_ASSERT(kTest, identity.firmware_revision.value()
+                                        == topology::stable_discovery_hash(fact.firmware.value().view()));
     }
-    ::fixy::check::pass(kTest, "  test_identity_texts_name_the_facts_of_their_snapshot: PASSED\n");
+    CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.node_facts(), 1).vendor.value().view()
+                                    == ::fixy::TextView{"Mellanox Technologies"});
+    ::fixy::check::pass(kTest, "  test_identity_matches_the_fact_of_its_position: PASSED\n");
 }
 
 // A text of vendor_discovery_text_capacity characters fits a fact, and one
@@ -440,7 +433,7 @@ int main() {
     test_lldp_line_rate_past_64_bits();
     test_graceful_empty_live_discovery();
     test_vendor_texts_outlive_their_input();
-    test_identity_texts_name_the_facts_of_their_snapshot();
+    test_identity_matches_the_fact_of_its_position();
     test_text_past_its_capacity_refuses_its_record();
     test_static_gates();
     test_snapshot_elements_have_no_padding_byte();

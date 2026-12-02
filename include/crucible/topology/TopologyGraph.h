@@ -54,6 +54,20 @@ public:
 
     [[nodiscard]] constexpr std::size_t edge_count() const noexcept { return edges_.size(); }
 
+    // The nodes of the run, such as the children of an identity, or the empty
+    // View when the run names a position past the node table.  Complexity:
+    // O(1).
+    [[nodiscard]] constexpr ::fixy::View<cog::CogIdentity const> nodes_in(NodeRun run) const noexcept {
+        return nodes_.window(run.first.raw(), run.count.raw()).value_or(::fixy::View<cog::CogIdentity const>{});
+    }
+
+    // The edges of the run, such as the neighbor edges of an identity, or the
+    // empty View when the run names a position past the edge table.
+    // Complexity: O(1).
+    [[nodiscard]] constexpr ::fixy::View<TopologyEdge const> edges_in(EdgeRun run) const noexcept {
+        return edges_.window(run.first.raw(), run.count.raw()).value_or(::fixy::View<TopologyEdge const>{});
+    }
+
     // A copy of the edge with the id, or no value.  Complexity: linear in
     // the edges.
     [[nodiscard]] constexpr ::fixy::Option<TopologyEdge> edge_by_id(EdgeId id) const noexcept {

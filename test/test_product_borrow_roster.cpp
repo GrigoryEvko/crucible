@@ -47,14 +47,7 @@
 //                                              queued node and the record name it
 //   QueuePush<Key>                             the QueuedRegion of one push
 //   BackgroundThread::Running<Scope>          the handle of a running pipeline
-//   observe::SdcDetector<>::CogSlot            a CogIdentity
-//   observe::SyntheticProbeRunner<>::PeerSlot  a CogIdentity
 //   perf::detail::BpfObject<>::HeldLink        a raw bpf_link pointer of libbpf
-//   topology::CongestionTelemetryWorker<>::Slot  a CogIdentity
-//   topology::detail::PhiAccrualDetector<>::Slot  a CogIdentity
-//   topology::CompositeHealthScorer<>::Slot    a CogIdentity
-//   topology::Pingmesh<>::PeerSlot             a CogIdentity
-//   topology::DiscoverySnapshot<>              its array of CogIdentity
 //
 // The walk does not reach a class of vessel/, because its headers need
 // PyTorch, or a class that only a source file defines.
@@ -117,7 +110,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 98;
+constexpr std::size_t kRosterRows = 88;
 
 using enum BorrowForm;
 
@@ -233,10 +226,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "a row of their own."},
 
     // Open rows.
-    RosterRow{"crucible::cog::CogIdentity", forms_of(open),
-              "vendor and model are vendor texts with no stated storage, and parent, children and the two neighbor "
-              "lists are views into a snapshot that the class does not name.  Open work: product holders: state the "
-              "storage of the texts and views of a cog identity and of a topology graph."},
     RosterRow{"crucible::forge::ir001::PeerSetRef", forms_of(open),
               "A View of peer identities in an attribute of IR001.  Open work: the review of the IR design by the "
               "owner."},
@@ -321,26 +310,8 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "Its table holds KernelCacheSlot, which has a row of its own."},
     RosterRow{"crucible::RecipeRegistry", forms_of(through_rows),
               "Its entries are RecipeRegistry::Entry, which has a row of its own."},
-    RosterRow{"crucible::cntp::tcam::TcamTablePlan", forms_of(through_rows),
-              "It holds a CogIdentity, which has an open row."},
-    RosterRow{"crucible::cntp::_wip::gpu_direct::GpuDirectMrPlan", forms_of(through_rows),
-              "It holds two CogIdentity values, which have an open row."},
-    RosterRow{"crucible::cntp::_wip::gpu_direct::GpuDirectStoragePlan", forms_of(through_rows),
-              "It holds two CogIdentity values, which have an open row."},
-    RosterRow{"crucible::cntp::_wip::sharp::SharpFabricPlan", forms_of(through_rows),
-              "It holds a CogIdentity, which has an open row."},
-    RosterRow{"crucible::cog::sriov::SrIovPlan", forms_of(through_rows),
-              "It holds a CogIdentity, which has an open row."},
-    RosterRow{"crucible::cog::sriov::VfHandle", forms_of(through_rows),
-              "It holds a CogIdentity, which has an open row."},
-    RosterRow{"crucible::cog::nic::NicConfigPlan", forms_of(through_rows),
-              "It holds a CogIdentity, which has an open row."},
-    RosterRow{"crucible::topology::PtpHandle", forms_of(through_rows),
-              "It holds a CogIdentity, which has an open row."},
     RosterRow{"crucible::forge::ir001::CollectiveAttrs", forms_of(through_rows),
               "It holds a PeerSetRef, which has an open row."},
-    RosterRow{"crucible::forge::ir001::PointToPointAttrs", forms_of(through_rows),
-              "It holds a CogIdentity, which has an open row."},
     RosterRow{"crucible::forge::ir001::BarrierAttrs", forms_of(through_rows),
               "It holds a PeerSetRef, which has an open row."},
 

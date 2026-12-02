@@ -1,8 +1,6 @@
 // A function that fills a named snapshot and returns it by value does not
-// compile, because the return moves the snapshot.  The vendor and model views
-// of each identity name the texts of the facts of the snapshot that holds
-// them, so the identities of a moved snapshot would view its source, which
-// ends at the return.
+// compile, because the return moves the snapshot.  A snapshot holds each of
+// its tables in place, so a move copies each byte of the capacity.
 
 #include <crucible/topology/Discovery.h>
 
