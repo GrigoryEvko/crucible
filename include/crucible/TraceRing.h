@@ -550,8 +550,8 @@ public:
     //
     // Appends one entry, or returns false when the ring is full.  A caller
     // that names no depth records an op that no recorded op runs.  A raw
-    // entry skips the trust ladder, and the build of a trace ends the process
-    // on an entry with more scalars than the slots of an entry.
+    // entry skips the trust ladder, and the build of a trace refuses a trace
+    // with an entry with more scalars than the slots of an entry.
     [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE static bool
     try_append(Producer& producer, const Entry& e, MetaIndex meta_start = MetaIndex::none(), ScopeHash scope_hash = {},
                CallsiteHash callsite_hash = {}, OpDepth depth = {}) noexcept CRUCIBLE_NO_THREAD_SAFETY {

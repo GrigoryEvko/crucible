@@ -40,6 +40,7 @@ void test_limits_refuse_what_passes_them(::fixy::TestRunnerCtx const& test);
 void test_overflow_build_leaves_tail();
 void test_unrecorded_nest_refuses_the_build();
 void test_meta_out_of_order_refuses_the_build();
+void test_scalars_past_the_slots_refuse_the_build();
 void test_publish_stage_releases_in_order();
 void test_pipeline_releases_after_overflow();
 void test_built_graph_owns_its_metadata();

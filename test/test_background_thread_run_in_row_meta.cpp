@@ -396,6 +396,58 @@ void test_meta_out_of_order_refuses_the_build() {
     ::fixy::check::pass(kTest, "  meta_out_of_order_refuses_the_build:       PASSED\n");
 }
 
+// A raw entry with more scalars than the five slots of an entry skips the
+// trust ladder.  Its op takes the slots that the entry holds, so the counts of
+// the ops do not sum to the raw total of the scan, and the build refuses the
+// region.  The build ended the process at the check of the count before.  The
+// same work with five scalars builds, and its op holds the five.
+template <class Stopped>
+static void check_scalars_past_the_slots_refuse_the_build(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
+    using namespace meta_rig;
+    const auto test = ::foundation::effects::testing::test();
+    crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
+    // The ops hold no tensor, so the build reads no record of this log.
+    MetaLog const& log = *metalog.view();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
+    const ::fixy::Index<Work::CAPACITY> first =
+        ::fixy::Index<Work::CAPACITY>::check(0).expect("a work holds at least one op");
+
+    Work past_the_slots;
+    past_the_slots.push_op_with_scalars(0, 1, 2);
+    past_the_slots.trace.update(first, [](TraceRing::Entry& entry) noexcept { entry.num_scalar_args = 7; });
+    Work at_the_slots;
+    at_the_slots.push_op_with_scalars(0, 1, 2);
+    at_the_slots.trace.update(first, [](TraceRing::Entry& entry) noexcept { entry.num_scalar_args = 5; });
+
+    ::fixy::Option<BuiltRegion> built{};
+    const auto build = [&past_the_slots, &at_the_slots, &log, numerics, &test, &scratch,
+                        &built](BuildState& state) noexcept {
+        scratch.arena.with_epoch([&past_the_slots, &at_the_slots, &state, &log, numerics, alloc = test.alloc,
+                                  &built](crucible::TraceScratch::Epoch& epoch) noexcept {
+            const BackgroundThread::TraceBuild refused = past_the_slots.build(state, log, numerics, alloc, epoch);
+            CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("an entry with seven scalars refuses the build")
+                                            == BackgroundThread::BuildRefusal::RunCountMismatch);
+            built = ::fixy::Option<BuiltRegion>::some(
+                at_the_slots.build(state, log, numerics, alloc, epoch).expect("five scalars build").region);
+        });
+    };
+    stopped.with_trace_build_state(build);
+    BuiltRegion const region = std::move(built).expect("the epoch built the region");
+    const crucible::TraceEntry& op = *region.ops().get(0).expect("the region holds its one op");
+    CRUCIBLE_TEST_ASSERT(kTest, op.num_scalar_args() == 5 && op.scalar_args().size() == 5);
+}
+
+void test_scalars_past_the_slots_refuse_the_build() {
+    meta_rig::seal_global_tables();
+    crucible::test::RigLog metalog{};
+    meta_rig::with_idle_thread(metalog, crucible::PipelineLimits{},
+                               [](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
+                                   check_scalars_past_the_slots_refuse_the_build(log, stopped);
+                               });
+
+    ::fixy::check::pass(kTest, "  scalars_past_the_slots_refuse_the_build:   PASSED\n");
+}
+
 // The order that the pipeline permits: the build stage builds a graph and
 // then meets an overflow in the next work, before the publish stage publishes
 // the graph.  The publish moves no tail.  Each release moves the tail to a

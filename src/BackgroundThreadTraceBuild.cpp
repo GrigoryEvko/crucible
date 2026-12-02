@@ -22,6 +22,25 @@
 
 namespace crucible {
 
+namespace {
+
+// The counts of one op that cut the runs of its region: the scalar slots that
+// its entry holds, its inputs and its outputs, at positions 0, 1 and 2.
+using OpCounts = ::fixy::Record<::fixy::ElementCount, ::fixy::ElementCount, ::fixy::ElementCount>;
+
+// The shapes of the runs of a region.  The scalars take the scalar slots, the
+// metadata and the slot ids take the inputs and then the outputs, and the
+// producers take the inputs.
+using ScalarPartShape = ::foundation::core::PartShape<0>;
+using TensorPartShape = ::foundation::core::PartShape<1, 2>;
+using InputPartShape = ::foundation::core::PartShape<1>;
+
+// The shape of each run that the fill cuts, in the order of the runs of the
+// partition: the scalars, the metadata, the producers and the slot ids.
+using RegionRunShapes = ::foundation::core::RunShapes<0, 1, 2, 1>;
+
+}  // namespace
+
 void BackgroundThread::TraceBuildState::ensure_scratch_buffers(
     ::foundation::effects::Alloc a, ::fixy::Quantity<::fixy::unit::Element, uint32_t> total_outputs) {
     const uint32_t outputs = total_outputs.raw();
@@ -87,13 +106,16 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
 
     // Scan for totals and for metadata-log overflow.  A metadata index is a
     // count of records with 64 bits, and the arithmetic on it keeps 64 bits.
-    // The loop has one exit, so the optimizer removes the check of each read
-    // of the cursor.  An overflow is rare, so the full scan costs nothing.
+    // An overflow is rare, so the full scan costs nothing.
     //
     // The metadata of each op must start where the metadata of the last op
     // with metadata ends.  Then the metadata of the ops is one run in the
     // order of the ops, the end of the last op is the largest end, and the
     // fill cuts the copied run into the windows of the ops in their order.
+    //
+    // The scan is the counter of the plan of the region: the mint of the plan
+    // calls it one time for each op, in the order of the ops, and keeps the
+    // counts that cut the runs of the op (OpCounts above) in the same pass.
     uint64_t max_meta_end = 0;
     MetaIndex first_meta = MetaIndex::none();
     uint32_t total_inputs = 0;
@@ -102,7 +124,9 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
     bool has_overflow = false;
     bool has_unrecorded_nest = false;
     bool has_meta_out_of_order = false;
-    for (const auto index : trace_data.indices()) {
+    const auto scan_op = [trace_data, meta_data, &max_meta_end, &first_meta, &total_inputs, &total_outputs,
+                          &total_scalars, &has_overflow, &has_unrecorded_nest,
+                          &has_meta_out_of_order](auto index) noexcept {
         MetaIndex ms = meta_data.at(index);
         const TraceRing::Entry& re = trace_data.at(index);
         // An overflow is an op that has tensors and no metadata index.
@@ -118,10 +142,21 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
         }
         total_inputs += re.num_inputs;
         total_outputs += re.num_outputs;
-        // The raw count, as the fill reads it: the trust ladder holds it at
-        // most kScalarSlots for each entry of the record path.
+        // The raw count.  The op takes the scalar slots that its entry holds,
+        // at most kScalarSlots, so a raw entry with more scalars refuses the
+        // build at the partition of the fill (RunCountMismatch).  The trust
+        // ladder holds the count at most kScalarSlots for each entry of the
+        // record path.
         total_scalars += re.num_scalar_args;
-    }
+        return OpCounts{::fixy::ElementCount{::fixy::min(uint32_t{re.num_scalar_args}, kScalarSlots)},
+                        ::fixy::ElementCount{re.num_inputs}, ::fixy::ElementCount{re.num_outputs}};
+    };
+    // The plan holds six words for each op, so it fits a View for each count
+    // of an op index.
+    CRUCIBLE_LET_ELSE(plan,
+                      (::foundation::core::mint_partition_plan<ScalarPartShape, TensorPartShape, InputPartShape>(
+                          trace_data, scan_op, a, scratch)),
+                      ::fixy::err(BuildRefusal::RunCountMismatch));
     if (has_overflow) {
         return ::fixy::err(BuildRefusal::MetaLogOverflow);
     }
@@ -199,32 +234,39 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
     RegionFill fill{};
     BuiltRegion::Parcel parcel = ::foundation::core::mint_arena_parcel(
         std::move(region_arena), [&state, &meta_log, a, &scratch, trace_data, meta_data, scope_data, callsite_data,
-                                  depth_data, totals, local_edges, &fill](auto& frame) noexcept {
+                                  depth_data, totals, &plan, local_edges, &fill](auto& frame) noexcept {
             return fill_region_runs_(frame, state, meta_log, a, scratch, trace_data, meta_data, scope_data,
-                                     callsite_data, depth_data, totals, local_edges, fill);
+                                     callsite_data, depth_data, totals, plan, local_edges, fill);
         });
 
-    // The fill wrote each edge through the element door of the scratch, so the
-    // prefix of the count of the edges holds each edge of the build.
-    const TraceGraphRef graph = build_trace_graph(
-        a, scratch, TraceGraphShape{.num_ops = count, .num_slots = fill.num_slots, .max_meta_end = max_meta_end},
-        local_edges.prefix_up_to(fill.num_edges));
-    graph->content_hash = fill.content_hash;
-
-    return BuiltTrace{
-        .graph = graph,
-        .region = BuiltRegion{BuiltRegion::Parts{.parcel = ::fixy::Option<BuiltRegion::Parcel>::some(std::move(parcel)),
-                                                 .content_hash = graph->content_hash,
-                                                 .numerics = numerics}}};
+    // A refused fill sealed the runs that it made, and the parcel ends here
+    // with its arena.  Else the fill wrote each edge through the element door
+    // of the scratch, so the prefix of the count of the edges holds each edge
+    // of the build.
+    return fill.refusal.match(
+        [](BuildRefusal refused) noexcept { return TraceBuild{::fixy::err(refused)}; },
+        [&a, &scratch, count, max_meta_end, numerics, &fill, local_edges, &parcel] noexcept {
+            const TraceGraphRef graph = build_trace_graph(
+                a, scratch,
+                TraceGraphShape{.num_ops = count, .num_slots = fill.num_slots, .max_meta_end = max_meta_end},
+                local_edges.prefix_up_to(fill.num_edges));
+            graph->content_hash = fill.content_hash;
+            return TraceBuild{BuiltTrace{.graph = graph,
+                                         .region = BuiltRegion{BuiltRegion::Parts{
+                                             .parcel = ::fixy::Option<BuiltRegion::Parcel>::some(std::move(parcel)),
+                                             .content_hash = graph->content_hash,
+                                             .numerics = numerics}}}};
+        });
 }
 
-template <class Fresh, class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn>
+template <class Fresh, class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
+          class Plan>
 BuiltRegion::Seal<Fresh>
 BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& state, MetaLog const& meta_log,
                                     ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
                                     TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
                                     CallsiteColumn callsite_data, DepthColumn depth_data, RegionTotals totals,
-                                    ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept {
+                                    Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept {
     const uint32_t count = totals.count;
     const MetaIndex first_meta = totals.first_meta;
     const uint32_t total_metas = totals.total_metas;
@@ -251,16 +293,31 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
     }
 
     // The other runs of the ops: the scalars, the producer of each input,
-    // and the slot ids of the inputs and then the outputs of each op.  Each
-    // op takes its windows in order, so a cursor for each run gives the
-    // start of the next window.  Each window is a run of the frame, which a
-    // store of the frame gives to the entry of the op.
+    // and the slot ids of the inputs and then the outputs of each op.
     auto scalar_frame_run = frame.array(a, total_scalars, int64_t{0});
     auto producer_frame_run = frame.array(a, total_inputs, OpIndex{});
     auto slot_frame_run = frame.array(a, total_inputs + total_outputs, SlotId{});
-    size_t scalar_cursor = 0;
-    size_t producer_cursor = 0;
-    size_t slot_cursor = 0;
+
+    // Each op takes its windows of each run in the order of the ops: its
+    // scalars, its metadata and its slots of the inputs and then of the
+    // outputs, and its producers.  The plan of the scan holds the counts and
+    // the starts of each op, and the partition of the four runs by the plan
+    // gives the windows of an op by its index, with no check.  The scan proved
+    // the order of the metadata.  An op takes the scalar slots that its entry
+    // holds, at most kScalarSlots, so a raw entry with more scalars than its
+    // slots, or a total of the scan that wrapped, gives a run that does not
+    // hold the total of its shape.  The fill then seals the runs at once and
+    // refuses the region.
+    const auto refuse_counts = [&fill, &frame, a, &op_frame_run, &meta_frame_run, &scalar_frame_run,
+                                &producer_frame_run, &slot_frame_run]() noexcept {
+        fill.refusal = ::fixy::Option<BuildRefusal>::some(BuildRefusal::RunCountMismatch);
+        return frame.seal(op_frame_run, meta_frame_run, scalar_frame_run, producer_frame_run, slot_frame_run,
+                          frame.array(a, size_t{0}, TensorSlot{}));
+    };
+    CRUCIBLE_LET_ELSE(partition,
+                      ::foundation::core::mint_frame_partition<RegionRunShapes>(plan, scalar_frame_run, meta_frame_run,
+                                                                                producer_frame_run, slot_frame_run),
+                      refuse_counts());
 
     state.map_gen_++;
     if (state.map_gen_ == 0) [[unlikely]] {
@@ -333,108 +390,70 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
         te.is_mutable = flags.is_mutable();
         te.training_phase = flags.phase();
         te.torch_function = flags.is_torch_function();
-        // The trust ladder (entry_is_well_formed of crucible/ValidatedOp.h)
-        // holds the count at most the five slots of the scalar array for each
-        // entry of the record path.  Only a raw append to the ring
-        // (TraceRing::try_append) skips the ladder, and the check ends the
-        // process on that route in each build, before a copy can read past
-        // the array.
-        CRUCIBLE_FATAL_INVARIANT(re.num_scalar_args <= kScalarSlots);
-        const uint16_t n_scalars = re.num_scalar_args;
 
         // The scalars of each op go into its entry, also for an op with no
-        // tensors, so they fold into the content hash.
-        auto scalars =
-            scalar_frame_run
-                .window(::fixy::RunStart{::fixy::ElementCount{scalar_cursor}}, ::fixy::ElementCount{n_scalars})
-                .expect("the scan counted the scalars of each op");
-        scalar_cursor += n_scalars;
-        // The check above holds the count at most the five scalars of the
-        // entry, so the prefix of the count holds the scalars of the op.
-        ::fixy::copy(scalars.view(), re.scalar_values.view().prefix_up_to(n_scalars))
+        // tensors, so they fold into the content hash.  The part holds the
+        // slots that the entry holds, so the prefix of its count holds the
+        // scalars of the op.
+        // The windows of this op in each run, from one read of its counts and
+        // its starts in the plan, so the windows of one count have one size.
+        auto op_parts = partition.parts(index);
+        auto scalars = op_parts.at(::fixy::index<0>()).at(::fixy::index<0>());
+        ::fixy::copy(scalars.view(), re.scalar_values.view().prefix_up_to(scalars.size()))
             .expect("the two runs hold the scalars of the op");
         TraceEntry::set_scalar_args(frame, op, scalars);
         // The tags and the data slots of the copied slots.
         te.scalar_kinds = re.scalar_kinds();
 
-        // The windows of this op, as runs of the region arena.  An op with no
-        // metadata has no tensors, because the scan refused an op with
-        // tensors and no metadata index.  It keeps the empty runs and the
-        // counts of zero, and its loops below run no step.
-        ::fixy::ArenaRun<TensorMeta, DagArena> input_meta_window{};
-        ::fixy::ArenaRun<TensorMeta, DagArena> output_meta_window{};
-        ::fixy::ArenaRun<OpIndex, DagArena> producer_window{};
-        ::fixy::ArenaRun<SlotId, DagArena> input_slot_window{};
-        ::fixy::ArenaRun<SlotId, DagArena> output_slot_window{};
+        // An op with no metadata has no tensors, because the scan refused an
+        // op with tensors and no metadata index.  Its windows are empty, it
+        // keeps the empty runs and the counts of zero, and its loops below run
+        // no step.
+        auto& metas = op_parts.at(::fixy::index<1>());
+        auto& slots = op_parts.at(::fixy::index<3>());
+        auto input_meta_run = metas.at(::fixy::index<0>());
+        auto output_meta_run = metas.at(::fixy::index<1>());
+        auto producer_run = op_parts.at(::fixy::index<2>()).at(::fixy::index<0>());
+        auto input_slot_run = slots.at(::fixy::index<0>());
+        auto output_slot_run = slots.at(::fixy::index<1>());
         if (ms.is_valid()) {
-            uint16_t n_in = re.num_inputs;
-            uint16_t n_out = re.num_outputs;
-
-            const uint64_t meta_offset = ms.raw() - first_meta.raw();
-            auto input_meta_run =
-                meta_frame_run.window(::fixy::RunStart{::fixy::ElementCount{meta_offset}}, ::fixy::ElementCount{n_in})
-                    .expect("the copied run holds the metadata of each op");
-            auto output_meta_run =
-                meta_frame_run
-                    .window(::fixy::RunStart{::fixy::ElementCount{meta_offset + n_in}}, ::fixy::ElementCount{n_out})
-                    .expect("the copied run holds the metadata of each op");
-
-            auto producer_run =
-                producer_frame_run
-                    .window(::fixy::RunStart{::fixy::ElementCount{producer_cursor}}, ::fixy::ElementCount{n_in})
-                    .expect("the scan counted the inputs of each op");
-            producer_cursor += n_in;
-            auto input_slot_run =
-                slot_frame_run.window(::fixy::RunStart{::fixy::ElementCount{slot_cursor}}, ::fixy::ElementCount{n_in})
-                    .expect("the scan counted the inputs of each op");
-            slot_cursor += n_in;
-            auto output_slot_run =
-                slot_frame_run.window(::fixy::RunStart{::fixy::ElementCount{slot_cursor}}, ::fixy::ElementCount{n_out})
-                    .expect("the scan counted the outputs of each op");
-            slot_cursor += n_out;
-
             TraceEntry::set_inputs(frame, op, input_meta_run, producer_run, input_slot_run);
             TraceEntry::set_outputs(frame, op, output_meta_run, output_slot_run);
-            input_meta_window = input_meta_run.weaken();
-            output_meta_window = output_meta_run.weaken();
-            producer_window = producer_run.weaken();
-            input_slot_window = input_slot_run.weaken();
-            output_slot_window = output_slot_run.weaken();
         }
-        const ::fixy::View<TensorMeta> input_metas = input_meta_window.view();
-        const ::fixy::View<TensorMeta> output_metas = output_meta_window.view();
-        const ::fixy::View<OpIndex> producers = producer_window.view();
-        const ::fixy::View<SlotId> input_slot_ids = input_slot_window.view();
-        const ::fixy::View<SlotId> output_slot_ids = output_slot_window.view();
+        const ::fixy::View<TensorMeta> input_metas = input_meta_run.view();
+        const ::fixy::View<TensorMeta> output_metas = output_meta_run.view();
+        const ::fixy::View<OpIndex> producers = producer_run.view();
+        const ::fixy::View<SlotId> input_slot_ids = input_slot_run.view();
+        const ::fixy::View<SlotId> output_slot_ids = output_slot_run.view();
 
         // Prefetch the map slots the next op will probe.  Processing the
         // current op gives the lines time to arrive.  The last op has no
-        // next op.
+        // next op, and an op with no input or no output has no first one.
         trace_data.index(index.raw() + 1)
             .match(
-                [&](auto next) noexcept {
-                    MetaIndex next_ms = meta_data.at(next);
-                    if (!next_ms.is_valid()) return;
-                    const uint64_t next_off = next_ms.raw() - first_meta.raw();
-                    const TraceRing::Entry& next_re = trace_data.at(next);
-                    // The scan bounds each offset of a metadata index by
-                    // the copied run, so each record below is in the run.
-                    if (next_re.num_inputs > 0) {
-                        const TensorMeta& next_input =
-                            *meta_run.get(next_off).expect("the copied run holds the metadata of each op");
-                        // The element door lends the slot in place, so the
-                        // prefetch takes its address and no load waits for it.
-                        state.scratch_map_.with_masked(hash_ptr(storage_key(next_input)), [](PtrSlot& slot) noexcept {
-                            ::fixy::prefetch<::fixy::PrefetchAccess::read, 1>(slot);
-                        });
-                    }
-                    if (next_re.num_outputs > 0) {
-                        const TensorMeta& next_output = *meta_run.get(next_off + next_re.num_inputs)
-                                                             .expect("the copied run holds the metadata of each op");
-                        state.scratch_map_.with_masked(hash_ptr(storage_key(next_output)), [](PtrSlot& slot) noexcept {
-                            ::fixy::prefetch<::fixy::PrefetchAccess::write, 1>(slot);
-                        });
-                    }
+                [&state, &partition](auto next) noexcept {
+                    auto next_parts = partition.parts(next);
+                    auto& next_metas = next_parts.at(::fixy::index<1>());
+                    auto next_inputs = next_metas.at(::fixy::index<0>());
+                    auto next_outputs = next_metas.at(::fixy::index<1>());
+                    next_inputs.view().first().match(
+                        [&state](auto next_input) noexcept {
+                            // The element door lends the slot in place, so the
+                            // prefetch takes its address and no load waits for it.
+                            state.scratch_map_.with_masked(hash_ptr(storage_key(*next_input)),
+                                                           [](PtrSlot& slot) noexcept {
+                                                               ::fixy::prefetch<::fixy::PrefetchAccess::read, 1>(slot);
+                                                           });
+                        },
+                        [] noexcept {});
+                    next_outputs.view().first().match(
+                        [&state](auto next_output) noexcept {
+                            state.scratch_map_.with_masked(hash_ptr(storage_key(*next_output)),
+                                                           [](PtrSlot& slot) noexcept {
+                                                               ::fixy::prefetch<::fixy::PrefetchAccess::write, 1>(slot);
+                                                           });
+                        },
+                        [] noexcept {});
                 },
                 [] noexcept {});
 

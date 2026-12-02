@@ -2231,6 +2231,11 @@ public:
         // give the metadata of the ops as one run in their order, so only a
         // raw append gives a gap or another order.  The region stays eager.
         MetaOutOfOrder,
+        // The counts of the ops do not sum to the count of a run of the
+        // region: a total of the scan wrapped, or an entry of the ring is
+        // corrupt, such as a raw entry with more scalars than its five
+        // slots.  The region stays eager.
+        RunCountMismatch,
     };
 
     // A graph and the parts of its region, or the reason that the build
@@ -2360,19 +2365,22 @@ private:
         uint32_t num_edges = 0;
         uint32_t num_slots = 0;
         ContentHash content_hash{};
+        // The refusal of the fill, or no value when it filled each run.
+        ::fixy::Option<BuildRefusal> refusal{};
     };
 
     // The second half of build_trace_columns_, in a frame on the arena of the
-    // region.  It makes each run of the region in the frame, fills the runs
-    // from the columns of the ops, writes the edges of the build into
-    // local_edges, and gives the seal of the six runs.
+    // region.  It makes each run of the region in the frame, cuts the runs by
+    // the plan that the scan made, fills the runs from the columns of the
+    // ops, writes the edges of the build into local_edges, and gives the seal
+    // of the six runs.
     template <class Fresh, class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn,
-              class DepthColumn>
+              class DepthColumn, class Plan>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static BuiltRegion::Seal<Fresh>
     fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& state, MetaLog const& meta_log,
                       ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch, TraceColumn trace_data,
                       MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
-                      DepthColumn depth_data, RegionTotals totals, ::fixy::View<Edge> local_edges,
+                      DepthColumn depth_data, RegionTotals totals, Plan const& plan, ::fixy::View<Edge> local_edges,
                       RegionFill& fill) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
 public:
