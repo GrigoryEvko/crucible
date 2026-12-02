@@ -2226,6 +2226,11 @@ public:
         // Vigil (kUnrecordedNestSchema of TraceRing.h).  That op did not
         // finish its computation in the trace, so the region stays eager.
         UnrecordedNest,
+        // The metadata of an op does not start where the metadata of the
+        // last op with metadata ends.  The record path and the trace loader
+        // give the metadata of the ops as one run in their order, so only a
+        // raw append gives a gap or another order.  The region stays eager.
+        MetaOutOfOrder,
     };
 
     // A graph and the parts of its region, or the reason that the build

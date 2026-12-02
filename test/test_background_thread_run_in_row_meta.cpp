@@ -339,6 +339,63 @@ void test_unrecorded_nest_refuses_the_build() {
     ::fixy::check::pass(kTest, "  unrecorded_nest_refuses_the_build:         PASSED\n");
 }
 
+// The record path and the trace loader give the metadata of the ops as one
+// run in the order of the ops.  A work whose metadata of an op does not start
+// where the metadata of the last op ends makes no graph: two ops whose
+// metadata changed places, which tile the same run, and a gap.  The build of
+// the two swapped ops ended the process before, and the build of a gap read
+// each window at its own index.  The same ops in their order build.
+template <class Stopped>
+static void check_meta_out_of_order_refuses_the_build(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
+    using namespace meta_rig;
+    const auto test = ::foundation::effects::testing::test();
+    MetaLog const& log = *metalog.view();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
+
+    Work in_order;
+    (void)in_order.push_op_with_meta(metalog, 0);
+    (void)in_order.push_op_with_meta(metalog, 1);
+
+    Work swapped;
+    const uint64_t first_end = swapped.push_op_with_meta(metalog, 2);
+    (void)swapped.push_op_with_meta(metalog, 3);
+    swapped.meta_starts.set(::fixy::index<0>(), MetaIndex{first_end});
+    swapped.meta_starts.set(::fixy::index<1>(), MetaIndex{first_end - 1});
+
+    Work with_gap;
+    (void)with_gap.push_op_with_meta(metalog, 4);
+    const ::fixy::FixedArray<crucible::TensorMeta, 1> skipped{output_meta(5)};
+    CRUCIBLE_TEST_ASSERT(kTest, metalog.append_metas(skipped.view()).is_valid());
+    (void)with_gap.push_op_with_meta(metalog, 6);
+
+    crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
+    const auto build = [&in_order, &swapped, &with_gap, &log, numerics, &test, &scratch](BuildState& state) noexcept {
+        scratch.arena.with_epoch([&in_order, &swapped, &with_gap, &state, &log, numerics,
+                                  alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, in_order.build(state, log, numerics, alloc, epoch).is_ok()
+                                            && "the ops in their order build");
+            const BackgroundThread::TraceBuild refused = swapped.build(state, log, numerics, alloc, epoch);
+            CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("two ops whose metadata changed places refuse the build")
+                                            == BackgroundThread::BuildRefusal::MetaOutOfOrder);
+            const BackgroundThread::TraceBuild gapped = with_gap.build(state, log, numerics, alloc, epoch);
+            CRUCIBLE_TEST_ASSERT(kTest, gapped.err().expect("a gap in the metadata refuses the build")
+                                            == BackgroundThread::BuildRefusal::MetaOutOfOrder);
+        });
+    };
+    stopped.with_trace_build_state(build);
+}
+
+void test_meta_out_of_order_refuses_the_build() {
+    meta_rig::seal_global_tables();
+    crucible::test::RigLog metalog{};
+    meta_rig::with_idle_thread(metalog, crucible::PipelineLimits{},
+                               [](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
+                                   check_meta_out_of_order_refuses_the_build(log, stopped);
+                               });
+
+    ::fixy::check::pass(kTest, "  meta_out_of_order_refuses_the_build:       PASSED\n");
+}
+
 // The order that the pipeline permits: the build stage builds a graph and
 // then meets an overflow in the next work, before the publish stage publishes
 // the graph.  The publish moves no tail.  Each release moves the tail to a

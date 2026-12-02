@@ -89,6 +89,11 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
     // count of records with 64 bits, and the arithmetic on it keeps 64 bits.
     // The loop has one exit, so the optimizer removes the check of each read
     // of the cursor.  An overflow is rare, so the full scan costs nothing.
+    //
+    // The metadata of each op must start where the metadata of the last op
+    // with metadata ends.  Then the metadata of the ops is one run in the
+    // order of the ops, the end of the last op is the largest end, and the
+    // fill cuts the copied run into the windows of the ops in their order.
     uint64_t max_meta_end = 0;
     MetaIndex first_meta = MetaIndex::none();
     uint32_t total_inputs = 0;
@@ -96,6 +101,7 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
     uint32_t total_scalars = 0;
     bool has_overflow = false;
     bool has_unrecorded_nest = false;
+    bool has_meta_out_of_order = false;
     for (const auto index : trace_data.indices()) {
         MetaIndex ms = meta_data.at(index);
         const TraceRing::Entry& re = trace_data.at(index);
@@ -103,9 +109,12 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
         has_overflow |= !ms.is_valid() && (re.num_inputs + re.num_outputs) > 0;
         has_unrecorded_nest |= re.schema_hash == kUnrecordedNestSchema;
         if (ms.is_valid()) {
-            if (!first_meta.is_valid()) first_meta = ms;
-            const uint64_t meta_end = ms.raw() + re.num_inputs + re.num_outputs;
-            if (meta_end > max_meta_end) max_meta_end = meta_end;
+            if (!first_meta.is_valid()) {
+                first_meta = ms;
+                max_meta_end = ms.raw();
+            }
+            has_meta_out_of_order |= ms.raw() != max_meta_end;
+            max_meta_end = ms.raw() + re.num_inputs + re.num_outputs;
         }
         total_inputs += re.num_inputs;
         total_outputs += re.num_outputs;
@@ -120,6 +129,9 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
     // the trace does not finish, so a region of it must not compile.
     if (has_unrecorded_nest) {
         return ::fixy::err(BuildRefusal::UnrecordedNest);
+    }
+    if (has_meta_out_of_order) {
+        return ::fixy::err(BuildRefusal::MetaOutOfOrder);
     }
 
     state.ensure_scratch_buffers(a, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{total_outputs});
