@@ -2,6 +2,8 @@
 
 #include <fixy/concurrent/LaneRing.h>
 
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/core/CaptureStore.h>
 
 #include <cstdint>
@@ -16,6 +18,21 @@ using Ring = LaneRing<std::uint64_t, 4, LaneCount{2}, LanesOwner>;
 // The ring states synchronized_by_proof{}, and the check of the mark holds on
 // it: no door keeps a borrow that a caller gives it.
 static_assert(::foundation::core::detail::synchronized_by_proof_check_v<Ring>);
+
+// A linear element is no ring value: a ring copies the bytes of its slots and
+// drops no slot, so it holds only a trivially copyable value, and no ring of
+// lanes of a linear element exists.
+struct[[= ::foundation::linear::linear{}]] LinearToken final {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    LinearToken() noexcept = default;
+    LinearToken(LinearToken&&) noexcept = default;
+    LinearToken& operator=(LinearToken&&) noexcept { return *this; }
+    LinearToken(LinearToken const&) = delete("a linear token has one owner");
+};
+static_assert(!RingValue<LinearToken>);
+template <typename T>
+concept NamesLaneRingOf = requires { typename LaneRing<T, 4, LaneCount{2}, LanesOwner>; };
+static_assert(NamesLaneRingOf<std::uint64_t> && !NamesLaneRingOf<LinearToken>);
 
 }  // namespace detail::lane_ring_checks
 
