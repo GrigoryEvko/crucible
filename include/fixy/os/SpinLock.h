@@ -128,7 +128,7 @@ using ::foundation::algebra::lattices::WaitStrategy;
 // The friends of the bare locks: only these take or give back a bare lock.
 template <typename Tag, WaitStrategy Strategy>
 class Gate;
-template <class T, typename Tag, WaitStrategy Strategy>
+template <::foundation::linear::HoldsNoLinearValue T, typename Tag, WaitStrategy Strategy>
 class Locked;
 template <class Data, class Lock>
 class LockedGuard;
@@ -160,7 +160,7 @@ public:
 private:
     template <typename, WaitStrategy>
     friend class Gate;
-    template <class, typename, WaitStrategy>
+    template <::foundation::linear::HoldsNoLinearValue, typename, WaitStrategy>
     friend class Locked;
     template <class, class>
     friend class LockedGuard;
@@ -215,7 +215,7 @@ public:
 private:
     template <typename, WaitStrategy>
     friend class Gate;
-    template <class, typename, WaitStrategy>
+    template <::foundation::linear::HoldsNoLinearValue, typename, WaitStrategy>
     friend class Locked;
     template <class, class>
     friend class LockedGuard;
@@ -492,7 +492,7 @@ struct start_or_end_owner<Tag> {
 // one, so only a Locked builds a guard.  The seal closes the byte routes to a
 // key.
 class LockedGuardKey final {
-    template <class, typename, WaitStrategy>
+    template <::foundation::linear::HoldsNoLinearValue, typename, WaitStrategy>
     friend class Locked;
 
     constexpr LockedGuardKey() noexcept = default;
@@ -544,7 +544,7 @@ public:
     void with(Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 private:
-    template <class, typename, WaitStrategy>
+    template <::foundation::linear::HoldsNoLinearValue, typename, WaitStrategy>
     friend class Locked;
 
     // The guard of a lock that the Locked took, with the key that only a
@@ -556,8 +556,10 @@ private:
 };
 
 // A lock that owns its data (design note 7): the bare lock of the strategy and
-// one T, both private.  The tag names the data, as the tag of a gate does.
-template <class T, typename Tag, WaitStrategy Strategy>
+// one T, both private.  The tag names the data, as the tag of a gate does.  A
+// lock holds no linear value (HoldsNoLinearValue), because a linear value in a
+// lock leaves no owner that must consume it.
+template <::foundation::linear::HoldsNoLinearValue T, typename Tag, WaitStrategy Strategy>
 class alignas(64) Locked {
     static_assert(perm::PermissionTag<Tag>, "fixy::spin::Locked<T, Tag, Strategy>: Tag must satisfy the PermissionTag "
                                             "concept, that is an empty non-union class type, such as an empty struct "
@@ -717,10 +719,10 @@ private:
     T data_;
 };
 
-template <class T, typename Tag>
+template <::foundation::linear::HoldsNoLinearValue T, typename Tag>
 using SpinLocked = Locked<T, Tag, WaitStrategy::BoundedSpin>;
 
-template <class T, typename Tag>
+template <::foundation::linear::HoldsNoLinearValue T, typename Tag>
 using BlockingLocked = Locked<T, Tag, WaitStrategy::AcquireWait>;
 
 }  // namespace fixy::spin

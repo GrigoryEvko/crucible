@@ -55,7 +55,7 @@
 
 namespace fixy {
 
-template <typename T, typename Tag, ::foundation::brand::IsFreshBrand Brand>
+template <::foundation::linear::HoldsNoLinearValue T, typename Tag, ::foundation::brand::IsFreshBrand Brand>
 class SharedLocked;
 
 // The key of the end of a lock over a T.  SharedLocked builds it only in
@@ -64,7 +64,7 @@ class SharedLocked;
 // another T that stores its key has no key of this one.
 template <typename T>
 class [[nodiscard]] SharedLockEndKey final {
-    template <typename OtherT, typename Tag, ::foundation::brand::IsFreshBrand Brand>
+    template <::foundation::linear::HoldsNoLinearValue OtherT, typename Tag, ::foundation::brand::IsFreshBrand Brand>
     friend class SharedLocked;
 
     constexpr SharedLockEndKey() noexcept {}
@@ -89,7 +89,9 @@ concept LeavesLock = requires(T& data, SharedLockEndKey<T> const& key) {
 template <LeavesLock T>
 using left_lock_t = decltype(std::declval<T&>().leave_lock(std::declval<SharedLockEndKey<T> const&>()));
 
-template <typename T, typename Tag, ::foundation::brand::IsFreshBrand Brand>
+// A shared lock holds no linear value (HoldsNoLinearValue), because a linear
+// value in a lock leaves no owner that must consume it.
+template <::foundation::linear::HoldsNoLinearValue T, typename Tag, ::foundation::brand::IsFreshBrand Brand>
 class SharedLocked : public ::foundation::Pinned<SharedLocked<T, Tag, Brand>> {
 public:
     using value_type = T;

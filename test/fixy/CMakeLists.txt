@@ -9162,6 +9162,15 @@ fixy_neg_compile_test(neg_locked_read_with_no_guard
 fixy_neg_compile_test(neg_locked_body_gives_the_data_out
   "use of deleted function"
   "the result of a body of a lock leaves the lock, so it holds no reference and no address")
+# A lock holds no linear value: the constraint HoldsNoLinearValue on the
+# template head of Locked, of its aliases and of SharedLocked refuses the name of
+# a lock of a holder of a linear token.
+fixy_neg_compile_test(neg_blocking_locked_of_a_linear_holder
+  "neg_blocking_locked_of_a_linear_holder\\.cpp:27:[0-9]+: error: template constraint failure"
+  "HoldsNoLinearValue")
+fixy_neg_compile_test(neg_shared_locked_of_a_linear_holder
+  "neg_shared_locked_of_a_linear_holder\\.cpp:28:[0-9]+: error: template constraint failure"
+  "HoldsNoLinearValue")
 # The read door of a const Locked and the door of a guard give each refused
 # body the reason of its twin: a result that holds a borrow, a linear value by
 # value, and a borrow that the body stores outside the lock.  The door of a
