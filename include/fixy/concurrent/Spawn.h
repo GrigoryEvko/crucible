@@ -183,8 +183,9 @@
 //     count of the units, cuts() holds the outputs that the ranges write, and
 //     windows() holds the inputs that the ranges read.  Range r holds the
 //     units [shard_start(units, Ranges, r), shard_start(units, Ranges,
-//     r + 1)).  A cut output is a ViewMut, cut at its elements, or a
-//     StridedViewMut of a static rank, cut on axis 0.  A window input is a
+//     r + 1)).  A cut output is a ViewMut, cut at its elements, a
+//     StridedViewMut of a static rank, cut on axis 0, or the CheckedSegments
+//     of foundation/core/Reduce.h, cut at its segments.  A window input is a
 //     StridedView of const elements of a static rank, cut on axis 0.  split_by
 //     cuts each one, and the body of range r gets the part of range r of each
 //     output and of each input, in their order.
@@ -197,7 +198,9 @@
 //     element, the same element type, the same sizes, and the same stride on
 //     each axis of more than one position.  Such a window is in place, and
 //     the part of range r of the window holds only elements that range r
-//     writes.  So no careless call ends the process.  The body obeys the
+//     writes.  The elements and the starts that a CheckedSegments reads give
+//     PartialOverlap when they share a byte with a written run.  So no
+//     careless call ends the process.  The body obeys the
 //     policy of the body of a grain loop, and it reads each other run through
 //     windows().
 
@@ -851,12 +854,15 @@ mint_parallel_for_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fix
                                       ::fixy::thread::ThreadOptions const& options) noexcept;
 
 // An output that a loop cuts at the units of its ranges (design notes 7 and
-// 8): a ViewMut, the one writer of its run, or a StridedViewMut of a static
-// rank, the one writer of its elements, which the loop cuts on axis 0.
+// 8): a ViewMut, the one writer of its run, a StridedViewMut of a static rank,
+// the one writer of its elements, which the loop cuts on axis 0, or the
+// CheckedSegments of foundation/core/Reduce.h, the one writer of the output of
+// its segments, which the loop cuts at its segments.
 template <class Out>
 concept CutOutput = ::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::ViewMut>
                  || (::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::StridedViewMut>
-                     && (Out::static_rank != ::foundation::core::dynamic_rank) && (Out::static_rank > 0));
+                     && (Out::static_rank != ::foundation::core::dynamic_rank) && (Out::static_rank > 0))
+                 || ::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::CheckedSegments>;
 
 namespace detail {
 
@@ -870,6 +876,11 @@ struct cut_part_ {
 template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 struct cut_part_<::foundation::core::ViewMut<T, Brand, Extent>> {
     using type = ::foundation::core::ViewMut<T, Brand>;
+};
+
+template <class T, class Out>
+struct cut_part_<::foundation::core::CheckedSegments<T, Out>> {
+    using type = ::foundation::core::CheckedSegments<T, ::foundation::core::ViewMut<T, typename Out::brand_type>>;
 };
 
 }  // namespace detail
@@ -907,8 +918,8 @@ void cuts(Outs&&... outs) = delete("a loop is the one writer of each cut output:
 // An output that cuts() does not admit binds to this twin.
 template <class... Outs>
     requires(!std::is_lvalue_reference_v<Outs> && ...) && (!(CutOutput<Outs> && ...))
-void cuts(Outs&&... outs) = delete("cuts() admits a ViewMut and a StridedViewMut of a static rank, which the loop "
-                                   "cuts at the units of its ranges and lends part by part");
+void cuts(Outs&&... outs) = delete("cuts() admits a ViewMut, a StridedViewMut of a static rank and a CheckedSegments, "
+                                   "which the loop cuts at the units of its ranges and lends part by part");
 
 // An input that a loop of cuts reads part by part (design note 8): a
 // StridedView of const elements of a static rank, which the loop cuts on axis
@@ -951,13 +962,44 @@ void windows(Ins const&... ins) =
 namespace detail {
 
 // The count of the units of a cut output (design note 8): the count of a
-// ViewMut, or the size of axis 0 of a StridedViewMut.
+// ViewMut, the size of axis 0 of a StridedViewMut, or the count of the
+// segments of a CheckedSegments.
 template <CutOutput Out>
 [[nodiscard]] constexpr std::size_t units_of_cut_(Out const& out) noexcept {
-    if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::ViewMut>) {
-        return out.size();
-    } else {
+    if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::StridedViewMut>) {
         return out.size(::foundation::core::index<0>());
+    } else if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::CheckedSegments>) {
+        return out.count();
+    } else {
+        return out.size();
+    }
+}
+
+// True when a run of const elements shares a byte with the run that a cut
+// output writes (design note 8).  Complexity: O(rank).
+template <class Run, CutOutput Out>
+[[nodiscard]] bool shares_written_(Run const& run, Out const& out) noexcept {
+    namespace core = ::foundation::core;
+    if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^core::StridedViewMut>) {
+        return core::shares_bytes(out.view(), run);
+    } else if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^core::CheckedSegments>) {
+        return core::shares_bytes(run, out.written());
+    } else {
+        return core::shares_bytes(run, core::View<typename Out::element_type const>{out.view()});
+    }
+}
+
+// True when a cut output reads a run that shares a byte with the run that a
+// cut output writes: the elements or the starts of a CheckedSegments.  A
+// ViewMut and a StridedViewMut read no run of their own.  Complexity: O(1).
+template <CutOutput Reader, CutOutput Out>
+[[nodiscard]] bool reads_written_(Reader const& reader, Out const& out) noexcept {
+    if constexpr (::foundation::reflect::IsInstanceOf<Reader, ^^::foundation::core::CheckedSegments>) {
+        return shares_written_(reader.elements(), out) || shares_written_(reader.starts(), out);
+    } else {
+        static_cast<void>(reader);
+        static_cast<void>(out);
+        return false;
     }
 }
 
@@ -991,12 +1033,14 @@ template <class E, std::size_t Rank, class T, std::size_t OutRank>
 // place (design note 8).  Complexity: O(rank).
 template <class In, CutOutput Out>
 [[nodiscard]] bool meets_cut_output_(In const& window, Out const& out) noexcept {
-    namespace core = ::foundation::core;
-    if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^core::ViewMut>) {
-        return core::shares_bytes(window, core::View<typename Out::element_type const>{out.view()});
-    } else {
+    if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::StridedViewMut>) {
         auto const written = out.view();
-        return core::shares_bytes(window, written) && !is_in_place_(window, written);
+        return ::foundation::core::shares_bytes(window, written) && !is_in_place_(window, written);
+    } else if constexpr (::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::CheckedSegments>) {
+        return ::foundation::core::shares_bytes(window, out.written());
+    } else {
+        return ::foundation::core::shares_bytes(window,
+                                                ::foundation::core::View<typename Out::element_type const>{out.view()});
     }
 }
 
@@ -1590,11 +1634,22 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         return (detail::meets_cut_output_(window, outs.at(::foundation::core::index<Os>())) || ...);
     }
 
+    // True when a cut output reads a run that shares a byte with a run that a
+    // cut output of the loop writes (design note 8).  Complexity: O(1) for
+    // each output.
+    template <class Reader, class... Outs, std::size_t... Os>
+    [[nodiscard]] static bool reads_outputs_([[maybe_unused]] Reader const& reader,
+                                             [[maybe_unused]] ::foundation::core::Record<Outs...> const& outs,
+                                             std::index_sequence<Os...> /*outputs*/) noexcept {
+        return (detail::reads_written_(reader, outs.at(::foundation::core::index<Os>())) || ...);
+    }
+
     // The check of a loop of cuts on the calling thread, before a range
     // starts (design note 8).  Each cut output holds the units of the plan,
     // else OutputCountMismatch.  Each window holds the units of the plan on
     // axis 0, else RunCountMismatch.  Each window shares no byte with a cut
-    // output, or it is the output in place, else PartialOverlap.
+    // output, or it is the output in place, and each run that a cut output
+    // reads shares no byte with a written run, else PartialOverlap.
     // Complexity: O(rank) for each output and each pair of a window and an
     // output.
     template <class... Outs, class... Ins, std::size_t... Os, std::size_t... Ws>
@@ -1612,7 +1667,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         if (((ins.at(core::index<Ws>()).size(core::index<0>()) != units) || ...)) {
             return core::err(core::GrainError::RunCountMismatch);
         }
-        if ((meets_outputs_(ins.at(core::index<Ws>()), outs, outputs) || ...)) {
+        if ((meets_outputs_(ins.at(core::index<Ws>()), outs, outputs) || ...)
+            || (reads_outputs_(outs.at(core::index<Os>()), outs, outputs) || ...)) {
             return core::err(core::GrainError::PartialOverlap);
         }
         return core::Unit{};

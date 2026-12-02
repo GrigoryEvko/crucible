@@ -60,9 +60,10 @@
 //   process before a range starts (design note 7 of fixy/concurrent/Spawn.h):
 //     sum_by_tree and reduce_by_tree  the elements against the partials
 //     scan_sums                       the input against the carries
-//   The segmented sum gives its runs to mint_parallel_for in reads() (design
-//   note 6), so the elements and the offsets that share a byte with the sums
-//   end the process the same way.  Each of these routes needs a deliberate
+//   The segmented sum gives its checked segments to for_each_cut (design note
+//   8 of fixy/concurrent/Spawn.h), whose check finds the elements and the
+//   offsets that share a byte with the sums, and the form ends the process
+//   for them the same way.  Each of these routes needs a deliberate
 //   cut: a region of slots or of carries over the run of the input, sums cut
 //   from the run of the elements, or offsets over the bytes of the sums
 //   through a window of another element type.  No careless call makes such a
@@ -91,14 +92,14 @@
 //
 // Scratch
 //   A form with a region gives the region back, and the values of its slots
-//   after the call have no meaning.  The sums of segments wrap the run of the
-//   ViewMut of the sums in a region of their own, one slot for each segment,
-//   and need no scratch.  Only a form with the allocation capability
+//   after the call have no meaning.  The segmented sum needs no scratch: it
+//   gives the ViewMut of its sums to mint_checked_segments, and for_each_cut
+//   cuts the checked segments.  Only a form with the allocation capability
 //   allocates.  The form with a region lends the ViewMut of its slots to
 //   for_each_grain_range through with_mut, and the body of each range gives
-//   its GrainRange to the public grain door of Reduce.h or Scan.h.  A shard of
-//   the segmented sum gives the ViewMut that the runner of mint_parallel_for
-//   lends it to sum_segments_by_tree.
+//   its GrainRange to the public grain door of Reduce.h or Scan.h.  A range of
+//   the segmented sum gives its part of the checked segments to
+//   sum_segments_by_tree, which checks nothing.
 //
 // Target
 //   The sum forms call the SIMD kernels of foundation/core, so they are in
@@ -223,6 +224,14 @@ template <typename T>
 [[nodiscard]] constexpr ::foundation::core::ScanError scan_error_of_(::foundation::core::GrainError error) noexcept {
     return error == ::foundation::core::GrainError::PartialOverlap ? ::foundation::core::ScanError::PartialOverlap
                                                                    : ::foundation::core::ScanError::LengthMismatch;
+}
+
+// Ends the process of a segmented sum whose elements or offsets share a byte
+// with its sums (the inputs of the ranges).
+[[noreturn]] CRUCIBLE_COLD inline void refuse_shared_segments_() noexcept {
+    ::foundation::core::fatal(
+        "sum_segments_by_tree_in_parallel: the elements or the offsets share a byte with the sums that the ranges "
+        "write");
 }
 
 }  // namespace detail
@@ -435,40 +444,39 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::Alloc alloc, ::foundat
     return std::move(result);
 }
 
-// The tree sum of each segment, by shards of the segments: sums[s] is the
+// The tree sum of each segment, by ranges of the segments: sums[s] is the
 // tree sum of the elements [offsets[s], offsets[s + 1]), with the bits of
-// sum_segments_by_tree.  A region scope door covers the run of the ViewMut of
-// the sums, so the split of mint_parallel_for gives each shard its own sums.
-// Offsets that fail check_segment_offsets for the count of the sums give its
-// SegmentError, as the serial sum gives, with no write.  The elements and the
-// offsets share no byte with the sums (the inputs of the shards), else the
-// process ends before any write.  Complexity: O(n + S) in Shards shards.
+// sum_segments_by_tree.  mint_checked_segments checks the offsets for the
+// count of the sums one time, and a failure gives its SegmentError, as the
+// serial sum gives, with no write.  for_each_cut then cuts the checked
+// segments at the segments of its ranges, and each range sums its part with
+// no second check.  The elements and the offsets share no byte with the sums
+// (the inputs of the ranges), else the process ends before any write.
+// Complexity: O(S) on the calling thread, and O(n + S) in Shards ranges.
 template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename In, typename T, typename SumBrand,
           std::size_t SumExtent>
-    requires(Shards > 0)
-         && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
+    requires detail::TreeShards<Shards> && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T>
+          && detail::TreeInput<In, T>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::SegmentError>
 sum_segments_by_tree_in_parallel(Ctx const& ctx, In const& input, ::foundation::core::View<std::size_t const> offsets,
                                  ::foundation::core::ViewMut<T, SumBrand, SumExtent> sums) noexcept {
-    ::foundation::core::View<T const> const elements = detail::input_view_<T>(input);
-    auto const checked = ::foundation::core::check_segment_offsets(elements.size(), offsets, sums.size());
-    if (checked.is_err()) [[unlikely]]
-        return checked;
-    WorkBudget const budget = detail::budget_of_<T>(elements.size(), sums.size());
-    static_cast<void>(::fixy::with_region<detail::ParallelTreeSlots>(
-        std::move(sums), [&ctx, budget, elements, offsets](auto region) noexcept {
-            return spawn::mint_parallel_for<Coupling, Shards>(
-                ctx, budget, std::move(region), spawn::reads(elements, offsets),
-                [](auto shard, auto place, auto run, auto all_offsets) noexcept {
-                    if (shard.size() == 0) return;
-                    ::foundation::core::View<std::size_t const> const own_offsets =
-                        all_offsets.window(place.first(), shard.size() + 1)
-                            .expect("the offsets of a shard fit the checked offsets");
-                    static_cast<void>(::foundation::core::sum_segments_by_tree(run, own_offsets, std::move(shard))
-                                          .expect("a window of checked offsets passes the check"));
-                });
-        }));
-    return ::foundation::core::Unit{};
+    namespace core = ::foundation::core;
+    core::View<T const> const elements = detail::input_view_<T>(input);
+    std::size_t const count = sums.size();
+    WorkBudget const budget = detail::budget_of_<T>(elements.size(), count);
+    CRUCIBLE_TRY(segments, core::mint_checked_segments(elements, offsets, std::move(sums)));
+    auto const looped = spawn::for_each_cut<Coupling, Shards>(
+        ctx, budget, core::GrainPlan<1>{core::ElementCount{count}}, spawn::cuts(std::move(segments)), spawn::windows(),
+        [](auto part) noexcept { core::sum_segments_by_tree(std::move(part)); });
+    // The plan holds the count of the segments, so the one error of the loop
+    // is PartialOverlap: elements or offsets that share a byte with the sums.
+    // Each such route is a deliberate cut, such as sums cut from the run of
+    // the elements, so the form ends the process, and the serial sum gives no
+    // error for it.
+    if (looped.is_err()) [[unlikely]] {
+        detail::refuse_shared_segments_();
+    }
+    return core::Unit{};
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET

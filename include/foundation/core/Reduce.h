@@ -23,6 +23,13 @@
 //                                offsets[s + 1]) of the elements
 //   check_segment_offsets(n, offsets, S)
 //                                the check of the offsets of S segments
+//   mint_checked_segments(view, offsets, outputs)
+//                                the CheckedSegments of the elements with
+//                                their outputs, checked one time.  The doors
+//                                sum_segments_by_tree(segments) and
+//                                reduce_segments_by_tree(segments, empty,
+//                                combine) check nothing, and split_by cuts the
+//                                segments into parts with no check
 //   count_tree_grains<G>(n), mint_grain_range<G>(run, first, partials),
 //   sum_grains_by_tree(range), reduce_grains_by_tree(range, combine)
 //                                the split of a run into grains of G
@@ -684,9 +691,8 @@ enum class SegmentError : std::uint8_t {
 
 // The check of the offsets of results segments of a run of elements
 // elements: the offsets hold one more element than the results, they do not
-// decrease, and the last one is at most the count of the elements.  A
-// parallel caller checks the offsets with it before the split.  A window of
-// checked offsets passes the check too.  Complexity: O(S).
+// decrease, and the last one is at most the count of the elements.
+// mint_checked_segments makes this check.  Complexity: O(S).
 [[nodiscard]] constexpr Result<Unit, SegmentError>
 check_segment_offsets(std::size_t elements, View<std::size_t const> offsets, std::size_t results) noexcept {
     if (offsets.size() != results + 1) return err(SegmentError::CountMismatch);
@@ -698,28 +704,181 @@ check_segment_offsets(std::size_t elements, View<std::size_t const> offsets, std
     return Unit{};
 }
 
+// An output of the segments or of a range of grains: a ViewMut of the
+// elements T, which the class holds as the one writer of its elements.
+template <class Out, class T>
+concept GrainOutput =
+    requires { typename Out::brand_type; } && std::same_as<Out, ViewMut<T, typename Out::brand_type, Out::extent>>;
+
+// The arguments of a mint of the segments: a value of a tree, and an output
+// of its elements that moves into the segments.
+template <class T, class Out>
+concept SegmentParts = TreeValue<T> && GrainOutput<Out, T>;
+
+template <class T, class Out>
+    requires SegmentParts<T, Out>
+class CheckedSegments;
+
+// The mint and the body of the split of the segments (the definitions
+// below).  CheckedSegments names them as friends, so these declarations stand
+// before the class.
+template <class T, class Out>
+    requires SegmentParts<T, Out>
+[[nodiscard]] constexpr Result<CheckedSegments<T, Out>, SegmentError>
+mint_checked_segments(View<T const> elements, View<std::size_t const> offsets, Out&& outputs) noexcept;
+
+namespace detail {
+
+// The Parts parts of the segments at the cuts of a rule: the body of split_by
+// of the segments below, which is its one caller (the definition below).
+template <std::size_t Parts, class T, class Out, class Rule>
+[[nodiscard]] constexpr auto split_segments_by_(CheckedSegments<T, Out>&& whole, Rule rule) noexcept;
+
+}  // namespace detail
+
+// The segments of a run of elements with the output of each segment: segment
+// s holds the elements [start(s), start(s + 1)) of the run, and the last
+// segment ends at end().  The starts do not decrease, the end is at least the
+// last start and at most the count of the run, and the output holds one value
+// for each segment.  The class holds its run, so no View of another run pairs
+// with its offsets, and a door that takes it checks nothing.
+//
+// Its constructor is private.  mint_checked_segments checks the offsets of a
+// caller one time and gives a SegmentError.  split_by cuts the segments into
+// parts at the cuts of a rule: each part holds the starts and the outputs of
+// its segments, and the start of the next segment, or the end, as its end.  So
+// each part keeps each fact, and a parallel form cuts the segments with no
+// second check.
+template <class T, class Out>
+    requires SegmentParts<T, Out>
+class [[nodiscard]] CheckedSegments final {
+    View<T const> elements_;
+    View<std::size_t const> starts_;
+    ElementCount end_;
+    Out out_;
+
+    constexpr CheckedSegments(View<T const> elements, View<std::size_t const> starts, ElementCount end,
+                              Out&& out) noexcept
+        : elements_{elements}, starts_{starts}, end_{end}, out_{static_cast<Out&&>(out)} {}
+
+    template <class U, class O>
+        requires SegmentParts<U, O>
+    friend constexpr auto mint_checked_segments(View<U const> elements, View<std::size_t const> offsets,
+                                                O&& outputs) noexcept -> Result<CheckedSegments<U, O>, SegmentError>;
+    template <std::size_t Parts, class U, class O, class Rule>
+    friend constexpr auto detail::split_segments_by_(CheckedSegments<U, O>&& whole, Rule rule) noexcept;
+
+public:
+    using element_type = T;
+    using brand_type = typename Out::brand_type;
+
+    // The run of the elements of the segments.
+    [[nodiscard]] constexpr View<T const> elements() const noexcept { return elements_; }
+
+    // The first offset of each segment, one for each segment.
+    [[nodiscard]] constexpr View<std::size_t const> starts() const noexcept { return starts_; }
+
+    // The offset after the last element of the last segment.
+    [[nodiscard]] constexpr ElementCount end() const noexcept { return end_; }
+
+    // The count of the segments, and of the values of the output.
+    [[nodiscard]] constexpr std::size_t count() const noexcept { return starts_.size(); }
+
+    // The elements of the output, for a read of its bytes, such as the
+    // compare of a parallel loop.
+    [[nodiscard]] constexpr View<T const> written() const& noexcept { return View<T const>{out_.view()}; }
+    void written() const&& = delete("the elements of a temporary segments object dangle at the end of the full "
+                                    "expression");
+
+    // The output of the segments, which the door that takes them by value
+    // writes.  The segments hold no output after the call.
+    [[nodiscard]] constexpr Out take_out() && noexcept { return static_cast<Out&&>(out_); }
+};
+
+// The segments [offsets[s], offsets[s + 1]) of the elements, with one value of
+// outputs for each segment.  Offsets that do not hold one more element than
+// the outputs give CountMismatch, an offset below the offset before it gives
+// OffsetsOutOfOrder, and a last offset past the elements gives OffsetPastEnd
+// (check_segment_offsets).  Complexity: O(S).
+template <class T, class Out>
+    requires SegmentParts<T, Out>
+[[nodiscard]] constexpr Result<CheckedSegments<T, Out>, SegmentError>
+mint_checked_segments(View<T const> elements, View<std::size_t const> offsets, Out&& outputs) noexcept {
+    std::size_t const count = outputs.size();
+    CRUCIBLE_TRY(checked, check_segment_offsets(elements.size(), offsets, count));
+    static_cast<void>(checked);
+    ElementCount const end{first_of_(detail::BaseLayerRead{}, offsets)[count]};
+    return CheckedSegments<T, Out>{elements, offsets.prefix_up_to(count), end, static_cast<Out&&>(outputs)};
+}
+
+// A named output binds to this twin, so the refusal gives its reason.  The
+// segments are the one writer of their output.
+template <class T, class Out>
+    requires SegmentParts<T, std::remove_cvref_t<Out>> && std::is_lvalue_reference_v<Out>
+void mint_checked_segments(View<T const> elements, View<std::size_t const> offsets, Out&& outputs) =
+    delete("the segments are the one writer of their output: pass the output with std::move");
+
+// The Parts parts of the segments at the cuts of rule, as split_by of a run
+// cuts the starts and the outputs (foundation/core/Region.h): part p holds the
+// segments [cut(p), cut(p + 1)), their outputs, and as its end the start of
+// the segment cut(p + 1), or the end of whole for the last segment.  Each
+// part keeps the facts of whole, so the split has no check.  The door
+// consumes whole, so the parts are the writers of its output.  Complexity:
+// O(Parts), and Parts - 1 calls of rule for each of the two splits.
+namespace detail {
+
+template <std::size_t Parts, class T, class Out, class Rule>
+constexpr auto split_segments_by_(CheckedSegments<T, Out>&& whole, Rule rule) noexcept {
+    using Part = CheckedSegments<T, ViewMut<T, typename Out::brand_type>>;
+    View<T const> const elements = whole.elements_;
+    std::size_t const end = whole.end_.raw();
+    auto starts = split_by<Parts>(whole.starts_, rule);
+    auto outs = split_by<Parts>(static_cast<Out&&>(whole.out_), rule);
+    return [elements, end, starts, parts = std::move(outs)]<std::size_t... Positions>(
+               std::index_sequence<Positions...> /*parts*/) mutable noexcept {
+        View<std::size_t const> const firsts[Parts] = {starts.at(index<Positions>())...};
+        // The end of a part is the first start of the next part that holds a
+        // segment, or the end of whole.
+        std::size_t ends[Parts]{};
+        std::size_t next = end;
+        for (std::size_t part = Parts; part > 0; --part) {
+            ends[part - 1] = next;
+            View<std::size_t const> const own = firsts[part - 1];
+            if (own.size() != 0) next = first_of_(BaseLayerRead{}, own)[0];
+        }
+        return SplitParts<Part, Parts>{Part{elements, firsts[Positions], ElementCount{ends[Positions]},
+                                            std::move(parts.at(index<Positions>()))}...};
+    }(std::make_index_sequence<Parts>{});
+}
+
+}  // namespace detail
+
+template <std::size_t Parts, class T, class Out, class Rule>
+    requires SegmentParts<T, Out> && CutRule<Rule, Parts>
+[[nodiscard]] constexpr SplitParts<CheckedSegments<T, ViewMut<T, typename Out::brand_type>>, Parts>
+split_by(CheckedSegments<T, Out>&& whole, Rule const& rule) noexcept {
+    return detail::split_segments_by_<Parts>(std::move(whole), rule);
+}
+
 namespace detail {
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
-// The tree sums of the segments into the count sums from out: the loop of
-// sum_segments_by_tree, its one caller.  The loop takes the run of the sums
-// with no brand, so the ViewMut of each brand, such as the ViewMut of each
-// shard of a parallel form, shares one instance of the loop.
+// The tree sums of the count segments that start at starts and end at end
+// into the sums from out: the loop of sum_segments_by_tree, its one caller.
+// The loop takes the run of the sums with no brand, so the ViewMut of each
+// brand, such as the part of each range of a parallel form, shares one
+// instance of the loop.  The segments of the caller hold their facts.
 template <class T>
-[[nodiscard]] Result<Unit, SegmentError> sum_segments_by_tree_(View<T const> elements, View<std::size_t const> offsets,
-                                                               T* out, std::size_t count) noexcept {
-    auto const checked = check_segment_offsets(elements.size(), offsets, count);
-    if (checked.is_err()) return checked;
-    T const* const first = first_of_(BaseLayerRead{}, elements);
-    std::size_t const* const offset = first_of_(BaseLayerRead{}, offsets);
+void sum_segments_by_tree_(T const* first, std::size_t const* starts, std::size_t end, T* out,
+                           std::size_t count) noexcept {
     for (std::size_t segment = 0; segment < count; ++segment) {
-        std::size_t const size = offset[segment + 1] - offset[segment];
+        std::size_t const stop = segment + 1 < count ? starts[segment + 1] : end;
+        std::size_t const size = stop - starts[segment];
         out[segment] =
             size == 0 ? T{}
-                      : fp::canonicalize_nan(sum_run_by_tree_<T, simd::native_lanes<T>>(first + offset[segment], size));
+                      : fp::canonicalize_nan(sum_run_by_tree_<T, simd::native_lanes<T>>(first + starts[segment], size));
     }
-    return Unit{};
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET
@@ -728,45 +887,85 @@ template <class T>
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
+// The tree sum of each segment into its output: the output of segment s is
+// the tree sum of its elements, and an empty segment gives +0.  The segments
+// hold their facts, so the door checks nothing.  The sum makes no compare of
+// the elements and the outputs: outputs cut from the run of the elements need
+// a deliberate cut, and such outputs can overwrite an element before a later
+// segment reads it.  Complexity: O(n + S).
+template <class T, class Out>
+    requires TreeSumElement<T>
+void sum_segments_by_tree(CheckedSegments<T, Out> segments) noexcept {
+    View<T const> const elements = segments.elements();
+    View<std::size_t const> const starts = segments.starts();
+    ElementCount const end = segments.end();
+    Out sums = static_cast<CheckedSegments<T, Out>&&>(segments).take_out();
+    detail::sum_segments_by_tree_(first_of_(detail::BaseLayerRead{}, elements),
+                                  first_of_(detail::BaseLayerRead{}, starts), end.raw(),
+                                  first_of_(detail::BaseLayerRead{}, sums), sums.size());
+}
+
 // The tree sum of each segment: sums[s] is the tree sum of the elements
 // [offsets[s], offsets[s + 1]), and an empty segment gives +0.  The offsets
 // hold one more element than the sums, they do not decrease, and the last one
-// is at most the count of the elements.  Else the call gives a SegmentError
-// and writes nothing.  The sum makes no compare of the elements and the sums:
-// sums cut from the run of the elements need a deliberate cut, and such sums
-// can overwrite an element before a later segment reads it.  Complexity:
-// O(n + S).
+// is at most the count of the elements.  Else the call gives the SegmentError
+// of mint_checked_segments and writes nothing.  Complexity: O(n + S).
 template <class T, class Brand, std::size_t Extent>
     requires TreeSumElement<T>
 [[nodiscard]] Result<Unit, SegmentError> sum_segments_by_tree(View<T const> elements, View<std::size_t const> offsets,
                                                               ViewMut<T, Brand, Extent> sums) noexcept {
-    return detail::sum_segments_by_tree_(elements, offsets, first_of_(detail::BaseLayerRead{}, sums), sums.size());
+    CRUCIBLE_TRY(segments, mint_checked_segments(elements, offsets, std::move(sums)));
+    sum_segments_by_tree(std::move(segments));
+    return Unit{};
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET
 
+// The tree of each segment with the combine of the caller into its output:
+// the output of segment s is the tree of its elements, and an empty segment
+// gives empty.  The segments hold their facts, so the door checks nothing.
+// Complexity: O(n + S) combines.
+template <class T, class Out, class Combine>
+    requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
+constexpr void reduce_segments_by_tree(CheckedSegments<T, Out> segments, T const& empty, Combine combine) noexcept {
+    T const* const first = first_of_(detail::BaseLayerRead{}, segments.elements());
+    View<std::size_t const> const starts_view = segments.starts();
+    std::size_t const* const starts = first_of_(detail::BaseLayerRead{}, starts_view);
+    std::size_t const end = segments.end().raw();
+    Out results = static_cast<CheckedSegments<T, Out>&&>(segments).take_out();
+    T* const out = first_of_(detail::BaseLayerRead{}, results);
+    std::size_t const count = results.size();
+    for (std::size_t segment = 0; segment < count; ++segment) {
+        std::size_t const stop = segment + 1 < count ? starts[segment + 1] : end;
+        std::size_t const size = stop - starts[segment];
+        out[segment] =
+            size == 0 ? empty
+                      : detail::tree_of_leaves_<detail::TreeLeaves::Blocked, T>(
+                            detail::RunLeaves<T>{first + starts[segment]}, size, detail::CombineAt<Combine>{&combine});
+    }
+}
+
+template <class T, class Out, class Combine>
+    requires LinearTreeCombine<Combine, T>
+void reduce_segments_by_tree(CheckedSegments<T, Out> segments, T const& empty,
+                             Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, class Out, class Combine>
+    requires StoringTreeCombine<Combine, T>
+void reduce_segments_by_tree(CheckedSegments<T, Out> segments, T const& empty,
+                             Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
 // The tree of each segment with the combine of the caller: results[s] is the
 // tree of the elements [offsets[s], offsets[s + 1]), and an empty segment
-// gives empty.  The offsets obey the rules of sum_segments_by_tree.
-// Complexity: O(n + S) combines.
+// gives empty.  The offsets obey the rules of sum_segments_by_tree, else the
+// call gives the SegmentError and writes nothing.  Complexity: O(n + S)
+// combines.
 template <class T, class Brand, std::size_t Extent, class Combine>
     requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
 [[nodiscard]] constexpr Result<Unit, SegmentError>
 reduce_segments_by_tree(View<T const> elements, View<std::size_t const> offsets, ViewMut<T, Brand, Extent> results,
                         T const& empty, Combine combine) noexcept {
-    auto const checked = check_segment_offsets(elements.size(), offsets, results.size());
-    if (checked.is_err()) return checked;
-    T const* const first = first_of_(detail::BaseLayerRead{}, elements);
-    std::size_t const* const offset = first_of_(detail::BaseLayerRead{}, offsets);
-    T* const out = first_of_(detail::BaseLayerRead{}, results);
-    for (std::size_t segment = 0; segment < results.size(); ++segment) {
-        std::size_t const count = offset[segment + 1] - offset[segment];
-        out[segment] =
-            count == 0
-                ? empty
-                : detail::tree_of_leaves_<detail::TreeLeaves::Blocked, T>(detail::RunLeaves<T>{first + offset[segment]},
-                                                                          count, detail::CombineAt<Combine>{&combine});
-    }
+    CRUCIBLE_TRY(segments, mint_checked_segments(elements, offsets, std::move(results)));
+    reduce_segments_by_tree(std::move(segments), empty, static_cast<Combine&&>(combine));
     return Unit{};
 }
 
@@ -844,12 +1043,6 @@ namespace side {
 struct Carries final {};
 
 }  // namespace side
-
-// An output of a range of grains: a ViewMut of the elements T, which the range
-// holds as the one writer of its elements.
-template <class Out, class T>
-concept GrainOutput =
-    requires { typename Out::brand_type; } && std::same_as<Out, ViewMut<T, typename Out::brand_type, Out::extent>>;
 
 // The arguments of a mint of a range of grains: a grain of a power of two,
 // and an output that moves into the range.

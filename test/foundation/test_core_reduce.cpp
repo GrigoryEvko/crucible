@@ -383,6 +383,98 @@ void test_segments_take_the_tree_of_their_window() {
     });
 }
 
+// The cuts of a test of the split of checked segments: drawn positions in no
+// order, some past the count of the segments, so split_by clamps them.
+template <std::size_t Parts>
+struct SegmentCuts {
+    ::fixy::FixedArray<std::size_t, Parts> positions{};
+
+    [[nodiscard]] std::size_t operator()(::foundation::core::Index<Parts> cut) const noexcept {
+        return positions.view().at(cut);
+    }
+};
+
+// True when the two runs hold the same bits.
+[[nodiscard]] bool same_runs(View<float const> left, View<float const> right) noexcept {
+    if (left.size() != right.size()) return false;
+    std::size_t position = 0;
+    for (float const value : left) {
+        if (!same_bits(value, *right.get(position).expect("the runs have one count"))) return false;
+        ++position;
+    }
+    return true;
+}
+
+// True when the mint of the segments of all by offsets into six outputs
+// gives the error, and the outputs keep their values.
+[[nodiscard]] bool mint_refuses(View<float const> all, View<std::size_t const> offsets,
+                                ::foundation::core::SegmentError error) noexcept {
+    HeapArray<float> outputs = ::foundation::core::mint_heap_array(test_alloc(), std::size_t{6}, 7.0f);
+    bool is_refused = false;
+    outputs = with_mut(std::move(outputs), [all, offsets, error, &is_refused](auto out) noexcept {
+        is_refused =
+            ::foundation::core::mint_checked_segments(all, offsets, std::move(out))
+                .is_err_and([error](::foundation::core::SegmentError const& given) noexcept { return given == error; });
+    });
+    for (float const value : outputs.view()) {
+        is_refused = is_refused && same_bits(value, 7.0f);
+    }
+    return is_refused;
+}
+
+// mint_checked_segments gives each SegmentError with no write.  Checked
+// segments that split_by cuts at drawn cuts give, part by part, the bits of
+// the whole segments: each part ends at the start of the next segment, or at
+// the end of the last one.  The sum and the reduce with an add agree.
+void test_checked_segments_split_with_their_facts() {
+    namespace core = ::foundation::core;
+    HeapArray<float> const run = draw_floats(5000, 0x7E570021u);
+    View<float const> const all{run.view()};
+    ::fixy::FixedArray<std::size_t, 7> const offsets{3, 3, 20, 1044, 1045, 4096, 5000};
+    View<std::size_t const> const checked{offsets.view()};
+    auto const add = [](float const& left, float const& right) noexcept -> float { return left + right; };
+    HeapArray<float> sums = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
+    sums = with_mut(std::move(sums), [all, checked](auto out) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, core::sum_segments_by_tree(all, checked, std::move(out)).is_ok());
+    });
+    HeapArray<float> trees = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
+    trees = with_mut(std::move(trees), [all, checked, add](auto out) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, core::reduce_segments_by_tree(all, checked, std::move(out), 0.0f, add).is_ok());
+    });
+    ::crucible::test::PhiloxStream stream{0x7E570022u};
+    for (int draw = 0; draw < 32; ++draw) {
+        SegmentCuts<4> cuts{};
+        cuts.positions = core::build_fixed_array<std::size_t, 4>([&stream](auto positions) noexcept {
+            for (std::size_t& position : positions) {
+                position = stream.below(9);
+            }
+        });
+        HeapArray<float> parts = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
+        parts = with_mut(std::move(parts), [all, checked, &cuts](auto out) noexcept {
+            auto segments = core::mint_checked_segments(all, checked, std::move(out)).expect("the offsets pass");
+            auto [... pieces] = core::split_by<4>(std::move(segments), cuts);
+            (core::sum_segments_by_tree(std::move(pieces)), ...);
+        });
+        CRUCIBLE_TEST_ASSERT(kTest, same_runs(View<float const>{parts.view()}, View<float const>{sums.view()}));
+        HeapArray<float> reduced = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
+        reduced = with_mut(std::move(reduced), [all, checked, &cuts, add](auto out) noexcept {
+            auto segments = core::mint_checked_segments(all, checked, std::move(out)).expect("the offsets pass");
+            auto [... pieces] = core::split_by<4>(std::move(segments), cuts);
+            (core::reduce_segments_by_tree(std::move(pieces), 0.0f, add), ...);
+        });
+        CRUCIBLE_TEST_ASSERT(kTest, same_runs(View<float const>{reduced.view()}, View<float const>{trees.view()}));
+    }
+    ::fixy::FixedArray<std::size_t, 6> const too_few{3, 3, 20, 1044, 1045, 4096};
+    ::fixy::FixedArray<std::size_t, 7> const out_of_order{3, 20, 3, 1044, 1045, 4096, 5000};
+    ::fixy::FixedArray<std::size_t, 7> const past_end{3, 3, 20, 1044, 1045, 4096, 5001};
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         mint_refuses(all, View<std::size_t const>{too_few.view()}, core::SegmentError::CountMismatch));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, mint_refuses(all, View<std::size_t const>{out_of_order.view()}, core::SegmentError::OffsetsOutOfOrder));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, mint_refuses(all, View<std::size_t const>{past_end.view()}, core::SegmentError::OffsetPastEnd));
+}
+
 // True when a sum of runs gave the error kind.
 [[nodiscard]] bool
 is_refused_with(::foundation::core::Result<::foundation::core::Unit, ::foundation::core::RunsError> const& result,
@@ -699,6 +791,7 @@ int main() {
     test_error_stays_inside_the_bound();
     test_sum_of_runs_takes_the_tree_of_the_runs();
     test_segments_take_the_tree_of_their_window();
+    test_checked_segments_split_with_their_facts();
     test_nan_outputs_are_canonical();
     test_sum_of_runs_refuses_a_partial_overlap();
     test_grain_ranges_give_their_errors();

@@ -134,8 +134,7 @@ constexpr ::fixy::FixedArray<RosterEntry, kRosterEntries> kEmptyRowRoster{
     RosterEntry{"fixy::detail::owned_region_test_tag", "a self-test tag of fixy/OwnedRegion.h"},
     RosterEntry{"fixy::concurrent::detail::ParallelTreeSlots",
                 "the tag of the slots of one call of a parallel tree form: the form mints the root in its body, the "
-                "grain loop or the split of mint_parallel_for gives each range or shard its slots, and the root "
-                "never leaves the call"},
+                "grain loop gives each range its slots, and the root never leaves the call"},
     RosterEntry{"fixy::channels::swmr_session::detail::swmr_session_witness::WriterTag",
                 "a witness tag of fixy/channels/SwmrSession.h"},
     RosterEntry{"fixy::channels::swmr_session::detail::swmr_session_witness::ReaderTag",

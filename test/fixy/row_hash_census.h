@@ -1309,6 +1309,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::GrainRange,
      "a range of grains of one run with the one writer of their outputs: the argument of a grain door, which a mint "
      "or the runner of a grain loop gives, and never a value in a kernel signature"},
+    {^^::foundation::core::CheckedSegments,
+     "the segments of one run with the one writer of their outputs: the argument of a segment door, which a mint or "
+     "the cut of a loop gives, and never a value in a kernel signature"},
     {^^::foundation::core::Comparator, "one compare-exchange of a sorting network: two positions, and it makes no "
                                        "claim about the elements"},
     {^^::foundation::core::Ascending, "the order of a sort when the caller gives none: it holds nothing"},

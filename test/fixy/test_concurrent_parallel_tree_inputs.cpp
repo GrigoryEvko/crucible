@@ -42,14 +42,13 @@ struct SharedSlots {
 };
 
 // The text of the end of the process for a run of a grain loop that shares a
-// byte with its slots, and for the input of mint_parallel_for at position 0
-// and at position 1.
+// byte with its slots, and for the elements or the offsets of a segmented sum
+// that share a byte with its sums.
 constexpr ::fixy::TextView kSharedRun{
     "for_each_grain_range: the run shares a byte with an output that the ranges write"};
-constexpr ::fixy::TextView kFirstInput{
-    "mint_parallel_for: the input 0 of reads() shares a byte with the region that the shards write"};
-constexpr ::fixy::TextView kSecondInput{
-    "mint_parallel_for: the input 1 of reads() shares a byte with the region that the shards write"};
+constexpr ::fixy::TextView kSharedSegments{
+    "sum_segments_by_tree_in_parallel: the elements or the offsets share a byte with the sums that the ranges "
+    "write"};
 
 // The elements are a run of three grains, and the partials are its first three
 // elements.  With no compare of the two, shard 0 reads the elements 1 and 2
@@ -115,8 +114,8 @@ void scan_carries_in_input() {
 }
 
 // The sums are the first two elements of a run of four, and the elements are
-// the whole run.  With no compare of the two, shard 0 reads the elements 0
-// and 1 for segment 0, and shard 1 writes the sum of segment 1 into element 1.
+// the whole run.  With no compare of the two, range 0 reads the elements 0
+// and 1 for segment 0, and range 1 writes the sum of segment 1 into element 1.
 void sum_segments_into_elements() {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     HeapArray<std::size_t> const offsets = ::foundation::core::mint_heap_array_with<std::size_t>(
@@ -135,7 +134,7 @@ void sum_segments_into_elements() {
 
 // The offsets are three words over the bytes of a block, and the sums are two
 // doubles in a window of the same block: sum s lies in the bytes of the offset
-// s + 1.  With no compare of the bytes, shard 0 writes the offset that shard 1
+// s + 1.  With no compare of the bytes, range 0 writes the offset that range 1
 // reads as the start of its segment, although the two runs have different
 // element types.  The plugin refuses the offsets in the closure of the frame
 // that the block moved into, so the sum is a probe of the run-time compare.
@@ -185,8 +184,8 @@ int main() {
     ::fixy::check::expect_dies(kTest, sum_into_elements, kSharedRun);
     ::fixy::check::expect_dies(kTest, reduce_into_elements, kSharedRun);
     ::fixy::check::expect_dies(kTest, scan_carries_in_input, kSharedRun);
-    ::fixy::check::expect_dies(kTest, sum_segments_into_elements, kFirstInput);
-    ::fixy::check::expect_dies(kTest, sum_segments_into_offsets, kSecondInput);
+    ::fixy::check::expect_dies(kTest, sum_segments_into_elements, kSharedSegments);
+    ::fixy::check::expect_dies(kTest, sum_segments_into_offsets, kSharedSegments);
     ::fixy::check::pass(kTest, "test_concurrent_parallel_tree_inputs: all tests passed\n");
     return 0;
 }

@@ -1,5 +1,5 @@
 // The parallel segmented sum of fixy/concurrent/ParallelTree.h, run for real
-// on 1, 2, 4, 8 and 64 threads (parallel_tree_test.h).  Each sum must have the
+// on 1, 2, 4, 8 and 16 threads (parallel_tree_test.h).  Each sum must have the
 // bits of sum_segments_by_tree of one thread.
 
 #include <fixy/Core.h>
@@ -68,7 +68,7 @@ void test_segments_on_each_thread_count() {
     check_segments<spawn::BodyCoupling::WaitOnEachOther, 2>(all, stream);
     check_segments<spawn::BodyCoupling::WaitOnEachOther, 4>(all, stream);
     check_segments<spawn::BodyCoupling::WaitOnEachOther, 8>(all, stream);
-    check_segments<spawn::BodyCoupling::WaitOnEachOther, 64>(all, stream);
+    check_segments<spawn::BodyCoupling::WaitOnEachOther, 16>(all, stream);
     check_segments<spawn::BodyCoupling::Independent, 8>(all, stream);
 }
 

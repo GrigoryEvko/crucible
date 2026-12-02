@@ -6836,6 +6836,14 @@ foundation_neg_compile_test(neg_core_grain_range_named_output
 foundation_neg_compile_test(neg_core_grain_range_other_element
   "no matching function for call to .mint_grain_range<2>\\("
   "GrainOutput")
+# The checked segments take their output by move, an output of the elements of
+# their run.
+foundation_neg_compile_test(neg_core_checked_segments_named_output
+  "use of deleted function .void foundation::core::mint_checked_segments\\("
+  "the segments are the one writer of their output: pass the output with std::move")
+foundation_neg_compile_test(neg_core_checked_segments_other_element
+  "no matching function for call to .mint_checked_segments\\("
+  "GrainOutput")
 foundation_neg_compile_test(neg_core_product_grain_range_named_output
   "use of deleted function .void foundation::core::mint_product_grain_range\\("
   "a range of grains is the one writer of its output: pass the output with std::move")
