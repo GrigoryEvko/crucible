@@ -177,6 +177,26 @@
       "constructor": "(?<!~)\\bverdict_cell\\("
     },
     {
+      "name": "neg_witness_concurrent_carriercellkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bCarrierCellKey\\("
+    },
+    {
+      "name": "neg_witness_concurrent_carrierchannel_consumerend_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bConsumerEnd\\("
+    },
+    {
+      "name": "neg_witness_concurrent_carrierchannel_producerend_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bProducerEnd\\("
+    },
+    {
+      "name": "neg_witness_concurrent_carrierchannel_producerlease_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bProducerLease\\("
+    },
+    {
       "name": "neg_witness_concurrent_channelframekey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bChannelFrameKey\\("
@@ -250,21 +270,6 @@
       "name": "neg_witness_concurrent_parkedproducerhandle_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bParkedProducerHandle\\("
-    },
-    {
-      "name": "neg_witness_concurrent_permissionedboxchannel_consumerend_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bConsumerEnd\\("
-    },
-    {
-      "name": "neg_witness_concurrent_permissionedboxchannel_producerend_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bProducerEnd\\("
-    },
-    {
-      "name": "neg_witness_concurrent_permissionedboxchannel_producerlease_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bProducerLease\\("
     },
     {
       "name": "neg_witness_concurrent_permissionedchannel_consumerend_direct_construction",
@@ -2326,15 +2331,19 @@
       "header": "fixy/concurrent/PermissionedChannel.h"
     },
     {
-      "type": "fixy::concurrent::PermissionedBoxChannel<fixy::concurrent::ChannelForm::wire, int, 8, fixy::concurrent::detail::channel_witness::WitnessTag, fixy::concurrent::detail::channel_witness::WitnessBrand>::ProducerEnd",
+      "type": "fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::wire, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::detail::channel_witness::WitnessTag, fixy::concurrent::detail::channel_witness::WitnessBrand>::ProducerEnd",
       "header": "fixy/concurrent/PermissionedBoxChannel.h"
     },
     {
-      "type": "fixy::concurrent::PermissionedBoxChannel<fixy::concurrent::ChannelForm::wire, int, 8, fixy::concurrent::detail::channel_witness::WitnessTag, fixy::concurrent::detail::channel_witness::WitnessBrand>::ConsumerEnd",
+      "type": "fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::wire, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::detail::channel_witness::WitnessTag, fixy::concurrent::detail::channel_witness::WitnessBrand>::ConsumerEnd",
       "header": "fixy/concurrent/PermissionedBoxChannel.h"
     },
     {
-      "type": "fixy::concurrent::PermissionedBoxChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease",
+      "type": "fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease",
+      "header": "fixy/concurrent/PermissionedBoxChannel.h"
+    },
+    {
+      "type": "fixy::concurrent::CarrierCellKey",
       "header": "fixy/concurrent/PermissionedBoxChannel.h"
     },
     {
