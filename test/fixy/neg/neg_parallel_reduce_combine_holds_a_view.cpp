@@ -1,6 +1,6 @@
 // The combine of reduce_by_tree_in_parallel holds a View of the partials, which
-// the shards write (rule 9 of foundation/Closure.h).  The combine is a capture
-// of the body of the shards, so the parallel loop of the form refuses it.
+// the ranges write (rule 9 of foundation/Closure.h).  The combine is a capture
+// of the body of the ranges, so the grain loop of the form refuses it.
 
 #include "../parallel_loop_rig.h"
 

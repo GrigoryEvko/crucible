@@ -1,7 +1,8 @@
 // The inputs of the parallel forms of fixy/concurrent/ParallelTree.h that share
-// a byte with what the shards write (the inputs of the shards).  Each form ends
-// the process before a shard starts.  The forms with inputs of their own runs
-// are in test_concurrent_parallel_tree.cpp and its neighbors.
+// a byte with what the ranges or the shards write (the inputs of the ranges).
+// Each form ends the process before a range or a shard starts.  The forms with
+// inputs of their own runs are in test_concurrent_parallel_tree.cpp and its
+// neighbors.
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/ParallelTree.h>
@@ -40,8 +41,11 @@ struct SharedSlots {
     using scope_door = ::fixy::RegionScopeDoor;
 };
 
-// The text of the end of the process for the input at position 0 and at
-// position 1.
+// The text of the end of the process for a run of a grain loop that shares a
+// byte with its slots, and for the input of mint_parallel_for at position 0
+// and at position 1.
+constexpr ::fixy::TextView kSharedRun{
+    "for_each_grain_range: the run shares a byte with an output that the ranges write"};
 constexpr ::fixy::TextView kFirstInput{
     "mint_parallel_for: the input 0 of reads() shares a byte with the region that the shards write"};
 constexpr ::fixy::TextView kSecondInput{
@@ -178,9 +182,9 @@ void sum_segments_into_offsets() {
 }  // namespace
 
 int main() {
-    ::fixy::check::expect_dies(kTest, sum_into_elements, kFirstInput);
-    ::fixy::check::expect_dies(kTest, reduce_into_elements, kFirstInput);
-    ::fixy::check::expect_dies(kTest, scan_carries_in_input, kFirstInput);
+    ::fixy::check::expect_dies(kTest, sum_into_elements, kSharedRun);
+    ::fixy::check::expect_dies(kTest, reduce_into_elements, kSharedRun);
+    ::fixy::check::expect_dies(kTest, scan_carries_in_input, kSharedRun);
     ::fixy::check::expect_dies(kTest, sum_segments_into_elements, kFirstInput);
     ::fixy::check::expect_dies(kTest, sum_segments_into_offsets, kSecondInput);
     ::fixy::check::pass(kTest, "test_concurrent_parallel_tree_inputs: all tests passed\n");

@@ -1,5 +1,5 @@
 // The parallel tree sum of fixy/concurrent/ParallelTree.h, run for real on 1,
-// 2, 4, 8 and 64 threads (parallel_tree_test.h).  Each result must have the
+// 2, 4, 8 and 16 threads (parallel_tree_test.h).  Each result must have the
 // bits of sum_by_tree of one thread.
 
 #include <fixy/Core.h>
@@ -48,7 +48,7 @@ void test_sums_on_each_thread_count() {
     check_sums<spawn::BodyCoupling::WaitOnEachOther, 2>(all, tree::kCounts);
     check_sums<spawn::BodyCoupling::WaitOnEachOther, 4>(all, tree::kCounts);
     check_sums<spawn::BodyCoupling::WaitOnEachOther, 8>(all, tree::kCounts);
-    check_sums<spawn::BodyCoupling::WaitOnEachOther, 64>(all, tree::kWideCounts);
+    check_sums<spawn::BodyCoupling::WaitOnEachOther, 16>(all, tree::kWideCounts);
     check_sums<spawn::BodyCoupling::Independent, 8>(all, tree::kCounts);
 }
 

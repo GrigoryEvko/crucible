@@ -1,5 +1,5 @@
 // The parallel tree reduce of fixy/concurrent/ParallelTree.h, run for real on
-// 1, 2, 4, 8 and 64 threads (parallel_tree_test.h).  A combine that records
+// 1, 2, 4, 8 and 16 threads (parallel_tree_test.h).  A combine that records
 // the id of each thread that calls it proves the count of the threads, and
 // the value must be the value of reduce_by_tree of one thread.
 
@@ -108,7 +108,7 @@ void check_reduce_on_stated_threads(View<std::uint64_t const> all) noexcept {
 }
 
 // Each count of threads gives the value of the reduce of one thread, and
-// two runs of 64 threads give two schedules of the operating system.
+// two runs of 16 threads give two schedules of the operating system.
 void test_reduce_on_stated_threads() {
     ::crucible::test::PhiloxStream stream{0x9A4A0004u};
     HeapArray<std::uint64_t> const run = ::foundation::core::mint_heap_array_with<std::uint64_t>(
@@ -119,7 +119,7 @@ void test_reduce_on_stated_threads() {
     check_reduce_on_stated_threads<4>(all);
     check_reduce_on_stated_threads<8>(all);
     for (int repeat = 0; repeat < 2; ++repeat) {
-        check_reduce_on_stated_threads<64>(all);
+        check_reduce_on_stated_threads<16>(all);
     }
 }
 

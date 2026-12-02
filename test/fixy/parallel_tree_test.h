@@ -4,11 +4,12 @@
 // context of the threads, the allocation capability, the floats of probe E4,
 // the compare of bits, and the counts of the runs.
 //
-// Each test runs a form with 1, 2, 4, 8 and 64 shards.  The coupling
-// WaitOnEachOther gives each shard its own thread, so those runs use 1, 2, 4,
-// 8 and 64 threads.  The coupling Independent takes the threads of the
-// parallelism rule, which starts at most 16.  Each result must have the bits
-// of the form of one thread of foundation/core.
+// Each test runs a form with 1, 2, 4, 8 and 16 shards, the cap of the factor
+// of the parallelism rule, and the segmented sum also with 64.  The coupling
+// WaitOnEachOther gives each shard its own thread, so those runs use as many
+// threads.  The coupling Independent takes the threads of the parallelism
+// rule, which starts at most 16.  Each result must have the bits of the form
+// of one thread of foundation/core.
 
 #include <fixy/Core.h>
 #include <foundation/effects/Effect.h>
@@ -60,7 +61,7 @@ using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc
 inline constexpr std::size_t kLongest = (std::size_t{1} << 20) + 7;
 inline constexpr ::fixy::FixedArray<std::size_t, 7> kCounts{0, 1, 1000, 16383, 16384, 16385, kLongest};
 
-// The counts of a run of 64 threads: each run starts 64 threads, and a start
+// The counts of a run of the most threads: each run starts 16 or 64 threads, and a start
 // costs about a millisecond under AddressSanitizer.
 inline constexpr ::fixy::FixedArray<std::size_t, 3> kWideCounts{0, 16385, kLongest};
 

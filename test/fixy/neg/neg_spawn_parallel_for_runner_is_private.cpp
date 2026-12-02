@@ -6,8 +6,8 @@
 // friend.  A free function in a detail namespace once held it, and any
 // translation unit could start threads through it with no context at all.
 //
-// This caller hands over a background context and the shards of a split,
-// so the only rejection left is the access check.
+// This caller hands over a background context, a state of a loop and a work
+// of each worker, so the only rejection left is the access check.
 //
 // Expected diagnostic: the fan-out is private within this context.
 
@@ -26,13 +26,15 @@ struct RegionWhole {
 };
 }  // namespace
 
+// The work of each worker, which reads the frame of its worker.
+inline constexpr auto kWork = [](auto const& frame) noexcept { static_cast<void>(frame); };
+
 int main() {
     eff::detail::ctx_witnesses::BgWitness ctx{eff::testing::bg()};
     test_owned_region::UncheckedArena arena{};
     auto parts = fixy::mint_split<2>(fixy::mint_owned_region<int>(
         eff::testing::test().alloc, arena, 0uz, foundation::permissions::mint_permission_root<RegionWhole>()));
-    [[maybe_unused]] auto started = fixy::spawn::ParallelForRunner::run_shards_(
-        ctx, parts.shards, ::foundation::core::Record<>{}, [](auto shard, auto) noexcept { static_cast<void>(shard); },
-        std::size_t{2}, fixy::thread::ThreadOptions{}, std::make_index_sequence<2>{});
+    [[maybe_unused]] auto started = fixy::spawn::ParallelForRunner::run_workers_<2, kWork>(
+        ctx, parts.shards, std::size_t{2}, fixy::thread::ThreadOptions{});
     return 0;
 }

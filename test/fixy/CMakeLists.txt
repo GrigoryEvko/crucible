@@ -8557,7 +8557,8 @@ fixy_neg_compile_test(neg_spawn_parallel_for_input_not_in_reads
   "static assertion failed: mint_parallel_for: the body captures .unnamed. \\(field __unnamed, type const foundation::core::View<const long unsigned int>\\)"
   "Give the run to the door in reads\\(\\)")
 fixy_neg_compile_test(neg_parallel_reduce_combine_holds_a_view
-  "static assertion failed: mint_parallel_for: the body captures .combine. \\(field __combine, type \\{anonymous\\}::AddsTheFirstPartial\\)"
+  "static assertion failed: for_each_grain_range: the body captures .combine. \\(field __combine, type \\{anonymous\\}::AddsTheFirstPartial\\)"
+  "Read the run of the door through the range of the body"
   "The first part that refuses it: foundation::core::View<const long unsigned int>"
   "neg_parallel_reduce_combine_holds_a_view\\.cpp:31:[0-9]+: error: this call gives one object to two parameters: argument 2 and a loan of argument 3 of .*reduce_by_tree_in_parallel name region")
 # The element of a region of a parallel loop is SendableBeside, and a class of
@@ -8573,17 +8574,35 @@ fixy_neg_compile_test(neg_spawn_parallel_for_unstated_rows
   "so two shards could write one object")
 
 # The parallel tree tests run the parallel tree sum and segmented sum, the
-# sum scans, and the reduce on 1, 2, 4, 8 and 64 threads, and compare each
-# result with the bits of the form of one thread.  A combine that records
-# its threads proves the count of the threads.  A parallel form of 64 shards
-# is a large instantiation, so each subject has its own unit.
+# sum scans, and the reduce on 1, 2, 4, 8 and 16 threads, the segmented sum
+# also on 64, and compare each result with the bits of the form of one
+# thread.  A combine that records its threads proves the count of the
+# threads.  A parallel form of many shards is a large instantiation, so each
+# subject has its own unit.
 fixy_test(test_concurrent_parallel_tree)
 fixy_test(test_concurrent_parallel_tree_scan)
 fixy_test(test_concurrent_parallel_tree_segments)
 fixy_test(test_concurrent_parallel_tree_reduce)
-# An input of a parallel tree form that shares a byte with what the shards write
-# ends the process.
+# An input of a parallel tree form that shares a byte with what the ranges or
+# the shards write ends the process.
 fixy_test(test_concurrent_parallel_tree_inputs)
+# The grain loop of fixy/concurrent/Spawn.h gives each GrainError before a
+# range starts and writes nothing, and lends each range the part of a cut
+# output.  A parallel tree form with a region of another count of slots gives
+# an error.
+fixy_test(test_concurrent_grain_loop)
+
+# A body keeps the lent range of its grains in an Option of its caller through
+# a capture by reference.  Rule 9 of foundation/Closure.h refuses the capture,
+# so the caller holds no second writer after the loop.
+fixy_neg_compile_test(neg_spawn_grain_loop_body_keeps_its_range
+  "static assertion failed: for_each_grain_range: the body captures .kept. \\(field __kept"
+  "type foundation::core::Option<foundation::core::GrainRange<foundation::core::GrainInputs::Run, 64")
+# A grain loop is the one writer of each cut output, so a named output binds to
+# the deleted twin of cuts().
+fixy_neg_compile_test(neg_spawn_grain_loop_named_cut_output
+  "a grain loop is the one writer of each cut output: pass each output with std::move"
+  "fixy::spawn::cuts")
 
 # The fourth part of the match of the reductions and their nets: the parallel
 # forms follow the tree plan and the scan plan of runs of some grains.  The
@@ -9193,7 +9212,7 @@ fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_takes_region
 # it or derives from the runner to reach it.
 fixy_neg_compile_test(neg_spawn_parallel_for_runner_is_private
   "is private within this context"
-  "ParallelForRunner::run_shards_")
+  "ParallelForRunner::run_workers_")
 fixy_neg_compile_test(neg_spawn_parallel_for_runner_derived_look_alike
   "cannot derive from .final. base"
   "ParallelForRunner")

@@ -1305,6 +1305,7 @@ inline constexpr StatedZero kZeros[] = {
                                      "and it makes no claim about their values"},
     {^^::foundation::core::GrainTag,
      "the tag of the id of a grain of a run: an incomplete class that an Id names, and never a value"},
+    {^^::foundation::core::GrainPlan, kPayload},
     {^^::foundation::core::GrainRange,
      "a range of grains of one run with the one writer of their outputs: the argument of a grain door, which a mint "
      "or the runner of a grain loop gives, and never a value in a kernel signature"},

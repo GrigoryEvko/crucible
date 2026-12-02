@@ -1,0 +1,258 @@
+// The grain loop of fixy/concurrent/Spawn.h (for_each_grain_range, design note
+// 7): each GrainError comes before a range starts and writes nothing, a Run
+// plan lends each range the part of a cut output beside its range, and a
+// RunAndCarries plan permits the run of its output and refuses a shift of it.
+// The parallel tree forms give an error for a region of another count of
+// slots.  The forms give the bits of one thread on each thread count in
+// test_concurrent_parallel_tree.cpp and its neighbors.
+
+#include <fixy/Core.h>
+#include <fixy/concurrent/ParallelTree.h>
+#include <fixy/concurrent/Spawn.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/core/Reduce.h>
+#include <foundation/core/Scan.h>
+
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <foundation/effects/Effect.h>
+#include "parallel_tree_test.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace core = ::foundation::core;
+namespace spawn = ::fixy::spawn;
+namespace tree = ::crucible::test::parallel_tree;
+
+using core::HeapArray;
+using core::View;
+
+// The context of the test, which each check of the Check family takes.
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
+// A grain of 8 units, so the plan of 37 units holds 5 grains, and grain 4
+// holds 5 units.
+constexpr std::size_t kGrain = 8;
+constexpr std::size_t kUnits = 37;
+constexpr std::size_t kGrains = 5;
+
+// The value that no write of a loop gives.
+constexpr float kUnwritten = -1.0f;
+
+// The tag of a region of slots of a parallel form.
+struct Slots {
+    using permission_row = tree::eff::Row<>;
+    using scope_door = ::fixy::RegionScopeDoor;
+};
+
+// The answer of a loop that a test expects: the loop ran, or one error.
+enum class LoopAnswer : std::uint8_t {
+    Ran = 0,
+    RunCountMismatch = 1,
+    OutputCountMismatch = 2,
+    PartialOverlap = 3,
+    RangePastGrains = 4,
+};
+
+// The answer of one error of a loop.
+[[nodiscard]] constexpr LoopAnswer answer_of(core::GrainError error) noexcept {
+    switch (error) {
+        case core::GrainError::RunCountMismatch:
+            return LoopAnswer::RunCountMismatch;
+        case core::GrainError::OutputCountMismatch:
+            return LoopAnswer::OutputCountMismatch;
+        case core::GrainError::PartialOverlap:
+            return LoopAnswer::PartialOverlap;
+        case core::GrainError::RangePastGrains:
+            return LoopAnswer::RangePastGrains;
+        default:
+            return LoopAnswer::Ran;
+    }
+}
+
+// True when the result of a loop is the answer expected.
+[[nodiscard]] bool gives(core::Result<core::Unit, core::GrainError> const& result, LoopAnswer expected) noexcept {
+    if (expected == LoopAnswer::Ran) return result.is_ok();
+    return result.is_err_and(
+        [expected](core::GrainError const& error) noexcept { return answer_of(error) == expected; });
+}
+
+// True when each value of the run is kUnwritten.
+[[nodiscard]] bool is_unwritten(View<float const> run) noexcept {
+    for (float const value : run) {
+        if (!tree::same_bits(value, kUnwritten)) return false;
+    }
+    return true;
+}
+
+// True when slot g holds the tree sum of grain g of the run, and the output
+// holds two times each element of the run.
+[[nodiscard]] bool holds_the_sums_and_the_doubles(View<float const> run, View<float const> slots,
+                                                  View<float const> doubled) noexcept {
+    for (std::size_t grain = 0; grain < kGrains; ++grain) {
+        std::size_t const begin = grain * kGrain;
+        std::size_t const size = kUnits - begin < kGrain ? kUnits - begin : kGrain;
+        float const sum = core::sum_by_tree(run.window(begin, size).expect("the grain fits the run"));
+        if (!tree::same_bits(*slots.get(grain).expect("the slot fits the slots"), sum)) return false;
+    }
+    for (std::size_t unit = 0; unit < kUnits; ++unit) {
+        float const twice = 2.0f * *run.get(unit).expect("the unit fits the run");
+        if (!tree::same_bits(*doubled.get(unit).expect("the unit fits the output"), twice)) return false;
+    }
+    return true;
+}
+
+// Runs a Run plan of kUnits units, in Ranges ranges, with a run of run_units
+// floats, slots of slot_count floats and one cut output of out_count floats,
+// each at kUnwritten.  The body of each range writes two times each element
+// of its grains into its part of the output, and the tree sum of each grain
+// into its slot.  True when the loop gives the answer expected, an error
+// writes nothing, and a loop that ran writes each sum and each double.
+template <std::size_t Ranges>
+[[nodiscard]] bool run_plan_gives(std::size_t run_units, std::size_t slot_count, std::size_t out_count,
+                                  LoopAnswer expected) noexcept {
+    tree::BgCtx const ctx{tree::eff::testing::bg()};
+    HeapArray<float> const elements = tree::draw_floats(run_units, 0x6A410001u);
+    View<float const> const run{elements.view()};
+    HeapArray<float> slots = core::mint_heap_array(tree::test_alloc(), slot_count, kUnwritten);
+    HeapArray<float> doubled = core::mint_heap_array(tree::test_alloc(), out_count, kUnwritten);
+    bool is_expected = false;
+    slots = core::with_mut(std::move(slots), [&ctx, run, expected, &doubled, &is_expected](auto slot_run) noexcept {
+        doubled = core::with_mut(std::move(doubled), [&ctx, run, expected, &slot_run, &is_expected](auto out) noexcept {
+            auto const result =
+                spawn::for_each_grain_range<spawn::BodyCoupling::WaitOnEachOther, Ranges, core::GrainInputs::Run>(
+                    ctx, ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+                    core::GrainPlan<kGrain>{core::ElementCount{kUnits}}, run, std::move(slot_run),
+                    spawn::cuts(std::move(out)), [](auto range, auto part) noexcept {
+                        View<float const> const all = range.run();
+                        std::size_t unit = range.first().raw() * kGrain;
+                        for (float& value : part) {
+                            value = 2.0f * *all.get(unit).expect("the part lies in the grains of the run");
+                            ++unit;
+                        }
+                        core::sum_grains_by_tree(std::move(range));
+                    });
+            is_expected = gives(result, expected);
+        });
+    });
+    View<float const> const slot_view{slots.view()};
+    View<float const> const doubled_view{doubled.view()};
+    if (expected != LoopAnswer::Ran) return is_expected && is_unwritten(slot_view) && is_unwritten(doubled_view);
+    return is_expected && holds_the_sums_and_the_doubles(run, slot_view, doubled_view);
+}
+
+// A Run plan gives RunCountMismatch for a run of another count than the plan,
+// and OutputCountMismatch for slots or a cut output of another count, with no
+// write.  A correct call writes each slot and each part of the output, on 1,
+// 2, 4 and 16 ranges, so a range of no grain and a range of one grain run too.
+void test_run_plan_gives_each_error() {
+    CRUCIBLE_TEST_ASSERT(kTest, run_plan_gives<1>(kUnits, kGrains, kUnits, LoopAnswer::Ran));
+    CRUCIBLE_TEST_ASSERT(kTest, run_plan_gives<2>(kUnits, kGrains, kUnits, LoopAnswer::Ran));
+    CRUCIBLE_TEST_ASSERT(kTest, run_plan_gives<4>(kUnits, kGrains, kUnits, LoopAnswer::Ran));
+    CRUCIBLE_TEST_ASSERT(kTest, run_plan_gives<16>(kUnits, kGrains, kUnits, LoopAnswer::Ran));
+    CRUCIBLE_TEST_ASSERT(kTest, run_plan_gives<2>(kUnits - 1, kGrains, kUnits, LoopAnswer::RunCountMismatch));
+    CRUCIBLE_TEST_ASSERT(kTest, run_plan_gives<2>(kUnits + 1, kGrains, kUnits, LoopAnswer::RunCountMismatch));
+    CRUCIBLE_TEST_ASSERT(kTest, run_plan_gives<2>(kUnits, kGrains - 1, kUnits, LoopAnswer::OutputCountMismatch));
+    CRUCIBLE_TEST_ASSERT(kTest, run_plan_gives<2>(kUnits, kGrains + 1, kUnits, LoopAnswer::OutputCountMismatch));
+    CRUCIBLE_TEST_ASSERT(kTest, run_plan_gives<2>(kUnits, kGrains, kUnits - 1, LoopAnswer::OutputCountMismatch));
+    ::fixy::check::pass(kTest, "test_concurrent_grain_loop: a Run plan gives each of its errors\n");
+}
+
+// Runs a RunAndCarries plan of kUnits units in two ranges over a buffer of
+// kUnits + 1 floats: the run is the floats [0, kUnits), and the output is the
+// floats [shift, shift + kUnits) of the same buffer.  The carries are zeros.
+// True when the loop gives the answer expected, and an error writes nothing.
+[[nodiscard]] bool scan_plan_gives(std::size_t shift, LoopAnswer expected) noexcept {
+    tree::BgCtx const ctx{tree::eff::testing::bg()};
+    HeapArray<float> buffer = tree::draw_floats(kUnits + 1, 0x6A410002u);
+    HeapArray<float> const drawn = tree::draw_floats(kUnits + 1, 0x6A410002u);
+    HeapArray<float> carries = core::mint_heap_array(tree::test_alloc(), kGrains, 0.0f);
+    bool is_expected = false;
+    carries = core::with_mut(std::move(carries), [&ctx, shift, expected, &buffer, &is_expected](auto carried) noexcept {
+        buffer = core::with_mut(std::move(buffer), [&ctx, shift, expected, &carried,
+                                                    &is_expected](auto whole) noexcept {
+            View<float const> const run = View<float const>{whole.view()}.window(0, kUnits).expect("the run fits");
+            auto [head, rest] = core::split_at(std::move(whole), shift).expect("the shift fits the buffer");
+            static_cast<void>(head);
+            auto [out, tail] = core::split_at(std::move(rest), kUnits).expect("the output fits the buffer");
+            static_cast<void>(tail);
+            auto const result =
+                spawn::for_each_grain_range<spawn::BodyCoupling::WaitOnEachOther, 2, core::GrainInputs::RunAndCarries>(
+                    ctx, ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+                    core::GrainPlan<kGrain>{core::ElementCount{kUnits}}, run, std::move(carried),
+                    spawn::cuts(std::move(out)),
+                    [](auto range) noexcept { core::scan_inclusive_sum_grains(std::move(range)); });
+            is_expected = gives(result, expected);
+        });
+    });
+    if (expected == LoopAnswer::Ran) return is_expected;
+    return is_expected && tree::same_runs(View<float const>{buffer.view()}, View<float const>{drawn.view()});
+}
+
+// A RunAndCarries plan permits an output that is the run, and refuses an
+// output at a shift of the run with PartialOverlap and no write: the scan of a
+// grain would read inputs that another range wrote.
+void test_scan_plan_refuses_a_shift_of_its_run() {
+    CRUCIBLE_TEST_ASSERT(kTest, scan_plan_gives(0, LoopAnswer::Ran));
+    CRUCIBLE_TEST_ASSERT(kTest, scan_plan_gives(1, LoopAnswer::PartialOverlap));
+    ::fixy::check::pass(kTest, "test_concurrent_grain_loop: a RunAndCarries plan refuses a shift of its run\n");
+}
+
+// The parallel forms with a region of slots give an error for a region of
+// another count, before a range starts: OutputCountMismatch of a sum and of a
+// reduce, and LengthMismatch of a scan, which writes no output.
+void test_forms_refuse_slots_of_another_count() {
+    tree::BgCtx const ctx{tree::eff::testing::bg()};
+    constexpr std::size_t count = 3 * ::fixy::concurrent::parallel_tree_grain;
+    HeapArray<float> const elements = tree::draw_floats(count, 0x6A410003u);
+    View<float const> const run{elements.view()};
+    bool is_sum_refused = false;
+    bool is_reduce_refused = false;
+    bool is_scan_refused = false;
+    HeapArray<float> slots = core::mint_heap_array(tree::test_alloc(), 2, 0.0f);
+    slots = ::fixy::with_region<Slots>(std::move(slots), [&ctx, run, &is_sum_refused](auto partials) noexcept {
+        auto parts = ::fixy::concurrent::sum_by_tree_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
+            ctx, run, std::move(partials));
+        is_sum_refused = parts.sum.is_err_and(
+            [](core::GrainError const& error) noexcept { return error == core::GrainError::OutputCountMismatch; });
+        return std::move(parts.partials);
+    });
+    slots = ::fixy::with_region<Slots>(std::move(slots), [&ctx, run, &is_reduce_refused](auto partials) noexcept {
+        auto parts = ::fixy::concurrent::reduce_by_tree_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
+            ctx, run, std::move(partials),
+            [](float const& left, float const& right) noexcept -> float { return left + right; });
+        is_reduce_refused = parts.value.is_err_and(
+            [](core::GrainError const& error) noexcept { return error == core::GrainError::OutputCountMismatch; });
+        return std::move(parts.partials);
+    });
+    HeapArray<float> scanned = core::mint_heap_array(tree::test_alloc(), count, kUnwritten);
+    scanned = core::with_mut(std::move(scanned), [&ctx, run, &slots, &is_scan_refused](auto out) noexcept {
+        slots =
+            ::fixy::with_region<Slots>(std::move(slots), [&ctx, run, &out, &is_scan_refused](auto carries) noexcept {
+                auto parts = ::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
+                    ctx, core::ScanKind::Inclusive, run, std::move(out), std::move(carries));
+                is_scan_refused = parts.result.is_err_and(
+                    [](core::ScanError const& error) noexcept { return error == core::ScanError::LengthMismatch; });
+                return std::move(parts.carries);
+            });
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_sum_refused);
+    CRUCIBLE_TEST_ASSERT(kTest, is_reduce_refused);
+    CRUCIBLE_TEST_ASSERT(kTest, is_scan_refused);
+    CRUCIBLE_TEST_ASSERT(kTest, is_unwritten(View<float const>{scanned.view()}));
+    ::fixy::check::pass(kTest, "test_concurrent_grain_loop: a form refuses slots of another count\n");
+}
+
+}  // namespace
+
+int main() {
+    test_run_plan_gives_each_error();
+    test_scan_plan_refuses_a_shift_of_its_run();
+    test_forms_refuse_slots_of_another_count();
+    ::fixy::check::pass(kTest, "test_concurrent_grain_loop: all tests passed\n");
+    return 0;
+}

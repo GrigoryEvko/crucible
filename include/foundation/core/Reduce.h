@@ -30,6 +30,9 @@
 //                                the grain results is the tree of the run.  A
 //                                GrainRange holds its run, its grains and its
 //                                output, and a mint checks it one time
+//   GrainPlan<G>{units}          the plan of a loop over the grains of G
+//                                units of a run, which for_each_grain_range
+//                                of fixy/concurrent/Spawn.h cuts into ranges
 //   count_tree_depth(n)          the depth of the tree of n elements, which
 //                                gives the error bound
 //   write_tree_plan(steps), plan_tree<N>(), evaluate_tree_plan(...)
@@ -132,6 +135,7 @@
 #include <foundation/core/Float.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Number.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Side.h>
@@ -811,6 +815,25 @@ enum class GrainInputs : std::uint8_t {
     RunPair = 1,
     // A run and the carry of each grain: the scan of each grain.
     RunAndCarries = 2,
+};
+
+// The plan of a loop over the units of a run, cut into whole grains of Grain
+// units: grain g holds the units [g * Grain, (g + 1) * Grain), and the last
+// grain holds the rest.  The plan holds the count of the units, the one
+// source of the count of its grains.
+template <std::size_t Grain>
+    requires TreeGrain<Grain>
+class GrainPlan final {
+    ElementCount units_;
+
+public:
+    constexpr explicit GrainPlan(ElementCount units) noexcept : units_{units} {}
+
+    // The count of the units of the run.
+    [[nodiscard]] constexpr ElementCount units() const noexcept { return units_; }
+
+    // The count of the grains of the units.  Complexity: O(1).
+    [[nodiscard]] constexpr std::size_t grain_count() const noexcept { return count_tree_grains<Grain>(units_.raw()); }
 };
 
 // The role of the carries of a scan range (foundation/core/Side.h).

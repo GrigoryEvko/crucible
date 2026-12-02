@@ -1,6 +1,6 @@
-// The region of a parallel loop holds parts of the shape of ScanPart of
-// fixy/concurrent/ParallelTree.h, in a class that does not state sendable{}
-// (design note 6 of fixy/concurrent/Spawn.h).  A part is the one writer of its
+// The region of a parallel loop holds parts that each hold an Option of a
+// ViewMut, in a class that does not state sendable{} (design note 6 of
+// fixy/concurrent/Spawn.h).  A part is the one writer of its
 // run, and a reader of the loop can name the same run through an input, so only
 // a form that proves the opposite states the fact.
 
