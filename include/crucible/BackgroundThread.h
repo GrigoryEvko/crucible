@@ -184,6 +184,23 @@ struct HeldRecordPositions {
     MetaIndex record_start = MetaIndex{0};
 };
 
+// A part of the state of a pipeline that one stage owns, such as the state of
+// the detect stage of BackgroundThread.  Its fields are private, and the class
+// names no friend, so code reaches them only through open and read, which take
+// the proof of the stage.  So a member of the owner that writes a field of the
+// stage with no proof of the stage does not compile.  The fields live for the
+// time of the class, and a reference of open or read lives for the time of the
+// call of the stage that gave its proof.
+template <class Proof, class Fields>
+class StageState {
+public:
+    [[nodiscard]] Fields& open(Proof const& /*stage*/) noexcept { return fields_; }
+    [[nodiscard]] Fields const& read(Proof const& /*stage*/) const noexcept { return fields_; }
+
+private:
+    Fields fields_{};
+};
+
 // The ops that the detect stage holds, from the oldest op that a future
 // iteration can hold to the newest op.  It is a ring of six parallel arrays
 // that grows by doubling.  The detect stage drops each op that
@@ -575,7 +592,7 @@ struct BgBuildWork {
     // numerics.
     FoldableNumericsHash numerics = kDefaultNumerics;
     // On a commit-only marker, the oldest record that a later work can hold
-    // (meta_floor_() when the detect stage made the marker).
+    // (DetectState::meta_floor when the detect stage made the marker).
     MetaIndex meta_floor = MetaIndex{0};
     // The ops of the iteration, one element of each buffer for each op, each
     // built from the held op.  An iteration has at most
@@ -644,7 +661,9 @@ class BackgroundThreadKey;
 // atomic, a ring of one producer and one consumer, a field of one stage
 // alone, a Ref to a side that the constructor writes, or a field that a start
 // writes before the pipeline thread starts, as the comment of the member
-// tells.  A job of the publish stage gets the PublishStageView, not the
+// tells.  The fields of the detect stage and of the build stage are a
+// StageState, which opens only with the proof of its stage.  A job of the
+// publish stage gets the PublishStageView, not the
 // class.  So the class states that two threads can write it at the same
 // time.
 //
@@ -1127,43 +1146,85 @@ private:
         }
     }
 
-    // The iteration detector.  The detect stage is its one writer, and it
-    // writes the detector with no order.
-    IterationDetector detector_;
+    // The state of the detect stage, and its doors.  The detect stage owns it:
+    // only a holder of the proof of the detect stage reaches it
+    // (detect_state_), and each door takes that proof too.  The bodies of the
+    // doors are in src/BackgroundThread.cpp.
+    struct DetectState {
+        // The iteration detector, which the detect stage writes with no order.
+        IterationDetector detector{};
 
-    // The count of ops in the history of the detector (Stopped).
-    [[nodiscard]] uint64_t detector_history_count_() const noexcept { return detector_.pos_ - detector_.base_; }
+        // The ops that the detect stage holds.
+        PendingOps pending_ops{};
 
-    // The ops that the detect stage holds.  The detect stage owns it.
-    PendingOps pending_ops_;
+        // The position in the stream of records after the records of the
+        // last op that the detect stage read with a metadata index.  The
+        // first start sets it to the tail of the metadata log.
+        MetaIndex meta_cursor = MetaIndex{0};
 
-    // The position in the stream of records after the records of the last
-    // op that the detect stage read with a metadata index.  The detect stage
-    // owns it.  The first start sets it to the tail of the metadata log.
-    MetaIndex meta_cursor_ = MetaIndex{0};
+        // The numerics of the ops that the detect stage reads: the hash of
+        // the start, until the detect stage applies a reset after a change of
+        // the numerics (request_numerics).  Each work item carries the hash of
+        // its cut, and the build folds it into the region.
+        FoldableNumericsHash stream_numerics = kDefaultNumerics;
+
+        // The count of ops that the detect stage read.
+        uint64_t stream_ops = 0;
+
+        // The count of ops in the history of the detector (Stopped).
+        [[nodiscard]] uint64_t history_count(DetectStage const& /*stage*/) const noexcept {
+            return detector.pos_ - detector.base_;
+        }
+
+        // The position of the op that the detect stage reads, from its
+        // metadata index: the index when it is valid, else the cursor.  A
+        // valid index moves the cursor past the records of the op.  A valid
+        // index before the cursor ends the process, because a later release
+        // would then pass the records of that op before its build copies them.
+        [[nodiscard]] MetaIndex take_record_start(DetectStage const& stage, TraceRing::Entry const& entry,
+                                                  MetaIndex meta_start) noexcept;
+
+        // The oldest record that a later work can hold: the position of the
+        // oldest held op, or the cursor when the detect stage holds no op.
+        [[nodiscard]] MetaIndex meta_floor(DetectStage const& /*stage*/) const noexcept {
+            return pending_ops.size() == 0 ? meta_cursor : pending_ops.record_start(0);
+        }
+
+        // Makes a commit marker: a work item that carries only the count of
+        // entries that one batch consumed and the release floor after them.
+        // The Box takes the allocation capability of the detect stage.
+        [[nodiscard]] ::fixy::Box<BgBuildWork>
+        make_commit_work(DetectStage const& stage, ::foundation::effects::Alloc alloc, uint32_t count) const;
+
+        // The detect stage calls this at each iteration boundary that the
+        // detector reports.  It drops the held ops before the iteration,
+        // copies the completed iteration into a work item with the point of
+        // the last applied reset, and keeps the last K ops, which begin the
+        // next iteration.  The work item and its buffers take the allocation
+        // capability of the detect stage.  It gives no work item when the
+        // iteration is empty.
+        [[nodiscard]] ::fixy::Option<::fixy::Box<BgBuildWork>>
+        prepare_iteration_build_work(DetectStage const& stage, ::foundation::effects::Alloc alloc,
+                                     StreamPoint reset_point);
+
+        // The detect stage calls this after each op.  It drops the held ops
+        // before IterationDetector::oldest_claimable(), because no future
+        // work can hold them.
+        void drop_unclaimable_ops(DetectStage const& stage) noexcept;
+    };
+
+    // The state of the detect stage (DetectState).
+    StageState<DetectStage, DetectState> detect_{};
+
+    // The state of the detect stage, for the holder of its proof.
+    [[nodiscard]] DetectState& detect_state_(DetectStage const& stage) noexcept { return detect_.open(stage); }
+    [[nodiscard]] DetectState const& detect_state_(DetectStage const& stage) const noexcept {
+        return detect_.read(stage);
+    }
 
     // The numerics hash of the run at its start: the hash of the default
     // policy until the owner sets one before start.
     FoldableNumericsHash numerics_ = kDefaultNumerics;
-
-    // The numerics of the ops that the detect stage reads: the hash of the
-    // start, until the detect stage applies a reset after a change of the
-    // numerics (request_numerics).  Each work item carries the hash of its
-    // cut, and the build folds it into the region.  The detect stage owns it.
-    FoldableNumericsHash stream_numerics_ = numerics_;
-
-    // The position of the op that the detect stage reads, from its metadata
-    // index: the index when it is valid, else the cursor.  A valid index
-    // moves the cursor past the records of the op.  A valid index before the
-    // cursor ends the process, because a later release would then pass the
-    // records of that op before its build copies them.
-    [[nodiscard]] MetaIndex take_record_start_(TraceRing::Entry const& entry, MetaIndex meta_start) noexcept;
-
-    // The oldest record that a later work can hold: the position of the
-    // oldest held op, or the cursor when the detect stage holds no op.
-    [[nodiscard]] MetaIndex meta_floor_() const noexcept {
-        return pending_ops_.size() == 0 ? meta_cursor_ : pending_ops_.record_start(0);
-    }
 
 public:
     // Own cache line: the background writes it, the foreground reads it for
@@ -1202,12 +1263,6 @@ public:
 private:
     // The build stage is the one writer.
     ::fixy::AtomicMonotonic<uint64_t> works_built_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
-
-    // The arena of the trace graph and its CSR arrays.  Only the build stage
-    // uses it, and an epoch covers one work item: the build stage ends it
-    // after it moves the parts of the region into the message.  The
-    // constructor sets its retained limit (PipelineLimits::scratch_retained).
-    TraceScratch build_scratch_{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 20}};
 
     // The arena of the sweep of each memory plan.  Only the publish stage
     // uses it, and an epoch covers one publish.  The constructor sets its
@@ -1487,13 +1542,11 @@ private:
     ::fixy::AtomicMonotonic<StreamPoint, ::fixy::SoleWriterProof<BackgroundThread, AppliedResetWriter>> applied_reset_ =
         ::fixy::mint_atomic_monotonic<StreamPoint, ::fixy::SoleWriterProof<BackgroundThread, AppliedResetWriter>>(
             StreamPoint{});
-    // The count of ops that the detect stage read.
-    uint64_t stream_ops_ = 0;
 
-    // Applies the requested reset when the count of ops that the detect stage
-    // read is at its point.  The detect stage calls it before each op and
-    // after each batch.
-    void apply_due_reset_() noexcept;
+    // Applies the requested reset to the state of the detect stage when the
+    // count of ops that the stage read is at its point.  The detect stage
+    // calls it before each op and after each batch, with its state.
+    void apply_due_reset_(DetectState& detect) noexcept;
 
     // The mailbox of the publish-stage state.  It holds one of four values:
     //   closed_mark_()    no publish stage runs, so a caller may own the state
@@ -1662,26 +1715,6 @@ public:
     // The go signal of the drain stage.  run() pushes it once, before the
     // stages start.
     struct BgPipelineStart {};
-
-private:
-    // Makes a commit marker: a work item that carries only the count of
-    // entries that one batch consumed and the release floor after them.  The
-    // Box takes the allocation capability of the detect stage.
-    [[nodiscard]] ::fixy::Box<BgBuildWork> make_commit_work(::foundation::effects::Alloc alloc, uint32_t count);
-
-    // The detect stage calls this at each iteration boundary that the
-    // detector reports.  It drops the held ops before the iteration, copies
-    // the completed iteration into a work item, and keeps the last K ops,
-    // which begin the next iteration.  The work item and its buffers take the
-    // allocation capability of the detect stage.  It gives no work item when
-    // the iteration is empty or no metadata log is set.
-    [[nodiscard]] ::fixy::Option<::fixy::Box<BgBuildWork>>
-    prepare_iteration_build_work(::foundation::effects::Alloc alloc);
-
-    // The detect stage calls this after each op.  It drops the held ops
-    // before IterationDetector::oldest_claimable(), because no future work
-    // can hold them.
-    void drop_unclaimable_ops_() noexcept;
 
 public:
     // The one release of the metadata log.  The publish stage calls it at
@@ -2021,8 +2054,25 @@ public:
     };
 
 private:
-    // The state of the trace build of the build stage.
-    TraceBuildState build_state_{};
+    // The state of the build stage.  The build stage owns it: only a holder of
+    // the proof of the build stage reaches it (build_state_).
+    struct BuildState {
+        // The arena of the trace graph and its CSR arrays.  An epoch covers
+        // one work item: the build stage ends it after it moves the parts of
+        // the region into the message.  The constructor of BackgroundThread
+        // sets its retained limit (PipelineLimits::scratch_retained).
+        TraceScratch scratch{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 20}};
+
+        // The state of the trace build.
+        TraceBuildState trace{};
+    };
+
+    // The state of the build stage (BuildState).
+    StageState<BuildStage, BuildState> build_{};
+
+    // The state of the build stage, for the holder of its proof.
+    [[nodiscard]] BuildState& build_state_(BuildStage const& stage) noexcept { return build_.open(stage); }
+    [[nodiscard]] BuildState const& build_state_(BuildStage const& stage) const noexcept { return build_.read(stage); }
 
 public:
     // The pointer map of the trace build (the map of TraceBuildState).
@@ -2212,7 +2262,8 @@ private:
         static_assert(!reaches_build_state_(^^Value),
                       "with_trace_build_state: the value of the body reaches the state of the trace build, a "
                       "BackgroundThread or a class that the walk cannot read.  Give the region or a plain value");
-        return body(build_state_);
+        // No stage runs, so the caller owns the state of the build stage.
+        return body(build_state_(BuildStage{}).trace);
     }
 
 public:
@@ -2464,13 +2515,20 @@ public:
 
     // The count of ops in the history of the detector, and the count of the ops
     // that the detect stage holds.  The ops stay after a stop, and a later start
-    // reads them.
-    [[nodiscard]] uint64_t detector_history_count() const noexcept { return held_().detector_history_count_(); }
-    [[nodiscard]] uint64_t pending_op_count() const noexcept { return held_().pending_ops_.size(); }
+    // reads them.  No pipeline runs while the handle lives, so the caller owns
+    // the state of the detect stage and of the build stage.
+    [[nodiscard]] uint64_t detector_history_count() const noexcept {
+        DetectStage const stage{};
+        return held_().detect_state_(stage).history_count(stage);
+    }
+    [[nodiscard]] uint64_t pending_op_count() const noexcept {
+        return held_().detect_state_(DetectStage{}).pending_ops.size();
+    }
 
     // The bytes of blocks that the scratch arena of the build stage holds.
     [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t> build_scratch_retained_bytes() const noexcept {
-        return ::fixy::Quantity<::fixy::unit::Byte, size_t>{held_().build_scratch_.arena.retained_bytes()};
+        return ::fixy::Quantity<::fixy::unit::Byte, size_t>{
+            held_().build_state_(BuildStage{}).scratch.arena.retained_bytes()};
     }
 
     // Runs a job on the thread that owns the publish-stage state, which is the

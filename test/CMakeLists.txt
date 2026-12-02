@@ -2322,6 +2322,15 @@ crucible_neg_compile_test(neg_ring_side_with_the_publish_proof
 crucible_neg_compile_test(neg_log_side_with_the_drain_proof
   "cannot convert .stage. \\(type .const crucible::BackgroundThread::DrainStage. \\{aka .const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::DrainTag>.\\}\\)"
   "to type .const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::PublishTag>&.")
+# The state of the detect stage and of the build stage opens only with the
+# proof of its own stage: a write with no proof, or with the proof of a
+# different stage, does not compile.
+crucible_neg_compile_test(neg_detect_state_written_with_no_proof
+  "is private within this context"
+  "neg_detect_state_written_with_no_proof\\.cpp:21:[0-9]+: error:")
+crucible_neg_compile_test(neg_build_state_with_the_detect_proof
+  "cannot convert .const crucible::BackgroundThread::DetectStage. \\{aka .const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::DetectTag>.\\}"
+  "to .const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::BuildTag>&.")
 # The ops of a built region point into the runs of its parcel, so no code
 # outside the background thread assigns the parcel, which would free the runs
 # that the ops name.

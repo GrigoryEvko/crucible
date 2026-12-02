@@ -497,12 +497,16 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
       swept_keys_{::fixy::mint_heap_array(allocation, setup.limits.region_store.raw(), ::fixy::Option<RegionKey>{})},
       uncompiled_regions_{allocation, setup.limits.uncompiled_queue},
       pipeline_{::fixy::mint_box<Pipeline>(allocation)} {
-    build_scratch_.arena.set_retained_limit(scratch_retained_limit_);
+    // No pipeline runs at the construction, so the constructor owns the state
+    // of the build stage.
+    build_state_(BuildStage{}).scratch.arena.set_retained_limit(scratch_retained_limit_);
     publish_scratch_.arena.set_retained_limit(scratch_retained_limit_);
 }
 
-::fixy::Box<BgBuildWork> BackgroundThread::make_commit_work(::foundation::effects::Alloc alloc, uint32_t count) {
-    MetaIndex const meta_floor = meta_floor_();
+::fixy::Box<BgBuildWork> BackgroundThread::DetectState::make_commit_work(DetectStage const& stage,
+                                                                         ::foundation::effects::Alloc alloc,
+                                                                         uint32_t count) const {
+    MetaIndex const meta_floor = this->meta_floor(stage);
     return ::fixy::mint_box_built<BgBuildWork>(alloc, [count, meta_floor]() noexcept {
         return BgBuildWork{.commit_only = true, .commit_count = count, .meta_floor = meta_floor};
     });
@@ -512,12 +516,13 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
 // ring that refuses the entry leaves records that no op names.  A later
 // valid index is then past the cursor, and the records between the two are
 // dead.  The floor passes them with the next op.
-MetaIndex BackgroundThread::take_record_start_(TraceRing::Entry const& entry, MetaIndex meta_start) noexcept {
-    if (!meta_start.is_valid()) return meta_cursor_;
-    CRUCIBLE_FATAL_INVARIANT(is_at_or_after(meta_start, meta_cursor_));
+MetaIndex BackgroundThread::DetectState::take_record_start(DetectStage const& /*stage*/, TraceRing::Entry const& entry,
+                                                           MetaIndex meta_start) noexcept {
+    if (!meta_start.is_valid()) return meta_cursor;
+    CRUCIBLE_FATAL_INVARIANT(is_at_or_after(meta_start, meta_cursor));
     // Two counts of 16 bits sum to less than the capacity of the log, so the
     // check of the refinement folds away.
-    meta_cursor_ = advance_meta_index(
+    meta_cursor = advance_meta_index(
         meta_start, ::fixy::mint_refined<ValidMetaAppendCount::predicate_type{}, ValidMetaAppendCount::value_type>(
                         uint32_t{entry.num_inputs} + uint32_t{entry.num_outputs}));
     return meta_start;
@@ -569,31 +574,29 @@ void PendingOps::push(::foundation::effects::Alloc alloc, TraceRing::Entry const
     ++count_;
 }
 
-void BackgroundThread::drop_unclaimable_ops_() noexcept {
-    const uint64_t first_held = ::fixy::strict_sub(detector_.pos_, pending_ops_.size());
-    const uint64_t oldest_claimable = detector_.oldest_claimable();
-    if (oldest_claimable > first_held) pending_ops_.drop_oldest(oldest_claimable - first_held);
+void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*stage*/) noexcept {
+    const uint64_t first_held = ::fixy::strict_sub(detector.pos_, pending_ops.size());
+    const uint64_t oldest_claimable = detector.oldest_claimable();
+    if (oldest_claimable > first_held) pending_ops.drop_oldest(oldest_claimable - first_held);
 }
 
-::fixy::Option<::fixy::Box<BgBuildWork>>
-BackgroundThread::prepare_iteration_build_work(::foundation::effects::Alloc alloc) {
-    uint32_t total = static_cast<uint32_t>(pending_ops_.size());
-    const uint32_t iter_len = detector_.last_completed_len;
+::fixy::Option<::fixy::Box<BgBuildWork>> BackgroundThread::DetectState::prepare_iteration_build_work(
+    DetectStage const& /*stage*/, ::foundation::effects::Alloc alloc, StreamPoint reset_point) {
+    uint32_t total = static_cast<uint32_t>(pending_ops.size());
+    const uint32_t iter_len = detector.last_completed_len;
 
     const uint32_t warmup = ::fixy::saturating_sub(::fixy::saturating_sub(total, IterationDetector::K), iter_len);
-    pending_ops_.drop_oldest(warmup);
+    pending_ops.drop_oldest(warmup);
     total = ::fixy::saturating_sub(total, warmup);
 
     const uint32_t completed_len = ::fixy::saturating_sub(total, IterationDetector::K);
-    (void)iterations_completed.bump();
 
     ::fixy::Option<::fixy::Box<BgBuildWork>> built{::fixy::none};
     if (completed_len > 0) {
         // Each buffer takes the oldest completed_len held ops, in order.  The
         // object starts in the storage of the Box.
-        PendingOps const& held = pending_ops_;
-        StreamPoint const reset_point = applied_reset_.peek_relaxed();
-        FoldableNumericsHash const numerics = stream_numerics_;
+        PendingOps const& held = pending_ops;
+        FoldableNumericsHash const numerics = stream_numerics;
         built = ::fixy::some(
             ::fixy::mint_box_built<BgBuildWork>(alloc, [&held, alloc, completed_len, reset_point, numerics]() noexcept {
                 return BgBuildWork{
@@ -613,7 +616,7 @@ BackgroundThread::prepare_iteration_build_work(::foundation::effects::Alloc allo
     }
 
     // The last K ops begin the next iteration, and the ring keeps them.
-    pending_ops_.drop_oldest(completed_len);
+    pending_ops.drop_oldest(completed_len);
     return built;
 }
 
@@ -628,18 +631,18 @@ BackgroundThread::prepare_iteration_build_work(::foundation::effects::Alloc allo
 // after it carries them.  Each applied restart reads the op of the newest
 // restart request after it reads the point, so it reads the op of that point
 // or of a newer request (request_restart).
-void BackgroundThread::apply_due_reset_() noexcept {
+void BackgroundThread::apply_due_reset_(DetectState& detect) noexcept {
     const StreamPoint requested = requested_reset_.get();
     if (requested == applied_reset_.peek_relaxed()) return;
-    CRUCIBLE_FATAL_INVARIANT(requested.ops_before() >= stream_ops_);
-    if (requested.ops_before() != stream_ops_) return;
+    CRUCIBLE_FATAL_INVARIANT(requested.ops_before() >= detect.stream_ops);
+    if (requested.ops_before() != detect.stream_ops) return;
     if (requested.restarts_detector()) {
-        detector_.restart_after_divergence(requested_divergent_op_.load_acquire());
-        pending_ops_.clear();
+        detect.detector.restart_after_divergence(requested_divergent_op_.load_acquire());
+        detect.pending_ops.clear();
     }
     // The cell holds the hash of a FoldableNumericsHash (requested_numerics_),
     // so the checked mint holds.  It runs one time for each applied reset.
-    stream_numerics_ = ::fixy::mint_refined<foldable_hash>(requested_numerics_.load_acquire());
+    detect.stream_numerics = ::fixy::mint_refined<foldable_hash>(requested_numerics_.load_acquire());
     applied_reset_.advance(requested);
 }
 
@@ -983,6 +986,10 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
     using detail::bg_pipeline::StageStep;
     BackgroundThread& owner = in.owner();
     ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
+    // The proof of the detect stage lives for the loop on the thread of the
+    // stage, and it opens the state of the stage.
+    DetectStage const stage{};
+    DetectState& detect = owner.detect_state_(stage);
     // One receive and its batch.  The two ends of the stage are parameters, so
     // the body captures no linear end.  The receive waits for a batch or for
     // the end of the stream, and it wakes the drain stage when that stage
@@ -990,7 +997,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
     // the call.  The stage reads the count and then each op in a read frame
     // of the Box.  A body of such a frame captures only the slot, so it
     // stores no borrow of the batch in the owner.
-    const auto detect_next = [&owner, &ctx, alloc](Input& input, Output& sink) noexcept {
+    const auto detect_next = [&owner, &stage, &detect, &ctx, alloc](Input& input, Output& sink) noexcept {
         // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
         CRUCIBLE_LET_ELSE(batch, input.template receive_waiting<detail::bg_pipeline::StagePolicy>(ctx), StageStep::End);
         // The drain stage fills at most BATCH_SIZE ops.  The one test of the
@@ -1008,30 +1015,33 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
                         ops.entries.read(slot), ops.meta_starts.read(slot), ops.scope_hashes.read(slot),
                         ops.callsite_hashes.read(slot), ops.depths.read(slot)};
                 });
-            owner.apply_due_reset_();
-            ++owner.stream_ops_;
+            owner.apply_due_reset_(detect);
+            ++detect.stream_ops;
 
-            owner.pending_ops_.push(alloc, entry,
-                                    HeldRecordPositions{.meta_start = meta_start,
-                                                        .record_start = owner.take_record_start_(entry, meta_start)},
-                                    scope_hash, callsite_hash, depth);
+            detect.pending_ops.push(
+                alloc, entry,
+                HeldRecordPositions{.meta_start = meta_start,
+                                    .record_start = detect.take_record_start(stage, entry, meta_start)},
+                scope_hash, callsite_hash, depth);
 
-            if (owner.detector_.check(alloc, entry.schema_hash, entry.shape_hash)) {
-                detail::bg_pipeline::push_some(ctx, sink, owner.prepare_iteration_build_work(alloc));
+            if (detect.detector.check(alloc, entry.schema_hash, entry.shape_hash)) {
+                (void)owner.iterations_completed.bump();
+                detail::bg_pipeline::push_some(
+                    ctx, sink, detect.prepare_iteration_build_work(stage, alloc, owner.applied_reset_.peek_relaxed()));
             }
-            owner.drop_unclaimable_ops_();
+            detect.drop_unclaimable_ops(stage);
         }
         // A reset at the end of the batch applies now, so the detector holds
         // no ops of the trace that diverged while it waits for the next op.
-        owner.apply_due_reset_();
+        owner.apply_due_reset_(detect);
 
         // The snapshot goes out before the commit marker, so a flush that
         // reads the marker reads this snapshot or a later one.
         owner.detector_snapshot.store_release(DetectorSnapshot{
-            .boundaries = owner.detector_.boundaries_detected.get(),
-            .period = owner.detector_.confirmed ? DetectorPeriod::Confirmed : DetectorPeriod::Searching});
+            .boundaries = detect.detector.boundaries_detected.get(),
+            .period = detect.detector.confirmed ? DetectorPeriod::Confirmed : DetectorPeriod::Searching});
 
-        detail::bg_pipeline::push_item(ctx, sink, owner.make_commit_work(alloc, op_count));
+        detail::bg_pipeline::push_item(ctx, sink, detect.make_commit_work(stage, alloc, op_count));
         return StageStep::Next;
     };
     while (detect_next(in, out) == StageStep::Next) {}
@@ -1043,12 +1053,16 @@ template <class Input, class Output>
 void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) {
     using detail::bg_pipeline::StageStep;
     BackgroundThread& owner = in.owner();
+    // The proof of the build stage lives for the loop on the thread of the
+    // stage, and it opens the state of the stage.
+    BuildStage const stage{};
+    BuildState& build = owner.build_state_(stage);
 
     // One receive and its work.  The two ends of the stage are parameters, so
     // the body captures no linear end.  The receive waits for a work or for
     // the end of the stream, and it wakes the detect stage when that stage
     // waits for room.
-    const auto build_next = [&owner, &ctx](Input& input, Output& sink) noexcept {
+    const auto build_next = [&owner, &build, &ctx](Input& input, Output& sink) noexcept {
         // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
         CRUCIBLE_LET_ELSE(item, input.template receive_waiting<detail::bg_pipeline::StagePolicy>(ctx), StageStep::End);
         // The stage takes the work out of its Box, so it holds the work alone.
@@ -1098,13 +1112,13 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
         // published each such record before its op, and the publish stage
         // releases a record only after the build of its work.
         ::fixy::Option<::fixy::Box<BgGraphPublish>> publish{::fixy::none};
-        TraceBuildState& build_state = owner.build_state_;
+        TraceBuildState& build_state = build.trace;
         ::fixy::Ref<MetaLog const, ::fixy::concurrent::SpscSplitBrand<MetaLog>> const meta_log_view =
             owner.meta_log_->owner_view();
         MetaLog const& meta_log = *meta_log_view;
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        owner.build_scratch_.arena.with_epoch([&build_state, &meta_log, alloc, &work,
-                                               &publish](TraceScratch::Epoch& epoch) noexcept {
+        build.scratch.arena.with_epoch([&build_state, &meta_log, alloc, &work,
+                                        &publish](TraceScratch::Epoch& epoch) noexcept {
             BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.trace.view(),
                                            work.meta_starts.view(), work.scope_hashes.view(),
                                            work.callsite_hashes.view(), work.depths.view(), work.numerics)
@@ -1197,9 +1211,11 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     std::move(in).close(ctx);
 }
 
+// Only a Stopped handle calls this, and no pipeline runs while it lives, so
+// the caller owns the state of the detect stage.
 void BackgroundThread::set_numerics_(FoldableNumericsHash numerics) noexcept {
     numerics_ = numerics;
-    stream_numerics_ = numerics;
+    detect_state_(DetectStage{}).stream_numerics = numerics;
     requested_numerics_.store_release(numerics.value());
 }
 
@@ -1228,8 +1244,10 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
     if (is_first_start) {
         // The first op of the ring owns the first record that the log has
         // not released.  A later start keeps the cursor, because the ring
-        // keeps the ops that the last pipeline did not read.
-        meta_cursor_ = meta_log_->with_owner([](MetaLog const& log) noexcept { return log.total_released(); });
+        // keeps the ops that the last pipeline did not read.  The pipeline
+        // thread starts below, so the start owns the state of the detect stage.
+        detect_state_(DetectStage{}).meta_cursor =
+            meta_log_->with_owner([](MetaLog const& log) noexcept { return log.total_released(); });
     }
     // The lambda is the entry of the pipeline thread, so it takes the
     // background context of that thread from the door.  It borrows this
