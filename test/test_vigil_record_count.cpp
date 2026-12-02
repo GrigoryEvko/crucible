@@ -104,9 +104,25 @@ void test_write_to_the_entry_after_the_mint_changes_no_op() {
     CRUCIBLE_TEST_ASSERT(kTest, op.entry().num_inputs == 0);
 }
 
+// The trust ladder refuses an entry with more scalars than the five inline
+// slots of an entry.  Each door from outside calls it, and the recording
+// kernel proves its own entries at compile time, so no op of the record path
+// holds such a count, and the build of a trace never reads one.
+void test_ladder_refuses_a_count_of_scalars_past_the_slots() {
+    TraceRing::Entry entry{};
+    entry.schema_hash = crucible::SchemaHash{0x57};
+    entry.num_scalar_args = 5;
+    auto const five = crucible::test::seal_entry(entry);
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::validate_entry(crucible::mint_ffi_entry(five)).is_some());
+    entry.num_scalar_args = 6;
+    auto const six = crucible::test::seal_entry(entry);
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::validate_entry(crucible::mint_ffi_entry(six)).is_none());
+}
+
 }  // namespace
 
 int main() {
+    test_ladder_refuses_a_count_of_scalars_past_the_slots();
     test_count_that_disagrees_with_the_entry_is_refused();
     test_op_with_no_tensors_takes_no_records();
     test_write_to_the_entry_after_the_mint_changes_no_op();
