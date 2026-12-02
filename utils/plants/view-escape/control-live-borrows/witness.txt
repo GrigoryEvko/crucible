@@ -68,6 +68,14 @@
 # result stays valid: a View read before the assignment of the array, a size, a View
 # after a move of the array into a local that lives on, and a View of a text whose
 # class the array does not hold.
+# In the unit moves no path leaves the array moved from at a use, so no line names
+# the kind moved-use: a callee by a const reference, a member function that moves
+# nothing, a callee that moves the array and builds it again, an assignment and a
+# refill door after a move through a callee, a try_ door by an rvalue reference that
+# keeps the array when it fails, a move of one member and a use of the other one,
+# a use by the name after a move into a named object, which the rule
+# use-after-move judges, and a callee and a closure that build the array again
+# after a move through a callee.
 
 compile live src/live.cpp
 flag live -freflection
@@ -168,3 +176,7 @@ exit captures pass
 compile closure_results src/closure_results.cpp
 flag closure_results -freflection
 exit closure_results pass
+
+compile moves src/moves.cpp
+flag moves -freflection
+exit moves pass

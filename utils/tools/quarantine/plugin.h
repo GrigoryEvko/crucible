@@ -344,6 +344,11 @@
 //                           refers{}, refers_unique{} or refers_deep{}, holds
 //                           no pointer, and states no refers_by_number{}
 //                           (route.cpp, the numbers)
+//     moved-use             a use of an object after an event that can leave it
+//                           moved from, on a route that the rule use-after-move
+//                           does not see: a call whose body moves the object,
+//                           a closure that moves a capture, a second name, and
+//                           a try_ door by value (live.cpp, the moves)
 //     The rule proof-routes (expression.cpp, the proof routes):
 //     union                 a union definition
 //     pointer-cast          a cast to a pointer or a reference to a proof type
@@ -1371,6 +1376,7 @@ enum class Kind : std::uint8_t {
     stale_borrow,
     two_names,
     number_borrow,
+    moved_use,
     unrostered_witness,
     route_union,
     route_pointer_cast,
@@ -1738,6 +1744,8 @@ inline const char* kind_name(Kind kind) {
             return "two-names";
         case Kind::number_borrow:
             return "number-borrow";
+        case Kind::moved_use:
+            return "moved-use";
         case Kind::unrostered_witness:
             return "unrostered-witness";
         case Kind::route_union:
@@ -2011,6 +2019,7 @@ inline Rule rule_of(Kind kind) {
         case Kind::stale_borrow:
         case Kind::two_names:
         case Kind::number_borrow:
+        case Kind::moved_use:
             return Rule::view_escape;
         case Kind::unrostered_witness:
             return Rule::witness_roster;
@@ -2186,6 +2195,7 @@ inline bool is_each_mode_kind(Kind kind) {
         case Kind::stale_borrow:
         case Kind::two_names:
         case Kind::number_borrow:
+        case Kind::moved_use:
         case Kind::route_downcast:
             return true;
         default:
@@ -2353,6 +2363,7 @@ inline constexpr RuleKind kRuleKinds[] = {
     {"view-escape", "stale-borrow"},
     {"view-escape", "two-names"},
     {"view-escape", "number-borrow"},
+    {"view-escape", "moved-use"},
     {"witness-roster", "unrostered-witness"},
     {"proof-routes", "union"},
     {"proof-routes", "pointer-cast"},
@@ -3803,6 +3814,8 @@ const std::vector<OwnerClass>& owner_classes(tree type);
 void register_live_borrows(const char* plugin_name);
 void finish_live_borrows();
 void report_stale_borrow(const Finding& finding);
+// live.cpp: the error of one finding of the kind moved-use of the rule view-escape.
+void report_moved_use(const Finding& finding);
 // live.cpp: the error of one finding of the kind two-names of the rule view-escape.
 void report_two_names(const Finding& finding);
 

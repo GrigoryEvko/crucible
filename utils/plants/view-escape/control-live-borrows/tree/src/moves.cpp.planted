@@ -1,0 +1,118 @@
+// A use after a call that can move an object gives no finding of the kind
+// moved-use when no path leaves the object moved from at the use: a callee by a
+// const reference, a member function that moves nothing, a callee that moves the
+// array and builds it again, an assignment and a refill door after a move through
+// a callee, a try_ door by an rvalue reference that keeps the array when it fails,
+// a move of one member and a use of the other member, a use by the name after a
+// move into a named object, which the rule use-after-move judges, and a callee and
+// a closure that build the array again after a move through a callee.
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+Items take(Items& items) noexcept { return Items{std::move(items)}; }
+
+unsigned long peek(Items const& items) noexcept { return items.size(); }
+
+void swap_out(Items& items) noexcept {
+    [[maybe_unused]] Items const old{std::move(items)};
+    items = Items{};
+}
+
+bool try_hold(Items&& items, int flag) noexcept {
+    if (flag > 0) {
+        [[maybe_unused]] Items const kept{std::move(items)};
+        return true;
+    }
+    return false;
+}
+
+struct Holder {
+    Items items;
+
+    void touch() noexcept { items = Items{}; }
+    void reset() noexcept { items = Items{}; }
+    unsigned long size() const noexcept { return items.size(); }
+};
+
+struct Pair {
+    Items first;
+    Items second;
+};
+
+unsigned long const_callee() noexcept {
+    Items items{};
+    unsigned long const count = peek(items);
+    return count + items.size();
+}
+
+unsigned long member_that_moves_nothing() noexcept {
+    Holder holder{};
+    holder.touch();
+    return holder.size();
+}
+
+unsigned long callee_that_builds_again() noexcept {
+    Items items{};
+    swap_out(items);
+    return items.size();
+}
+
+unsigned long assignment_after_a_move() noexcept {
+    Items items{};
+    [[maybe_unused]] Items const taken = take(items);
+    items = Items{};
+    return items.size();
+}
+
+unsigned long refill_after_a_move() noexcept {
+    Holder holder{};
+    [[maybe_unused]] Items const taken = take(holder.items);
+    holder.reset();
+    return holder.size();
+}
+
+unsigned long try_that_keeps(int flag) noexcept {
+    Items items{};
+    if (!try_hold(std::move(items), flag)) {
+        return items.size();
+    }
+    return 0;
+}
+
+unsigned long other_member() noexcept {
+    Pair pair{};
+    [[maybe_unused]] Items const moved{std::move(pair.first)};
+    return pair.second.size();
+}
+
+unsigned long by_the_name() noexcept {
+    Items items{};
+    [[maybe_unused]] Items const moved{std::move(items)};
+    return items.size();
+}
+
+void refill(Items& items) noexcept { items = Items{}; }
+
+unsigned long rebuild_through_a_callee() noexcept {
+    Items items{};
+    [[maybe_unused]] Items const taken = take(items);
+    refill(items);
+    return items.size();
+}
+
+unsigned long rebuild_in_a_closure() noexcept {
+    Items items{};
+    [[maybe_unused]] Items const taken = take(items);
+    auto const rebuild = [&items]() noexcept { items = Items{}; };
+    rebuild();
+    return items.size();
+}
+
+}  // namespace planted

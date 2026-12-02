@@ -5692,8 +5692,17 @@ crucible_script_test(NAME plugin_home_self_test
 # the rows of its ledger with no reason, and the rows of a refused kind.
 crucible_script_test(NAME plugin_owners_self_test
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_owners)
+# plugin_moved_use_growth — the walk of the kind moved-use
+# (utils/tools/quarantine/live.cpp, the moves) stays linear in the calls on one
+# object.  The test parses a unit with 1280 and with 2560 calls of distinct
+# template instances on one object, and it fails when the ratio of the user
+# instructions of the plugin in the two parses is more than 3.  The test
+# test_moved_use_many_calls compiles the same shape in the build.
+crucible_script_test(NAME plugin_moved_use_growth
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/tools/quarantine/moved_use_growth_test.py ${CRUCIBLE_PLUGIN_CXX}
+          ${CRUCIBLE_QUARANTINE_PLUGIN})
 set_tests_properties(guard_plugin plugin_runner_self_test plugin_witness_self_test
-    plugin_declarations_self_test plugin_home_self_test plugin_owners_self_test
+    plugin_declarations_self_test plugin_home_self_test plugin_owners_self_test plugin_moved_use_growth
     PROPERTIES LABELS "ci_guard" SKIP_RETURN_CODE 77)
 crucible_plugin_rule_tests()
 

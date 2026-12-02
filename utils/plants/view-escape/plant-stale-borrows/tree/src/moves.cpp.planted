@@ -1,0 +1,101 @@
+// A use of an object after an event that can leave it moved from, on a route that
+// the rule use-after-move does not see, is a finding of the kind moved-use: a
+// callee that takes the array by a reference and moves it, also on one path, and
+// through a second callee or into a call by value; a closure that captures the
+// array by a reference and moves it; a member function that moves its own object;
+// a move into a parameter by value of a try_ call that fails; and a use through a
+// reference local or a Ref of to() after a move through a callee.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+Items take(Items& items) noexcept { return Items{std::move(items)}; }
+
+void take_on_one_path(Items& items, int flag) noexcept {
+    if (flag > 0) {
+        [[maybe_unused]] Items const kept{std::move(items)};
+    }
+}
+
+void take_through_a_callee(Items& items) noexcept { [[maybe_unused]] Items const taken = take(items); }
+
+void sink(Items items) noexcept;
+
+void give_away(Items& items) noexcept { sink(std::move(items)); }
+
+bool try_keep(Items items) noexcept;
+
+struct Holder {
+    Items items;
+
+    Holder give() noexcept { return Holder{std::move(*this)}; }
+    unsigned long size() const noexcept { return items.size(); }
+};
+
+unsigned long through_a_callee() noexcept {
+    Items items{};
+    [[maybe_unused]] Items const taken = take(items);
+    return items.size();
+}
+
+unsigned long on_one_path(int flag) noexcept {
+    Items items{};
+    take_on_one_path(items, flag);
+    return items.size();
+}
+
+unsigned long through_a_second_callee() noexcept {
+    Items items{};
+    take_through_a_callee(items);
+    return items.size();
+}
+
+unsigned long into_a_call_by_value() noexcept {
+    Items items{};
+    give_away(items);
+    return items.size();
+}
+
+unsigned long through_a_closure() noexcept {
+    Items items{};
+    auto const give = [&items]() noexcept { [[maybe_unused]] Items const kept{std::move(items)}; };
+    give();
+    return items.size();
+}
+
+unsigned long own_object() noexcept {
+    Holder holder{};
+    [[maybe_unused]] Holder const given = holder.give();
+    return holder.size();
+}
+
+unsigned long failed_try() noexcept {
+    Items items{};
+    if (!try_keep(std::move(items))) {
+        return items.size();
+    }
+    return 0;
+}
+
+unsigned long through_a_reference() noexcept {
+    Items items{};
+    Items& alias = items;
+    [[maybe_unused]] Items const taken = take(items);
+    return alias.size();
+}
+
+unsigned long through_a_ref() noexcept {
+    Items items{};
+    auto const alias = fc::to(items);
+    [[maybe_unused]] Items const taken = take(items);
+    return alias->size();
+}
+
+}  // namespace planted

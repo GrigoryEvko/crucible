@@ -2084,6 +2084,10 @@ fixy_test(test_machine)
 # A machine that a move or a transition emptied refuses each read, each
 # extract and each transition, in a child process.
 fixy_test(test_machine_moved_from)
+# One object given to 2560 calls of distinct template instances in one body, the
+# shape of the registration block of the vessel.  The test plugin_moved_use_growth
+# pins the walk of the kind moved-use on this shape to a cost linear in the calls.
+fixy_test(test_moved_use_many_calls)
 
 # The escape audit reads private members: a carrier holding a view in a
 # private field fails no_scoped_view_field_check with the audit's own
@@ -5289,13 +5293,15 @@ fixy_neg_compile_test(neg_chase_lev_deque_raw_pointer
 # The OwnerEnd is linear, so a move of it ends each borrow of it, and the
 # plugin refuses a push through a Ref or a pointer that names the source of
 # the move.  The binding of the end ends the process for the two shapes that
-# compile (test_channel_moved_from).
+# compile (test_channel_moved_from).  The kind moved-use also refuses the push
+# through the pointer local, which names the moved object.
 fixy_neg_compile_test(neg_chase_lev_deque_owner_end_ref_after_move
   "this use reads a borrow of ends.owner in alias after a move of ends.owner"
   "the borrowed object can end here, so the use reads dead storage")
 fixy_neg_compile_test(neg_chase_lev_deque_owner_end_pointer_after_move
   "this use reads a borrow of ends.owner in alias after a move of ends.owner"
-  "the borrowed object can end here, so the use reads dead storage")
+  "the borrowed object can end here, so the use reads dead storage"
+  "this use reads alias after a move of ends.owner")
 
 # A capacity that is not a power of two makes the mask drop bits, and
 # two live positions collide on one slot with nothing to detect it.

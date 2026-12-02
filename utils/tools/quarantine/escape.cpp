@@ -2043,6 +2043,10 @@ void report_view_escape(const Finding& finding) {
         report_two_names(finding);
         return;
     }
+    if (finding.kind == Kind::moved_use) {
+        report_moved_use(finding);
+        return;
+    }
     if (finding.kind == Kind::number_borrow) {
         error_at(finding.spelling, "this borrow class names no object by a pointer: %s", finding.entity.c_str());
         inform(finding.spelling, "the rule view-escape follows a borrow to the objects that it names, so no end of "

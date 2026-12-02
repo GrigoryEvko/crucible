@@ -172,6 +172,14 @@
 # default capture (46), an init capture of a reference (53), a helper that takes the
 # closure by value (60) and by a reference (68), and a move of the array into a scope
 # that ends (78).
+#
+# In the unit moves a use of the array after an event that can leave it moved from,
+# on a route that the rule use-after-move does not see, is the kind moved-use: a
+# callee that takes it by a reference and moves it (45), on one path (51), through a
+# second callee (57) and into a call by value (63); a closure that captures it by a
+# reference and moves it (70); a member function that moves its own object (76); a
+# move into a parameter by value of a try_ call that fails (82); and a reference
+# local (91) and a Ref of to() (98) after a move through a callee.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -661,3 +669,25 @@ error closure_results src/closure_results.cpp:53 | this use reads a borrow of it
 error closure_results src/closure_results.cpp:60 | this use reads a borrow of items in view after an assignment of items
 error closure_results src/closure_results.cpp:68 | this use reads a borrow of items in view after an assignment of items
 error closure_results src/closure_results.cpp:78 | this use reads a borrow of items in view after the end of the scope of taken
+
+compile moves src/moves.cpp
+flag moves -freflection
+exit moves fail
+finding moves view-escape moved-use src/moves.cpp:45:12 | items after a call of planted::take with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:51:12 | items after a call of planted::take_on_one_path with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:57:12 | items after a call of planted::take_through_a_callee with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:63:12 | items after a call of planted::give_away with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:70:12 | items after a call of a closure that captures items, which can move it
+finding moves view-escape moved-use src/moves.cpp:76:12 | holder after a call of planted::Holder::give with holder, which can move it
+finding moves view-escape moved-use src/moves.cpp:82:16 | items after a move of items
+finding moves view-escape moved-use src/moves.cpp:91:22 | alias after a call of planted::take with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:98:12 | alias after a call of planted::take with items, which can move it
+error moves src/moves.cpp:45 | this use reads items after a call of planted::take with items, which can move it
+error moves src/moves.cpp:51 | this use reads items after a call of planted::take_on_one_path with items, which can move it
+error moves src/moves.cpp:57 | this use reads items after a call of planted::take_through_a_callee with items, which can move it
+error moves src/moves.cpp:63 | this use reads items after a call of planted::give_away with items, which can move it
+error moves src/moves.cpp:70 | this use reads items after a call of a closure that captures items, which can move it
+error moves src/moves.cpp:76 | this use reads holder after a call of planted::Holder::give with holder, which can move it
+error moves src/moves.cpp:82 | this use reads items after a move of items
+error moves src/moves.cpp:91 | this use reads alias after a call of planted::take with items, which can move it
+error moves src/moves.cpp:98 | this use reads alias after a call of planted::take with items, which can move it

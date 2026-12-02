@@ -206,7 +206,8 @@
 // Order
 //     The walk reads the statements in their order.  A condition joins the state
 //     of its branches, and a loop gets two passes, with the states of each break
-//     and each continue.  A new pass over the site of a loan gives the new value a
+//     and each continue.  A do-while loop with a false condition, as the body of a
+//     macro, gets one pass.  A new pass over the site of a loan gives the new value a
 //     loan of its own, so a local that keeps the borrow of the pass before keeps
 //     its ends.  A copy of a name is a use of it, so a chain of copies across the
 //     passes gives its finding at the first copy in the second pass.  A loan ends
@@ -219,6 +220,57 @@
 //     void.  The hidden cursor of a range loop is a use where the loop copies an
 //     element.  The finding has the place of the use, and its entity names the
 //     place, the name and the end.
+//
+// Moves
+//     The kind moved-use refuses a use of an object after an event that can leave
+//     it moved from, on a route that the rule use-after-move does not see.  That
+//     rule reads one body and no type, and it judges a use by the name after a move
+//     of the name.  The events are these:
+//       a move constructor or a move assignment of the class of the object, from the
+//           object (a move)
+//       a call that takes the object by a reference that writes it, or as the object
+//           of a member function, of a class whose move constructor is not trivial
+//           (a call: its body judges the move)
+//       a call of a closure that captures the object by a reference (a call of the
+//           capture)
+//     A call that takes the object by an rvalue reference counts only for the effect
+//     of the body, because a try_ door keeps the object when it fails.  Each moved
+//     place has a history: an append-only list of its events, of the later calls
+//     that can build it again, and of the joins of the paths, in one arena of the
+//     unit (history_nodes).  A path keeps only the newest node of each history, its
+//     head, so a use and an effect cost one index each.  An assignment, a
+//     declaration and a refill door (reset, clear, emplace and assign, the names that
+//     the rule use-after-move reads) build the object again, and the history of the
+//     place ends.  A use is a read of the name of the object, of a reference or a
+//     pointer local that names it, of a part of it, and of a borrow of its own bytes
+//     after a call (ends_own_borrow), as the Ref that to() gives.  A capture by a
+//     reference reads nothing, and the object of a refill door is no use.  A use by
+//     the name after a move of that name into a named object stays with the rule
+//     use-after-move.  A move into a parameter by value of a try_ door stays with
+//     this kind, because that rule reads such a door as one that keeps its
+//     argument.  At each exit of a body, the head of the history of the whole object
+//     of a parameter by a reference, of this and of a capture by a reference goes
+//     into the effect (moving).
+//     A call that takes the object by a reference that writes it, or a call of a
+//     closure that captures it so, builds it again when each exit of the body that
+//     the call reaches follows a store of the whole object (has_built_exit and no
+//     unbuilt exit).  Such a call ends each earlier path of the history, and its
+//     argument is no use.  The end of the unit judges each use with one memoized
+//     pass over the nodes (holding_event): an event holds when it is a move, or a
+//     call whose body leaves the whole object moved from on one path, and no later
+//     call of the path builds it again.  A join holds when one of its paths holds, so
+//     a cancel holds only when each path makes the call.  The calls join to their
+//     least fixed point.  Complexity: linear in the events, the calls and the uses.
+//     Limits: a function with no body in the unit moves nothing, a move of a base
+//     moves only that part of the object, the walk does not track an object behind
+//     a raw pointer, because a run of the walk is one place, and a move of the
+//     object of a member function counts only for the effect, because such a body
+//     builds its own object again through its members (fail open).  A body that
+//     stores the object through a second callee builds nothing, and a move of an
+//     object into itself through two names, as move_into(held, held), leaves it
+//     moved from (fail closed).  The plant plant-stale-borrows and the control
+//     control-live-borrows of utils/plants/view-escape/ pin these forms (the units
+//     moves).
 //
 // Records
 //     The front end gives a body before the body of a closure in it, and an
@@ -556,7 +608,10 @@ struct Ends {
     TypeSet lent;
     bool is_lent = false;
     bool is_captured = false;  // a closure of the body captures the parameter (the ends beside a borrow)
+    bool has_built_exit = false;  // an exit of the body follows a store of the whole object (the moves)
+    bool has_unbuilt_exit = false;  // an exit of the body follows no such store (the moves)
     std::set<Taking> takings;
+    std::set<int> moving;  // the heads of the histories of the whole object at the exits (the moves)
 
     void add(const Ends& other) {
         add_types(ended, other.ended);
@@ -564,15 +619,23 @@ struct Ends {
         add_types(lent, other.lent);
         is_lent = is_lent || other.is_lent;
         is_captured = is_captured || other.is_captured;
+        has_built_exit = has_built_exit || other.has_built_exit;
+        has_unbuilt_exit = has_unbuilt_exit || other.has_unbuilt_exit;
         takings.insert(other.takings.begin(), other.takings.end());
+        moving.insert(other.moving.begin(), other.moving.end());
+    }
+
+    template <typename Item>
+    static bool is_same_set(const std::set<Item>& one, const std::set<Item>& other) {
+        return !std::lexicographical_compare(one.begin(), one.end(), other.begin(), other.end())
+            && !std::lexicographical_compare(other.begin(), other.end(), one.begin(), one.end());
     }
 
     bool operator==(const Ends& other) const {
         return ended == other.ended && moved == other.moved && lent == other.lent && is_lent == other.is_lent
-            && is_captured == other.is_captured
-            && !std::lexicographical_compare(takings.begin(), takings.end(), other.takings.begin(), other.takings.end())
-            && !std::lexicographical_compare(other.takings.begin(), other.takings.end(), takings.begin(),
-                                             takings.end());
+            && is_captured == other.is_captured && has_built_exit == other.has_built_exit
+            && has_unbuilt_exit == other.has_unbuilt_exit && is_same_set(takings, other.takings)
+            && moving == other.moving;
     }
 };
 
@@ -668,11 +731,77 @@ struct TwoNames {
     std::string entity;
 };
 
+// One event that can leave an object moved from (the moves): a move constructor
+// or a move assignment from the object, or a call that takes the object by a
+// reference, whose body judges the move.  A call that takes the object by an
+// rvalue reference counts only for the effect of the body, because a try_ door
+// keeps the object when it fails.  A move into a named object leaves a use by
+// the name that the move reads, NAME, to the rule use-after-move.
+struct MoveEvent {
+    location_t location = UNKNOWN_LOCATION;
+    std::string text;
+    bool is_call = false;
+    bool is_effect_only = false;
+    unsigned name = 0;  // the DECL_UID of the name that a move into a named object reads, or 0
+    Taking taking;
+};
+
+// One node of the history of a moved place along a path (the moves): an event,
+// a call that can store the whole object again, or the join of two paths.  Each
+// node names the node before it, so a path keeps only the index of its newest
+// node, its head.  The nodes of the unit live in one arena (history_nodes).
+enum class HistoryKind : std::uint8_t {
+    event,
+    rebuild,  // a call that can store the whole object again: the taking of the event names it
+    join,
+};
+
+struct HistoryNode {
+    HistoryKind kind = HistoryKind::event;
+    int previous = -1;
+    int other = -1;  // the head of the second path of a join
+    MoveEvent event;
+};
+
+// What a use asks of a history: the events that a use by a name or through a
+// borrow reads (the moves).  A use by the name NAME leaves a move into a named
+// object of that name to the rule use-after-move, and a borrow reads only the
+// events of a call.  An effect reads each event.
+struct HistoryRead {
+    int head = -1;
+    unsigned name = 0;
+    bool is_calls_only = false;
+    bool is_effect = false;
+
+    auto tied() const { return std::make_tuple(head, name, is_calls_only, is_effect); }
+    bool operator<(const HistoryRead& other) const { return tied() < other.tied(); }
+};
+
+// A use of an object after events that can leave it moved from (the moves).  A
+// use as the argument of a call that builds the object again, by the parameter
+// of TARGET, reads nothing.
+struct MovedUse {
+    location_t location = UNKNOWN_LOCATION;
+    std::string name;
+    std::vector<HistoryRead> reads;
+    bool has_target = false;
+    Taking target;
+};
+
+// The history nodes of the unit (the moves).
+std::vector<HistoryNode> history_nodes;
+
+int add_history_node(HistoryNode&& node) {
+    history_nodes.push_back(std::move(node));
+    return static_cast<int>(history_nodes.size()) - 1;
+}
+
 // What one reading of a body gives.
 struct Reading {
     std::unordered_map<std::uint64_t, Effect> effects;
     std::vector<StaleUse> uses;
     std::vector<TwoNames> two_names;
+    std::vector<MovedUse> moved_uses;
 };
 
 // The effects of the unit, the functions with a body, the uses, and the owners of
@@ -683,6 +812,7 @@ std::unordered_set<unsigned> read_functions;
 // so it runs no code.
 std::unordered_set<unsigned> deleted_functions;
 std::vector<StaleUse> stale_uses;
+std::vector<MovedUse> moved_uses;
 std::unordered_map<unsigned, TypeSet> taken_owners;
 
 // The end of the borrow of each finding, by the place of its use.
@@ -780,6 +910,8 @@ struct FlowState {
     std::map<int, std::vector<HeldOwner>> held;  // the owners of the caller in each local
     std::set<int> moved;  // the parameters by value that each path moved away
     std::set<int> taken_out;  // the places whose owner each path moved to a local
+    std::map<int, int> moved_from;  // the head of the history of each place that a path can leave moved from
+    std::set<int> built;  // the places that the path stores whole after their last event
     bool is_reachable = true;
 };
 
@@ -804,6 +936,7 @@ struct Argument {
     bool is_rvalue = false;
     bool is_closure = false;
     bool is_borrow = false;  // the call takes a borrow, and not its object
+    bool is_named = false;  // the places are the object that the argument names, and no loan of a result gives them
 };
 
 void add_index(std::vector<int>& into, int index) {
@@ -1026,6 +1159,39 @@ tree type_of_callee(tree call, tree callee) {
     return type != NULL_TREE && FUNC_OR_METHOD_TYPE_P(type) ? type : NULL_TREE;
 }
 
+// The member functions that give a moved-from object a new value, as an
+// assignment does: the names that the rule use-after-move reads as a refill.
+constexpr const char* kRefillDoors[] = {"reset", "clear", "emplace", "assign"};
+
+// True for a refill door: a member function of the object, by one of the names of
+// kRefillDoors (the moves).
+bool is_refill_door(tree callee) {
+    if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL || DECL_LANG_SPECIFIC(callee) == nullptr
+        || !DECL_OBJECT_MEMBER_FUNCTION_P(callee) || DECL_NAME(callee) == NULL_TREE) {
+        return false;
+    }
+    const char* const name = IDENTIFIER_POINTER(DECL_NAME(callee));
+    return std::any_of(std::begin(kRefillDoors), std::end(kRefillDoors),
+                       [name](const char* door) { return std::strcmp(name, door) == 0; });
+}
+
+// True for a try_ door: a function whose name starts with try_.  The rule
+// use-after-move reads such a call as one that keeps its argument when it fails,
+// so a move into a parameter by value of it is a route of the kind moved-use (the
+// moves).
+bool is_try_door(tree callee) {
+    return callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL && DECL_NAME(callee) != NULL_TREE
+        && std::strncmp(IDENTIFIER_POINTER(DECL_NAME(callee)), "try_", 4) == 0;
+}
+
+// True for a class, or a reference or a pointer to a class, whose move constructor
+// is not trivial, so a move can leave an object of it in a different state (the
+// moves).
+bool has_complex_move(tree type) {
+    tree const held = element_class(type != NULL_TREE && is_indirect_type(type) ? TREE_TYPE(type) : type);
+    return held != NULL_TREE && CLASS_TYPE_P(held) && COMPLETE_TYPE_P(held) && TYPE_HAS_COMPLEX_MOVE_CTOR(held);
+}
+
 // The object of NODE with each address taken off: the closure or the temporary
 // that an argument gives.
 tree object_of(tree node) {
@@ -1073,6 +1239,7 @@ public:
         if (state_.is_reachable) {
             leave();
         }
+        note_exit_builds();
         return std::move(reading_);
     }
 
@@ -2228,6 +2395,7 @@ private:
     // The body ends here: each owner of the caller that a local still holds, and
     // each parameter by value that the path did not move away, ends with it.
     void leave() {
+        leave_moved();
         tree result = TREE_TYPE(TREE_TYPE(function_));
         for (const auto& [local, held] : state_.held) {
             for (const HeldOwner& owner : held) {
@@ -2595,6 +2763,7 @@ private:
         if (DECL_NAME(decl) == NULL_TREE) {
             return;
         }
+        read_moved(decl);
         if (VAR_P(decl) && DECL_HAS_VALUE_EXPR_P(decl)) {
             // A name of a structured binding reads its hidden object.
             if (DECL_DECOMPOSITION_P(decl) && DECL_DECOMP_BASE(decl) != NULL_TREE && holds_borrow(TREE_TYPE(decl))) {
@@ -2604,6 +2773,273 @@ private:
         }
         if (!DECL_ARTIFICIAL(decl) || reads_cursors_) {
             read_use(decl, decl);
+        }
+    }
+
+    // ── The moves ──
+
+    // True when DECL is the object parameter of the body: this, or the closure of a
+    // call operator.
+    bool is_object_parameter(tree decl) const {
+        return decl == closure_object_ || (TREE_CODE(decl) == PARM_DECL && DECL_NAME(decl) == this_identifier);
+    }
+
+    // True when the walk can name the object at PLACE as one object: each
+    // dereference on its path goes through a reference or through the object
+    // parameter.  A raw pointer can name an element of a run, and a run of the walk
+    // is one place.
+    bool is_named_object(int place) const {
+        for (; place != kNoPlace && places_.depth(place) > 0; place = places_.parent(place)) {
+            if (places_.kind(place) != StepKind::dereference) {
+                continue;
+            }
+            int const pointer = places_.parent(place);
+            tree const type = places_.type(pointer);
+            bool const is_object = places_.depth(pointer) == 0 && is_object_parameter(places_.root_decl(pointer));
+            if (!is_object && (type == NULL_TREE || TREE_CODE(type) != REFERENCE_TYPE)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // True when the object at PLACE is of the class of HELD, and not of a class
+    // that derives from it: a move of a base moves only that part of the object.
+    bool is_whole_of(int place, tree held) const {
+        tree type = places_.type(place);
+        type = type != NULL_TREE && TREE_CODE(type) == REFERENCE_TYPE ? TREE_TYPE(type) : type;
+        return type != NULL_TREE && element_class(type) == element_class(held);
+    }
+
+    // The event MOVE can leave the object at PLACE moved from.  A move of the
+    // object of this member function counts only for the effect, because a body
+    // that moves its own object builds it again through its members.
+    void note_move(int place, MoveEvent&& move) {
+        if (place == kNoPlace || !state_.is_reachable || !is_named_object(place)) {
+            return;
+        }
+        tree const root = places_.root_decl(place);
+        if (root != closure_object_ && is_object_parameter(root)) {
+            move.is_effect_only = true;
+        }
+        auto const head = state_.moved_from.find(place);
+        HistoryNode node;
+        node.previous = head != state_.moved_from.end() ? head->second : -1;
+        node.event = std::move(move);
+        state_.moved_from[place] = add_history_node(std::move(node));
+        for (auto built = state_.built.begin(); built != state_.built.end();) {
+            built = places_.overlaps(*built, place) ? state_.built.erase(built) : std::next(built);
+        }
+    }
+
+    // A store or a declaration builds the object at PLACE again, with each part of
+    // it.
+    void note_built(int place) {
+        if (place == kNoPlace) {
+            return;
+        }
+        for (auto moved = state_.moved_from.begin(); moved != state_.moved_from.end();) {
+            moved = places_.holds(place, moved->first) ? state_.moved_from.erase(moved) : std::next(moved);
+        }
+        if (is_whole_of_caller(place)) {
+            state_.built.insert(place);
+            built_wholes_.insert(place);
+        }
+    }
+
+    // A call of TAKING can build the object at PLACE again: each event of the path
+    // on the object or a part of it holds only when the body of the call does not
+    // store the whole object (the moves).  Complexity: linear in the moved places.
+    void note_rebuild(int place, const Taking& taking) {
+        for (auto& [moved, head] : state_.moved_from) {
+            if (places_.holds(place, moved)) {
+                HistoryNode node;
+                node.kind = HistoryKind::rebuild;
+                node.previous = head;
+                node.event.taking = taking;
+                head = add_history_node(std::move(node));
+            }
+        }
+    }
+
+    // A call of CALLEE takes the object at PLACE by a reference that writes it, or
+    // as the object of a member function, at the parameter INDEX of the type HELD.
+    // Its body can move the whole object, or store it whole again.  With
+    // IS_RVALUE, the call takes it by an rvalue reference, and the event counts
+    // only for the effect of this body.
+    void note_move_call(tree callee, std::size_t index, tree held, int place, bool is_rvalue) {
+        if (!has_complex_move(held)) {
+            return;
+        }
+        MoveEvent move;
+        move.location = location_;
+        move.text = "a call of " + (callee != NULL_TREE ? qualified_name(callee) : std::string("a function pointer"))
+                  + " with " + places_.text(place) + ", which can move it";
+        move.is_call = true;
+        move.is_effect_only = is_rvalue;
+        move.taking = taking_of_parameter(callee, index, held);
+        if (!is_rvalue) {
+            note_rebuild(place, move.taking);
+        }
+        note_move(place, std::move(move));
+    }
+
+    // The place of the object that a use of the name DECL reads: the local or
+    // the parameter itself, or the object that a reference or a pointer names.
+    int read_place(tree decl) {
+        if (DECL_HAS_VALUE_EXPR_P(decl)) {
+            return kNoPlace;
+        }
+        if (!is_indirect_type(TREE_TYPE(decl))) {
+            return places_.root(decl);
+        }
+        auto found = state_.names.find(static_cast<int>(DECL_UID(decl)));
+        return found != state_.names.end() ? found->second : places_.dereference(places_.root(decl));
+    }
+
+    // The local or the parameter that NODE names through its members, elements,
+    // dereferences, addresses and the identity calls of std, or null.
+    static tree named_root(tree node) {
+        for (int depth = 0; node != NULL_TREE && depth < kTypeDepth; ++depth) {
+            node = strip_value(node);
+            if (node == NULL_TREE) {
+                return NULL_TREE;
+            }
+            switch (TREE_CODE(node)) {
+                case COMPONENT_REF:
+                case ARRAY_REF:
+                case INDIRECT_REF:
+                case ADDR_EXPR:
+                    node = TREE_OPERAND(node, 0);
+                    continue;
+                case CALL_EXPR:
+                    if (identity_call(node) == NULL_TREE) {
+                        return NULL_TREE;
+                    }
+                    node = CALL_EXPR_ARG(node, 0);
+                    continue;
+                case VAR_DECL:
+                case PARM_DECL:
+                    return node;
+                default:
+                    return NULL_TREE;
+            }
+        }
+        return NULL_TREE;
+    }
+
+    // A use of a member or an element NODE of a named object reads the place of
+    // NODE, so a move of that member is a move of the object that the use reads.
+    void read_moved_part(tree node) {
+        if (!reads_uses_ || !state_.is_reachable || state_.moved_from.empty()) {
+            return;
+        }
+        tree const base = named_root(node);
+        if (base != NULL_TREE && DECL_NAME(base) != NULL_TREE) {
+            read_moved(base, place_of_lvalue(node));
+        }
+    }
+
+    // A use of the name DECL, after an event that can leave its object moved from.
+    // The name reads its own object, or PART of it, or the object that it names as
+    // a reference or a pointer.  A borrow of the own bytes of an object, as the Ref
+    // that to() gives, reads that object too.  The kind stale-borrow judges such a
+    // borrow after a move that the body makes itself, so only a call event counts
+    // for it.  Complexity: the moved places times the loans of the name.
+    void read_moved(tree decl, int part = kNoPlace) {
+        if (!reads_uses_ || !state_.is_reachable || state_.moved_from.empty() || is_unread_object_
+            || (!VAR_P(decl) && TREE_CODE(decl) != PARM_DECL)) {
+            return;
+        }
+        int const read = part != kNoPlace ? part : read_place(decl);
+        auto const found_loans = state_.loans.find(static_cast<int>(DECL_UID(decl)));
+        std::vector<int> const no_loans;
+        const std::vector<int>& loans = found_loans != state_.loans.end() ? found_loans->second : no_loans;
+        // The rule use-after-move judges a use by the name that a move into a named
+        // object reads, and the kind stale-borrow judges a borrow of the own bytes
+        // after a move that the body makes itself.
+        std::set<HistoryRead> reads;
+        for (const auto& [moved, head] : state_.moved_from) {
+            if (places_.holds(moved, read)) {
+                reads.insert(HistoryRead{head, DECL_UID(decl), false, false});
+            }
+            bool const is_read_by_loan = std::any_of(loans.begin(), loans.end(), [&](int loan) {
+                return ends_own_borrow(moved, loans_[loan], MoveKind::whole);
+            });
+            if (is_read_by_loan) {
+                reads.insert(HistoryRead{head, 0, true, false});
+            }
+        }
+        if (reads.empty()) {
+            return;
+        }
+        MovedUse use;
+        use.location = location_;
+        use.name = part != kNoPlace ? places_.text(part) : identifier_text(DECL_NAME(decl));
+        use.has_target = decl == target_name_;
+        use.target = target_;
+        std::string key = "moved:" + std::to_string(static_cast<unsigned>(location_));
+        for (const HistoryRead& history : reads) {
+            use.reads.push_back(history);
+            key += "," + std::to_string(history.head);
+        }
+        if (recorded_.insert(key).second) {
+            reading_.moved_uses.push_back(std::move(use));
+        }
+    }
+
+    // True when PLACE is the whole object of the caller that a parameter by a
+    // reference or this names, or that a capture by a reference names.
+    bool is_whole_of_caller(int place) const {
+        if (place == kNoPlace || places_.kind(place) != StepKind::dereference) {
+            return false;
+        }
+        tree const decl = places_.root_decl(place);
+        if (places_.depth(place) == 1) {
+            return TREE_CODE(decl) == PARM_DECL && is_indirect_type(TREE_TYPE(decl))
+                && !is_const_target(TREE_TYPE(decl)) && decl != closure_object_;
+        }
+        int const field = places_.parent(place);
+        return closure_object_ != NULL_TREE && decl == closure_object_ && places_.depth(place) == 3
+            && places_.kind(field) == StepKind::field && is_capture_field(places_.decl(field))
+            && TREE_CODE(TREE_TYPE(places_.decl(field))) == REFERENCE_TYPE;
+    }
+
+    // The effect of the body on the whole object WHOLE of a parameter or of a
+    // capture of the caller.
+    Effect& effect_of_whole(int whole) {
+        return places_.depth(whole) == 1
+                 ? reading_.effects[parameter_key(function_, parameter_index(whole))]
+                 : reading_.effects[capture_key(closure_, DECL_UID(places_.decl(places_.parent(whole))))];
+    }
+
+    // The body has ended: each exit follows a store of each whole object of the
+    // caller that the body stores, or not.  Complexity: the exits times the stored
+    // objects times the stores of an exit.
+    void note_exit_builds() {
+        for (int whole : built_wholes_) {
+            Effect& effect = effect_of_whole(whole);
+            for (const std::set<int>& built : exit_builts_) {
+                bool const is_built =
+                    std::any_of(built.begin(), built.end(), [&](int place) { return places_.holds(place, whole); });
+                for (Ends* ends : {&effect.all, &effect.inner}) {
+                    (is_built ? ends->has_built_exit : ends->has_unbuilt_exit) = true;
+                }
+            }
+        }
+    }
+
+    // The body ends here.  Each whole object of the caller that a path leaves moved
+    // from goes into the effect, and the exit keeps its stores of whole objects for
+    // note_exit_builds.  Complexity: linear in the moved places.
+    void leave_moved() {
+        exit_builts_.push_back(state_.built);
+        for (const auto& [place, head] : state_.moved_from) {
+            if (is_whole_of_caller(place)) {
+                Effect& effect = effect_of_whole(place);
+                effect.all.moving.insert(head);
+                effect.inner.moving.insert(head);
+            }
         }
     }
 
@@ -2640,6 +3076,22 @@ private:
         }
         keep_common(into.moved, other.moved);
         keep_common(into.taken_out, other.taken_out);
+        // An object that one path leaves moved from stays moved from: the joined
+        // history reads each path, so a call builds the object again only on the
+        // paths that make it (the moves).
+        for (const auto& [place, head] : other.moved_from) {
+            auto const known = into.moved_from.find(place);
+            if (known == into.moved_from.end()) {
+                into.moved_from.emplace(place, head);
+            } else if (known->second != head) {
+                HistoryNode node;
+                node.kind = HistoryKind::join;
+                node.previous = known->second;
+                node.other = head;
+                known->second = add_history_node(std::move(node));
+            }
+        }
+        keep_common(into.built, other.built);
     }
 
     static void keep_common(std::set<int>& into, const std::set<int>& other) {
@@ -2764,6 +3216,9 @@ private:
     }
 
     void walk_declaration(tree decl) {
+        if (VAR_P(decl) && !TREE_STATIC(decl) && !state_.moved_from.empty()) {
+            note_built(places_.root(decl));
+        }
         if (!VAR_P(decl) || TREE_STATIC(decl) || DECL_INITIAL(decl) == NULL_TREE
             || DECL_INITIAL(decl) == error_mark_node) {
             return;
@@ -2800,7 +3255,11 @@ private:
         FlowState head = state_;
         FlowState exits;
         exits.is_reachable = false;
-        for (int pass = 0; pass < 2; ++pass) {
+        // A do-while loop with a false condition, as the body of a macro, runs its
+        // body one time.
+        tree const value = condition != NULL_TREE ? tree_strip_any_location_wrapper(condition) : NULL_TREE;
+        int const passes = is_condition_last && value != NULL_TREE && integer_zerop(value) ? 1 : 2;
+        for (int pass = 0; pass < passes; ++pass) {
             state_ = head;
             if (!is_condition_last) {
                 walk_expression(condition);
@@ -2944,7 +3403,13 @@ private:
                 tree field = NULL_TREE;
                 tree value = NULL_TREE;
                 FOR_EACH_CONSTRUCTOR_ELT(CONSTRUCTOR_ELTS(node), position, field, value) {
+                    // A capture by a reference reads nothing of its object (the moves).
+                    bool const is_reference_capture = field != NULL_TREE && TREE_CODE(field) == FIELD_DECL
+                                                   && is_capture_field(field)
+                                                   && TREE_CODE(TREE_TYPE(field)) == REFERENCE_TYPE;
+                    bool const outer = std::exchange(is_unread_object_, is_unread_object_ || is_reference_capture);
                     walk_expression(value);
+                    is_unread_object_ = outer;
                     bool const is_member =
                         slot != NULL_TREE && DECL_P(slot) && field != NULL_TREE && TREE_CODE(field) == FIELD_DECL;
                     int const member = is_member ? places_.field(places_.root(slot), field) : kNoPlace;
@@ -2958,6 +3423,10 @@ private:
                     walk_expression(TREE_VALUE(item));
                 }
                 return;
+            case COMPONENT_REF:
+            case ARRAY_REF:
+                read_moved_part(node);
+                break;
             default:
                 break;
         }
@@ -3001,12 +3470,22 @@ private:
     void walk_store(tree node) {
         tree target = TREE_OPERAND(node, 0);
         tree value = TREE_OPERAND(node, 1);
+        // The store of a capture by a reference reads nothing of its object (the
+        // moves).
+        tree const member = strip_value(target);
+        bool const is_reference_capture = member != NULL_TREE && TREE_CODE(member) == COMPONENT_REF
+                                       && TREE_CODE(TREE_OPERAND(member, 1)) == FIELD_DECL
+                                       && is_capture_field(TREE_OPERAND(member, 1))
+                                       && TREE_CODE(TREE_TYPE(TREE_OPERAND(member, 1))) == REFERENCE_TYPE;
+        bool const outer = std::exchange(is_unread_object_, is_unread_object_ || is_reference_capture);
         walk_expression(value);
+        is_unread_object_ = outer;
         walk_target(target);
         int const place = place_of_lvalue(target);
         note_parameter_copies(place, value);
         note_stored(place, value, TREE_TYPE(target));
         end_trivial_move(value, place);
+        note_built(place);
         if (TREE_CODE(node) == INIT_EXPR) {
             transfer_temporary(value, place);
         } else {
@@ -3154,6 +3633,7 @@ private:
             argument.is_write = argument.is_rvalue || !is_const_target(parameter);
             argument.loans = loans_at(node);
             argument.places = taken_places(place_of_pointee(node));
+            argument.is_named = !argument.places.empty();
             if (argument.places.empty()) {
                 for (int loan : argument.loans) {
                     if (loans_[loan].place != kNoPlace) {
@@ -3192,17 +3672,52 @@ private:
         int const count = argument_count(call);
         bool const is_constructor = callee != NULL_TREE && DECL_CONSTRUCTOR_P(callee);
         bool const is_assignment = callee != NULL_TREE && DECL_ASSIGNMENT_OPERATOR_P(callee) && count == 2;
+        bool const is_refill = is_refill_door(callee) && count >= 1;
+        bool const is_try = is_try_door(callee);
         location_t const here = EXPR_HAS_LOCATION(call) ? EXPR_LOCATION(call) : location_;
         if (callee == NULL_TREE) {
             walk_expression(callee_of(call));
         }
+        tree const walked_type = type_of_callee(call, callee);
+        tree walked_parameter = walked_type != NULL_TREE ? TYPE_ARG_TYPES(walked_type) : NULL_TREE;
         for (int index = 0; index < count; ++index) {
+            tree const parameter_type = walked_parameter != NULL_TREE ? TREE_VALUE(walked_parameter) : NULL_TREE;
+            walked_parameter = walked_parameter != NULL_TREE ? TREE_CHAIN(walked_parameter) : NULL_TREE;
+            // The object of a refill door is no use of a moved-from object, and the
+            // object of a parameter by value of a try_ door is no named object (the
+            // moves).
+            bool const outer = std::exchange(is_unread_object_, is_unread_object_ || (is_refill && index == 0));
+            tree const value = is_try && parameter_type != NULL_TREE && !is_indirect_type(parameter_type)
+                                 ? object_of(argument_at(call, index))
+                                 : NULL_TREE;
+            bool const is_try_slot = value != NULL_TREE && TREE_CODE(value) == TARGET_EXPR
+                                  && TARGET_EXPR_SLOT(value) != NULL_TREE && DECL_P(TARGET_EXPR_SLOT(value));
+            if (is_try_slot) {
+                try_slots_.push_back(TARGET_EXPR_SLOT(value));
+            }
+            // An argument by a reference that writes its object is no use when the
+            // body of the call stores the whole object again (the moves).
+            bool const is_target = !state_.moved_from.empty() && parameter_type != NULL_TREE
+                                && is_indirect_type(parameter_type) && !is_rvalue_reference(parameter_type)
+                                && !is_const_target(parameter_type) && has_complex_move(parameter_type);
+            tree const outer_name =
+                std::exchange(target_name_, is_target ? named_root(argument_at(call, index)) : NULL_TREE);
+            Taking const outer_target =
+                std::exchange(target_, is_target ? taking_of_parameter(callee, static_cast<std::size_t>(index),
+                                                                       TREE_TYPE(parameter_type))
+                                                 : Taking{});
             // The target of an assignment is a store.
             if (is_assignment && index == 0) {
                 walk_target(object_of(argument_at(call, index)));
             } else if (!is_built_object_argument(callee, index)) {
                 walk_expression(argument_at(call, index));
             }
+            target_name_ = outer_name;
+            target_ = outer_target;
+            if (is_try_slot) {
+                try_slots_.pop_back();
+            }
+            is_unread_object_ = outer;
         }
         location_ = here;
         if (is_identity_call(callee)) {
@@ -3277,6 +3792,9 @@ private:
             store_assigned_object(arguments);
         } else {
             store_built_object(call, slot, is_constructor);
+        }
+        if (is_refill) {
+            note_built(place_of_pointee(argument_at(call, 0)));
         }
         if (callee != NULL_TREE && TREE_THIS_VOLATILE(callee)) {
             state_.is_reachable = false;
@@ -3834,6 +4352,7 @@ private:
                 if (!takes_back(source, place)) {
                     note_ended(place, argument.held);
                 }
+                note_built(place);
             } else if (facts.callee != NULL_TREE && DECL_DESTRUCTOR_P(facts.callee)) {
                 end_loans(place, make_end(EndKind::assignment, place), argument.held, argument.through);
                 note_ended(place, argument.held);
@@ -3842,6 +4361,9 @@ private:
             } else {
                 end_by_call(facts, argument, index, place);
                 share_with_result(facts, argument, place);
+                if (argument.is_named && is_indirect_type(argument.parameter) && is_whole_of(place, argument.held)) {
+                    note_move_call(facts.callee, index, argument.held, place, false);
+                }
             }
         }
     }
@@ -4043,6 +4565,7 @@ private:
         bool const is_same_class = facts.is_constructor && element_class(facts.result) == element_class(argument.held);
         note_moved(place);
         note_moved_out(place, argument.held);
+        note_whole_move(facts, arguments, index, place, is_same_class);
         if (is_same_class && index == 1 && arguments.size() == 2) {
             transfer_loans(place, facts.built, argument.held, NULL_TREE, MoveKind::whole);
             note_kept(place, facts.built, argument.held);
@@ -4116,6 +4639,45 @@ private:
         }
     }
 
+    // The call of FACTS takes the object at PLACE by an rvalue at the argument INDEX
+    // (the moves).  A move constructor or a move assignment of the class of the
+    // object leaves it moved from.  A different call by an rvalue reference can
+    // move it in its body, which counts for the effect of this body only.  A move
+    // assignment of an object to itself is the kind self-move of the rule
+    // must-consume, and no event.
+    void note_whole_move(const CallFacts& facts, const std::vector<Argument>& arguments, std::size_t index, int place,
+                         bool is_same_class) {
+        const Argument& argument = arguments[index];
+        if (!argument.is_named || !is_whole_of(place, argument.held)) {
+            return;
+        }
+        bool const is_self_move =
+            facts.is_assignment && index == 1
+            && std::find(arguments[0].places.begin(), arguments[0].places.end(), place) != arguments[0].places.end();
+        bool const is_whole_move =
+            (is_same_class && index == 1 && arguments.size() == 2) || (facts.is_assignment && index == 1);
+        if (is_self_move) {
+            return;
+        }
+        if (!is_whole_move) {
+            if (is_indirect_type(argument.parameter)) {
+                note_move_call(facts.callee, index, argument.held, place, true);
+            }
+            return;
+        }
+        MoveEvent move;
+        move.location = location_;
+        move.text = "a move of " + places_.text(place);
+        // A move into a parameter by value of a try_ door is no move that the rule
+        // use-after-move judges by the name.
+        bool const is_into_try =
+            facts.built != kNoPlace
+            && std::find(try_slots_.begin(), try_slots_.end(), places_.root_decl(facts.built)) != try_slots_.end();
+        tree const name = is_into_try ? NULL_TREE : named_root(argument.node);
+        move.name = name != NULL_TREE ? DECL_UID(name) : 0U;
+        note_move(place, std::move(move));
+    }
+
     // A move keeps the owner at PLACE in the object at TO.  An owner of the caller
     // that goes to a different object of the caller, or to an object that the body
     // does not know, leaves its place.  A caller that gives its owner by a move
@@ -4137,6 +4699,18 @@ private:
         End end = make_end(EndKind::call, loan.place);
         end.is_closure = true;
         end.taking = taking_of_capture(loan.closure, loan.field);
+        // The body of the closure can move the captured object (the moves).
+        tree captured = places_.type(loan.place);
+        captured = captured != NULL_TREE && TREE_CODE(captured) == REFERENCE_TYPE ? TREE_TYPE(captured) : captured;
+        if (!is_indirect_type(captured) && has_complex_move(captured)) {
+            note_rebuild(loan.place, end.taking);
+            MoveEvent move;
+            move.location = location_;
+            move.text = "a call of a closure that captures " + places_.text(loan.place) + ", which can move it";
+            move.is_call = true;
+            move.taking = end.taking;
+            note_move(loan.place, std::move(move));
+        }
         if (state_.is_reachable) {
             for (std::size_t other = 0; other < loans_.size(); ++other) {
                 const Loan& known = loans_[other];
@@ -4312,6 +4886,20 @@ private:
     bool reads_cursors_ = false;
     // True while the event in hand takes an object by a move.
     bool is_rvalue_end_ = false;
+    // True while the walk names an object that the expression does not read: the
+    // object of a refill door, or a capture by a reference (the moves).
+    bool is_unread_object_ = false;
+    // The temporaries of the parameters by value of the try_ doors in hand (the
+    // moves).
+    std::vector<tree> try_slots_;
+    // The name that the argument in hand gives by a reference that writes it, and
+    // the parameter that takes it, or null (the moves).
+    tree target_name_ = NULL_TREE;
+    Taking target_;
+    // The whole objects of the caller that the body stores, and the stores of
+    // whole objects at each exit (the moves).
+    std::set<int> built_wholes_;
+    std::vector<std::set<int>> exit_builts_;
     std::unordered_map<int, int> parameters_;
     // The places of the parameters whose borrows a local holds, by the DECL_UID of
     // the local: a copy of a parameter, of its address, or a borrow derived from it
@@ -4345,11 +4933,49 @@ bool has_effect(tree function) {
             continue;
         }
         if (is_closure_type(held) || !COMPLETE_TYPE_P(held) || holds_borrow(held)
-            || (!is_const && !owner_classes(held).empty())) {
+            || (!is_const && !owner_classes(held).empty())
+            || (!is_const && is_indirect_type(type) && has_complex_move(type))) {
             return true;
         }
     }
     return false;
+}
+
+// A call that can leave an object moved from: a move constructor, a move
+// assignment, a call that takes an object of a class whose move is not trivial
+// by a reference that writes it, or a closure (the moves).
+tree find_move(tree* node, int* walk_subtrees, void*) {
+    if (TYPE_P(*node)) {
+        *walk_subtrees = 0;
+        return NULL_TREE;
+    }
+    if (TREE_CODE(*node) == LAMBDA_EXPR) {
+        return *node;
+    }
+    if (TREE_CODE(*node) != CALL_EXPR && TREE_CODE(*node) != AGGR_INIT_EXPR) {
+        return NULL_TREE;
+    }
+    tree const callee = cp_get_callee_fndecl_nofold(*node);
+    if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL) {
+        return NULL_TREE;
+    }
+    if (move_fn_p(callee)) {
+        return *node;
+    }
+    for (tree parameter = TYPE_ARG_TYPES(TREE_TYPE(callee)); parameter != NULL_TREE;
+         parameter = TREE_CHAIN(parameter)) {
+        tree const type = TREE_VALUE(parameter);
+        if (is_indirect_type(type) && !is_const_target(type) && has_complex_move(type)) {
+            return *node;
+        }
+    }
+    return NULL_TREE;
+}
+
+// True when a body can leave an object moved from (the moves).  Complexity: linear
+// in the nodes of the body.
+bool has_move(tree function) {
+    return cp_walk_tree_without_duplicates(&DECL_SAVED_TREE(function), find_move, nullptr) != NULL_TREE;
 }
 
 // Adds to ROOTS each local or parameter that the argument NODE names, through its
@@ -4469,7 +5095,7 @@ Reading open_reading;
 
 Reading read_live(tree function) {
     bool const reads_uses = is_body_read_here(function, UNKNOWN_LOCATION);
-    if (!has_effect(function) && !(reads_uses && has_borrow(function))) {
+    if (!has_effect(function) && !(reads_uses && (has_borrow(function) || has_move(function)))) {
         return Reading{};
     }
     return LiveWalk(function, reads_uses).run();
@@ -4511,6 +5137,9 @@ void commit(tree function, Reading&& reading) {
     for (StaleUse& use : reading.uses) {
         stale_uses.push_back(std::move(use));
     }
+    for (MovedUse& use : reading.moved_uses) {
+        moved_uses.push_back(std::move(use));
+    }
     for (const TwoNames& names : reading.two_names) {
         Place place = place_of(names.location, Scope::quarantine);
         if (place.file != nullptr) {
@@ -4547,7 +5176,7 @@ void read_body(tree function) {
 // use and the same effects needs no second reading.
 bool read_body_wide(tree function) {
     Reading const reading = read_live_wide(function);
-    if (!reading.uses.empty() || !(reading.effects == open_reading.effects)) {
+    if (!reading.uses.empty() || !reading.moved_uses.empty() || !(reading.effects == open_reading.effects)) {
         return true;
     }
     commit(function, std::move(open_reading));
@@ -4816,6 +5445,180 @@ StoreAnswer store_answer(const StoreCall& call, const std::set<StoredPair>& with
     return with_mark.count(StoredPair{call.holder, call.source}) != 0 ? StoreAnswer::body : StoreAnswer::none;
 }
 
+// ── The judgment of the moves ──
+
+// True when each exit of the body that the call of TAKING reaches follows a store
+// of the whole object of the taking.  A function with no body in the unit stores
+// nothing (fail closed).
+bool builds_whole(const Taking& taking) {
+    if (!taking.is_capture && read_functions.count(taking.callee) == 0) {
+        return false;
+    }
+    auto effect = unit_effects.find(taking.key);
+    return effect != unit_effects.end() && effect->second.all.has_built_exit && !effect->second.all.has_unbuilt_exit;
+}
+
+// The memo of the judgment of the moves: the node of the event that holds below a
+// node of a history for one way of reading it, or -1, the answer of each taking,
+// the takings in hand, and a count of the cycles that cut an answer.
+using HoldingKey = std::tuple<int, unsigned, bool, bool>;
+std::map<HoldingKey, int> holding_memo;
+std::unordered_map<std::uint64_t, bool> moves_memo;
+std::set<std::uint64_t> moves_in_progress;
+unsigned moves_cuts = 0;
+
+bool moves_whole(const Taking& taking);
+
+// True when the event EVENT counts for READ: a use leaves an event of the effect
+// only, and a move into a named object of the name of the use, and a borrow reads
+// only the event of a call.  An effect reads each event.
+bool counts_for(const MoveEvent& event, const HistoryRead& read) {
+    if (read.is_effect) {
+        return true;
+    }
+    if (event.is_effect_only) {
+        return false;
+    }
+    if (read.is_calls_only) {
+        return event.is_call;
+    }
+    return event.name == 0 || event.name != read.name;
+}
+
+// The node of an event of the history below the head of READ that holds on a path
+// with no later call that stores the whole object again, or -1.  An event holds
+// when it is a move, or a call whose body moves the whole object.  A rebuild that
+// stores the whole object ends its path, and a join holds when one of its paths
+// holds.  Each node gets its answer one time (holding_memo); an answer that a
+// cycle of the takings cut stays local to the query.  An explicit stack takes the
+// place of a recursion, so a long history needs no deep stack.  Complexity:
+// linear in the nodes below the head that the memo does not hold.
+int holding_event(const HistoryRead& read) {
+    std::map<int, int> local;
+    auto key_of = [&](int node) { return HoldingKey{node, read.name, read.is_calls_only, read.is_effect}; };
+    auto known = [&](int node, int& result) {
+        if (node < 0) {
+            result = -1;
+            return true;
+        }
+        auto const memo = holding_memo.find(key_of(node));
+        auto const kept = memo != holding_memo.end() ? local.end() : local.find(node);
+        if (memo == holding_memo.end() && kept == local.end()) {
+            return false;
+        }
+        result = memo != holding_memo.end() ? memo->second : kept->second;
+        return true;
+    };
+    std::vector<std::pair<int, unsigned>> stack{{read.head, moves_cuts}};
+    while (!stack.empty()) {
+        auto const [node, cuts] = stack.back();
+        int result = -1;
+        if (known(node, result)) {
+            stack.pop_back();
+            continue;
+        }
+        const HistoryNode& item = history_nodes[static_cast<std::size_t>(node)];
+        int waiting = -1;
+        switch (item.kind) {
+            case HistoryKind::event:
+                if (counts_for(item.event, read) && (!item.event.is_call || moves_whole(item.event.taking))) {
+                    result = node;
+                } else if (!known(item.previous, result)) {
+                    waiting = item.previous;
+                }
+                break;
+            case HistoryKind::rebuild:
+                if (!builds_whole(item.event.taking) && !known(item.previous, result)) {
+                    waiting = item.previous;
+                }
+                break;
+            case HistoryKind::join:
+                if (!known(item.previous, result)) {
+                    waiting = item.previous;
+                } else if (result < 0 && !known(item.other, result)) {
+                    waiting = item.other;
+                }
+                break;
+        }
+        if (waiting >= 0) {
+            stack.emplace_back(waiting, moves_cuts);
+            continue;
+        }
+        stack.pop_back();
+        if (cuts == moves_cuts) {
+            holding_memo.emplace(key_of(node), result);
+        } else {
+            local.emplace(node, result);
+        }
+    }
+    int result = -1;
+    static_cast<void>(known(read.head, result));
+    return result;
+}
+
+// True when a path of a body that the call of TAKING reaches leaves the whole
+// object of the taking moved from: a move, or a call that moves it, when no later
+// call of the path builds it again.  A function with no body in the unit moves
+// nothing (fail open).  A cycle of the calls gives the least fixed point: a taking
+// in hand moves nothing, and an answer that such a cut gave stays out of the memo.
+bool moves_whole(const Taking& taking) {
+    if (!taking.is_capture && read_functions.count(taking.callee) == 0) {
+        return false;
+    }
+    auto const memo = moves_memo.find(taking.key);
+    if (memo != moves_memo.end()) {
+        return memo->second;
+    }
+    if (!moves_in_progress.insert(taking.key).second) {
+        ++moves_cuts;
+        return false;
+    }
+    unsigned const cuts = moves_cuts;
+    bool is_moved = false;
+    auto const effect = unit_effects.find(taking.key);
+    if (effect != unit_effects.end()) {
+        for (int head : effect->second.all.moving) {
+            if (holding_event(HistoryRead{head, 0, false, true}) >= 0) {
+                is_moved = true;
+                break;
+            }
+        }
+    }
+    moves_in_progress.erase(taking.key);
+    if (is_moved || cuts == moves_cuts) {
+        moves_memo.emplace(taking.key, is_moved);
+    }
+    return is_moved;
+}
+
+// Judges each use of a moved object at the end of the unit: a move, or a call
+// whose body leaves the whole object moved from on one path, when no later call
+// of the path stores the whole object again.  A use as the argument of a call
+// that stores the whole object again reads nothing.  Complexity: linear in the
+// uses and in the nodes of the histories.
+void judge_moved_uses() {
+    for (const MovedUse& use : moved_uses) {
+        Place place = place_of(use.location, Scope::quarantine);
+        if (place.file == nullptr || (use.has_target && builds_whole(use.target))) {
+            continue;
+        }
+        for (const HistoryRead& read : use.reads) {
+            int const holding = holding_event(read);
+            if (holding >= 0) {
+                const MoveEvent& move = history_nodes[static_cast<std::size_t>(holding)].event;
+                add_finding(Kind::moved_use, nullptr, place, use.name + " after " + move.text);
+                end_locations.emplace(place.spelling, move.location);
+                break;
+            }
+        }
+    }
+    moved_uses.clear();
+    history_nodes.clear();
+    holding_memo.clear();
+    moves_memo.clear();
+    moves_in_progress.clear();
+}
+
 }  // namespace
 
 unsigned owner_key(tree type) {
@@ -4900,9 +5703,21 @@ void finish_live_borrows() {
             }
         }
     }
+    judge_moved_uses();
     stale_uses.clear();
     unit_effects.clear();
     taking_ends.clear();
+}
+
+void report_moved_use(const Finding& finding) {
+    error_at(finding.spelling, "this use reads %s", finding.entity.c_str());
+    auto end = end_locations.find(finding.spelling);
+    if (end != end_locations.end()) {
+        inform(end->second, "the object can be moved from here, so the use reads a moved-from object");
+    }
+    inform(finding.spelling, "use the object before the move, or assign it a new value after the move and before "
+                             "the use");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 
 void report_stale_borrow(const Finding& finding) {
