@@ -2,6 +2,8 @@
 
 #include <fixy/CyclicBuffer.h>
 
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/core/LendTable.h>
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Owner.h>
@@ -191,6 +193,20 @@ struct ReachesOtherRing {
     void operator()(int&) const noexcept {}
 };
 static_assert(!AdmitsClaimBody<HeldRing<int>, ReachesItsRing> && AdmitsClaimBody<HeldRing<int>, ReachesOtherRing>);
+
+// The ring holds only an element that a holder can drop (DroppablePayload), so
+// no ring of a linear element exists, and no slot of the ring drops a linear
+// value at its end.
+struct[[= ::foundation::linear::linear{}]] LinearToken final {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    LinearToken() noexcept = default;
+    LinearToken(LinearToken&&) noexcept = default;
+    LinearToken& operator=(LinearToken&&) noexcept { return *this; }
+    LinearToken(LinearToken const&) = delete;
+};
+template <typename T>
+concept NamesRingOf = requires { typename CyclicBuffer<T, 8>; };
+static_assert(NamesRingOf<int> && !NamesRingOf<LinearToken>);
 
 }  // namespace detail::cyclic_buffer_self_test
 

@@ -699,6 +699,10 @@ struct[[= ::foundation::linear::linear{}]] LinearToken final {
 };
 static_assert(::foundation::linear::is_linear_v<HeapArray<LinearToken>>);
 
+// A FixedArray of a linear element is linear too, as each owner of the base
+// that holds its elements in its own bytes is.
+static_assert(::foundation::linear::is_linear_v<FixedArray<LinearToken, 2>>);
+
 static_assert(ViewsTemporary<HeapArray<int>&> && !ViewsTemporary<HeapArray<int>>);
 static_assert(!ViewsTemporary<HeapArray<int> const>);
 
@@ -847,6 +851,8 @@ static_assert(!CanMintMaskedArray<int, 3, Alloc>);
 static_assert(!CanMintMaskedArray<std::uint64_t, 4, Alloc>);
 static_assert(!HasSubscript<MaskedArray<int>&> && !HasData<MaskedArray<int>&>);
 static_assert(!::foundation::linear::is_linear_v<MaskedArray<int>>);
+// A MaskedArray of a linear element is linear, so its holder consumes it.
+static_assert(::foundation::linear::is_linear_v<MaskedArray<LinearToken>>);
 
 // at_masked and view() give const elements, also of an array that is not
 // const, and with_masked lends the element in place.  A view and an element of
