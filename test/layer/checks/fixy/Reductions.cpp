@@ -36,6 +36,15 @@ static_assert(is_one_entity<&::fixy::max_plan_leaves, &::foundation::core::max_p
 static_assert(is_one_entity<&::fixy::empty_plan_node, &::foundation::core::empty_plan_node>);
 static_assert(!is_one_entity<&::fixy::count_inclusive_scan_depth, &::fixy::count_exclusive_scan_depth>);
 
+// The class template of the segments and its mint are the foundation
+// entities, for one output: a ViewMut of floats with a brand of this file.
+struct ChecksBrand {};
+using ChecksOut = ::foundation::core::ViewMut<float, ChecksBrand>;
+static_assert(
+    std::is_same_v<::fixy::CheckedSegments<float, ChecksOut>, ::foundation::core::CheckedSegments<float, ChecksOut>>);
+static_assert(is_one_entity<&::fixy::mint_checked_segments<float, ChecksOut>,
+                            &::foundation::core::mint_checked_segments<float, ChecksOut>>);
+
 // The fixy names give the values of the library.
 static_assert(::fixy::count_tree_depth(5) == 3 && ::fixy::count_tree_grains<4>(9) == 3);
 static_assert(::fixy::encode_total_order_key(-0.0f) < ::fixy::encode_total_order_key(0.0f));

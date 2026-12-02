@@ -23,6 +23,7 @@ namespace fixy {
 
 // The tree reduce and the tree sums (foundation/core/Reduce.h).
 using ::foundation::core::check_segment_offsets;
+using ::foundation::core::CheckedSegments;
 using ::foundation::core::count_tree_depth;
 using ::foundation::core::count_tree_grains;
 using ::foundation::core::evaluate_tree_plan;
@@ -31,6 +32,7 @@ using ::foundation::core::GrainId;
 using ::foundation::core::GrainInputs;
 using ::foundation::core::GrainRange;
 using ::foundation::core::max_plan_leaves;
+using ::foundation::core::mint_checked_segments;
 using ::foundation::core::mint_grain_range;
 using ::foundation::core::mint_product_grain_range;
 using ::foundation::core::mint_scan_grain_range;
