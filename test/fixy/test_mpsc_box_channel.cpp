@@ -295,10 +295,10 @@ void drain_refuses_a_live_handle(fixy::TestRunnerCtx const& test) noexcept {
                 auto lease = channel.try_withdraw_producer_root(eff::testing::test().nondet)
                                  .expect("the root comes out with no producer out");
                 {
-                    Channel::DrainClaim claim = channel.claim_drain(lease);
+                    Channel::DrainClaim claim = lease.claim_drain();
                     claim.drain([](std::uint64_t) noexcept {});
                 }
-                channel.deposit_producer_root(std::move(lease));
+                std::move(lease).deposit();
                 ::foundation::linear::drop(std::move(consumer));
             });
         },

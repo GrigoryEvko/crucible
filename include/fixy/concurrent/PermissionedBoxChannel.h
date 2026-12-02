@@ -171,9 +171,9 @@ public:
 
     // Each object that the ring still holds ends here (the words).  The drop
     // holds no state, as the drain of a merge asks.  A destructor takes no
-    // tag of Nondet, so a merge takes its producer root at rest: each
-    // producer handle borrows the channel and ended before this end, and a
-    // live one ends the process.  The root goes back to the pool after the
+    // tag of Nondet, so a merge takes the lease of its producer root at rest:
+    // each producer handle borrows the channel and ended before this end, and
+    // a live one ends the process.  The root goes back to the pool after the
     // claim of the drain ends, because a deposit takes the claim of the
     // producer side.
     ~PermissionedBoxChannel() {
@@ -181,12 +181,12 @@ public:
             typename cell_channel::DrainClaim claim = cells_.claim_drain();
             claim.drain(WordDrop{});
         } else {
-            typename cell_channel::producer_lease root = cells_.claim_producer_root_at_rest();
+            typename cell_channel::ProducerLease root = cells_.claim_producer_root_at_rest();
             {
-                typename cell_channel::DrainClaim claim = cells_.claim_drain(root);
+                typename cell_channel::DrainClaim claim = root.claim_drain();
                 claim.drain(WordDrop{});
             }
-            cells_.deposit_producer_root(std::move(root));
+            std::move(root).deposit();
         }
     }
 
@@ -399,24 +399,50 @@ public:
         return ConsumerEnd{cells_.consumer(key, std::move(perm))};
     }
 
-    // The two doors of the producer root of a merge, as the inner channel gives
-    // them: the root leaves as the lease of the pool of the inner channel, and
-    // only that lease comes back.  While the root is out, the pool lends no
-    // share, so no Box lands.  The Box channel gives no recombined access,
-    // because a body with the ring of the cells could pop a cell and lose it,
-    // and a lost cell leaks its object.  The withdraw is a claim door of the
-    // inner channel, and it takes the tag of Nondet, as that door does.
-    [[nodiscard]] ::foundation::core::Option<typename cell_channel::producer_lease>
-    try_withdraw_producer_root(::foundation::effects::cap::Nondet nondet) noexcept
-        requires(Form == ChannelForm::merge)
-    {
-        return cells_.try_withdraw_producer_root(nondet);
-    }
+    // The producer root of a merge while it is out of the pool of the inner
+    // channel: the lease of the inner channel (the lease of fixy/concurrent/
+    // PermissionedChannel.h), behind the one door that a Box channel gives.
+    // While the root is out, the pool lends no share, so no Box lands.  The
+    // lease gives only its deposit.  The lease of the inner channel also
+    // gives the claim of a drain, whose drop gets each cell of a word, and a
+    // cell that the drop does not open leaks its object.  So no door of this
+    // lease reaches the inner lease.  Only the Box channel builds a lease,
+    // from the lease of its inner channel.  A lease is linear, as the inner
+    // lease is: the deposit consumes it.  A move empties the binding of the
+    // inner lease, so the deposit of an emptied lease ends the process.
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
+                       [[= ::foundation::transfer::not_shareable{}]] ProducerLease final {
+        typename cell_channel::ProducerLease cells_;
 
-    void deposit_producer_root(typename cell_channel::producer_lease&& root) noexcept
+        explicit ProducerLease(typename cell_channel::ProducerLease&& cells) noexcept : cells_{std::move(cells)} {}
+        friend class PermissionedBoxChannel;
+
+    public:
+        ProducerLease(ProducerLease const&) =
+            delete("a lease is the one producer root of its channel out of the pool, and a copy is a second");
+        ProducerLease& operator=(ProducerLease const&) = delete("a lease names one channel for its life");
+        ProducerLease(ProducerLease&&) noexcept = default;
+        ProducerLease&
+        operator=(ProducerLease&&) = delete("an assignment over a live lease would end it with no deposit");
+        ~ProducerLease() = default;
+
+        // Gives the root back to the pool of the inner channel, and the pool
+        // lends again.
+        void deposit() && noexcept { std::move(cells_).deposit(); }
+    };
+
+    // Takes the producer root of a merge out of the pool of the inner
+    // channel when no producer handle lives, or gives no value while one
+    // lives.  The root comes out as the lease of this channel (ProducerLease).
+    // The withdraw is a claim door of the inner channel, and it takes the tag
+    // of Nondet, as that door does.  The result type is deduced, as the
+    // result of that door is.
+    [[nodiscard]] auto try_withdraw_producer_root(::foundation::effects::cap::Nondet nondet) noexcept
         requires(Form == ChannelForm::merge)
     {
-        cells_.deposit_producer_root(std::move(root));
+        using Withdrawn = ::foundation::core::Option<ProducerLease>;
+        CRUCIBLE_LET_ELSE(cells, cells_.try_withdraw_producer_root(nondet), Withdrawn{::foundation::core::none});
+        return Withdrawn::some(ProducerLease{std::move(cells)});
     }
 
     [[nodiscard]] std::uint64_t outstanding_producers() const noexcept

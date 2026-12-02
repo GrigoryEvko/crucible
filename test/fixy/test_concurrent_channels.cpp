@@ -252,27 +252,26 @@ template <class Producer, class Consumer>
 template <class Channel>
 [[nodiscard]] bool can_withdraw_root(Channel& channel) noexcept {
     return channel.try_withdraw_producer_root(kSnapshot).match(
-        [&channel](auto root) noexcept {
-            channel.deposit_producer_root(std::move(root));
+        [](auto root) noexcept {
+            std::move(root).deposit();
             return true;
         },
         []() noexcept { return false; });
 }
 
-// The one scoped-access verb of a merge channel.  The lease of the producer
-// root out of the pool and the consumer token open the access, and the body
-// reaches the ring.  The access gives the two back, the lease goes back to
-// the pool, and the consumer pops what the body pushed.
+// The scoped access of a merge channel is a door of the lease of its producer
+// root.  The lease and the consumer token open the access, and the body
+// reaches the ring.  The access gives the consumer token back, the lease goes
+// back to the pool, and the consumer pops what the body pushed.
 [[nodiscard]] int mpsc_recombined_access() {
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Mpsc::producer_tag, Mpsc::consumer_tag>(meta_root());
     Mpsc channel{std::move(producer_root)};
     auto root = channel.try_withdraw_producer_root(kSnapshot).expect("the root comes out with no producer out");
-    auto returned = channel.with_recombined_access(
-        Mpsc::RecombinedParts{.root = std::move(root), .consumer = std::move(consumer_perm)},
-        [](Mpsc::RecombinedRing& ring) noexcept { static_cast<void>(ring.try_push(41)); });
-    channel.deposit_producer_root(std::move(returned.root));
-    int const popped = c::with_consumer(channel, std::move(returned.consumer), [](auto consumer) noexcept {
+    auto returned = root.with_recombined_access(
+        std::move(consumer_perm), [](Mpsc::RecombinedRing& ring) noexcept { static_cast<void>(ring.try_push(41)); });
+    std::move(root).deposit();
+    int const popped = c::with_consumer(channel, std::move(returned), [](auto consumer) noexcept {
         const ::foundation::effects::cap::Nondet merge = ::foundation::effects::testing::test().nondet;
         int const item = consumer.try_pop(merge).value_or(-1);
         ::foundation::linear::drop(std::move(consumer));
@@ -311,7 +310,7 @@ template <class Channel>
             ::foundation::linear::drop(std::move(consumer));
             return closed;
         });
-    merge.deposit_producer_root(std::move(root));
+    std::move(root).deposit();
     c::with_consumer(merge, std::move(merge_tokens.at(::foundation::core::index<1>())),
                      [](auto consumer) noexcept { ::foundation::linear::drop(std::move(consumer)); });
     if (is_lent || !is_closed) {
@@ -380,7 +379,7 @@ template <class Consumer>
     // while it is out.
     auto root = channel.try_withdraw_producer_root(kSnapshot).expect("the root comes out with no producer out");
     bool const is_lent_while_out = c::with_producer(channel, kSnapshot, [](auto) noexcept {}).is_some();
-    channel.deposit_producer_root(std::move(root));
+    std::move(root).deposit();
     if (is_lent_while_out) {
         std::fprintf(stderr, "the pool lent a share while its root was out\n");
         return 1;

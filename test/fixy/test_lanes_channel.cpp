@@ -118,7 +118,7 @@ void root_at_rest_while_a_producer_lives() {
     ::foundation::linear::drop(std::move(third));
     expect_lent(c::with_producer(kNondet, std::move(first), [&channel](auto /*held*/) noexcept {
         auto rested = channel.claim_producer_root_at_rest();
-        channel.deposit_producer_root(std::move(rested));
+        std::move(rested).deposit();
     }));
 }
 
@@ -233,13 +233,13 @@ void dropped_token_ends_its_lane(::fixy::TestRunnerCtx const& test) noexcept {
     });
 }
 
-// Takes the claim of a drain of the channel with the lease of its producer
-// root, gives each item to drained, and gives the new set of tokens.  The claim
-// ends in this frame, and the set names only the channel, so the set lives past
-// the deposit of the lease.
-template <class Channel, class Lease, std::size_t N>
-[[nodiscard]] auto drain_each_item(Channel& channel, Lease& lease, ::fixy::FixedList<int, N>& drained) noexcept {
-    auto claim = channel.claim_drain(lease);
+// Takes the claim of a drain from the lease of the producer root, gives each
+// item to drained, and gives the new set of tokens.  The claim ends in this
+// frame, and the set names only the channel, so the set lives past the deposit
+// of the lease.
+template <class Lease, std::size_t N>
+[[nodiscard]] auto drain_each_item(Lease& lease, ::fixy::FixedList<int, N>& drained) noexcept {
+    auto claim = lease.claim_drain();
     return claim
         .drain([&drained](int item) noexcept {
             static_cast<void>(drained.append(item).expect("the drain gives at most four items"));
@@ -269,8 +269,8 @@ void drain_after_each_end_gives_a_new_set(::fixy::TestRunnerCtx const& test) noe
     // The lease of the producer root opens the claim of the drain, and it goes
     // back to the pool after the claim ends.
     auto lease = channel.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
-    auto fresh = drain_each_item(channel, lease, drained);
-    channel.deposit_producer_root(std::move(lease));
+    auto fresh = drain_each_item(lease, drained);
+    std::move(lease).deposit();
     CRUCIBLE_TEST_ASSERT(test, !channel.is_closed());
     CRUCIBLE_TEST_ASSERT(test, drained.size() == 3);
     CRUCIBLE_TEST_ASSERT(test, *drained.get(0).expect("a first item") == 11);
@@ -310,14 +310,14 @@ void drain_with_an_open_lane_keeps_its_token(::fixy::TestRunnerCtx const& test) 
     ::fixy::FixedList<int, 4> drained{};
     auto lease = channel.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
     {
-        Lanes::DrainClaim claim = channel.claim_drain(lease);
+        Lanes::DrainClaim claim = lease.claim_drain();
         claim
             .drain([&drained](int item) noexcept {
                 static_cast<void>(drained.append(item).expect("the drain gives at most four items"));
             })
             .expect_none("the second lane is open, so the drain gives no set of tokens");
     }
-    channel.deposit_producer_root(std::move(lease));
+    std::move(lease).deposit();
     CRUCIBLE_TEST_ASSERT(test, drained.size() == 2 && !channel.is_closed());
 
     // The second lane is the one lane of the turn.  Its producer pushes with
@@ -379,9 +379,9 @@ void token_opens_only_its_own_channel(::fixy::TestRunnerCtx const& test) noexcep
 }
 
 // While the producer root is out of the pool, the door lends no producer and
-// gives the token back, and the lease of the root with the consumer token
-// gives the ring to a recombined access.  After the deposit of the lease, the
-// token that came back opens its lane.
+// gives the token back, and the lease of the root gives the ring to a
+// recombined access with the consumer token.  After the deposit of the lease,
+// the token that came back opens its lane.
 void root_doors(::fixy::TestRunnerCtx const& test) noexcept {
     auto root = perm::mint_permission_root<RootTag>();
     using Lanes = c::channel_t<int, 4, decltype(root), kLanes>;
@@ -395,14 +395,15 @@ void root_doors(::fixy::TestRunnerCtx const& test) noexcept {
                       .err()
                       .expect("the door lends no producer while the root is out");
     CRUCIBLE_TEST_ASSERT(test, channel.is_exclusive_active() && back.lane() == kFirst);
-    auto returned = channel.with_recombined_access(
-        Lanes::RecombinedParts{.root = std::move(withdrawn), .consumer = std::move(consumer_perm)},
-        [](Lanes::RecombinedRing& ring) noexcept { static_cast<void>(ring.try_push(kSecond, 7)); });
-    channel.deposit_producer_root(std::move(returned.root));
+    auto returned =
+        withdrawn.with_recombined_access(std::move(consumer_perm), [](Lanes::RecombinedRing& ring) noexcept {
+            static_cast<void>(ring.try_push(kSecond, 7));
+        });
+    std::move(withdrawn).deposit();
     CRUCIBLE_TEST_ASSERT(test, !channel.is_exclusive_active());
 
     // The item of the recombined access waits in the second lane for the turn.
-    c::with_consumer(channel, std::move(returned.consumer),
+    c::with_consumer(channel, std::move(returned),
                      [&test, back = std::move(back), second = std::move(second),
                       third = std::move(third)](auto consumer) mutable noexcept {
                          open_each_lane(
@@ -454,7 +455,7 @@ void refused_lend_gives_back_the_token_and_a_linear_body(::fixy::TestRunnerCtx c
     auto [token, unrun] = c::with_producer(kNondet, std::move(first), std::move(body))
                               .err()
                               .expect("the door lends no producer while the root is out");
-    channel.deposit_producer_root(std::move(withdrawn));
+    std::move(withdrawn).deposit();
     std::uint32_t const value = c::with_producer(kNondet, std::move(token), std::move(unrun))
                                     .match([](std::uint32_t given) noexcept { return given; },
                                            [](Refused) noexcept -> std::uint32_t {
@@ -511,7 +512,7 @@ void refused_lend_ends_a_borrowing_body(::fixy::TestRunnerCtx const& test) noexc
                        .err()
                        .expect("the door lends no producer while the root is out");
     CRUCIBLE_TEST_ASSERT(test, calls == 0 && counted_token_ends.load_acquire() == 1);
-    channel.deposit_producer_root(std::move(withdrawn));
+    std::move(withdrawn).deposit();
     expect_lent(c::with_producer(kNondet, std::move(token), [&test](auto producer) noexcept {
         CRUCIBLE_TEST_ASSERT(test, producer.lane() == kFirst && producer.try_push(1));
     }));

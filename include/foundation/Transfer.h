@@ -215,7 +215,7 @@
 //         that thread gives the token back.  The claim doors of the base are
 //         try_withdraw_producer_root(nondet) and claim_producer_root_at_rest
 //         of a pooled PermissionedChannel, producer(nondet) of a merge,
-//         claim_drain of each PermissionedChannel, and
+//         claim_drain of a wire PermissionedChannel, and
 //         try_withdraw_reader_root(ctx) and reader(ctx) of SwmrSession.
 //     A door is a public or protected member function or member function
 //     template that is not a constructor, not a destructor and not deleted.

@@ -833,10 +833,6 @@ public:
     using whole_tag = channel_tag::Whole<Form, UserTag>;
     using producer_tag = channel_tag::Producer<Form, UserTag>;
     using consumer_tag = channel_tag::Consumer<Form, UserTag>;
-    // The producer root of a merge or a lanes channel while it is out of the
-    // pool of the channel (the lease of foundation/permissions/
-    // SharedPermission.h).
-    using producer_lease = ::foundation::permissions::ExclusiveLease<producer_tag, Brand>;
     using ring_type = typename parts::ring_type;
     // The lane of a producer handle of the lanes form.
     using lane_index = LaneIndex<detail::lane_count_of_v<Lanes...>>;
@@ -1437,24 +1433,31 @@ public:
         return ConsumerEnd{*this, std::move(perm)};
     }
 
-    // The two tokens of the recombined access of a merge or a lanes channel:
-    // the lease of the producer root and the consumer token.  The lease is the
-    // producer root out of the pool of this channel, so no producer handle of
-    // the channel lives, and the consumer token proves that no consumer handle
-    // lives.  The two do not combine into a whole: the whole would hold no
-    // identity of the pool, so a whole of a second root of one call site could
-    // stand in for it.  The class conveys the authority of its two tokens, and
-    // it does not copy, so it is a token of the doors of the channel (the
-    // proof of a door of foundation/Transfer.h).
-    struct[[= ::foundation::linear::authority{}]] RecombinedParts final {
-        producer_lease root;
-        [[no_unique_address]] ::foundation::permissions::Permission<consumer_tag, Brand> consumer;
+    // The token of the recombined access of the channel on a merge or a lanes
+    // channel: a closed proof that no code mints.  Its one constructor is
+    // private and it names no friend, so no value of it exists, and the
+    // access door of the channel takes no call on a pooled form.  The access
+    // of a pooled form is a door of the lease of its producer root
+    // (ProducerLease), which holds this channel.  A whole permission of a
+    // pooled form names no pool, so a whole of a second root of one call site
+    // would open the access with no lease.  The class conveys authority and
+    // does not copy, so the door check of foundation/Transfer.h reads it as a
+    // proof of the channel, and one access door serves each form.
+    class[[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] UnmintedWhole final {
+        constexpr UnmintedWhole() noexcept = default;
+
+    public:
+        UnmintedWhole(UnmintedWhole const&) = delete("no code mints the whole of a pooled channel, and none copies it");
+        UnmintedWhole& operator=(UnmintedWhole const&) = delete("no code mints the whole of a pooled channel");
+        UnmintedWhole(UnmintedWhole&&) noexcept = default;
+        UnmintedWhole& operator=(UnmintedWhole&&) = delete("no code mints the whole of a pooled channel");
+        ~UnmintedWhole() = default;
     };
 
-    // The token of the recombined access: the whole permission of a wire, or
-    // the two tokens of a merge or a lanes channel.
+    // The token of the access door of the channel: the whole permission of a
+    // wire, and the closed proof that no code mints on a pooled form.
     using recombined_token =
-        std::conditional_t<is_pooled, RecombinedParts, ::foundation::permissions::Permission<whole_tag, Brand>>;
+        std::conditional_t<is_pooled, UnmintedWhole, ::foundation::permissions::Permission<whole_tag, Brand>>;
 
     // The ring of a recombined access (with_recombined_access).  The access
     // holds its token and the claim of each role while the body runs, so the
@@ -1511,90 +1514,31 @@ public:
         }
     };
 
-    // Scoped exclusive access to the ring, the one scoped-access verb of each
-    // form.  The token is the type-level proof that no handle of its root is
-    // alive: the whole permission of a wire, or the lease and the consumer
-    // token of a pooled form.  A second root of the same call site has the
-    // same brand, so the body also holds the claim of each role: a live handle
-    // ends the process here, and no handle can start while the body runs.  A
-    // lease of another channel of the same type ends the process, because only
-    // the identity of the pool tells two such channels apart.  The body gets
-    // the ring of the access: it can fill the ring before the first session.
-    // The drain empties what the last session left.  The token comes back, so
-    // the caller can split the whole again or deposit the lease.  The access
-    // borrows its body, so the body holds no linear value (HoldsNoLinearValue
-    // of foundation/Linear.h).  The ring of the access is a local of the door,
+    // Scoped exclusive access to the ring of a wire.  The whole permission is
+    // the type-level proof that no handle of its root is alive.  The access of
+    // a merge or a lanes channel is a door of the lease of its producer root
+    // (ProducerLease), and its whole is a proof that no code mints
+    // (UnmintedWhole), so this door takes no call on a pooled form.  The
+    // whole comes back, so the caller can split it again.  The access borrows
+    // its body, so the body holds no linear value (HoldsNoLinearValue of
+    // foundation/Linear.h).  The ring of the access is a local of the access,
     // and the claims end with it, so the body stores no borrow outside the
     // access (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  The
     // two are the gates of a body (FrameGates of foundation/core/DoorGates.h).
     // The access and the drain have no deleted twin: the channel states
     // synchronized{}, and the door check of foundation/Transfer.h finds no
     // specialization of a deleted member template for its probe body, so it
-    // would refuse the channel.  A body that the gates refuse meets the failed
-    // constraint, which names the gate.
+    // would refuse the channel.  For the same reason the door states no
+    // constraint on the form: the check stops the build on a template whose
+    // constraint is false on a form.  A body that the gates refuse meets the
+    // failed constraint, which names the gate.
     template <typename Body>
         requires RecombinedAccessBody<Body, RecombinedRing> && ::foundation::core::FrameGates<Body>
     [[nodiscard]] recombined_token
     with_recombined_access(recombined_token&& token,
                            Body&& body) noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
-        if constexpr (Form == ChannelForm::wire) {
-            producer_claim_.take("recombined access to a wire channel while its producer handle lives.");
-        } else {
-            producer_claim_.take(pooled_text_({
-                .merge = "recombined access to a merge channel while a drain or a deposit of its producer root runs.",
-                .lanes = "recombined access to a lanes channel while a drain or a deposit of its producer root runs.",
-            }));
-            if (!token.root.is_lease_of(producer_pool_)) [[unlikely]] {
-                ::foundation::core::fatal("recombined access to a {} channel with the producer root of another "
-                                          "channel of its type.  Give the root of this channel.",
-                                          pooled_text_({.merge = "merge", .lanes = "lanes"}));
-            }
-        }
-        consumer_claim_.take("recombined access to a channel while its consumer handle lives.");
-        {
-            RecombinedRing ring{*this};
-            std::forward<Body>(body)(ring);
-        }
-        consumer_claim_.release();
-        producer_claim_.release();
+        recombined_access_(std::forward<Body>(body));
         return std::move(token);
-    }
-
-    // Takes the producer root of a merge or a lanes channel out of its pool
-    // when no producer handle lives, or gives no value while one lives.  The
-    // root comes out as the lease of the pool of this channel.  While the
-    // root is out, the pool lends no share, so no push lands: a live consumer
-    // can drain the ring to empty with no push at the same time.  The lease
-    // and the consumer token open with_recombined_access, and the lease opens
-    // the claim of a drain.  deposit_producer_root gives the lease back, and
-    // the pool lends again.
-    //
-    // A claim door: its result is the exclusive token of the pool, which one
-    // compare-exchange of the pool makes.  The write of the parked root after
-    // that compare-exchange happens only on the thread that won it, until that
-    // thread deposits the lease.  A producer handle ends at a time that the
-    // schedule decides, so the door takes the tag of Nondet.
-    [[nodiscard]] ::foundation::core::Option<producer_lease>
-    try_withdraw_producer_root(::foundation::effects::cap::Nondet nondet) noexcept
-        requires(is_pooled)
-    {
-        return producer_pool_.try_upgrade(nondet);
-    }
-
-    // Gives the lease of the producer root back to the pool of a merge or a
-    // lanes channel.  The call takes the claim of the producer side, so a
-    // deposit while a recombined access or a drain runs ends the process.  A
-    // lease of another pool, and a deposit while the root is in the pool,
-    // end the process too (SharedPermissionPool::deposit_exclusive).
-    void deposit_producer_root(producer_lease&& root) noexcept
-        requires(is_pooled)
-    {
-        producer_claim_.take(pooled_text_({
-            .merge = "a deposit of the producer root of a merge channel while a recombined access or a drain runs.",
-            .lanes = "a deposit of the producer root of a lanes channel while a recombined access or a drain runs.",
-        }));
-        producer_pool_.deposit_exclusive(std::move(root));
-        producer_claim_.release();
     }
 
     // The claim of a drain: the claim of each role of this channel, with the
@@ -1604,14 +1548,15 @@ public:
     // the process there, and no handle starts while the claim lives.  Its end
     // gives the two claims back.  The claim belongs to the thread that took
     // it, and no two threads read it, so it states thread_bound{} and
-    // not_shareable{}.  The constructor is private, and the claim doors
-    // claim_drain are its callers, so no thread builds a claim past the two
-    // claims (the build of a token of foundation/Transfer.h).  The claim of a
-    // merge or a lanes channel also takes the lease of the producer root.  A
-    // holder of a pooled channel with no tag, such as the end of a Box
-    // channel, takes the root with claim_producer_root_at_rest.  The claim
-    // holds a Ref of its channel, so the rule view-escape refuses a claim
-    // that a function gives back from a frame that owns the channel.
+    // not_shareable{}.  The constructor is private, and the claim door
+    // claim_drain of a wire and the door claim_drain of the lease of a pooled
+    // form are its callers, so no thread builds a claim past the two claims
+    // (the build of a token of foundation/Transfer.h).  The claim of a merge
+    // or a lanes channel comes from the lease of its producer root
+    // (ProducerLease).  A holder of a pooled channel with no tag, such as the
+    // end of a Box channel, takes the lease with claim_producer_root_at_rest.
+    // The claim holds a Ref of its channel, so the rule view-escape refuses a
+    // claim that a function gives back from a frame that owns the channel.
     class [[nodiscard]][[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]]
         DrainClaim {
         friend class PermissionedChannel;
@@ -1697,44 +1642,137 @@ public:
         return DrainClaim{*this};
     }
 
-    // Takes the claim of each role of a merge or a lanes channel for a drain.
-    // The lease of the producer root is the proof that no producer handle
-    // lives: the pool gave it with a count of zero, and it lends no share
-    // while the root is out.  The claim holds the claim of the producer side,
-    // so no deposit gives the root back while the claim lives.  The
-    // compare-exchange of the upgrade read the end of each producer handle
-    // with acquire order, so the drain finds each item that a producer
-    // published.  A lease of another channel of the same type ends the
-    // process, because only the identity of the pool tells two such channels
-    // apart.  This test of the identity is the residual that the type cannot
-    // carry: channels of one type share a type, as the class-level stage
-    // proofs share one.  A claim door, as the claim of a wire is.
-    [[nodiscard]] DrainClaim claim_drain(producer_lease const& root) noexcept
+    // The producer root of a merge or a lanes channel while it is out of the
+    // pool of the channel: the lease of the pool (the lease of foundation/
+    // permissions/SharedPermission.h) and a binding of this channel.  While
+    // the root is out, the pool lends no share, so no producer handle lives
+    // and no push lands.  The lease is the one door of the doors that need
+    // that fact: the claim of a drain, the recombined access and the deposit
+    // of the root.  It holds its channel, so no door takes a lease of another
+    // channel of the same type, and no identity compare stays.  Only the
+    // channel builds a lease, from the lease of its own pool
+    // (try_withdraw_producer_root and claim_producer_root_at_rest).  The class
+    // stands in each form, and only a pooled form builds one.
+    //
+    // A lease is linear, as the lease of its pool is: the deposit consumes it.
+    // A move empties the source: its binding of the channel becomes empty
+    // (foundation/ChannelBinding.h), and each door of an emptied lease ends
+    // the process in each build.  The rule use-after-move refuses a use of a
+    // moved local, and it does not see a move through a callee that takes the
+    // lease by lvalue reference.  The binding refers to its channel, so the
+    // rule view-escape refuses a lease that a function gives back from a
+    // frame that owns the channel.  A holder that keeps the lease through a
+    // setter is a route that it does not see.
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
+                       [[= ::foundation::transfer::not_shareable{}]] ProducerLease final {
+        // The exclusive of the pool of the channel, out of the pool.
+        ::foundation::permissions::ExclusiveLease<producer_tag, Brand> root_;
+        // The channel of the lease, and no channel after a move.
+        ::foundation::ChannelBinding<PermissionedChannel> channel_;
+
+        ProducerLease(PermissionedChannel& channel,
+                      ::foundation::permissions::ExclusiveLease<producer_tag, Brand>&& root) noexcept
+            : root_{std::move(root)}, channel_{channel, ::foundation::BindingKey<PermissionedChannel>{}} {}
+        friend class PermissionedChannel;
+
+        // The channel of the lease, for each door.  A lease that a move
+        // emptied ends the process (the move above).
+        [[nodiscard]] PermissionedChannel& channel_of_() const noexcept {
+            if (!channel_.is_bound()) [[unlikely]] {
+                emptied_lease_abort_();
+            }
+            return *channel_;
+        }
+
+        [[noreturn]] CRUCIBLE_COLD static void emptied_lease_abort_() noexcept {
+            ::foundation::core::fatal("a door of a producer lease that a move emptied.  The lease that the move "
+                                      "filled holds the root of the channel: give the door that lease.");
+        }
+
+    public:
+        using channel_type = PermissionedChannel;
+
+        ProducerLease(ProducerLease const&) =
+            delete("a lease is the one producer root of its channel out of the pool, and a copy is a second");
+        ProducerLease& operator=(ProducerLease const&) = delete("a lease names one channel for its life");
+        ProducerLease(ProducerLease&&) noexcept = default;
+        ProducerLease&
+        operator=(ProducerLease&&) = delete("an assignment over a live lease would end it with no deposit");
+        ~ProducerLease() = default;
+
+        // The claim of a drain of the channel of the lease (DrainClaim).  The
+        // lease proves that no producer handle lives: the pool gave it with a
+        // count of zero, and it lends no share while the root is out.  The
+        // compare-exchange of the upgrade read the end of each producer handle
+        // with acquire order, so the drain finds each item that a producer
+        // published.  The claim holds the claim of the producer side, so no
+        // deposit gives the root back while the claim lives.
+        [[nodiscard]] DrainClaim claim_drain() & noexcept { return channel_of_().claim_drain_(); }
+
+        // Scoped exclusive access to the ring of the channel of the lease, as
+        // the access door of a wire gives it.  The lease proves that no
+        // producer handle lives, and the consumer token proves that no
+        // consumer handle lives.  The consumer token comes back, so the caller
+        // can open the consumer again.  The body has the gates of the access
+        // door of the channel.
+        template <typename Body>
+            requires RecombinedAccessBody<Body, RecombinedRing> && ::foundation::core::FrameGates<Body>
+        [[nodiscard]] ::foundation::permissions::Permission<consumer_tag, Brand>
+        with_recombined_access(::foundation::permissions::Permission<consumer_tag, Brand>&& consumer,
+                               Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
+            channel_of_().recombined_access_(std::forward<Body>(body));
+            return std::move(consumer);
+        }
+
+        // Gives the root back to the pool of the channel, and the pool lends
+        // again.  The call takes the claim of the producer side, so a deposit
+        // while a recombined access or a drain claim of the channel runs ends
+        // the process.  The pool keeps its own test of the Identity of the
+        // lease (SharedPermissionPool::deposit_exclusive).
+        void deposit() && noexcept {
+            channel_of_().deposit_root_(std::move(root_));
+            channel_.unbind();
+        }
+    };
+
+    // Takes the producer root of a merge or a lanes channel out of its pool
+    // when no producer handle lives, or gives no value while one lives.  The
+    // root comes out as the lease of this channel (ProducerLease).  While the
+    // root is out, the pool lends no share, so no push lands: a live consumer
+    // can drain the ring to empty with no push at the same time.  The lease
+    // opens the recombined access and the claim of a drain, and its deposit
+    // gives the root back, and the pool lends again.  The result type is
+    // deduced: an Option of the lease in a declaration would complete the
+    // channel inside the lease, which holds a binding of it.
+    //
+    // A claim door: its result is the lease, a proof of the channel, which one
+    // compare-exchange of the pool makes.  The write of the parked root after
+    // that compare-exchange happens only on the thread that won it, until that
+    // thread deposits the lease.  A producer handle ends at a time that the
+    // schedule decides, so the door takes the tag of Nondet.
+    [[nodiscard]] auto try_withdraw_producer_root(::foundation::effects::cap::Nondet nondet) noexcept
         requires(is_pooled)
     {
-        if (!root.is_lease_of(producer_pool_)) [[unlikely]] {
-            ::foundation::core::fatal("a drain of a {} channel with the producer root of another channel of its "
-                                      "type.  Give the root of this channel.",
-                                      pooled_text_({.merge = "merge", .lanes = "lanes"}));
-        }
-        return DrainClaim{*this};
+        using Withdrawn = ::foundation::core::Option<ProducerLease>;
+        CRUCIBLE_LET_ELSE(root, producer_pool_.try_upgrade(nondet), Withdrawn{::foundation::core::none});
+        return Withdrawn::some(ProducerLease{*this, std::move(root)});
     }
 
-    // The producer root of a merge or a lanes channel at rest, for an owner of
-    // the channel that ends with no context, such as the end of a channel of
-    // Box objects that drains its ring (SharedPermissionPool::
-    // claim_exclusive_at_rest).  The door has no context because the end of
-    // the Box channel has none.  It ends the process only on a live producer
-    // handle or a root out, which correct code never has: the owner holds the
-    // fact that each producer handle ended before its end, so the outcome is
-    // certain.  A caller with a tag of Nondet takes the root with
-    // try_withdraw_producer_root.  A claim door:
-    // its result is the exclusive token of the pool, which one
+    // The producer root of a merge or a lanes channel at rest, as the lease
+    // of this channel, for an owner of the channel that ends with no context,
+    // such as the end of a channel of Box objects that drains its ring
+    // (SharedPermissionPool::claim_exclusive_at_rest).  The door has no
+    // context because the end of the Box channel has none.  It ends the
+    // process only on a live producer handle or a root out, which correct
+    // code never has: the owner holds the fact that each producer handle
+    // ended before its end, so the outcome is certain.  A caller with a tag of
+    // Nondet takes the lease with try_withdraw_producer_root.  A claim door:
+    // its result is the lease, a proof of the channel, which one
     // compare-exchange of the pool makes.
-    [[nodiscard]] producer_lease claim_producer_root_at_rest() noexcept
+    [[nodiscard]] ProducerLease claim_producer_root_at_rest() noexcept
         requires(is_pooled)
     {
-        return producer_pool_.claim_exclusive_at_rest();
+        return ProducerLease{*this, producer_pool_.claim_exclusive_at_rest()};
     }
 
     // The count of the pool shares of a merge or a lanes channel that producer
@@ -1785,6 +1823,54 @@ private:
     // the text of the lanes form.
     [[nodiscard]] static constexpr ::foundation::core::TextView pooled_text_(detail::PooledTexts texts) noexcept {
         return Form == ChannelForm::lanes ? texts.lanes : texts.merge;
+    }
+
+    // The claim of a drain of a pooled form, for the door of its lease.
+    [[nodiscard]] DrainClaim claim_drain_() noexcept
+        requires(is_pooled)
+    {
+        return DrainClaim{*this};
+    }
+
+    // The body of the recombined access of each form: the access door of a
+    // wire and the access door of the lease of a pooled form.  A second root
+    // of the same call site has the same brand, so the body also holds the
+    // claim of each role: a live handle ends the process here, and no handle
+    // can start while the body runs.  The body gets the ring of the access:
+    // it can fill the ring before the first session.  The drain empties what
+    // the last session left.
+    template <typename Body>
+    void recombined_access_(Body&& body) noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
+        if constexpr (Form == ChannelForm::wire) {
+            producer_claim_.take("recombined access to a wire channel while its producer handle lives.");
+        } else {
+            producer_claim_.take(pooled_text_({
+                .merge = "recombined access to a merge channel while a drain or a deposit of its producer root runs.",
+                .lanes = "recombined access to a lanes channel while a drain or a deposit of its producer root runs.",
+            }));
+        }
+        consumer_claim_.take("recombined access to a channel while its consumer handle lives.");
+        {
+            RecombinedRing ring{*this};
+            std::forward<Body>(body)(ring);
+        }
+        consumer_claim_.release();
+        producer_claim_.release();
+    }
+
+    // The deposit of the lease of a pooled form.  It takes the claim of the
+    // producer side, so a deposit while a recombined access or a drain runs
+    // ends the process.  A deposit while the root is in the pool cannot
+    // occur: only a lease of this channel deposits, and it consumes itself.
+    void deposit_root_(::foundation::permissions::ExclusiveLease<producer_tag, Brand>&& root) noexcept
+        requires(is_pooled)
+    {
+        producer_claim_.take(pooled_text_({
+            .merge = "a deposit of the producer root of a merge channel while a recombined access or a drain runs.",
+            .lanes = "a deposit of the producer root of a lanes channel while a recombined access or a drain runs.",
+        }));
+        producer_pool_.deposit_exclusive(std::move(root));
+        producer_claim_.release();
     }
 
     // The body of DrainClaim::drain, which only a claim of this channel

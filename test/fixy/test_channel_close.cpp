@@ -177,8 +177,7 @@ void end_producer(Producer /*ended*/) noexcept {}
                 steps +=
                     expect_code("a channel after its last producer", code_of(consumer.try_receive(merge)), kClosed);
 
-                channel.deposit_producer_root(
-                    channel.try_withdraw_producer_root(merge).expect("the root comes out with no producer out"));
+                channel.try_withdraw_producer_root(merge).expect("the root comes out with no producer out").deposit();
                 steps += expect_code("a closed channel after the root came back", code_of(consumer.try_receive(merge)),
                                      kClosed);
                 steps += expect_lent(cc::with_producer(

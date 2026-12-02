@@ -153,27 +153,54 @@ static_assert(ProducerPoleOf<Wire::ProducerEnd, Wire> && ProducerPoleOf<CheckPro
 static_assert(ConsumerPoleOf<CheckConsumer<Merge>, Merge> && !ConsumerPoleOf<CheckProducer<Merge>, Merge>);
 static_assert(FrameProducerHandleOf<CheckProducer<Wire>, Wire> && !FrameProducerHandleOf<Wire::ProducerEnd, Wire>);
 
-// The one scoped-access verb gives the ring to its body in each form.  A wire
-// takes the whole.  A merge and a lanes channel take the lease of the
-// producer root out of their pool and the consumer token, because a whole
-// would hold no identity of the pool.  Only the pooled forms have a pool, so
-// only they have the doors of the producer root.
+// The scoped access gives the ring to its body in each form.  A wire takes the
+// whole at the door of the channel.  The access of a merge and of a lanes
+// channel is a door of the lease of the producer root, which holds its
+// channel, with the consumer token: a whole would hold no identity of the
+// pool.  The access door of a pooled channel takes a closed proof that no
+// code mints, so it takes no call.  Only the pooled forms have a pool, so only
+// they have the doors that give a lease.
 template <typename Channel>
 concept GivesRecombinedAccess = requires(
     Channel& channel, ::foundation::permissions::Permission<typename Channel::whole_tag, WitnessBrand>&& whole) {
     channel.with_recombined_access(std::move(whole), [](typename Channel::RecombinedRing&) noexcept {});
 };
 template <typename Channel>
-concept GivesLeasedAccess = requires(Channel& channel, typename Channel::RecombinedParts&& parts) {
-    channel.with_recombined_access(std::move(parts), [](typename Channel::RecombinedRing&) noexcept {});
-};
+concept GivesLeasedAccess =
+    requires(typename Channel::ProducerLease& lease,
+             ::foundation::permissions::Permission<typename Channel::consumer_tag, WitnessBrand>&& consumer) {
+        lease.with_recombined_access(std::move(consumer), [](typename Channel::RecombinedRing&) noexcept {});
+    };
 template <typename Channel>
 concept HasRootDoors = requires(Channel& channel, ::foundation::effects::cap::Nondet nondet) {
     channel.try_withdraw_producer_root(nondet);
 };
 static_assert(GivesRecombinedAccess<Wire> && !GivesRecombinedAccess<Merge> && !GivesRecombinedAccess<Lanes>);
-static_assert(!GivesLeasedAccess<Wire> && GivesLeasedAccess<Merge> && GivesLeasedAccess<Lanes>);
+static_assert(GivesLeasedAccess<Merge> && GivesLeasedAccess<Lanes>);
 static_assert(HasRootDoors<Merge> && HasRootDoors<Lanes> && !HasRootDoors<Wire>);
+static_assert(
+    std::is_same_v<Wire::recombined_token, ::foundation::permissions::Permission<Wire::whole_tag, WitnessBrand>>);
+static_assert(std::is_same_v<Merge::recombined_token, Merge::UnmintedWhole>
+              && std::is_same_v<Lanes::recombined_token, Lanes::UnmintedWhole>);
+static_assert(!std::is_default_constructible_v<Merge::UnmintedWhole>
+              && !std::is_copy_constructible_v<Merge::UnmintedWhole>);
+
+// The lease is the one door of the producer root out of the pool: it is
+// linear, its deposit consumes it, it does not copy, and an assignment does
+// not end it.  Only the channel builds one.  It holds the lease of the pool
+// and a binding of its channel.  Its claim of a drain and its access take the
+// lease by reference, so no door takes a temporary lease.
+static_assert(::foundation::linear::is_linear_type(^^Merge::ProducerLease));
+static_assert(!std::is_copy_constructible_v<Merge::ProducerLease> && std::is_move_constructible_v<Merge::ProducerLease>
+              && !std::is_move_assignable_v<Merge::ProducerLease>);
+static_assert(!std::is_constructible_v<Merge::ProducerLease, Merge&,
+                                       ::foundation::permissions::ExclusiveLease<Merge::producer_tag, WitnessBrand>&&>);
+static_assert(sizeof(Merge::ProducerLease)
+              == sizeof(::foundation::permissions::ExclusiveLease<Merge::producer_tag, WitnessBrand>) + sizeof(void*));
+template <typename Channel>
+concept ClaimsDrainOfATemporaryLease =
+    requires(typename Channel::ProducerLease&& lease) { std::move(lease).claim_drain(); };
+static_assert(!ClaimsDrainOfATemporaryLease<Merge>);
 
 // A producer door that the arguments open, with a body that takes the handle.
 // The arguments come as their types say: an rvalue for a type with no
@@ -229,14 +256,18 @@ concept WithdrawsRootWithNoTag = requires(Channel& channel) { channel.try_withdr
 static_assert(OpensAProducer<Merge&, Nondet> && !OpensAProducer<Merge&> && !OpensAProducer<Lanes&>);
 static_assert(!WithdrawsRootWithNoTag<Merge> && !WithdrawsRootWithNoTag<Lanes>);
 
-// The claim of a drain of a pooled form takes the lease of the producer root,
-// which proves that no producer handle lives.  A wire claims with no lease.
-// Only a pooled form takes its root at rest, for an owner with no tag.
+// The claim of a drain of a pooled form is a door of the lease of the
+// producer root, which proves that no producer handle lives.  A wire claims
+// at the door of the channel.  The channel of a pooled form has no claim door
+// that takes a lease, so no claim takes the lease of another channel of its
+// type.  Only a pooled form takes its root at rest, for an owner with no tag.
 template <typename Channel>
 concept ClaimsDrainWithNoRoot = requires(Channel& channel) { channel.claim_drain(); };
 template <typename Channel>
-concept ClaimsDrainWithRoot =
-    requires(Channel& channel, typename Channel::producer_lease const& root) { channel.claim_drain(root); };
+concept ClaimsDrainWithLease = requires(typename Channel::ProducerLease& lease) { lease.claim_drain(); };
+template <typename Channel>
+concept ClaimsDrainOfTheChannelWithALease =
+    requires(Channel& channel, typename Channel::ProducerLease& lease) { channel.claim_drain(lease); };
 template <typename Channel>
 concept ClaimsRootAtRest = requires(Channel& channel) { channel.claim_producer_root_at_rest(); };
 // The drain and the recombined access borrow their body, so a body that
@@ -363,7 +394,8 @@ static_assert(
 static_assert(std::same_as<detail::lend_result_t<PlainDrop, int>, ::foundation::core::Option<int>>);
 
 static_assert(ClaimsDrainWithNoRoot<Wire> && !ClaimsDrainWithNoRoot<Merge> && !ClaimsDrainWithNoRoot<Lanes>);
-static_assert(!ClaimsDrainWithRoot<Wire> && ClaimsDrainWithRoot<Merge> && ClaimsDrainWithRoot<Lanes>);
+static_assert(ClaimsDrainWithLease<Merge> && ClaimsDrainWithLease<Lanes>);
+static_assert(!ClaimsDrainOfTheChannelWithALease<Merge> && !ClaimsDrainOfTheChannelWithALease<Lanes>);
 static_assert(!ClaimsRootAtRest<Wire> && ClaimsRootAtRest<Merge> && ClaimsRootAtRest<Lanes>);
 
 // Each end and each handle states the capacity of its channel, so a check of

@@ -6961,11 +6961,32 @@ fixy_neg_compile_test(neg_mpsc_ring_pop_without_nondet_tag
 fixy_neg_compile_test(neg_mpsc_drain_with_state
   "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::DrainClaim::drain\\("
   "required for the satisfaction of .ChannelDrainDrop<Drop, T, Form>. .with Drop = .*. T = int. Form = fixy::concurrent::ChannelForm::merge.")
-# The claim of a drain of a merge channel takes the lease of the producer
-# root, so a claim with no lease finds no door.
+# The claim of a drain of a merge channel is a door of the lease of the
+# producer root, so the claim door of the channel, which a wire has, finds no
+# merge.
 fixy_neg_compile_test(neg_mpsc_drain_claim_without_root
   "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::claim_drain\\(\\)."
-  "candidate expects 1 argument, 0 provided")
+  "claim_drain\\(\\) requires  Form == fixy::concurrent::ChannelForm::wire")
+# The lease holds its channel, so the channel has no claim door that takes a
+# lease, and no claim of one channel takes the lease of another channel of
+# its type.
+fixy_neg_compile_test(neg_channel_drain_with_the_lease_of_another_channel
+  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::claim_drain\\(fixy::concurrent::PermissionedChannel<"
+  "candidate expects 0 arguments, 1 provided")
+# A lease holds its channel, so a named Option of a lease and a name of a
+# binding of a Record that holds a lease are borrows of the channel.  No
+# function gives either one back from the frame that owns the channel.
+fixy_neg_compile_test(neg_channel_lease_named_option_returned
+  "neg_channel_lease_named_option_returned\\.cpp:32:[0-9]+: error: this function gives back a borrow of the local channel"
+  "and that object ends with the frame of the function")
+fixy_neg_compile_test(neg_channel_lease_binding_of_a_record_returned
+  "neg_channel_lease_binding_of_a_record_returned\\.cpp:35:[0-9]+: error: this function gives back a borrow of the local channel"
+  "and that object ends with the frame of the function")
+# The lease of a Box channel gives only its deposit, so no drop of a drain
+# gets a cell of a word that it does not open.
+fixy_neg_compile_test(neg_box_channel_lease_reaches_the_inner_drain
+  "neg_box_channel_lease_reaches_the_inner_drain\\.cpp:[0-9]+:[0-9]+: error: "
+  "class fixy::concurrent::PermissionedBoxChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::ProducerLease. has no member named .claim_drain.")
 # The drain of a ring of lanes and of a channel gives each item as a temporary
 # of the door, and try_receive_freeing and is_next_ready give the index of a
 # lane as a local of the ring.  Each door refuses a callable that takes that
@@ -7024,6 +7045,15 @@ fixy_neg_compile_test(neg_parked_lanes_token_dropped
 fixy_neg_compile_test(neg_channel_recombined_access_keeps_a_view
   "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::with_recombined_access\\("
   "required for the satisfaction of .StoresNoBorrowOutside<Body>.")
+# The access door of a pooled channel takes a closed proof that no code
+# mints, so a whole of a merge, which names no pool, opens no access, and no
+# code builds the proof.
+fixy_neg_compile_test(neg_channel_recombined_access_of_a_merge_with_a_whole
+  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::MergeTag, foundation::permissions::<lambda\\(\\)> >::with_recombined_access\\("
+  "aka .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::MergeTag, foundation::permissions::<lambda\\(\\)> >::UnmintedWhole&&.")
+fixy_neg_compile_test(neg_channel_unminted_whole_built_outside
+  "neg_channel_unminted_whole_built_outside\\.cpp:[0-9]+:[0-9]+: error: .constexpr fixy::concurrent::PermissionedChannel<Form, T, Capacity, UserTag, Brand, Lanes>::UnmintedWhole::UnmintedWhole\\(\\) "
+  "is private within this context")
 fixy_neg_compile_test(neg_nondet_tag_from_the_source_of_a_narrow_ctx
   "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >::cap\\(\\) const."
   "required for the satisfaction of .Subrow<foundation::effects::cap_permitted_row_t<Cap>, Row>.")

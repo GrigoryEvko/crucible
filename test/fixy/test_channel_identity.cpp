@@ -132,62 +132,20 @@ void second_mpsc_consumer() {
     foundation::linear::drop(std::move(token));
 }
 
-// A recombined access of a merge channel needs the root of this channel out of
-// its pool.  A second channel of the same site has the same type, so the
-// lease of its root fits the door by its type, but it proves nothing about
-// the producers of this channel.  A second root of the same site is no lease
-// at all, and the door does not compile with it.
-void merge_recombined_access_with_the_root_of_another_channel() {
+// The lease of the producer root of a merge holds its channel, and the claim
+// of a drain, the recombined access and the deposit are its doors.  So no
+// door takes the lease of a second channel of the same site, and no identity
+// compare stays.  The deposit of the lease while the claim of a drain lives
+// would let the pool lend a producer while the drain owns the ring.  The
+// claim of the producer side refuses it.
+void deposit_during_a_drain() {
     auto [producer_root, consumer_perm] = mpsc_halves();
-    auto [other_root, other_consumer] = mpsc_halves();
-    ::foundation::linear::drop(std::move(other_consumer));
-    Mpsc channel{std::move(producer_root)};
-    Mpsc other{std::move(other_root)};
-    auto lease = other.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
-    auto parts = channel.with_recombined_access(
-        Mpsc::RecombinedParts{.root = std::move(lease), .consumer = std::move(consumer_perm)},
-        [](Mpsc::RecombinedRing&) noexcept {});
-    ::foundation::linear::drop(std::move(parts.root));
-    ::foundation::linear::drop(std::move(parts.consumer));
-}
-
-// A drain of a merge channel claims with the lease of the root of this channel.
-// A second channel of the same site has the same type, so the lease of its root
-// fits the claim by its type, but it proves nothing about the producers of this
-// channel.  Only the identity of the pool tells the two apart.
-void merge_drain_with_the_root_of_another_channel() {
-    auto [producer_root, consumer_perm] = mpsc_halves();
-    auto [other_root, other_consumer] = mpsc_halves();
     ::foundation::linear::drop(std::move(consumer_perm));
-    ::foundation::linear::drop(std::move(other_consumer));
     Mpsc channel{std::move(producer_root)};
-    Mpsc other{std::move(other_root)};
-    auto lease = other.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
-    {
-        Mpsc::DrainClaim claim = channel.claim_drain(lease);
-        claim.drain([](int) noexcept {});
-    }
-    other.deposit_producer_root(std::move(lease));
-}
-
-// The deposit of the lease of another channel of the same site during a
-// recombined access would let the pool lend a producer while the body owns
-// the ring.  The claim of the producer side refuses it first.
-void deposit_during_a_recombined_access() {
-    auto [producer_root, consumer_perm] = mpsc_halves();
-    auto [other_root, other_consumer] = mpsc_halves();
-    ::foundation::linear::drop(std::move(other_consumer));
-    Mpsc channel{std::move(producer_root)};
-    Mpsc other{std::move(other_root)};
     auto lease = channel.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
-    auto parts = channel.with_recombined_access(
-        Mpsc::RecombinedParts{.root = std::move(lease), .consumer = std::move(consumer_perm)},
-        [&channel, &other](Mpsc::RecombinedRing&) noexcept {
-            channel.deposit_producer_root(
-                other.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out"));
-        });
-    ::foundation::linear::drop(std::move(parts.root));
-    ::foundation::linear::drop(std::move(parts.consumer));
+    Mpsc::DrainClaim claim = lease.claim_drain();
+    std::move(lease).deposit();
+    claim.drain([](int) noexcept {});
 }
 
 void second_swmr_writer() {
@@ -282,20 +240,14 @@ void attacks_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, second_mpsc_consumer,
                                ::fixy::TextView{"two live consumer handles of one channel"});
     ::fixy::check::expect_dies(
-        test, merge_recombined_access_with_the_root_of_another_channel,
-        ::fixy::TextView{"recombined access to a merge channel with the producer root of another channel"});
-    ::fixy::check::expect_dies(
-        test, merge_drain_with_the_root_of_another_channel,
-        ::fixy::TextView{"a drain of a merge channel with the producer root of another channel of its type"});
-    ::fixy::check::expect_dies(
-        test, deposit_during_a_recombined_access,
+        test, deposit_during_a_drain,
         ::fixy::TextView{
             "a deposit of the producer root of a merge channel while a recombined access or a drain runs"});
     ::fixy::check::expect_dies(test, second_swmr_writer, kSecondSwmrWriter);
     ::fixy::check::expect_dies(test, writer_move_keeps_the_source_claim, kSecondSwmrWriter);
     ::fixy::check::expect_dies(test, pipeline_joins_two_links_of_one_type,
                                ::fixy::TextView{"a pipeline joins two channels of one type"});
-    ::fixy::check::pass(test, "  10 attacks refused\n");
+    ::fixy::check::pass(test, "  8 attacks refused\n");
 }
 
 // True when the reader door lends a reader of the session and the reader

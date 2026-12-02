@@ -1,6 +1,7 @@
-// A closure that captures the lease of the producer root by reference gives the
-// claim of a drain.  The claim names the channel through its Ref and no part of
-// the lease, so the deposit of the lease ends no borrow of the claim.
+// A closure that captures the lease of the producer root by reference takes the
+// claim of a drain from it and gives back the new set of lane tokens.  The set
+// names the channel through the binding of each token and no part of the lease,
+// so the deposit of the lease ends no borrow of the set.
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <foundation/Linear.h>
 #include <foundation/effects/Ctx.h>
@@ -16,20 +17,29 @@ namespace perm = ::foundation::permissions;
 struct MetaTag {};
 
 [[nodiscard]] auto meta_root() noexcept {
-    return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, MetaTag>>();
+    return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::lanes, MetaTag>>();
 }
 
-using Merge = c::channel_t<int, 8, decltype(meta_root())>;
+using Lanes = c::channel_t<int, 8, decltype(meta_root()), c::LaneCount{2}>;
 
 void drain_after_the_deposit() noexcept {
-    auto tokens = perm::mint_permission_split<Merge::producer_tag, Merge::consumer_tag>(meta_root());
-    Merge merge{std::move(tokens.at(::foundation::core::index<0>()))};
+    auto tokens = perm::mint_permission_split<Lanes::producer_tag, Lanes::consumer_tag>(meta_root());
     ::foundation::linear::drop(std::move(tokens.at(::foundation::core::index<1>())));
-    auto root = merge.try_withdraw_producer_root(::foundation::effects::testing::test().nondet)
+    auto parts = c::mint_lanes_channel<Lanes>(std::move(tokens.at(::foundation::core::index<0>())));
+    auto [first, second] = parts.take_lanes().expect("the first take gives the first set");
+    ::foundation::linear::drop(std::move(first));
+    ::foundation::linear::drop(std::move(second));
+    auto root = parts.channel()
+                    .try_withdraw_producer_root(::foundation::effects::testing::test().nondet)
                     .expect("the root comes out");
-    auto claim = [&merge, &root]() noexcept { return merge.claim_drain(root); }();
-    merge.deposit_producer_root(std::move(root));
-    claim.drain([](int /*item*/) noexcept {});
+    auto set = [&root]() noexcept {
+        auto claim = root.claim_drain();
+        return claim.drain([](int /*item*/) noexcept {}).expect("each lane ended, so the drain gives a set");
+    }();
+    std::move(root).deposit();
+    auto [fresh_first, fresh_second] = std::move(set);
+    ::foundation::linear::drop(std::move(fresh_first));
+    ::foundation::linear::drop(std::move(fresh_second));
 }
 
 }  // namespace planted

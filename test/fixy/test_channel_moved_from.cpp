@@ -203,7 +203,7 @@ void mpsc_producer_in_drained_window() {
                           auto root = channel.try_withdraw_producer_root(nondet).expect(
                               "the root comes out with no producer out");
                           static_cast<void>(opaque_ref(producer).try_push(1));
-                          channel.deposit_producer_root(std::move(root));
+                          std::move(root).deposit();
                       }).expect("the channel lends a producer while no exclusive is out"));
 }
 
@@ -279,6 +279,23 @@ void mpsc_producer_moved_by_failed_try() {
             static_cast<void>(opaque_ref(producer).try_push(1));
         }
     });
+}
+
+// The lease of the producer root of a merge moved out through a callee, then
+// given to a door under its old name.  The lease is linear, so the shape
+// compiles with a counted line of the rule must-consume.  The lease holds its
+// channel through the binding, and each door of the emptied lease ends the
+// process before it takes a claim.
+void mpsc_lease_moved_through_callee() {
+    auto [producer_root, consumer_perm] = mpsc_halves();
+    ::foundation::linear::drop(std::move(consumer_perm));
+    Mpsc channel{std::move(producer_root)};
+    auto lease = channel.try_withdraw_producer_root(::foundation::effects::testing::test().nondet)
+                     .expect("the root comes out with no producer out");
+    auto taken = take_through_reference(lease);
+    { [[maybe_unused]] Mpsc::DrainClaim const claim = opaque_ref(lease).claim_drain(); }
+    std::move(taken).deposit();
+    std::move(lease).deposit();
 }
 
 // The producer end of a Box channel holds an SPSC producer, so its binding is
@@ -386,6 +403,8 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, mpsc_producer_moved_by_failed_try, kNoChannel);
     ::fixy::check::expect_dies(test, box_producer_moved_through_callee, kNoChannel);
     ::fixy::check::expect_dies(test, box_producer_moved_by_failed_try, kNoChannel);
+    ::fixy::check::expect_dies(test, mpsc_lease_moved_through_callee,
+                               ::fixy::TextView{"a door of a producer lease that a move emptied"});
     ::fixy::check::pass(test, "  each use of a moved-from handle or binding ends the process\n");
 }
 
@@ -495,6 +514,6 @@ int main() {
     CRUCIBLE_TEST_ASSERT(test, moved_into_handles_work() == 0 && "a moved-into handle lost its channel");
     CRUCIBLE_TEST_ASSERT(test, moved_into_owner_end_works() == 0 && "a moved-into OwnerEnd lost its deque");
     CRUCIBLE_TEST_ASSERT(test, handle_moved_into_a_thread() == 0 && "a handle moved into a thread lost items");
-    ::fixy::check::pass(test, "test_channel_moved_from: 16 attacks refused\n");
+    ::fixy::check::pass(test, "test_channel_moved_from: 17 attacks refused\n");
     return 0;
 }

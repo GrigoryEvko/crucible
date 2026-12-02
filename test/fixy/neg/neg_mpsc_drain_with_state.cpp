@@ -3,8 +3,8 @@
 // A drain of an MPSC channel gives each item to its drop in the order of the
 // merge.  A drop with state could keep that order, so the drop holds no
 // state: its class is empty.  A lambda that captures a counter is not empty.
-// The claim of the drain takes the lease of the producer root, so only the
-// drop fails.
+// The claim of the drain is a door of the lease of the producer root, so only
+// the drop fails.
 //
 // Expected diagnostic: drain has no candidate, because the class of the drop
 // is not empty, so the drop of a merge fails ChannelDrainDrop.
@@ -28,10 +28,10 @@ using Channel =
     auto root = channel.try_withdraw_producer_root(::foundation::effects::testing::test().nondet)
                     .expect("the root comes out with no producer out");
     {
-        Channel::DrainClaim claim = channel.claim_drain(root);
+        Channel::DrainClaim claim = root.claim_drain();
         claim.drain([&count](int) noexcept { ++count; });
     }
-    channel.deposit_producer_root(std::move(root));
+    std::move(root).deposit();
     return count;
 }
 
