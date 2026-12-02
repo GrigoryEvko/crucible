@@ -689,10 +689,19 @@ struct[[= ::foundation::transfer::synchronized{}]] BackgroundThread {
     // pass, not synthesized or defaulted.  Zero marks the pre-init state.
     using DeviceCapability = ::fixy::Tagged<uint64_t, ::fixy::tags::source::Meridian>;
 
-    // The proofs of the drain stage and of the publish stage (their
-    // definitions below).
-    class DrainStage;
-    class PublishStage;
+    // The tag of each of the four stages of the pipeline.
+    struct DrainTag {};
+    struct DetectTag {};
+    struct BuildTag {};
+    struct PublishTag {};
+
+    // The proof of a stage (its definition below), and its four instances.
+    template <class Tag>
+    class StageProof;
+    using DrainStage = StageProof<DrainTag>;
+    using DetectStage = StageProof<DetectTag>;
+    using BuildStage = StageProof<BuildTag>;
+    using PublishStage = StageProof<PublishTag>;
 
     // The handles of the owner of the thread, and the device of its plans (the
     // definitions below).
@@ -766,11 +775,18 @@ private:
     uint64_t const ring_base_ = 0;
 
 public:
-    // Proof that the caller owns the state that the region callback writes.
+    // Proof that the caller is the stage of Tag and owns the state of that
+    // stage.  The proof of the drain stage opens the consumer side of the
+    // trace ring, and only the drain stage builds one, for the frame of each
+    // pop.  The proof of the detect stage and of the build stage opens the
+    // state of that stage (detect_state_ and build_state_).  The proof of the
+    // publish stage opens the state that the region callback writes.
     //
     // Only this class builds one, and it builds a fresh one for each call
-    // that runs on the owning thread: the region callback, and each job
-    // that run_on_publish_stage posts.  The callee takes a reference to a
+    // that runs on the owning thread: the function of a stage, the region
+    // callback, and each job that run_on_publish_stage posts.  While no
+    // pipeline runs, a handle of the owner builds one for its caller, who then
+    // owns the state of the stage.  The callee takes a reference to a
     // temporary that its call builds, so the proof dies when the call
     // returns.  A callee that keeps the address of its proof then keeps an
     // invalid pointer, and no later use of it is legal C++.  While no
@@ -788,63 +804,30 @@ public:
     // The proof belongs to the thread that owns the state, so it states
     // thread_bound{}, and no two threads read one proof, so it states
     // not_shareable{} (foundation/Transfer.h).  No checked door then carries
-    // a proof, or a reference to one, to another thread.
-    class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] PublishStage {
-        PublishStage() noexcept {}
+    // a proof, or a reference to one, to another thread.  The check file of
+    // this header states the facts of each instance.
+    template <class Tag>
+    class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] StageProof {
+        StageProof() noexcept {}
         friend struct BackgroundThread;
 
     public:
         // The publish stage writes a region for the last time before it makes
         // the region visible, so its proof mints a Published region
-        // (fixy/handle/Published.h) that names a region no code writes.
-        using published_type = RegionNode;
+        // (fixy/handle/Published.h) that names a region no code writes.  The
+        // proof of each other stage publishes no type.
+        using published_type = std::conditional_t<std::is_same_v<Tag, PublishTag>, RegionNode, void>;
 
-        PublishStage(const PublishStage&) = delete("the publish-stage proof stays on the thread that owns the state");
-        PublishStage(PublishStage&&) = delete("the publish-stage proof stays on the thread that owns the state");
-        PublishStage&
-        operator=(const PublishStage&) = delete("the publish-stage proof stays on the thread that owns the state");
-        PublishStage&
-        operator=(PublishStage&&) = delete("the publish-stage proof stays on the thread that owns the state");
+        StageProof(const StageProof&) = delete("the proof of a stage stays on the thread of its stage");
+        StageProof(StageProof&&) = delete("the proof of a stage stays on the thread of its stage");
+        StageProof& operator=(const StageProof&) = delete("the proof of a stage stays on the thread of its stage");
+        StageProof& operator=(StageProof&&) = delete("the proof of a stage stays on the thread of its stage");
         // User-provided, because GCC counts a class whose copy and move are
         // all deleted as trivially copyable.  A destructor that is not
         // trivial takes the class out of trivially copyable and out of
         // implicit-lifetime, and costs nothing: the body is empty.
-        ~PublishStage() {}
+        ~StageProof() {}
     };
-
-    static_assert(std::is_empty_v<PublishStage>);
-    static_assert(!std::is_default_constructible_v<PublishStage>);
-    static_assert(!std::is_copy_constructible_v<PublishStage> && !std::is_move_constructible_v<PublishStage>);
-    static_assert(!std::is_trivially_copyable_v<PublishStage>, "a trivially copyable proof is forgeable by bit_cast");
-    static_assert(!std::is_implicit_lifetime_v<PublishStage>,
-                  "an implicit-lifetime proof is forgeable by a lifetime start over bytes");
-
-    // Proof that the caller is the drain stage, the one consumer of the
-    // trace ring.  It opens the consumer side of the ring (TraceRingSide).
-    // Only this class builds one, in the drain stage, for the frame of each
-    // pop.  It has the shape of PublishStage and the same reasons: it stays
-    // on the thread of the stage, no two threads read one proof, and no
-    // copy, move, bit_cast or lifetime start over bytes makes one.
-    class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] DrainStage {
-        DrainStage() noexcept {}
-        friend struct BackgroundThread;
-
-    public:
-        DrainStage(const DrainStage&) = delete("the drain-stage proof stays on the thread of the drain stage");
-        DrainStage(DrainStage&&) = delete("the drain-stage proof stays on the thread of the drain stage");
-        DrainStage&
-        operator=(const DrainStage&) = delete("the drain-stage proof stays on the thread of the drain stage");
-        DrainStage& operator=(DrainStage&&) = delete("the drain-stage proof stays on the thread of the drain stage");
-        // User-provided, for the reason of the destructor of PublishStage.
-        ~DrainStage() {}
-    };
-
-    static_assert(std::is_empty_v<DrainStage>);
-    static_assert(!std::is_default_constructible_v<DrainStage>);
-    static_assert(!std::is_copy_constructible_v<DrainStage> && !std::is_move_constructible_v<DrainStage>);
-    static_assert(!std::is_trivially_copyable_v<DrainStage>, "a trivially copyable proof is forgeable by bit_cast");
-    static_assert(!std::is_implicit_lifetime_v<DrainStage>,
-                  "an implicit-lifetime proof is forgeable by a lifetime start over bytes");
 
     // The call of the callback of each published region.
     //

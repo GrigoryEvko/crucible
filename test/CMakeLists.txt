@@ -2308,20 +2308,20 @@ crucible_neg_compile_test(neg_transaction_log_copyable_owner
   "the expression .!\\(is_copy_constructible_v<P>\\) \\[with P = CopyableOwner\\]. evaluated to .false.")
 crucible_neg_compile_test(neg_publish_stage_built_outside
   "is private within this context"
-  ".crucible::BackgroundThread::PublishStage::PublishStage\\(\\). is private within this context")
+  ".crucible::BackgroundThread::StageProof<Tag>::StageProof\\(\\) \\[with Tag = crucible::BackgroundThread::PublishTag\\]. is private within this context")
 # The consumer side of the trace ring opens only with the proof of the drain
 # stage, and the consumer side of the metadata log only with the proof of the
 # publish stage.  No code outside the background thread builds the proof of
 # the drain stage, and the proof of one stage opens no side of the other.
 crucible_neg_compile_test(neg_drain_stage_built_outside
   "is private within this context"
-  ".crucible::BackgroundThread::DrainStage::DrainStage\\(\\). is private within this context")
+  ".crucible::BackgroundThread::StageProof<Tag>::StageProof\\(\\) \\[with Tag = crucible::BackgroundThread::DrainTag\\]. is private within this context")
 crucible_neg_compile_test(neg_ring_side_with_the_publish_proof
-  "cannot convert .stage. \\(type .const crucible::BackgroundThread::PublishStage.\\)"
-  "to type .const crucible::BackgroundThread::DrainStage&.")
+  "cannot convert .stage. \\(type .const crucible::BackgroundThread::PublishStage. \\{aka .const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::PublishTag>.\\}\\)"
+  "to type .const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::DrainTag>&.")
 crucible_neg_compile_test(neg_log_side_with_the_drain_proof
-  "cannot convert .stage. \\(type .const crucible::BackgroundThread::DrainStage.\\)"
-  "to type .const crucible::BackgroundThread::PublishStage&.")
+  "cannot convert .stage. \\(type .const crucible::BackgroundThread::DrainStage. \\{aka .const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::DrainTag>.\\}\\)"
+  "to type .const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::PublishTag>&.")
 # The ops of a built region point into the runs of its parcel, so no code
 # outside the background thread assigns the parcel, which would free the runs
 # that the ops name.
@@ -2460,10 +2460,10 @@ crucible_neg_compile_test(neg_publish_job_captures_a_ref_of_the_background_threa
   "Capture no BackgroundThread: the PublishStageView of the job gives the doors of the publish stage")
 crucible_neg_compile_test(neg_publish_stage_forged_by_bit_cast
   "no matching function for call to .bit_cast<crucible::BackgroundThread::PublishStage>\\(char\\)."
-  ".crucible::BackgroundThread::PublishStage. is not trivially copyable")
+  ".crucible::BackgroundThread::StageProof<crucible::BackgroundThread::PublishTag>. is not trivially copyable")
 crucible_neg_compile_test(neg_publish_stage_forged_by_lifetime_start
   "no matching function for call to .start_as_array<Stage>\\(unsigned char \\[1\\], int\\)."
-  "required for the satisfaction of .ImplicitLifetimeThroughout<T>. .with T = crucible::BackgroundThread::PublishStage.")
+  "required for the satisfaction of .ImplicitLifetimeThroughout<T>. .with T = crucible::BackgroundThread::StageProof<crucible::BackgroundThread::PublishTag>.")
 
 # Each node lives in a DAG arena: only a DAG arena builds one, and no node copies
 # out of its arena.  So the DagArena brand of a node is sound.
@@ -4010,7 +4010,7 @@ crucible_neg_compile_test(neg_costmodel_fusion_benefit_block_row
 # publication.  The first fixture shows that a function that is not
 # noexcept does not fit the CallRef.  The second shows that RegionReadyCall
 # is not the CallRef of the signature without noexcept.
-set(BG_CALLBACK_PARAMS "const foundation::effects::Bg&, const crucible::BackgroundThread::PublishStage&, const crucible::BackgroundThread::PublishedRegion&")
+set(BG_CALLBACK_PARAMS "const foundation::effects::Bg&, const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::PublishTag>&, const crucible::BackgroundThread::PublishedRegion&")
 crucible_neg_compile_test(neg_background_thread_callback_throwing_fnptr_rejected
   "no matching function for call to .foundation::core::CallRef<void\\(${BG_CALLBACK_PARAMS}\\) noexcept>::of<.anonymous.::throwing_callback>\\(\\)."
   "..anonymous.::throwing_callback\\(.*\\). is not .noexcept.")

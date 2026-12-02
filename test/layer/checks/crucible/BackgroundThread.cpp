@@ -5,6 +5,8 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/LendTable.h>
 
+#include <type_traits>
+
 namespace crucible {
 
 namespace {
@@ -15,7 +17,24 @@ struct ProbeScope final {};
 using ProbeStopped = BackgroundThread::Stopped<ProbeScope>;
 using ProbeRunning = BackgroundThread::Running<ProbeScope>;
 
+// True when the proof of a stage is empty and no code outside the class makes
+// one: it has no public default constructor, no copy and no move.  It is not
+// trivially copyable, so no bit_cast makes one, and not implicit-lifetime, so
+// no lifetime start over bytes makes one.
+template <class Proof>
+[[nodiscard]] consteval bool is_sealed_stage_proof() noexcept {
+    return std::is_empty_v<Proof> && !std::is_default_constructible_v<Proof> && !std::is_copy_constructible_v<Proof>
+        && !std::is_move_constructible_v<Proof> && !std::is_trivially_copyable_v<Proof>
+        && !std::is_implicit_lifetime_v<Proof>;
+}
+
 }  // namespace
+
+// The proof of each stage of the pipeline (BackgroundThread::StageProof).
+static_assert(is_sealed_stage_proof<BackgroundThread::DrainStage>()
+              && is_sealed_stage_proof<BackgroundThread::DetectStage>()
+              && is_sealed_stage_proof<BackgroundThread::BuildStage>()
+              && is_sealed_stage_proof<BackgroundThread::PublishStage>());
 
 // The pipeline thread captures this, and a BackgroundThread with no region
 // callback holds a Ref of its own member ignore_regions_.  A copy or a move
