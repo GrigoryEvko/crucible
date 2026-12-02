@@ -1356,18 +1356,16 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Atomic<std::uint64_t>
 
 // The name crucible-NAMESPACE-PROCESS-COUNT of the three numbers, each in
 // decimal digits with no zero before a digit.  The name of the largest three
-// numbers has 61 characters, so each name fits in kTemporaryNameBytes.
+// numbers has 61 characters, and the join proves that each name fits in
+// kTemporaryNameBytes.
 [[nodiscard]] constexpr TemporaryName make_temporary_name_(::fixy::process::PidNamespaceId space,
                                                            ::fixy::process::ProcessId process,
                                                            TemporaryCount count) noexcept {
-    TemporaryName name{};
-    name.append(::foundation::core::TextView{"crucible-"}).expect("the name of three numbers fits its text");
-    name.append_decimal(std::to_underlying(space)).expect("the name of three numbers fits its text");
-    name.append('-').expect("the name of three numbers fits its text");
-    name.append_decimal(std::to_underlying(process)).expect("the name of three numbers fits its text");
-    name.append('-').expect("the name of three numbers fits its text");
-    name.append_decimal(std::to_underlying(count)).expect("the name of three numbers fits its text");
-    return name;
+    namespace core = ::foundation::core;
+    return ::foundation::os::join_path<kTemporaryNameBytes>(
+        core::TextLiteral{"crucible-"}, core::DecimalText{std::to_underlying(space)}, core::TextLiteral{"-"},
+        core::DecimalText{std::to_underlying(process)}, core::TextLiteral{"-"},
+        core::DecimalText{std::to_underlying(count)});
 }
 
 // The pid namespace and the process of a name of the mint.

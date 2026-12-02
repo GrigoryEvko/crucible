@@ -71,16 +71,24 @@ public:
 
     // The characters of the name.  The view borrows this name, so a view of
     // a temporary name is refused.
-    [[nodiscard]] constexpr ::fixy::TextView view() const& noexcept { return characters_.view(); }
+    [[nodiscard]] constexpr ::fixy::TextView view() const& noexcept { return characters_.c_text().view(); }
     ::fixy::TextView view() const&& =
         delete("a view of a temporary NicInterfaceName points into an object that the full expression ends");
+
+    // The characters of the name as a part of a path (join_path of
+    // foundation/os/PathText.h): a bound of max_bytes - 1 and no zero.
+    [[nodiscard]] constexpr ::foundation::os::PathText<max_bytes - 1> const& path_part() const& noexcept {
+        return characters_;
+    }
+    ::foundation::os::PathText<max_bytes - 1> const& path_part() const&& =
+        delete("a part of a temporary NicInterfaceName points into an object that the full expression ends");
 
     // A Result<NicInterfaceName, PacingError>.  The type of a Result needs a
     // complete name, so the definition stands after the class.
     [[nodiscard]] static constexpr auto from(::fixy::TextView name) noexcept;
 
 private:
-    ::fixy::FixedText<max_bytes - 1> characters_{};
+    ::foundation::os::PathText<max_bytes - 1> characters_{};
 };
 
 // A name of max_bytes characters or more does not fit, and append() refuses
@@ -106,7 +114,7 @@ constexpr auto NicInterfaceName::from(::fixy::TextView name) noexcept {
 namespace detail {
 
 // The directory of the network interfaces in sysfs.
-inline constexpr ::fixy::TextView sysfs_net_root = "/sys/class/net/";
+inline constexpr ::fixy::TextLiteral sysfs_net_root{"/sys/class/net/"};
 
 // The most characters of a path under the directory of an interface.
 inline constexpr std::size_t interface_leaf_bytes = 32;
@@ -116,16 +124,12 @@ using InterfacePath =
 
 // The path of the file leaf under the sysfs directory of iface.  The name
 // is not "." or ".." and holds no '/', so the path stays in the directory
-// of the interface.  leaf holds at most interface_leaf_bytes characters and
-// no zero.
-[[nodiscard]] constexpr InterfacePath interface_path_of(NicInterfaceName iface, ::fixy::TextView leaf) noexcept {
-    CRUCIBLE_PRE(leaf.size() <= interface_leaf_bytes);
-    InterfacePath path{};
-    path.append(sysfs_net_root).expect("the sysfs root fits the path");
-    path.append(iface.view()).expect("an interface name fits the path");
-    path.append('/').expect("the separator fits the path");
-    path.append(leaf).expect("a leaf of interface_leaf_bytes characters fits the path");
-    return path;
+// of the interface.  The types of the parts bound them, so the path holds
+// each part.
+[[nodiscard]] constexpr InterfacePath interface_path_of(NicInterfaceName const& iface,
+                                                        ::fixy::TextLiteral<interface_leaf_bytes> leaf) noexcept {
+    return ::foundation::os::join_path<InterfacePath::capacity>(sysfs_net_root, iface.path_part(),
+                                                                ::fixy::TextLiteral{"/"}, leaf);
 }
 
 // The index of the interface iface, from the file ifindex of its sysfs

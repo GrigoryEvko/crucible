@@ -151,8 +151,8 @@ namespace detail::roce {
     return value;
 }
 
-inline constexpr ::fixy::TextView rx_pause_leaf = "statistics/rx_pause_frames";
-inline constexpr ::fixy::TextView tx_pause_leaf = "statistics/tx_pause_frames";
+inline constexpr ::fixy::TextLiteral rx_pause_leaf{"statistics/rx_pause_frames"};
+inline constexpr ::fixy::TextLiteral tx_pause_leaf{"statistics/tx_pause_frames"};
 
 // A counter holds at most twenty digits and a newline, so a read that fills
 // the text is not a counter, and it is refused rather than cut short.
@@ -164,8 +164,9 @@ inline constexpr std::size_t counter_read_bytes = 64;
 // interface, because a NicInterfaceName is not "." or "..".
 template <::foundation::effects::IsExecCtx Ctx>
     requires ::fixy::fs::CtxFitsFileMint<Ctx, ProcFileReadMode>
-[[nodiscard]] ::fixy::Result<std::uint64_t, RoceError> read_counter(Ctx const&, NicInterfaceName iface,
-                                                                    ::fixy::TextView leaf) noexcept {
+[[nodiscard]] ::fixy::Result<std::uint64_t, RoceError>
+read_counter(Ctx const&, NicInterfaceName iface,
+             ::fixy::TextLiteral<::crucible::cntp::detail::interface_leaf_bytes> leaf) noexcept {
     ::crucible::cntp::detail::InterfacePath const path = ::crucible::cntp::detail::interface_path_of(iface, leaf);
     ::fixy::FixedText<counter_read_bytes> text{};
     if (::foundation::os::read_file(path.c_text(), text).is_err() || text.size() == 0) {

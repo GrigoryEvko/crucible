@@ -29,56 +29,45 @@ using EntryPath = ::foundation::os::PathText<64>;
 
 // The name of the shard directory of the object of hash under objects: the
 // first two hexadecimal digits of the hash.
-[[nodiscard]] EntryPath object_shard_(std::uint64_t hash) noexcept {
-    EntryPath name{};
-    name.append_hex<2>(hash >> 56U).expect("the shard name fits its path");
-    return name;
-}
+using ShardName = ::foundation::os::PathText<2>;
 
 // The name of the object of hash in its shard directory: the last fourteen
 // hexadecimal digits of the hash.
-[[nodiscard]] EntryPath object_leaf_(std::uint64_t hash) noexcept {
-    EntryPath name{};
-    name.append_hex<14>(hash).expect("the object name fits its path");
-    return name;
+using LeafName = ::foundation::os::PathText<14>;
+
+// The name of the directory of the events of a session under
+// session_events: the sixteen hexadecimal digits of the session.
+using SessionName = ::foundation::os::PathText<16>;
+
+[[nodiscard]] ShardName object_shard_(std::uint64_t hash) noexcept {
+    return ::foundation::os::join_path<ShardName::capacity>(::fixy::HexText<2>{hash >> 56U});
+}
+
+[[nodiscard]] LeafName object_leaf_(std::uint64_t hash) noexcept {
+    return ::foundation::os::join_path<LeafName::capacity>(::fixy::HexText<14>{hash});
 }
 
 // The entry of the object of hash: "objects/<2 digits>/<14 digits>", the
 // sixteen hexadecimal digits of the hash.
 [[nodiscard]] EntryPath object_entry_(std::uint64_t hash) noexcept {
-    const EntryPath shard = object_shard_(hash);
-    const EntryPath leaf = object_leaf_(hash);
-    EntryPath path{};
-    path.append(::fixy::TextView{"objects/"}).expect("the object entry fits its path");
-    path.append(shard.c_text().view()).expect("the object entry fits its path");
-    path.append('/').expect("the object entry fits its path");
-    path.append(leaf.c_text().view()).expect("the object entry fits its path");
-    return path;
+    return ::foundation::os::join_path<EntryPath::capacity>(::fixy::TextLiteral{"objects/"}, object_shard_(hash),
+                                                            ::fixy::TextLiteral{"/"}, object_leaf_(hash));
 }
 
-// The name of the directory of the events of a session under
-// session_events: the sixteen hexadecimal digits of the session.
-[[nodiscard]] EntryPath session_name_(::fixy::session::SessionTagId session) noexcept {
-    EntryPath name{};
-    name.append_hex<16>(session.value).expect("the session name fits its path");
-    return name;
+[[nodiscard]] SessionName session_name_(::fixy::session::SessionTagId session) noexcept {
+    return ::foundation::os::join_path<SessionName::capacity>(::fixy::HexText<16>{session.value});
 }
 
 // The entry of the directory of the events of a session:
 // "session_events/<16 digits>".
 [[nodiscard]] EntryPath session_entry_(::fixy::session::SessionTagId session) noexcept {
-    const EntryPath name = session_name_(session);
-    EntryPath path{};
-    path.append(::fixy::TextView{"session_events/"}).expect("the session entry fits its path");
-    path.append(name.c_text().view()).expect("the session entry fits its path");
-    return path;
+    return ::foundation::os::join_path<EntryPath::capacity>(::fixy::TextLiteral{"session_events/"},
+                                                            session_name_(session));
 }
 
 // The sixteen hexadecimal digits of value, in lower case.
 [[nodiscard]] ::fixy::FixedText<16> hex_digits_(std::uint64_t value) noexcept {
-    ::fixy::FixedText<16> digits{};
-    ::fixy::append_hex<16>(digits, value).expect("sixteen digits fit sixteen characters");
-    return digits;
+    return ::fixy::join_text<16>(::fixy::HexText<16>{value});
 }
 
 // Gives the result of call for the context of the caller.  The context is
@@ -638,11 +627,7 @@ struct IndexLine {
 // The name of the batch file of hash in its session directory:
 // "<16 hexadecimal digits>.cfed".
 [[nodiscard]] EntryPath batch_entry_(std::uint64_t hash) noexcept {
-    const ::fixy::FixedText<16> digits = hex_digits_(hash);
-    EntryPath path{};
-    path.append(digits.view()).expect("the batch name fits its path");
-    path.append(::fixy::TextView{".cfed"}).expect("the batch name fits its path");
-    return path;
+    return ::foundation::os::join_path<EntryPath::capacity>(::fixy::HexText<16>{hash}, ::fixy::TextLiteral{".cfed"});
 }
 
 // Conservative upper bound on the serialized size of a RegionNode.
@@ -688,8 +673,8 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     // objects of one first byte of the hash, and it holds the rename of the
     // object, so its sync makes the object durable.  The open makes the
     // shard when it is missing and syncs objects, which holds the shard.
-    const EntryPath shard = object_shard_(hash.raw());
-    const EntryPath leaf = object_leaf_(hash.raw());
+    const ShardName shard = object_shard_(hash.raw());
+    const LeafName leaf = object_leaf_(hash.raw());
     const ::fixy::fs::DirectoryHandle shard_dir = with_file_ctx_(file_ctx, [&](auto ctx) {
         return open_durable_directory_at_(ctx, open_level_(ctx, root_directory_, "objects"), shard.c_text());
     });
@@ -876,14 +861,14 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
     // so a crash drops one index entry.  The batch file itself is already
     // on disk, and the next persist_session_events call re-appends the
     // entry.
-    const ::fixy::FixedText<16> hash_digits = hex_digits_(hash.raw());
-    ::fixy::FixedText<96> record{};
-    const ::fixy::TextView index_line =
-        ::fixy::format(record, "{},{},{},{}\n", first_step, last_step, events.size(), hash_digits.view())
-            .expect("an index line fits 96 characters");
+    const ::fixy::FixedText<96> record =
+        ::fixy::join_text<96>(::fixy::DecimalText{first_step}, ::fixy::TextLiteral{","}, ::fixy::DecimalText{last_step},
+                              ::fixy::TextLiteral{","}, ::fixy::DecimalText{events.size()}, ::fixy::TextLiteral{","},
+                              ::fixy::HexText<16>{hash.raw()}, ::fixy::TextLiteral{"\n"});
+    const ::fixy::TextView index_line = record.view();
 
     const EntryPath batch = batch_entry_(hash.raw());
-    const EntryPath session_name = session_name_(session);
+    const SessionName session_name = session_name_(session);
 
     // The session subdirectory anchors the batch and the index at two
     // levels: root dirfd, then session dirfd, then the leaf under
@@ -1180,9 +1165,10 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // 4096-byte window in which POSIX makes a single O_APPEND write to a
     // regular file atomic.
     const ::fixy::FixedText<16> hash_digits = hex_digits_(content_hash.raw());
-    ::fixy::FixedText<64> record{};
-    const ::fixy::TextView log_line = ::fixy::format(record, "{},{},{}\n", step_id, hash_digits.view(), order.raw())
-                                          .expect("a log record fits 64 characters");
+    const ::fixy::FixedText<64> record =
+        ::fixy::join_text<64>(::fixy::DecimalText{step_id}, ::fixy::TextLiteral{","}, hash_digits,
+                              ::fixy::TextLiteral{","}, ::fixy::DecimalText{order.raw()}, ::fixy::TextLiteral{"\n"});
+    const ::fixy::TextView log_line = record.view();
     const bool is_appended =
         with_file_ctx_(file_ctx, [&](auto ctx) { return append_entry_at_(ctx, root_directory_, "log", log_line); });
     if (!is_appended) {
@@ -1197,9 +1183,7 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // fixy/os/Fs.h puts the new HEAD in place, so a reader sees the whole old
     // HEAD or the whole new one.  A failed write leaves HEAD at an earlier
     // commit, and the open takes the head from the log.
-    ::fixy::FixedText<17> head_line{};
-    head_line.append(hash_digits.view()).expect("sixteen digits fit the HEAD line");
-    head_line.append('\n').expect("the newline fits the HEAD line");
+    const ::fixy::FixedText<17> head_line = ::fixy::join_text<17>(hash_digits, ::fixy::TextLiteral{"\n"});
     const bool is_head_written = with_file_ctx_(file_ctx, [&](auto ctx) {
         return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, root_directory_.ref(), "HEAD",
                                                                           head_line.view())
