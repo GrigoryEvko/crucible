@@ -590,6 +590,9 @@ template <std::size_t Count, class T, ::foundation::brand::IsBrand Brand, std::s
     requires ViewExtent<T, Count> && (Count != dynamic_extent)
 [[nodiscard]] constexpr Option<ViewMut<T, Brand, Count>> take_window(ViewMut<T, Brand, Extent>&& whole,
                                                                      std::size_t offset) noexcept;
+template <std::size_t Offset, std::size_t Count, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+    requires(Extent != dynamic_extent && Count > 0 && Offset <= Extent && Count <= Extent - Offset)
+[[nodiscard]] constexpr ViewMut<T, Brand, Count> take_window_at(ViewMut<T, Brand, Extent>&& whole) noexcept;
 template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 [[nodiscard]] constexpr ViewMut<T, Brand, dynamic_extent> take_prefix_up_to(ViewMut<T, Brand, Extent>&& whole,
                                                                             std::size_t count) noexcept;
@@ -648,7 +651,7 @@ template <class T, class Brand, std::size_t Extent>
 // with its brand.  The body of erase_brand builds the ViewMut of the whole
 // run on the erased identity, and it consumes the source.  ViewMut,
 // ViewMutChunks, the two forms of split_at, split_by, split_chunks, the two forms of
-// take_window, take_prefix_up_to, for_each_chunk, for_each_chunk_pair,
+// take_window, take_window_at, take_prefix_up_to, for_each_chunk, for_each_chunk_pair,
 // reborrow, the byte_view of a ViewMut and the body of erase_brand are its
 // friends.  A home owner row of utils/rule-table.txt keeps this definition in
 // this header.
@@ -681,6 +684,10 @@ class RegionFrameKeyDoor final : ::foundation::NoObject<RegionFrameKeyDoor> {
     friend constexpr auto ::foundation::core::take_window(ViewMut<T, Brand, Extent>&& whole,
                                                           std::size_t offset) noexcept
         -> Option<ViewMut<T, Brand, Count>>;
+    template <std::size_t Offset, std::size_t Count, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+        requires(Extent != dynamic_extent && Count > 0 && Offset <= Extent && Count <= Extent - Offset)
+    friend constexpr auto ::foundation::core::take_window_at(ViewMut<T, Brand, Extent>&& whole) noexcept
+        -> ViewMut<T, Brand, Count>;
     template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Body>
         requires ViewExtent<T, Width> && (Width != dynamic_extent) && ChunkBody<Body, T, Brand, Width>
     friend constexpr auto ::foundation::core::for_each_chunk(ViewMut<T, Brand, Extent>&& whole, Body body) noexcept
@@ -1117,6 +1124,15 @@ public:
     [[nodiscard]] constexpr View<T, Count> suffix() const noexcept {
         return View<T, Count>{first_ + (Extent - Count)};
     }
+
+    // The Count elements from the constant Offset of a View of a fixed
+    // extent, such as a field at its offset in a record.  The type proves
+    // them inside the View, so the window has no check and no Option.
+    template <std::size_t Offset, std::size_t Count>
+        requires(Extent != dynamic_extent && Count > 0 && Offset <= Extent && Count <= Extent - Offset)
+    [[nodiscard]] constexpr View<T, Count> window_at() const noexcept {
+        return View<T, Count>{first_ + Offset};
+    }
 };
 
 // The empty value of an Option of a View.  A View of a fixed extent has a
@@ -1426,6 +1442,10 @@ public:
 //   take_window<Count>(std::move(view), offset)
 //                            the same part of Count elements, a ViewMut of
 //                            the fixed extent Count
+//   take_window_at<Offset, Count>(std::move(view))
+//                            the part of Count elements at a constant offset
+//                            of a ViewMut of a fixed extent, with no check
+//                            and no Option
 //   for_each_chunk<Width>(std::move(view), body)
 //                            body gets each whole part of Width elements, a
 //                            ViewMut of the fixed extent Width, and the door
@@ -1837,6 +1857,18 @@ template <std::size_t Count, class T, ::foundation::brand::IsBrand Brand, std::s
         ViewMut<T, Brand, Count>{RegionFrameKeyDoor::key_(), std::move(part).expect("the test above")});
 }
 
+// The Count elements of the run of whole from the constant Offset, as a
+// ViewMut of the fixed extent Count and the brand of whole, as window_at() of
+// a View.  The type of whole proves the window inside its run, so the door
+// has no check and no Option.  The door takes whole by move, as the forms
+// above do.  Complexity: O(1).
+template <std::size_t Offset, std::size_t Count, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+    requires(Extent != dynamic_extent && Count > 0 && Offset <= Extent && Count <= Extent - Offset)
+constexpr ViewMut<T, Brand, Count> take_window_at(ViewMut<T, Brand, Extent>&& whole) noexcept {
+    return ViewMut<T, Brand, Count>{RegionFrameKeyDoor::key_(),
+                                    detail::take_run_(whole).template window_at<Offset, Count>()};
+}
+
 // Calls body with the ViewMut of each whole part of Width elements of the run
 // of whole, from the first element, and gives the ViewMut of the last
 // size() % Width elements.  Each part and the rest have the brand of whole.
@@ -1969,6 +2001,11 @@ void take_window(ViewMut<T, Brand, Extent>&,
 template <std::size_t Count, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 void take_window(ViewMut<T, Brand, Extent> const&,
                  std::size_t) = delete("a const ViewMut writes nothing, so it gives no writer of a window");
+template <std::size_t Offset, std::size_t Count, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+void take_window_at(ViewMut<T, Brand, Extent>&) = delete("a window takes the ViewMut by move: pass std::move(view)");
+template <std::size_t Offset, std::size_t Count, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+void take_window_at(ViewMut<T, Brand, Extent> const&) =
+    delete("a const ViewMut writes nothing, so it gives no writer of a window");
 template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Body>
 void for_each_chunk(ViewMut<T, Brand, Extent>&,
                     Body) = delete("the parts take the ViewMut by move: pass std::move(view)");

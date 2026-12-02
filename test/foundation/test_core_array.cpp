@@ -626,6 +626,21 @@ void test_fixed_array_view_fill_and_copy() {
     CRUCIBLE_TEST_ASSERT(kTest, !is_equal);
 }
 
+// window_at gives the window at a constant offset of a View of a fixed
+// extent, and take_window_at gives the same window of a ViewMut, each with no
+// Option.  The fixture neg_core_view_window_at_past_extent refuses a window
+// past the extent.
+void test_window_at_gives_a_constant_window() {
+    FixedArray<int, 5> const values{1, 2, 3, 4, 5};
+    auto const middle = values.view().template window_at<1, 3>();
+    static_assert(decltype(middle)::extent == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, middle.at(index<0>()) == 2 && middle.at(index<2>()) == 4);
+    FixedArray<int, 4> const written = ::foundation::core::build_fixed_array<int, 4>([](auto run) noexcept {
+        ::foundation::core::fill(::foundation::core::take_window_at<2, 2>(std::move(run)), 7);
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, (written == FixedArray<int, 4>{0, 0, 7, 7}));
+}
+
 // prefix_up_to gives the first count elements of a View, or each element for
 // a count past the size: the window that a read door filled.
 // take_prefix_up_to gives the same part of the run of a frame as a ViewMut,
@@ -797,6 +812,7 @@ int main() {
     test_build_fixed_array_gives_a_new_array();
     test_doors_take_a_body_that_borrows_a_linear_value();
     test_fixed_array_view_fill_and_copy();
+    test_window_at_gives_a_constant_window();
     test_prefix_up_to_is_total();
     test_erase_brand_keeps_the_run();
     test_get_reads_below_the_count_in_a_holder();

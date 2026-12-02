@@ -877,7 +877,7 @@ static_assert(std::is_same_v<decltype(update_each(std::declval<ViewMut<int, Uniq
 // the family that are on main: element_type, extent, is_empty, first, last
 // and contains of a View, capacity of an owner, raw, check and mask of an
 // Index, rest of the chunks,
-// prefix and suffix of a View of a fixed extent, is_at_end and remaining of a
+// prefix, suffix and window_at of a View of a fixed extent, is_at_end and remaining of a
 // cursor that a holder keeps between two calls, and get_mut of a ViewMut, the
 // writer of one element.  The niche of a View, of a TextView and of an Index
 // is the protocol of the Choice family, and its check reads it.
@@ -885,7 +885,7 @@ inline constexpr TextView region_names{
     "View ViewMut Index StaticIndex IndexRange BrandedIndex TextView CText FixedText GrowText HeapText FixedArray "
     "FixedList HeapArray HeapRing RingView FixedTable HeapTable Full Held LengthMismatch dynamic_extent "
     "element_type brand_type extent capacity is_empty first last contains window split_at swap_at copy_within "
-    "CopySource CopyTarget prefix prefix_up_to suffix get_mut swap indices index parallel "
+    "CopySource CopyTarget prefix prefix_up_to suffix window_at get_mut swap indices index parallel "
     "check mask raw rest take take_first take_last expect_empty clear with_view with_element with_mut build_at "
     "append_self freeze is_at_end remaining set exchange update insert remove drain fill copy_from copy_window "
     "next_cyclic prev_cyclic Ranged lo hi constant narrow End"};

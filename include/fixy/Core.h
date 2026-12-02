@@ -329,6 +329,7 @@ using ::foundation::core::StaticIndex;
 using ::foundation::core::swap_at;
 using ::foundation::core::take_prefix_up_to;
 using ::foundation::core::take_window;
+using ::foundation::core::take_window_at;
 using ::foundation::core::update_each;
 using ::foundation::core::View;
 using ::foundation::core::ViewMut;
