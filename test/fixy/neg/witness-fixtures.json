@@ -527,6 +527,21 @@
       "constructor": "(?<!~)\\bCheckedSegments\\("
     },
     {
+      "name": "neg_witness_core_columnrows_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bColumnRows\\("
+    },
+    {
+      "name": "neg_witness_core_columnsframekeydoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bColumnsFrameKeyDoor\\("
+    },
+    {
+      "name": "neg_witness_core_columnsview_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bColumnsView\\("
+    },
+    {
       "name": "neg_witness_core_committedrangedoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bCommittedRangeDoor\\("
@@ -780,6 +795,11 @@
       "name": "neg_witness_core_heapbitset_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bHeapBitSet\\("
+    },
+    {
+      "name": "neg_witness_core_heapcolumns_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bHeapColumns\\("
     },
     {
       "name": "neg_witness_core_heaptext_direct_construction",
@@ -2705,6 +2725,22 @@
     {
       "type": "foundation::core::CyclicBufferFrameKeyDoor",
       "header": "fixy/CyclicBuffer.h"
+    },
+    {
+      "type": "foundation::core::ColumnsFrameKeyDoor",
+      "header": "foundation/core/Columns.h"
+    },
+    {
+      "type": "foundation::core::ColumnsView<int>",
+      "header": "foundation/core/Columns.h"
+    },
+    {
+      "type": "foundation::core::HeapColumns<int>",
+      "header": "foundation/core/Columns.h"
+    },
+    {
+      "type": "foundation::core::ColumnRows<forge::brand, int>",
+      "header": "foundation/core/Columns.h"
     },
     {
       "type": "foundation::core::AlignedBytesFrameKeyDoor",
