@@ -901,6 +901,25 @@ void test_widen_list() {
     CRUCIBLE_TEST_ASSERT(kTest, ends == 2);
 }
 
+// fill_list gives the value of each position whose Option holds one, in the
+// order of the positions, in a list of the capacity of the positions.  A
+// function that gives a value for each position fills the list, and a
+// function that gives none leaves it empty.  The door starts each slot as
+// map_list and widen_list do, and their tests count the end of each element.
+void test_fill_list() {
+    FixedList<int, 6> const odd = ::fixy::fill_list<6>([](Index<6> position) noexcept {
+        return position.raw() % 2 == 1 ? ::fixy::Option<int>::some(static_cast<int>(position.raw()))
+                                       : ::fixy::Option<int>{::fixy::none};
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, odd.size() == 3 && digits_of(odd) == 135);
+    FixedList<int, 6> const full = ::fixy::fill_list<6>(
+        [](Index<6> position) noexcept { return ::fixy::Option<int>::some(static_cast<int>(position.raw()) + 1); });
+    CRUCIBLE_TEST_ASSERT(kTest, full.size() == 6 && digits_of(full) == 123456);
+    FixedList<int, 6> const empty =
+        ::fixy::fill_list<6>([](Index<6>) noexcept { return ::fixy::Option<int>{::fixy::none}; });
+    CRUCIBLE_TEST_ASSERT(kTest, empty.size() == 0);
+}
+
 // A list of the first count numbers from 1, for a constant evaluation.
 constexpr FixedList<int, 4> list_of(int count) noexcept {
     FixedList<int, 4> list;
@@ -962,6 +981,7 @@ int main() {
     test_a_predicate_that_changes_the_list_ends_the_process();
     test_map_list_and_try_map_list();
     test_widen_list();
+    test_fill_list();
     test_view_of_a_static_list_is_constant();
     ::fixy::check::pass(kTest, "test_core_list: all tests passed\n");
     return 0;

@@ -50,6 +50,11 @@
 //                       N at least the capacity of the list, with no Option:
 //                       the count of the list is at most its capacity, so at
 //                       most N.  A smaller N is refused at compile time
+//   fill_list<N>(fn)    the value of fn for each position of IndexRange<N>
+//                       whose Option holds one, in the order of the
+//                       positions, into a new list of the capacity N, with no
+//                       Option and no check: fn gives one Option for each of
+//                       the N positions, so the list takes at most N values
 //   std::move(list).expect_empty(why)
 //                       ends an empty list, and ends the process with why
 //                       when the list still holds an element.  A list of a
@@ -279,6 +284,11 @@ struct ListIndexOutside final {
 template <class Fn, class T>
 using mapped_element_t = std::invoke_result_t<Fn const&, T&&>;
 
+// The Option that a function of a list fill gives for a position of a list of
+// the capacity N.
+template <class Fn, std::size_t N>
+using filled_option_t = std::invoke_result_t<Fn const&, Index<N>>;
+
 }  // namespace detail
 
 // A function of map_list: it takes an element by value with no throw, and it
@@ -304,6 +314,19 @@ concept ListTryMapFunction =
     && std::is_trivially_copyable_v<detail::result_error_t<detail::mapped_element_t<Fn, T>>>
     && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
 
+// A function of fill_list: it takes a position of a list of the capacity N by
+// value with no throw, and it gives an Option of a value that a FixedList of N
+// elements holds.  It holds no linear value by value, and it stores no borrow
+// outside the call.
+template <class Fn, std::size_t N>
+concept ListFillFunction =
+    IndexCount<N> && std::is_nothrow_invocable_v<Fn const&, Index<N>>
+    && detail::IsOption<detail::filled_option_t<Fn, N>>
+    && OwnedElement<detail::option_payload_t<detail::filled_option_t<Fn, N>>>
+    && ViewExtent<detail::option_payload_t<detail::filled_option_t<Fn, N>>, N>
+    && std::is_nothrow_move_constructible_v<detail::option_payload_t<detail::filled_option_t<Fn, N>>>
+    && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
+
 // The list maps (the definitions below).  FixedList names them as friends,
 // so these declarations stand before the list.
 template <class T, std::size_t N, ListMapFunction<T> Fn>
@@ -322,6 +345,12 @@ try_map_list(FixedList<T, N>&& list, Fn const& fn) noexcept;
 template <std::size_t N, class T, std::size_t M>
     requires(M <= N) && DroppablePayload<T>
 [[nodiscard]] constexpr FixedList<T, N> widen_list(FixedList<T, M>&& list) noexcept;
+
+// The fill of a list (the definition below).  FixedList names it as a friend,
+// so this declaration stands before the list.
+template <std::size_t N, ListFillFunction<N> Fn>
+[[nodiscard]] constexpr FixedList<detail::option_payload_t<detail::filled_option_t<Fn, N>>, N>
+fill_list(Fn const& fn) noexcept;
 
 // The ordered set of the keys of N positions (foundation/core/IndexOrder.h).
 // FixedList names it as a friend, and a home row of utils/rule-table.txt
@@ -365,6 +394,10 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     template <std::size_t Capacity, class Element, std::size_t Count>
         requires(Count <= Capacity) && DroppablePayload<Element>
     friend constexpr FixedList<Element, Capacity> widen_list(FixedList<Element, Count>&& list) noexcept;
+    // The fill starts each element of the list that it gives in its slot.
+    template <std::size_t Capacity, ListFillFunction<Capacity> Fn>
+    friend constexpr FixedList<detail::option_payload_t<detail::filled_option_t<Fn, Capacity>>, Capacity>
+    fill_list(Fn const& fn) noexcept;
     // The ordered set starts a new key in the slot at the count of its list
     // after its bit set proves the key new, so the list has room.
     template <std::size_t Count>
@@ -1032,6 +1065,36 @@ constexpr FixedList<T, N> widen_list(FixedList<T, M>&& list) noexcept {
     });
     return widened;
 }
+
+// The value of fn for each position of IndexRange<N> whose Option holds one,
+// in the order of the positions, into a new list of the capacity N.  fn gives
+// one Option for each of the N positions, so the list takes at most N values,
+// and the door gives the list with no Option and no check.  A position whose
+// Option holds no value gives no element.  Complexity: N calls of fn, and at
+// most N moves.
+template <std::size_t N, ListFillFunction<N> Fn>
+constexpr FixedList<detail::option_payload_t<detail::filled_option_t<Fn, N>>, N> fill_list(Fn const& fn) noexcept {
+    using Filled = detail::option_payload_t<detail::filled_option_t<Fn, N>>;
+    FixedList<Filled, N> filled{};
+    for (Index<N> const position : IndexRange<N>{}) {
+        fn(position).match(
+            [&filled](Filled value) noexcept {
+                filled.start_slot_(filled.size(), static_cast<Filled&&>(value));
+                ++filled.count_;
+            },
+            [] noexcept {});
+    }
+    return filled;
+}
+
+// A function that gives no Option for a position binds to this overload, so
+// the refusal gives its reason.
+template <std::size_t N, class Fn>
+    requires IndexCount<N> && std::is_nothrow_invocable_v<Fn const&, Index<N>>
+              && (!detail::IsOption<detail::filled_option_t<Fn, N>>)
+void fill_list(Fn const& fn) =
+    delete("fill_list takes a function that gives an Option for each position of the list: give none for a position "
+           "with no element");
 
 // A list of a larger capacity can hold more elements than the new list, so a
 // smaller N binds to this overload, and the refusal gives its reason.

@@ -382,6 +382,24 @@ static_assert(std::is_same_v<decltype(map_list(std::declval<FixedList<int, 4>>()
 static_assert(widens_each_element() == 247);
 static_assert(std::is_same_v<decltype(widen_list<8>(std::declval<FixedList<int, 4>>())), FixedList<int, 8>>);
 
+// fill_list gives the value of each position whose Option holds one, in the
+// order of the positions, with no Option, in a constant evaluation too.  The
+// first digit is the count.  The fixture neg_core_fixed_list_fill_without_option
+// shows the refusal of a function that gives no Option.
+[[nodiscard]] consteval int fills_each_position() noexcept {
+    FixedList<int, 5> const even = fill_list<5>([](Index<5> position) noexcept {
+        return position.raw() % 2 == 0 ? Option<int>::some(static_cast<int>(position.raw()) + 1) : Option<int>{none};
+    });
+    int digits = static_cast<int>(even.size());
+    for (int const value : even) {
+        digits = digits * 10 + value;
+    }
+    return digits;
+}
+static_assert(fills_each_position() == 3135);
+static_assert(
+    std::is_same_v<decltype(fill_list<3>([](Index<3>) noexcept { return Option<long>{none}; })), FixedList<long, 3>>);
+
 }  // namespace detail::list_checks
 
 }  // namespace foundation::core

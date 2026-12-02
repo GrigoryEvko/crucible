@@ -269,6 +269,7 @@ using ::foundation::core::dynamic_extent;
 using ::foundation::core::ends_with;
 using ::foundation::core::equal;
 using ::foundation::core::fill;
+using ::foundation::core::fill_list;
 using ::foundation::core::find;
 using ::foundation::core::find_if;
 using ::foundation::core::find_lower_bound_by_key;

@@ -7042,6 +7042,10 @@ foundation_neg_compile_test(neg_core_fixed_list_widen_to_smaller
 foundation_neg_compile_test(neg_core_fixed_list_widen_of_named_list
   "use of deleted function .*widen_list"
   "widen_list takes the list by move, as map_list does")
+# fill_list takes a function that gives an Option for each position.
+foundation_neg_compile_test(neg_core_fixed_list_fill_without_option
+  "use of deleted function .*fill_list"
+  "fill_list takes a function that gives an Option for each position of the list")
 foundation_neg_compile_test(neg_core_fixed_list_update_without_assignment
   "use of deleted function .void foundation::core::FixedList<T, N>::update\\(foundation::core::Index<Count>, Body&&\\) &"
   "update gives the body a copy of the element and assigns the copy back")
