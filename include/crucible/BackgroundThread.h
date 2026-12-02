@@ -1022,6 +1022,15 @@ public:
 
     // A job of run_on_publish_stage.  A job that gives a value gives one that
     // the door can build empty and then assign, such as an Option.
+    //
+    // The gate states no StoresNoBorrowOutside of the gates of a frame body.
+    // The reach walk and the closure check of the door hold the store routes
+    // of a job: a capture that reaches the thread or its view, and a write of
+    // a capture through a borrow that is not const of a type that is not
+    // Sendable.  The store walk of foundation/core/CaptureStore.h reads an
+    // owner or an arena, such as a BuiltRegion, a scratch arena or a log, as
+    // a holder of borrow slots, so it would refuse correct jobs that move or
+    // write such an object.
     template <typename Job>
     static constexpr bool is_publish_stage_job_v =
         std::is_nothrow_invocable_v<Job&, PublishStageView&, PublishStage const&>
@@ -2241,6 +2250,13 @@ public:
     using TraceBuild = ::fixy::Result<BuiltTrace, BuildRefusal>;
 
     // A body of with_trace_build_state.
+    //
+    // The gate states no StoresNoBorrowOutside of the gates of a frame body.
+    // TraceBuildState has no public part, so a stored borrow of the state names
+    // the state, and the reach walk of the door refuses it.  The store walk of
+    // foundation/core/CaptureStore.h reads an owner or an arena, such as a
+    // BuiltRegion, a scratch arena or a log, as a holder of borrow slots, so it
+    // would refuse correct bodies that write such an object.
     template <class Body>
     static constexpr bool is_trace_build_body_v =
         std::is_nothrow_invocable_v<Body&, TraceBuildState&> && ::foundation::linear::HoldsNoLinearValue<Body>;
