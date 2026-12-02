@@ -477,6 +477,11 @@
       "constructor": "(?<!~)\\bBumpArena\\("
     },
     {
+      "name": "neg_witness_core_checkedsegments_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bCheckedSegments\\("
+    },
+    {
       "name": "neg_witness_core_committedrangedoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bCommittedRangeDoor\\("
@@ -2790,6 +2795,10 @@
     },
     {
       "type": "foundation::core::GrainRange<foundation::core::GrainInputs::Run, 8, float, foundation::core::ViewMut<float, forge::brand>>",
+      "header": "foundation/core/Reduce.h"
+    },
+    {
+      "type": "foundation::core::CheckedSegments<float, foundation::core::ViewMut<float, forge::brand>>",
       "header": "foundation/core/Reduce.h"
     },
     {
