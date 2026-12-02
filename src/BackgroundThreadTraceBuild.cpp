@@ -109,7 +109,9 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
         }
         total_inputs += re.num_inputs;
         total_outputs += re.num_outputs;
-        total_scalars += ::fixy::min(uint32_t{re.num_scalar_args}, kScalarSlots);
+        // The raw count, as the fill reads it: the trust ladder holds it at
+        // most kScalarSlots for each entry of the record path.
+        total_scalars += re.num_scalar_args;
     }
     if (has_overflow) {
         return ::fixy::err(BuildRefusal::MetaLogOverflow);
@@ -319,10 +321,12 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
         te.is_mutable = flags.is_mutable();
         te.training_phase = flags.phase();
         te.torch_function = flags.is_torch_function();
-        // The scalar array is fixed at five entries, so a larger count
-        // means the recorder wrote past it or a stored count is corrupt.
-        // The check ends the process in each build, before a copy can
-        // read past the array.
+        // The trust ladder (entry_is_well_formed of crucible/ValidatedOp.h)
+        // holds the count at most the five slots of the scalar array for each
+        // entry of the record path.  Only a raw append to the ring
+        // (TraceRing::try_append) skips the ladder, and the check ends the
+        // process on that route in each build, before a copy can read past
+        // the array.
         CRUCIBLE_FATAL_INVARIANT(re.num_scalar_args <= kScalarSlots);
         const uint16_t n_scalars = re.num_scalar_args;
 
