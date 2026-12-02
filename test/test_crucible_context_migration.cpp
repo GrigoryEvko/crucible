@@ -255,6 +255,14 @@ void test_smaller_new_slot_takes_its_own_size() {
     for (const std::uint8_t byte : context.pool().bytes()) {
         CRUCIBLE_TEST_ASSERT(kTest, byte == 0x5A);
     }
+    // The scope after the switch holds the plan of the new region, so the
+    // output of the op of the shared prefix has the size of its new slot.
+    const auto has_new_window = [&fill_outputs](crucible::CompiledScope& scope) noexcept {
+        return scope.with_output_views<std::uint8_t>(fill_outputs).is_ok_and([](std::size_t const& count) noexcept {
+            return count == kSlotBytes;
+        });
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, context.with_compiled(has_new_window) == ::fixy::some(true));
     ::fixy::check::pass(kTest, "  test_smaller_new_slot_takes_its_own_size: PASSED\n");
 }
 

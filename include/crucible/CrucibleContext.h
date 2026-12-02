@@ -257,16 +257,16 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
             return false;
         const DagRef<MemoryPlan const> plan = region->plan.expect("the test above found the plan");
 
-        if (mode_ == ContextMode::COMPILED) stop_replay_();
+        if (plan_.is_some()) stop_replay_();
         table_->hold(guard_, source);
         take_region_();
-        bind_(*plan);
+        bind_(plan);
 
-        // The mode and the region of the guard move together.  Every
-        // compiled-mode method requires the first and reads the second, so
-        // publishing one without the other leaves a pair that no method can
-        // safely act on.
-        CRUCIBLE_POST(0, mode_ == ContextMode::COMPILED);
+        // The plan, which is the mode, and the region of the guard move
+        // together.  Every compiled-mode method requires the first and reads
+        // the second, so publishing one without the other leaves a pair that
+        // no method can safely act on.
+        CRUCIBLE_POST(0, ::fixy::same_target(plan_, ::fixy::some(plan)));
         CRUCIBLE_POST(0, ::fixy::same_target(region_, ::fixy::some(region)));
         return true;
     }
@@ -281,7 +281,7 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
         // The dual of the pair above: clearing the mode while leaving the
         // region behind would let the next region switch replay a prefix
         // against a region that is gone.
-        CRUCIBLE_POST(0, mode_ == ContextMode::RECORD);
+        CRUCIBLE_POST(0, plan_.is_none());
         CRUCIBLE_POST(0, region_.is_none() && !guard_.is_held());
     }
 
@@ -289,7 +289,7 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
     // a change of the numerics of the run, and counts the divergence as an
     // advance that gives DIVERGED does.
     void deactivate_on_divergence() {
-        CRUCIBLE_PRE(mode_ == ContextMode::COMPILED);
+        CRUCIBLE_PRE(plan_.is_some());
         diverged_count_.bump();
         deactivate();
     }
@@ -337,13 +337,13 @@ public:
     // O(1).
     // A const name of the context reads no address: only a mutable name, which the Vigil holds, reads one.
     [[nodiscard]] CRUCIBLE_HOT SlotAddress read_output_address(OutputPosition position) & {
-        if (mode_ != ContextMode::COMPILED) [[unlikely]]
+        if (plan_.is_none()) [[unlikely]]
             return ::fixy::err(AddressRefusal::NotReplaying);
         return output_ptr_(position);
     }
     // A const name of the context reads no address: only a mutable name, which the Vigil holds, reads one.
     [[nodiscard]] CRUCIBLE_HOT SlotAddress read_input_address(InputPosition position) & {
-        if (mode_ != ContextMode::COMPILED) [[unlikely]]
+        if (plan_.is_none()) [[unlikely]]
             return ::fixy::err(AddressRefusal::NotReplaying);
         return input_ptr_(position);
     }
@@ -360,7 +360,7 @@ public:
     // returns false.
     [[nodiscard]] bool switch_region(RegionCache const& cache, RegionCache::Slot slot, uint32_t div_pos)
         CRUCIBLE_NO_THREAD_SAFETY {
-        CRUCIBLE_PRE(mode_ == ContextMode::COMPILED);
+        CRUCIBLE_PRE(plan_.is_some());
         const DagRef<RegionNode const> alt =
             cache.region_of(*table_, slot).expect("the cache gives the slot of an entry that holds a lease");
         if (alt->plan.is_none()) [[unlikely]]
@@ -371,19 +371,15 @@ public:
             stop_replay_();
             cache.lend(*table_, slot, guard_);
             take_region_();
-            bind_(*new_plan);
+            bind_(new_plan);
             CRUCIBLE_POST(0, ::fixy::same_target(region_, ::fixy::some(alt)));
-            CRUCIBLE_POST(0, mode_ == ContextMode::COMPILED);
+            CRUCIBLE_POST(0, ::fixy::same_target(plan_, ::fixy::some(new_plan)));
             return true;
         }
 
-        // Armed in a release build. A compiled context replays a region that
-        // has a plan, and the migration reads the slots of the two plans. The
-        // path runs once per shape change, so an always-on check costs
-        // nothing worth counting.
-        CRUCIBLE_FATAL_INVARIANT(region_.is_some_and(
-            [](DagRef<RegionNode const> const& active) noexcept { return active->plan.is_some(); }));
-        const DagRef<RegionNode const> old_region = ConstRegionLink{region_}.expect("the check above found it");
+        // A compiled context replays a region, and the migration reads the
+        // slots of the plans of the two regions.
+        const DagRef<RegionNode const> old_region = ConstRegionLink{region_}.expect("a compiled context has a region");
 
         // The engine lets the old region go, and the init of the engine below
         // binds it to the new region.
@@ -399,8 +395,10 @@ public:
 
         // The migration read the old region last.  The guard takes the lease
         // of the new region first, and then ends the lease of the old one.
+        // The plan changes with the region.
         cache.lend(*table_, slot, guard_);
         take_region_();
+        plan_ = ::fixy::some(new_plan);
         engine_.init_(*table_, guard_, pool_);
 
         // Replay the prefix the two regions share, so the new region resumes
@@ -420,17 +418,19 @@ public:
         // the new one is the torn pair the activation contract guards
         // against.
         CRUCIBLE_POST(0, ::fixy::same_target(region_, ::fixy::some(alt)));
-        CRUCIBLE_POST(0, mode_ == ContextMode::COMPILED);
+        CRUCIBLE_POST(0, ::fixy::same_target(plan_, ::fixy::some(new_plan)));
         return true;
     }
 
-    [[nodiscard]] ContextMode mode() const { return mode_; }
-    [[nodiscard]] bool is_compiled() const { return mode_ == ContextMode::COMPILED; }
-    [[nodiscard]] bool is_recording() const { return mode_ == ContextMode::RECORD; }
+    // The context replays a region exactly when it holds the plan of that
+    // region, so the mode is the presence of the plan.
+    [[nodiscard]] ContextMode mode() const { return plan_.is_some() ? ContextMode::COMPILED : ContextMode::RECORD; }
+    [[nodiscard]] bool is_compiled() const { return plan_.is_some(); }
+    [[nodiscard]] bool is_recording() const { return plan_.is_none(); }
 
     [[nodiscard]] friend constexpr bool view_ok(CrucibleContext const& c,
                                                 std::type_identity<ctx_mode::Compiled>) noexcept {
-        return c.mode_ == ContextMode::COMPILED;
+        return c.plan_.is_some();
     }
 
     [[nodiscard]] uint64_t compiled_iterations() const { return compiled_iterations_.get(); }
@@ -503,10 +503,10 @@ private:
     // refusal gives its ExternalRefusal, and the pool keeps the slot as it
     // was.  The replay of an op binds its external slots through
     // bind_external_reads, which reads no plan.  Complexity: O(1).
-    [[nodiscard, gnu::cold]] ::fixy::Result<::fixy::Unit, ExternalRefusal> register_planned_external_(SlotId sid,
-                                                                                                      TensorData data) {
+    [[nodiscard, gnu::cold]] ::fixy::Result<::fixy::Unit, ExternalRefusal>
+    register_planned_external_(MemoryPlan const& plan, SlotId sid, TensorData data) {
         using Registered = ::fixy::Result<::fixy::Unit, ExternalRefusal>;
-        const ::fixy::View<const TensorSlot> plan_slots = active_plan_().slots.view();
+        const ::fixy::View<const TensorSlot> plan_slots = plan.slots.view();
         if (plan_slots.get(sid.raw()).is_none()) return ::fixy::err(ExternalRefusal::OutsidePlan);
         return external_slot_(plan_slots, sid)
             .match(
@@ -529,9 +529,9 @@ private:
     // so a listed id is always an external slot of the active plan.  Two
     // passes, one to count and one to fill, so the list takes one allocation.
     // Complexity: O(the inputs of the region).
-    [[gnu::cold]] void list_external_reads_(OpIndex resume_op) {
+    [[gnu::cold]] void list_external_reads_(MemoryPlan const& plan, OpIndex resume_op) {
         const RegionNode& region = active_region_node_();
-        const ::fixy::View<const TensorSlot> plan_slots = active_plan_().slots.view();
+        const ::fixy::View<const TensorSlot> plan_slots = plan.slots.view();
         const auto each_read = [&region, plan_slots](auto&& on_read) {
             for (uint32_t i = 0; i < region.num_ops(); i++) {
                 const TraceEntry& te = region.op_at(i);
@@ -621,20 +621,21 @@ private:
     // Complexity: O(entries of the list), and the cost of body.
     template <class Body>
     [[nodiscard]] ::fixy::Record<ExternalAnswer<Body>, ExternalBlocks>
-    with_external_blocks_(ExternalBlocks&& given, CompiledScope& scope, Body&& body) noexcept {
+    with_external_blocks_(MemoryPlan const& plan, ExternalBlocks&& given, CompiledScope& scope, Body&& body) noexcept {
         ExternalBlocks held{std::move(given)};
         [[maybe_unused]] auto const lend = pool_.lends_.lend();
-        ExternalAnswer<Body> answer = answer_scope_(register_windows_(held), ::fixy::as_const(held.windows).view(),
-                                                    scope, static_cast<Body&&>(body));
+        ExternalAnswer<Body> answer = answer_scope_(
+            register_windows_(plan, held), ::fixy::as_const(held.windows).view(), scope, static_cast<Body&&>(body));
         return {std::move(answer), std::move(held)};
     }
     template <class Body>
     [[nodiscard]] ::fixy::Record<ExternalAnswer<Body>, ::fixy::HeapArray<ForeignView>>
-    with_foreign_views_(::fixy::HeapArray<ForeignView>&& given, CompiledScope& scope, Body&& body) noexcept {
+    with_foreign_views_(MemoryPlan const& plan, ::fixy::HeapArray<ForeignView>&& given, CompiledScope& scope,
+                        Body&& body) noexcept {
         ::fixy::HeapArray<ForeignView> held{std::move(given)};
         [[maybe_unused]] auto const lend = pool_.lends_.lend();
         ExternalAnswer<Body> answer =
-            answer_scope_(register_foreign_(held.view()), held.view(), scope, static_cast<Body&&>(body));
+            answer_scope_(register_foreign_(plan, held.view()), held.view(), scope, static_cast<Body&&>(body));
         return {std::move(answer), std::move(held)};
     }
 
@@ -699,8 +700,8 @@ private:
     // O(outputs) for the windows, O(outputs^2) for the check of overlap, and
     // the cost of body.
     template <class T, class Body>
-    [[nodiscard]] auto with_output_views_(Body&& body) {
-        return output_windows_().and_then([this, &body](OutputWindows windows) noexcept {
+    [[nodiscard]] auto with_output_views_(MemoryPlan const& plan, Body&& body) {
+        return output_windows_(plan).and_then([this, &body](OutputWindows windows) noexcept {
             [[maybe_unused]] auto const lend = pool_.lends_.lend();
             auto [written, block] =
                 ::foundation::with_mut_windows<T>(std::move(pool_.pool_), windows, static_cast<Body&&>(body));
@@ -778,10 +779,11 @@ private:
     // or gives the refusal, and the pool then keeps the slot as it was (the scope
     // of external slots).  The slot id comes from the caller of the scope, so an
     // id outside the plan gives OutsidePlan.  Complexity: O(1).
-    [[nodiscard]] ::fixy::Result<::fixy::Unit, ViewRefusal> register_bytes_(SlotId sid, ::fixy::View<uint8_t> bytes,
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ViewRefusal> register_bytes_(MemoryPlan const& plan, SlotId sid,
+                                                                            ::fixy::View<uint8_t> bytes,
                                                                             ::fixy::ByteCount offset) noexcept {
         using Registered = ::fixy::Result<::fixy::Unit, ViewRefusal>;
-        return active_plan_().slots.view().get(sid.raw()).match(
+        return plan.slots.view().get(sid.raw()).match(
             [this, sid, bytes, offset](auto planned_slot) noexcept -> Registered {
                 const TensorSlot& slot = *planned_slot;
                 if (!slot.is_external) [[unlikely]]
@@ -822,16 +824,17 @@ private:
     // Registers each window of the blocks that the frame of with_external_blocks
     // holds.  A block goes out of the list for the lend of its bytes and back into
     // it, and its bytes stay where they are.  Complexity: O(windows).
-    [[nodiscard, gnu::noinline]] ::fixy::Option<ViewRefusal> register_windows_(ExternalBlocks& held) noexcept {
+    [[nodiscard, gnu::noinline]] ::fixy::Option<ViewRefusal> register_windows_(MemoryPlan const& plan,
+                                                                               ExternalBlocks& held) noexcept {
         return register_each_(
             ::fixy::as_const(held.windows).view(),
-            [this, &held](const ExternalWindow& window) noexcept -> ::fixy::Result<::fixy::Unit, ViewRefusal> {
+            [this, &plan, &held](const ExternalWindow& window) noexcept -> ::fixy::Result<::fixy::Unit, ViewRefusal> {
                 if (window.block.raw() >= held.blocks.size()) [[unlikely]]
                     return ::fixy::err(ViewRefusal::NoBlock);
                 ::foundation::AlignedBytes block =
                     held.blocks.exchange(window.block.raw(), ::foundation::AlignedBytes{});
                 const ::fixy::Result<::fixy::Unit, ViewRefusal> registered =
-                    register_bytes_(window.slot, block.view(), window.offset);
+                    register_bytes_(plan, window.slot, block.view(), window.offset);
                 static_cast<void>(held.blocks.exchange(window.block.raw(), std::move(block)));
                 return registered;
             });
@@ -839,9 +842,9 @@ private:
 
     // Registers each View of with_foreign_views.  Complexity: O(views.size()).
     [[nodiscard, gnu::noinline]] ::fixy::Option<ViewRefusal>
-    register_foreign_(::fixy::View<const ForeignView> views) noexcept {
-        return register_each_(views, [this](const ForeignView& given) noexcept {
-            return register_bytes_(given.slot, given.bytes, ::fixy::ByteCount{size_t{0}});
+    register_foreign_(MemoryPlan const& plan, ::fixy::View<const ForeignView> views) noexcept {
+        return register_each_(views, [this, &plan](const ForeignView& given) noexcept {
+            return register_bytes_(plan, given.slot, given.bytes, ::fixy::ByteCount{size_t{0}});
         });
     }
 
@@ -941,30 +944,25 @@ private:
     // so the region and the lease change together.  Complexity: two compares.
     void take_region_() noexcept { region_ = table_->region_of(guard_); }
 
-    // Stops the replay, and keeps the lease of the guard: the mode records,
-    // the list of the external reads drops, and the engine lets its region go,
-    // so a stale proof of the active mode ends the process.  Then the pool
-    // ends.  An activation and a switch call it before the guard takes its new
-    // lease, so the guard holds the old region until then.
+    // Stops the replay, and keeps the lease of the guard: the plan goes, so
+    // the mode records, the list of the external reads drops, and the engine
+    // lets its region go, so a stale proof of the active mode ends the
+    // process.  Then the pool ends.  An activation and a switch call it before
+    // the guard takes its new lease, so the guard holds the old region until
+    // then.
     void stop_replay_() {
-        mode_ = ContextMode::RECORD;
+        plan_ = ::fixy::none;
         drop_external_reads_();
         engine_.clear_();
         pool_.destroy();
     }
 
     // Binds the pool to the plan, and the engine to the region of the guard
-    // from its first op, and the context replays.
-    void bind_(const MemoryPlan& plan) CRUCIBLE_NO_THREAD_SAFETY {
-        pool_.init(allocation_, plan);
+    // from its first op.  The context holds the plan, so it replays.
+    void bind_(DagRef<MemoryPlan const> plan) CRUCIBLE_NO_THREAD_SAFETY {
+        pool_.init(allocation_, *plan);
         engine_.init_(*table_, guard_, pool_);
-        mode_ = ContextMode::COMPILED;
-    }
-
-    // The plan of the active region.  A compiled context has a region, and
-    // the region of an activation has a plan.
-    [[nodiscard]] const MemoryPlan& active_plan_() const {
-        return *active_region_node_().plan.expect("an active region has a memory plan");
+        plan_ = ::fixy::some(plan);
     }
 
     // True when the first byte of the bytes is aligned for an element of the
@@ -990,9 +988,9 @@ private:
         });
     }
 
-    // The window of each output of the matched op, from the slot of the
-    // plan of the active region: the offset of its first byte and its count
-    // of bytes.  An external slot holds bytes of its owner, and no window of
+    // The window of each output of the matched op, from the slot of plan,
+    // the plan of the active region that the scope holds: the offset of its
+    // first byte and its count of bytes.  An external slot holds bytes of its owner, and no window of
     // the pool, so it gives ExternalOutput.  The column of bytes of the pool
     // holds the same window for each pooled slot, because register_external, the
     // scopes of external slots and the list of the external reads refuse a
@@ -1000,11 +998,10 @@ private:
     // build: a pooled slot with another address or View ends the process, and
     // an input never reads other bytes than the output wrote.  Complexity:
     // O(outputs).
-    [[nodiscard]] ::fixy::Result<OutputWindows, OutputRefusal> output_windows_() const {
+    [[nodiscard]] ::fixy::Result<OutputWindows, OutputRefusal> output_windows_(MemoryPlan const& plan) const {
         using ::fixy::side_as;
         using Start = ::foundation::core::side::WindowStart;
         using Length = ::foundation::core::side::WindowLength;
-        const MemoryPlan& plan = active_plan_();
         OutputWindows windows{};
         for (const SlotId sid : engine_.current_entry().output_slot_ids()) {
             if (!sid.is_valid()) [[unlikely]]
@@ -1136,18 +1133,22 @@ private:
     }
 
     // The engine sits at offset zero, so its own hot cache line is this
-    // object's hot cache line, and the mode that each dispatch reads follows
-    // it on that line.  The count of iterations and the list of the external
-    // reads with its cursor share the next one, so the replay of an op that
-    // reads no external touches no other line of this object.  The pool
-    // follows, and its three columns share the third line with the region of
-    // the guard, which the windows of the outputs read.  The table and the
-    // lease of the guard are read only at a change of the region, and the
-    // count of divergences is cold.  The check file of this header pins the
-    // size.
+    // object's hot cache line, and the plan that each dispatch reads as the
+    // mode follows it on that line.  The count of iterations and the list of
+    // the external reads with its cursor share the next one, so the replay of
+    // an op that reads no external touches no other line of this object.  The
+    // pool follows, and its three columns share the third line with the region
+    // of the guard.  The table and the lease of the guard are read only at a
+    // change of the region, and the count of divergences is cold.  The check
+    // file of this header pins the size.
     ReplayEngine engine_;  // 56 bytes, offset 0
-    ContextMode mode_ = ContextMode::RECORD;  // offset 56
-    [[maybe_unused]] ::fixy::FixedArray<uint8_t, 7> pad_{};
+    // The plan of the region that the context replays, or none while it
+    // records: the context replays exactly when it holds a plan.  Only
+    // bind_ and switch_region set it, from the plan of the region of the
+    // lease of the guard, and stop_replay_ clears it, so the plan and the
+    // region change together.  with_compiled gives the plan to the scope as a
+    // Ref, so no door of the scope tests it.
+    ::fixy::Option<DagRef<MemoryPlan const>> plan_{};  // offset 56
     // The count of completed iterations only goes up, and it is never reset.
     // Its type starts it at zero and steps it by one, so no bump can wrap it
     // (the wide counter of fixy/Mutation.h).
@@ -1264,13 +1265,13 @@ public:
     // ExternalRefusal, and the pool keeps the slot as it was.  Complexity: O(1).
     [[nodiscard, gnu::cold]] ::fixy::Result<::fixy::Unit, ExternalRefusal> register_external(SlotId sid,
                                                                                              TensorData data) & {
-        return context_->register_planned_external_(sid, data);
+        return context_->register_planned_external_(*plan_, sid, data);
     }
 
     // Lists each read of an external slot by an op of the active region, from
     // the op resume_op (CrucibleContext::list_external_reads_).  Complexity:
     // O(the inputs of the region).
-    [[gnu::cold]] void list_external_reads(OpIndex resume_op) & { context_->list_external_reads_(resume_op); }
+    [[gnu::cold]] void list_external_reads(OpIndex resume_op) & { context_->list_external_reads_(*plan_, resume_op); }
 
     // Takes the cursor of bind_external_reads back to the first read, for the
     // first op of an iteration.
@@ -1308,7 +1309,7 @@ public:
     template <class T, class Body>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
     [[nodiscard]] auto with_output_views(Body&& body) & {
-        return context_->template with_output_views_<T>(static_cast<Body&&>(body));
+        return context_->template with_output_views_<T>(*plan_, static_cast<Body&&>(body));
     }
 
     // body gets the View of the column of addresses of the pool, for the time of
@@ -1327,14 +1328,14 @@ public:
         requires ExternalScopeBody<Body, CrucibleContext::key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
     [[nodiscard]] ::fixy::Record<ExternalAnswer<Body>, ExternalBlocks> with_external_blocks(ExternalBlocks&& given,
                                                                                             Body&& body) & noexcept {
-        return context_->with_external_blocks_(std::move(given), *this, static_cast<Body&&>(body));
+        return context_->with_external_blocks_(*plan_, std::move(given), *this, static_cast<Body&&>(body));
     }
     template <class Licence, class Body>
         requires ForeignViewLicence<Licence> && ExternalScopeBody<Body, CrucibleContext::key_brand>
               && ::foundation::core::ReachesNoErasedObject<Body>
     [[nodiscard]] ::fixy::Record<ExternalAnswer<Body>, ::fixy::HeapArray<ForeignView>>
     with_foreign_views(::fixy::HeapArray<ForeignView>&& given, Body&& body) & noexcept {
-        return context_->with_foreign_views_(std::move(given), *this, static_cast<Body&&>(body));
+        return context_->with_foreign_views_(*plan_, std::move(given), *this, static_cast<Body&&>(body));
     }
 
     // A body that reaches an erased object, a list that stays with the caller
@@ -1369,22 +1370,28 @@ public:
 private:
     friend struct CrucibleContext;
 
-    CompiledScope(CrucibleContext& context, CrucibleContext::CompiledView const& view) noexcept
-        : context_{::fixy::erase_brand(::fixy::to(context))}, view_{view} {}
+    CompiledScope(CrucibleContext& context, CrucibleContext::CompiledView const& view,
+                  DagRef<MemoryPlan const> plan) noexcept
+        : context_{::fixy::erase_brand(::fixy::to(context))}, view_{view}, plan_{plan} {}
 
     ::fixy::Ref<CrucibleContext> context_;
     // The proof that the context replays a region.  The scope ends before the
     // mode can change, so the proof is never stale.
     [[maybe_unused]] CrucibleContext::CompiledView view_;
+    // The plan of the region that the context replays.  The scope ends before
+    // the plan of the context can change, so each door of the scope reads the
+    // plan with no test.
+    DagRef<MemoryPlan const> plan_;
 };
 
 template <class Body>
     requires CompiledBody<Body, CrucibleContext::key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
 CRUCIBLE_INLINE CompiledAnswer<Body> CrucibleContext::with_compiled(Body&& body) & noexcept {
     using Answer = CompiledAnswer<Body>;
-    if (mode_ != ContextMode::COMPILED) [[unlikely]]
+    if (plan_.is_none()) [[unlikely]]
         return Answer{::fixy::none};
-    CompiledScope scope{*this, ::fixy::erase_brand(::fixy::mint_view<ctx_mode::Compiled>(*this))};
+    CompiledScope scope{*this, ::fixy::erase_brand(::fixy::mint_view<ctx_mode::Compiled>(*this)),
+                        ::fixy::Option<DagRef<MemoryPlan const>>{plan_}.expect("the test above found the plan")};
     if constexpr (std::is_void_v<std::invoke_result_t<Body&&, CompiledScope&>>) {
         static_cast<Body&&>(body)(scope);
         return Answer::some(::fixy::Unit{});
