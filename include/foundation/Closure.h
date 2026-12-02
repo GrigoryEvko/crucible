@@ -45,6 +45,10 @@
 //                  this body writes, such as a parallel loop over the shards
 //                  of a region.  Such a door takes the runs that its bodies
 //                  read as inputs of its own, in reads().
+//     read_runs    where such a door takes the runs that its bodies read:
+//                  InReads for reads() of the door, InRunArgument for the run
+//                  argument of a grain loop, which the range of each body
+//                  holds.  The text of a refusal names the place
 //
 // Rules (check_closure)
 //     1. A body that owns a linear value (is_linear_type of
@@ -130,6 +134,16 @@ enum class RunLoan : unsigned char {
     Exclusive = 1,
 };
 
+// The place where a door that lends exclusive runs takes the runs that its
+// bodies read, which the text of a refusal names.
+enum class ReadRuns : unsigned char {
+    // reads() of the door, such as mint_parallel_for.
+    InReads = 0,
+    // The run argument of the door, which the range of each body holds, such
+    // as for_each_grain_range.
+    InRunArgument = 1,
+};
+
 // The policy of a door (the policy of a door).
 struct DoorPolicy {
     Crossing crossing = Crossing::SameThread;
@@ -140,6 +154,7 @@ struct DoorPolicy {
     // hold at such a door.
     bool asks_transfer_facts = true;
     RunLoan lends_runs = RunLoan::None;
+    ReadRuns read_runs = ReadRuns::InReads;
 };
 
 // The reason of a refusal (the rules).
@@ -379,7 +394,11 @@ private:
                         "type with no unsynchronized part");
                 break;
             case Refusal::NotSendableBeside:
-                if (lends_exclusive_runs) {
+                if (lends_exclusive_runs && policy.read_runs == ReadRuns::InRunArgument) {
+                    append_("The value can refer to a run that a second body of this door writes while this body "
+                            "reads it, and its type is not SendableBeside.  Read the run of the door through the "
+                            "range of the body, or capture a value that refers only to an Atomic or a channel");
+                } else if (lends_exclusive_runs) {
                     append_("The value can refer to a run that a second body of this door writes while this body "
                             "reads it, and its type is not SendableBeside.  Give the run to the door in reads(), "
                             "which lends the body a View of it, or capture a value that refers only to an Atomic "
@@ -392,7 +411,12 @@ private:
                 }
                 break;
             case Refusal::NotSynchronized:
-                if (lends_exclusive_runs) {
+                if (lends_exclusive_runs && policy.read_runs == ReadRuns::InRunArgument) {
+                    append_("The object of this borrow can lie in a run that a second body of this door writes "
+                            "while this body reads it, also through a borrow to const.  Read the run of the door "
+                            "through the range of the body, capture a plain value by value, or use an Atomic or a "
+                            "channel");
+                } else if (lends_exclusive_runs) {
                     append_("The object of this borrow can lie in a run that a second body of this door writes "
                             "while this body reads it, also through a borrow to const.  Give the run to the door in "
                             "reads(), which lends the body a View of it, capture a plain value by value, or use an "
