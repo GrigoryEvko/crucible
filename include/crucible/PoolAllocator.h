@@ -57,6 +57,7 @@
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/effects/Effect.h>
@@ -77,13 +78,13 @@ struct Initialized {};
 using AddressColumn = ::fixy::View<const ::fixy::Option<::fixy::RunAddress>>;
 
 // The body of with_addresses: it takes the column with no throw, its result
-// holds no borrow, and it keeps no linear value and no borrow outside.
+// holds no borrow, and it passes the gates of a frame body (FrameGates of
+// foundation/core/DoorGates.h): no linear value, and no borrow outside.
 template <class Body>
-concept PoolColumnBody =
-    std::is_nothrow_invocable_v<Body&&, AddressColumn>
-    && (std::is_void_v<std::invoke_result_t<Body&&, AddressColumn>>
-        || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, AddressColumn>>)
-    && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>;
+concept PoolColumnBody = std::is_nothrow_invocable_v<Body&&, AddressColumn>
+                      && (std::is_void_v<std::invoke_result_t<Body&&, AddressColumn>>
+                          || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, AddressColumn>>)
+                      && ::foundation::core::FrameGates<Body>;
 
 struct CRUCIBLE_OWNER PoolAllocator {
     PoolAllocator() = default;

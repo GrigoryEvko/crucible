@@ -166,17 +166,16 @@ class CompiledScope;
 
 // The body of with_compiled (the compiled scope), for the brand of the key of a
 // context: it takes the scope with no throw, its result holds no borrow, it
-// reaches no key of the brand, and it keeps no linear value and no borrow
+// reaches no key of the brand, and it passes the gates of a frame body
+// (FrameGates of foundation/core/DoorGates.h): no linear value, and no borrow
 // outside.  The context holds its key as a member (the key of a context), so a
 // body that reaches no key of the brand reaches no context.  So no body changes
 // the mode of a context, opens a second scope, or keeps the scope past its call.
 template <class Body, class Brand>
-concept CompiledBody =
-    std::is_nothrow_invocable_v<Body&&, CompiledScope&>
-    && (std::is_void_v<std::invoke_result_t<Body&&, CompiledScope&>>
-        || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, CompiledScope&>>)
-    && ::foundation::core::ReachesNoLoanKey<Body, Brand> && ::foundation::linear::HoldsNoLinearValue<Body>
-    && ::foundation::core::StoresNoBorrowOutside<Body>;
+concept CompiledBody = std::is_nothrow_invocable_v<Body&&, CompiledScope&>
+                    && (std::is_void_v<std::invoke_result_t<Body&&, CompiledScope&>>
+                        || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, CompiledScope&>>)
+                    && ::foundation::core::ReachesNoLoanKey<Body, Brand> && ::foundation::core::FrameGates<Body>;
 
 // The result of a body of the scope: the result of body, or Unit for a body that
 // gives void.
