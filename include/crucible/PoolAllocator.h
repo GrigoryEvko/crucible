@@ -99,6 +99,15 @@ struct CRUCIBLE_OWNER PoolAllocator {
     // coalesced device access and wide vector loads require.
     static constexpr uint32_t ALIGNMENT = 256;
 
+    // The two alignments of the bytes of a pool: a huge page for a pool at
+    // least a huge page long, and ALIGNMENT for each other pool.  Each is a
+    // constant, so the mint checks the power of two at compile time.
+    static constexpr ::fixy::Alignment kHugePageAlignment =
+        ::fixy::mint_alignment(::fixy::ByteCount{crucible::warden::kHugePageBytes})
+            .expect("a huge page is a power of two");
+    static constexpr ::fixy::Alignment kBaseAlignment =
+        ::fixy::mint_alignment(::fixy::ByteCount{size_t{ALIGNMENT}}).expect("ALIGNMENT is a power of two");
+
     // Ceilings on what a plan may ask for. The slot count fits a 32-bit field,
     // but a pointer table for the whole range would be tens of gigabytes, and
     // a million slots covers a real model with room to spare. A plan past
@@ -144,14 +153,12 @@ struct CRUCIBLE_OWNER PoolAllocator {
             // A pool at least a huge page long is aligned to one so it can be
             // backed by huge pages. Anything smaller takes the base alignment.
             const bool is_huge = plan.pool_bytes >= crucible::warden::kHugePageBytes;
-            const uint64_t page_align = is_huge ? crucible::warden::kHugePageBytes : ALIGNMENT;
+            const ::fixy::Alignment page_alignment = is_huge ? kHugePageAlignment : kBaseAlignment;
             // Each byte of the pool reads zero until a slot writes it, in each
             // build, so a read before the first write of a slot gives the
             // same bytes on each run.  A large pool comes from fresh pages of
             // the kernel, so the mint writes no page outside ThreadSanitizer.
-            ::fixy::Layout const layout = ::fixy::mint_layout(::fixy::ByteCount{plan.pool_bytes},
-                                                              ::fixy::mint_alignment(::fixy::ByteCount{page_align})
-                                                                  .expect("the alignment of a pool is a power of two"))
+            ::fixy::Layout const layout = ::fixy::mint_layout(::fixy::ByteCount{plan.pool_bytes}, page_alignment)
                                               .expect("the pool of a plan of at most kMaxPoolBytes is a layout");
             pool_ = ::foundation::mint_aligned_bytes_zeroed(allocation, layout);
             // The region holds the bytes of the pool, and not the bytes that
