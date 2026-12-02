@@ -41,6 +41,7 @@
 #include <foundation/core/Grow.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/IndexOrder.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/KeyedMint.h>
 #include <foundation/core/LendCount.h>
@@ -286,6 +287,8 @@ using ::foundation::core::HeapBitSet;
 using ::foundation::core::Index;
 using ::foundation::core::index;
 using ::foundation::core::IndexCount;
+using ::foundation::core::IndexOrder;
+using ::foundation::core::IndexOrderInsert;
 using ::foundation::core::IndexRange;
 using ::foundation::core::is_window_of;
 using ::foundation::core::Keyed;

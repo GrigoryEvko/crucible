@@ -74,8 +74,10 @@ void StageCpuOrder::claim_into(StageCpuClaims& claims, ::foundation::core::View<
         cpu = -1;
     }
     std::size_t filled = 0;
-    for (std::uint16_t const cpu : order_) {
+    for (Position const position : order_) {
         if (filled == cpus.size()) break;
+        // A position of the mask is at most kMaxCore, a CPU id of 16 bits.
+        auto const cpu = static_cast<std::uint16_t>(position.raw());
         if (!claims.try_claim(cpu)) continue;
         for (auto const& slot : cpus.get(filled)) {
             *slot = static_cast<int>(cpu);

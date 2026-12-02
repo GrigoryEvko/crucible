@@ -323,6 +323,13 @@ template <std::size_t N, class T, std::size_t M>
     requires(M <= N) && DroppablePayload<T>
 [[nodiscard]] constexpr FixedList<T, N> widen_list(FixedList<T, M>&& list) noexcept;
 
+// The ordered set of the keys of N positions (foundation/core/IndexOrder.h).
+// FixedList names it as a friend, and a home row of utils/rule-table.txt
+// keeps its one definition in that header.
+template <std::size_t N>
+    requires IndexCount<N>
+class IndexOrder;
+
 template <class T, std::size_t N>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && std::is_nothrow_move_constructible_v<T>
 class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
@@ -358,6 +365,11 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     template <std::size_t Capacity, class Element, std::size_t Count>
         requires(Count <= Capacity) && DroppablePayload<Element>
     friend constexpr FixedList<Element, Capacity> widen_list(FixedList<Element, Count>&& list) noexcept;
+    // The ordered set starts a new key in the slot at the count of its list
+    // after its bit set proves the key new, so the list has room.
+    template <std::size_t Count>
+        requires IndexCount<Count>
+    friend class IndexOrder;
 
     // The View of the elements, which view() of the base gives.  A change of
     // the list ends what it borrows.  The count is at most N, and the first

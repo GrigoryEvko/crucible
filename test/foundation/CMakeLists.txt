@@ -5655,6 +5655,10 @@ foundation_neg_compile_test(neg_core_owner_state_mark_no_release
 # time, and the model of a FixedArray and a count agrees with each step.
 foundation_test(test_core_list)
 
+# An IndexOrder holds each key of N positions one time, in the order of its
+# first insert, and the count of its list is the count of its set bits.
+foundation_test(test_core_index_order)
+
 # The verdict of each door of an owner on the code of an element, by the std
 # traits and by MoveRunsCode, EndRunsCode and AssignRunsCode: each row is one
 # element shape, and it holds at compile time.

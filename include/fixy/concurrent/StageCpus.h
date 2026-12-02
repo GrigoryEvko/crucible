@@ -40,7 +40,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Index.h>
-#include <foundation/core/List.h>
+#include <foundation/core/IndexOrder.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 
@@ -101,13 +101,13 @@ public:
 
     // Puts the CPU at the end of the order, when the mask holds it and the
     // order does not.  A negative CPU id, or one past kMaxCore, is no
-    // candidate.
+    // candidate.  The order holds each position one time, so a CPU that it
+    // holds keeps its first place.
     void add(int cpu) noexcept {
-        if (!is_open(cpu)) return;
         for (Position const position : position_of_(cpu)) {
-            is_ordered_.set(position, true);
-            static_cast<void>(order_.append(static_cast<std::uint16_t>(position.raw()))
-                                  .expect("the order holds each CPU of the mask at most one time"));
+            if (allowed_.contains(static_cast<std::uint16_t>(position.raw()))) {
+                static_cast<void>(order_.insert(position));
+            }
         }
     }
 
@@ -145,14 +145,15 @@ private:
     // True when the mask holds the CPU and the order does not.
     [[nodiscard]] bool is_open(int cpu) const noexcept {
         for (Position const position : position_of_(cpu)) {
-            return allowed_.contains(static_cast<std::uint16_t>(position.raw())) && !is_ordered_.at(position);
+            return allowed_.contains(static_cast<std::uint16_t>(position.raw())) && !order_.contains(position);
         }
         return false;
     }
 
     AffinityMask allowed_{};
-    ::foundation::core::FixedArray<bool, AffinityMask::kBits> is_ordered_{};
-    ::foundation::core::FixedList<std::uint16_t, AffinityMask::kBits> order_{};
+    // The positions of the candidates, each one time, in the order of the
+    // candidates.
+    ::foundation::core::IndexOrder<AffinityMask::kBits> order_{};
 };
 
 }  // namespace detail

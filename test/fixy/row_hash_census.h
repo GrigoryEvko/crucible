@@ -1470,6 +1470,9 @@ inline constexpr StatedZero kZeros[] = {
      "an inline set of the indexes below a count: it holds bits and makes no claim about what the indexes name"},
     {^^::foundation::core::HeapBitSet,
      "a set of the ids of one domain on the heap: it holds bits and makes no claim about what the ids name"},
+    {^^::foundation::core::IndexOrder,
+     "an inline set of the indexes below a count in the order of their inserts: it holds bits and indexes and makes "
+     "no claim about what the indexes name"},
     {^^::foundation::core::BitCursor,
      "the position of a walk over the indexes of a bit set: it lives inside the loop, and it is never a value in a "
      "signature"},
