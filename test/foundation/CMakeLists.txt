@@ -6326,8 +6326,6 @@ foundation_neg_compile_test(neg_core_c_text_mint_from_pointer
 # index reads the element of the model, and a cursor never leaves its loop.
 foundation_test(test_core_branded)
 
-# The mint refuses a body whose result holds the brand and an explicit
-# template argument, and an index of one scope is no index of another.
 # The end of a View is the End of its loop, so a read of it does not compile.
 foundation_neg_compile_test(neg_core_view_end_read
   "no match for .operator\\*. .operand type is .foundation::core::ViewCursor<const int>::End"
@@ -6367,6 +6365,8 @@ foundation_neg_compile_test(neg_core_branded_range_end_read
 foundation_neg_compile_test(neg_core_branded_enumerate_end_read
   "no match for .operator\\*. .operand type is .const foundation::core::detail::.*BrandedEnumerateCursor<"
   "neg_core_branded_enumerate_end_read\\.cpp:15:")
+# The mint refuses a body whose result holds the brand and an explicit
+# template argument, and an index of one scope is no index of another.
 foundation_neg_compile_test(neg_core_branded_scope_gives_index
   "no matching function for call to .mint_branded_scope\\(foundation::core::View<const int, 4>, main\\(\\)::<lambda\\(auto:7\\)>\\)."
   "template argument deduction/substitution failed")
