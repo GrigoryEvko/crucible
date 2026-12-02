@@ -278,6 +278,91 @@ static_assert(!LentArmStoresNoBorrow<KeepsElementByReference<Option<View<int con
 static_assert(LentArmStoresNoBorrow<KeepsElementByReference<int>, Owner>
               && LentArmStoresNoBorrow<KeepsElementByValue<Option<View<int const>>>, Owner>);
 
+// move_to_back_if moves the element that its predicate takes behind each other
+// element, and the others keep their order.  It gives the moved element, and
+// no value when the predicate takes none, in a constant evaluation too.  Each
+// digit of the result is one element, in order.
+[[nodiscard]] consteval int move_to_back_keeps_the_order() noexcept {
+    FixedList<Owner, 4> list;
+    for (int value = 1; value <= 4; ++value) {
+        static_cast<void>(list.append(Owner{value}).expect("the list has room"));
+    }
+    int const moved = list.move_to_back_if([](Owner const& element) noexcept { return element.value == 2; })
+                          .expect("2 is in it")
+                          ->value;
+    bool const is_missed =
+        list.move_to_back_if([](Owner const& element) noexcept { return element.value == 9; }).is_none();
+    int digits = 0;
+    for (Owner const& element : list) {
+        digits = digits * 10 + element.value;
+    }
+    return is_missed ? digits * 10 + moved : -1;
+}
+static_assert(move_to_back_keeps_the_order() == 13422);
+
+// The door gives a Ref of a const element.  The fixture
+// neg_core_fixed_list_move_to_back_of_temporary shows the refusal of a
+// temporary list.
+static_assert(std::is_same_v<decltype(*std::declval<FixedList<int, 2>&>()
+                                           .move_to_back_if([](int const&) noexcept { return true; })
+                                           .expect("")),
+                             int const&>);
+
+// Each call gives the fresh brand of that call, as get() does, so the Refs of
+// two calls have two types.  The pack refuses an explicit argument, so no
+// caller names the brand.
+static_assert(!std::is_same_v<
+              decltype(std::declval<FixedList<int, 2>&>().move_to_back_if([](int const&) noexcept { return true; })),
+              decltype(std::declval<FixedList<int, 2>&>().move_to_back_if([](int const&) noexcept { return true; }))>);
+template <class List>
+concept TakesNamedBrand =
+    requires(List& list) { list.template move_to_back_if<int>([](int const&) noexcept { return true; }); };
+static_assert(!TakesNamedBrand<FixedList<int, 2>>);
+
+// map_list gives a list of the same capacity and count, with no Option, and
+// try_map_list gives a Result whose error is the first error of the function.
+enum class MapRefusal : std::uint8_t {
+    odd,
+};
+[[nodiscard]] consteval int maps_each_element() noexcept {
+    FixedList<int, 4> numbers;
+    for (int value = 1; value <= 3; ++value) {
+        static_cast<void>(numbers.append(value).expect("the list has room"));
+    }
+    FixedList<Owner, 4> const owners =
+        map_list(FixedList<int, 4>{numbers}, [](int value) noexcept { return Owner{value * 10}; });
+    int total = static_cast<int>(owners.size());
+    for (Owner const& owner : owners) {
+        total += owner.value;
+    }
+    auto const halves = try_map_list(FixedList<int, 4>{numbers}, [](int value) noexcept -> Result<int, MapRefusal> {
+        if (value % 2 != 0) return err(MapRefusal::odd);
+        return value / 2;
+    });
+    bool const is_refused = halves.err().is_some();
+    FixedList<int, 4> evens;
+    static_cast<void>(evens.append(2).expect("the list has room"));
+    static_cast<void>(evens.append(4).expect("the list has room"));
+    auto halved = try_map_list(std::move(evens), [](int value) noexcept -> Result<int, MapRefusal> {
+        if (value % 2 != 0) return err(MapRefusal::odd);
+        return value / 2;
+    });
+    total += std::move(halved).match(
+        [](FixedList<int, 4> list) noexcept {
+            int sum = 0;
+            for (int const half : list) {
+                sum += half * 1000;
+            }
+            return sum;
+        },
+        [](MapRefusal) noexcept { return -1000000; });
+    return is_refused ? total : -1;
+}
+static_assert(maps_each_element() == 3 + 10 + 20 + 30 + 1000 + 2000);
+static_assert(std::is_same_v<decltype(map_list(std::declval<FixedList<int, 4>>(),
+                                               [](int value) noexcept { return static_cast<long>(value); })),
+                             FixedList<long, 4>>);
+
 }  // namespace detail::list_checks
 
 }  // namespace foundation::core

@@ -737,6 +737,140 @@ void test_iteration_verbs_of_a_list() {
     CRUCIBLE_TEST_ASSERT(kTest, list.chunks<2>().rest().size() == 1);
 }
 
+// The digits of the elements of a list, in order, as one number.
+[[nodiscard]] int digits_of(FixedList<int, 6> const& list) noexcept {
+    int digits = 0;
+    for (int const element : list) {
+        digits = digits * 10 + element;
+    }
+    return digits;
+}
+
+// move_to_back_if moves the first element that the predicate takes behind
+// each other element, and the other elements keep their order.  It gives the
+// moved element in its new place, and no value when the predicate takes no
+// element, for an empty list too.  The first match moves, and a later equal
+// element stays.
+void test_move_to_back_if() {
+    FixedList<int, 6> list;
+    FixedArray<int, 5> const values{4, 7, 9, 7, 1};
+    for (int const value : values) {
+        static_cast<void>(list.append(value).expect("the list has room"));
+    }
+    auto const is_seven = [](int const& element) noexcept { return element == 7; };
+    int const moved = list.move_to_back_if(is_seven).match([](auto element) noexcept { return *element; },
+                                                           [] noexcept { return -1; });
+    CRUCIBLE_TEST_ASSERT(kTest, moved == 7 && digits_of(list) == 49717);
+    int const again = list.move_to_back_if(is_seven).match([](auto element) noexcept { return *element; },
+                                                           [] noexcept { return -1; });
+    CRUCIBLE_TEST_ASSERT(kTest, again == 7 && digits_of(list) == 49177);
+    auto const is_four = [](int const& element) noexcept { return element == 4; };
+    CRUCIBLE_TEST_ASSERT(kTest, list.move_to_back_if(is_four).is_some() && digits_of(list) == 91774);
+    auto const is_last = [](int const& element) noexcept { return element == 4; };
+    CRUCIBLE_TEST_ASSERT(kTest, list.move_to_back_if(is_last).is_some() && digits_of(list) == 91774);
+    auto const is_eight = [](int const& element) noexcept { return element == 8; };
+    CRUCIBLE_TEST_ASSERT(kTest, list.move_to_back_if(is_eight).is_none() && digits_of(list) == 91774);
+    FixedList<int, 6> empty;
+    CRUCIBLE_TEST_ASSERT(kTest, empty.move_to_back_if(is_eight).is_none() && empty.size() == 0);
+}
+
+// move_to_back_if moves an element with a user-provided move and end: each
+// element ends one time, and no element ends at the move.
+void test_move_to_back_ends_each_element_once() {
+    int ends = 0;
+    {
+        auto const counter = ::foundation::core::to(ends);
+        using Element = Counted<decltype(counter)>;
+        FixedList<Element, 4> list;
+        for (int turn = 0; turn < 3; ++turn) {
+            static_cast<void>(list.append(Element{counter}).expect("the list has room"));
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, ends == 0);
+        bool const is_moved = list.move_to_back_if([](Element const&) noexcept { return true; }).is_some();
+        CRUCIBLE_TEST_ASSERT(kTest, is_moved && ends == 0 && list.size() == 3);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, ends == 3);
+}
+
+// A predicate that changes the list through a different name ends the
+// process, because the scan reads slots of the count that it read first.
+void test_a_predicate_that_changes_the_list_ends_the_process() {
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            FixedList<int, 4> list;
+            static_cast<void>(list.append(1).expect("the list has room"));
+            static_cast<void>(list.append(2).expect("the list has room"));
+            auto const alias = ::foundation::core::to(list);
+            static_cast<void>(list.move_to_back_if([alias](int const&) noexcept {
+                static_cast<void>((*alias).take_last());
+                return false;
+            }));
+        },
+        ::foundation::core::TextView{
+            "foundation: fatal: the predicate of move_to_back_if changed the FixedList that the door scans"});
+}
+
+// map_list gives a list of the same count, each element through the function,
+// in order.  The list moves into the door, and each of its elements ends one
+// time.  try_map_list gives the mapped list, or the first error of the
+// function, and each element of the list ends one time also after an error.
+enum class MapRefusal : std::uint8_t {
+    odd,
+};
+
+void test_map_list_and_try_map_list() {
+    FixedList<int, 6> numbers;
+    for (int value = 1; value <= 4; ++value) {
+        static_cast<void>(numbers.append(value).expect("the list has room"));
+    }
+    FixedList<std::uint64_t, 6> const squares = ::fixy::map_list(FixedList<int, 6>{numbers}, [](int value) noexcept {
+        return static_cast<std::uint64_t>(value) * static_cast<std::uint64_t>(value);
+    });
+    std::uint64_t total = 0;
+    for (std::uint64_t const square : squares) {
+        total = total * 100 + square;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, squares.size() == 4 && total == 1040916);
+    auto const halve = [](int value) noexcept -> ::fixy::Result<int, MapRefusal> {
+        if (value % 2 != 0) return ::fixy::err(MapRefusal::odd);
+        return value / 2;
+    };
+    bool const is_refused = ::fixy::try_map_list(FixedList<int, 6>{numbers}, halve)
+                                .match([](FixedList<int, 6>) noexcept { return false; },
+                                       [](MapRefusal refusal) noexcept { return refusal == MapRefusal::odd; });
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused);
+    FixedList<int, 6> evens;
+    static_cast<void>(evens.append(4).expect("the list has room"));
+    static_cast<void>(evens.append(8).expect("the list has room"));
+    int const halves = ::fixy::try_map_list(std::move(evens), halve)
+                           .match([](FixedList<int, 6> list) noexcept { return digits_of(list); },
+                                  [](MapRefusal) noexcept { return -1; });
+    CRUCIBLE_TEST_ASSERT(kTest, halves == 24);
+
+    int ends = 0;
+    {
+        auto const counter = ::foundation::core::to(ends);
+        using Element = Counted<decltype(counter)>;
+        FixedList<Element, 4> list;
+        for (int turn = 0; turn < 3; ++turn) {
+            static_cast<void>(list.append(Element{counter}).expect("the list has room"));
+        }
+        FixedList<int, 4> const ones = ::fixy::map_list(std::move(list), [](Element) noexcept { return 1; });
+        CRUCIBLE_TEST_ASSERT(kTest, ones.size() == 3 && ends == 3);
+        FixedList<Element, 4> second;
+        for (int turn = 0; turn < 3; ++turn) {
+            static_cast<void>(second.append(Element{counter}).expect("the list has room"));
+        }
+        bool const is_stopped =
+            ::fixy::try_map_list(std::move(second), [](Element) noexcept -> ::fixy::Result<int, MapRefusal> {
+                return ::fixy::err(MapRefusal::odd);
+            }).is_err();
+        CRUCIBLE_TEST_ASSERT(kTest, is_stopped && ends == 6);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, ends == 6);
+}
+
 // A list of the first count numbers from 1, for a constant evaluation.
 constexpr FixedList<int, 4> list_of(int count) noexcept {
     FixedList<int, 4> list;
@@ -793,6 +927,10 @@ int main() {
     test_a_body_of_update_that_ends_the_element_ends_the_process();
     test_an_index_past_the_count_ends_the_process();
     test_iteration_verbs_of_a_list();
+    test_move_to_back_if();
+    test_move_to_back_ends_each_element_once();
+    test_a_predicate_that_changes_the_list_ends_the_process();
+    test_map_list_and_try_map_list();
     test_view_of_a_static_list_is_constant();
     ::fixy::check::pass(kTest, "test_core_list: all tests passed\n");
     return 0;

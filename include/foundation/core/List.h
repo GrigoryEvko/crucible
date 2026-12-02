@@ -31,9 +31,20 @@
 //                       value at or past size()
 //   take_last()         moves the last element out as an Option<T>, or gives
 //                       no value for an empty list: one compare
+//   move_to_back_if(accepts)
+//                       moves the first element that accepts takes to the back
+//                       of the list, and gives it as an Option of a Ref of a
+//                       const element, or no value when accepts takes none:
+//                       one scan, as for the order of use of a cache
 //   std::move(list).drain(body)
 //                       gives each element to body by value, in order, and ends
 //                       the list
+//   map_list(std::move(list), fn)
+//                       each element through fn, in order, into a new list of
+//                       the same capacity, with no Option: the count of the
+//                       result is the count of the list.  try_map_list takes a
+//                       fn that gives a Result, and the first error of fn is
+//                       its result
 //   std::move(list).expect_empty(why)
 //                       ends an empty list, and ends the process with why
 //                       when the list still holds an element.  A list of a
@@ -132,12 +143,14 @@ template <class T, std::size_t N>
 class FixedList;
 
 // The door of a FixedList to the raw constructors of a View (the doors of the
-// owners above this header in foundation/core/Region.h).  The invariant: a list
-// starts the element of a slot at an append and ends it at a take or at its
-// end, so its first count slots hold live elements and no other slot does.
-// So the View of the first count slots holds live elements only.  FixedList is
-// the one friend, and a home owner row of utils/rule-table.txt keeps this
-// definition in this header.
+// owners above this header in foundation/core/Region.h), and to the lend of a
+// Ref of the Region family (RegionRefDoor of the same header).  The invariant:
+// a list starts the element of a slot at an append and ends it at a take or at
+// its end, so its first count slots hold live elements and no other slot does.
+// So the View of the first count slots holds live elements only, and a door of
+// the list lends an element of such a slot with the fresh brand of its public
+// call.  FixedList is the one friend, and a home owner row of
+// utils/rule-table.txt keeps this definition in this header.
 class FixedListSlotsDoor final : ::foundation::NoObject<FixedListSlotsDoor> {
     template <class T, std::size_t N>
         requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && std::is_nothrow_move_constructible_v<T>
@@ -147,6 +160,12 @@ class FixedListSlotsDoor final : ::foundation::NoObject<FixedListSlotsDoor> {
     template <class T>
     [[nodiscard]] static constexpr View<T> live_slots_(T* first, std::size_t count) noexcept {
         return View<T>{first, count};
+    }
+
+    // A live element of a list, as a Ref of the brand.
+    template <::foundation::brand::IsBrand Brand, RefTarget T>
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, Brand> lend_(T& object) noexcept {
+        return RegionRefDoor::lend_<Brand>(object);
     }
 };
 
@@ -244,7 +263,54 @@ struct ListIndexOutside final {
     fatal("the code of an element changed a FixedList while a door of the list moved or ended its elements");
 }
 
+// The fatal exit of a scan of move_to_back_if whose predicate changed the
+// count of the list through a different name.
+[[noreturn]] CRUCIBLE_COLD inline void report_list_changed_by_predicate_() noexcept {
+    fatal("the predicate of move_to_back_if changed the FixedList that the door scans: read the element, and change "
+          "the list after the door");
+}
+
+// The element that a function of a list map gives for an element of T.
+template <class Fn, class T>
+using mapped_element_t = std::invoke_result_t<Fn const&, T&&>;
+
 }  // namespace detail
+
+// A function of map_list: it takes an element by value with no throw, and it
+// gives a value that a FixedList holds.  It holds no linear value by value,
+// because the door ends it with no consume, and it stores no borrow outside
+// the call.
+template <class Fn, class T>
+concept ListMapFunction =
+    std::is_nothrow_invocable_v<Fn const&, T&&> && !std::is_reference_v<detail::mapped_element_t<Fn, T>>
+    && OwnedElement<detail::mapped_element_t<Fn, T>>
+    && std::is_nothrow_move_constructible_v<detail::mapped_element_t<Fn, T>>
+    && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
+
+// A function of try_map_list: as a function of map_list, but it gives a
+// Result of such a value and of an error.  The error is a small value that
+// copies as its bytes, such as a scoped enum, so the door keeps the first one
+// and gives it.
+template <class Fn, class T>
+concept ListTryMapFunction =
+    std::is_nothrow_invocable_v<Fn const&, T&&> && detail::IsResult<detail::mapped_element_t<Fn, T>>
+    && OwnedElement<detail::result_value_t<detail::mapped_element_t<Fn, T>>>
+    && std::is_nothrow_move_constructible_v<detail::result_value_t<detail::mapped_element_t<Fn, T>>>
+    && std::is_trivially_copyable_v<detail::result_error_t<detail::mapped_element_t<Fn, T>>>
+    && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
+
+// The list maps (the definitions below).  FixedList names them as friends,
+// so these declarations stand before the list.
+template <class T, std::size_t N, ListMapFunction<T> Fn>
+    requires DroppablePayload<T>
+[[nodiscard]] constexpr FixedList<detail::mapped_element_t<Fn, T>, N> map_list(FixedList<T, N>&& list,
+                                                                               Fn const& fn) noexcept;
+
+template <class T, std::size_t N, ListTryMapFunction<T> Fn>
+    requires DroppablePayload<T>
+[[nodiscard]] constexpr Result<FixedList<detail::result_value_t<detail::mapped_element_t<Fn, T>>, N>,
+                               detail::result_error_t<detail::mapped_element_t<Fn, T>>>
+try_map_list(FixedList<T, N>&& list, Fn const& fn) noexcept;
 
 template <class T, std::size_t N>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && std::is_nothrow_move_constructible_v<T>
@@ -265,6 +331,18 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     // of windows and chunks.  The empty base stands first.
     using Reads = RunReadVerbs<FixedList, T, dynamic_extent, N, ReadVerbSet::all_verbs>;
     friend Reads;
+
+    // The list maps start each element of the list that they give in its
+    // slot, and they read the elements of the list that they take.
+    template <class Source, std::size_t Count, ListMapFunction<Source> Fn>
+        requires DroppablePayload<Source>
+    friend constexpr FixedList<detail::mapped_element_t<Fn, Source>, Count> map_list(FixedList<Source, Count>&& list,
+                                                                                     Fn const& fn) noexcept;
+    template <class Source, std::size_t Count, ListTryMapFunction<Source> Fn>
+        requires DroppablePayload<Source>
+    friend constexpr Result<FixedList<detail::result_value_t<detail::mapped_element_t<Fn, Source>>, Count>,
+                            detail::result_error_t<detail::mapped_element_t<Fn, Source>>>
+    try_map_list(FixedList<Source, Count>&& list, Fn const& fn) noexcept;
 
     // The View of the elements, which view() of the base gives.  A change of
     // the list ends what it borrows.  The count is at most N, and the first
@@ -738,6 +816,46 @@ public:
         }
     }
 
+    // Moves the first element that accepts takes to the back of the list,
+    // after each other element, and gives the element in its new place, or no
+    // value when accepts takes no element.  Each element after it moves one
+    // place down, so the other elements keep their order, as in a list of the
+    // order of use.  The result is an Option of a Ref of a const element with
+    // the fresh brand of the call, as get() gives.  The moved element is the
+    // last live one, so the door lends it through the door of the list, and it
+    // tests no Option of its own.  The pack refuses each explicit argument, so
+    // no caller names the brand.  accepts is code of the caller, which can
+    // reach the list through a different name, so the door compares the count
+    // after each call, as a value door does.  Complexity: O(size()) calls of
+    // accepts, and O(size()) moves.
+    template <class... Refused, class Accepts, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
+        requires(sizeof...(Refused) == 0) && std::is_nothrow_invocable_r_v<bool, Accepts const&, T const&>
+             && ::foundation::linear::HoldsNoLinearValue<Accepts> && StoresNoBorrowOutside<Accepts>
+    [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
+    move_to_back_if(Accepts const& accepts) & noexcept {
+        std::size_t const count = size();
+        for (std::size_t position = 0; position != count; ++position) {
+            bool const is_accepted = accepts(static_cast<T const&>(*slots_.slot(position)));
+            if (count_ != count) [[unlikely]] {
+                detail::report_list_changed_by_predicate_();
+            }
+            if (is_accepted) {
+                T held(static_cast<T&&>(*slots_.slot(position)));
+                require_count_<runs_move_code_>(count);
+                close_slot_(position);
+                start_slot_(count - 1, static_cast<T&&>(held));
+                require_count_<runs_move_code_>(count - 1);
+                ++count_;
+                T const& moved = *slots_.slot(count - 1);
+                return Option<Ref<T const, Fresh>>::some(FixedListSlotsDoor::lend_<Fresh>(moved));
+            }
+        }
+        return none;
+    }
+    template <class Accepts>
+    void move_to_back_if(Accepts const& accepts) && =
+        delete("a Ref into a temporary FixedList dangles at the end of the full expression: name the list first");
+
     // Gives each element to body by value, from the first to the last, and ends
     // the list.  The list moves into the frame of the door, so no other name
     // has an element while body runs.  Only an element that a holder can drop
@@ -822,5 +940,66 @@ public:
         return ::foundation::core::order(left.view(), right.view());
     }
 };
+
+// Each element of list through fn, in order, into a new list of the same
+// capacity.  The list moves into the door, as for drain, so fn reaches no
+// element of it through a different name, and the door ends the list.  Each
+// element gives one element of the result, so the count of the result is the
+// count of list, at most N, and the door gives the list with no Option and no
+// check.  Complexity: O(list.size()) calls of fn and moves.
+template <class T, std::size_t N, ListMapFunction<T> Fn>
+    requires DroppablePayload<T>
+constexpr FixedList<detail::mapped_element_t<Fn, T>, N> map_list(FixedList<T, N>&& list, Fn const& fn) noexcept {
+    using Mapped = detail::mapped_element_t<Fn, T>;
+    FixedList<Mapped, N> mapped{};
+    static_cast<FixedList<T, N>&&>(list).drain([&mapped, &fn](T element) noexcept {
+        mapped.start_slot_(mapped.size(), fn(static_cast<T&&>(element)));
+        ++mapped.count_;
+    });
+    return mapped;
+}
+
+// Each element of list through fn, in order, into a new list of the same
+// capacity, as map_list, when fn gives a Result.  The first error ends the
+// map and is the result, and the door ends the elements of list that fn did
+// not take.  Complexity: O(list.size()) calls of fn and moves.
+template <class T, std::size_t N, ListTryMapFunction<T> Fn>
+    requires DroppablePayload<T>
+constexpr Result<FixedList<detail::result_value_t<detail::mapped_element_t<Fn, T>>, N>,
+                 detail::result_error_t<detail::mapped_element_t<Fn, T>>>
+try_map_list(FixedList<T, N>&& list, Fn const& fn) noexcept {
+    using Mapped = detail::result_value_t<detail::mapped_element_t<Fn, T>>;
+    using Error = detail::result_error_t<detail::mapped_element_t<Fn, T>>;
+    FixedList<Mapped, N> mapped{};
+    Option<Error> refusal{};
+    // drain gives each element, and after the first error the element ends
+    // with no call of fn.
+    static_cast<FixedList<T, N>&&>(list).drain([&mapped, &refusal, &fn](T element) noexcept {
+        if (refusal.is_some()) return;
+        fn(static_cast<T&&>(element))
+            .match(
+                [&mapped](Mapped value) noexcept {
+                    mapped.start_slot_(mapped.size(), static_cast<Mapped&&>(value));
+                    ++mapped.count_;
+                },
+                [&refusal](Error error) noexcept { refusal.fill(error); });
+    });
+    for (Error const& error : refusal) {
+        return err(error);
+    }
+    return static_cast<FixedList<Mapped, N>&&>(mapped);
+}
+
+// A named list binds to these overloads, so the refusal gives its reason.
+template <class T, std::size_t N, ListMapFunction<T> Fn>
+    requires DroppablePayload<T>
+void map_list(FixedList<T, N> const& list, Fn const& fn) =
+    delete("map_list takes the list by move, so fn reaches no element of it through a different name: give "
+           "std::move(list), or a copy of the list");
+template <class T, std::size_t N, ListTryMapFunction<T> Fn>
+    requires DroppablePayload<T>
+void try_map_list(FixedList<T, N> const& list, Fn const& fn) =
+    delete("try_map_list takes the list by move, so fn reaches no element of it through a different name: give "
+           "std::move(list), or a copy of the list");
 
 }  // namespace foundation::core

@@ -1189,6 +1189,11 @@ concept IsResult = ::foundation::reflect::IsInstanceOf<T, ^^Result>;
 template <IsResult T>
 using result_value_t = [:std::meta::template_arguments_of(std::meta::dealias(std::meta::remove_cvref(^^T)))[0]:];
 
+// The error type of a Result, from the reflection of its second template
+// argument.  try_map_list of foundation/core/List.h gives a Result of it.
+template <IsResult T>
+using result_error_t = [:std::meta::template_arguments_of(std::meta::dealias(std::meta::remove_cvref(^^T)))[1]:];
+
 template <bool IsPlain, class... Ts>
 class SumSlotOf;
 

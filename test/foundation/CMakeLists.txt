@@ -7014,6 +7014,22 @@ foundation_neg_compile_test(neg_core_fixed_list_update_move_only
 foundation_neg_compile_test(neg_core_fixed_list_drain_keeps_an_element
   "use of deleted function .void foundation::core::FixedList<T, N>::drain\\(Body&&\\) &&"
   "a body of a frame door stores no borrow outside the frame")
+# move_to_back_if gives a Ref of a const element into the list: a temporary
+# list is refused, and a write through the Ref does not compile.
+foundation_neg_compile_test(neg_core_fixed_list_move_to_back_of_temporary
+  "use of deleted function .*move_to_back_if"
+  "a Ref into a temporary FixedList dangles at the end of the full expression")
+foundation_neg_compile_test(neg_core_fixed_list_move_to_back_writes
+  "assignment of read-only location"
+  "neg_core_fixed_list_move_to_back_writes\\.cpp:11:")
+# map_list takes the list by move, and try_map_list takes a function that
+# gives a Result.
+foundation_neg_compile_test(neg_core_fixed_list_map_of_named_list
+  "use of deleted function .*map_list"
+  "map_list takes the list by move, so fn reaches no element of it through a different name")
+foundation_neg_compile_test(neg_core_fixed_list_try_map_without_result
+  "no matching function for call to .try_map_list"
+  "neg_core_fixed_list_try_map_without_result\\.cpp:10:")
 foundation_neg_compile_test(neg_core_fixed_list_update_without_assignment
   "use of deleted function .void foundation::core::FixedList<T, N>::update\\(foundation::core::Index<Count>, Body&&\\) &"
   "update gives the body a copy of the element and assigns the copy back")

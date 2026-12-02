@@ -1216,21 +1216,10 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // The hit moves to the end, so it becomes the last entry and the other
     // entries keep their order of use.  No two entries share a hash.
     // Complexity: linear in the count of entries.
-    size_t position = 0;
-    for (const CachedObjectBytes& entry : resident_cache_) {
-        if (entry.hash == hash) break;
-        ++position;
-    }
-    for (::fixy::Index<MAX_RESIDENT_CACHE_ENTRIES> const index :
-         ::fixy::Index<MAX_RESIDENT_CACHE_ENTRIES>::check(position)) {
-        ::fixy::Option<CachedObjectBytes> hit = resident_cache_.remove(index);
-        if (hit.is_none()) break;
-        const ::fixy::Index<MAX_RESIDENT_CACHE_ENTRIES> last =
-            resident_cache_.append(std::move(hit).expect("the test above found the entry"))
-                .expect("the remove above left room for the entry");
-        return resident_cache_.get(last.raw()).expect("the append above put the entry there")->bytes.view();
-    }
-    return {};
+    const auto hit =
+        resident_cache_.move_to_back_if([hash](const CachedObjectBytes& entry) noexcept { return entry.hash == hash; });
+    return hit.match([](const auto& entry) noexcept { return entry->bytes.view(); },
+                     [] noexcept { return ::fixy::View<const std::byte>{}; });
 }
 
 [[gnu::cold]] void Cipher::remember_cached_bytes(ContentHash hash, ::fixy::View<const std::byte> bytes) const {
@@ -1243,14 +1232,20 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
 
     // The loop leaves at most MAX_RESIDENT_CACHE_ENTRIES - 1 entries, so
     // the append below stays in the capacity of the cache.  Each pass takes
-    // the first entry, which is the least recent one.  Complexity: linear in
-    // the count of entries for each pass.
-    while (resident_cache_.size() != 0
+    // the first entry, which is the least recent one, and the loop stops at
+    // an empty cache.  Complexity: linear in the count of entries for each
+    // pass.
+    bool is_evicted = true;
+    while (is_evicted
            && (resident_cache_.size() >= MAX_RESIDENT_CACHE_ENTRIES
                || resident_cache_bytes_ + bytes.size() > MAX_RESIDENT_CACHE_BYTES)) {
-        const CachedObjectBytes evicted =
-            resident_cache_.remove(::fixy::index<0>()).expect("the loop runs on a cache with an entry");
-        resident_cache_bytes_ -= evicted.bytes.size();
+        is_evicted = resident_cache_.remove(::fixy::index<0>())
+                         .match(
+                             [this](CachedObjectBytes evicted) noexcept {
+                                 resident_cache_bytes_ -= evicted.bytes.size();
+                                 return true;
+                             },
+                             [] noexcept { return false; });
     }
 
     resident_cache_bytes_ += bytes.size();

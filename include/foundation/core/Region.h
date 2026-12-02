@@ -426,17 +426,19 @@ take_next(ViewCursor<Element>& cursor) noexcept;
 // above foundation/core/Ref.h).  Its members are private.  The invariant: a
 // run of the family holds count live elements from its first element, and
 // each brand is the fresh brand of a public call of get(), first(), last(),
-// enumerate() or take_next(), or the brand of the frame of a ViewMut.
-// element_at_ is the body of each get of a run and of first() and last() of a
-// View, and it compares the position with the count first.  take_next()
-// lends the element at a cursor after the end test of the cursor.
+// enumerate(), take_next() or move_to_back_if(), or the brand of the frame of
+// a ViewMut.  element_at_ is the body of each get of a run and of first() and
+// last() of a View, and it compares the position with the count first.
+// take_next() lends the element at a cursor after the end test of the cursor.
 // enumerate_stage_ builds the root stage of enumerate() over a whole View,
 // with the brand of the call of the verb.  View, ViewMut, take_next(), and the
 // stage and the cursor of enumerate() are its friends.  The door of Array.h reaches
 // element_at_ and enumerate_stage_ for the read verbs of the owners of the
 // base RunReadVerbs.  The door of SegmentList.h reaches lend_ for an element whose
-// position the list compared with its count.  A home owner row of
-// utils/rule-table.txt keeps this definition in this header.
+// position the list compared with its count.  The door of List.h reaches lend_
+// for the element that move_to_back_if() of a FixedList moved into its last
+// live slot.  A home owner row of utils/rule-table.txt keeps this definition in
+// this header.
 class RegionRefDoor final : ::foundation::NoObject<RegionRefDoor> {
     template <class T, std::size_t Extent>
         requires ViewElement<T> && ViewExtent<T, Extent>
@@ -450,6 +452,7 @@ class RegionRefDoor final : ::foundation::NoObject<RegionRefDoor> {
     friend class detail::EnumerateCursor;
     friend class ArrayRefDoor;
     friend class SegmentRefDoor;
+    friend class FixedListSlotsDoor;
     template <class... Refused, class Element, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0)
     friend constexpr auto ::foundation::core::take_next(ViewCursor<Element>& cursor) noexcept

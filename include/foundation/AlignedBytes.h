@@ -702,23 +702,27 @@ template <class T, class Fresh, std::size_t N, class Body>
 [[nodiscard]] core::Result<core::body_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
 lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
                      core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept {
-    using Views = core::FixedList<core::ViewMut<T, Fresh>, N>;
     using Given = listed_body_result_t<Body, T, Fresh, N>;
+    using Checked = core::Result<core::View<std::uint8_t>, WindowRefusal>;
     core::View<std::uint8_t> const bytes = block.view();
     core::View<ByteWindow const> const asked = windows.view();
-    std::uint8_t* const block_first = first_of_(core::detail::BaseLayerRead{}, bytes);
-    for (ByteWindow const& window : asked) {
-        if (bytes.window(window.start().raw(), window.length().raw()).is_none()) [[unlikely]] {
-            return core::err(WindowRefusal::outside_block);
-        }
-        if (window.length().raw() % sizeof(T) != 0) [[unlikely]] {
+    // The bytes of each window inside the block, or the refusal of the first
+    // window that does not fit, holds a part of an element, or starts at an
+    // address with no alignment for T.  The list of the checked windows has the
+    // count of the list of the windows, so no later loop tests a window again.
+    auto const check_window = [bytes](ByteWindow window) noexcept -> Checked {
+        CRUCIBLE_LET_ELSE(run, bytes.window(window.start().raw(), window.length().raw()),
+                          Checked{core::err(WindowRefusal::outside_block)});
+        if (run.size() % sizeof(T) != 0) [[unlikely]] {
             return core::err(WindowRefusal::partial_element);
         }
-        if ((__builtin_bit_cast(std::uintptr_t, block_first + window.start().raw()) & (alignof(T) - 1)) != 0)
-            [[unlikely]] {
+        std::uint8_t* const first = first_of_(core::detail::BaseLayerRead{}, run);
+        if ((__builtin_bit_cast(std::uintptr_t, first) & (alignof(T) - 1)) != 0) [[unlikely]] {
             return core::err(WindowRefusal::misaligned);
         }
-    }
+        return run;
+    };
+    CRUCIBLE_TRY(checked, core::try_map_list(core::FixedList<ByteWindow, N>{windows}, check_window));
     std::size_t outer = 0;
     for (ByteWindow const& first_window : asked) {
         std::size_t inner = 0;
@@ -731,22 +735,19 @@ lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
         ++outer;
     }
     // Each window starts the lifetime of its elements in a loop of its own.
-    // The start is a barrier for the memory of the window, so a later loop
-    // builds the views, and the count of the list stays in a register
-    // between two appends.  The laundered address then names the elements
-    // that the start began.
-    for (ByteWindow const& window : asked) {
-        static_cast<void>(lifetime::start_as_array<T>(
-            bytes.window(window.start().raw(), window.length().raw()).expect("the test above found the window")));
+    // The start is a barrier for the memory of the window, so a later map
+    // builds the views.  The laundered address then names the elements that
+    // the start began.  Each checked window gives one view, so the list of
+    // the views has the count of the windows.
+    for (core::View<std::uint8_t> const window : checked) {
+        static_cast<void>(lifetime::start_as_array<T>(window));
     }
-    Views views{};
-    for (ByteWindow const& window : asked) {
-        std::size_t const count = window.length().raw() / sizeof(T);
-        T* const first = static_cast<T*>(static_cast<void*>(block_first + window.start().raw()));
-        core::View<T> const elements = core::TestedWindowDoor::laundered_run_(first, count);
-        static_cast<void>(views.append(core::ViewMut<T, Fresh>{key, elements})
-                              .expect("the list of views holds one view for each window"));
-    }
+    auto views =
+        core::map_list(static_cast<decltype(checked)&&>(checked), [&key](core::View<std::uint8_t> window) noexcept {
+            T* const first = static_cast<T*>(static_cast<void*>(first_of_(core::detail::BaseLayerRead{}, window)));
+            core::View<T> const elements = core::TestedWindowDoor::laundered_run_(first, window.size() / sizeof(T));
+            return core::ViewMut<T, Fresh>{key, elements};
+        });
     if constexpr (std::is_void_v<Given>) {
         static_cast<Body&&>(body)(views);
         return core::Unit{};
