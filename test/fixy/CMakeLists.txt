@@ -7836,6 +7836,23 @@ fixy_neg_compile_test(neg_os_handle_ref_of_local
 fixy_neg_compile_test(neg_os_handle_ref_stored_from_local
   "neg_os_handle_ref_stored_from_local\\.cpp:19:[0-9]+: error: this function stores a borrow of the local owner into the parameter kept"
   "and the borrowed object can end before the object that keeps the borrow")
+
+# A borrow of a local leaves the function through a carrier: a name of a
+# binding of a Record, a named holder that a constructor builds, a named Option
+# of a holder with an end, and a Ref of a local that holds a View.  The rule
+# view-escape refuses each return.
+fixy_neg_compile_test(neg_view_escape_binding_of_a_local_record
+  "neg_view_escape_binding_of_a_local_record\\.cpp:15:[0-9]+: error: this function gives back a borrow of the local items"
+  "and that object ends with the frame of the function")
+fixy_neg_compile_test(neg_view_escape_named_holder_with_a_constructor
+  "neg_view_escape_named_holder_with_a_constructor\\.cpp:24:[0-9]+: error: this function gives back a borrow of the local items"
+  "and that object ends with the frame of the function")
+fixy_neg_compile_test(neg_view_escape_named_option_of_a_holder_with_an_end
+  "neg_view_escape_named_option_of_a_holder_with_an_end\\.cpp:27:[0-9]+: error: this function gives back a borrow of the local items"
+  "and that object ends with the frame of the function")
+fixy_neg_compile_test(neg_view_escape_ref_of_a_local_that_holds_a_borrow
+  "neg_view_escape_ref_of_a_local_that_holds_a_borrow\\.cpp:17:[0-9]+: error: this function gives back a borrow of the local local"
+  "and that object ends with the frame of the function")
 # A helper that stores the borrow of a Handle in a table gives the table a loan
 # of the Handle, so the rule refuses a read of the table after the end of the
 # Handle.
