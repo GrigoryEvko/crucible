@@ -192,7 +192,10 @@ namespace fixy::concurrent {
 
 // The form of a permissioned channel (the forms).  A planned form, such as
 // a queue of many producers and many consumers or a broadcast channel, adds
-// a value here and a specialization of detail::channel_form_parts.
+// a value here and a specialization of detail::channel_form_parts, which
+// holds each body that reads the form.  The channel states the producer door
+// of each form and the doors that one form alone has, such as the release of
+// a wire, so a planned form with a door of its own adds that door too.
 enum class ChannelForm : std::uint8_t {
     wire = 0,
     merge = 1,
@@ -244,19 +247,21 @@ struct no_lane {
     constexpr explicit no_lane(::foundation::core::StaticIndex<0> /*first*/) noexcept {}
 };
 
-// The two texts of a refusal of a pooled form, one for each form.  A caller
-// names each field, so the two texts cannot swap.
-struct PooledTexts {
-    ::foundation::core::TextView merge{};
-    ::foundation::core::TextView lanes{};
-};
+// The proof of a push of a form whose ring needs none from the channel: the
+// MPSC ring of a merge claims a ticket, and the ring of lanes takes the proof
+// of the lane that the producer handle holds.
+struct no_producer_proof {};
 
 // What a form chooses: the ring, the share that a producer handle holds, the
 // pool of the producer side, the lane of a producer handle, the row
-// disciplines, and the cache lines of one call of each handle.
-// Owner is the channel.  The ring of a wire names it, so only the channel
-// makes the proofs of the two sides of that ring.  The ring of lanes names it,
-// so only the channel reads the end of a lane.
+// disciplines, the cache lines of one call of each handle, the texts of the
+// claims, and each body that reads the form: the push, the pop, the receive,
+// the end of a producer, the end of the stream, the drain and the end of a
+// share.  Owner is the channel.  The ring of a wire names it, so only the
+// channel makes the proofs of the two sides of that ring.  The ring of lanes
+// names it, so only the channel reads the end of a lane.  Each body takes the
+// members that it touches and the proofs that the channel mints, so the parts
+// name no friend.
 template <ChannelForm Form, RingValue T, std::size_t Capacity, LaneCount Lanes, typename ProducerTag, typename Brand,
           typename Owner>
 struct channel_form_parts;
@@ -269,6 +274,10 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     using producer_share = ::foundation::permissions::Permission<ProducerTag, Brand>;
     using producer_pool = no_producer_pool;
     using lane = no_lane;
+    // The proofs of the one producer and the one consumer of the ring.  The
+    // channel mints each for one call, because a proof does not copy or move.
+    using producer_proof = typename ring_type::producer_proof;
+    using consumer_proof = typename ring_type::consumer_proof;
     using channel_discipline = ::fixy::row_discipline::spsc_channel;
     using producer_discipline = ::fixy::row_discipline::spsc_producer;
     using consumer_discipline = ::fixy::row_discipline::spsc_consumer;
@@ -279,6 +288,80 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     // that the ring is full or empty.
     static constexpr std::size_t producer_lines = 2;
     static constexpr std::size_t consumer_lines = 3;
+
+    // The texts of a claim of a role that a live handle holds.
+    static constexpr ::foundation::core::TextView drain_producer_text{
+        "a drain of a wire channel while its producer handle lives."};
+    static constexpr ::foundation::core::TextView drain_consumer_text{
+        "a drain of a wire channel while its consumer handle lives."};
+    static constexpr ::foundation::core::TextView access_text{
+        "recombined access to a wire channel while its producer handle lives."};
+
+    // The push of the one producer of the ring, with its proof.
+    [[nodiscard, gnu::always_inline]] static bool push(ring_type& ring, producer_proof const& proof,
+                                                       lane const& /*lane*/, T const& item) noexcept {
+        return ring.try_push_proven(proof, item);
+    }
+
+    // The pop of the one consumer of the ring, with its proof.
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T> pop(ring_type& ring,
+                                                                               consumer_proof const& proof) noexcept {
+        return ring.try_pop_proven(proof);
+    }
+
+    // The oldest item, NoItem::Empty, or NoItem::Closed after the last item.
+    // The read of the closed state of the roster is an acquire, so the pop
+    // after it finds each item that the stream still holds, and Closed comes
+    // only after the last item.
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
+    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof) noexcept {
+        ::foundation::core::Option<T> item = ring.try_pop_proven(proof);
+        if (item.is_some()) [[likely]] {
+            return std::move(item).ok_or(NoItem::Empty);
+        }
+        if (!roster.is_closed()) [[likely]] {
+            return ::foundation::core::err(NoItem::Empty);
+        }
+        return receive_after_close(ring, proof);
+    }
+
+    // A stream ends one time, so the pop after its end is cold.
+    [[nodiscard]] CRUCIBLE_COLD static ::foundation::core::Result<T, NoItem>
+    receive_after_close(ring_type& ring, consumer_proof const& proof) noexcept {
+        return ring.try_pop_proven(proof).ok_or(NoItem::Closed);
+    }
+
+    // The end of the one producer of the stream, which closes it.
+    CRUCIBLE_COLD static void end_producer(ring_type& /*ring*/, ProducerRoster& roster, lane&& /*lane*/) noexcept {
+        roster.end_producer();
+    }
+
+    // True when the last producer handle ended and no handle opened the
+    // channel after it.
+    [[nodiscard]] static bool is_closed(ring_type const& /*ring*/, ProducerRoster const& roster) noexcept {
+        return roster.is_closed();
+    }
+
+    // Gives each item of the ring to drop, the oldest first: each popped item
+    // goes to drop, and the first empty pop ends the drain.  The caller holds
+    // the claim of each role, so the drain pops with the proof of the one
+    // consumer.  Complexity: linear in the count of the items.
+    template <class Drop>
+        requires ::foundation::linear::HoldsNoLinearValue<Drop>
+    static void drain(ring_type& ring, consumer_proof const& proof, Drop&& drop) noexcept {
+        bool is_popped = true;
+        while (is_popped) {
+            is_popped = ring.try_pop_proven(proof).match(
+                [&drop](T item) noexcept {
+                    drop(std::move(item));
+                    return true;
+                },
+                [] noexcept { return false; });
+        }
+    }
+
+    // The end of the token of a producer handle: the linear token ends here.
+    static void end_share(producer_share&& share) noexcept { ::foundation::linear::drop(std::move(share)); }
 };
 
 template <RingValue T, std::size_t Capacity, typename ProducerTag, typename Brand, typename Owner>
@@ -289,6 +372,10 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, LaneCount{1}, Produce
     using producer_share = ::foundation::permissions::SharedPermissionGuard<ProducerTag, Brand>;
     using producer_pool = ::foundation::permissions::SharedPermissionPool<ProducerTag, Brand>;
     using lane = no_lane;
+    // A push claims its ticket, and the pop takes the proof of the one
+    // consumer, which the channel mints for one call.
+    using producer_proof = no_producer_proof;
+    using consumer_proof = typename ring_type::consumer_proof;
     using channel_discipline = ::fixy::row_discipline::mpsc_channel;
     using producer_discipline = ::fixy::row_discipline::mpsc_producer;
     using consumer_discipline = ::fixy::row_discipline::mpsc_consumer;
@@ -296,6 +383,76 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, LaneCount{1}, Produce
     // reads the tail, the turn word on the line of its cell, and the roster.
     static constexpr std::size_t producer_lines = 1;
     static constexpr std::size_t consumer_lines = 2;
+
+    // The texts of a claim that a live handle or a holder of the producer
+    // root holds.
+    static constexpr ::foundation::core::TextView drain_producer_text{
+        "a drain of a merge channel while a recombined access or a deposit runs."};
+    static constexpr ::foundation::core::TextView drain_consumer_text{
+        "a drain of a merge channel while its consumer handle lives."};
+    static constexpr ::foundation::core::TextView access_text{
+        "recombined access to a merge channel while a drain or a deposit of its producer root runs."};
+    static constexpr ::foundation::core::TextView deposit_text{
+        "a deposit of the producer root of a merge channel while a recombined access or a drain runs."};
+
+    // The push of one of the producers: the ring claims its ticket.
+    [[nodiscard, gnu::always_inline]] static bool push(ring_type& ring, producer_proof const& /*proof*/,
+                                                       lane const& /*lane*/, T const& item) noexcept {
+        return ring.try_push(item);
+    }
+
+    // The pop of the one consumer.  The order of the items of many producers
+    // reads the schedule, so the pop takes the tag of Nondet.
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T>
+    pop(ring_type& ring, consumer_proof const& proof, ::foundation::effects::cap::Nondet nondet) noexcept {
+        return ring.try_pop(proof, nondet);
+    }
+
+    // The oldest item, NoItem::Empty, or NoItem::Closed after the last item.
+    // A producer of a merge publishes the turn word of each item before its
+    // handle ends, and the read of the closed state of the roster is an
+    // acquire, so Closed comes only after the last item.
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
+    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof,
+            ::foundation::effects::cap::Nondet nondet) noexcept {
+        ::foundation::core::Option<T> item = ring.try_pop(proof, nondet);
+        if (item.is_some()) [[likely]] {
+            return std::move(item).ok_or(NoItem::Empty);
+        }
+        if (!roster.is_closed()) [[likely]] {
+            return ::foundation::core::err(NoItem::Empty);
+        }
+        return receive_after_close(ring, proof, nondet);
+    }
+
+    // A stream ends one time, so the pop after its end is cold.
+    [[nodiscard]] CRUCIBLE_COLD static ::foundation::core::Result<T, NoItem>
+    receive_after_close(ring_type& ring, consumer_proof const& proof,
+                        ::foundation::effects::cap::Nondet nondet) noexcept {
+        return ring.try_pop(proof, nondet).ok_or(NoItem::Closed);
+    }
+
+    // The end of one producer of the roster.  The last one closes the stream.
+    CRUCIBLE_COLD static void end_producer(ring_type& /*ring*/, ProducerRoster& roster, lane&& /*lane*/) noexcept {
+        roster.end_producer();
+    }
+
+    // True when the last producer handle ended and no handle opened the
+    // channel after it.
+    [[nodiscard]] static bool is_closed(ring_type const& /*ring*/, ProducerRoster const& roster) noexcept {
+        return roster.is_closed();
+    }
+
+    // The drain of the MPSC ring, whose drop holds no state.  Complexity:
+    // linear in the count of the items.
+    template <class Drop>
+        requires ::foundation::linear::HoldsNoLinearValue<Drop>
+    static void drain(ring_type& ring, consumer_proof const& proof, Drop&& drop) noexcept {
+        ring.drain(proof, std::forward<Drop>(drop));
+    }
+
+    // The end of the share of a producer handle: it goes back to its pool.
+    static void end_share(producer_share&& share) noexcept { producer_share const ended{std::move(share)}; }
 };
 
 template <RingValue T, std::size_t Capacity, LaneCount Lanes, typename ProducerTag, typename Brand, typename Owner>
@@ -309,6 +466,10 @@ struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, B
     using producer_share = ::foundation::permissions::SharedPermissionGuard<ProducerTag, Brand>;
     using producer_pool = ::foundation::permissions::SharedPermissionPool<ProducerTag, Brand>;
     using lane = typename ring_type::LaneProof;
+    // A push takes the proof of its lane, and the pop takes the proof of the
+    // one consumer, which the channel mints for one call.
+    using producer_proof = no_producer_proof;
+    using consumer_proof = typename ring_type::consumer_proof;
     using channel_discipline = ::fixy::row_discipline::lanes_channel;
     using producer_discipline = ::fixy::row_discipline::lanes_producer;
     using consumer_discipline = ::fixy::row_discipline::lanes_consumer;
@@ -318,6 +479,61 @@ struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, B
     // the lane when the lane is empty.
     static constexpr std::size_t producer_lines = 2;
     static constexpr std::size_t consumer_lines = 4;
+
+    // The texts of a claim that a live handle or a holder of the producer
+    // root holds.
+    static constexpr ::foundation::core::TextView drain_producer_text{
+        "a drain of a lanes channel while a recombined access or a deposit runs."};
+    static constexpr ::foundation::core::TextView drain_consumer_text{
+        "a drain of a lanes channel while its consumer handle lives."};
+    static constexpr ::foundation::core::TextView access_text{
+        "recombined access to a lanes channel while a drain or a deposit of its producer root runs."};
+    static constexpr ::foundation::core::TextView deposit_text{
+        "a deposit of the producer root of a lanes channel while a recombined access or a drain runs."};
+
+    // The push of the one producer of a lane, with the proof of the lane.
+    [[nodiscard, gnu::always_inline]] static bool push(ring_type& ring, producer_proof const& /*proof*/,
+                                                       lane const& lane_proof, T const& item) noexcept {
+        return ring.try_push(lane_proof, item);
+    }
+
+    // The pop of the one consumer, in the order of the turn of the lanes.
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T> pop(ring_type& ring,
+                                                                               consumer_proof const& proof) noexcept {
+        return ring.try_pop(proof);
+    }
+
+    // The next item, NoItem::Empty while the lane of the turn is empty and
+    // open, or NoItem::Closed after the last item of the last lane.  The ring
+    // of lanes tells the end of its stream itself.
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
+    receive(ring_type& ring, ProducerRoster const& /*roster*/, consumer_proof const& proof) noexcept {
+        return ring.try_receive(proof);
+    }
+
+    // The end of the producer of a lane ends the lane, with the proof that
+    // the token of the lane gave its handle.
+    CRUCIBLE_COLD static void end_producer(ring_type& ring, ProducerRoster& /*roster*/, lane&& lane_proof) noexcept {
+        ring.end_lane(static_cast<lane&&>(lane_proof));
+    }
+
+    // True when each lane ended.
+    [[nodiscard]] static bool is_closed(ring_type const& ring, ProducerRoster const& /*roster*/) noexcept {
+        return ring.is_each_lane_ended();
+    }
+
+    // The drain of the ring of lanes: the items in the order of the turn, and
+    // then the end of the drain, which tells if each lane ended and opened
+    // again (the drain of fixy/concurrent/LaneRing.h).  The drop can hold
+    // state.  Complexity: linear in the count of the items.
+    template <class Drop>
+        requires ::foundation::linear::HoldsNoLinearValue<Drop>
+    [[nodiscard]] static LaneDrainEnd drain(ring_type& ring, consumer_proof const& proof, Drop&& drop) noexcept {
+        return ring.drain(proof, std::forward<Drop>(drop));
+    }
+
+    // The end of the share of a producer handle: it goes back to its pool.
+    static void end_share(producer_share&& share) noexcept { producer_share const ended{std::move(share)}; }
 };
 
 // The pops of a consumer handle of payload T.  Each form gives one
@@ -883,12 +1099,7 @@ private:
         CRUCIBLE_COLD void end_producer(typename parts::lane&& lane) noexcept
             requires(is_pooled)
         {
-            if constexpr (Form == ChannelForm::lanes) {
-                ring_.end_lane(static_cast<typename parts::lane&&>(lane));
-            } else {
-                static_cast<void>(lane);
-                producers_.end_producer();
-            }
+            parts::end_producer(ring_, producers_, static_cast<typename parts::lane&&>(lane));
         }
 
         [[nodiscard]] ::foundation::ChannelIdentity<PermissionedChannel> identity() const noexcept { return identity_; }
@@ -1060,7 +1271,12 @@ public:
             : ch_{channel.side_.bind()}, share_{std::move(share)}, lane_{std::move(lane)} {}
         friend class PermissionedChannel;
 
-        // The ring of the binding.
+        // The ring of the binding.  The three branches on is_pooled of this
+        // end (here, in end_ and in channel_identity) read the target of the
+        // binding, and not a body of the form: a wire binds its channel,
+        // whose claim of the producer role its end gives back, and a pooled
+        // producer binds only ProducerSide, which reaches no pool.  Each
+        // body of the form is a static member of the parts.
         [[nodiscard, gnu::always_inline]] ring_type& ring_of_() const noexcept {
             if constexpr (is_pooled) {
                 return ch_->ring_;
@@ -1078,7 +1294,7 @@ public:
             if constexpr (is_pooled) {
                 ch_->end_producer(static_cast<typename parts::lane&&>(lane_));
             } else {
-                ch_->end_producer_(lane_);
+                ch_->end_producer_(static_cast<typename parts::lane&&>(lane_));
             }
         }
 
@@ -1135,11 +1351,7 @@ public:
         void close() && noexcept {
             end_();
             ch_.unbind();
-            if constexpr (Form == ChannelForm::wire) {
-                ::foundation::linear::drop(std::move(share_));
-            } else {
-                typename parts::producer_share const ended{std::move(share_)};
-            }
+            parts::end_share(std::move(share_));
         }
 
         // The value comes by reference to const, which is the shape of a
@@ -1147,15 +1359,10 @@ public:
         // hides the pole, and no stage can then feed the channel.  The handle
         // of a wire holds the linear producer token and the claim of its
         // role, so the channel gives it the proof of the one producer of the
-        // ring (the proven form of fixy/concurrent/SpscRing.h).
+        // ring (the proven form of fixy/concurrent/SpscRing.h).  A producer of
+        // the lanes form pushes with the proof of its lane.
         [[nodiscard, gnu::hot]] bool try_push(T const& item) noexcept {
-            if constexpr (Form == ChannelForm::wire) {
-                return ring_of_().try_push_proven(PermissionedChannel::prove_producer_(), item);
-            } else if constexpr (Form == ChannelForm::lanes) {
-                return ring_of_().try_push(lane_, item);
-            } else {
-                return ring_of_().try_push(item);
-            }
+            return parts::push(ring_of_(), PermissionedChannel::prove_producer_(), lane_, item);
         }
 
         // The lane of this producer of the lanes form.
@@ -1205,32 +1412,13 @@ public:
         // itself.
         template <typename... PopTag>
         [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_(PopTag... tag) noexcept {
-            if constexpr (Form == ChannelForm::wire) {
-                return ch_->side_.ring_.try_pop_proven(PermissionedChannel::prove_consumer_());
-            } else {
-                return ch_->side_.ring_.try_pop(PermissionedChannel::prove_consumer_(), tag...);
-            }
+            return parts::pop(ch_->side_.ring_, PermissionedChannel::prove_consumer_(), tag...);
         }
 
         template <typename... PopTag>
         [[nodiscard, gnu::always_inline]] ::foundation::core::Result<T, NoItem> receive_(PopTag... tag) noexcept {
-            if constexpr (Form == ChannelForm::wire) {
-                ::foundation::core::Option<T> item =
-                    ch_->side_.ring_.try_pop_proven(PermissionedChannel::prove_consumer_());
-                if (item.is_some()) [[likely]] {
-                    return std::move(item).ok_or(NoItem::Empty);
-                }
-                return ch_->receive_after_empty_(tag...);
-            } else if constexpr (Form == ChannelForm::lanes) {
-                return ch_->side_.ring_.try_receive(PermissionedChannel::prove_consumer_());
-            } else {
-                ::foundation::core::Option<T> item =
-                    ch_->side_.ring_.try_pop(PermissionedChannel::prove_consumer_(), tag...);
-                if (item.is_some()) [[likely]] {
-                    return std::move(item).ok_or(NoItem::Empty);
-                }
-                return ch_->receive_after_empty_(tag...);
-            }
+            ProducerSide& side = ch_->side_;
+            return parts::receive(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(), tag...);
         }
 
         // The condition of receive_waiting: a receive that gives an item or
@@ -1491,11 +1679,8 @@ public:
         [[nodiscard]] bool try_push(T const& item) noexcept
             requires(Form != ChannelForm::lanes)
         {
-            if constexpr (Form == ChannelForm::wire) {
-                return channel_.side_.ring_.try_push_proven(PermissionedChannel::prove_producer_(), item);
-            } else {
-                return channel_.side_.ring_.try_push(item);
-            }
+            return parts::push(channel_.side_.ring_, PermissionedChannel::prove_producer_(),
+                               typename parts::lane{::foundation::core::index<0>()}, item);
         }
 
         // Pushes item into LANE, or gives false when the lane is full.  The
@@ -1506,7 +1691,8 @@ public:
         [[nodiscard]] bool try_push(lane_index lane, T const& item) noexcept
             requires(Form == ChannelForm::lanes)
         {
-            return channel_.side_.ring_.try_push(PermissionedChannel::prove_lane_(lane), item);
+            return parts::push(channel_.side_.ring_, PermissionedChannel::prove_producer_(),
+                               PermissionedChannel::prove_lane_(lane), item);
         }
 
         [[nodiscard]] std::size_t size_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
@@ -1562,19 +1748,8 @@ public:
         friend class PermissionedChannel;
 
         explicit DrainClaim(PermissionedChannel& channel) noexcept : channel_{::foundation::core::to(channel)} {
-            if constexpr (Form == ChannelForm::wire) {
-                channel_->producer_claim_.take("a drain of a wire channel while its producer handle lives.");
-                channel_->consumer_claim_.take("a drain of a wire channel while its consumer handle lives.");
-            } else {
-                channel_->producer_claim_.take(pooled_text_({
-                    .merge = "a drain of a merge channel while a recombined access or a deposit runs.",
-                    .lanes = "a drain of a lanes channel while a recombined access or a deposit runs.",
-                }));
-                channel_->consumer_claim_.take(pooled_text_({
-                    .merge = "a drain of a merge channel while its consumer handle lives.",
-                    .lanes = "a drain of a lanes channel while its consumer handle lives.",
-                }));
-            }
+            channel_->producer_claim_.take(parts::drain_producer_text);
+            channel_->consumer_claim_.take(parts::drain_consumer_text);
         }
 
     public:
@@ -1810,21 +1985,9 @@ public:
     // True when the last producer handle ended and no handle opened the
     // channel after it, or when each lane of a lanes channel ended.  A
     // snapshot for a test: a consumer reads the end through try_receive.
-    [[nodiscard]] bool is_closed() const noexcept {
-        if constexpr (Form == ChannelForm::lanes) {
-            return side_.ring_.is_each_lane_ended();
-        } else {
-            return side_.producers_.is_closed();
-        }
-    }
+    [[nodiscard]] bool is_closed() const noexcept { return parts::is_closed(side_.ring_, side_.producers_); }
 
 private:
-    // The text of a refusal of a pooled form: the text of the merge form, or
-    // the text of the lanes form.
-    [[nodiscard]] static constexpr ::foundation::core::TextView pooled_text_(detail::PooledTexts texts) noexcept {
-        return Form == ChannelForm::lanes ? texts.lanes : texts.merge;
-    }
-
     // The claim of a drain of a pooled form, for the door of its lease.
     [[nodiscard]] DrainClaim claim_drain_() noexcept
         requires(is_pooled)
@@ -1841,14 +2004,7 @@ private:
     // the last session left.
     template <typename Body>
     void recombined_access_(Body&& body) noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
-        if constexpr (Form == ChannelForm::wire) {
-            producer_claim_.take("recombined access to a wire channel while its producer handle lives.");
-        } else {
-            producer_claim_.take(pooled_text_({
-                .merge = "recombined access to a merge channel while a drain or a deposit of its producer root runs.",
-                .lanes = "recombined access to a lanes channel while a drain or a deposit of its producer root runs.",
-            }));
-        }
+        producer_claim_.take(parts::access_text);
         consumer_claim_.take("recombined access to a channel while its consumer handle lives.");
         {
             RecombinedRing ring{*this};
@@ -1865,43 +2021,28 @@ private:
     void deposit_root_(::foundation::permissions::ExclusiveLease<producer_tag, Brand>&& root) noexcept
         requires(is_pooled)
     {
-        producer_claim_.take(pooled_text_({
-            .merge = "a deposit of the producer root of a merge channel while a recombined access or a drain runs.",
-            .lanes = "a deposit of the producer root of a lanes channel while a recombined access or a drain runs.",
-        }));
+        producer_claim_.take(parts::deposit_text);
         producer_pool_.deposit_exclusive(std::move(root));
         producer_claim_.release();
     }
 
     // The body of DrainClaim::drain, which only a claim of this channel
-    // calls.  The claim holds the role of the consumer, so a wire drains with
-    // the proof of the one consumer of its ring (the proven form of
-    // fixy/concurrent/SpscRing.h).  A lanes channel gives a new set of lane
-    // tokens when the drain of its ring opened each lane, and no set when it
-    // kept the open lanes.
+    // calls.  The claim holds the role of the consumer, so the drain of the
+    // parts takes the proof of the one consumer of the ring.  A lanes channel
+    // gives a new set of lane tokens when the drain of its ring opened each
+    // lane, and no set when it kept the open lanes.  That one branch stays
+    // here, because only the channel mints a token.
     template <typename Drop>
     auto drain_(Drop&& drop) noexcept {
-        if constexpr (Form == ChannelForm::wire) {
-            // Each popped item goes to drop, and the first empty pop ends the
-            // drain.
-            bool is_popped = true;
-            while (is_popped) {
-                is_popped = side_.ring_.try_pop_proven(prove_consumer_())
-                                .match(
-                                    [&drop](T item) noexcept {
-                                        drop(std::move(item));
-                                        return true;
-                                    },
-                                    [] noexcept { return false; });
-            }
-        } else if constexpr (Form == ChannelForm::merge) {
-            side_.ring_.drain(prove_consumer_(), std::forward<Drop>(drop));
-        } else {
+        if constexpr (Form == ChannelForm::lanes) {
             using tokens = ::foundation::core::Option<lane_tokens_t<PermissionedChannel>>;
-            if (side_.ring_.drain(prove_consumer_(), std::forward<Drop>(drop)) == LaneDrainEnd::open_lanes_kept) {
+            if (parts::drain(side_.ring_, prove_consumer_(), std::forward<Drop>(drop))
+                == LaneDrainEnd::open_lanes_kept) {
                 return tokens{::foundation::core::none};
             }
             return tokens::some(mint_lane_tokens_());
+        } else {
+            parts::drain(side_.ring_, prove_consumer_(), std::forward<Drop>(drop));
         }
     }
 
@@ -1916,25 +2057,21 @@ private:
         }(std::make_index_sequence<static_cast<std::size_t>(lane_count)>{});
     }
 
-    // The proofs of the two sides of the ring of a wire (the proven form of
-    // fixy/concurrent/SpscRing.h), and the proof of the consumer of the ring
-    // of a merge or of the lanes (the writers of fixy/concurrent/MpscRing.h
-    // and of fixy/concurrent/LaneRing.h).  The ring names this channel as its
-    // owner, so only this channel makes them.  Only the handle of each role, a
-    // drain, a recombined access and the receive after an empty pop call them.
-    // The handle holds the linear token and the claim of its role, and a drain
+    // The proof of a push and the proof of a pop of each form, which the
+    // bodies of the parts take: the proofs of the two sides of the ring of a
+    // wire (the proven form of fixy/concurrent/SpscRing.h), the proof of the
+    // consumer of the ring of a merge or of the lanes (the writers of
+    // fixy/concurrent/MpscRing.h and of fixy/concurrent/LaneRing.h), and an
+    // empty proof of a push of a pooled form.  The ring names this channel as
+    // its owner, so only this channel makes them, each for one call.  Only the
+    // handle of each role, a drain and a recombined access call them.  The
+    // handle holds the linear token and the claim of its role, and a drain
     // and a recombined access hold the claim of each role, so the one writer
-    // of each side is a fact of the types.  The drain of a wire and the receive
-    // of a wire after its close use the checked pop of the ring.  The return
-    // types are deduced, because the ring of each form names its own proof
-    // types.
-    [[nodiscard]] static constexpr auto prove_producer_() noexcept
-        requires(Form == ChannelForm::wire)
-    {
-        return typename ring_type::producer_proof{};
-    }
+    // of each side is a fact of the types.  The return types are deduced,
+    // because the parts of each form name their own proof types.
+    [[nodiscard]] static constexpr auto prove_producer_() noexcept { return typename parts::producer_proof{}; }
 
-    [[nodiscard]] static constexpr auto prove_consumer_() noexcept { return typename ring_type::consumer_proof{}; }
+    [[nodiscard]] static constexpr auto prove_consumer_() noexcept { return typename parts::consumer_proof{}; }
 
     // The proof of a lane of the lanes form (the writers of
     // fixy/concurrent/LaneRing.h).  The ring names this channel as its owner,
@@ -1951,10 +2088,10 @@ private:
     // The end of a producer handle of a wire with its token.  It is the last
     // producer, so it closes the channel, and it gives its producer role back.
     // A handle ends one time, so the end is cold (ProducerSide::end_producer).
-    CRUCIBLE_COLD void end_producer_(typename parts::lane const& /*lane*/) noexcept
+    CRUCIBLE_COLD void end_producer_(typename parts::lane&& lane) noexcept
         requires(Form == ChannelForm::wire)
     {
-        side_.producers_.end_producer();
+        parts::end_producer(side_.ring_, side_.producers_, static_cast<typename parts::lane&&>(lane));
         producer_claim_.release();
     }
 
@@ -1965,31 +2102,6 @@ private:
     {
         side_.producers_.release_producer();
         producer_claim_.release();
-    }
-
-    // The receive after a pop that found the ring empty.  The read of the
-    // closed state is an acquire, so the pop after it finds each item that the
-    // stream still holds, and Closed comes only after the last item.  A
-    // producer of a merge publishes the turn word of each item before its
-    // handle ends, so the same holds for a merge.
-    template <typename... PopTag>
-    [[nodiscard]] ::foundation::core::Result<T, NoItem> receive_after_empty_(PopTag... tag) noexcept {
-        if (!side_.producers_.is_closed()) [[likely]] {
-            return ::foundation::core::err(NoItem::Empty);
-        }
-        return receive_after_close_(tag...);
-    }
-
-    // A stream ends one time, so the pop after its end is cold.  Only the
-    // consumer handle reaches it, so a wire pops with the proof of the one
-    // consumer of its ring.
-    template <typename... PopTag>
-    [[nodiscard]] CRUCIBLE_COLD ::foundation::core::Result<T, NoItem> receive_after_close_(PopTag... tag) noexcept {
-        if constexpr (Form == ChannelForm::merge) {
-            return side_.ring_.try_pop(prove_consumer_(), tag...).ok_or(NoItem::Closed);
-        } else {
-            return side_.ring_.try_pop_proven(prove_consumer_()).ok_or(NoItem::Closed);
-        }
     }
 
     // The ring and the roster of the producers (ProducerSide).
