@@ -2672,6 +2672,15 @@ foundation_neg_compile_test(neg_core_c_text_no_terminating_zero
 foundation_neg_compile_test(neg_core_c_text_zero_before_its_end
   "in .constexpr. expansion of .*foundation::core::CText::CText<19>\\(.*\\)."
   "call to non-.constexpr. function .void foundation::core::detail::text_literal_holds_a_zero_byte_before_its_end\\(\\).")
+foundation_neg_compile_test(neg_core_join_text_over_capacity
+  "use of deleted function .void foundation::core::join_text\\(const Parts& ...\\) \\[with long unsigned int Capacity = 16. Parts = \\{HexText<16>, TextLiteral<1>\\}\\]"
+  "the bounds of the parts sum to more than the capacity of the text: give a larger capacity, or a part with a smaller bound")
+foundation_neg_compile_test(neg_os_join_path_over_capacity
+  "use of deleted function .void foundation::os::join_path\\(const Parts& ...\\) \\[with long unsigned int Capacity = 24. Parts = \\{foundation::core::TextLiteral<8>, foundation::core::DecimalText<long unsigned int>\\}\\]"
+  "the bounds of the parts sum to more than the capacity of the path: give a larger capacity, or a part with a smaller bound")
+foundation_neg_compile_test(neg_os_join_path_fixed_text_part
+  "use of deleted function .void foundation::os::join_path\\(const Parts& ...\\) \\[with long unsigned int Capacity = 16. Parts = \\{foundation::core::TextLiteral<5>, foundation::core::FixedText<8>\\}\\]"
+  "a FixedText can hold a zero byte, which cuts the path for the kernel: give a PathText or a TextLiteral")
 foundation_neg_compile_test(neg_core_format_temporary_text
   "use of deleted function .void foundation::core::format\\(FixedText<Capacity>&&, const Fmt<typename std::type_identity<[A-Za-z]+>::type ...>&, Args ...\\) \\[with long unsigned int Capacity = 16. Args = \\{int\\}\\]"
   "format\\(\\) gives a view of its FixedText, and a temporary FixedText ends with the full expression")

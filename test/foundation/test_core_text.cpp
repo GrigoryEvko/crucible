@@ -1,10 +1,12 @@
-// Tests of foundation/core/Text.h and foundation/core/Format.h: a TextView
-// compares its characters, a FixedText holds at most its capacity, and
-// format() writes each kind of argument and refuses a text that does not
-// fit.
+// Tests of foundation/core/Text.h, foundation/core/Format.h and
+// foundation/core/TextJoin.h: a TextView compares its characters, a FixedText
+// holds at most its capacity, format() writes each kind of argument and
+// refuses a text that does not fit, and a join writes each part in order.
 
 #include <foundation/core/Format.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/TextJoin.h>
+#include <foundation/os/PathText.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -274,6 +276,39 @@ void test_format_writes_hex_bytes() {
     CRUCIBLE_TEST_ASSERT(kTest, cut.view() == TextView{"000102030"});
 }
 
+// A join writes the digits of values of the run time in order, with no check
+// of room, and a FixedText part gives each character that it holds.
+void test_join_text_writes_each_part() {
+    using ::foundation::core::DecimalText;
+    using ::foundation::core::HexText;
+    using ::foundation::core::join_text;
+    using ::foundation::core::TextLiteral;
+    std::uint64_t const hash = 0x0123456789abcdefULL;
+    std::int32_t const step = -40;
+    FixedText<16> const digits = join_text<16>(HexText<16>{hash});
+    CRUCIBLE_TEST_ASSERT(kTest, digits.view() == TextView{"0123456789abcdef"});
+    FixedText<64> const line = join_text<64>(DecimalText{step}, TextLiteral{","}, digits, TextLiteral{","},
+                                             DecimalText{hash}, TextLiteral{"\n"});
+    CRUCIBLE_TEST_ASSERT(kTest, line.view() == TextView{"-40,0123456789abcdef,81985529216486895\n"});
+    FixedText<4> const low = join_text<4>(HexText<4>{hash});
+    CRUCIBLE_TEST_ASSERT(kTest, low.view() == TextView{"cdef"});
+}
+
+// A join of a path keeps the zero after its last character, so its CText
+// holds each part, and a path is a part of a longer path.
+void test_join_path_keeps_its_zero() {
+    using ::foundation::core::DecimalText;
+    using ::foundation::core::HexText;
+    using ::foundation::core::TextLiteral;
+    using ::foundation::os::join_path;
+    using ::foundation::os::PathText;
+    std::uint32_t const cpu = 17;
+    PathText<16> const shard = join_path<16>(HexText<2>{0xa7});
+    PathText<64> const path = join_path<64>(TextLiteral{"cpu"}, DecimalText{cpu}, TextLiteral{"/"}, shard);
+    CRUCIBLE_TEST_ASSERT(kTest, path.c_text().view() == TextView{"cpu17/a7"});
+    CRUCIBLE_TEST_ASSERT(kTest, path.size() == 8);
+}
+
 }  // namespace
 
 int main() {
@@ -293,6 +328,8 @@ int main() {
     test_format_writes_hex_digits();
     test_format_writes_hex_bytes();
     test_static_text_gives_its_characters();
+    test_join_text_writes_each_part();
+    test_join_path_keeps_its_zero();
     ::fixy::check::pass(kTest, "test_core_text: all tests passed\n");
     return 0;
 }

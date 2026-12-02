@@ -16,20 +16,41 @@
 //
 // The buffer is a FixedText of Capacity + 1 characters.  Its count is the
 // count of the path, and the character after the count is the zero.
+//
+// join_path<Capacity>(parts...) builds a path from parts of a bounded length
+// (foundation/core/TextJoin.h): literals, digits and other paths.  The
+// constraint proves at compile time that the bounds of the parts fit
+// Capacity, and each part holds no zero, so the join has no check and no
+// Result.  A FixedText can hold a zero byte, so it is no part of a path.
 
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
+#include <foundation/core/TextJoin.h>
 #include <foundation/os/Errno.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace foundation::os {
 
 template <std::size_t Capacity>
     requires(Capacity > 0 && Capacity < static_cast<std::size_t>(__PTRDIFF_MAX__))
 class PathText;
+
+// A PathText of each capacity, and no other type.
+template <class Part>
+concept IsPathText = requires { requires std::is_same_v<Part, PathText<Part::capacity>>; };
+
+// A part of join_path: a part of a join that holds no zero byte, or a path.
+// The capacity of each part bounds its characters.
+template <class Part>
+concept PathPart = core::ZeroFreeTextPart<Part> || IsPathText<Part>;
+
+template <std::size_t Capacity, PathPart... Parts>
+    requires((core::detail::TextBoundSum{} + ... + core::detail::TextBoundSum{Parts::capacity}).fits(Capacity))
+[[nodiscard]] constexpr PathText<Capacity> join_path(Parts const&... parts) noexcept;
 
 }  // namespace foundation::os
 
@@ -62,6 +83,13 @@ class PathText {
 
     // The decimal digits of the largest value of std::uint64_t.
     static constexpr std::size_t kDecimalDigits = 20;
+
+    // The join writes the parts into the buffer with no check: its constraint
+    // proved the room, and each part holds no zero.  A friend whose return
+    // type ends in a template-id takes a trailing return type.
+    template <std::size_t JoinCapacity, PathPart... Parts>
+        requires((core::detail::TextBoundSum{} + ... + core::detail::TextBoundSum{Parts::capacity}).fits(JoinCapacity))
+    friend constexpr auto join_path(Parts const&... parts) noexcept -> PathText<JoinCapacity>;
 
     // Writes the count characters at first after the path, and the zero
     // after them.  The caller checked that they fit and hold no zero.
@@ -156,5 +184,66 @@ public:
     core::CText c_text() const&& = delete("a CText of a temporary PathText points into an object that the full "
                                           "expression ends");
 };
+
+namespace detail {
+
+// Writes the characters of part at out, and gives their count.  The caller
+// proved the room.
+template <PathPart Part>
+constexpr std::size_t put_path_part_(char* out, Part const& part) noexcept {
+    if constexpr (IsPathText<Part>) {
+        core::TextView const text = part.c_text().view();
+        char const* const first = core::detail::text_first_(text);
+        std::size_t const count = text.size();
+        [[assume(count <= Part::capacity)]];
+        for (std::size_t index = 0; index < count; ++index) {
+            out[index] = first[index];
+        }
+        return count;
+    } else {
+        return core::detail::put_text_part_(out, part);
+    }
+}
+
+}  // namespace detail
+
+// A PathText<Capacity> that holds the characters of each part, in the order
+// of the parts, and the zero after them.  The constraint proves at compile
+// time that the bounds of the parts fit Capacity, and no part holds a zero,
+// so the join has no check and no Result.  Complexity: one store for each
+// character.
+template <std::size_t Capacity, PathPart... Parts>
+    requires((core::detail::TextBoundSum{} + ... + core::detail::TextBoundSum{Parts::capacity}).fits(Capacity))
+constexpr PathText<Capacity> join_path(Parts const&... parts) noexcept {
+    PathText<Capacity> path{};
+    char* const out = core::detail::text_bytes_(path.text_);
+    std::size_t size = 0;
+    ((size += detail::put_path_part_(out + size, parts)), ...);
+    [[assume(size <= Capacity)]];
+    out[size] = '\0';
+    core::detail::text_resize_(path.text_, size);
+    return path;
+}
+
+// The bounds of the parts do not fit Capacity, so a value of the parts could
+// need more room than the path has.
+template <std::size_t Capacity, PathPart... Parts>
+    requires(!(core::detail::TextBoundSum{} + ... + core::detail::TextBoundSum{Parts::capacity}).fits(Capacity))
+void join_path(Parts const&...) = delete("the bounds of the parts sum to more than the capacity of the path: give a "
+                                         "larger capacity, or a part with a smaller bound");
+
+// A FixedText can hold a zero byte, and the kernel reads a path up to its
+// first zero.
+template <std::size_t Capacity, class... Parts>
+    requires(!(PathPart<Parts> && ...) && ((PathPart<Parts> || core::IsFixedText<Parts>) && ...))
+void join_path(Parts const&...) = delete("a FixedText can hold a zero byte, which cuts the path for the kernel: give "
+                                         "a PathText or a TextLiteral");
+
+// A part with no bound in its type, such as a TextView, could hold more than
+// each capacity, and a zero byte.
+template <std::size_t Capacity, class... Parts>
+    requires(!((PathPart<Parts> || core::IsFixedText<Parts>) && ...))
+void join_path(Parts const&...) = delete("a part of a path has a bound in its type and holds no zero byte: give a "
+                                         "PathText, a TextLiteral, a HexText or a DecimalText, and not a TextView");
 
 }  // namespace foundation::os

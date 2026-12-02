@@ -68,6 +68,7 @@
 #include <foundation/core/StorageFloat.h>
 #include <foundation/core/Strided.h>
 #include <foundation/core/Text.h>
+#include <foundation/core/TextJoin.h>
 #include <foundation/core/Values.h>
 #include <foundation/reflect/TypeList.h>
 
@@ -95,6 +96,7 @@ using ::foundation::core::unreachable;
 // The door foreign_c_str of a CText stays in foundation::core.  A call stands
 // only in an ABI region, and the full name shows the reader the escape.
 using ::foundation::core::CText;
+using ::foundation::core::DecimalText;
 using ::foundation::core::enum_name_text;
 using ::foundation::core::enum_words_text;
 using ::foundation::core::identifier_text;
@@ -108,10 +110,13 @@ using ::foundation::core::ForeignText;
 using ::foundation::core::freeze;
 using ::foundation::core::GrowText;
 using ::foundation::core::HeapText;
+using ::foundation::core::HexText;
+using ::foundation::core::join_text;
 using ::foundation::core::mint_c_text;
 using ::foundation::core::mint_foreign_text;
 using ::foundation::core::mint_grow_text;
 using ::foundation::core::mint_static_text;
+using ::foundation::core::TextLiteral;
 using ::foundation::core::TextView;
 
 using ::foundation::core::niche_key;

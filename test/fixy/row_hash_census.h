@@ -1359,6 +1359,15 @@ inline constexpr StatedZero kZeros[] = {
      "signature"},
     {^^::foundation::core::HexBytes,
      "an argument of a report: a borrow of the bytes that it writes, and never a value in a kernel signature"},
+    {^^::foundation::core::TextLiteral,
+     "a part of a join of a text: a borrow of a string literal with a bound of its characters, and never a value "
+     "in a kernel signature"},
+    {^^::foundation::core::HexText,
+     "a part of a join of a text: an unsigned value and the count of its digits, and never a value in a kernel "
+     "signature"},
+    {^^::foundation::core::DecimalText,
+     "a part of a join of a text: an integer whose decimal digits the join writes, and never a value in a kernel "
+     "signature"},
     {^^::fixy::os::LineReader,
      "the reader of the lines of standard input: it owns a buffer of characters and makes no claim about what a "
      "line holds, and it is never a value in a kernel signature"},
