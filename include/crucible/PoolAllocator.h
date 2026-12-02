@@ -58,6 +58,7 @@
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Keyed.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstdint>
@@ -205,12 +206,16 @@ struct CRUCIBLE_OWNER PoolAllocator {
             addresses_.replace(std::move(address_column));
             views_.replace(std::move(view_column));
         }
-        // A contract predicate that reads a member through `this` is skipped
-        // when the compiler folds the body at compile time, so every such
-        // check in this file runs from the body rather than a clause.
-        CRUCIBLE_POST(0, num_slots() == plan_slots);
-        CRUCIBLE_POST(0, pool_bytes() == plan.pool_bytes);
-        CRUCIBLE_POST(0, ::foundation::decide::implies(plan_slots > 0u, is_initialized()));
+        // The writes of the pool and of the three columns above state the
+        // count, the bytes and the state of the pool, so the check is an
+        // oracle of the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                return num_slots() == plan_slots && pool_bytes() == plan.pool_bytes
+                    && (plan_slots == 0u || is_initialized());
+            },
+            ::foundation::core::OracleKind::restated_write, here);
     }
 
     // The destructor calls this on each path, so it has no cold attribute.
@@ -226,12 +231,15 @@ struct CRUCIBLE_OWNER PoolAllocator {
         views_.replace(::fixy::HeapArray<::fixy::View<uint8_t>>{});
         num_external_ = 0;
         // Back to the default-constructed shape, which is what a subsequent
-        // initialisation requires.
-        CRUCIBLE_POST(0, pool_.size() == 0u);
-        CRUCIBLE_POST(0, addresses_.size() == 0u);
-        CRUCIBLE_POST(0, devices_.size() == 0u);
-        CRUCIBLE_POST(0, views_.size() == 0u);
-        CRUCIBLE_POST(0, num_external_ == 0u);
+        // initialisation requires.  The reset and the four writes above state
+        // it, so the check is an oracle of the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                return pool_.size() == 0u && addresses_.size() == 0u && devices_.size() == 0u && views_.size() == 0u
+                    && num_external_ == 0u;
+            },
+            ::foundation::core::OracleKind::restated_write, here);
     }
 
     // A caller takes one of these once per initialise-and-destroy cycle and
@@ -291,8 +299,15 @@ struct CRUCIBLE_OWNER PoolAllocator {
     // value for the slot.
     CRUCIBLE_INLINE void register_external(SlotId sid, TensorData data, InitializedView const&) noexcept {
         write_slot_(sid, ::fixy::some(data.address()), data.device(), ::fixy::View<uint8_t>{});
-        CRUCIBLE_POST(0, addresses_.read(sid.raw()).expect("a slot id of the plan is below the count of its slots")
-                             == ::fixy::some(data.address()));
+        // write_slot_ above writes the address, so the check is an oracle of
+        // the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                return addresses_.read(sid.raw()).expect("a slot id of the plan is below the count of its slots")
+                    == ::fixy::some(data.address());
+            },
+            ::foundation::core::OracleKind::restated_write, here);
     }
 
     // The bytes of a slot as a read-only View of T, for a reader of an input:
@@ -544,7 +559,11 @@ private:
     void register_external_bytes_(SlotId sid, ::fixy::View<uint8_t> bytes) noexcept {
         const ::fixy::Option<::fixy::RunAddress> address = ::fixy::mint_run_address(bytes, 0);
         write_slot_(sid, address, kHostDevice, bytes);
-        CRUCIBLE_POST(0, is_address_of_bytes_(address, bytes));
+        // The address is the first byte of bytes by its mint above, so the
+        // check is an oracle of the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle([&] noexcept { return is_address_of_bytes_(address, bytes); },
+                                           ::foundation::core::OracleKind::restated_write, here);
     }
 
     // Takes an external slot back to its state after init: no address, the host

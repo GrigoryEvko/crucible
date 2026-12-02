@@ -55,6 +55,7 @@
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Keyed.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
@@ -1589,11 +1590,16 @@ private:
 
         if (!replay_.switch_region(held_regions_, region_cache_, slot, div_pos)) return false;
         register_inputs_from_region_(fg, alt, div_pos);
-        // This holds only on the success path; every failure returns above.
-        // Pinning it here catches a refactor that skips the publication or
-        // publishes the wrong region, which would otherwise keep dispatching
-        // against the stale one.
-        CRUCIBLE_POST(0, ::fixy::same_target(replay_.context().active_region(), ::fixy::some(::fixy::to(alt))));
+        // A switch that gives true holds the new region in the context, and
+        // the switch of the context states it.  So the check is an oracle of
+        // the test builds: there a switch that keeps the old region ends the
+        // process.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                return ::fixy::same_target(replay_.context().active_region(), ::fixy::some(::fixy::to(alt)));
+            },
+            ::foundation::core::OracleKind::restated_write, here);
         return true;
     }
 

@@ -18,6 +18,7 @@
 #include <foundation/core/Frame.h>
 #include <foundation/core/KeyedMint.h>
 #include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/Oracle.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -265,9 +266,15 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
         // The plan, which is the mode, and the region of the guard move
         // together.  Every compiled-mode method requires the first and reads
         // the second, so publishing one without the other leaves a pair that
-        // no method can safely act on.
-        CRUCIBLE_POST(0, ::fixy::same_target(plan_, ::fixy::some(plan)));
-        CRUCIBLE_POST(0, ::fixy::same_target(region_, ::fixy::some(region)));
+        // no method can safely act on.  take_region_ and bind_ above write the
+        // pair, so the check is an oracle of the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                return ::fixy::same_target(plan_, ::fixy::some(plan))
+                    && ::fixy::same_target(region_, ::fixy::some(region));
+            },
+            ::foundation::core::OracleKind::restated_write, here);
         return true;
     }
 
@@ -280,9 +287,13 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
 
         // The dual of the pair above: clearing the mode while leaving the
         // region behind would let the next region switch replay a prefix
-        // against a region that is gone.
-        CRUCIBLE_POST(0, plan_.is_none());
-        CRUCIBLE_POST(0, region_.is_none() && !guard_.is_held());
+        // against a region that is gone.  stop_replay_, the write of region_
+        // and the drop of the guard above state it, so the check is an oracle
+        // of the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept { return plan_.is_none() && region_.is_none() && !guard_.is_held(); },
+            ::foundation::core::OracleKind::restated_write, here);
     }
 
     // Stops the replay at a divergence that no guard of an op saw, such as
@@ -361,19 +372,26 @@ public:
     [[nodiscard]] bool switch_region(RegionCache const& cache, RegionCache::Slot slot, uint32_t div_pos)
         CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(plan_.is_some());
+        static constexpr ::foundation::core::Site here{};
         const DagRef<RegionNode const> alt =
             cache.region_of(*table_, slot).expect("the cache gives the slot of an entry that holds a lease");
         if (alt->plan.is_none()) [[unlikely]]
             return false;
         const DagRef<MemoryPlan const> new_plan = alt->plan.expect("the test above found the plan");
+        // take_region_ and the write of the plan state the pair of the new
+        // region on each path that gives true, so the check is an oracle of
+        // the test builds.
+        const auto holds_new_pair = [&] noexcept {
+            return ::fixy::same_target(region_, ::fixy::some(alt))
+                && ::fixy::same_target(plan_, ::fixy::some(new_plan));
+        };
 
         if (div_pos == 0) {
             stop_replay_();
             cache.lend(*table_, slot, guard_);
             take_region_();
             bind_(new_plan);
-            CRUCIBLE_POST(0, ::fixy::same_target(region_, ::fixy::some(alt)));
-            CRUCIBLE_POST(0, ::fixy::same_target(plan_, ::fixy::some(new_plan)));
+            ::foundation::core::require_oracle(holds_new_pair, ::foundation::core::OracleKind::restated_write, here);
             return true;
         }
 
@@ -417,8 +435,7 @@ public:
         // Leaving the region on the old region while the engine has moved to
         // the new one is the torn pair the activation contract guards
         // against.
-        CRUCIBLE_POST(0, ::fixy::same_target(region_, ::fixy::some(alt)));
-        CRUCIBLE_POST(0, ::fixy::same_target(plan_, ::fixy::some(new_plan)));
+        ::foundation::core::require_oracle(holds_new_pair, ::foundation::core::OracleKind::restated_write, here);
         return true;
     }
 
@@ -994,14 +1011,15 @@ private:
     // the pool, so it gives ExternalOutput.  The column of bytes of the pool
     // holds the same window for each pooled slot, because register_external, the
     // scopes of external slots and the list of the external reads refuse a
-    // pooled slot of the active plan.  The check of each output stays in each
-    // build: a pooled slot with another address or View ends the process, and
-    // an input never reads other bytes than the output wrote.  Complexity:
-    // O(outputs).
+    // pooled slot of the active plan (ExternalSlotId).  The type states the
+    // fact, so the check of each output is an oracle of the test builds: there
+    // a pooled slot with another address or View ends the process.
+    // Complexity: O(outputs).
     [[nodiscard]] ::fixy::Result<OutputWindows, OutputRefusal> output_windows_(MemoryPlan const& plan) const {
         using ::fixy::side_as;
         using Start = ::foundation::core::side::WindowStart;
         using Length = ::foundation::core::side::WindowLength;
+        static constexpr ::foundation::core::Site here{};
         OutputWindows windows{};
         for (const SlotId sid : engine_.current_entry().output_slot_ids()) {
             if (!sid.is_valid()) [[unlikely]]
@@ -1010,7 +1028,8 @@ private:
                 *plan.slots.view().get(sid.raw()).expect("init checked each slot id against the plan");
             if (slot.is_external) [[unlikely]]
                 return ::fixy::err(OutputRefusal::ExternalOutput);
-            CRUCIBLE_FATAL_INVARIANT(pool_.is_pool_window_(sid, slot));
+            ::foundation::core::require_oracle([&] noexcept { return pool_.is_pool_window_(sid, slot); },
+                                               ::foundation::core::OracleKind::restated_write, here);
             const ::foundation::ByteWindow window{side_as<Start>(::fixy::ByteCount{slot.offset_bytes}),
                                                   side_as<Length>(::fixy::ByteCount{slot.nbytes})};
             if (windows.append(window).is_err()) [[unlikely]]
