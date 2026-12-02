@@ -44,6 +44,7 @@
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/PathText.h>
 #include <foundation/reflect/Instance.h>
 
 #include <concepts>
@@ -995,18 +996,21 @@ struct NetlinkAddress final {
 }  // namespace detail
 
 // Sets the congestion control of a TCP socket to name (TCP_CONGESTION).  A
-// name of more than congestion_name_bytes characters gives enametoolong.
+// name of more than congestion_name_bytes characters gives enametoolong, and
+// a name with a zero byte gives einval: the kernel reads the name up to its
+// first zero, so it would set a shorter name.  The name comes from the
+// caller, so the one append of the path checks it at this door.
 template <eff::IsExecCtx Ctx, typename Borrow>
     requires CtxFitsSocketCall<Ctx> && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 set_tcp_congestion(Ctx const&, Borrow socket, ::foundation::core::TextView name) noexcept {
-    if (name.size() > congestion_name_bytes) return ::foundation::core::err(::foundation::os::Errno::enametoolong);
-    ::foundation::core::FixedText<congestion_name_bytes + 1> bytes{};
-    bytes.append(name).expect("the name fits below the capacity");
-    bytes.append('\0').expect("the zero fits after the name");
+    ::foundation::os::PathText<congestion_name_bytes> bytes{};
+    CRUCIBLE_TRY(_, bytes.append(name));
+    // The option takes the characters and the zero after them.
+    ::foundation::core::TextView const characters = bytes.c_text().view();
     return detail::set_tcp_option_(detail::socket_descriptor_of(socket), TcpOption::congestion,
-                                   ::foundation::core::detail::text_first_(bytes.view()),
-                                   static_cast<std::uint32_t>(bytes.size()));
+                                   ::foundation::core::detail::text_first_(characters),
+                                   static_cast<std::uint32_t>(characters.size() + 1));
 }
 
 // The name of the congestion control of a TCP socket (TCP_CONGESTION).

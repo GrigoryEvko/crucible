@@ -219,6 +219,14 @@ struct LinkDumpRequest final {
         != foundation::os::Errno::enametoolong) {
         return 25;
     }
+    // The kernel would read "re" from a name with a zero after it, so the
+    // door refuses the name before the kernel sees it.
+    fixy::FixedText<8> zeroed{"re"};
+    if (zeroed.append('\0').is_err() || zeroed.append(fixy::TextView{"no"}).is_err()) return 29;
+    if (fixy::net::set_tcp_congestion(ctx, socket, zeroed.view()).err().value_or(foundation::os::Errno{})
+        != foundation::os::Errno::einval) {
+        return 30;
+    }
     auto const rto = fixy::net::set_tcp_rto_min(ctx, socket, 10000);
     if (rto.is_err() && rto.err().value_or(foundation::os::Errno{}) != foundation::os::Errno::enoprotoopt) return 26;
     // qemu user mode has no SO_MAX_PACING_RATE, and the door gives its
