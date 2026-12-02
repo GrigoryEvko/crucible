@@ -21,6 +21,10 @@
 //   at(index)           the element at a BrandedIndex<Brand>, with no check
 //   enumerate()         each element with its BrandedIndex: a Record of the
 //                       index and a Ref with the brand of the scope
+//   take_next(cursor)   the index or the pair at a cursor of indices() or of
+//                       enumerate() that a holder keeps, or no value at the
+//                       end, and a step of the cursor: one end test.  The Ref
+//                       of the pair reads a const element
 //   parallel(other)     Option<BrandedView<U, Brand>>: the View other with the
 //                       brand of the scope when its count is the same, one
 //                       compare.  Each index of the scope then reads each
@@ -180,6 +184,28 @@ public:
         return *this;
     }
 
+    // The index at the cursor, and a step of the cursor past it, or no value
+    // at the end.  A holder that keeps a cursor between two calls in the body
+    // of the scope reads each index with it.  The read and the step test the
+    // end again, and the optimizer folds the two tests into the first one,
+    // because the three read the same places with no write between them.
+    // The door is a hidden friend, which argument-dependent lookup finds:
+    // write take_next(cursor) with no qualifier.  Complexity: O(1).
+    [[nodiscard]] friend constexpr Option<BrandedIndex<Brand>> take_next(BrandedIndexCursor& cursor) noexcept {
+        if (cursor.places_.is_at_end()) {
+            return none;
+        }
+        BrandedIndex<Brand> const index = *cursor;
+        ++cursor;
+        return Option<BrandedIndex<Brand>>::some(index);
+    }
+
+    // A const cursor and a temporary cursor bind to this overload, so the
+    // refusal gives its reason.
+    friend void take_next(BrandedIndexCursor const& cursor) = delete(
+        "take_next steps the cursor, so a const cursor or a temporary one keeps no step: give the cursor that "
+        "the holder keeps");
+
     [[nodiscard]] friend constexpr bool operator==(BrandedIndexCursor const& left,
                                                    BrandedIndexCursor const& right) noexcept {
         return left.places_ == right.places_;
@@ -257,6 +283,29 @@ public:
         places_.template step<step_at_end_>();
         return *this;
     }
+
+    // The element at the cursor with its index, and a step of the cursor past
+    // it, or no value at the end, as take_next of the cursor of indices().
+    // The Ref has the brand of the scope, and it reads: a Ref copies, so a Ref
+    // that writes would be a second writer of the element.  A holder that
+    // writes reads *cursor and steps the cursor with ++cursor.  Complexity:
+    // O(1).
+    [[nodiscard]] friend constexpr Option<Record<BrandedIndex<Brand>, Ref<Element const, Brand>>>
+    take_next(BrandedEnumerateCursor& cursor) noexcept {
+        using Pair = Record<BrandedIndex<Brand>, Ref<Element const, Brand>>;
+        if (cursor.places_.is_at_end()) {
+            return none;
+        }
+        auto const [index, element] = *cursor;
+        ++cursor;
+        return Option<Pair>::some(Pair{index, element});
+    }
+
+    // A const cursor and a temporary cursor bind to this overload, so the
+    // refusal gives its reason.
+    friend void take_next(BrandedEnumerateCursor const& cursor) = delete(
+        "take_next steps the cursor, so a const cursor or a temporary one keeps no step: give the cursor that "
+        "the holder keeps");
 
     [[nodiscard]] friend constexpr bool operator==(BrandedEnumerateCursor const& left,
                                                    BrandedEnumerateCursor const& right) noexcept {

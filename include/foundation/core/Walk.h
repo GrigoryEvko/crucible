@@ -79,7 +79,9 @@
 //   for a body with a side effect.  A flat_map walk has no cursor: its
 //   terminals push through the nest.  A cursor of a map, a filter or a zip
 //   points into its walk, so the cursor of such a temporary walk is refused.
-//   A cursor of a root stage holds only places of the run.
+//   A cursor of a root stage holds only places of the run.  A holder that
+//   keeps the cursor of a zip between two calls reads each pair with
+//   take_next(cursor), one end test for each pair.
 //
 // Stages
 //   A stage is a value of detail that gives its elements in two ways:
@@ -528,6 +530,20 @@ struct ZipPart<Element, Brand> {
     using type = Ref<std::remove_reference_t<Element>, Brand>;
 };
 
+// The part of a pair that take_next of a zip cursor gives: a Ref of a const
+// target for a Ref part, with the same brand, and the part itself for each
+// other part.  A Ref copies, so a Ref that writes would be a second writer of
+// the element.
+template <class Part>
+struct ReadPart {
+    using type = Part;
+};
+
+template <class Target, class Brand>
+struct ReadPart<Ref<Target, Brand>> {
+    using type = Ref<Target const, Brand>;
+};
+
 // The pairs of two exact stages of one count, as Records of the two parts.
 // The zip or the try_zip that made the stage proved the two counts equal.
 // The extent is the fixed extent of one of the two, when one of them has one.
@@ -653,6 +669,33 @@ public:
             places_.template step<step_at_end_>();
             return *this;
         }
+
+        // The pair at the cursor, and a step of the cursor past it, or no
+        // value at the end.  A holder that keeps a cursor between two calls
+        // reads each pair with it, and it keeps the walk alive, because the
+        // cursor points into the stage.  The read and the step test the end
+        // again, and the optimizer folds the two tests into the first one.
+        // Each Ref part reads a const target with the brand of the call of
+        // zip (ReadPart).  The door is a hidden friend, which
+        // argument-dependent lookup finds: write take_next(cursor) with no
+        // qualifier.  Complexity: O(1).
+        [[nodiscard]] friend constexpr Option<
+            Record<typename ReadPart<FirstPart>::type, typename ReadPart<SecondPart>::type>>
+        take_next(Cursor& cursor) noexcept {
+            using Pair = Record<typename ReadPart<FirstPart>::type, typename ReadPart<SecondPart>::type>;
+            if (cursor.places_.is_at_end()) {
+                return none;
+            }
+            auto [first, second] = *cursor;
+            ++cursor;
+            return Option<Pair>::some(Pair{static_cast<FirstPart&&>(first), static_cast<SecondPart&&>(second)});
+        }
+
+        // A const cursor and a temporary cursor bind to this overload, so the
+        // refusal gives its reason.
+        friend void take_next(Cursor const& cursor) = delete(
+            "take_next steps the cursor, so a const cursor or a temporary one keeps no step: give the cursor "
+            "that the holder keeps");
 
         [[nodiscard]] friend constexpr bool operator==(Cursor const& left, Cursor const& right) noexcept {
             return left.places_ == right.places_;

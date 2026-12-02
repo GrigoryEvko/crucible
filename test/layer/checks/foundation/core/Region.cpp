@@ -79,6 +79,18 @@ static_assert(std::is_default_constructible_v<View<int>>);
 static_assert(!std::is_constructible_v<ViewCursor<int>, int*>);
 static_assert(!std::is_constructible_v<ViewCursor<int>, int*, int*>);
 
+// take_next steps a cursor that the caller keeps.  Its Option has the size
+// of a pointer, and its Ref reads a const element, also through a cursor that
+// writes.  The fixtures neg_core_view_take_next_const_cursor and
+// neg_core_view_take_next_temporary_cursor show the refusal of a const cursor
+// and of a temporary one.
+template <class Taken>
+inline constexpr bool targets_const_ = false;
+template <class Target, class Brand>
+inline constexpr bool targets_const_<Option<Ref<Target, Brand>>> = std::is_const_v<Target>;
+static_assert(targets_const_<decltype(take_next(std::declval<ViewCursor<int>&>()))>);
+static_assert(sizeof(decltype(take_next(std::declval<ViewCursor<int>&>()))) == sizeof(void*));
+
 // The conversions: a const added, a fixed extent dropped.  Never the other
 // way.
 static_assert(std::is_convertible_v<View<int>, View<int const>>);

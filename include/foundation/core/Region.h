@@ -78,7 +78,10 @@
 // the raw form.
 //
 // The loop of a View gives the cursor of foundation/core/Cursor.h, which a
-// TextView of foundation/core/Text.h gives too.
+// TextView of foundation/core/Text.h gives too.  take_next(cursor) gives the
+// element at a cursor that a holder keeps between two calls, as an Option of
+// a Ref of a const element, and steps the cursor: one end test for each
+// element.
 //
 // Walk
 //   view.walk()         the head of a lazy chain of adapters and terminals of
@@ -411,16 +414,25 @@ class ViewCursorDoor final : ::foundation::NoObject<ViewCursorDoor> {
 // below).  RegionRefDoor names it as a friend, and Array.h defines it.
 class ArrayRefDoor;
 
+// The element at a cursor of a run and a step of the cursor past it (the
+// definition below).  RegionRefDoor names it as a friend, so this declaration
+// stands before the door, and the default argument of the brand belongs to it.
+template <class... Refused, class Element, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
+    requires(sizeof...(Refused) == 0)
+[[nodiscard]] constexpr Option<Ref<Element const, ::foundation::brand::undeducible_brand_t<Fresh>>>
+take_next(ViewCursor<Element>& cursor) noexcept;
+
 // The door of the Region family to the door of a Ref (the doors of the owners
 // above foundation/core/Ref.h).  Its members are private.  The invariant: a
 // run of the family holds count live elements from its first element, and
-// each brand is the fresh brand of a public call of get(), first(), last() or
-// enumerate(), or the brand of the frame of a ViewMut.  element_at_ is the
-// body of each get of a run and of first() and last() of a View, and it
-// compares the position with the count first.
+// each brand is the fresh brand of a public call of get(), first(), last(),
+// enumerate() or take_next(), or the brand of the frame of a ViewMut.
+// element_at_ is the body of each get of a run and of first() and last() of a
+// View, and it compares the position with the count first.  take_next()
+// lends the element at a cursor after the end test of the cursor.
 // enumerate_stage_ builds the root stage of enumerate() over a whole View,
-// with the brand of the call of the verb.  View, ViewMut, and the stage and
-// the cursor of enumerate() are its friends.  The door of Array.h reaches
+// with the brand of the call of the verb.  View, ViewMut, take_next(), and the
+// stage and the cursor of enumerate() are its friends.  The door of Array.h reaches
 // element_at_ and enumerate_stage_ for the read verbs of the owners of the
 // base RunReadVerbs.  The door of SegmentList.h reaches lend_ for an element whose
 // position the list compared with its count.  A home owner row of
@@ -438,6 +450,10 @@ class RegionRefDoor final : ::foundation::NoObject<RegionRefDoor> {
     friend class detail::EnumerateCursor;
     friend class ArrayRefDoor;
     friend class SegmentRefDoor;
+    template <class... Refused, class Element, ::foundation::brand::IsBrand Fresh>
+        requires(sizeof...(Refused) == 0)
+    friend constexpr auto ::foundation::core::take_next(ViewCursor<Element>& cursor) noexcept
+        -> Option<Ref<Element const, ::foundation::brand::undeducible_brand_t<Fresh>>>;
 
     // The element of a run with its index, as a Ref of the brand.
     template <::foundation::brand::IsBrand Brand, RefTarget T>
@@ -464,6 +480,46 @@ class RegionRefDoor final : ::foundation::NoObject<RegionRefDoor> {
         return detail::EnumerateStage<Element, Count, Brand, Count>{elements};
     }
 };
+
+// The element at the cursor as a Ref, and a step of the cursor past it, or no
+// value at the end of the run.  A holder that keeps a cursor between two
+// calls reads each element with it.  The door tests the end one time.  The
+// read and the step test it again, and the optimizer folds the two tests
+// into the first one, because the three read the same places with no write
+// between them.  So the code is one compare, one load and one step.  The step
+// comes before the use of the element, so an opaque call in the body of the
+// holder reads the cursor no more.  Complexity: O(1).
+//
+// The Ref reads, and it has the fresh brand of the call, as get() of a View
+// gives.  A Ref copies, so a Ref that writes would be a second writer of the
+// element, the reason that get() of a ViewMut gives a Ref of a const element.
+// to() of the element gives such a Ref, and a new door does not widen that
+// route.  A holder that writes reads *cursor and steps the cursor with
+// ++cursor.  The pack refuses each explicit argument, so no caller names the
+// brand.
+template <class... Refused, class Element, ::foundation::brand::IsBrand Fresh>
+    requires(sizeof...(Refused) == 0)
+[[nodiscard]] constexpr Option<Ref<Element const, ::foundation::brand::undeducible_brand_t<Fresh>>>
+take_next(ViewCursor<Element>& cursor) noexcept {
+    if (cursor.is_at_end()) {
+        return none;
+    }
+    Element const& element = *cursor;
+    // A reference names an object, and the build keeps each test of an
+    // address for null (-fno-delete-null-pointer-checks).  So an assumption
+    // states the fact, as to() does, and the full Option takes no test of
+    // the null pointer.
+    [[assume(__builtin_addressof(element) != nullptr)]];
+    ++cursor;
+    return Option<Ref<Element const, Fresh>>::some(RegionRefDoor::lend_<Fresh>(element));
+}
+
+// A const cursor and a temporary cursor bind to this overload, so the refusal
+// gives its reason.
+template <class... Refused, class Element>
+void take_next(ViewCursor<Element> const& cursor) =
+    delete("take_next steps the cursor, so a const cursor or a temporary one keeps no step: give the cursor that the "
+           "holder keeps");
 
 // A callable that takes the ViewMut of the brand of the frame with no throw,
 // and whose result leaves the frame (FrameResult of Choice.h).

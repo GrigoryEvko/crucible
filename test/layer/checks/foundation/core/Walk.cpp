@@ -205,6 +205,17 @@ static_assert(
                    Record<int, Ref<int, ZipBrand>>>);
 static_assert(ZipStage<ViewStage<int const, dynamic_extent>, ViewStage<int, 4>, ZipBrand>::extent == 4);
 
+// take_next of a zip cursor gives each Ref part with a const target and the
+// brand of the zip, and a value part as it is.  The fixture
+// neg_core_walk_zip_take_next_const_cursor shows the refusal of a const
+// cursor.
+using MixedZip = ZipStage<MapStage<ViewStage<int const, 4>, Twice>, ViewStage<int, 4>, ZipBrand>;
+static_assert(std::is_same_v<ReadPart<Ref<int, ZipBrand>>::type, Ref<int const, ZipBrand>>);
+static_assert(std::is_same_v<ReadPart<Ref<int const, ZipBrand>>::type, Ref<int const, ZipBrand>>);
+static_assert(std::is_same_v<ReadPart<int>::type, int>);
+static_assert(std::is_same_v<decltype(take_next(std::declval<MixedZip::Cursor&>())),
+                             Option<Record<int, Ref<int const, ZipBrand>>>>);
+
 // A walk holds its run and no more: a stateless function adds no byte.
 static_assert(sizeof(FixedWalk) == sizeof(void*));
 static_assert(sizeof(IntWalk) == 2 * sizeof(void*));

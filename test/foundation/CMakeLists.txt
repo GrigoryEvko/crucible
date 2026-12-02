@@ -6332,6 +6332,26 @@ foundation_test(test_core_branded)
 foundation_neg_compile_test(neg_core_view_end_read
   "no match for .operator\\*. .operand type is .foundation::core::ViewCursor<const int>::End"
   "neg_core_view_end_read\\.cpp:11:")
+# take_next steps the cursor that a holder keeps, so a const cursor and a
+# temporary cursor take nothing.
+foundation_neg_compile_test(neg_core_view_take_next_const_cursor
+  "use of deleted function .*take_next.*take_next steps the cursor, so a const cursor or a temporary one keeps no step"
+  "neg_core_view_take_next_const_cursor\\.cpp:10:")
+foundation_neg_compile_test(neg_core_view_take_next_temporary_cursor
+  "use of deleted function .*take_next.*take_next steps the cursor, so a const cursor or a temporary one keeps no step"
+  "neg_core_view_take_next_temporary_cursor\\.cpp:10:")
+foundation_neg_compile_test(neg_core_index_range_take_next_const_cursor
+  "use of deleted function .*take_next.*take_next steps the cursor, so a const cursor or a temporary one keeps no step"
+  "neg_core_index_range_take_next_const_cursor\\.cpp:9:")
+foundation_neg_compile_test(neg_core_branded_take_next_const_cursor
+  "use of deleted function .*take_next.*take_next steps the cursor, so a const cursor or a temporary one keeps no step"
+  "neg_core_branded_take_next_const_cursor\\.cpp:12:")
+foundation_neg_compile_test(neg_core_branded_enumerate_take_next_const_cursor
+  "use of deleted function .*take_next.*take_next steps the cursor, so a const cursor or a temporary one keeps no step"
+  "neg_core_branded_enumerate_take_next_const_cursor\\.cpp:12:")
+foundation_neg_compile_test(neg_core_walk_zip_take_next_const_cursor
+  "use of deleted function .*take_next.*take_next steps the cursor, so a const cursor or a temporary one keeps no step"
+  "neg_core_walk_zip_take_next_const_cursor\\.cpp:12:")
 # The end of a zip walk is the End of its loop, so a read of it does not
 # compile.
 foundation_neg_compile_test(neg_core_walk_zip_end_read
@@ -6342,6 +6362,11 @@ foundation_neg_compile_test(neg_core_walk_zip_end_read
 foundation_neg_compile_test(neg_core_branded_range_end_read
   "no match for .operator\\*. .operand type is .const foundation::core::detail::.*BrandedIndexCursor<"
   "neg_core_branded_range_end_read\\.cpp:15:")
+# The end of an enumerate loop over a branded view is the End of its loop, so
+# a read of it does not compile.
+foundation_neg_compile_test(neg_core_branded_enumerate_end_read
+  "no match for .operator\\*. .operand type is .const foundation::core::detail::.*BrandedEnumerateCursor<"
+  "neg_core_branded_enumerate_end_read\\.cpp:15:")
 foundation_neg_compile_test(neg_core_branded_scope_gives_index
   "no matching function for call to .mint_branded_scope\\(foundation::core::View<const int, 4>, main\\(\\)::<lambda\\(auto:7\\)>\\)."
   "template argument deduction/substitution failed")

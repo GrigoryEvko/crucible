@@ -96,6 +96,26 @@ void test_ranged_conversions() {
     }
 }
 
+// The index at a kept cursor of an IndexRange through take_next, or the count
+// for no value.
+template <std::size_t Count>
+[[gnu::noipa, nodiscard]] std::size_t take_position(core::IndexCursor<Count>& cursor) noexcept {
+    return take_next(cursor).match([](core::Index<Count> index) noexcept { return index.raw(); },
+                                   [] noexcept { return Count; });
+}
+
+// take_next of a kept cursor of an IndexRange gives each index one time, in
+// order, and no value at the end, also for a second call.  The cursor is in
+// memory between two calls, because the call reads it through a noipa door.
+void test_take_next_of_an_index_range() {
+    auto cursor = core::IndexRange<5>::begin();
+    for (std::size_t position = 0; position < 5; ++position) {
+        CRUCIBLE_FATAL_INVARIANT(take_position(cursor) == position);
+    }
+    CRUCIBLE_FATAL_INVARIANT(cursor.is_at_end() && cursor == core::IndexRange<5>::end());
+    CRUCIBLE_FATAL_INVARIANT(take_position(cursor) == 5 && take_position(cursor) == 5);
+}
+
 }  // namespace
 
 int main() {
@@ -103,5 +123,6 @@ int main() {
     test_ranged_check_of_each_type();
     test_ranged_arithmetic();
     test_ranged_conversions();
+    test_take_next_of_an_index_range();
     return 0;
 }

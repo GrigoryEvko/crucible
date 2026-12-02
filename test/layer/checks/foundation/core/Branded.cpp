@@ -79,6 +79,40 @@ static_assert(names_brand(^^CheckBrand const&, ^^CheckBrand));
 }
 static_assert(scope_reads() == 20 + 30 + 40 + 20);
 
+// take_next of the two cursors of a scope: an index, and a pair whose Ref reads
+// a const element with the brand of the scope.  The fixtures
+// neg_core_branded_take_next_const_cursor and
+// neg_core_branded_enumerate_take_next_const_cursor show the refusal of a
+// const cursor.
+using IndexCursorOfCheck = decltype(std::declval<BrandedIndexRange<CheckBrand> const&>().begin());
+using PairCursorOfCheck = decltype(std::declval<BrandedEnumerateRange<int, CheckBrand> const&>().begin());
+static_assert(
+    std::is_same_v<decltype(take_next(std::declval<IndexCursorOfCheck&>())), Option<BrandedIndex<CheckBrand>>>);
+static_assert(std::is_same_v<decltype(take_next(std::declval<PairCursorOfCheck&>())),
+                             Option<Record<BrandedIndex<CheckBrand>, Ref<int const, CheckBrand>>>>);
+
+// take_next in a constant evaluation: each index and each pair of a scope in
+// order, and no value at the end.
+[[nodiscard]] consteval bool scope_takes_each() noexcept {
+    FixedArray<int, 3> const values{4, 5, 6};
+    return mint_branded_scope(values.view(), [](auto view) noexcept {
+        auto indexes = view.indices().begin();
+        auto pairs = view.enumerate().begin();
+        int total = 0;
+        for (int turn = 0; turn < 3; ++turn) {
+            std::size_t const position = take_next(indexes).expect("the scope holds three indexes").raw();
+            total += take_next(pairs).match(
+                [position](auto pair) noexcept {
+                    auto const [index, element] = pair;
+                    return index.raw() == position ? *element : -100;
+                },
+                [] noexcept { return -100; });
+        }
+        return total == 15 && take_next(indexes).is_none() && take_next(pairs).is_none();
+    });
+}
+static_assert(scope_takes_each());
+
 // The mint refuses a body that can store a borrow outside the scope, such as a
 // body with a reference to an Option of a View, and admits the same body with a
 // reference to a count (StoresNoBorrowOutside of foundation/core/CaptureStore.h).

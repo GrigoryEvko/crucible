@@ -287,6 +287,28 @@ void test_chain_walk_follows_each_link() {
     CRUCIBLE_TEST_ASSERT(kTest, empty.begin() == empty.end());
 }
 
+// take_next of a kept cursor of a zip gives each pair one time, in order, and
+// no value at the end, also for a second call.  A Ref part reads a const
+// element, and a value part of a map stays a value.
+void test_take_next_of_a_zip() {
+    FixedArray<int, 4> const values{1, 2, 3, 4};
+    auto const pairs =
+        values.view().walk().zip(values.view().walk().map([](int const& value) noexcept { return value * 10; }));
+    auto cursor = pairs.begin();
+    int sum = 0;
+    for (int position = 0; position < 4; ++position) {
+        sum += take_next(cursor).match(
+            [position](auto pair) noexcept {
+                auto const [element, tenfold] = pair;
+                bool const is_pair = *element == position + 1 && tenfold == (position + 1) * 10;
+                return is_pair ? *element + tenfold : -1000;
+            },
+            [] noexcept { return -1000; });
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, sum == 110);
+    CRUCIBLE_TEST_ASSERT(kTest, cursor == pairs.end() && take_next(cursor).is_none() && take_next(cursor).is_none());
+}
+
 // A cursor of a walk never leaves its loop: a read at the end and a step
 // past the end end the process in each build.  The end of a zip walk is the
 // End of its loop, which gives no read, so the two checks of a zip take a
@@ -368,6 +390,7 @@ int main() {
     test_try_zip_compares_the_counts();
     test_chains_agree_with_the_index_model();
     test_chain_walk_follows_each_link();
+    test_take_next_of_a_zip();
     test_cursors_at_the_end_abort(test);
     ::fixy::check::pass(kTest, "test_core_walk: all tests passed\n");
     return 0;

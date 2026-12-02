@@ -17,6 +17,7 @@
 
 #include <bit>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace eff = foundation::effects;
@@ -487,6 +488,51 @@ void test_cursor_position() {
     CRUCIBLE_FATAL_INVARIANT(empty.begin().is_at_end() && empty.begin().remaining() == 0);
 }
 
+// The element that take_next gives, or the end mark for no value.
+constexpr std::uint64_t taken_end = ~std::uint64_t{0};
+
+// take_next of a kept cursor: the element as a number, or taken_end.
+[[nodiscard]] std::uint64_t take_word(::foundation::core::ViewCursor<std::uint64_t const>& cursor) noexcept {
+    return take_next(cursor).match([](auto element) noexcept { return *element; }, [] noexcept { return taken_end; });
+}
+
+// take_next gives each element of a run one time, in order, and steps the
+// cursor past it.  At the end it gives no value and keeps the cursor at the
+// end, also for a second call.  The cursor of the ViewMut of a frame writes,
+// and take_next of it gives a Ref of a const element, which reads the element
+// that the run holds.
+void test_take_next() {
+    fixy::FixedArray<std::uint64_t, 6> storage{20, 21, 22, 23, 24, 25};
+    fixy::View<std::uint64_t const> const words = storage.view();
+    fixy::View<std::uint64_t const> const run = words.window(1, 4).expect("four words fit");
+    auto cursor = run.begin();
+    for (std::uint64_t expected = 21; expected != 25; ++expected) {
+        CRUCIBLE_FATAL_INVARIANT(take_word(cursor) == expected);
+        CRUCIBLE_FATAL_INVARIANT(cursor.remaining() == 25 - expected - 1);
+    }
+    CRUCIBLE_FATAL_INVARIANT(cursor.is_at_end() && cursor == run.end());
+    CRUCIBLE_FATAL_INVARIANT(take_word(cursor) == taken_end);
+    CRUCIBLE_FATAL_INVARIANT(take_word(cursor) == taken_end && cursor == run.end());
+
+    fixy::View<std::uint64_t const> const empty{};
+    auto empty_cursor = empty.begin();
+    CRUCIBLE_FATAL_INVARIANT(take_word(empty_cursor) == taken_end && empty_cursor.is_at_end());
+
+    auto held = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::uint64_t, 3>,
+                                               fixy::FixedArray<std::uint64_t, 3>{7, 8, 9});
+    bool const is_read = held.with_mut([](auto frame_run) noexcept {
+        auto written_cursor = frame_run.begin();
+        *written_cursor = 70;
+        auto const read_const = [](auto element) noexcept {
+            static_assert(std::is_const_v<std::remove_reference_t<decltype(*element)>>);
+            return *element;
+        };
+        std::uint64_t const first = take_next(written_cursor).match(read_const, [] noexcept { return taken_end; });
+        return first == 70 && written_cursor.remaining() == 2;
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_read);
+}
+
 // A cyclic cursor goes around its run: each step moves to the next element,
 // and the step from the last element goes back to the first and tells that it
 // did.  A View of a fixed extent gives the cursor, and a View of a dynamic
@@ -691,6 +737,7 @@ int main() {
     test_copy_of_unequal_counts_is_an_error();
     test_cursor_at_the_end_aborts();
     test_cursor_position();
+    test_take_next();
     test_cyclic_cursor();
     test_offset_of_an_element();
     test_classify_overlap();

@@ -9,7 +9,11 @@
 // removes the two checks there, so the count of the run is the only bound of
 // the loop.  A holder that keeps a cursor between two calls, such as the
 // replay of a region, asks the cursor itself: is_at_end() and remaining()
-// read its end, and they need no end cursor of the run.
+// read its end, and they need no end cursor of the run.  Such a holder reads
+// each element with take_next(cursor) of the header of the owner of the
+// cursor, which gives the element or no value and steps the cursor with one
+// end test.  Argument-dependent lookup finds the door of each cursor, so a
+// holder writes take_next(cursor) with no qualifier.
 //
 // The constructor of a cursor takes the key detail::ViewCursorKey.  Only the
 // two doors of the owners of a run build the key, and each door is private to

@@ -9,6 +9,9 @@
 //   IndexRange<N>     each Index<N> from 0 to N - 1, for the loop
 //                     `for (Index<N> index : IndexRange<N>{})`.  The owners
 //                     and the Views of a fixed extent give it as indices().
+//                     take_next(cursor) gives the index at a cursor that a
+//                     holder keeps, or no value at the end, and steps the
+//                     cursor with one end test.
 //   CyclicIndex<N>    a position that goes around the first live positions
 //                     of N, where the live count only decreases, such as the
 //                     turn of a ring of lanes.  at() gives an Index<N>.
@@ -270,6 +273,33 @@ public:
         places_.template step<step_at_end_>();
         return *this;
     }
+
+    // True when the cursor is at the end of its range, where no index is.
+    // A holder of a cursor asks it, with no End of the range.
+    [[nodiscard]] constexpr bool is_at_end() const noexcept { return places_.is_at_end(); }
+
+    // The index at the cursor, and a step of the cursor past it, or no value
+    // at the end of the range.  A holder that keeps a cursor between two
+    // calls reads each index with it.  The read and the step test the end
+    // again, and the optimizer folds the two tests into the first one,
+    // because the three read the same position with no write between them.
+    // The Option has the size of the index, because Count is no index.  The
+    // door is a hidden friend, which argument-dependent lookup finds: write
+    // take_next(cursor) with no qualifier.  Complexity: O(1).
+    [[nodiscard]] friend constexpr Option<Index<Count>> take_next(IndexCursor& cursor) noexcept {
+        if (cursor.is_at_end()) {
+            return none;
+        }
+        Index<Count> const index = *cursor;
+        ++cursor;
+        return Option<Index<Count>>::some(index);
+    }
+
+    // A const cursor and a temporary cursor bind to this overload, so the
+    // refusal gives its reason.
+    friend void take_next(IndexCursor const& cursor) = delete(
+        "take_next steps the cursor, so a const cursor or a temporary one keeps no step: give the cursor that "
+        "the holder keeps");
 
     [[nodiscard]] friend constexpr bool operator==(IndexCursor const& left, IndexCursor const& right) noexcept {
         return left.places_ == right.places_;

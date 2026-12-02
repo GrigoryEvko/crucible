@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 namespace foundation::core {
 
@@ -32,6 +33,25 @@ static_assert(!std::is_constructible_v<Index<4>, std::size_t>);
 static_assert(!std::is_constructible_v<Index<4>, int>);
 static_assert(!std::is_default_constructible_v<Index<4>>);
 static_assert(!std::is_constructible_v<IndexCursor<4>, std::uint32_t>);
+
+// take_next steps a cursor that the caller keeps, so a const cursor and a
+// temporary one bind to the deleted overload.  It gives each index of the
+// range in order, and no value at the end, in a constant evaluation too.
+template <class Cursor>
+concept TakesNext = requires(Cursor&& cursor) { take_next(static_cast<Cursor&&>(cursor)); };
+static_assert(TakesNext<IndexCursor<4>&>);
+static_assert(!TakesNext<IndexCursor<4> const&> && !TakesNext<IndexCursor<4>>);
+static_assert(std::is_same_v<decltype(take_next(std::declval<IndexCursor<4>&>())), Option<Index<4>>>);
+
+[[nodiscard]] consteval bool takes_each_index_() {
+    auto cursor = IndexRange<3>::begin();
+    std::size_t sum = 0;
+    for (std::size_t turn = 0; turn < 3; ++turn) {
+        sum += take_next(cursor).expect("the range holds three indexes").raw();
+    }
+    return sum == 3 && take_next(cursor).is_none() && cursor.is_at_end();
+}
+static_assert(takes_each_index_());
 
 // A constant index converts when it is below the count, and an index of a
 // smaller count widens.  No conversion narrows.

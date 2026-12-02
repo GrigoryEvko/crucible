@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace {
 
@@ -153,6 +154,34 @@ void test_scope_agrees_with_the_index_model() {
     }
 }
 
+// take_next of a kept cursor of indices() and of enumerate() gives each index
+// and each pair one time, in order, and no value at the end, also for a second
+// call.  The Ref of a pair reads a const element of the run.
+void test_take_next_of_a_scope() {
+    FixedArray<int, 4> values{5, 6, 7, 8};
+    bool const is_each = mint_branded_scope(values.view(), [](auto view) noexcept {
+        auto indexes = view.indices().begin();
+        auto pairs = view.enumerate().begin();
+        bool is_equal = true;
+        for (std::size_t position = 0; position < 4; ++position) {
+            bool const is_index = take_next(indexes).match(
+                [position](auto index) noexcept { return index.raw() == position; }, [] noexcept { return false; });
+            bool const is_pair = take_next(pairs).match(
+                [position](auto pair) noexcept {
+                    auto const [index, element] = pair;
+                    static_assert(std::is_const_v<std::remove_reference_t<decltype(*element)>>);
+                    return index.raw() == position && *element == static_cast<int>(position) + 5;
+                },
+                [] noexcept { return false; });
+            is_equal = is_equal && is_index && is_pair;
+        }
+        bool const is_at_end = indexes == view.indices().end() && pairs == view.enumerate().end();
+        bool const is_none = take_next(indexes).is_none() && take_next(pairs).is_none();
+        return is_equal && is_at_end && is_none && take_next(indexes).is_none();
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_each);
+}
+
 // A cursor of a scope never leaves its loop: a read at the end and a step
 // past the end end the process in each build.  The End of a range gives no
 // read, so each check takes a kept cursor that its steps took to the end.
@@ -215,6 +244,7 @@ int main() {
     test_scope_past_32_bits();
     test_parallel_view_shares_the_index();
     test_scope_agrees_with_the_index_model();
+    test_take_next_of_a_scope();
     test_cursors_at_the_end_abort(test);
     ::fixy::check::pass(kTest, "test_core_branded: all tests passed\n");
     return 0;
