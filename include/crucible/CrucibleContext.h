@@ -87,7 +87,7 @@ struct DispatchResult {
 };
 
 // The answer of input_view: the bytes of the input as a View of T, no View
-// (CrucibleContext::input_view_ gives the cases), or the refusal of the
+// (CompiledScope::input_view gives the cases), or the refusal of the
 // position (AddressRefusal of crucible/ReplayEngine.h).
 template <class T>
 using InputView = ::fixy::Result<::fixy::Option<::fixy::View<T const>>, AddressRefusal>;
@@ -488,9 +488,9 @@ public:
         delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
 
 private:
-    // The scope lends the doors below to a body, while the context replays a
-    // region (the compiled scope).  Each door reads no mode: the scope is its
-    // proof of the compiled mode.
+    // The doors of the compiled scope read the members below while the
+    // context replays a region (the compiled scope).  The scope is the proof
+    // of the compiled mode, so no door of the scope tests the mode.
     friend class CompiledScope;
 
     // The proof of the compiled mode that the scope holds.  The door gives the
@@ -499,16 +499,9 @@ private:
     // and the rule brand-escape refuses a fresh brand that leaves the door.
     using CompiledView = ::fixy::ScopedView<CrucibleContext, ctx_mode::Compiled>;
 
-    // The proof of the op that the last advance matched, for its step
-    // (ReplayEngine::matched_op).  The scope proves the compiled mode, so the
-    // engine is live.
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<MatchedOp> matched_op_(ReplayStep step) const {
-        return engine_.matched_op_(step);
-    }
-
     // The addresses of the slots of the matched op in the pool of this context
-    // (ReplayEngine::output_ptr and input_ptr).  The engine checks that it is
-    // live.
+    // (ReplayEngine::output_ptr and input_ptr), for the scope and for the two
+    // doors of an address.  The engine checks that it is live.
     [[nodiscard]] CRUCIBLE_INLINE SlotAddress output_ptr_(OutputPosition position) const {
         auto av = engine_.active_view_();
         return engine_.output_ptr(position, pool_, av);
@@ -516,186 +509,6 @@ private:
     [[nodiscard]] CRUCIBLE_INLINE SlotAddress input_ptr_(InputPosition position) const {
         auto av = engine_.active_view_();
         return engine_.input_ptr(position, pool_, av);
-    }
-
-    // The column of addresses of the pool for body (PoolAllocator::with_addresses).
-    template <class Body>
-    [[nodiscard]] auto with_addresses_(Body&& body) const noexcept {
-        auto pv = pool_.initialized_view_();
-        return pool_.with_addresses(pv, static_cast<Body&&>(body));
-    }
-
-    // The address of an external slot and the device of its owner
-    // (PoolAllocator::register_external).  The door reads the flag of the
-    // slot in the plan of the active region, so it writes no pooled slot,
-    // and the window of each pooled slot stays the window of the plan.  A
-    // refusal gives its ExternalRefusal, and the pool keeps the slot as it
-    // was.  The replay of an op binds its external slots through
-    // bind_external_reads, which reads no plan.  Complexity: O(1).
-    [[nodiscard, gnu::cold]] ::fixy::Result<::fixy::Unit, ExternalRefusal>
-    register_planned_external_(MemoryPlan const& plan, SlotId sid, TensorData data) {
-        using Registered = ::fixy::Result<::fixy::Unit, ExternalRefusal>;
-        const ::fixy::View<const TensorSlot> plan_slots = plan.slots.view();
-        if (plan_slots.get(sid.raw()).is_none()) return ::fixy::err(ExternalRefusal::OutsidePlan);
-        return external_slot_(plan_slots, sid)
-            .match(
-                [this, data](ExternalSlotId external) noexcept -> Registered {
-                    register_external_(external, data);
-                    return ::fixy::Unit{};
-                },
-                []() noexcept -> Registered { return ::fixy::err(ExternalRefusal::PooledSlot); });
-    }
-
-    // Lists each read of an external slot by an op of the active region, in
-    // the order of the ops and of the inputs, for bind_external_reads: each
-    // input of an op that has an external slot of the plan and no producer
-    // op.  An input with no producer can also read an internal slot, such as
-    // the new result that a nested copy_ writes in place before its parent
-    // returns it, and the pool owns the bytes of that slot.  The replay
-    // resumes at op resume_op, so the cursor starts at the first read of that
-    // op or of a later op.  The ids come from the plan of the active region,
-    // and each activation, each switch and each deactivation drops the list,
-    // so a listed id is always an external slot of the active plan.  Two
-    // passes, one to count and one to fill, so the list takes one allocation.
-    // Complexity: O(the inputs of the region).
-    [[gnu::cold]] void list_external_reads_(MemoryPlan const& plan, OpIndex resume_op) {
-        const RegionNode& region = active_region_node_();
-        const ::fixy::View<const TensorSlot> plan_slots = plan.slots.view();
-        const auto each_read = [&region, plan_slots](auto&& on_read) {
-            for (uint32_t i = 0; i < region.num_ops(); i++) {
-                const TraceEntry& te = region.op_at(i);
-                const ::fixy::View<const OpIndex> producers = te.input_trace_indices();
-                const ::fixy::View<const SlotId> slots = te.input_slot_ids();
-                for (uint16_t input = 0; input < te.num_inputs(); input++) {
-                    const SlotId slot = *slots.get(input).expect("the input arrays of an entry hold one count");
-                    const bool has_producer =
-                        producers.get(input).expect("the input arrays of an entry hold one count")->is_valid();
-                    for (const ExternalSlotId external : external_slot_(plan_slots, slot)) {
-                        if (!has_producer) on_read(ExternalRead{OpIndex{i}, external, InputPosition{input}});
-                    }
-                }
-            }
-        };
-        uint32_t count = 0;
-        each_read([&count](const ExternalRead&) noexcept { ++count; });
-        uint32_t filled = 0;
-        next_external_read_ = count;
-        // The lease writes each read once, in order, so a read needs no
-        // default value.  The second pass gives the reads that the first
-        // pass counted.  The writer captures only the parts that it reads and
-        // writes, so it reaches no other member of the context.
-        uint32_t& next_read = next_external_read_;
-        external_reads_ = ::fixy::mint_heap_array_written<ExternalRead>(
-            allocation_, count,
-            [&each_read, &next_read, &filled, count, resume_op](::fixy::WriteLease<ExternalRead>& lease) noexcept {
-                each_read([&](const ExternalRead& read) noexcept {
-                    lease.put(read);
-                    if (next_read == count && read.op.raw() >= resume_op.raw()) next_read = filled;
-                    ++filled;
-                });
-            });
-    }
-
-    // Takes the cursor of bind_external_reads back to the first read, for
-    // the first op of an iteration.
-    CRUCIBLE_INLINE void rewind_external_reads_() noexcept { next_external_read_ = 0; }
-
-    // Binds each external slot that the op at matched reads to the storage of
-    // that input of the live op.  The replay of each op calls the door once,
-    // in the order of the ops.  An op that reads no external costs two
-    // compares, and an op that reads one costs one call for all its reads.
-    // The list holds only external slots of the active plan
-    // (list_external_reads), so the door reads no plan, and it writes no
-    // pooled slot.  Complexity: O(the reads of the op).
-    CRUCIBLE_INLINE void bind_external_reads_(OpIndex matched, const ValidatedOp& live) {
-        const bool has_read =
-            external_reads_.view().get(next_external_read_).is_some_and([matched](auto const& next) noexcept {
-                return next->op.raw() <= matched.raw();
-            });
-        if (has_read) bind_reads_up_to_(matched, live);
-    }
-
-    // Scope of external slots
-    //   with_external_blocks registers the bytes of some external slots for the
-    //   time of body, gives body the compiled scope, and drops them before the door
-    //   returns.  The blocks move into the frame of the door, so no name that
-    //   body reaches ends a block or changes a window of the scope, and they come
-    //   back in a Record after the answer.  A block keeps its bytes where they
-    //   are in a move.  So each read of a registered slot in body reads a block
-    //   that lives.
-    //
-    //   The plan of the active region gives the count of bytes of a slot, so the
-    //   door checks each window against the slot of the plan one time, here.  The
-    //   slot must be external and not registered, the block must hold the nbytes
-    //   of the slot from the offset, and the first byte must be aligned for an
-    //   element of the slot.  A window comes from data outside the code, such as
-    //   a checkpoint, so a refusal gives its ViewRefusal: the door drops the
-    //   earlier entries, and body does not run.  A slot id outside the plan
-    //   gives OutsidePlan.
-    //
-    //   At the end each slot of the list goes back to its state after the
-    //   activation: no address, the host and no bytes, also when body registered
-    //   an address for it.  A scope in body can register other slots, such as a
-    //   batch beside the parameters of an outer scope.  The pool is lent for the
-    //   time of body, so a deactivation, an activation or a switch of region in
-    //   it ends the process (PoolAllocator, the lent pool).  A body reaches no
-    //   context, and no object of static storage reaches one (the key of a
-    //   context), so only a name that no type shows reaches such a change.  A
-    //   body that meets a divergence gives it back as its result.
-    //
-    //   with_foreign_views is the same scope for bytes whose owner is outside the
-    //   program.  The frame of the door cannot hold that owner, so the caller
-    //   names the licence foreign_block_stays, with which it states that the
-    //   bytes live until the door returns.
-    // Complexity: O(entries of the list), and the cost of body.
-    template <class Body>
-    [[nodiscard]] ::fixy::Record<ExternalAnswer<Body>, ExternalBlocks>
-    with_external_blocks_(MemoryPlan const& plan, ExternalBlocks&& given, CompiledScope& scope, Body&& body) noexcept {
-        ExternalBlocks held{std::move(given)};
-        [[maybe_unused]] auto const lend = pool_.lends_.lend();
-        ExternalAnswer<Body> answer = answer_scope_(
-            register_windows_(plan, held), ::fixy::as_const(held.windows).view(), scope, static_cast<Body&&>(body));
-        return {std::move(answer), std::move(held)};
-    }
-    template <class Body>
-    [[nodiscard]] ::fixy::Record<ExternalAnswer<Body>, ::fixy::HeapArray<ForeignView>>
-    with_foreign_views_(MemoryPlan const& plan, ::fixy::HeapArray<ForeignView>&& given, CompiledScope& scope,
-                        Body&& body) noexcept {
-        ::fixy::HeapArray<ForeignView> held{std::move(given)};
-        [[maybe_unused]] auto const lend = pool_.lends_.lend();
-        ExternalAnswer<Body> answer =
-            answer_scope_(register_foreign_(plan, held.view()), held.view(), scope, static_cast<Body&&>(body));
-        return {std::move(answer), std::move(held)};
-    }
-
-    // The bytes of an input of the matched op as a read-only View of T, for a
-    // kernel that reads them (PoolAllocator::slot_view).  No View for an
-    // input with no slot, an external slot with no registered View, bytes of
-    // the wrong size or alignment for T, and an input slot that is also an
-    // output slot of the op: an op that writes in place reads that slot
-    // through its ViewMut of with_output_views alone.  The refusals of the
-    // position are the refusals of the engine (ReplayEngine::input_ptr).
-    // Complexity: O(outputs of the op).
-    template <class T>
-    [[nodiscard]] InputView<T> input_view_(InputPosition position) const {
-        CRUCIBLE_TRY(sid, engine_.input_slot_(position));
-        // The engine gave a slot id, so it has a matched op.
-        return input_slot_view_<T>(engine_.current_entry(), sid);
-    }
-
-    // The same View of an input of the op that the token names, for a caller
-    // in the replay that holds the proof of the match.  A position past the
-    // inputs of the op is a defect of the caller, so the precondition ends
-    // the process for it, as for ReplayEngine::input_address.  Complexity:
-    // O(outputs of the op).
-    template <class T>
-    [[nodiscard]] ::fixy::Option<::fixy::View<T const>> input_view_(MatchedOp const& op, InputPosition position) const {
-        const ::fixy::View<const SlotId> inputs = op.entry().input_slot_ids();
-        CRUCIBLE_PRE(position.raw() < inputs.size());
-        const SlotId sid = inputs.window<1>(position.raw())
-                               .expect("the precondition bounds the input position")
-                               .at(::fixy::index<0>());
-        return input_slot_view_<T>(op.entry(), sid);
     }
 
     // The View of the slot sid of an input of op, or no View for a slot that
@@ -707,37 +520,6 @@ private:
         if (is_written) return ::fixy::Option<::fixy::View<T const>>{::fixy::none};
         auto pv = pool_.initialized_view_();
         return pool_.slot_view<T>(sid, pv);
-    }
-
-    // body gets a reference to a FixedList of one ViewMut<T> for each output
-    // of the matched op, in the order of the outputs, and the door gives the
-    // result of body, or Unit for a body that gives void.  The views come
-    // from the frame door with_mut_windows of the bytes of the pool
-    // (foundation/AlignedBytes.h), so each lives for the call of body alone.
-    // The block of the pool moves into the frame and comes back after body, so
-    // body reads the inputs through input_view, whose Views stay valid, and
-    // the pool lends no block to a second call: with_output_views in body
-    // gives OutsidePool for an output that holds an element.  The pool is lent
-    // for the time of body, so a deactivation, an activation or a switch of
-    // region through a second name of the context ends the process
-    // (PoolAllocator, the lent pool).
-    // The window of each output comes from the plan of the active region.
-    // An external output gives ExternalOutput, an output with no slot
-    // NoSlot, more outputs than max_block_windows TooManyOutputs, and a
-    // window that the frame door refuses the refusal of the same name: the
-    // windows of the outputs of one op must not overlap.  Complexity:
-    // O(outputs) for the windows, O(outputs^2) for the check of overlap, and
-    // the cost of body.
-    template <class T, class Body>
-    [[nodiscard]] auto with_output_views_(MemoryPlan const& plan, Body&& body) {
-        return output_windows_(plan).and_then([this, &body](OutputWindows windows) noexcept {
-            [[maybe_unused]] auto const lend = pool_.lends_.lend();
-            auto [written, block] =
-                ::foundation::with_mut_windows<T>(std::move(pool_.pool_), windows, static_cast<Body&&>(body));
-            pool_.pool_ = std::move(block);
-            return std::move(written).map_err(
-                [](::foundation::WindowRefusal refusal) noexcept { return output_refusal_of_(refusal); });
-        });
     }
 
     // The bitset below is sized at this bound, so a plan with more slots than
@@ -1087,28 +869,6 @@ private:
         }
     }
 
-    // The body of the advance of the scope.  A switch rather than a chain
-    // of tests, so that a status added later has to be given a meaning here
-    // instead of silently counting as a divergence.
-    [[gnu::always_inline]] ReplayStep advance_(SchemaHash schema_hash, ShapeHash shape_hash) {
-        const ReplayStep step = engine_.advance(schema_hash, shape_hash);
-        switch (step.status()) {
-            case ReplayStatus::MATCH:
-                return step;
-            case ReplayStatus::COMPLETE:
-                // The advance that completes the region took the cursor back
-                // to the first op and kept the current operation, so the
-                // output and input pointers stay valid until the next advance.
-                compiled_iterations_.bump();
-                return step;
-            case ReplayStatus::DIVERGED:
-                diverged_count_.bump();
-                return step;
-            default:
-                ::fixy::unreachable();
-        }
-    }
-
     void migrate_prefix_slots_(const RegionNode& old_region, const RegionNode& alt,
                                ::fixy::View<const uint8_t> old_pool, uint32_t div_pos) CRUCIBLE_NO_THREAD_SAFETY {
         // The two regions are compiled regions, so each has a plan.  A region
@@ -1275,9 +1035,9 @@ public:
 
     // Advances the replay over one op: the guard of the op at the cursor reads
     // the two hashes (ReplayEngine::advance).  A COMPLETE counts an iteration
-    // of the region, and a DIVERGED counts a divergence.
+    // of the region, and a DIVERGED counts a divergence (counted_).
     [[nodiscard, gnu::flatten]] CRUCIBLE_HOT ReplayStep advance(SchemaHash schema_hash, ShapeHash shape_hash) & {
-        return context_->advance_(schema_hash, shape_hash);
+        return counted_(context_->engine_.advance(schema_hash, shape_hash));
     }
 
     // The address of the slot of an output of the matched op: the first byte
@@ -1296,7 +1056,7 @@ public:
     // The proof of the op that the last advance of the scope matched, for its
     // step, or no value for a DIVERGED step (ReplayEngine::matched_op).
     [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<MatchedOp> matched_op(ReplayStep step) const& {
-        return context_->matched_op_(step);
+        return context_->engine_.matched_op_(step);
     }
 
     // The address of the slot of an output of the op that the token names
@@ -1312,56 +1072,169 @@ public:
         return context_->engine_.input_address(op, position, context_->pool_);
     }
 
-    // The address of an external slot and the device of its owner.  A slot
-    // that the plan of the active region does not mark external gives its
-    // ExternalRefusal, and the pool keeps the slot as it was.  Complexity: O(1).
+    // The address of an external slot and the device of its owner
+    // (PoolAllocator::register_external).  The door reads the flag of the
+    // slot in the plan of the active region, so it writes no pooled slot, and
+    // the window of each pooled slot stays the window of the plan.  A slot id
+    // outside the plan gives OutsidePlan, a slot that the plan does not mark
+    // external gives PooledSlot, and the pool then keeps the slot as it was.
+    // The replay of an op binds its external slots through
+    // bind_external_reads, which reads no plan.  Complexity: O(1).
     [[nodiscard, gnu::cold]] ::fixy::Result<::fixy::Unit, ExternalRefusal> register_external(SlotId sid,
                                                                                              TensorData data) & {
-        return context_->register_planned_external_(*plan_, sid, data);
+        using Registered = ::fixy::Result<::fixy::Unit, ExternalRefusal>;
+        CrucibleContext& context = *context_;
+        const ::fixy::View<const TensorSlot> plan_slots = plan_->slots.view();
+        if (plan_slots.get(sid.raw()).is_none()) return ::fixy::err(ExternalRefusal::OutsidePlan);
+        return CrucibleContext::external_slot_(plan_slots, sid)
+            .match(
+                [&context, data](CrucibleContext::ExternalSlotId external) noexcept -> Registered {
+                    context.register_external_(external, data);
+                    return ::fixy::Unit{};
+                },
+                []() noexcept -> Registered { return ::fixy::err(ExternalRefusal::PooledSlot); });
     }
 
-    // Lists each read of an external slot by an op of the active region, from
-    // the op resume_op (CrucibleContext::list_external_reads_).  Complexity:
-    // O(the inputs of the region).
-    [[gnu::cold]] void list_external_reads(OpIndex resume_op) & { context_->list_external_reads_(*plan_, resume_op); }
+    // Lists each read of an external slot by an op of the active region, in
+    // the order of the ops and of the inputs, for bind_external_reads: each
+    // input of an op that has an external slot of the plan and no producer
+    // op.  An input with no producer can also read an internal slot, such as
+    // the new result that a nested copy_ writes in place before its parent
+    // returns it, and the pool owns the bytes of that slot.  The replay
+    // resumes at op resume_op, so the cursor starts at the first read of that
+    // op or of a later op.  The ids come from the plan of the active region,
+    // and each activation, each switch and each deactivation drops the list,
+    // so a listed id is always an external slot of the active plan.  Two
+    // passes, one to count and one to fill, so the list takes one allocation.
+    // Complexity: O(the inputs of the region).
+    [[gnu::cold]] void list_external_reads(OpIndex resume_op) & {
+        using ExternalRead = CrucibleContext::ExternalRead;
+        CrucibleContext& context = *context_;
+        const RegionNode& region = context.active_region_node_();
+        const ::fixy::View<const TensorSlot> plan_slots = plan_->slots.view();
+        const auto each_read = [&region, plan_slots](auto&& on_read) {
+            for (uint32_t i = 0; i < region.num_ops(); i++) {
+                const TraceEntry& te = region.op_at(i);
+                const ::fixy::View<const OpIndex> producers = te.input_trace_indices();
+                const ::fixy::View<const SlotId> slots = te.input_slot_ids();
+                for (uint16_t input = 0; input < te.num_inputs(); input++) {
+                    const SlotId slot = *slots.get(input).expect("the input arrays of an entry hold one count");
+                    const bool has_producer =
+                        producers.get(input).expect("the input arrays of an entry hold one count")->is_valid();
+                    for (const CrucibleContext::ExternalSlotId external :
+                         CrucibleContext::external_slot_(plan_slots, slot)) {
+                        if (!has_producer) on_read(ExternalRead{OpIndex{i}, external, InputPosition{input}});
+                    }
+                }
+            }
+        };
+        uint32_t count = 0;
+        each_read([&count](const ExternalRead&) noexcept { ++count; });
+        uint32_t filled = 0;
+        context.next_external_read_ = count;
+        // The lease writes each read once, in order, so a read needs no
+        // default value.  The second pass gives the reads that the first
+        // pass counted.  The writer captures only the parts that it reads and
+        // writes, so it reaches no other member of the context.
+        uint32_t& next_read = context.next_external_read_;
+        context.external_reads_ = ::fixy::mint_heap_array_written<ExternalRead>(
+            context.allocation_, count,
+            [&each_read, &next_read, &filled, count, resume_op](::fixy::WriteLease<ExternalRead>& lease) noexcept {
+                each_read([&](const ExternalRead& read) noexcept {
+                    lease.put(read);
+                    if (next_read == count && read.op.raw() >= resume_op.raw()) next_read = filled;
+                    ++filled;
+                });
+            });
+    }
 
     // Takes the cursor of bind_external_reads back to the first read, for the
     // first op of an iteration.
-    CRUCIBLE_INLINE void rewind_external_reads() & noexcept { context_->rewind_external_reads_(); }
+    CRUCIBLE_INLINE void rewind_external_reads() & noexcept { context_->next_external_read_ = 0; }
 
     // Binds each external slot that the op at matched reads to the storage of
-    // that input of the live op (CrucibleContext::bind_external_reads_).
-    // Complexity: O(the reads of the op).
+    // that input of the live op.  The replay of each op calls the door once,
+    // in the order of the ops.  An op that reads no external costs two
+    // compares, and an op that reads one costs one call for all its reads.
+    // The list holds only external slots of the active plan
+    // (list_external_reads), so the door reads no plan, and it writes no
+    // pooled slot.  Complexity: O(the reads of the op).
     CRUCIBLE_INLINE void bind_external_reads(OpIndex matched, const ValidatedOp& live) & {
-        context_->bind_external_reads_(matched, live);
+        CrucibleContext& context = *context_;
+        const bool has_read =
+            context.external_reads_.view()
+                .get(context.next_external_read_)
+                .is_some_and([matched](auto const& next) noexcept { return next->op.raw() <= matched.raw(); });
+        if (has_read) context.bind_reads_up_to_(matched, live);
     }
 
-    // The bytes of an input of the matched op as a read-only View of T, or the
-    // refusal of the position (CrucibleContext::input_view_).  Complexity:
-    // O(outputs of the op).
+    // The bytes of an input of the matched op as a read-only View of T, for a
+    // kernel that reads them (PoolAllocator::slot_view).  No View for an
+    // input with no slot, an external slot with no registered View, bytes of
+    // the wrong size or alignment for T, and an input slot that is also an
+    // output slot of the op: an op that writes in place reads that slot
+    // through its ViewMut of with_output_views alone.  The refusals of the
+    // position are the refusals of the engine (ReplayEngine::input_ptr).
+    // Complexity: O(outputs of the op).
     template <class T>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
     [[nodiscard]] InputView<T> input_view(InputPosition position) const& {
-        return context_->template input_view_<T>(position);
+        CrucibleContext const& context = *context_;
+        CRUCIBLE_TRY(sid, context.engine_.input_slot_(position));
+        // The engine gave a slot id, so it has a matched op.
+        return context.input_slot_view_<T>(context.engine_.current_entry(), sid);
     }
 
-    // The same View of an input of the op that the token names, with no
-    // refusal (CrucibleContext::input_view_ of a token).  Complexity:
+    // The same View of an input of the op that the token names, for a caller
+    // in the replay that holds the proof of the match.  A position past the
+    // inputs of the op is a defect of the caller, so the precondition ends
+    // the process for it, as for ReplayEngine::input_address.  Complexity:
     // O(outputs of the op).
     template <class T>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
     [[nodiscard]] ::fixy::Option<::fixy::View<T const>> input_view(MatchedOp const& op, InputPosition position) const& {
-        return context_->template input_view_<T>(op, position);
+        const ::fixy::View<const SlotId> inputs = op.entry().input_slot_ids();
+        CRUCIBLE_PRE(position.raw() < inputs.size());
+        const SlotId sid = inputs.window<1>(position.raw())
+                               .expect("the precondition bounds the input position")
+                               .at(::fixy::index<0>());
+        return context_->input_slot_view_<T>(op.entry(), sid);
     }
 
-    // body gets one ViewMut<T> for each output of the matched op, for the time
-    // of the call (CrucibleContext::with_output_views_).  Complexity: O(outputs)
-    // for the windows, O(outputs^2) for the check of overlap, and the cost of
-    // body.
+    // body gets a reference to a FixedList of one ViewMut<T> for each output
+    // of the matched op, in the order of the outputs, and the door gives the
+    // result of body, or Unit for a body that gives void.  The views come
+    // from the frame door with_mut_windows of the bytes of the pool
+    // (foundation/AlignedBytes.h), so each lives for the call of body alone.
+    // The block of the pool moves into the frame and comes back after body, so
+    // body reads the inputs through input_view, whose Views stay valid, and
+    // the pool lends no block to a second call: with_output_views in body
+    // gives OutsidePool for an output that holds an element.  The pool is lent
+    // for the time of body, so a deactivation, an activation or a switch of
+    // region through a second name of the context ends the process
+    // (PoolAllocator, the lent pool).
+    // The window of each output comes from the plan of the active region.
+    // An external output gives ExternalOutput, an output with no slot
+    // NoSlot, more outputs than max_block_windows TooManyOutputs, and a
+    // window that the frame door refuses the refusal of the same name: the
+    // windows of the outputs of one op must not overlap.  Complexity:
+    // O(outputs) for the windows, O(outputs^2) for the check of overlap, and
+    // the cost of body.
     template <class T, class Body>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
     [[nodiscard]] auto with_output_views(Body&& body) & {
-        return context_->template with_output_views_<T>(*plan_, static_cast<Body&&>(body));
+        CrucibleContext& context = *context_;
+        return context.output_windows_(*plan_).and_then(
+            [&context, &body](CrucibleContext::OutputWindows windows) noexcept {
+                PoolAllocator& pool = context.pool_;
+                [[maybe_unused]] auto const lend = pool.lends_.lend();
+                auto [written, block] =
+                    ::foundation::with_mut_windows<T>(std::move(pool.pool_), windows, static_cast<Body&&>(body));
+                pool.pool_ = std::move(block);
+                return std::move(written).map_err([](::foundation::WindowRefusal refusal) noexcept {
+                    return CrucibleContext::output_refusal_of_(refusal);
+                });
+            });
     }
 
     // body gets the View of the column of addresses of the pool, for the time of
@@ -1369,25 +1242,67 @@ public:
     template <class Body>
         requires PoolColumnBody<Body>
     [[= ::foundation::linear::borrow_match{}]] [[nodiscard]] auto with_addresses(Body&& body) const& noexcept {
-        return context_->with_addresses_(static_cast<Body&&>(body));
+        PoolAllocator const& pool = context_->pool_;
+        auto pv = pool.initialized_view_();
+        return pool.with_addresses(pv, static_cast<Body&&>(body));
     }
 
-    // The scopes of external slots (the scope of external slots of
-    // CrucibleContext): body gets this scope while the bytes of the slots of
-    // the list are in the pool.  The gate of each door is the gate of
-    // with_compiled.  Complexity: O(entries of the list), and the cost of body.
+    // Scope of external slots
+    //   with_external_blocks registers the bytes of some external slots for the
+    //   time of body, gives body this scope, and drops them before the door
+    //   returns.  The blocks move into the frame of the door, so no name that
+    //   body reaches ends a block or changes a window of the scope, and they come
+    //   back in a Record after the answer.  A block keeps its bytes where they
+    //   are in a move.  So each read of a registered slot in body reads a block
+    //   that lives.  The gate of each door is the gate of with_compiled.
+    //
+    //   The plan of the active region gives the count of bytes of a slot, so the
+    //   door checks each window against the slot of the plan one time, here.  The
+    //   slot must be external and not registered, the block must hold the nbytes
+    //   of the slot from the offset, and the first byte must be aligned for an
+    //   element of the slot.  A window comes from data outside the code, such as
+    //   a checkpoint, so a refusal gives its ViewRefusal: the door drops the
+    //   earlier entries, and body does not run.  A slot id outside the plan
+    //   gives OutsidePlan.
+    //
+    //   At the end each slot of the list goes back to its state after the
+    //   activation: no address, the host and no bytes, also when body registered
+    //   an address for it.  A scope in body can register other slots, such as a
+    //   batch beside the parameters of an outer scope.  The pool is lent for the
+    //   time of body, so a deactivation, an activation or a switch of region in
+    //   it ends the process (PoolAllocator, the lent pool).  A body reaches no
+    //   context, and no object of static storage reaches one (the key of a
+    //   context), so only a name that no type shows reaches such a change.  A
+    //   body that meets a divergence gives it back as its result.
+    //
+    //   with_foreign_views is the same scope for bytes whose owner is outside the
+    //   program.  The frame of the door cannot hold that owner, so the caller
+    //   names the licence foreign_block_stays, with which it states that the
+    //   bytes live until the door returns.
+    // Complexity: O(entries of the list), and the cost of body.
     template <class Body>
         requires ExternalScopeBody<Body, CrucibleContext::key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
     [[nodiscard]] ::fixy::Record<ExternalAnswer<Body>, ExternalBlocks> with_external_blocks(ExternalBlocks&& given,
                                                                                             Body&& body) & noexcept {
-        return context_->with_external_blocks_(*plan_, std::move(given), *this, static_cast<Body&&>(body));
+        CrucibleContext& context = *context_;
+        ExternalBlocks held{std::move(given)};
+        [[maybe_unused]] auto const lend = context.pool_.lends_.lend();
+        ExternalAnswer<Body> answer =
+            context.answer_scope_(context.register_windows_(*plan_, held), ::fixy::as_const(held.windows).view(), *this,
+                                  static_cast<Body&&>(body));
+        return {std::move(answer), std::move(held)};
     }
     template <class Licence, class Body>
         requires ForeignViewLicence<Licence> && ExternalScopeBody<Body, CrucibleContext::key_brand>
               && ::foundation::core::ReachesNoErasedObject<Body>
     [[nodiscard]] ::fixy::Record<ExternalAnswer<Body>, ::fixy::HeapArray<ForeignView>>
     with_foreign_views(::fixy::HeapArray<ForeignView>&& given, Body&& body) & noexcept {
-        return context_->with_foreign_views_(*plan_, std::move(given), *this, static_cast<Body&&>(body));
+        CrucibleContext& context = *context_;
+        ::fixy::HeapArray<ForeignView> held{std::move(given)};
+        [[maybe_unused]] auto const lend = context.pool_.lends_.lend();
+        ExternalAnswer<Body> answer = context.answer_scope_(context.register_foreign_(*plan_, held.view()), held.view(),
+                                                            *this, static_cast<Body&&>(body));
+        return {std::move(answer), std::move(held)};
     }
 
     // A body that reaches an erased object, a list that stays with the caller
@@ -1421,6 +1336,30 @@ public:
 
 private:
     friend struct CrucibleContext;
+
+    // The step of an advance, after the count that its status names.  The
+    // body is a switch and not a chain of tests, so a status that a later
+    // change adds needs a meaning here, and it does not count as a divergence
+    // by default.  The step comes in by value, so the advance inlines into
+    // its caller with the step in registers.
+    [[gnu::always_inline]] ReplayStep counted_(ReplayStep step) & noexcept {
+        CrucibleContext& context = *context_;
+        switch (step.status()) {
+            case ReplayStatus::MATCH:
+                return step;
+            case ReplayStatus::COMPLETE:
+                // The advance that completes the region took the cursor back
+                // to the first op and kept the current operation, so the
+                // output and input pointers stay valid until the next advance.
+                context.compiled_iterations_.bump();
+                return step;
+            case ReplayStatus::DIVERGED:
+                context.diverged_count_.bump();
+                return step;
+            default:
+                ::fixy::unreachable();
+        }
+    }
 
     CompiledScope(CrucibleContext& context, CrucibleContext::CompiledView const& view,
                   DagRef<MemoryPlan const> plan) noexcept

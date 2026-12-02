@@ -299,8 +299,11 @@ private:
     // binds it.  It mints the view on paths that the gate of its Vigil already
     // passed, so it reaches the view without a context.  It also calls the
     // advance with no view, only in its compiled mode, so the engine is
-    // initialized there.
+    // initialized there.  The compiled scope of the context is the door of
+    // its compiled mode (crucible/CrucibleContext.h), so it reads the engine
+    // as the context does.
     friend struct CrucibleContext;
+    friend class CompiledScope;
 
     // The engine of no region.
     ReplayEngine() = default;

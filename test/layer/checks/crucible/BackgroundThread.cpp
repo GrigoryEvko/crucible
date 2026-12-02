@@ -81,16 +81,18 @@ static_assert(!::foundation::core::MoveRunsCode<QueuedRegion> && !::foundation::
 
 // The lend row of the background thread (foundation/core/LendTable.h).  It
 // gives a reference to the queue of the published regions out of a call, and
-// keep_region gives the link of a region of the store, beside publish_region,
-// whose sweep frees each region that no mark names.  A kept region stays only
-// until a later write of the holders of the foreground does not name it, so the
-// row is open, and the kind stale-borrow of the plugin holds the route.
+// the view of a job of its publish stage gives the link of a region of the
+// store through keep_region, beside publish_region, whose sweep frees each
+// region that no mark names.  A kept region stays only until a later write of
+// the holders of the foreground does not name it, so the row is open, and the
+// kind stale-borrow of the plugin holds the route.
 template <class Thread>
-concept GivesStoreParts =
-    requires(Thread& thread, BackgroundThread::PublishStage const& stage, BackgroundThread::RegionKey key) {
-        thread.uncompiled_regions();
-        thread.keep_region(stage, key);
-    };
+concept GivesStoreParts = requires(Thread& thread, typename Thread::PublishStageView& view,
+                                   BackgroundThread::PublishStage const& stage, BackgroundThread::RegionKey key) {
+    thread.uncompiled_regions();
+    view.uncompiled_regions();
+    view.keep_region(stage, key);
+};
 static_assert(!::foundation::core::GivesBorrowOut<BackgroundThread> && GivesStoreParts<BackgroundThread>);
 static_assert(::foundation::core::holds_row<BackgroundThread>(::foundation::core::LendClass::gives_out,
                                                               ::foundation::core::StorageMark::bare,

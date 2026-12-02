@@ -448,9 +448,12 @@ struct CRUCIBLE_OWNER PoolAllocator {
 
 private:
     // The engine and the context mint the view on paths that the gate of
-    // their Vigil already passed, so they reach it without a context.
+    // their Vigil already passed, so they reach it without a context.  The
+    // compiled scope of the context is the door of its compiled mode
+    // (crucible/CrucibleContext.h), so it reads the pool as the context does.
     friend struct ReplayEngine;
     friend struct CrucibleContext;
+    friend class CompiledScope;
 
     // The count of the open lends of the pool (the lent pool).  One word holds
     // it, so a lend takes no test of its width.

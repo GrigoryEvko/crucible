@@ -535,8 +535,9 @@ public:
     // body.  The publish stage writes the entries with no order, so the read
     // takes the proof of the publish stage: a job of run_on_publish_stage
     // holds it, and so does its caller while no publish stage runs.  The
-    // region of the key comes from the store (BackgroundThread::with_region
-    // for a read in the job, BackgroundThread::keep_region for a link).
+    // region of the key comes from the store through the view of the job
+    // (PublishStageView::with_region for a read in the job, and
+    // PublishStageView::keep_region for a link).
     [[nodiscard]] Key at(Stage const& /*stage*/, uint32_t age) const noexcept {
         CRUCIBLE_PRE(age < size());
         const uint64_t seen = total_.get();
@@ -1786,87 +1787,20 @@ public:
     BackgroundThread& operator=(BackgroundThread&&) =
         delete("the pipeline thread reaches this object and its Refs to the two sides at one address");
 
-    // The bytes of blocks that the scratch arena of the publish stage holds.
-    // A job of run_on_publish_stage writes the arena too, so the read takes the
-    // publish-stage proof.
-    [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t>
-    publish_scratch_retained_bytes(PublishStage const&) const noexcept {
-        return ::fixy::Quantity<::fixy::unit::Byte, size_t>{publish_scratch_.arena.retained_bytes()};
-    }
-
     // The retained limit of each of the two scratch arenas
     // (PipelineLimits::scratch_retained).
     [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t> scratch_retained_limit() const noexcept {
         return scratch_retained_limit_;
     }
 
-    // Marks a region that the owner gives to its foreground outside the
-    // publication slot, such as the region of a rollback, and gives its link,
-    // or none when the store released it.  The store then releases the region
-    // only after a later write of the foreground holders that does not name
-    // it.  It is the one door that gives the link of a region of the store, so
-    // each link that leaves a job names a region that the store keeps.  A key
-    // of a region that the store released changes nothing.
-    ConstRegionLink keep_region(PublishStage const& stage, RegionKey key) noexcept;
-
-    // keep_region of the last published region, or none before the first
-    // publish.
-    ConstRegionLink keep_active_region(PublishStage const& stage) noexcept;
-
-    // True when the store holds the region of a key.  The publish stage owns
-    // the store.  Complexity: two compares.
-    [[nodiscard]] bool holds_region(PublishStage const& stage, RegionKey key) const noexcept;
-
-    // Lends the region of a key to body, and gives the result of body, or none
-    // when the store released the region.  The body passes the gates of a
-    // frame body and gives a result that holds no borrow (RegionReadBody), so
-    // no link of the region leaves the call.  A link that leaves the publish
-    // stage comes from keep_region.  The view of a job states the refused
-    // twin with its reason.  Complexity: two compares and the body.
-    template <class Body>
-        requires RegionReadBody<Body>
-    [[nodiscard]] RegionReadAnswer<Body> with_region(PublishStage const& /*stage*/, RegionKey key,
-                                                     Body&& body) const noexcept {
-        const auto memory = region_store_.get(key);
-        return memory.match(
-            [&body](auto const& found) noexcept {
-                return answer_region_read(*found->published.region, static_cast<Body&&>(body));
-            },
-            []() noexcept { return RegionReadAnswer<Body>{}; });
-    }
-
-    // with_region of the last published region, or none before the first
-    // publish.
-    template <class Body>
-        requires RegionReadBody<Body>
-    [[nodiscard]] RegionReadAnswer<Body> with_active_region(PublishStage const& stage, Body&& body) const noexcept {
-        return last_published_.match(
-            [this, &stage, &body](RegionKey last) noexcept {
-                return with_region(stage, last, static_cast<Body&&>(body));
-            },
-            []() noexcept { return RegionReadAnswer<Body>{}; });
-    }
-
-    // The count of regions in the store, and the count of published regions
-    // that a full store discarded.  The publish stage owns the store.
-    [[nodiscard]] uint32_t region_count(PublishStage const& stage) const noexcept;
-    [[nodiscard]] uint64_t regions_dropped_full(PublishStage const&) const noexcept { return regions_dropped_full_; }
-
-    // The generation at which the region of the key left the view of the
-    // foreground (RegionMemory::NOT_LEFT when it did not), or none when the
-    // store released the region.  The publish stage owns the store.
-    [[nodiscard]] ::fixy::Option<uint64_t> left_generation_of(PublishStage const& stage, RegionKey key) const noexcept;
-
-    // The bytes of the blocks of the arenas of the regions in the store: the
-    // runs, the node and the plan of each region.  The publish stage owns the
-    // store.  Complexity: O(S) for S used slots of the store.
-    [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t> region_bytes(PublishStage const& stage) const noexcept;
-
     // The doors of the publish stage, which a job of run_on_publish_stage
     // gets in place of the BackgroundThread.  Only that door builds a view,
     // on the thread that owns the state of the publish stage, and the view
     // lives for the call of the job.  A job then reaches no state of another
     // stage.  The view stays on that thread, so it is a proof of the stage.
+    // The doors of the region store and of the scratch arena of the stage are
+    // doors of the view alone.  The other four doors call a body of the class
+    // that a second caller shares.
     class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] PublishStageView {
     public:
         PublishStageView(const PublishStageView&) = delete("a view lives for the call of one job");
@@ -1877,21 +1811,41 @@ public:
 
         void request_mark(uint64_t ops_before) noexcept { owner_.request_mark(ops_before); }
 
-        ConstRegionLink keep_region(PublishStage const& stage, RegionKey key) noexcept {
-            return owner_.keep_region(stage, key);
-        }
-        ConstRegionLink keep_active_region(PublishStage const& stage) noexcept {
-            return owner_.keep_active_region(stage);
-        }
+        // Marks a region that the owner gives to its foreground outside the
+        // publication slot, such as the region of a rollback, and gives its
+        // link, or none when the store released it.  The store then releases
+        // the region only after a later write of the foreground holders that
+        // does not name it.  It is the one door that gives the link of a
+        // region of the store, so each link that leaves a job names a region
+        // that the store keeps.  A key of a region that the store released
+        // changes nothing.
+        ConstRegionLink keep_region(PublishStage const& stage, RegionKey key) noexcept;
 
-        [[nodiscard]] bool holds_region(PublishStage const& stage, RegionKey key) const noexcept {
-            return owner_.holds_region(stage, key);
-        }
+        // keep_region of the last published region, or none before the first
+        // publish.
+        ConstRegionLink keep_active_region(PublishStage const& stage) noexcept;
+
+        // True when the store holds the region of a key.  The publish stage
+        // owns the store.  Complexity: two compares.
+        [[nodiscard]] bool holds_region(PublishStage const& stage, RegionKey key) const noexcept;
+
+        // Lends the region of a key to body, and gives the result of body, or
+        // none when the store released the region.  The body passes the gates
+        // of a frame body and gives a result that holds no borrow
+        // (RegionReadBody), so no link of the region leaves the call.  A link
+        // that leaves the publish stage comes from keep_region.  Complexity:
+        // two compares and the body.
         template <class Body>
             requires RegionReadBody<Body>
-        [[nodiscard]] RegionReadAnswer<Body> with_region(PublishStage const& stage, RegionKey key,
+        [[nodiscard]] RegionReadAnswer<Body> with_region(PublishStage const& /*stage*/, RegionKey key,
                                                          Body&& body) const noexcept {
-            return owner_.with_region(stage, key, static_cast<Body&&>(body));
+            BackgroundThread const& owner = owner_;
+            const auto memory = owner.region_store_.get(key);
+            return memory.match(
+                [&body](auto const& found) noexcept {
+                    return answer_region_read(*found->published.region, static_cast<Body&&>(body));
+                },
+                []() noexcept { return RegionReadAnswer<Body>{}; });
         }
         template <class Body>
             requires(!RegionReadBody<Body>)
@@ -1899,10 +1853,17 @@ public:
             delete("a body of with_region reads the region in the call: it throws nothing, its result holds no "
                    "borrow, and it stores no borrow outside, so no link of the region leaves the call.  Take a link "
                    "that leaves the job with keep_region, which keeps the region in the store");
+        // with_region of the last published region, or none before the first
+        // publish.
         template <class Body>
             requires RegionReadBody<Body>
         [[nodiscard]] RegionReadAnswer<Body> with_active_region(PublishStage const& stage, Body&& body) const noexcept {
-            return owner_.with_active_region(stage, static_cast<Body&&>(body));
+            BackgroundThread const& owner = owner_;
+            return owner.last_published_.match(
+                [this, &stage, &body](RegionKey last) noexcept {
+                    return with_region(stage, last, static_cast<Body&&>(body));
+                },
+                []() noexcept { return RegionReadAnswer<Body>{}; });
         }
         template <class Body>
             requires(!RegionReadBody<Body>)
@@ -1911,23 +1872,32 @@ public:
                    "no borrow, and it stores no borrow outside, so no link of the region leaves the call.  Take a "
                    "link that leaves the job with keep_active_region, which keeps the region in the store");
 
-        [[nodiscard]] uint32_t region_count(PublishStage const& stage) const noexcept {
-            return owner_.region_count(stage);
+        // The count of regions in the store, and the count of published
+        // regions that a full store discarded.  The publish stage owns the
+        // store.
+        [[nodiscard]] uint32_t region_count(PublishStage const& stage) const noexcept;
+        [[nodiscard]] uint64_t regions_dropped_full(PublishStage const& /*stage*/) const noexcept {
+            return owner_.regions_dropped_full_;
         }
-        [[nodiscard]] uint64_t regions_dropped_full(PublishStage const& stage) const noexcept {
-            return owner_.regions_dropped_full(stage);
-        }
+
+        // The generation at which the region of the key left the view of the
+        // foreground (RegionMemory::NOT_LEFT when it did not), or none when
+        // the store released the region.  The publish stage owns the store.
         [[nodiscard]] ::fixy::Option<uint64_t> left_generation_of(PublishStage const& stage,
-                                                                  RegionKey key) const noexcept {
-            return owner_.left_generation_of(stage, key);
-        }
+                                                                  RegionKey key) const noexcept;
+
+        // The bytes of the blocks of the arenas of the regions in the store:
+        // the runs, the node and the plan of each region.  The publish stage
+        // owns the store.  Complexity: O(S) for S used slots of the store.
         [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t>
-        region_bytes(PublishStage const& stage) const noexcept {
-            return owner_.region_bytes(stage);
-        }
+        region_bytes(PublishStage const& stage) const noexcept;
+
+        // The bytes of blocks that the scratch arena of the publish stage
+        // holds.  A job of run_on_publish_stage writes the arena, so the read
+        // takes the proof of the publish stage.
         [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t>
-        publish_scratch_retained_bytes(PublishStage const& stage) const noexcept {
-            return owner_.publish_scratch_retained_bytes(stage);
+        publish_scratch_retained_bytes(PublishStage const& /*stage*/) const noexcept {
+            return ::fixy::Quantity<::fixy::unit::Byte, size_t>{owner_.publish_scratch_.arena.retained_bytes()};
         }
 
         void publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage, BuiltRegion parts,

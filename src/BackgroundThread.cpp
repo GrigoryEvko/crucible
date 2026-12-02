@@ -861,40 +861,46 @@ BackgroundThread::SweepStep BackgroundThread::find_sweep_step_(PublishStage cons
     return SweepStep::Release;
 }
 
-ConstRegionLink BackgroundThread::keep_region(PublishStage const&, RegionKey key) noexcept {
-    const auto found = region_store_.get(key);
+ConstRegionLink BackgroundThread::PublishStageView::keep_region(PublishStage const&, RegionKey key) noexcept {
+    const auto found = owner_.region_store_.get(key);
     const ConstRegionLink kept = found.match(
         [](auto memory) noexcept {
             memory->left_generation = RegionMemory::NOT_LEFT;
             return ConstRegionLink::some(memory->published.region);
         },
         []() noexcept -> ConstRegionLink { return ::fixy::none; });
-    list_for_sweep_(key);
+    owner_.list_for_sweep_(key);
     return kept;
 }
 
-ConstRegionLink BackgroundThread::keep_active_region(PublishStage const& stage) noexcept {
-    return last_published_.match([this, &stage](RegionKey last) noexcept { return keep_region(stage, last); },
-                                 []() noexcept -> ConstRegionLink { return ::fixy::none; });
+ConstRegionLink BackgroundThread::PublishStageView::keep_active_region(PublishStage const& stage) noexcept {
+    return owner_.last_published_.match([this, &stage](RegionKey last) noexcept { return keep_region(stage, last); },
+                                        []() noexcept -> ConstRegionLink { return ::fixy::none; });
 }
 
-bool BackgroundThread::holds_region(PublishStage const&, RegionKey key) const noexcept {
-    return region_store_.get(key).is_some();
+bool BackgroundThread::PublishStageView::holds_region(PublishStage const&, RegionKey key) const noexcept {
+    BackgroundThread const& owner = owner_;
+    return owner.region_store_.get(key).is_some();
 }
 
-uint32_t BackgroundThread::region_count(PublishStage const&) const noexcept {
-    return ::fixy::narrow<uint32_t>(region_store_.size()).expect("the count of the store is a uint32_t");
+uint32_t BackgroundThread::PublishStageView::region_count(PublishStage const&) const noexcept {
+    BackgroundThread const& owner = owner_;
+    return ::fixy::narrow<uint32_t>(owner.region_store_.size()).expect("the count of the store is a uint32_t");
 }
 
-::fixy::Option<uint64_t> BackgroundThread::left_generation_of(PublishStage const&, RegionKey key) const noexcept {
-    return region_store_.get(key).match(
+::fixy::Option<uint64_t> BackgroundThread::PublishStageView::left_generation_of(PublishStage const&,
+                                                                                RegionKey key) const noexcept {
+    BackgroundThread const& owner = owner_;
+    return owner.region_store_.get(key).match(
         [](auto memory) noexcept { return ::fixy::Option<uint64_t>::some(memory->left_generation); },
         []() noexcept { return ::fixy::Option<uint64_t>{::fixy::none}; });
 }
 
-::fixy::Quantity<::fixy::unit::Byte, size_t> BackgroundThread::region_bytes(PublishStage const&) const noexcept {
+::fixy::Quantity<::fixy::unit::Byte, size_t>
+BackgroundThread::PublishStageView::region_bytes(PublishStage const&) const noexcept {
+    BackgroundThread const& owner = owner_;
     ::fixy::Quantity<::fixy::unit::Byte, size_t> bytes{size_t{0}};
-    region_store_.for_each_value([&bytes](RegionMemory const& memory) noexcept {
+    owner.region_store_.for_each_value([&bytes](RegionMemory const& memory) noexcept {
         bytes = ::fixy::saturating_add(bytes, memory.parts.arena_bytes());
     });
     return bytes;
