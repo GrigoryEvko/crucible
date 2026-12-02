@@ -561,6 +561,7 @@ home owner crucible::ReplayEngine include/crucible/ReplayEngine.h | the engine o
 home owner foundation::core::ThreadTasksFrameKeyDoor include/fixy/os/ThreadTasks.h | the door of the thread doors to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to run_beside_each, for its own arrays
 home owner foundation::core::ArenaFrameDoor include/foundation/core/ArenaFrame.h | the door of the frames of an arena: the classes of the frame befriend it, and its one definition opens a frame only for the four doors of the header, each on an arena that it holds and with the scope brand of its call site, and seals a Box only with the seal of the frame of the mint
 home owner foundation::core::ParallelForFrameKeyDoor include/fixy/concurrent/Spawn.h | the door of the runner of a parallel loop to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to ParallelForRunner, for the runs of the shards
+home owner foundation::core::GrainRangeKeyDoor include/fixy/concurrent/Spawn.h | the door of the runner of a grain loop to the constructor of a range of grains: GrainRange befriends it, and its one definition gives a range with no check only to ParallelForRunner, which checks the plan, the run and each output one time for each call and cuts the grains
 home owner foundation::core::LaneRingFrameKeyDoor include/fixy/concurrent/LaneRing.h | the door of a ring of lanes to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to LaneRing, for the run of its lanes
 
 home combine foundation::reflect::combine_ids include/foundation/reflect/Mix.h | row_hash folds through one body of combine_ids, and a copy of the salt, of the shift mix or of fmix64 can drift from it with no failed check
@@ -1185,6 +1186,7 @@ witness <foundation/core/SmallList.h> no-match | foundation::core::SmallList<int
 # A loan of a window comes only from a window door of its stack: its one
 # constructor is private, and the stack is its friend.
 witness <foundation/core/WindowStack.h> private | foundation::core::WindowLoan<int, 4> | foundation::core::WindowLoan<int, 4>{forge::lvalue<foundation::core::WindowStack<int, 4>>(), forge::rvalue<unsigned long>()}
+witness <foundation/core/Reduce.h> private | foundation::core::GrainRange<foundation::core::GrainInputs::Run, 8, float, foundation::core::ViewMut<float, forge::brand>> | foundation::core::GrainRange<foundation::core::GrainInputs::Run, 8, float, foundation::core::ViewMut<float, forge::brand>>{forge::rvalue<foundation::core::View<float const>>(), forge::rvalue<foundation::core::View<float const>>(), forge::rvalue<foundation::core::GrainId>(), forge::rvalue<foundation::core::ViewMut<float, forge::brand>>()}
 # A walk of a SlotMap and its cursor come only from the map, so no state that
 # a caller holds becomes a walk over slots that it did not fill.
 witness <foundation/core/SlotMap.h> private | foundation::core::SlotWalk<int const, unsigned int, int const&> | foundation::core::SlotWalk<int const, unsigned int, int const&>{forge::lvalue<foundation::core::detail::owner::SlotMapState<int, unsigned int> const>()}
