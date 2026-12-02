@@ -139,7 +139,9 @@ public:
 
     // The targets in the order of their pushes.
     [[nodiscard]] constexpr ::fixy::View<GossipNeighborTarget const> targets() const& noexcept {
-        return entries_.view().window(0, count_).expect("the count of a list is at most its capacity");
+        // push() keeps the count at most the capacity, so the prefix of the
+        // count is the targets.
+        return entries_.view().prefix_up_to(count_);
     }
     void targets() const&& = delete("a view of a temporary list points into an object that the full expression ends");
 
@@ -161,10 +163,11 @@ public:
         if (contains(target.peer())) {
             return ::fixy::err(GossipMulticastError::DuplicateNeighbor);
         }
-        if (is_full()) {
-            return ::fixy::err(GossipMulticastError::TooManyNeighbors);
-        }
-        entries_.set(::fixy::Index<MaxNeighbors>::check(count_).expect("a list that is not full has room"), target);
+        // The index of the count is the first free entry, and a full list
+        // has none.
+        CRUCIBLE_LET_ELSE(slot, ::fixy::Index<MaxNeighbors>::check(count_),
+                          ::fixy::err(GossipMulticastError::TooManyNeighbors));
+        entries_.set(slot, target);
         ++count_;
         return ::fixy::Unit{};
     }
@@ -224,17 +227,18 @@ namespace detail {
     constexpr std::size_t kBlockBytes = 32;
     XxHash64State state = xxhash64_streaming();
     ::fixy::FixedArray<std::byte, kBlockBytes> block{};
-    std::size_t held = 0;
+    // The position of the next character in the block.  A cyclic step goes
+    // back to 0 after the last byte, where the block is full, so the position
+    // is also the count of the held bytes, and no index needs a check.
+    ::fixy::Index<kBlockBytes> position{::fixy::index<0>()};
     for (char const character : text) {
-        block.set(::fixy::Index<kBlockBytes>::check(held).expect("a block that is not full has room"),
-                  static_cast<std::byte>(static_cast<unsigned char>(character)));
-        ++held;
-        if (held == kBlockBytes) {
+        block.set(position, static_cast<std::byte>(static_cast<unsigned char>(character)));
+        position = position.next_cyclic();
+        if (position.raw() == 0) {
             CRUCIBLE_TRY(_, state.update(block.view()));
-            held = 0;
         }
     }
-    CRUCIBLE_TRY(_, state.update(block.view().window(0, held).expect("the held bytes fit the block")));
+    CRUCIBLE_TRY(_, state.update(block.view().prefix_up_to(position.raw())));
     return state.digest();
 }
 

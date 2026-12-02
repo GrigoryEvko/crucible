@@ -144,15 +144,16 @@ ProcGauges ProcGauges::init(::fixy::InitLoadCtx const& init) noexcept {
     // /sys/block has no block device gauge.
     static_cast<void>(::foundation::os::for_each_entry(
         kSysBlockPath, [&gauges](::fixy::CText name) noexcept -> ::foundation::os::Visit {
-            if (gauges.block_stat_paths_.size() == MAX_BLOCK_DEVS) return ::foundation::os::Visit::stop;
             BlockStatPath path{};
             if (path.append(kSysBlockPath).is_err() || path.append('/').is_err() || path.append(name).is_err()
                 || path.append(::fixy::TextView{"/stat"}).is_err()) {
                 return ::foundation::os::Visit::proceed;
             }
             if (!is_readable(path.c_text())) return ::foundation::os::Visit::proceed;
-            static_cast<void>(gauges.block_stat_paths_.append(path).expect("the list has room for one more path"));
-            return ::foundation::os::Visit::proceed;
+            // A full list keeps the paths of the first devices, and the walk
+            // stops.
+            return gauges.block_stat_paths_.append(path).is_ok() ? ::foundation::os::Visit::proceed
+                                                                 : ::foundation::os::Visit::stop;
         }));
 
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED

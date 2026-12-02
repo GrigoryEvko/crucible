@@ -396,12 +396,10 @@ public:
     [[nodiscard]] constexpr DiscoveryReport const& report() const noexcept { return report_; }
 
     [[nodiscard]] constexpr ::fixy::Result<std::uint16_t, DiscoveryError> add_node(DiscoveryNodeFact fact) noexcept {
-        if (node_count_ == MaxNodes) {
-            return ::fixy::err(DiscoveryError::TooManyNodes);
-        }
+        // The index of the count is the first free node slot, and a full
+        // snapshot has none.
+        CRUCIBLE_LET_ELSE(slot, ::fixy::Index<MaxNodes>::check(node_count_), ::fixy::err(DiscoveryError::TooManyNodes));
         const std::uint16_t idx = static_cast<std::uint16_t>(node_count_);
-        ::fixy::Index<MaxNodes> const slot =
-            ::fixy::Index<MaxNodes>::check(node_count_).expect("a snapshot that is not full has a free node slot");
         if (fact.uuid.is_zero()) {
             const std::uint64_t lo = stable_discovery_hash(fact.bus_info.value().view(), fact.vendor.value().view(),
                                                            fact.model.value().view());
@@ -426,8 +424,9 @@ public:
         if (idx >= node_count_) {
             return ::fixy::err(DiscoveryError::InvalidNodeIndex);
         }
-        ::fixy::Index<MaxNodes> const slot =
-            ::fixy::Index<MaxNodes>::check(idx).expect("an index below the node count is below the capacity");
+        // The node count is at most MaxNodes, so the check passes for each
+        // index below it, and the refusal is the one of an index past it.
+        CRUCIBLE_LET_ELSE(slot, ::fixy::Index<MaxNodes>::check(idx), ::fixy::err(DiscoveryError::InvalidNodeIndex));
         node_facts_.set(slot, fact);
         DiscoveryNodeFact const& held = node_facts_.at(slot);
         auto const firmware_revision = firmware_claim(held);
@@ -441,15 +440,13 @@ public:
     }
 
     [[nodiscard]] constexpr ::fixy::Result<std::uint16_t, DiscoveryError> add_edge(DiscoveryEdgeFact fact) noexcept {
-        if (edge_count_ == MaxEdges) {
-            return ::fixy::err(DiscoveryError::TooManyEdges);
-        }
+        // The index of the count is the first free edge slot, and a full
+        // snapshot has none.
+        CRUCIBLE_LET_ELSE(slot, ::fixy::Index<MaxEdges>::check(edge_count_), ::fixy::err(DiscoveryError::TooManyEdges));
         if (fact.from_node >= node_count_ || fact.to_node >= node_count_) {
             return ::fixy::err(DiscoveryError::InvalidNodeIndex);
         }
         const std::uint16_t idx = static_cast<std::uint16_t>(edge_count_);
-        ::fixy::Index<MaxEdges> const slot =
-            ::fixy::Index<MaxEdges>::check(edge_count_).expect("a snapshot that is not full has a free edge slot");
         edge_facts_.set(slot, fact);
         edges_.set(slot, TopologyEdge{
                              .id = EdgeId{idx},
