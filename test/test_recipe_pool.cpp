@@ -103,14 +103,14 @@ inline eff::Init init_cap() noexcept { return g_init; }
 
     {
         BumpArena<RecipeArena> arena = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
-        RecipePool pool{::fixy::to(arena), init_cap(), 32};
+        RecipePool pool{::fixy::to(arena), init_cap(), RecipePool::InitialCapacity<32>{}};
         CRUCIBLE_TEST_ASSERT(kTest, pool.size() == 0);
         CRUCIBLE_TEST_ASSERT(kTest, pool.capacity() == 32);
     }
 
     {
         BumpArena<RecipeArena> arena = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
-        RecipePool pool{::fixy::to(arena), init_cap(), 32};
+        RecipePool pool{::fixy::to(arena), init_cap(), RecipePool::InitialCapacity<32>{}};
 
         const NumericalRecipe fields = mk(ScalarType::Float, ScalarType::Half, ReductionDeterminism::BITEXACT_TC);
 
@@ -127,7 +127,7 @@ inline eff::Init init_cap() noexcept { return g_init; }
 
     {
         BumpArena<RecipeArena> arena = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
-        RecipePool pool{::fixy::to(arena), init_cap(), 32};
+        RecipePool pool{::fixy::to(arena), init_cap(), RecipePool::InitialCapacity<32>{}};
 
         const RecipeRef r_f32_strict =
             pool.intern(alloc_cap(), mk(ScalarType::Float, ScalarType::Float, ReductionDeterminism::BITEXACT_STRICT));
@@ -144,7 +144,7 @@ inline eff::Init init_cap() noexcept { return g_init; }
 
     {
         BumpArena<RecipeArena> arena = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
-        RecipePool pool{::fixy::to(arena), init_cap(), 32};
+        RecipePool pool{::fixy::to(arena), init_cap(), RecipePool::InitialCapacity<32>{}};
 
         NumericalRecipe poisoned = mk(ScalarType::Float, ScalarType::Half, ReductionDeterminism::ORDERED);
         poisoned.hash = RecipeHash{0xDEADBEEFCAFEBABEULL};
@@ -160,7 +160,7 @@ inline eff::Init init_cap() noexcept { return g_init; }
     // that folded the stored hash into it would break this.
     {
         BumpArena<RecipeArena> arena = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
-        RecipePool pool{::fixy::to(arena), init_cap(), 32};
+        RecipePool pool{::fixy::to(arena), init_cap(), RecipePool::InitialCapacity<32>{}};
 
         NumericalRecipe fresh = mk(ScalarType::Float, ScalarType::Float, ReductionDeterminism::BITEXACT_STRICT);
         const RecipeRef a = pool.intern(alloc_cap(), fresh);
@@ -178,7 +178,7 @@ inline eff::Init init_cap() noexcept { return g_init; }
     // so 10 insertions force two grows, to 16 and then 32.
     {
         BumpArena<RecipeArena> arena = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
-        RecipePool pool{::fixy::to(arena), init_cap(), 8};
+        RecipePool pool{::fixy::to(arena), init_cap(), RecipePool::InitialCapacity<8>{}};
         CRUCIBLE_TEST_ASSERT(kTest, pool.capacity() == 8);
 
         constexpr unsigned N = 10;
@@ -225,7 +225,7 @@ inline eff::Init init_cap() noexcept { return g_init; }
     // 400 distinct recipes.
     {
         BumpArena<RecipeArena> arena = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
-        RecipePool pool{::fixy::to(arena), init_cap(), 32};
+        RecipePool pool{::fixy::to(arena), init_cap(), RecipePool::InitialCapacity<32>{}};
 
         const ScalarType dtypes[] = {
             ScalarType::Float,         ScalarType::Half,        ScalarType::BFloat16,
@@ -274,8 +274,8 @@ inline eff::Init init_cap() noexcept { return g_init; }
     {
         BumpArena<RecipeArena> arena_a = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
         BumpArena<RecipeArena> arena_b = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
-        RecipePool pool_a{::fixy::to(arena_a), init_cap(), 32};
-        RecipePool pool_b{::fixy::to(arena_b), init_cap(), 32};
+        RecipePool pool_a{::fixy::to(arena_a), init_cap(), RecipePool::InitialCapacity<32>{}};
+        RecipePool pool_b{::fixy::to(arena_b), init_cap(), RecipePool::InitialCapacity<32>{}};
 
         const NumericalRecipe fields = mk(ScalarType::Float, ScalarType::Float, ReductionDeterminism::BITEXACT_STRICT);
 
@@ -289,7 +289,7 @@ inline eff::Init init_cap() noexcept { return g_init; }
 
     {
         BumpArena<RecipeArena> arena = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
-        RecipePool pool{::fixy::to(arena), init_cap(), 32};
+        RecipePool pool{::fixy::to(arena), init_cap(), RecipePool::InitialCapacity<32>{}};
         const auto r =
             pool.intern(alloc_cap(), mk(ScalarType::Float, ScalarType::Float, ReductionDeterminism::ORDERED));
         static_assert(std::is_same_v<decltype(r), const RecipeRef>,

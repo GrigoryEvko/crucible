@@ -19,6 +19,7 @@ namespace eff = ::foundation::effects;
 int main() {
     auto arena = ::fixy::mint_bump_arena<crucible::RecipeArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{1 << 20});
     auto init = eff::testing::init();
-    crucible::RecipePool pool{::fixy::to(arena), init, 32u, std::type_identity<eff::Row<eff::Effect::Alloc>>{}};
+    crucible::RecipePool pool{::fixy::to(arena), init, crucible::RecipePool::InitialCapacity<32>{},
+                              std::type_identity<eff::Row<eff::Effect::Alloc>>{}};
     return pool.capacity() == 0;
 }

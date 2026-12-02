@@ -4257,6 +4257,15 @@ crucible_neg_compile_test(neg_recipe_pool_ctor_bg_only_row
   "constraints.*not satisfied"
   "Subrow<foundation::effects::Row<foundation::effects::Effect::Init>, CallerRow>. \\[with CallerRow = foundation::effects::Row<foundation::effects::Effect::Bg>\\]")
 
+# The initial capacity of a RecipePool is a type whose count the compiler
+# checks: at least 8, and a power of two.
+crucible_neg_compile_test(neg_recipe_pool_initial_capacity_below_eight
+  "static assertion failed: the initial capacity of a RecipePool is at least 8"
+  "InitialCapacity<4>")
+crucible_neg_compile_test(neg_recipe_pool_initial_capacity_not_power_of_two
+  "static assertion failed: the initial capacity of a RecipePool is a power of two"
+  "InitialCapacity<24>")
+
 # The RecipeRegistry constructor takes a branded Ref<RecipePool, Brand>.  A
 # raw RecipePool* and a Ref of a different type must fail at the
 # constructor.

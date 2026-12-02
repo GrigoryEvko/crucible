@@ -59,8 +59,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             // slot table at construction.  Each intern() call takes an
             // Alloc capability.
             const ::foundation::effects::Init init = ::foundation::effects::testing::init();
-            RecipePool pool{::fixy::to(arena), init,
-                            /*initial_capacity=*/8};
+            RecipePool pool{::fixy::to(arena), init, RecipePool::InitialCapacity<8>{}};
 
             // Phase 1: insert all, keep a Ref of each recipe.
             ::fixy::FixedList<RecipeRef, kRecipes> interned{};

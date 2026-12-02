@@ -36,20 +36,29 @@ public:
     using Size = ::fixy::Monotonic<uint32_t>;
     using init_required_row = ::foundation::effects::Row<::foundation::effects::Effect::Init>;
 
-    // The table never passes half full, so the initial capacity holds half
-    // that many distinct recipes before the first resize.
-    //
+    // The initial capacity of a pool, as a type.  The table never passes half
+    // full, so the initial capacity holds half that many distinct recipes
+    // before the first resize.  The lower bound is a floor of the load factor.
+    // The power of two lets the probe mask in place of a division.  The count
+    // is a constant of each caller, so the type checks it at compile time.
+    template <uint32_t Count>
+    struct InitialCapacity final {
+        static_assert(Count >= 8, "the initial capacity of a RecipePool is at least 8, the floor of its load factor");
+        static_assert(::foundation::decide::is_power_of_two_le<std::uint32_t>(Count, UINT32_MAX),
+                      "the initial capacity of a RecipePool is a power of two, so the probe masks the key");
+    };
+
     // The arena comes as a Ref from ::fixy::to, with the fresh brand of that
     // call.  The class of the arena names the tag RecipeArena, so each recipe
     // that the pool makes has the brand of its arena.  The pool keeps the Ref
-    // with no brand.  This constructor only checks and forwards, and the one body
-    // below does the work out of line.
-    template <typename CallerRow = init_required_row, ::foundation::brand::IsFreshBrand Brand>
+    // with no brand.  This constructor only forwards, and the one body below
+    // does the work out of line.
+    template <typename CallerRow = init_required_row, ::foundation::brand::IsFreshBrand Brand, uint32_t Count = 32>
         requires ::foundation::effects::Subrow<init_required_row, CallerRow>
     [[gnu::cold]] explicit RecipePool(::fixy::Ref<::fixy::BumpArena<RecipeArena>, Brand> arena,
-                                      ::foundation::effects::Init init, uint32_t initial_capacity = 32,
+                                      ::foundation::effects::Init init, InitialCapacity<Count> /*capacity*/ = {},
                                       std::type_identity<CallerRow> = {}) noexcept
-        : RecipePool{body_door_{}, ::fixy::erase_brand(arena), init, admitted_capacity_(initial_capacity)} {}
+        : RecipePool{body_door_{}, ::fixy::erase_brand(arena), init, capacity_of_<Count>} {}
 
     RecipePool(const RecipePool&) = delete("RecipePool owns interior pointers into arena_");
     RecipePool& operator=(const RecipePool&) = delete("RecipePool owns interior pointers into arena_");
@@ -98,31 +107,26 @@ private:
         ::fixy::Option<RecipeRef> recipe = ::fixy::none;  // none marks an empty slot
     };
 
-    // Only the public constructor names this tag, so no caller reaches the
-    // body below with a capacity that the precondition did not read.
+    // Only the public constructor names this tag, so only an InitialCapacity
+    // reaches the body below.
     struct body_door_ {};
 
-    // The precondition of the public constructor.  It runs before the
-    // constructor that it delegates to reads the capacity.  The lower bound
-    // is a load-factor sanity floor.  The power-of-two requirement is
-    // structural: the probe masks instead of dividing.
-    [[nodiscard]] static constexpr uint32_t admitted_capacity_(uint32_t initial_capacity) noexcept {
-        CRUCIBLE_PRE(initial_capacity >= 8);
-        CRUCIBLE_PRE(::foundation::decide::is_power_of_two_le<std::uint32_t>(initial_capacity, UINT32_MAX));
-        return initial_capacity;
-    }
+    // The capacity of an InitialCapacity<Count>, minted at compile time.  A
+    // count that is not a power of two gives the floor 8 here, so the one
+    // diagnostic of such a count is the static assertion of InitialCapacity.
+    template <uint32_t Count>
+    static constexpr Capacity capacity_of_ = ::fixy::mint_refined<::fixy::power_of_two>(
+        ::foundation::decide::is_power_of_two_le<std::uint32_t>(Count, UINT32_MAX) ? Count : uint32_t{8});
 
     [[gnu::cold, gnu::noinline]] RecipePool(body_door_, ArenaBorrow arena, ::foundation::effects::Init init,
-                                            uint32_t initial_capacity) noexcept
-        : arena_{arena},
-          capacity_{::fixy::mint_refined<::fixy::power_of_two>(initial_capacity)},
-          size_{::fixy::mint_monotonic<uint32_t>(0)} {
-        slots_ = ::fixy::mint_masked_array<Slot>(init.alloc, initial_capacity);
+                                            Capacity initial_capacity) noexcept
+        : arena_{arena}, capacity_{initial_capacity}, size_{::fixy::mint_monotonic<uint32_t>(0)} {
+        slots_ = ::fixy::mint_masked_array<Slot>(init.alloc, initial_capacity.value());
         // A post clause whose predicate reads a member through `this` is
         // skipped at consteval, so these route through the macro. The leading
         // 0 is the placeholder return value for a function returning void.
-        CRUCIBLE_POST(0, capacity_.value() == initial_capacity);
-        CRUCIBLE_POST(0, slots_.size() == initial_capacity);
+        CRUCIBLE_POST(0, capacity_.value() == initial_capacity.value());
+        CRUCIBLE_POST(0, slots_.size() == initial_capacity.value());
         CRUCIBLE_POST(0, size_.get() == 0);
     }
 
