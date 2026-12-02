@@ -140,7 +140,9 @@ template <class T>
     HeapArray<T> partials =
         ::fixy::mint_heap_array(test_alloc(), ::foundation::core::count_tree_grains<kGrain>(part.size()), T{});
     partials = with_mut(std::move(partials), [part](auto out) noexcept {
-        ::foundation::core::sum_grains_by_tree<kGrain>(part, 0, std::move(out));
+        ::foundation::core::sum_grains_by_tree(
+            ::foundation::core::mint_grain_range<kGrain>(part, ::foundation::core::GrainId{0}, std::move(out))
+                .expect("each grain of the part"));
     });
     return ::foundation::core::sum_by_tree(View<T const>{partials.view()});
 }
@@ -180,7 +182,10 @@ template <class T>
         HeapArray<std::uint64_t> partials = ::fixy::mint_heap_array(
             test_alloc(), ::foundation::core::count_tree_grains<kGrain>(count), std::uint64_t{0});
         partials = with_mut(std::move(partials), [&](auto out) noexcept {
-            ::foundation::core::reduce_grains_by_tree<kGrain>(part, 0, std::move(out), Mix{});
+            ::foundation::core::reduce_grains_by_tree(
+                ::foundation::core::mint_grain_range<kGrain>(part, ::foundation::core::GrainId{0}, std::move(out))
+                    .expect("each grain of the part"),
+                Mix{});
         });
         digest =
             fold_output(digest, ::foundation::core::reduce_by_tree(View<std::uint64_t const>{partials.view()}, Mix{})
@@ -321,8 +326,11 @@ template <class T>
 [[nodiscard]] HeapArray<T> sum_carries_of_grains(View<T const> in) noexcept {
     std::size_t const grains = ::foundation::core::count_tree_grains<kGrain>(in.size());
     HeapArray<T> sums = ::fixy::mint_heap_array(test_alloc(), grains, T{});
-    sums = with_mut(std::move(sums),
-                    [in](auto out) noexcept { ::foundation::core::sum_grains_by_tree<kGrain>(in, 0, std::move(out)); });
+    sums = with_mut(std::move(sums), [in](auto out) noexcept {
+        ::foundation::core::sum_grains_by_tree(
+            ::foundation::core::mint_grain_range<kGrain>(in, ::foundation::core::GrainId{0}, std::move(out))
+                .expect("each grain of the run"));
+    });
     HeapArray<T> carries = ::fixy::mint_heap_array(test_alloc(), grains, T{});
     bool is_scanned = false;
     carries = with_mut(std::move(carries), [&](auto out) noexcept {
@@ -339,7 +347,10 @@ template <class T>
     std::size_t const grains = ::foundation::core::count_tree_grains<kGrain>(words.size());
     HeapArray<std::uint64_t> reduces = ::fixy::mint_heap_array(test_alloc(), grains, std::uint64_t{0});
     reduces = with_mut(std::move(reduces), [words](auto out) noexcept {
-        ::foundation::core::reduce_grains_by_tree<kGrain>(words, 0, std::move(out), Mix{});
+        ::foundation::core::reduce_grains_by_tree(
+            ::foundation::core::mint_grain_range<kGrain>(words, ::foundation::core::GrainId{0}, std::move(out))
+                .expect("each grain of the words"),
+            Mix{});
     });
     HeapArray<std::uint64_t> carries = ::fixy::mint_heap_array(test_alloc(), grains, std::uint64_t{0});
     bool is_scanned = false;
@@ -353,11 +364,20 @@ template <class T>
     HeapArray<std::uint64_t> inclusive = ::fixy::mint_heap_array(test_alloc(), words.size(), std::uint64_t{0});
     HeapArray<std::uint64_t> exclusive = ::fixy::mint_heap_array(test_alloc(), words.size(), std::uint64_t{0});
     inclusive = with_mut(std::move(inclusive), [words, carried](auto out) noexcept {
-        ::foundation::core::scan_inclusive_grains<kGrain>(words, 0, carried, std::move(out), Mix{});
+        namespace core = ::foundation::core;
+        core::scan_inclusive_grains(core::mint_scan_grain_range<kGrain>(words, core::GrainId{0},
+                                                                        core::side_as<core::side::Carries>(carried),
+                                                                        std::move(out))
+                                        .expect("each grain of the words"),
+                                    Mix{});
     });
     exclusive = with_mut(std::move(exclusive), [words, carried](auto out) noexcept {
-        ::foundation::core::scan_exclusive_grains<kGrain>(words, 0, carried, std::move(out), std::uint64_t{0x5CA9u},
-                                                          Mix{});
+        namespace core = ::foundation::core;
+        core::scan_exclusive_grains(core::mint_scan_grain_range<kGrain>(words, core::GrainId{0},
+                                                                        core::side_as<core::side::Carries>(carried),
+                                                                        std::move(out))
+                                        .expect("each grain of the words"),
+                                    std::uint64_t{0x5CA9u}, Mix{});
     });
     std::uint64_t const digest = fold_outputs(kFnvOffset, View<std::uint64_t const>{inclusive.view()});
     return fold_outputs(digest, View<std::uint64_t const>{exclusive.view()});
@@ -525,12 +545,20 @@ void test_golden_bits() {
         CRUCIBLE_TEST_ASSERT(kTest, is_scanned);
     };
     auto const inclusive_by_grains = [](auto in, auto out) noexcept {
+        namespace core = ::foundation::core;
         auto const carries = sum_carries_of_grains(in);
-        ::foundation::core::scan_inclusive_sum_grains<kGrain>(in, 0, carries.view(), std::move(out));
+        core::scan_inclusive_sum_grains(
+            core::mint_scan_grain_range<kGrain>(
+                in, core::GrainId{0}, core::side_as<core::side::Carries>(decltype(in){carries.view()}), std::move(out))
+                .expect("each grain of the run"));
     };
     auto const exclusive_by_grains = [](auto in, auto out) noexcept {
+        namespace core = ::foundation::core;
         auto const carries = sum_carries_of_grains(in);
-        ::foundation::core::scan_exclusive_sum_grains<kGrain>(in, 0, carries.view(), std::move(out));
+        core::scan_exclusive_sum_grains(
+            core::mint_scan_grain_range<kGrain>(
+                in, core::GrainId{0}, core::side_as<core::side::Carries>(decltype(in){carries.view()}), std::move(out))
+                .expect("each grain of the run"));
     };
     compare("the sum scans in 4 lanes of float",
             digest_sum_scans_by(scan_floats, inclusive_in_four_lanes, exclusive_in_four_lanes), golden_float_scans);

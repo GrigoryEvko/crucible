@@ -23,11 +23,13 @@
 //                                offsets[s + 1]) of the elements
 //   check_segment_offsets(n, offsets, S)
 //                                the check of the offsets of S segments
-//   count_tree_grains<G>(n), sum_grains_by_tree<G>(...),
-//   reduce_grains_by_tree<G>(...)
+//   count_tree_grains<G>(n), mint_grain_range<G>(run, first, partials),
+//   sum_grains_by_tree(range), reduce_grains_by_tree(range, combine)
 //                                the split of a run into grains of G
 //                                elements, for a parallel reduce: the tree of
-//                                the grain results is the tree of the run
+//                                the grain results is the tree of the run.  A
+//                                GrainRange holds its run, its grains and its
+//                                output, and a mint checks it one time
 //   count_tree_depth(n)          the depth of the tree of n elements, which
 //                                gives the error bound
 //   write_tree_plan(steps), plan_tree<N>(), evaluate_tree_plan(...)
@@ -128,9 +130,11 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Float.h>
+#include <foundation/core/Id.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/Side.h>
 
 #include <concepts>
 #include <cstddef>
@@ -781,28 +785,247 @@ template <std::size_t Grain>
     return count / Grain + (count % Grain != 0 ? 1 : 0);
 }
 
+// The number of a grain in its run: grain g holds the elements [g * Grain,
+// (g + 1) * Grain) of the run, and the last grain holds the rest.
+using GrainId = Id<struct GrainTag, std::size_t>;
+
+// The error of a range of grains that a caller gives.
+enum class GrainError : std::uint8_t {
+    // A grain of the range is past the grains of its run.
+    RangePastGrains = 0,
+    // The output holds another count than its range: one value for each
+    // grain, or one value for each element of the grains of a scan.
+    OutputCountMismatch = 1,
+    // The second run of a product range holds another count than the first.
+    RunCountMismatch = 2,
+    // The output of a scan range shares some elements with the elements of
+    // the grains of its run, and it is not their run.
+    PartialOverlap = 3,
+};
+
+// The inputs of a range of grains.
+enum class GrainInputs : std::uint8_t {
+    // One run: the sum and the reduce of each grain.
+    Run = 0,
+    // Two runs of one count: the dot product of each grain.
+    RunPair = 1,
+    // A run and the carry of each grain: the scan of each grain.
+    RunAndCarries = 2,
+};
+
+// The role of the carries of a scan range (foundation/core/Side.h).
+namespace side {
+
+// The carry of each grain of a scan range, a View of one element for each
+// grain of the range.
+struct Carries final {};
+
+}  // namespace side
+
+// An output of a range of grains: a ViewMut of the elements T, which the range
+// holds as the one writer of its elements.
+template <class Out, class T>
+concept GrainOutput =
+    requires { typename Out::brand_type; } && std::same_as<Out, ViewMut<T, typename Out::brand_type, Out::extent>>;
+
+// The arguments of a mint of a range of grains: a grain of a power of two,
+// and an output that moves into the range.
+template <std::size_t Grain, class T, class Out>
+concept GrainRangeParts = TreeGrain<Grain> && GrainOutput<Out, T>;
+
+template <GrainInputs Inputs, std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, Out>
+class GrainRange;
+
+// The door of the runner of a grain loop to the constructor of a range
+// (fixy/concurrent/Spawn.h holds the definition).  GrainRange names it as a
+// friend, so this declaration stands before the range.
+class GrainRangeKeyDoor;
+
+// The three mints of a range (the definitions below).  GrainRange names them
+// as friends, so these declarations stand before the range.
+template <std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, Out>
+[[nodiscard]] constexpr Result<GrainRange<GrainInputs::Run, Grain, T, Out>, GrainError>
+mint_grain_range(View<T const> run, GrainId first, Out&& partials) noexcept;
+template <std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, Out>
+[[nodiscard]] constexpr Result<GrainRange<GrainInputs::RunPair, Grain, T, Out>, GrainError>
+mint_product_grain_range(View<T const> left, View<T const> right, GrainId first, Out&& partials) noexcept;
+template <std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, Out>
+[[nodiscard]] constexpr Result<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>, GrainError>
+mint_scan_grain_range(View<T const> in, GrainId first, Side<side::Carries, View<T const>> carries, Out&& out) noexcept;
+
+// A range of grains of one run: the grains [first, first + grain_count()) of
+// the count_tree_grains<Grain>(run().size()) grains of the run, with the
+// inputs of the kind Inputs and the output of the range.  The output of a
+// sum, a reduce or a dot product holds one value for each grain of the range,
+// and the output of a scan holds one value for each element of the grains of
+// the range.  The second run is the right run of a dot product, of the count
+// of the run, or the carry of each grain of a scan.
+//
+// The range holds its run, so no View of another run pairs with its grains,
+// and a door that takes a range checks nothing.  Its constructor is private.
+// mint_grain_range, mint_product_grain_range and mint_scan_grain_range check
+// the range of a caller one time and give a GrainError.  GrainRangeKeyDoor
+// gives the ranges of the cut of a parallel loop, whose runner checks the
+// plan, the run and each output one time for each call.
+template <GrainInputs Inputs, std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, Out>
+class [[nodiscard]] GrainRange final {
+    View<T const> run_;
+    View<T const> second_;
+    GrainId first_;
+    Out out_;
+
+    constexpr GrainRange(View<T const> run, View<T const> second, GrainId first, Out&& out) noexcept
+        : run_{run}, second_{second}, first_{first}, out_{static_cast<Out&&>(out)} {}
+
+    friend class GrainRangeKeyDoor;
+    template <std::size_t G, class U, class O>
+        requires GrainRangeParts<G, U, O>
+    friend constexpr Result<GrainRange<GrainInputs::Run, G, U, O>, GrainError>
+    mint_grain_range(View<U const> run, GrainId first, O&& partials) noexcept;
+    template <std::size_t G, class U, class O>
+        requires GrainRangeParts<G, U, O>
+    friend constexpr Result<GrainRange<GrainInputs::RunPair, G, U, O>, GrainError>
+    mint_product_grain_range(View<U const> left, View<U const> right, GrainId first, O&& partials) noexcept;
+    template <std::size_t G, class U, class O>
+        requires GrainRangeParts<G, U, O>
+    friend constexpr Result<GrainRange<GrainInputs::RunAndCarries, G, U, O>, GrainError>
+    mint_scan_grain_range(View<U const> in, GrainId first, Side<side::Carries, View<U const>> carries,
+                          O&& out) noexcept;
+
+public:
+    // The run of the grains.
+    [[nodiscard]] constexpr View<T const> run() const noexcept { return run_; }
+
+    // The right run of a dot product, or the carries of a scan.  A sum and a
+    // reduce have no second run.
+    [[nodiscard]] constexpr View<T const> second() const noexcept
+        requires(Inputs != GrainInputs::Run)
+    {
+        return second_;
+    }
+
+    // The first grain of the range.
+    [[nodiscard]] constexpr GrainId first() const noexcept { return first_; }
+
+    // The count of the grains of the range.
+    [[nodiscard]] constexpr std::size_t grain_count() const noexcept {
+        if constexpr (Inputs == GrainInputs::RunAndCarries) {
+            return second_.size();
+        } else {
+            return out_.size();
+        }
+    }
+
+    // The output of the range, which the door that takes the range by value
+    // writes.  The range holds no output after the call.
+    [[nodiscard]] constexpr Out take_out() && noexcept { return static_cast<Out&&>(out_); }
+};
+
+// A named output binds to these twins, so the refusal gives its reason.  The
+// range is the one writer of its output.
+template <std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, std::remove_cvref_t<Out>> && std::is_lvalue_reference_v<Out>
+void mint_grain_range(View<T const> run, GrainId first, Out&& partials) =
+    delete("a range of grains is the one writer of its output: pass the output with std::move");
+template <std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, std::remove_cvref_t<Out>> && std::is_lvalue_reference_v<Out>
+void mint_product_grain_range(View<T const> left, View<T const> right, GrainId first, Out&& partials) =
+    delete("a range of grains is the one writer of its output: pass the output with std::move");
+template <std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, std::remove_cvref_t<Out>> && std::is_lvalue_reference_v<Out>
+void mint_scan_grain_range(View<T const> in, GrainId first, Side<side::Carries, View<T const>> carries, Out&& out) =
+    delete("a range of grains is the one writer of its output: pass the output with std::move");
+
 namespace detail {
 
-// The end of a range of grains: first_grain + partials, which must be at most
-// the count of the grains of the run.
+// True when the grains [first, first + count) are grains of a run of units
+// elements.  Complexity: O(1).
 template <std::size_t Grain>
-constexpr void check_grain_range_(std::size_t count, std::size_t first_grain, std::size_t partials) noexcept {
-    std::size_t const grains = count_tree_grains<Grain>(count);
-    if (first_grain > grains || partials > grains - first_grain) [[unlikely]] {
-        fatal("a range of {} grains from grain {} is past the {} grains of the run", partials, first_grain, grains);
-    }
+[[nodiscard]] constexpr bool holds_grains_(std::size_t units, GrainId first, std::size_t count) noexcept {
+    std::size_t const grains = count_tree_grains<Grain>(units);
+    return first.raw() <= grains && count <= grains - first.raw();
 }
+
+// The count of the elements of the grains [first, first + count) of a run of
+// units elements, for a range that holds_grains_ admits.  Complexity: O(1).
+template <std::size_t Grain>
+[[nodiscard]] constexpr std::size_t count_grain_elements_(std::size_t units, GrainId first,
+                                                          std::size_t count) noexcept {
+    std::size_t const begin = first.raw() * Grain;
+    std::size_t const limit = (first.raw() + count) * Grain;
+    std::size_t const end = limit < units ? limit : units;
+    return end > begin ? end - begin : 0;
+}
+
+}  // namespace detail
+
+// The range of the grains [first, first + partials.size()) of run, with one
+// partial for each grain.  A grain past the grains of the run gives
+// RangePastGrains.  Complexity: O(1).
+template <std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, Out>
+[[nodiscard]] constexpr Result<GrainRange<GrainInputs::Run, Grain, T, Out>, GrainError>
+mint_grain_range(View<T const> run, GrainId first, Out&& partials) noexcept {
+    if (!detail::holds_grains_<Grain>(run.size(), first, partials.size())) return err(GrainError::RangePastGrains);
+    return GrainRange<GrainInputs::Run, Grain, T, Out>{run, View<T const>{}, first, static_cast<Out&&>(partials)};
+}
+
+// The range of the grains [first, first + partials.size()) of the products
+// left[i] * right[i], with one partial for each grain.  The two runs can swap
+// with no change of a bit, because each product commutes.  Two runs of
+// different counts give RunCountMismatch, and a grain past the grains of the
+// runs gives RangePastGrains.  Complexity: O(1).
+template <std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, Out>
+[[nodiscard]] constexpr Result<GrainRange<GrainInputs::RunPair, Grain, T, Out>, GrainError>
+mint_product_grain_range(View<T const> left, View<T const> right, GrainId first, Out&& partials) noexcept {
+    if (left.size() != right.size()) return err(GrainError::RunCountMismatch);
+    if (!detail::holds_grains_<Grain>(left.size(), first, partials.size())) return err(GrainError::RangePastGrains);
+    return GrainRange<GrainInputs::RunPair, Grain, T, Out>{left, right, first, static_cast<Out&&>(partials)};
+}
+
+// The range of the grains [first, first + carries count) of in, for a scan:
+// carries holds the carry F(g * Grain) of each grain g of the range (the
+// grains of foundation/core/Scan.h), and out holds the outputs of the elements
+// of these grains.  out can be the run of these elements, because the scan of
+// each element reads it before it writes it.  A grain past the grains of in
+// gives RangePastGrains, an output of another count gives
+// OutputCountMismatch, and an output that shares some of these elements and
+// is not their run gives PartialOverlap.  Complexity: O(1).
+template <std::size_t Grain, class T, class Out>
+    requires GrainRangeParts<Grain, T, Out>
+[[nodiscard]] constexpr Result<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>, GrainError>
+mint_scan_grain_range(View<T const> in, GrainId first, Side<side::Carries, View<T const>> carries, Out&& out) noexcept {
+    View<T const> const carried = carries.value();
+    if (!detail::holds_grains_<Grain>(in.size(), first, carried.size())) return err(GrainError::RangePastGrains);
+    std::size_t const elements = detail::count_grain_elements_<Grain>(in.size(), first, carried.size());
+    if (out.size() != elements) return err(GrainError::OutputCountMismatch);
+    // A range of no element can start past the run, and it overlaps nothing.
+    std::size_t const begin = elements == 0 ? 0 : first.raw() * Grain;
+    if (detail::is_partial_overlap_(first_of_(detail::BaseLayerRead{}, in) + begin,
+                                    first_of_(detail::BaseLayerRead{}, out), elements)) {
+        return err(GrainError::PartialOverlap);
+    }
+    return GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>{in, carried, first, static_cast<Out&&>(out)};
+}
+
+namespace detail {
 
 // The tree of each grain of the range with the combine of the caller into the
 // partials partials from out: the loop of reduce_grains_by_tree, its one
 // caller.  The loop takes the run of the partials with no brand, so the
 // ViewMut of each brand, such as the ViewMut of each shard of a parallel form,
-// shares one instance of the loop.
+// shares one instance of the loop.  The range of the caller holds the grains
+// of the run.
 template <std::size_t Grain, class T, class Combine>
 constexpr void reduce_grains_by_tree_(View<T const> elements, std::size_t first_grain, T* out, std::size_t partials,
                                       Combine& combine) noexcept {
     std::size_t const count = elements.size();
-    check_grain_range_<Grain>(count, first_grain, partials);
     T const* const first = first_of_(BaseLayerRead{}, elements);
     for (std::size_t index = 0; index < partials; ++index) {
         std::size_t const start = (first_grain + index) * Grain;
@@ -820,11 +1043,10 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // reduce_grains_by_tree_ is the loop of reduce_grains_by_tree.  The leaves of
 // the run of elements give the grains of sum_grains_by_tree.  Each grain is a
 // node of the tree of the run of leaves, so the tree of the partials is the
-// tree of the run.
+// tree of the run.  The range of the caller holds the grains of the run.
 template <std::size_t Grain, class T, class Leaves>
 void sum_grains_by_tree_(Leaves leaves, std::size_t count, std::size_t first_grain, T* out,
                          std::size_t partials) noexcept {
-    check_grain_range_<Grain>(count, first_grain, partials);
     for (std::size_t index = 0; index < partials; ++index) {
         std::size_t const start = (first_grain + index) * Grain;
         std::size_t const size = count - start < Grain ? count - start : Grain;
@@ -838,40 +1060,45 @@ void sum_grains_by_tree_(Leaves leaves, std::size_t count, std::size_t first_gra
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
-// The tree sum of each grain of the range: partials[i] is the tree sum of the
-// grain first_grain + i of the elements.  The tree sum of all the partials of
-// the run is then the tree sum of the run, so sum_by_tree(partials) gives it.  A
-// range past the grains of the run ends the process.  Complexity: O(Grain)
+// The tree sum of each grain of the range: partial i is the tree sum of the
+// grain first + i of the run.  The tree sum of all the partials of the run is
+// then the tree sum of the run, so sum_by_tree of the partials gives it.  The
+// range holds its grains, so the door checks nothing.  Complexity: O(Grain)
 // for each partial.
-template <std::size_t Grain, class T, class Brand, std::size_t Extent>
-    requires TreeGrain<Grain> && TreeSumElement<T>
-void sum_grains_by_tree(View<T const> elements, std::size_t first_grain, ViewMut<T, Brand, Extent> partials) noexcept {
+template <std::size_t Grain, class T, class Out>
+    requires TreeSumElement<T>
+void sum_grains_by_tree(GrainRange<GrainInputs::Run, Grain, T, Out> range) noexcept {
+    View<T const> const run = range.run();
+    GrainId const first = range.first();
+    Out partials = static_cast<GrainRange<GrainInputs::Run, Grain, T, Out>&&>(range).take_out();
     detail::sum_grains_by_tree_<Grain, T>(
-        detail::RunVectorLeaves<T, simd::native_lanes<T>>{first_of_(detail::BaseLayerRead{}, elements)},
-        elements.size(), first_grain, first_of_(detail::BaseLayerRead{}, partials), partials.size());
+        detail::RunVectorLeaves<T, simd::native_lanes<T>>{first_of_(detail::BaseLayerRead{}, run)}, run.size(),
+        first.raw(), first_of_(detail::BaseLayerRead{}, partials), partials.size());
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET
 
-// The tree of each grain of the range with the combine of the caller:
-// partials[i] is the tree of the grain first_grain + i.  reduce_by_tree of all
-// the partials of the run then gives the tree of the run.  A range past the
-// grains of the run ends the process.
-template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
-    requires TreeGrain<Grain> && TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
-constexpr void reduce_grains_by_tree(View<T const> elements, std::size_t first_grain,
-                                     ViewMut<T, Brand, Extent> partials, Combine combine) noexcept {
-    detail::reduce_grains_by_tree_<Grain>(elements, first_grain, first_of_(detail::BaseLayerRead{}, partials),
+// The tree of each grain of the range with the combine of the caller: partial
+// i is the tree of the grain first + i.  reduce_by_tree of all the partials of
+// the run then gives the tree of the run.  The range holds its grains, so the
+// door checks nothing.
+template <std::size_t Grain, class T, class Out, class Combine>
+    requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
+constexpr void reduce_grains_by_tree(GrainRange<GrainInputs::Run, Grain, T, Out> range, Combine combine) noexcept {
+    View<T const> const run = range.run();
+    GrainId const first = range.first();
+    Out partials = static_cast<GrainRange<GrainInputs::Run, Grain, T, Out>&&>(range).take_out();
+    detail::reduce_grains_by_tree_<Grain>(run, first.raw(), first_of_(detail::BaseLayerRead{}, partials),
                                           partials.size(), combine);
 }
 
-template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
+template <std::size_t Grain, class T, class Out, class Combine>
     requires LinearTreeCombine<Combine, T>
-void reduce_grains_by_tree(View<T const> elements, std::size_t first_grain, ViewMut<T, Brand, Extent> partials,
+void reduce_grains_by_tree(GrainRange<GrainInputs::Run, Grain, T, Out> range,
                            Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
+template <std::size_t Grain, class T, class Out, class Combine>
     requires StoringTreeCombine<Combine, T>
-void reduce_grains_by_tree(View<T const> elements, std::size_t first_grain, ViewMut<T, Brand, Extent> partials,
+void reduce_grains_by_tree(GrainRange<GrainInputs::Run, Grain, T, Out> range,
                            Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // ── The plan of the tree ────────────────────────────────────────────────

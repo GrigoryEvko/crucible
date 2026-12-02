@@ -12,11 +12,14 @@
 //                                            the forms _in_lanes<L> for a test
 //                                            of the rule that the lanes change
 //                                            no bit
-//   scan_inclusive_grains<G>(...), scan_exclusive_grains<G>(...),
-//   scan_inclusive_sum_grains<G>(...), scan_exclusive_sum_grains<G>(...)
+//   scan_inclusive_grains(range, combine), scan_exclusive_grains(...),
+//   scan_inclusive_sum_grains(range), scan_exclusive_sum_grains(range)
 //                                            the scan of a range of grains of
 //                                            G elements with the carry of each
-//                                            grain, for a parallel scan
+//                                            grain, for a parallel scan.
+//                                            mint_scan_grain_range of
+//                                            foundation/core/Reduce.h checks
+//                                            the range one time
 //   count_exclusive_scan_depth(k), count_inclusive_scan_depth(k)
 //                                            the depth of out[k], which gives
 //                                            the error bound
@@ -466,21 +469,13 @@ namespace detail {
 // Calls scan_one for each grain of the range, with its input, its output,
 // its count and its carry, or none for grain 0.  The outputs from target
 // hold the outputs of the elements of the grains of the range, from the
-// first element of grain first_grain.  A count of outputs that differs from
-// the count of those elements, or a range past the grains of the run, ends
-// the process.
+// first element of grain first_grain.  The range of the caller holds the
+// grains of the run and the count of the outputs.
 template <std::size_t Grain, class T, class ScanOne>
 constexpr void for_each_scan_grain_(View<T const> in, std::size_t first_grain, View<T const> carries, T* target,
-                                    std::size_t outputs, ScanOne scan_one) noexcept {
+                                    ScanOne scan_one) noexcept {
     std::size_t const count = in.size();
-    check_grain_range_<Grain>(count, first_grain, carries.size());
     std::size_t const begin = first_grain * Grain;
-    std::size_t const limit = (first_grain + carries.size()) * Grain;
-    std::size_t const end = limit < count ? limit : count;
-    std::size_t const elements = end > begin ? end - begin : 0;
-    if (outputs != elements) [[unlikely]] {
-        fatal("a scan of grains got {} outputs for the {} elements of its grains", outputs, elements);
-    }
     T const* const first = first_of_(BaseLayerRead{}, in);
     T const* const carry = first_of_(BaseLayerRead{}, carries);
     for (std::size_t index = 0; index < carries.size(); ++index) {
@@ -491,11 +486,24 @@ constexpr void for_each_scan_grain_(View<T const> in, std::size_t first_grain, V
     }
 }
 
-template <ScanKind Kind, std::size_t Grain, class T, class Combine>
-constexpr void scan_grains_(View<T const> in, std::size_t first_grain, View<T const> carries, T* target,
-                            std::size_t outputs, T const* empty, Combine& combine) noexcept {
-    for_each_scan_grain_<Grain>(
-        in, first_grain, carries, target, outputs,
+// Calls scan_one for each grain of a scan range: the range gives its run, its
+// first grain, its carries and its output to the loop, which takes the run of
+// the output with no brand.
+template <std::size_t Grain, class T, class Out, class ScanOne>
+constexpr void scan_each_grain_of_(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range,
+                                   ScanOne scan_one) noexcept {
+    View<T const> const in = range.run();
+    View<T const> const carries = range.second();
+    std::size_t const first_grain = range.first().raw();
+    Out out = static_cast<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>&&>(range).take_out();
+    for_each_scan_grain_<Grain>(in, first_grain, carries, first_of_(BaseLayerRead{}, out), scan_one);
+}
+
+template <ScanKind Kind, std::size_t Grain, class T, class Out, class Combine>
+constexpr void scan_grains_(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range, T const* empty,
+                            Combine& combine) noexcept {
+    scan_each_grain_of_(
+        static_cast<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>&&>(range),
         [empty, &combine](T const* first, T* part, std::size_t size, T const* carry) constexpr noexcept {
             scan_run_<Kind>(first, part, size, carry, empty, combine);
         });
@@ -503,82 +511,78 @@ constexpr void scan_grains_(View<T const> in, std::size_t first_grain, View<T co
 
 }  // namespace detail
 
-// The inclusive scan of the grains first_grain to first_grain +
-// carries.size() - 1 of in.  out holds the outputs of the elements of these
-// grains: the elements from the first element of grain first_grain to the
-// end of the last grain of the range or of the run.  A parallel caller gives
-// each shard the part of its grains of a split of the output.  carries[i] is
-// the carry F(g * Grain) of the grain g = first_grain + i: the exclusive scan
-// of the tree sums of the grains gives it.  The carry of grain 0 is not read.
-// The scan of each grain of the run then gives the bits of scan_inclusive of
-// the run.  A range past the grains of the run, or an output of a different
-// count, ends the process.  in can be the View of a run whose elements from
-// grain first_grain are the run of out.  Complexity: at most 2 * Grain
-// combines for each grain.
-template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
-    requires TreeGrain<Grain> && TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
-constexpr void scan_inclusive_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
-                                     ViewMut<T, Brand, Extent> out, Combine combine) noexcept {
-    detail::scan_grains_<ScanKind::Inclusive, Grain>(in, first_grain, carries, first_of_(detail::BaseLayerRead{}, out),
-                                                     out.size(), static_cast<T const*>(nullptr), combine);
+// The inclusive scan of the grains of a scan range of in.  The output of the
+// range holds the outputs of the elements of these grains: the elements from
+// the first element of the first grain to the end of the last grain of the
+// range or of the run.  A parallel caller gives each shard the part of its
+// grains of a split of the output.  The carry of grain g of the range is the
+// carry F(g * Grain): the exclusive scan of the tree sums of the grains gives
+// it.  The carry of grain 0 is not read.  The scan of each grain of the run
+// then gives the bits of scan_inclusive of the run.  The range holds its
+// grains and the count of its output, so the door checks nothing.  in can be
+// the View of a run whose elements from the first grain are the run of the
+// output.  Complexity: at most 2 * Grain combines for each grain.
+template <std::size_t Grain, class T, class Out, class Combine>
+    requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
+constexpr void scan_inclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range,
+                                     Combine combine) noexcept {
+    detail::scan_grains_<ScanKind::Inclusive>(
+        static_cast<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>&&>(range), static_cast<T const*>(nullptr),
+        combine);
 }
 
-template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
+template <std::size_t Grain, class T, class Out, class Combine>
     requires LinearTreeCombine<Combine, T>
-void scan_inclusive_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
-                           ViewMut<T, Brand, Extent> out, Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
-    requires StoringTreeCombine<Combine, T>
-void scan_inclusive_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
-                           ViewMut<T, Brand, Extent> out, Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-
-// The exclusive scan of the grains of the range, with the outputs and the
-// carries of scan_inclusive_grains.  out[0] of the run is empty.
-template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
-    requires TreeGrain<Grain> && TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
-constexpr void scan_exclusive_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
-                                     ViewMut<T, Brand, Extent> out, T const& empty, Combine combine) noexcept {
-    detail::scan_grains_<ScanKind::Exclusive, Grain>(in, first_grain, carries, first_of_(detail::BaseLayerRead{}, out),
-                                                     out.size(), &empty, combine);
-}
-
-template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
-    requires LinearTreeCombine<Combine, T>
-void scan_exclusive_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
-                           ViewMut<T, Brand, Extent> out, T const& empty,
+void scan_inclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range,
                            Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-template <std::size_t Grain, class T, class Brand, std::size_t Extent, class Combine>
+template <std::size_t Grain, class T, class Out, class Combine>
     requires StoringTreeCombine<Combine, T>
-void scan_exclusive_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
-                           ViewMut<T, Brand, Extent> out, T const& empty,
+void scan_inclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range,
+                           Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// The exclusive scan of the grains of a scan range, with the outputs and the
+// carries of scan_inclusive_grains.  out[0] of the run is empty.
+template <std::size_t Grain, class T, class Out, class Combine>
+    requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
+constexpr void scan_exclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range, T const& empty,
+                                     Combine combine) noexcept {
+    detail::scan_grains_<ScanKind::Exclusive>(
+        static_cast<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>&&>(range), &empty, combine);
+}
+
+template <std::size_t Grain, class T, class Out, class Combine>
+    requires LinearTreeCombine<Combine, T>
+void scan_exclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range, T const& empty,
+                           Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <std::size_t Grain, class T, class Out, class Combine>
+    requires StoringTreeCombine<Combine, T>
+void scan_exclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range, T const& empty,
                            Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
-// The sum scans of the grains of the range, with the lanes of one register
+// The sum scans of the grains of a scan range, with the lanes of one register
 // of the target.  The outputs and the carries obey the rules of
 // scan_inclusive_grains, and the bits are the bits of scan_inclusive_sums and
 // scan_exclusive_sums of the run.
-template <std::size_t Grain, class T, class Brand, std::size_t Extent>
-    requires TreeGrain<Grain> && TreeSumElement<T>
-void scan_inclusive_sum_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
-                               ViewMut<T, Brand, Extent> out) noexcept {
-    detail::for_each_scan_grain_<Grain>(in, first_grain, carries, first_of_(detail::BaseLayerRead{}, out), out.size(),
-                                        [](T const* first, T* part, std::size_t size, T const* carry) noexcept {
-                                            detail::sum_scan_lanes_<ScanKind::Inclusive, T, simd::native_lanes<T>>(
-                                                first, part, size, carry);
-                                        });
+template <std::size_t Grain, class T, class Out>
+    requires TreeSumElement<T>
+void scan_inclusive_sum_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range) noexcept {
+    detail::scan_each_grain_of_(static_cast<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>&&>(range),
+                                [](T const* first, T* part, std::size_t size, T const* carry) noexcept {
+                                    detail::sum_scan_lanes_<ScanKind::Inclusive, T, simd::native_lanes<T>>(first, part,
+                                                                                                           size, carry);
+                                });
 }
 
-template <std::size_t Grain, class T, class Brand, std::size_t Extent>
-    requires TreeGrain<Grain> && TreeSumElement<T>
-void scan_exclusive_sum_grains(View<T const> in, std::size_t first_grain, View<T const> carries,
-                               ViewMut<T, Brand, Extent> out) noexcept {
-    detail::for_each_scan_grain_<Grain>(in, first_grain, carries, first_of_(detail::BaseLayerRead{}, out), out.size(),
-                                        [](T const* first, T* part, std::size_t size, T const* carry) noexcept {
-                                            detail::sum_scan_lanes_<ScanKind::Exclusive, T, simd::native_lanes<T>>(
-                                                first, part, size, carry);
-                                        });
+template <std::size_t Grain, class T, class Out>
+    requires TreeSumElement<T>
+void scan_exclusive_sum_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range) noexcept {
+    detail::scan_each_grain_of_(static_cast<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>&&>(range),
+                                [](T const* first, T* part, std::size_t size, T const* carry) noexcept {
+                                    detail::sum_scan_lanes_<ScanKind::Exclusive, T, simd::native_lanes<T>>(first, part,
+                                                                                                           size, carry);
+                                });
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET

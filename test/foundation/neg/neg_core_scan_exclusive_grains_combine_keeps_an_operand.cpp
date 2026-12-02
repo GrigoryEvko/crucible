@@ -23,7 +23,11 @@ bool scan_and_keep(::foundation::core::View<int const> in, ::foundation::core::V
         kept = ::foundation::core::some(::foundation::core::erase_brand(::foundation::core::to(left)));
         return left + right;
     };
-    ::foundation::core::scan_exclusive_grains<2>(in, 0, carries, std::move(out), 0, keeping_combine);
+    namespace core = ::foundation::core;
+    core::scan_exclusive_grains(core::mint_scan_grain_range<2>(
+                                    in, core::GrainId{0}, core::side_as<core::side::Carries>(carries), std::move(out))
+                                    .expect("the two grains of the input"),
+                                0, keeping_combine);
     return kept.is_some();
 }
 

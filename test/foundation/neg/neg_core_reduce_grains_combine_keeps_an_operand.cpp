@@ -22,7 +22,10 @@ bool reduce_and_keep(::foundation::core::View<int const> elements, Out out) noex
         kept = ::foundation::core::some(::foundation::core::erase_brand(::foundation::core::to(left)));
         return left + right;
     };
-    ::foundation::core::reduce_grains_by_tree<2>(elements, 0, std::move(out), keeping_combine);
+    ::foundation::core::reduce_grains_by_tree(
+        ::foundation::core::mint_grain_range<2>(elements, ::foundation::core::GrainId{0}, std::move(out))
+            .expect("the two grains of the elements"),
+        keeping_combine);
     return kept.is_some();
 }
 

@@ -1076,6 +1076,9 @@ inline constexpr StatedZero kZeros[] = {
      "a door of the thread doors to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::ParallelForFrameKeyDoor,
      "a door of the runner of a parallel loop to the key of the frame doors: static members only, never a value"},
+    {^^::foundation::core::GrainRangeKeyDoor,
+     "a door of the runner of a grain loop to the constructor of a range of grains: static members only, never a "
+     "value"},
     {^^::foundation::core::LaneRingFrameKeyDoor,
      "a door of LaneRing to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::StaticStorageBrand,
@@ -1300,6 +1303,11 @@ inline constexpr StatedZero kZeros[] = {
      "the error of an operation of two runs of different counts, such as a copy or try_zip: it holds nothing"},
     {^^::foundation::core::TreeStep, "one combine of the plan of a tree or of a scan: the nodes of its two operands, "
                                      "and it makes no claim about their values"},
+    {^^::foundation::core::GrainTag,
+     "the tag of the id of a grain of a run: an incomplete class that an Id names, and never a value"},
+    {^^::foundation::core::GrainRange,
+     "a range of grains of one run with the one writer of their outputs: the argument of a grain door, which a mint "
+     "or the runner of a grain loop gives, and never a value in a kernel signature"},
     {^^::foundation::core::Comparator, "one compare-exchange of a sorting network: two positions, and it makes no "
                                        "claim about the elements"},
     {^^::foundation::core::Ascending, "the order of a sort when the caller gives none: it holds nothing"},

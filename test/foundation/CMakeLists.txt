@@ -6470,7 +6470,7 @@ foundation_neg_compile_test(neg_core_reduce_segments_combine_keeps_an_operand
   "use of deleted function .void foundation::core::reduce_segments_by_tree\\(View<const T>, "
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_reduce_grains_combine_keeps_an_operand
-  "use of deleted function .void foundation::core::reduce_grains_by_tree\\(View<const T>, "
+  "use of deleted function .void foundation::core::reduce_grains_by_tree\\(GrainRange<foundation::core::GrainInputs::Run, "
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_tree_plan_combine_keeps_an_operand
   "use of deleted function .void foundation::core::evaluate_tree_plan\\(View<const TreeStep>, "
@@ -6482,10 +6482,10 @@ foundation_neg_compile_test(neg_core_scan_exclusive_combine_keeps_an_operand
   "use of deleted function .void foundation::core::scan_exclusive\\(View<const T>, "
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_scan_inclusive_grains_combine_keeps_an_operand
-  "use of deleted function .void foundation::core::scan_inclusive_grains\\(View<const T>, "
+  "use of deleted function .void foundation::core::scan_inclusive_grains\\(GrainRange<foundation::core::GrainInputs::RunAndCarries, "
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_scan_exclusive_grains_combine_keeps_an_operand
-  "use of deleted function .void foundation::core::scan_exclusive_grains\\(View<const T>, "
+  "use of deleted function .void foundation::core::scan_exclusive_grains\\(GrainRange<foundation::core::GrainInputs::RunAndCarries, "
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_scan_plan_combine_keeps_an_operand
   "use of deleted function .void foundation::core::evaluate_scan_plan\\(View<const TreeStep>, "
@@ -6827,6 +6827,27 @@ foundation_neg_compile_test(neg_core_strided_erase_brand_const
   "a const StridedViewMut writes nothing, so it gives no writer to erase_brand")
 # split_at consumes the one writer of a unique view, so it refuses a named
 # and a const unique view.
+# A range of grains takes its output by move, an output of the elements of its
+# run, a first grain of the type GrainId, and the carries of a scan in their
+# role.
+foundation_neg_compile_test(neg_core_grain_range_named_output
+  "use of deleted function .void foundation::core::mint_grain_range\\("
+  "a range of grains is the one writer of its output: pass the output with std::move")
+foundation_neg_compile_test(neg_core_grain_range_other_element
+  "no matching function for call to .mint_grain_range<2>\\("
+  "GrainOutput")
+foundation_neg_compile_test(neg_core_product_grain_range_named_output
+  "use of deleted function .void foundation::core::mint_product_grain_range\\("
+  "a range of grains is the one writer of its output: pass the output with std::move")
+foundation_neg_compile_test(neg_core_product_grain_range_raw_first
+  "no matching function for call to .mint_product_grain_range<2>\\("
+  "cannot convert .0. \\(type .std::size_t.* to type .foundation::core::GrainId.")
+foundation_neg_compile_test(neg_core_scan_grain_range_named_output
+  "use of deleted function .void foundation::core::mint_scan_grain_range\\("
+  "a range of grains is the one writer of its output: pass the output with std::move")
+foundation_neg_compile_test(neg_core_scan_grain_range_plain_carries
+  "no matching function for call to .mint_scan_grain_range<2>\\("
+  "is not derived from .foundation::core::Side<foundation::core::side::Carries, foundation::core::View<const T> >.")
 foundation_neg_compile_test(neg_core_strided_split_named
   "use of deleted function .void foundation::core::split_at\\(StridedViewMut<T, Rank, Brand>&,"
   "a split takes the StridedViewMut by move: pass std::move\\(view\\)")

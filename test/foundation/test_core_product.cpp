@@ -570,6 +570,53 @@ void test_dot_products() {
                         sizeof(T));
 }
 
+// sum_by_tree of the partials of sum_product_grains_by_tree has the bits of
+// sum_products_by_tree, for each count around the grains of 8 and of 64, with
+// the grains in one range and in two ranges of one split of the partials.
+template <class T, std::size_t Grain>
+void check_dot_product_grains(::fixy::View<T const> firsts, ::fixy::View<T const> seconds) noexcept {
+    ::fixy::FixedArray<std::size_t, 10> const counts{
+        1, Grain - 1, Grain, Grain + 1, 2 * Grain + 3, 4 * Grain - 1, 4 * Grain, 4 * Grain + 1, 255, 300};
+    for (std::size_t const count : counts) {
+        ::fixy::View<T const> const left = firsts.window(0, count).expect("fits");
+        ::fixy::View<T const> const right = seconds.window(0, count).expect("fits");
+        std::size_t const grains = ::fixy::count_tree_grains<Grain>(count);
+        auto const whole_bits = ::crucible::test::bits_of_float(
+            ::fixy::sum_products_by_tree(left, right).value_or(::fixy::quiet_nan_of<T>));
+        ::fixy::FixedArray<std::size_t, 2> const splits{0, grains / 2};
+        for (std::size_t const split : splits) {
+            ::fixy::HeapArray<T> partials = ::fixy::mint_heap_array<T>(::crucible::test::rig_alloc(), grains, T{});
+            partials = with_mut(std::move(partials), [left, right, split](auto out) noexcept {
+                auto [below, above] = ::foundation::core::split_at(std::move(out), split).expect("the split fits");
+                ::fixy::sum_product_grains_by_tree(
+                    ::fixy::mint_product_grain_range<Grain>(left, right, ::fixy::GrainId{0}, std::move(below))
+                        .expect("the grains below the split"));
+                ::fixy::sum_product_grains_by_tree(
+                    ::fixy::mint_product_grain_range<Grain>(left, right, ::fixy::GrainId{split}, std::move(above))
+                        .expect("the grains from the split"));
+            });
+            T const sum = ::fixy::sum_by_tree(::fixy::View<T const>{partials.view()});
+            CRUCIBLE_TEST_ASSERT(kTest, ::crucible::test::bits_of_float(sum) == whole_bits);
+        }
+    }
+}
+
+template <class T>
+void test_dot_product_grains() {
+    PhiloxStream stream{0x9D0C000000000008u};
+    auto const draw = [&stream](std::size_t) noexcept { return ::crucible::test::draw_spread_value<T>(stream, 12); };
+    ::fixy::HeapArray<T> const firsts = ::fixy::mint_heap_array_with<T>(::crucible::test::rig_alloc(), 300, draw);
+    ::fixy::HeapArray<T> const seconds = ::fixy::mint_heap_array_with<T>(::crucible::test::rig_alloc(), 300, draw);
+    ::fixy::View<T const> const left{firsts.view()};
+    ::fixy::View<T const> const right{seconds.view()};
+    check_dot_product_grains<T, 8>(left, right);
+    check_dot_product_grains<T, 64>(left, right);
+    ::fixy::check::pass(kTest,
+                        "test_core_product: the grains of the dot products of {} bytes give the bits of the whole "
+                        "dot product\n",
+                        sizeof(T));
+}
+
 // The digests of the fixed draws of product_forms.h, which each build gives.
 // The tree fixes each bit, so a change of a digest is a change of the stated
 // order or of a draw.  Take a new digest only from two units of different
@@ -634,6 +681,8 @@ int main() {
     test_sums_of_runs<double>();
     test_dot_products<float>();
     test_dot_products<double>();
+    test_dot_product_grains<float>();
+    test_dot_product_grains<double>();
     test_the_digests_hold();
     return 0;
 }

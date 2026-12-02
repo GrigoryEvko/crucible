@@ -213,10 +213,16 @@ template <std::size_t Leaves, std::size_t Grain>
     auto const leaves = symbols_of_leaves<Leaves>();
     core::View<Symbol const> const run{leaves.view()};
     auto const combine = [&](Symbol const& a, Symbol const& b) noexcept { return matcher.combine(a, b); };
-    core::FixedArray<Symbol, 1> const head = core::build_fixed_array<Symbol, 1>(
-        [run, &combine](auto out) noexcept { core::reduce_grains_by_tree<Grain>(run, 0, std::move(out), combine); });
-    core::FixedArray<Symbol, grains - 1> const tail = core::build_fixed_array<Symbol, grains - 1>(
-        [run, &combine](auto out) noexcept { core::reduce_grains_by_tree<Grain>(run, 1, std::move(out), combine); });
+    core::FixedArray<Symbol, 1> const head = core::build_fixed_array<Symbol, 1>([run, &combine](auto out) noexcept {
+        core::reduce_grains_by_tree(
+            core::mint_grain_range<Grain>(run, core::GrainId{0}, std::move(out)).expect("the first grain"), combine);
+    });
+    core::FixedArray<Symbol, grains - 1> const tail =
+        core::build_fixed_array<Symbol, grains - 1>([run, &combine](auto out) noexcept {
+            core::reduce_grains_by_tree(
+                core::mint_grain_range<Grain>(run, core::GrainId{1}, std::move(out)).expect("the other grains"),
+                combine);
+        });
     core::FixedArray<Symbol, grains> partials{};
     Symbol const first = slot_at(head, 0);
     partials.set(slot_index(partials, 0), first);
@@ -248,8 +254,12 @@ template <std::size_t Count, std::size_t Grain, core::ScanKind Kind>
     core::View<Symbol const> const run{leaves.view()};
     auto const combine = [&](Symbol const& a, Symbol const& b) noexcept { return matcher.combine_or_repeat(a, b); };
     constexpr auto empty_node = static_cast<std::uint32_t>(Count + steps);
-    core::FixedArray<Symbol, grains - 1> const heads = core::build_fixed_array<Symbol, grains - 1>(
-        [run, &combine](auto out) noexcept { core::reduce_grains_by_tree<Grain>(run, 0, std::move(out), combine); });
+    core::FixedArray<Symbol, grains - 1> const heads =
+        core::build_fixed_array<Symbol, grains - 1>([run, &combine](auto out) noexcept {
+            core::reduce_grains_by_tree(
+                core::mint_grain_range<Grain>(run, core::GrainId{0}, std::move(out)).expect("each grain but the last"),
+                combine);
+        });
     core::FixedArray<Symbol, grains> sums{};
     for (std::size_t grain = 0; grain + 1 < grains; ++grain) {
         Symbol const element = slot_at(heads, grain);
@@ -265,10 +275,13 @@ template <std::size_t Count, std::size_t Grain, core::ScanKind Kind>
                                                                    empty_node](auto carried_run) noexcept {
         return core::build_fixed_array<Symbol, Count>([run, carried_run, &combine, empty_node](auto written) noexcept {
             core::View<Symbol const> const carried{carried_run};
+            auto range = core::mint_scan_grain_range<Grain>(
+                             run, core::GrainId{0}, core::side_as<core::side::Carries>(carried), std::move(written))
+                             .expect("each grain of the run");
             if constexpr (Kind == core::ScanKind::Inclusive) {
-                core::scan_inclusive_grains<Grain>(run, 0, carried, std::move(written), combine);
+                core::scan_inclusive_grains(std::move(range), combine);
             } else {
-                core::scan_exclusive_grains<Grain>(run, 0, carried, std::move(written), Symbol{empty_node}, combine);
+                core::scan_exclusive_grains(std::move(range), Symbol{empty_node}, combine);
             }
         });
     });

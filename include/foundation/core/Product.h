@@ -11,6 +11,10 @@
 //                       two Views, or LengthMismatch when their counts
 //                       differ.  The two arguments can swap with no change of
 //                       a bit, because each product commutes
+//   sum_product_grains_by_tree(range)
+//                       the tree sum of the products of each grain of a range
+//                       of mint_product_grain_range of
+//                       foundation/core/Reduce.h, for a parallel dot product
 //   multiply_by_tree(out, side_as<side::LeftFactor>(a),
 //                    side_as<side::RightFactor>(b))
 //                       the matrix product of the views a of the sizes [M, K]
@@ -418,6 +422,26 @@ template <int Lanes, class T>
 [[nodiscard]] inline Result<double, LengthMismatch> sum_products_by_tree(View<double const> left,
                                                                          View<double const> right) noexcept {
     return sum_products_by_tree_in_lanes<simd::native_lanes<double>>(left, right);
+}
+
+// The tree sum of the products of each grain of a product range: partial i
+// is the tree sum of the products left[k] * right[k] of the grain first + i,
+// with the lanes of one register of the target.  sum_by_tree of all the
+// partials of the run then gives the bits of sum_products_by_tree of the
+// run, because each grain is a node of its tree.  The range holds its two
+// runs of one count and its grains, so the door checks nothing.  Complexity:
+// O(Grain) for each partial.
+template <std::size_t Grain, class T, class Out>
+    requires TreeSumElement<T>
+void sum_product_grains_by_tree(GrainRange<GrainInputs::RunPair, Grain, T, Out> range) noexcept {
+    View<T const> const left = range.run();
+    View<T const> const right = range.second();
+    GrainId const first = range.first();
+    Out partials = static_cast<GrainRange<GrainInputs::RunPair, Grain, T, Out>&&>(range).take_out();
+    detail::sum_grains_by_tree_<Grain, T>(
+        detail::ProductVectorLeaves<T, simd::native_lanes<T>>{first_of_(detail::BaseLayerRead{}, left),
+                                                              first_of_(detail::BaseLayerRead{}, right)},
+        left.size(), first.raw(), first_of_(detail::BaseLayerRead{}, partials), partials.size());
 }
 
 // The matrix product out = left * right with Lanes lanes in each vector, by

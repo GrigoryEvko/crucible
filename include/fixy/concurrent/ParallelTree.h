@@ -292,7 +292,10 @@ sum_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::View<T const> elemen
         ctx, detail::budget_of_<T>(elements.size(), partials.size()), std::move(partials), spawn::reads(elements),
         [](auto shard, auto place, auto run) noexcept {
             if (shard.size() == 0) return;
-            ::foundation::core::sum_grains_by_tree<parallel_tree_grain>(run, place.first(), std::move(shard));
+            ::foundation::core::sum_grains_by_tree(
+                ::foundation::core::mint_grain_range<parallel_tree_grain>(
+                    run, ::foundation::core::GrainId{place.first()}, std::move(shard))
+                    .expect("the slots of a shard are grains of the run"));
         });
     T const sum = ::foundation::core::sum_by_tree(::fixy::mint_borrowed(whole));
     return TreeSumParts<T, Whole, Brand>{sum, std::move(whole)};
@@ -319,8 +322,11 @@ reduce_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::View<T const> ele
         ctx, detail::budget_of_<T>(elements.size(), partials.size()), std::move(partials), spawn::reads(elements),
         [combine](auto shard, auto place, auto run) noexcept {
             if (shard.size() == 0) return;
-            ::foundation::core::reduce_grains_by_tree<parallel_tree_grain>(run, place.first(), std::move(shard),
-                                                                           combine);
+            ::foundation::core::reduce_grains_by_tree(
+                ::foundation::core::mint_grain_range<parallel_tree_grain>(
+                    run, ::foundation::core::GrainId{place.first()}, std::move(shard))
+                    .expect("the slots of a shard are grains of the run"),
+                combine);
         });
     auto value = ::foundation::core::reduce_by_tree(::fixy::mint_borrowed(whole), combine);
     return TreeReduceParts<T, Whole, Brand>{std::move(value), std::move(whole)};
@@ -364,7 +370,10 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
     auto summed = spawn::mint_parallel_for<Coupling, Shards>(
         ctx, budget, std::move(carries), spawn::reads(in), [](auto shard, auto place, auto run) noexcept {
             if (shard.size() == 0) return;
-            ::foundation::core::sum_grains_by_tree<parallel_tree_grain>(run, place.first(), std::move(shard));
+            ::foundation::core::sum_grains_by_tree(
+                ::foundation::core::mint_grain_range<parallel_tree_grain>(
+                    run, ::foundation::core::GrainId{place.first()}, std::move(shard))
+                    .expect("the slots of a shard are grains of the run"));
         });
     // The exclusive scan of the slots in place: the input is the run of the
     // output, which each scan permits.
@@ -402,12 +411,15 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
                         if (count == 0) return;
                         ::foundation::core::View<T const> const shard_carries =
                             all_carries.window(first, count).expect("the grains of a shard lie inside the carries");
+                        auto range = ::foundation::core::mint_scan_grain_range<parallel_tree_grain>(
+                                         run_in, ::foundation::core::GrainId{first},
+                                         ::foundation::core::side_as<::foundation::core::side::Carries>(shard_carries),
+                                         std::move(own))
+                                         .expect("the part of a shard holds the outputs of its grains");
                         if (kind == ::foundation::core::ScanKind::Inclusive) {
-                            ::foundation::core::scan_inclusive_sum_grains<parallel_tree_grain>(
-                                run_in, first, shard_carries, std::move(own));
+                            ::foundation::core::scan_inclusive_sum_grains(std::move(range));
                         } else {
-                            ::foundation::core::scan_exclusive_sum_grains<parallel_tree_grain>(
-                                run_in, first, shard_carries, std::move(own));
+                            ::foundation::core::scan_exclusive_sum_grains(std::move(range));
                         }
                     });
             }));

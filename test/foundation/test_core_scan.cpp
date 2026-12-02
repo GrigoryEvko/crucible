@@ -354,7 +354,9 @@ template <std::size_t Grain>
     HeapArray<std::size_t> const first_order = draw_order(grains, stream);
     for (std::size_t const grain : first_order) {
         write_window(carries, grain, 1, [run, grain](auto slot) noexcept {
-            ::foundation::core::sum_grains_by_tree<Grain>(run, grain, std::move(slot));
+            ::foundation::core::sum_grains_by_tree(
+                ::foundation::core::mint_grain_range<Grain>(run, ::foundation::core::GrainId{grain}, std::move(slot))
+                    .expect("a grain of the run"));
         });
     }
     carries = ::foundation::core::with_mut(std::move(carries), [](auto whole) noexcept {
@@ -375,14 +377,18 @@ template <std::size_t Grain>
             std::size_t const size = run.size() - start < Grain ? run.size() - start : Grain;
             bool const is_inclusive = kind == ::foundation::core::ScanKind::Inclusive;
             write_window(out, start, size, [run, grain, carry, form, is_inclusive, add](auto part) noexcept {
+                namespace core = ::foundation::core;
+                auto range = core::mint_scan_grain_range<Grain>(
+                                 run, core::GrainId{grain}, core::side_as<core::side::Carries>(carry), std::move(part))
+                                 .expect("a grain of the run with its carry");
                 if (form == GrainForm::Sum && is_inclusive) {
-                    ::foundation::core::scan_inclusive_sum_grains<Grain>(run, grain, carry, std::move(part));
+                    core::scan_inclusive_sum_grains(std::move(range));
                 } else if (form == GrainForm::Sum) {
-                    ::foundation::core::scan_exclusive_sum_grains<Grain>(run, grain, carry, std::move(part));
+                    core::scan_exclusive_sum_grains(std::move(range));
                 } else if (is_inclusive) {
-                    ::foundation::core::scan_inclusive_grains<Grain>(run, grain, carry, std::move(part), add);
+                    core::scan_inclusive_grains(std::move(range), add);
                 } else {
-                    ::foundation::core::scan_exclusive_grains<Grain>(run, grain, carry, std::move(part), 0.0f, add);
+                    core::scan_exclusive_grains(std::move(range), 0.0f, add);
                 }
             });
         }

@@ -207,7 +207,10 @@ template <std::size_t Grain>
             for (std::size_t const offset : grain_order) {
                 ::fixy::FixedArray<float, 1> const one =
                     ::fixy::build_fixed_array<float, 1>([run, first, offset](auto own) noexcept {
-                        ::foundation::core::sum_grains_by_tree<Grain>(run, first + offset, std::move(own));
+                        ::foundation::core::sum_grains_by_tree(
+                            ::foundation::core::mint_grain_range<Grain>(
+                                run, ::foundation::core::GrainId{first + offset}, std::move(own))
+                                .expect("a grain of the run"));
                     });
                 auto partial =
                     slots.get_mut(first + offset).expect("a test reads an element at or past the count of its View");
@@ -256,7 +259,10 @@ void test_generic_grains_keep_the_order_of_operands() {
         std::size_t const grains = ::foundation::core::count_tree_grains<64>(count);
         HeapArray<std::uint64_t> partials = ::foundation::core::mint_heap_array(test_alloc(), grains, std::uint64_t{0});
         partials = with_mut(std::move(partials), [&](auto out) noexcept {
-            ::foundation::core::reduce_grains_by_tree<64>(part, 0, std::move(out), mix);
+            ::foundation::core::reduce_grains_by_tree(
+                ::foundation::core::mint_grain_range<64>(part, ::foundation::core::GrainId{0}, std::move(out))
+                    .expect("each grain of the part"),
+                mix);
         });
         std::uint64_t const split =
             ::foundation::core::reduce_by_tree(View<std::uint64_t const>{partials.view()}, mix).expect("one grain");
@@ -517,8 +523,11 @@ void test_nan_outputs_are_canonical() {
     }
     std::size_t const grains = ::foundation::core::count_tree_grains<16>(all.size());
     HeapArray<float> partials = ::foundation::core::mint_heap_array(test_alloc(), grains, 0.0f);
-    partials = with_mut(std::move(partials),
-                        [&](auto out) noexcept { ::foundation::core::sum_grains_by_tree<16>(all, 0, std::move(out)); });
+    partials = with_mut(std::move(partials), [&](auto out) noexcept {
+        ::foundation::core::sum_grains_by_tree(
+            ::foundation::core::mint_grain_range<16>(all, ::foundation::core::GrainId{0}, std::move(out))
+                .expect("each grain of the run"));
+    });
     for (std::size_t grain = 0; grain < grains; ++grain) {
         std::size_t const start = grain * 16;
         std::size_t const size = all.size() - start < 16 ? all.size() - start : 16;
@@ -547,6 +556,138 @@ void test_nan_outputs_are_canonical() {
     }
 }
 
+// The answer of a mint of a range of grains that a test expects: a range, or
+// one error.
+enum class MintAnswer : std::uint8_t {
+    Range = 0,
+    RangePastGrains = 1,
+    OutputCountMismatch = 2,
+    RunCountMismatch = 3,
+    PartialOverlap = 4,
+};
+
+// The answer of one error of a mint.
+[[nodiscard]] constexpr MintAnswer answer_of(::foundation::core::GrainError error) noexcept {
+    switch (error) {
+        case ::foundation::core::GrainError::RangePastGrains:
+            return MintAnswer::RangePastGrains;
+        case ::foundation::core::GrainError::OutputCountMismatch:
+            return MintAnswer::OutputCountMismatch;
+        case ::foundation::core::GrainError::RunCountMismatch:
+            return MintAnswer::RunCountMismatch;
+        case ::foundation::core::GrainError::PartialOverlap:
+            return MintAnswer::PartialOverlap;
+        default:
+            return MintAnswer::Range;
+    }
+}
+
+// True when mint, given an output of outputs floats, gives the answer
+// expected.
+template <class Mint>
+[[nodiscard]] bool mint_gives(std::size_t outputs, Mint const& mint, MintAnswer expected) noexcept {
+    HeapArray<float> out = ::foundation::core::mint_heap_array(test_alloc(), outputs, 0.0f);
+    bool is_expected = false;
+    out = with_mut(std::move(out), [&mint, expected, &is_expected](auto run) noexcept {
+        auto const result = mint(std::move(run));
+        bool const is_error = result.is_err_and(
+            [expected](::foundation::core::GrainError const& error) noexcept { return answer_of(error) == expected; });
+        is_expected = expected == MintAnswer::Range ? result.is_ok() : is_error;
+    });
+    return is_expected;
+}
+
+// Each mint of a range of grains checks the range one time and gives each
+// GrainError: a range past the grains of its run, an output of another
+// count, and two runs of different counts.  A run of 37 elements holds the 5
+// grains of 8, and grains 3 and 4 hold 13 elements.
+void test_grain_ranges_give_their_errors() {
+    namespace core = ::foundation::core;
+    using core::GrainId;
+    HeapArray<float> const elements = draw_floats(37, 0x7E57000Au);
+    View<float const> const run{elements.view()};
+    View<float const> const shorter = run.window(0, 36).expect("the part fits the run");
+    View<float const> const carries = run.window(0, 2).expect("the part fits the run");
+    MintAnswer const is_range = MintAnswer::Range;
+    MintAnswer const past = MintAnswer::RangePastGrains;
+    MintAnswer const output = MintAnswer::OutputCountMismatch;
+    MintAnswer const runs = MintAnswer::RunCountMismatch;
+    auto const sum_from = [run](std::size_t first) noexcept {
+        return
+            [run, first](auto out) noexcept { return core::mint_grain_range<8>(run, GrainId{first}, std::move(out)); };
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(2, sum_from(3), is_range));
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(2, sum_from(4), past));
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(0, sum_from(5), is_range));
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(0, sum_from(6), past));
+    auto const product_of = [run](View<float const> right, std::size_t first) noexcept {
+        return [run, right, first](auto out) noexcept {
+            return core::mint_product_grain_range<8>(run, right, GrainId{first}, std::move(out));
+        };
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(5, product_of(run, 0), is_range));
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(5, product_of(shorter, 0), runs));
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(3, product_of(run, 3), past));
+    auto const scan_from = [run](View<float const> carried, std::size_t first) noexcept {
+        return [run, carried, first](auto out) noexcept {
+            return core::mint_scan_grain_range<8>(run, GrainId{first}, core::side_as<core::side::Carries>(carried),
+                                                  std::move(out));
+        };
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(13, scan_from(carries, 3), is_range));
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(12, scan_from(carries, 3), output));
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(16, scan_from(carries, 3), output));
+    CRUCIBLE_TEST_ASSERT(kTest, mint_gives(5, scan_from(carries, 4), past));
+    ::fixy::check::pass(kTest, "test_core_reduce: each mint of a range of grains gives each of its errors\n");
+}
+
+// True when the mint of a scan range gives the answer expected, for the grains
+// [first, first + count) of 8 of a run of 37 floats and an output that is the
+// part of the same run from the element at shift.  The grains 0 to 3 hold 8
+// elements each, and grain 4 holds 5.
+[[nodiscard]] bool scan_in_place_gives(std::size_t first, std::size_t count, std::size_t shift,
+                                       MintAnswer expected) noexcept {
+    namespace core = ::foundation::core;
+    std::size_t const end = (first + count) * 8 < 37 ? (first + count) * 8 : 37;
+    std::size_t const elements = end > first * 8 ? end - first * 8 : 0;
+    HeapArray<float> const carries = ::foundation::core::mint_heap_array(test_alloc(), count, 0.0f);
+    HeapArray<float> storage = draw_floats(37, 0x7E57000Bu);
+    bool is_expected = false;
+    storage =
+        with_mut(std::move(storage), [first, shift, elements, expected, &carries, &is_expected](auto whole) noexcept {
+            View<float const> const run{whole.view()};
+            auto [head, rest] = core::split_at(std::move(whole), shift).expect("the shift fits the run");
+            static_cast<void>(head);
+            auto [out, tail] = core::split_at(std::move(rest), elements).expect("the output fits the run");
+            static_cast<void>(tail);
+            auto const result = core::mint_scan_grain_range<8>(
+                run, core::GrainId{first}, core::side_as<core::side::Carries>(View<float const>{carries.view()}),
+                std::move(out));
+            bool const is_error = result.is_err_and(
+                [expected](core::GrainError const& error) noexcept { return answer_of(error) == expected; });
+            is_expected = expected == MintAnswer::Range ? result.is_ok() : is_error;
+        });
+    return is_expected;
+}
+
+// A scan range permits an output that is the run of the elements of its
+// grains, or that shares none of them, and refuses each other share with
+// PartialOverlap: the scan of a grain would read an input that it wrote.
+void test_scan_range_refuses_a_partial_overlap() {
+    MintAnswer const is_range = MintAnswer::Range;
+    MintAnswer const overlap = MintAnswer::PartialOverlap;
+    CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_gives(0, 4, 0, is_range));
+    CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_gives(0, 4, 1, overlap));
+    CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_gives(0, 4, 5, overlap));
+    CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_gives(3, 2, 24, is_range));
+    CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_gives(3, 2, 23, overlap));
+    CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_gives(3, 2, 0, is_range));
+    CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_gives(1, 1, 16, is_range));
+    CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_gives(1, 1, 15, overlap));
+    CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_gives(5, 0, 37, is_range));
+    ::fixy::check::pass(kTest, "test_core_reduce: a scan range refuses an output at a shift of its elements\n");
+}
+
 }  // namespace
 
 int main() {
@@ -560,6 +701,8 @@ int main() {
     test_segments_take_the_tree_of_their_window();
     test_nan_outputs_are_canonical();
     test_sum_of_runs_refuses_a_partial_overlap();
+    test_grain_ranges_give_their_errors();
+    test_scan_range_refuses_a_partial_overlap();
     ::fixy::check::pass(kTest, "test_core_reduce: all tests passed\n");
     return 0;
 }

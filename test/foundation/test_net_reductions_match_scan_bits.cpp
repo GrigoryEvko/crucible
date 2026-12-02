@@ -87,8 +87,10 @@ template <class T, core::ScanKind Kind>
         auto const leaves = draw_values<T, 37>(seeds.next_wide());
         core::View<T const> const run{leaves.view()};
         auto const from_net = evaluate_net<37>(scan_net_of<37, Kind>, leaves, T{}, AddValues{}, core::Ascending{});
-        core::FixedArray<T, 4> const heads = core::build_fixed_array<T, 4>(
-            [run](auto out) noexcept { core::sum_grains_by_tree<8>(run, 0, std::move(out)); });
+        core::FixedArray<T, 4> const heads = core::build_fixed_array<T, 4>([run](auto out) noexcept {
+            core::sum_grains_by_tree(core::mint_grain_range<8>(run, core::GrainId{0}, std::move(out))
+                                         .expect("the first four grains of 37 leaves"));
+        });
         core::FixedArray<T, 5> sums{};
         for (std::size_t grain = 0; grain < 4; ++grain) {
             T const element = slot_at(heads, grain);
@@ -101,10 +103,13 @@ template <class T, core::ScanKind Kind>
         core::FixedArray<T, 37> const scanned = carries.with_view([run](auto carried_run) noexcept {
             return core::build_fixed_array<T, 37>([run, carried_run](auto out) noexcept {
                 core::View<T const> const carried{carried_run};
+                auto range = core::mint_scan_grain_range<8>(run, core::GrainId{0},
+                                                            core::side_as<core::side::Carries>(carried), std::move(out))
+                                 .expect("the five grains of 37 leaves");
                 if constexpr (Kind == core::ScanKind::Inclusive) {
-                    core::scan_inclusive_sum_grains<8>(run, 0, carried, std::move(out));
+                    core::scan_inclusive_sum_grains(std::move(range));
                 } else {
-                    core::scan_exclusive_sum_grains<8>(run, 0, carried, std::move(out));
+                    core::scan_exclusive_sum_grains(std::move(range));
                 }
             });
         });

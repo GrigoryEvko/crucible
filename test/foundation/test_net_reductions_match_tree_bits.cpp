@@ -94,7 +94,9 @@ template <class T>
     for (std::uint32_t round = 0; round < 16; ++round) {
         auto const leaves = draw_values<T, 37>(seeds.next_wide());
         core::FixedArray<T, 5> const partials = core::build_fixed_array<T, 5>([&leaves](auto out) noexcept {
-            core::sum_grains_by_tree<8>(core::View<T const>{leaves.view()}, 0, std::move(out));
+            core::sum_grains_by_tree(
+                core::mint_grain_range<8>(core::View<T const>{leaves.view()}, core::GrainId{0}, std::move(out))
+                    .expect("the five grains of 37 leaves"));
         });
         is_each = is_each && has_same_bits(slot_at(partials, 0), tree_of_part<8, 0>(leaves))
                && has_same_bits(slot_at(partials, 1), tree_of_part<8, 8>(leaves))
