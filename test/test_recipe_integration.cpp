@@ -112,9 +112,10 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
             ::fixy::View<TraceEntry> const ops = ops_run.view();
             mk_ops(ops);
 
-            const crucible::RegionNode& region_tc = *crucible::make_region(alloc_cap(), frame, ops_run, *rec_tc);
+            const crucible::RegionNode& region_tc =
+                *crucible::make_region(alloc_cap(), frame, ops_run, crucible::compute_recipe_hash(*rec_tc));
             const crucible::RegionNode& region_strict =
-                *crucible::make_region(alloc_cap(), frame, ops_run, *rec_strict);
+                *crucible::make_region(alloc_cap(), frame, ops_run, crucible::compute_recipe_hash(*rec_strict));
             // The overload with no recipe.
             const crucible::RegionNode& region_none = *crucible::make_region(alloc_cap(), frame, ops_run);
 
@@ -152,7 +153,8 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
             // A plain View of an arena run: the View carries no brand of its arena.
             ::fixy::View<TraceEntry> const ops = ops_run.view();
             mk_ops(ops);
-            const crucible::RegionNode& region_orig = *crucible::make_region(alloc_cap(), frame, ops_run, *recipe_orig);
+            const crucible::RegionNode& region_orig =
+                *crucible::make_region(alloc_cap(), frame, ops_run, crucible::compute_recipe_hash(*recipe_orig));
             const ContentHash persisted_content_hash = region_orig.content_hash;
 
             // What is persisted per region is the pair of the region's content
@@ -171,7 +173,7 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
             // Rebuilding the region with the recovered recipe reproduces the
             // original content hash, which is the end-to-end claim.
             const crucible::RegionNode& region_recovered =
-                *crucible::make_region(alloc_cap(), frame, ops_run, *recovered);
+                *crucible::make_region(alloc_cap(), frame, ops_run, crucible::compute_recipe_hash(*recovered));
             CRUCIBLE_TEST_ASSERT(kTest, region_recovered.content_hash == persisted_content_hash);
         });
     }
@@ -196,7 +198,8 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
                 // A plain View of an arena run: the View carries no brand of its arena.
                 ::fixy::View<TraceEntry> const ops_a = ops_a_run.view();
                 mk_ops(ops_a);
-                return crucible::make_region(alloc_cap(), frame, ops_a_run, *rec_a)->content_hash;
+                return crucible::make_region(alloc_cap(), frame, ops_a_run, crucible::compute_recipe_hash(*rec_a))
+                    ->content_hash;
             });
 
         // A second process, with its own pool, registry and arena, and so
@@ -218,7 +221,8 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
                 // A plain View of an arena run: the View carries no brand of its arena.
                 ::fixy::View<TraceEntry> const ops_b = ops_b_run.view();
                 mk_ops(ops_b);
-                return crucible::make_region(alloc_cap(), frame, ops_b_run, *rec_b)->content_hash;
+                return crucible::make_region(alloc_cap(), frame, ops_b_run, crucible::compute_recipe_hash(*rec_b))
+                    ->content_hash;
             });
 
         // The content hashes agree although no pointer is shared, which is
@@ -249,10 +253,12 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
             ::fixy::View<TraceEntry> const ops = ops_run.view();
             mk_ops(ops);
 
-            const crucible::RegionNode& region_tc = *crucible::make_region(alloc_cap(), frame, ops_run, *rec_tc);
-            const crucible::RegionNode& region_ord = *crucible::make_region(alloc_cap(), frame, ops_run, *rec_ord);
+            const crucible::RegionNode& region_tc =
+                *crucible::make_region(alloc_cap(), frame, ops_run, crucible::compute_recipe_hash(*rec_tc));
+            const crucible::RegionNode& region_ord =
+                *crucible::make_region(alloc_cap(), frame, ops_run, crucible::compute_recipe_hash(*rec_ord));
             const crucible::RegionNode& region_bf16_tc =
-                *crucible::make_region(alloc_cap(), frame, ops_run, *rec_bf16_tc);
+                *crucible::make_region(alloc_cap(), frame, ops_run, crucible::compute_recipe_hash(*rec_bf16_tc));
 
             // Three hashes, so three cache slots.
             CRUCIBLE_TEST_ASSERT(kTest, region_tc.content_hash != region_ord.content_hash);
@@ -301,8 +307,8 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
     // The search run of prop_content_hash_recipe_disambiguates with the seed
     // 0x3934336a14cbd76a drew the recipe whose eight semantic bytes are zero,
     // at the iteration 25152948.  The pool interns it, and a region hashes
-    // under it.  The content hash refuses a recipe hash of 0, so the hash of
-    // the interned recipe must not be 0.
+    // under it.  A fold takes no recipe hash of 0, so the hash of the
+    // interned recipe must not be 0.
     {
         BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(kArenaBlock);
         BumpArena<RecipeArena> recipe_arena = ::fixy::mint_bump_arena<RecipeArena>(kArenaBlock);
@@ -325,7 +331,8 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
             entry.get(0).expect("the run holds one op")->schema_hash = SchemaHash{0xAA01};
 
             const ContentHash with_recipe =
-                crucible::make_region(alloc_cap(), frame, entry_run, *pool.intern(alloc_cap(), zero_bytes))
+                crucible::make_region(alloc_cap(), frame, entry_run,
+                                      crucible::compute_recipe_hash(*pool.intern(alloc_cap(), zero_bytes)))
                     ->content_hash;
             const ContentHash with_no_recipe = crucible::make_region(alloc_cap(), frame, entry_run)->content_hash;
             CRUCIBLE_TEST_ASSERT(kTest, with_recipe != with_no_recipe);

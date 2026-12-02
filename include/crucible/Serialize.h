@@ -685,6 +685,13 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
     if (numerics.is_sentinel()) [[unlikely]] {
         return ::fixy::err(r.reason_or(LoadError::content_hash_mismatch));
     }
+    // The policy of the fold: no policy for the hash zero, and the hash as a
+    // FoldableNumericsHash for each other value.  The test above refuses the
+    // sentinel, so the mint holds for each value that reaches it.
+    const ::fixy::Option<FoldableNumericsHash> policy =
+        ::foundation::decide::is_non_zero(numerics)
+            ? ::fixy::Option<FoldableNumericsHash>::some(::fixy::mint_refined<foldable_hash>(numerics))
+            : ::fixy::Option<FoldableNumericsHash>{};
     // RegionNode::set_measured_ms keeps the time finite and not negative.
     // The comparison also refuses a NaN.
     const float measured_ms =
@@ -901,7 +908,8 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
     // is zero.  A region hashed under a recipe is refused here, because the
     // image does not carry the recipe and the loader cannot fold it.
     const ContentHash folded =
-        ::foundation::decide::is_non_zero(numerics) ? compute_content_hash(ops, numerics) : compute_content_hash(ops);
+        policy.match([ops](FoldableNumericsHash run) noexcept { return compute_content_hash(ops, run); },
+                     [ops]() noexcept { return compute_content_hash(ops); });
     if (folded != hdr.content_hash) [[unlikely]] {
         return ::fixy::err(LoadError::content_hash_mismatch);
     }

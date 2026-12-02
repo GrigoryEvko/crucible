@@ -63,7 +63,7 @@ public:
     // The recipe is in the arena, and not in the pool.
     [[nodiscard]] RecipeRef intern(::foundation::effects::Alloc a, const NumericalRecipe& fields)
         CRUCIBLE_NO_THREAD_SAFETY {
-        const RecipeHash h = compute_recipe_hash(fields);
+        const RecipeHash h = compute_recipe_hash(fields).value();
         const uint64_t hv = h.raw();
 
         const uint32_t cap = capacity_.value();

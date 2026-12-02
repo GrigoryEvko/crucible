@@ -314,8 +314,9 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
     // compiled under one recipe serves lookups made under another, and
     // replay stops being deterministic.
     {
-        // hashed() fills the hash field.  compute_content_hash has a
-        // precondition that the recipe hash is not zero.
+        // A fold takes the hash of a recipe from compute_recipe_hash, which
+        // is never zero and never the marker.  hashed() fills the hash field
+        // with the same value.
         constexpr crucible::NumericalRecipe recipe_tc = crucible::hashed(crucible::NumericalRecipe{
             .accum_dtype = crucible::ScalarType::Float,
             .out_dtype = crucible::ScalarType::Half,
@@ -343,30 +344,33 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         CRUCIBLE_TEST_ASSERT(kTest, !recipe_tc.hash.is_sentinel());
         CRUCIBLE_TEST_ASSERT(kTest, recipe_strict.hash.raw() != 0);
         CRUCIBLE_TEST_ASSERT(kTest, !recipe_strict.hash.is_sentinel());
+        const crucible::FoldableRecipeHash key_tc = crucible::compute_recipe_hash(recipe_tc);
+        const crucible::FoldableRecipeHash key_strict = crucible::compute_recipe_hash(recipe_strict);
+        CRUCIBLE_TEST_ASSERT(kTest, key_tc.value() == recipe_tc.hash);
+        CRUCIBLE_TEST_ASSERT(kTest, key_strict.value() == recipe_strict.hash);
 
         const auto recipe_ops = two_ops(arena, SchemaHash{0xDEAD}, SchemaHash{0xBEEF});
         const ::fixy::View<const crucible::TraceEntry> ops_span = recipe_ops.view();
 
         const ContentHash h_null = crucible::compute_content_hash(ops_span);
 
-        const ContentHash h_tc = crucible::compute_content_hash(ops_span, recipe_tc);
-        const ContentHash h_strict = crucible::compute_content_hash(ops_span, recipe_strict);
+        const ContentHash h_tc = crucible::compute_content_hash(ops_span, key_tc);
+        const ContentHash h_strict = crucible::compute_content_hash(ops_span, key_strict);
         CRUCIBLE_TEST_ASSERT(kTest, h_tc != h_strict);
         CRUCIBLE_TEST_ASSERT(kTest, h_tc != h_null);
         CRUCIBLE_TEST_ASSERT(kTest, h_strict != h_null);
 
-        const ContentHash h_tc_again = crucible::compute_content_hash(ops_span, recipe_tc);
+        const ContentHash h_tc_again = crucible::compute_content_hash(ops_span, key_tc);
         CRUCIBLE_TEST_ASSERT(kTest, h_tc == h_tc_again);
 
         // The recipe contribution is additive: ops still disambiguate
         // under a fixed recipe.
         const auto alt_recipe_ops = two_ops(arena, SchemaHash{0xFACE}, SchemaHash{0xBEEF});
         const ::fixy::View<const crucible::TraceEntry> alt_ops_span = alt_recipe_ops.view();
-        const ContentHash h_alt_tc = crucible::compute_content_hash(alt_ops_span, recipe_tc);
+        const ContentHash h_alt_tc = crucible::compute_content_hash(alt_ops_span, key_tc);
         CRUCIBLE_TEST_ASSERT(kTest, h_alt_tc != h_tc);
 
-        ::foundation::core::with_arena_frame(arena, [&test, &kernels, &recipe_tc,
-                                                     &recipe_strict](auto& frame) noexcept {
+        ::foundation::core::with_arena_frame(arena, [&test, &kernels, key_tc, key_strict](auto& frame) noexcept {
             auto rops_a_run = crucible::make_op_run(test.alloc, frame, 2);
             // A plain View of an arena run: the View carries no brand of its arena.
             ::fixy::View<crucible::TraceEntry> const rops_a = rops_a_run.view();
@@ -378,15 +382,15 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
             rops_b.get(0).expect("the run holds two ops")->schema_hash = SchemaHash{0x0A0A};
             rops_b.get(1).expect("the run holds two ops")->schema_hash = SchemaHash{0x0B0B};
 
-            const crucible::RegionNode& r_tc = *crucible::make_region(test.alloc, frame, rops_a_run, recipe_tc);
-            const crucible::RegionNode& r_strict = *crucible::make_region(test.alloc, frame, rops_b_run, recipe_strict);
+            const crucible::RegionNode& r_tc = *crucible::make_region(test.alloc, frame, rops_a_run, key_tc);
+            const crucible::RegionNode& r_strict = *crucible::make_region(test.alloc, frame, rops_b_run, key_strict);
             const crucible::RegionNode& r_none = *crucible::make_region(test.alloc, frame, rops_a_run);
 
             CRUCIBLE_TEST_ASSERT(kTest, r_tc.content_hash != r_strict.content_hash);
             CRUCIBLE_TEST_ASSERT(kTest, r_tc.content_hash != r_none.content_hash);
             CRUCIBLE_TEST_ASSERT(kTest, r_strict.content_hash != r_none.content_hash);
 
-            const ContentHash direct_tc = crucible::compute_content_hash(rops_a, recipe_tc);
+            const ContentHash direct_tc = crucible::compute_content_hash(rops_a, key_tc);
             CRUCIBLE_TEST_ASSERT(kTest, r_tc.content_hash == direct_tc);
 
             crucible::KernelCache rcache{test.alloc};
@@ -583,7 +587,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         golden("mixed five-op region", crucible::compute_content_hash(real_mix_sp), 0x954F8A32BC3C16B1ULL);
 
         // The recipe fold is part of the same format, so it is frozen too.
-        constexpr crucible::NumericalRecipe golden_recipe = crucible::hashed(crucible::NumericalRecipe{
+        constexpr crucible::FoldableRecipeHash golden_recipe = crucible::compute_recipe_hash(crucible::NumericalRecipe{
             .accum_dtype = crucible::ScalarType::Float,
             .out_dtype = crucible::ScalarType::Half,
             .reduction_algo = crucible::ReductionAlgo::PAIRWISE,
@@ -738,7 +742,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         const auto numerics_ops = two_ops(arena, SchemaHash{0xAC01}, SchemaHash{0xAC02});
         const ::fixy::View<const crucible::TraceEntry> numerics_sp = numerics_ops.view();
 
-        constexpr auto unordered = crucible::hashed(crucible::NumericalRecipe{
+        constexpr crucible::FoldableRecipeHash unordered = crucible::compute_recipe_hash(crucible::NumericalRecipe{
             .accum_dtype = crucible::ScalarType::Float,
             .out_dtype = crucible::ScalarType::Float,
             .reduction_algo = crucible::ReductionAlgo::PAIRWISE,
@@ -749,7 +753,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
             .flags = {},
             .hash = {},
         });
-        constexpr auto strict = crucible::hashed(crucible::NumericalRecipe{
+        constexpr crucible::FoldableRecipeHash strict = crucible::compute_recipe_hash(crucible::NumericalRecipe{
             .accum_dtype = crucible::ScalarType::Float,
             .out_dtype = crucible::ScalarType::Float,
             .reduction_algo = crucible::ReductionAlgo::PAIRWISE,
@@ -760,7 +764,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
             .flags = {},
             .hash = {},
         });
-        static_assert(unordered.hash != strict.hash, "two determinism tiers must intern to different recipe hashes");
+        static_assert(unordered != strict, "two determinism tiers must intern to different recipe hashes");
 
         // What a recipe-blind producer computes: one key for both tiers.
         const auto blind = crucible::compute_content_hash(numerics_sp);
@@ -785,7 +789,13 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
                       "ContentHashFold is default-constructible again: a producer can build a "
                       "recipe-blind cache key by omission, which is how the runtime path got one");
         static_assert(std::is_constructible_v<crucible::ContentHashFold, crucible::ContentHashFold::NoRecipe>);
-        static_assert(std::is_constructible_v<crucible::ContentHashFold, const crucible::NumericalRecipe&>);
+        static_assert(std::is_constructible_v<crucible::ContentHashFold, crucible::FoldableRecipeHash>);
+        static_assert(std::is_constructible_v<crucible::ContentHashFold, crucible::FoldableNumericsHash>);
+        // A fold takes no recipe and no bare hash, so a recipe that no door
+        // hashed, a zero hash and the marker do not reach it.
+        static_assert(!std::is_constructible_v<crucible::ContentHashFold, const crucible::NumericalRecipe&>);
+        static_assert(!std::is_constructible_v<crucible::ContentHashFold, crucible::RecipeHash>);
+        static_assert(!std::is_constructible_v<crucible::ContentHashFold, crucible::NumericsHash>);
 
         ::fixy::report(::fixy::Sink::Out,
                        "  content hash separates numerics tiers; a fold cannot omit the recipe question\n");

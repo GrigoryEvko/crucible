@@ -18,7 +18,7 @@ namespace {
                                                     ring_side,
                                                     log_side,
                                                     crucible::BackgroundThread::Setup{},
-                                                    crucible::NumericsHash{},
+                                                    crucible::kDefaultNumerics,
                                                     crucible::BackgroundThread::PlanTarget{}};
     static_cast<void>(started.shared().works_built());
 }

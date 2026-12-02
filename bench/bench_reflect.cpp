@@ -531,7 +531,7 @@ int main() {
                        r.accum_dtype = crucible::ScalarType::Float;
                        r.out_dtype = crucible::ScalarType::Half;
                        r.flags = ::fixy::Bits<crucible::RecipeFlags>::from_raw(static_cast<uint8_t>(bump));
-                       auto h = crucible::compute_recipe_hash(r);
+                       auto h = crucible::compute_recipe_hash(r).value();
                        bench::do_not_optimize(h);
                    }),
         bench::run("compute_recipe_hash (family hypothetical)",

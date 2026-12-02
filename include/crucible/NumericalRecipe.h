@@ -7,13 +7,13 @@
 #include <crucible/Types.h>
 #include <fixy/Bits.h>
 #include <fixy/Core.h>
+#include <fixy/Refined.h>
 #include <foundation/Brand.h>
 #include <foundation/Platform.h>
-#include <foundation/contracts/Decide.h>
-#include <foundation/contracts/Post.h>
 #include <foundation/core/FpMode.h>
 #include <foundation/reflect/Mix.h>
 
+#include <concepts>
 #include <cstdint>
 #include <utility>
 
@@ -153,7 +153,34 @@ using RecipeWord =
                        ::fixy::BitField<DeterminismField, 8>, ::fixy::BitField<RecipeFlagsField, 8>>;
 }  // namespace detail_recipe
 
-[[nodiscard, gnu::pure]] constexpr RecipeHash compute_recipe_hash(const NumericalRecipe& r) noexcept {
+// A hash that the fold of a content hash takes: not zero and not the
+// end-of-region marker.  Zero is the hash of no recipe and of no policy, and
+// the marker is reserved, so a fold of either value gives the hash of a
+// different region.  compute_recipe_hash and compute_numerics_hash are the two
+// doors that make such a hash, and each fold door of crucible/MerkleDag.h
+// takes one.  So a fold tests no hash again.
+struct IsFoldableHash {
+    template <class Hash>
+        requires requires(Hash const& hash) {
+            { hash.raw() } -> std::same_as<uint64_t>;
+            { hash.is_sentinel() } -> std::same_as<bool>;
+        }
+    constexpr bool operator()(Hash const& hash) const noexcept {
+        return hash.raw() != 0 && !hash.is_sentinel();
+    }
+};
+
+inline constexpr IsFoldableHash foldable_hash{};
+
+// The hash of a recipe that a fold takes, and the hash of the numerics of a
+// run that a fold takes.
+using FoldableRecipeHash = ::fixy::Refined<foldable_hash, RecipeHash>;
+using FoldableNumericsHash = ::fixy::Refined<foldable_hash, NumericsHash>;
+
+// The salt keeps the packed word of each recipe off zero and off the marker
+// (the check file of this header), so the checked mint of the result is the
+// one test of the hash.
+[[nodiscard, gnu::pure]] constexpr FoldableRecipeHash compute_recipe_hash(const NumericalRecipe& r) noexcept {
     using detail_recipe::enum_byte;
     namespace field = detail_recipe;
     const uint64_t packed = detail_recipe::RecipeWord{}
@@ -168,13 +195,12 @@ using RecipeWord =
                                 .bits();
     const uint64_t mixed = ::foundation::reflect::fmix64(packed);
     const bool is_reserved = mixed == 0 || mixed == RecipeHash::sentinel().raw();
-    const RecipeHash result{is_reserved ? ::foundation::reflect::fmix64(mixed ^ detail_recipe::kReservedSalt) : mixed};
-    CRUCIBLE_POST(result, ::foundation::decide::is_non_zero(result) && ::foundation::decide::not_sentinel_hash(result));
-    return result;
+    return ::fixy::mint_refined<foldable_hash>(
+        RecipeHash{is_reserved ? ::foundation::reflect::fmix64(mixed ^ detail_recipe::kReservedSalt) : mixed});
 }
 
 [[nodiscard, gnu::pure]] constexpr NumericalRecipe hashed(NumericalRecipe r) noexcept {
-    r.hash = compute_recipe_hash(r);
+    r.hash = compute_recipe_hash(r).value();
     return r;
 }
 
@@ -249,10 +275,11 @@ using PolicyWord = ::fixy::PackedWord<uint64_t, ::fixy::BitField<PolicyDetermini
 // The hash of the policy and the eager word.  The four bytes of the policy and
 // the 32 bits of the word pack into one word, and the finalizer of a recipe
 // mixes it.  The result is never 0 and never the sentinel, so a region with a
-// policy never has the hash of a region with none.  The packed word holds no
-// address, so the hash is the same in each process.
-[[nodiscard, gnu::pure]] constexpr NumericsHash compute_numerics_hash(const NumericsPolicy& policy,
-                                                                      EagerNumerics eager) noexcept {
+// policy never has the hash of a region with none.  The checked mint of the
+// result is the one test of that fact.  The packed word holds no address, so
+// the hash is the same in each process.
+[[nodiscard, gnu::pure]] constexpr FoldableNumericsHash compute_numerics_hash(const NumericsPolicy& policy,
+                                                                              EagerNumerics eager) noexcept {
     using detail_recipe::enum_byte;
     namespace field = detail_recipe;
     const uint64_t packed = detail_recipe::PolicyWord{}
@@ -264,11 +291,13 @@ using PolicyWord = ::fixy::PackedWord<uint64_t, ::fixy::BitField<PolicyDetermini
                                 .bits();
     const uint64_t mixed = ::foundation::reflect::fmix64(packed ^ detail_recipe::kNumericsSalt);
     const bool is_reserved = mixed == 0 || mixed == NumericsHash::sentinel().raw();
-    const NumericsHash result{is_reserved ? ::foundation::reflect::fmix64(mixed ^ detail_recipe::kReservedSalt)
-                                          : mixed};
-    CRUCIBLE_POST(result, ::foundation::decide::is_non_zero(result) && !result.is_sentinel());
-    return result;
+    return ::fixy::mint_refined<foldable_hash>(
+        NumericsHash{is_reserved ? ::foundation::reflect::fmix64(mixed ^ detail_recipe::kReservedSalt) : mixed});
 }
+
+// The numerics of the default policy and of the eager word with no bit set.
+// A pipeline holds them until its start gives the numerics of its run.
+inline constexpr FoldableNumericsHash kDefaultNumerics = compute_numerics_hash(NumericsPolicy{}, EagerNumerics{});
 
 // Only BITEXACT_STRICT promises the same bytes on each vendor.  BITEXACT_TC
 // holds only for exact fragments, and a recipe does not record the fragment

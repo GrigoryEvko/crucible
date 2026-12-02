@@ -282,7 +282,7 @@ public:
     [[nodiscard]] ::fixy::View<SlotId const> slot_ids() const noexcept { return run_view_<kSlotIds, SlotId>(); }
     [[nodiscard]] ::fixy::View<TensorSlot const> slots() const noexcept { return run_view_<kSlots, TensorSlot>(); }
     [[nodiscard]] ContentHash content_hash() const noexcept { return content_hash_; }
-    [[nodiscard]] NumericsHash numerics() const noexcept { return numerics_; }
+    [[nodiscard]] FoldableNumericsHash numerics() const noexcept { return numerics_; }
 
     // The bytes of each block of the arena of the region, or zero bytes for a
     // region with no parcel.
@@ -310,7 +310,7 @@ private:
     struct Parts {
         ::fixy::Option<Parcel> parcel{};
         ContentHash content_hash{};
-        NumericsHash numerics{};
+        FoldableNumericsHash numerics = kDefaultNumerics;
     };
 
     explicit BuiltRegion(Parts&& parts) noexcept
@@ -328,8 +328,9 @@ private:
     // default region.
     ::fixy::Option<Parcel> parcel_{};
     ContentHash content_hash_{};
-    // The numerics hash that the content hash folds.
-    NumericsHash numerics_{};
+    // The numerics hash that the content hash folds.  The default region holds
+    // the default numerics.
+    FoldableNumericsHash numerics_ = kDefaultNumerics;
 };
 
 // A build: the trace graph, in the epoch of the scratch arena that the caller
@@ -546,8 +547,9 @@ struct BgBuildWork {
     // a commit-only marker, which is never dropped.
     StreamPoint reset_point{};
     // The numerics of the stream at the cut, which the build folds into the
-    // region.  Meaningless on a commit-only marker.
-    NumericsHash numerics{};
+    // region.  Meaningless on a commit-only marker, which holds the default
+    // numerics.
+    FoldableNumericsHash numerics = kDefaultNumerics;
     // On a commit-only marker, the oldest record that a later work can hold
     // (meta_floor_() when the detect stage made the marker).
     MetaIndex meta_floor = MetaIndex{0};
@@ -1138,13 +1140,13 @@ private:
 
     // The numerics hash of the run at its start: the hash of the default
     // policy until the owner sets one before start.
-    NumericsHash numerics_ = compute_numerics_hash(NumericsPolicy{}, EagerNumerics{});
+    FoldableNumericsHash numerics_ = kDefaultNumerics;
 
     // The numerics of the ops that the detect stage reads: the hash of the
     // start, until the detect stage applies a reset after a change of the
     // numerics (request_numerics).  Each work item carries the hash of its
     // cut, and the build folds it into the region.  The detect stage owns it.
-    NumericsHash stream_numerics_ = numerics_;
+    FoldableNumericsHash stream_numerics_ = numerics_;
 
     // The position of the op that the detect stage reads, from its metadata
     // index: the index when it is valid, else the cursor.  A valid index
@@ -1445,10 +1447,8 @@ public:
     // request or of a newer one.  A newer request has a point that is not
     // before this one, so each region cut between the two points is stale,
     // and no region gives out an old point with a newer hash.
-    void request_numerics(uint64_t ops_before, NumericsHash numerics) const noexcept {
-        CRUCIBLE_PRE(::foundation::decide::is_non_zero(numerics));
-        CRUCIBLE_PRE(!numerics.is_sentinel());
-        requested_numerics_.store_release(numerics);
+    void request_numerics(uint64_t ops_before, FoldableNumericsHash numerics) const noexcept {
+        requested_numerics_.store_release(numerics.value());
         request_mark(ops_before);
     }
 
@@ -1469,8 +1469,11 @@ private:
         ::fixy::mint_atomic_monotonic<StreamPoint>(StreamPoint{});
     // The numerics of the last request_numerics, or of set_numerics.  The
     // producer writes it, and the detect stage reads it at each reset that it
-    // applies.
-    mutable ::fixy::Atomic<NumericsHash> requested_numerics_{compute_numerics_hash(NumericsPolicy{}, EagerNumerics{})};
+    // applies.  Each store writes the hash of a FoldableNumericsHash.  The cell
+    // holds the bare hash, because the base Atomic has no word for a Refined
+    // of a trivially copyable value.  So the detect stage mints the hash again
+    // with the checked mint, one time for each reset that it applies.
+    mutable ::fixy::Atomic<NumericsHash> requested_numerics_{kDefaultNumerics.value()};
     // The op of the last restart request.  The producer writes it, and the
     // detect stage reads it at each restart that it applies.
     mutable ::fixy::Atomic<IterationDetector::OpKey> requested_divergent_op_{IterationDetector::OpKey{}};
@@ -1716,7 +1719,7 @@ private:
     // Sets the numerics hash of the start of the run, which the build folds
     // into each region until a request_numerics (Stopped).  The start of the
     // pipeline thread orders the write before each read of the pipeline.
-    void set_numerics_(NumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+    void set_numerics_(FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // The stop of a Running handle.  It signals the drain stage to stop and
     // joins the pipeline thread, through request_stop_ and the join of
@@ -2195,7 +2198,8 @@ public:
                      ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
                      ::fixy::View<const TraceRing::Entry> trace, ::fixy::View<const MetaIndex> meta_starts,
                      ::fixy::View<const ScopeHash> scope_hashes, ::fixy::View<const CallsiteHash> callsite_hashes,
-                     ::fixy::View<const OpDepth> depths, NumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+                     ::fixy::View<const OpDepth> depths, FoldableNumericsHash numerics) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
         return build_trace_(state, meta_log, a, scratch, trace, meta_starts, scope_hashes, callsite_hashes, depths,
                             numerics);
     }
@@ -2203,7 +2207,7 @@ public:
                                        ::fixy::View<const TraceRing::Entry>, ::fixy::View<const MetaIndex>,
                                        ::fixy::View<const ScopeHash>, ::fixy::View<const CallsiteHash>,
                                        ::fixy::View<const OpDepth>,
-                                       NumericsHash) = delete("a temporary MetaLog ends before the build");
+                                       FoldableNumericsHash) = delete("a temporary MetaLog ends before the build");
 
 private:
     // The build of build_trace_from, which the build stage calls on its own
@@ -2213,12 +2217,12 @@ private:
                  TraceScratch::Epoch& scratch, ::fixy::View<const TraceRing::Entry> trace,
                  ::fixy::View<const MetaIndex> meta_starts, ::fixy::View<const ScopeHash> scope_hashes,
                  ::fixy::View<const CallsiteHash> callsite_hashes, ::fixy::View<const OpDepth> depths,
-                 NumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+                 FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
     static TraceBuild build_trace_(TraceBuildState&, MetaLog&&, ::foundation::effects::Alloc, TraceScratch::Epoch&,
                                    ::fixy::View<const TraceRing::Entry>, ::fixy::View<const MetaIndex>,
                                    ::fixy::View<const ScopeHash>, ::fixy::View<const CallsiteHash>,
                                    ::fixy::View<const OpDepth>,
-                                   NumericsHash) = delete("a temporary MetaLog ends before the build");
+                                   FoldableNumericsHash) = delete("a temporary MetaLog ends before the build");
 
     // The body of build_trace_.  Each column is a fixy::BrandedView of
     // one branded scope over the ops, so one index of an op reads each
@@ -2231,12 +2235,12 @@ private:
     build_trace_columns_(TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
                          ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch, TraceColumn trace_data,
                          MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
-                         DepthColumn depth_data, NumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+                         DepthColumn depth_data, FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
     template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn>
     static TraceBuild build_trace_columns_(TraceBuildState&, MetaLog&&, ::foundation::effects::Alloc,
                                            TraceScratch::Epoch&, TraceColumn, MetaColumn, ScopeColumn, CallsiteColumn,
                                            DepthColumn,
-                                           NumericsHash) = delete("a temporary MetaLog ends before the build");
+                                           FoldableNumericsHash) = delete("a temporary MetaLog ends before the build");
 
     // The totals of the scan of one build, which give the count of each run
     // of its region, and the numerics that the content hash folds.
@@ -2248,7 +2252,7 @@ private:
         uint32_t total_inputs = 0;
         uint32_t total_outputs = 0;
         uint32_t slot_cap = 0;
-        NumericsHash numerics{};
+        FoldableNumericsHash numerics = kDefaultNumerics;
     };
 
     // What the fill of the runs of a region gives to the graph of the build:
@@ -2410,8 +2414,8 @@ public:
     }
 
     // Sets the numerics hash of the start of the run (set_numerics_).
-    void set_numerics(NumericsHash numerics) & noexcept { held_().set_numerics_(numerics); }
-    [[nodiscard]] NumericsHash numerics() const noexcept { return held_().numerics_; }
+    void set_numerics(FoldableNumericsHash numerics) & noexcept { held_().set_numerics_(numerics); }
+    [[nodiscard]] FoldableNumericsHash numerics() const noexcept { return held_().numerics_; }
 
     // The device of the plans of the thread.
     [[nodiscard]] PlanTarget plan_target() const noexcept { return held_().plan_target_(); }
@@ -2619,13 +2623,13 @@ class[[= ::foundation::transfer::not_shareable{}]] StartedBackgroundThread final
     // holder is the last one.
     StartedBackgroundThread(::fixy::InitLoadCtx const& startup, ::foundation::effects::Alloc allocation,
                             BackgroundThread::TraceRingSide& ring_side, BackgroundThread::MetaLogSide& meta_log_side,
-                            BackgroundThread::Setup const& setup, NumericsHash numerics,
+                            BackgroundThread::Setup const& setup, FoldableNumericsHash numerics,
                             BackgroundThread::PlanTarget const& target);
 
     // The start of the constructor.
     [[nodiscard]] static BackgroundThread::Running<HolderScope> start_(BackgroundThread& thread,
                                                                        ::fixy::InitLoadCtx const& startup,
-                                                                       NumericsHash numerics,
+                                                                       FoldableNumericsHash numerics,
                                                                        BackgroundThread::PlanTarget const& target);
 
 public:

@@ -121,7 +121,7 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
             CRUCIBLE_TEST_ASSERT(kTest, e.name.size() != 0);
             // The stored hash must be the one its own fields produce, not a
             // value copied in from the specification.
-            CRUCIBLE_TEST_ASSERT(kTest, e.recipe->hash == crucible::compute_recipe_hash(*e.recipe));
+            CRUCIBLE_TEST_ASSERT(kTest, e.recipe->hash == crucible::compute_recipe_hash(*e.recipe).value());
             CRUCIBLE_TEST_ASSERT(kTest, e.recipe->accum_dtype == ScalarType::Float);
             // FP16 and BF16 tensor-core fragments are not bit-identical
             // across vendors, so no such recipe claims a bit-exact tier.

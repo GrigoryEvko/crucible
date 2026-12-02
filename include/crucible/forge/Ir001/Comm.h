@@ -276,7 +276,7 @@ template <typename E>
 }
 
 [[nodiscard]] constexpr std::uint64_t hash_recipe_semantics(std::uint64_t h, NumericalRecipe const& recipe) noexcept {
-    return combine_ids(h, compute_recipe_hash(recipe).raw());
+    return combine_ids(h, compute_recipe_hash(recipe).value().raw());
 }
 }  // namespace detail
 

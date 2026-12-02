@@ -886,8 +886,8 @@ public:
     struct NoRecipe {};
 
     ContentHashFold() = delete("a content hash is a numerics-specific cache key, so a fold has to "
-                               "state which NumericalRecipe it covers: pass the recipe, or pass "
-                               "ContentHashFold::NoRecipe{} to state that this producer selects none");
+                               "state which NumericalRecipe it covers: pass compute_recipe_hash(recipe), "
+                               "or pass ContentHashFold::NoRecipe{} to state that this producer selects none");
 
     explicit constexpr ContentHashFold(NoRecipe) noexcept {}
 
@@ -900,25 +900,21 @@ public:
     // kernel-cache slots.  Without that, a kernel compiled under one recipe
     // would serve lookups made under another.
     //
-    // A recipe hash of zero means the recipe was never interned, and folding
-    // zero would produce the same hash as the NoRecipe path — exactly the
-    // confusion the parameter exists to prevent.  UINT64_MAX is reserved as
-    // the end-of-region marker and can never be a real recipe hash.
-    explicit ContentHashFold(const NumericalRecipe& recipe) noexcept {
-        CRUCIBLE_PRE(::foundation::decide::is_non_zero(recipe.hash));
-        CRUCIBLE_PRE(!recipe.hash.is_sentinel());
-        state_ = ::foundation::reflect::combine_ids(state_, recipe.hash.raw());
+    // A recipe hash of zero is the hash of no recipe, and a fold of it would
+    // give the hash of the NoRecipe path.  The end-of-region marker is no
+    // recipe hash either.  The hash is a FoldableRecipeHash, which only
+    // compute_recipe_hash makes, so the type refuses the two values.
+    explicit ContentHashFold(FoldableRecipeHash recipe) noexcept {
+        state_ = ::foundation::reflect::combine_ids(state_, recipe.value().raw());
     }
 
     // The fold of a region that the background pipeline records: the hash of
     // the numerics policy of the run and of the eager word folds in before
     // any op, as a recipe does.  So two runs of the same ops under two
     // policies, or under two eager words, give two content hashes.  A hash of
-    // zero is the hash of no policy, and the precondition refuses it.
-    explicit ContentHashFold(NumericsHash numerics) noexcept {
-        CRUCIBLE_PRE(::foundation::decide::is_non_zero(numerics));
-        CRUCIBLE_PRE(!numerics.is_sentinel());
-        state_ = ::foundation::reflect::combine_ids(state_, numerics.raw());
+    // zero is the hash of no policy, and a FoldableNumericsHash is never zero.
+    explicit ContentHashFold(FoldableNumericsHash numerics) noexcept {
+        state_ = ::foundation::reflect::combine_ids(state_, numerics.value().raw());
     }
 
     [[gnu::always_inline]] void fold(const TraceEntry& op_record) noexcept { fold_entry_(state_, op_record); }
@@ -1041,9 +1037,7 @@ private:
 // The content hash of ops under the numerics policy of a run, as the
 // background pipeline folds it while it builds a region.
 [[nodiscard, gnu::pure]] inline ContentHash compute_content_hash(::fixy::View<const TraceEntry> ops,
-                                                                 NumericsHash numerics) noexcept {
-    CRUCIBLE_PRE(::foundation::decide::is_non_zero(numerics));
-    CRUCIBLE_PRE(!numerics.is_sentinel());
+                                                                 FoldableNumericsHash numerics) noexcept {
     ContentHashFold fold{numerics};
     for (const TraceEntry& op_record : ops) {
         fold.fold(op_record);
@@ -1051,12 +1045,10 @@ private:
     return fold.finish();
 }
 
-// The content hash of ops under one numerical recipe.  The recipe is
-// borrowed for the call.
+// The content hash of ops under one numerical recipe, whose hash
+// compute_recipe_hash gives.
 [[nodiscard, gnu::pure]] inline ContentHash compute_content_hash(::fixy::View<const TraceEntry> ops,
-                                                                 const NumericalRecipe& recipe) noexcept {
-    CRUCIBLE_PRE(::foundation::decide::is_non_zero(recipe.hash));
-    CRUCIBLE_PRE(!recipe.hash.is_sentinel());
+                                                                 FoldableRecipeHash recipe) noexcept {
     ContentHashFold fold{recipe};
     for (const TraceEntry& op_record : ops) {
         fold.fold(op_record);
@@ -1064,19 +1056,11 @@ private:
     return fold.finish();
 }
 
-// The recipe that a fold covers, or no recipe.  A function that takes it has
-// no default for it, so a caller states the choice: ::fixy::none for a
-// producer that selects no numerics.  A recipe comes from a pool, with the
-// brand of the arena of the pool.
-using RecipeChoice = ::fixy::Option<RecipeRef>;
-
-// True for no recipe, and for a recipe whose hash was interned: a hash that
-// is not zero and not the end-of-region marker.
-[[nodiscard]] constexpr bool is_foldable_recipe(RecipeChoice const& recipe) noexcept {
-    return recipe.is_none_or([](RecipeRef chosen) noexcept {
-        return ::foundation::decide::is_non_zero(chosen->hash) && !chosen->hash.is_sentinel();
-    });
-}
+// The hash of the recipe that a fold covers, or no recipe.  A function that
+// takes it has no default for it, so a caller states the choice: ::fixy::none
+// for a producer that selects no numerics.  The hash of a recipe of a pool is
+// compute_recipe_hash of the recipe.
+using RecipeChoice = ::fixy::Option<FoldableRecipeHash>;
 
 // The schema of the first op, or the zero schema for no ops.  A region keeps
 // it as first_op_schema.
@@ -1203,29 +1187,26 @@ make_region(::foundation::effects::Alloc a, DagFrame<Fresh>& frame,
 template <class Fresh>
 void init_region_node(DagFrame<Fresh>& frame, std::type_identity_t<DagFrameRef<RegionNode, Fresh>> node,
                       std::type_identity_t<DagFrameRun<TraceEntry const, Fresh>> ops, ContentHash precomputed_hash,
-                      NumericsHash numerics) noexcept {
+                      FoldableNumericsHash numerics) noexcept {
     CRUCIBLE_PRE(::foundation::decide::is_non_zero(precomputed_hash) || ops.size() == 0);
     // A non-zero hash here means a second construction over a live node.
     CRUCIBLE_PRE(node->content_hash.raw() == 0);
     frame.store(node, &RegionNode::ops, ops);
     node->content_hash = precomputed_hash;
-    node->numerics = numerics;
+    node->numerics = numerics.value();
     node->first_op_schema = first_op_schema_of(ops.view());
     CRUCIBLE_POST(0, node->ops.size() == ops.size());
     CRUCIBLE_POST(0, node->content_hash == precomputed_hash);
 }
 
-// The recipe is borrowed, and the node does not keep it: it participates in
-// the content hash and is then dropped, so a caller that needs to recover the
-// recipe later must track it separately.  The overload above covers a region
-// with no recipe.  The node and the ops are in the arena of the frame, as for
-// the overload above.
+// The hash of the recipe takes part in the content hash, and the node does not
+// keep it, so a caller that needs the recipe later keeps it itself.  The
+// overload above covers a region with no recipe.  The node and the ops are in
+// the arena of the frame, as for the overload above.
 template <class Fresh>
 [[nodiscard]] DagFrameRef<RegionNode, Fresh> make_region(::foundation::effects::Alloc a, DagFrame<Fresh>& frame,
                                                          std::type_identity_t<DagFrameRun<TraceEntry const, Fresh>> ops,
-                                                         const NumericalRecipe& recipe) noexcept {
-    CRUCIBLE_PRE(::foundation::decide::is_non_zero(recipe.hash));
-    CRUCIBLE_PRE(!recipe.hash.is_sentinel());
+                                                         FoldableRecipeHash recipe) noexcept {
     const DagFrameRef<RegionNode, Fresh> node = mint_dag_node<RegionNode>(a, frame);
     frame.store(node, &RegionNode::ops, ops);
     node->content_hash = compute_content_hash(ops.view(), recipe);
@@ -1371,7 +1352,6 @@ collect_regions(TraceNode const& first, ::fixy::ViewMut<RegionNode const*, Brand
 // two sides folded different things.
 [[nodiscard]] inline TraceLink find_merge_point(::fixy::View<const TraceEntry> new_ops, TraceLink existing_continuation,
                                                 RecipeChoice const& recipe) {
-    CRUCIBLE_PRE(is_foldable_recipe(recipe));
     constexpr uint32_t MAX_REGIONS = 1024;
     // The regions at the start of the continuation, up to the first node of
     // a different kind, or up to MAX_REGIONS regions.
@@ -1393,7 +1373,7 @@ collect_regions(TraceNode const& first, ::fixy::ViewMut<RegionNode const*, Brand
         const ::fixy::View<const TraceEntry> tail =
             new_ops.window(new_pos - region_ops, region_ops).expect("the tail of the new ops holds the region");
         const ContentHash new_hash =
-            recipe.match([tail](RecipeRef chosen) noexcept { return compute_content_hash(tail, *chosen); },
+            recipe.match([tail](FoldableRecipeHash chosen) noexcept { return compute_content_hash(tail, chosen); },
                          [tail]() noexcept { return compute_content_hash(tail); });
 
         if (new_hash != region->content_hash) break;

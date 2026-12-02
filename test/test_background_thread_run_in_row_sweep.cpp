@@ -216,7 +216,7 @@ private:
 template <class Stopped>
 [[nodiscard]] BuiltRegion build_region(Stopped& stopped, crucible::MetaLog const& log CRUCIBLE_LIFETIMEBOUND,
                                        int64_t value) {
-    crucible::NumericsHash const numerics = stopped.numerics();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
     const auto build_in_frame = [&log, numerics, value](BackgroundThread::TraceBuildState& state) noexcept {
         ::fixy::FixedArray<crucible::TraceRing::Entry, 1> trace{};
         trace.update(::fixy::index<0>(), [value](crucible::TraceRing::Entry& entry) noexcept {

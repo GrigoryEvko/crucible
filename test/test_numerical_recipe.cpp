@@ -101,18 +101,18 @@ int main() {
         const auto h_fresh = crucible::compute_recipe_hash(fresh);
 
         NumericalRecipe filled = fresh;
-        filled.hash = h_fresh;
+        filled.hash = h_fresh.value();
         const auto h_filled = crucible::compute_recipe_hash(filled);
         CRUCIBLE_TEST_ASSERT(kTest, h_fresh == h_filled && "hash must exclude the hash field");
 
-        filled.hash = h_filled;
+        filled.hash = h_filled.value();
         CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_recipe_hash(filled) == h_fresh);
 
         // Hashing a recipe that is already hashed changes nothing.
         const auto once = crucible::hashed(fresh);
         const auto twice = crucible::hashed(once);
         CRUCIBLE_TEST_ASSERT(kTest, once.hash == twice.hash);
-        CRUCIBLE_TEST_ASSERT(kTest, once.hash == h_fresh);
+        CRUCIBLE_TEST_ASSERT(kTest, once.hash == h_fresh.value());
     }
 
     // A recipe hash goes into the content hash of every kernel that
@@ -237,7 +237,7 @@ int main() {
                         r.out_dtype = out;
                         r.determinism = det;
                         r.scale_policy = sp;
-                        const uint64_t h = crucible::compute_recipe_hash(r).raw();
+                        const uint64_t h = crucible::compute_recipe_hash(r).value().raw();
                         const bool inserted = ::fixy::find(seen.view(), h).is_none();
                         CRUCIBLE_TEST_ASSERT(kTest, inserted && "recipe-hash collision in the grid");
                         static_cast<void>(seen.append(h).expect("the grid holds 400 recipes"));

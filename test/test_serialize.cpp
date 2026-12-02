@@ -859,7 +859,8 @@ static void check_descriptor_images_agree() {
         ::fixy::BumpArena<DagArena> policy_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
         crucible::NumericsPolicy strict{};
         strict.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
-        const crucible::NumericsHash numerics = crucible::compute_numerics_hash(strict, crucible::EagerNumerics{});
+        const crucible::FoldableNumericsHash numerics =
+            crucible::compute_numerics_hash(strict, crucible::EagerNumerics{});
         const crucible::DagRef<crucible::RegionNode> policy_node =
             ::foundation::core::with_arena_frame(policy_arena, [alloc = test.alloc, numerics](auto& frame) noexcept {
                 auto policy_ops_run = crucible::make_op_run(alloc, frame, 1);
@@ -889,7 +890,7 @@ static void check_descriptor_images_agree() {
                  policy_load)
                  .expect("a region under a policy loads back")
                  .value();
-        CRUCIBLE_TEST_ASSERT(kTest, loaded_policy.numerics == numerics
+        CRUCIBLE_TEST_ASSERT(kTest, loaded_policy.numerics == numerics.value()
                                         && loaded_policy.content_hash == policy_region.content_hash);
 
         // The numerics hash follows the first schema, after the 32 bytes of
@@ -897,24 +898,33 @@ static void check_descriptor_images_agree() {
         constexpr size_t kNumericsOffset = 32 + 4 + 8;
         const ::fixy::View<const std::byte> policy_image =
             policy_buf.view().window(0, policy_bytes).expect("the image fits");
-        const crucible::NumericsHash ordered =
-            crucible::compute_numerics_hash(crucible::NumericsPolicy{}, crucible::EagerNumerics{});
-        const ::fixy::HeapArray<std::byte> other =
-            ::fixy::with_mut(::fixy::mint_heap_array(test.alloc, policy_bytes, std::byte{0}),
-                             [policy_image, ordered](auto run) noexcept {
-                                 run = ::fixy::reborrow(std::move(run), [policy_image](auto lent) noexcept {
-                                     ::fixy::copy(std::move(lent), policy_image).expect("the two runs hold the image");
-                                 });
-                                 for (size_t byte = 0; byte < 8; ++byte) {
-                                     auto element =
-                                         run.get_mut(kNumericsOffset + byte).expect("the image holds the hash");
-                                     *element = static_cast<std::byte>((ordered.raw() >> (8 * byte)) & 0xFF);
-                                 }
-                             });
+        // The image with the numerics word replaced by word.
+        const auto image_with_numerics = [&test, policy_image, policy_bytes](crucible::NumericsHash word) noexcept {
+            return ::fixy::with_mut(
+                ::fixy::mint_heap_array(test.alloc, policy_bytes, std::byte{0}),
+                [policy_image, word](auto run) noexcept {
+                    run = ::fixy::reborrow(std::move(run), [policy_image](auto lent) noexcept {
+                        ::fixy::copy(std::move(lent), policy_image).expect("the two runs hold the image");
+                    });
+                    for (size_t byte = 0; byte < 8; ++byte) {
+                        auto element = run.get_mut(kNumericsOffset + byte).expect("the image holds the hash");
+                        *element = static_cast<std::byte>((word.raw() >> (8 * byte)) & 0xFF);
+                    }
+                });
+        };
+        const ::fixy::HeapArray<std::byte> other = image_with_numerics(crucible::kDefaultNumerics.value());
         ::fixy::BumpArena<DagArena> other_load = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
         CRUCIBLE_TEST_ASSERT(kTest, reason_of(crucible::deserialize_region(test.alloc, other.view(), other_load))
                                             == crucible::LoadError::content_hash_mismatch
                                         && "the ops of the image do not hash to its content hash under another policy");
+
+        // The marker names no policy, so the load refuses it before the mint
+        // of the numerics of the fold.
+        const ::fixy::HeapArray<std::byte> marked = image_with_numerics(crucible::NumericsHash::sentinel());
+        ::fixy::BumpArena<DagArena> marked_load = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
+        CRUCIBLE_TEST_ASSERT(kTest, reason_of(crucible::deserialize_region(test.alloc, marked.view(), marked_load))
+                                            == crucible::LoadError::content_hash_mismatch
+                                        && "an image whose numerics word is the marker loads");
     }
 
     // A flipped bit in any byte of an image is refused.  The image holds a

@@ -474,7 +474,7 @@ int run_bench(::fixy::os::Args const& arguments) {
         // Each body takes the runs of the outer bodies by value.
         const auto build_drained = [&batch, &meta_batch, &scope_batch, &callsite_batch, &depth_batch, &log,
                                     n](BackgroundThread::TraceBuildState& state, auto alloc, TraceScratch::Epoch& epoch,
-                                       NumericsHash numerics) noexcept {
+                                       FoldableNumericsHash numerics) noexcept {
             batch.with_view([&](auto batch_run) noexcept {
                 meta_batch.with_view([&, batch_run](auto meta_run) noexcept {
                     scope_batch.with_view([&, batch_run, meta_run](auto scope_run) noexcept {
@@ -500,7 +500,7 @@ int run_bench(::fixy::os::Args const& arguments) {
         crucible::with_background_thread(
             test.alloc, sides.ring_side(), sides.log_side(), {},
             [&](BackgroundThread const& /*bg*/, auto stopped) noexcept {
-                NumericsHash const numerics = stopped.numerics();
+                FoldableNumericsHash const numerics = stopped.numerics();
                 const auto measure = [&repopulate_meta_log, &scratch, &build_drained, &test,
                                       numerics](BackgroundThread::TraceBuildState& state) noexcept {
                     return bench::run("build_trace (481 ops, full pipeline)", [&] {
@@ -560,7 +560,7 @@ int run_bench(::fixy::os::Args const& arguments) {
             crucible::with_background_thread(
                 test.alloc, sides.ring_side(), sides.log_side(), {},
                 [&](BackgroundThread const& /*bg*/, auto stopped) noexcept {
-                    NumericsHash const numerics = stopped.numerics();
+                    FoldableNumericsHash const numerics = stopped.numerics();
                     const auto measure = [&meta_log, &log, &scratch, &trace, &test, path_view,
                                           numerics](BackgroundThread::TraceBuildState& state) noexcept {
                         const auto name = bench::format_name("build_trace ({} ops, from {})", trace.num_ops, path_view);

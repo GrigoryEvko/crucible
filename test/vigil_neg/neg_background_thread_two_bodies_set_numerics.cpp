@@ -17,7 +17,7 @@ struct Scope final {};
 
 // The handle and the context are parameters, so the fixture starts no thread.
 [[maybe_unused]] void race(crucible::BackgroundThread::Stopped<Scope>& stopped, ::fixy::BgLoadCtx const& ctx) {
-    auto first = [&stopped]() noexcept { stopped.set_numerics(crucible::NumericsHash{1}); };
+    auto first = [&stopped]() noexcept { stopped.set_numerics(crucible::kDefaultNumerics); };
     auto second = []() noexcept {};
     static_cast<void>(
         ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, std::move(first), std::move(second)));

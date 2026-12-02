@@ -92,8 +92,9 @@ void test_recipe_word() {
     recipe.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
     recipe.flags.set(crucible::RecipeFlags::FLUSH_TO_ZERO);
     recipe.flags.set(crucible::RecipeFlags::ATTN_MASK_ADD_IN_FP32);
-    CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_recipe_hash(recipe).raw() == plain_hash_of(0x090303050202FF07ULL)
-                                    && "the layout of the word of a recipe moved");
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         crucible::compute_recipe_hash(recipe).value().raw() == plain_hash_of(0x090303050202FF07ULL)
+                             && "the layout of the word of a recipe moved");
 
     // The two dtype bytes at 0xFF and each flag set.
     crucible::NumericalRecipe edge = recipe;
@@ -102,8 +103,9 @@ void test_recipe_word() {
     edge.reduction_algo = crucible::ReductionAlgo::BLOCK_STABLE;
     edge.flags.set(crucible::RecipeFlags::SPLIT_K_ATOMIC_OK);
     edge.flags.set(crucible::RecipeFlags::ALLOW_DENORMAL);
-    CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_recipe_hash(edge).raw() == plain_hash_of(0x0F0303050303FFFFULL)
-                                    && "the layout of the word of a recipe moved");
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         crucible::compute_recipe_hash(edge).value().raw() == plain_hash_of(0x0F0303050303FFFFULL)
+                             && "the layout of the word of a recipe moved");
     ::fixy::check::pass(kTest, "  test_recipe_word: PASSED\n");
 }
 
@@ -120,7 +122,7 @@ void test_numerics_policy_word() {
     policy.flags.set(crucible::RecipeFlags::SPLIT_K_ATOMIC_OK);
     crucible::EagerNumerics eager{};
     eager.bits = crucible::EagerNumerics::MATMUL_TF32 | crucible::EagerNumerics::FLUSH_DENORMAL | 1U;
-    CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_numerics_hash(policy, eager).raw()
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_numerics_hash(policy, eager).value().raw()
                                         == plain_hash_of(0x0000001502050602ULL ^ kNumericsSalt)
                                     && "the layout of the word of a numerics policy moved");
 
@@ -128,7 +130,7 @@ void test_numerics_policy_word() {
     // Undefined is the byte 0xFF.
     policy.accum_8bit = ScalarType::Undefined;
     eager.bits = 0xFFFFFFFFU;
-    CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_numerics_hash(policy, eager).raw()
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_numerics_hash(policy, eager).value().raw()
                                         == plain_hash_of(0xFFFFFFFF02FF0602ULL ^ kNumericsSalt)
                                     && "the layout of the word of a numerics policy moved");
     ::fixy::check::pass(kTest, "  test_numerics_policy_word: PASSED\n");

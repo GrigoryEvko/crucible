@@ -51,7 +51,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             // value; the recomputed hash must match the original.
             NumericalRecipe poisoned = filled;
             poisoned.hash = RecipeHash{0xDEADBEEFCAFEBABEULL};
-            if (compute_recipe_hash(poisoned) != filled.hash) return false;
+            if (compute_recipe_hash(poisoned).value() != filled.hash) return false;
 
             return true;
         });

@@ -53,13 +53,11 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_(
     TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND, ::foundation::effects::Alloc a,
     TraceScratch::Epoch& scratch, ::fixy::View<const TraceRing::Entry> trace, ::fixy::View<const MetaIndex> meta_starts,
     ::fixy::View<const ScopeHash> scope_hashes, ::fixy::View<const CallsiteHash> callsite_hashes,
-    ::fixy::View<const OpDepth> depths, NumericsHash numerics) noexcept {
+    ::fixy::View<const OpDepth> depths, FoldableNumericsHash numerics) noexcept {
     CRUCIBLE_PRE(meta_starts.size() == trace.size());
     CRUCIBLE_PRE(scope_hashes.size() == trace.size());
     CRUCIBLE_PRE(callsite_hashes.size() == trace.size());
     CRUCIBLE_PRE(depths.size() == trace.size());
-    CRUCIBLE_PRE(::foundation::decide::is_non_zero(numerics));
-    CRUCIBLE_PRE(!numerics.is_sentinel());
 
     // The five arrays take the brand of one scope over the ops.  An index of
     // the scope holds each count of ops.  The body takes the Views
@@ -82,7 +80,7 @@ BackgroundThread::TraceBuild
 BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& meta_log, ::foundation::effects::Alloc a,
                                        TraceScratch::Epoch& scratch, TraceColumn trace_data, MetaColumn meta_data,
                                        ScopeColumn scope_data, CallsiteColumn callsite_data, DepthColumn depth_data,
-                                       NumericsHash numerics) noexcept {
+                                       FoldableNumericsHash numerics) noexcept {
     // An op index has 32 bits, so a trace of more than 0xFFFFFFFF ops ends
     // the process here.  The count is a fact of the trace, not of the scope.
     const uint32_t count = ::fixy::narrow<uint32_t>(trace_data.size()).expect("the ops of a trace fit an op index");
@@ -218,7 +216,7 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
     const uint32_t total_inputs = totals.total_inputs;
     const uint32_t total_outputs = totals.total_outputs;
     const uint32_t slot_cap = totals.slot_cap;
-    const NumericsHash numerics = totals.numerics;
+    const FoldableNumericsHash numerics = totals.numerics;
 
     // The ops of the region, one for each entry of the trace.  The run of the
     // ops takes the brand of the scope, so one index of an op gives the

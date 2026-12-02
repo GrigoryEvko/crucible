@@ -74,8 +74,10 @@ void with_rig_thread(TraceRig& rig, Test test) {
 template <class Stopped>
 void check_each_door(BackgroundThread const& bt, Stopped stopped) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, stopped.pending_op_count() == 0 && stopped.detector_history_count() == 0);
-    const crucible::NumericsHash first = stopped.numerics();
-    const crucible::NumericsHash second{first.raw() ^ uint64_t{1}};
+    const crucible::FoldableNumericsHash first = stopped.numerics();
+    const crucible::FoldableNumericsHash second =
+        crucible::compute_numerics_hash(crucible::NumericsPolicy{}, crucible::EagerNumerics{.bits = 1});
+    CRUCIBLE_TEST_ASSERT(kTest, first != second);
     stopped.set_numerics(second);
     CRUCIBLE_TEST_ASSERT(kTest, stopped.numerics() == second);
     const uint64_t given = stopped.with_trace_build_state([](BuildState&) noexcept { return kBuildValue; });

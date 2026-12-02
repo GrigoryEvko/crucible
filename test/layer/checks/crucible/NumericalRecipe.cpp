@@ -5,6 +5,7 @@
 #include <fixy/Core.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace crucible {
 
@@ -51,14 +52,25 @@ static_assert(::foundation::reflect::fmix64(kSentinelStandIn) != 0
 // 3.  The finalizer gives 0 only for the packed word kNumericsSalt, and the
 // stand-in of the result 0 has the hash of a policy only for the packed word
 // kNumericsSalt ^ kReservedSalt.  The low byte of each of the two words is
-// above 3, so no policy reaches either case.  The postcondition of the hash
-// refuses the sentinel.
+// above 3, so no policy reaches either case.  The mint of the hash refuses the
+// sentinel.
 static_assert((detail_recipe::kNumericsSalt & 0xFF) > 3
                   && ((detail_recipe::kNumericsSalt ^ detail_recipe::kReservedSalt) & 0xFF) > 3,
               "a policy packs to a reserved word of the numerics hash");
 
+// A fold takes no zero hash and no marker, of either kind of hash.
+static_assert(!foldable_hash(RecipeHash{}) && !foldable_hash(RecipeHash::sentinel()));
+static_assert(!foldable_hash(NumericsHash{}) && !foldable_hash(NumericsHash::sentinel()));
+static_assert(foldable_hash(RecipeHash{1}) && foldable_hash(NumericsHash{kSentinel - 1}));
+
+// The two mints give the refined hashes, so no caller folds a bare hash.
+static_assert(std::is_same_v<decltype(compute_recipe_hash(NumericalRecipe{})), FoldableRecipeHash>);
+static_assert(std::is_same_v<decltype(compute_numerics_hash(NumericsPolicy{}, EagerNumerics{})), FoldableNumericsHash>);
+
+// The constant of the default numerics is the hash of the default policy.
+static_assert(kDefaultNumerics == compute_numerics_hash(NumericsPolicy{}, EagerNumerics{}));
+
 // Each field of a policy and the eager word move the hash.
-constexpr NumericsHash kDefaultNumerics = compute_numerics_hash(NumericsPolicy{}, EagerNumerics{});
 static_assert(compute_numerics_hash(NumericsPolicy{.determinism = ReductionDeterminism::BITEXACT_STRICT},
                                     EagerNumerics{})
               != kDefaultNumerics);

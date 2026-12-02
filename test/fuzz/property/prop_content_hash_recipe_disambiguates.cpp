@@ -80,8 +80,8 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             const ::fixy::View<const TraceEntry> ops_span = ops.view();
 
             const auto h_none = compute_content_hash(ops_span);
-            const auto h_a = compute_content_hash(ops_span, t.recipe_a);
-            const auto h_b = compute_content_hash(ops_span, t.recipe_b);
+            const auto h_a = compute_content_hash(ops_span, compute_recipe_hash(t.recipe_a));
+            const auto h_b = compute_content_hash(ops_span, compute_recipe_hash(t.recipe_b));
 
             // Three pairwise inequalities — the cross-recipe-cache-
             // collision-prevention contract.

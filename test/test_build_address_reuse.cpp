@@ -149,7 +149,7 @@ struct Work {
     // the log by a const reference, and not the thread.
     template <class Stopped>
     [[nodiscard]] BuiltRegion build(Stopped& stopped, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND) const {
-        crucible::NumericsHash const numerics = stopped.numerics();
+        crucible::FoldableNumericsHash const numerics = stopped.numerics();
         return stopped.with_trace_build_state(
             [this, &meta_log, numerics](BackgroundThread::TraceBuildState& state) noexcept {
                 crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
@@ -192,7 +192,7 @@ struct Rig {
     }
 
     // The region of the work under the numerics of the start of a run.
-    [[nodiscard]] BuiltRegion build_under(crucible::NumericsHash numerics) {
+    [[nodiscard]] BuiltRegion build_under(crucible::FoldableNumericsHash numerics) {
         return build_after_([numerics](auto& stopped) noexcept { stopped.set_numerics(numerics); });
     }
 
@@ -419,17 +419,16 @@ void test_result_of_a_nest_is_internal() {
 void test_numerics_policy_moves_the_hash() {
     Rig ordered_rig;
     const BuiltRegion ordered = build_three_ops(ordered_rig, kZ);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         ordered.numerics()
-                             == crucible::compute_numerics_hash(crucible::NumericsPolicy{}, crucible::EagerNumerics{}));
+    CRUCIBLE_TEST_ASSERT(kTest, ordered.numerics() == crucible::kDefaultNumerics);
 
     crucible::NumericsPolicy strict_policy{};
     strict_policy.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
     const crucible::EagerNumerics flushing{.bits = crucible::EagerNumerics::FLUSH_DENORMAL};
-    const ::fixy::FixedArray<crucible::NumericsHash, 2> others{
-        crucible::compute_numerics_hash(strict_policy, crucible::EagerNumerics{}),
-        crucible::compute_numerics_hash(crucible::NumericsPolicy{}, flushing)};
-    for (const crucible::NumericsHash numerics : others) {
+    const crucible::FoldableNumericsHash strict =
+        crucible::compute_numerics_hash(strict_policy, crucible::EagerNumerics{});
+    const crucible::FoldableNumericsHash flushed =
+        crucible::compute_numerics_hash(crucible::NumericsPolicy{}, flushing);
+    const auto check_under = [&ordered](crucible::FoldableNumericsHash numerics) {
         Rig rig;
         rig.work.push_source(rig.log, 0, vector_at(kX));
         rig.work.push_unary(rig.log, 1, vector_at(kX), vector_at(kY));
@@ -439,9 +438,10 @@ void test_numerics_policy_moves_the_hash() {
         CRUCIBLE_TEST_ASSERT(kTest, region.content_hash() != ordered.content_hash()
                                         && "the numerics of the run separate two regions");
         CRUCIBLE_TEST_ASSERT(kTest, region.content_hash() == crucible::compute_content_hash(region.ops(), numerics));
-    }
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         *others.view().get(0).expect("two hashes") != *others.view().get(1).expect("two hashes"));
+    };
+    check_under(strict);
+    check_under(flushed);
+    CRUCIBLE_TEST_ASSERT(kTest, strict != flushed);
     ::fixy::check::pass(kTest, "  test_numerics_policy_moves_the_hash: PASSED\n");
 }
 

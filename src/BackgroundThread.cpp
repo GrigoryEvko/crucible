@@ -582,7 +582,7 @@ BackgroundThread::prepare_iteration_build_work(::foundation::effects::Alloc allo
         // object starts in the storage of the Box.
         PendingOps const& held = pending_ops_;
         StreamPoint const reset_point = applied_reset_.peek_relaxed();
-        NumericsHash const numerics = stream_numerics_;
+        FoldableNumericsHash const numerics = stream_numerics_;
         built = ::fixy::some(
             ::fixy::mint_box_built<BgBuildWork>(alloc, [&held, alloc, completed_len, reset_point, numerics]() noexcept {
                 return BgBuildWork{
@@ -626,7 +626,9 @@ void BackgroundThread::apply_due_reset_() noexcept {
         detector_.restart_after_divergence(requested_divergent_op_.load_acquire());
         pending_ops_.clear();
     }
-    stream_numerics_ = requested_numerics_.load_acquire();
+    // The cell holds the hash of a FoldableNumericsHash (requested_numerics_),
+    // so the checked mint holds.  It runs one time for each applied reset.
+    stream_numerics_ = ::fixy::mint_refined<foldable_hash>(requested_numerics_.load_acquire());
     applied_reset_.advance(requested);
 }
 
@@ -1171,12 +1173,10 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     }
 }
 
-void BackgroundThread::set_numerics_(NumericsHash numerics) noexcept {
-    CRUCIBLE_PRE(::foundation::decide::is_non_zero(numerics));
-    CRUCIBLE_PRE(!numerics.is_sentinel());
+void BackgroundThread::set_numerics_(FoldableNumericsHash numerics) noexcept {
     numerics_ = numerics;
     stream_numerics_ = numerics;
-    requested_numerics_.store_release(numerics);
+    requested_numerics_.store_release(numerics.value());
 }
 
 // No destructor body runs before the members end, so thread_, the last
@@ -1224,8 +1224,8 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
 void BackgroundThread::stop_() { thread_.stop_and_join(); }
 
 BackgroundThread::Running<StartedBackgroundThread::HolderScope>
-StartedBackgroundThread::start_(BackgroundThread& thread, ::fixy::InitLoadCtx const& startup, NumericsHash numerics,
-                                BackgroundThread::PlanTarget const& target) {
+StartedBackgroundThread::start_(BackgroundThread& thread, ::fixy::InitLoadCtx const& startup,
+                                FoldableNumericsHash numerics, BackgroundThread::PlanTarget const& target) {
     BackgroundThread::Stopped<HolderScope> stopped{BackgroundThreadKey{}, thread};
     stopped.set_numerics(numerics);
     return std::move(stopped).start(startup, target);
@@ -1235,7 +1235,7 @@ StartedBackgroundThread::StartedBackgroundThread(::fixy::InitLoadCtx const& star
                                                  ::foundation::effects::Alloc allocation,
                                                  BackgroundThread::TraceRingSide& ring_side,
                                                  BackgroundThread::MetaLogSide& meta_log_side,
-                                                 BackgroundThread::Setup const& setup, NumericsHash numerics,
+                                                 BackgroundThread::Setup const& setup, FoldableNumericsHash numerics,
                                                  BackgroundThread::PlanTarget const& target)
     : thread_{BackgroundThreadKey{}, allocation, ring_side, meta_log_side, setup},
       running_{start_(thread_, startup, numerics, target)} {}

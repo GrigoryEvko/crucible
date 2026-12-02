@@ -199,10 +199,9 @@ static void test_region_hashes_under_the_numerics_of_the_config() {
     CRUCIBLE_TEST_ASSERT(
         kTest, strict_region->numerics
                    == crucible::compute_numerics_hash(
-                       strict_policy, crucible::EagerNumerics{.bits = crucible::EagerNumerics::FLUSH_DENORMAL}));
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         ordered_region->numerics
-                             == crucible::compute_numerics_hash(crucible::NumericsPolicy{}, crucible::EagerNumerics{}));
+                          strict_policy, crucible::EagerNumerics{.bits = crucible::EagerNumerics::FLUSH_DENORMAL})
+                          .value());
+    CRUCIBLE_TEST_ASSERT(kTest, ordered_region->numerics == crucible::kDefaultNumerics.value());
     CRUCIBLE_TEST_ASSERT(kTest, strict_region->content_hash != ordered_region->content_hash
                                     && "the numerics of the run separate two regions of the same ops");
     ::fixy::check::pass(kTest, "  region_hashes_under_the_numerics_of_the_config: PASSED\n");
@@ -324,9 +323,9 @@ static void test_eager_word_change_is_a_divergence() {
     crucible::test::flush_and_wait_region_published(kTest, vigil);
     const crucible::DagRef<const crucible::RegionNode> flushed =
         vigil.active_region(vigil.mint_producer_context()).expect("the pipeline published a region after the change");
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         flushed->numerics == crucible::compute_numerics_hash(crucible::NumericsPolicy{}, flushing)
-                             && "the region after the change holds the hash of the new word");
+    CRUCIBLE_TEST_ASSERT(kTest, flushed->numerics
+                                        == crucible::compute_numerics_hash(crucible::NumericsPolicy{}, flushing).value()
+                                    && "the region after the change holds the hash of the new word");
     CRUCIBLE_TEST_ASSERT(kTest,
                          flushed->content_hash != attach_hash && "the new word gives the region a new content hash");
     for (uint32_t i = 0; i < divrig::NUM_OPS; i++) {

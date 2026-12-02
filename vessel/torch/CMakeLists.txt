@@ -3,13 +3,15 @@ target_link_libraries(crucible_vessel PRIVATE crucible)
 
 # The layout digest of layout_note.cpp folds the layout of each shared type in
 # one constant evaluation, and the Vigil reaches many types.  The evaluation
-# takes more than 40000000 and at most 40250000 operations, measured with a
-# bisection of the limit, and CRUCIBLE_CONSTEXPR_OPS_LIMIT is 33554432.  The
-# name of each band and each Graded holds its door, so the digest reads more
-# characters than it read with no door.  So this unit, and no other, takes a
-# higher limit (the owner decision of 2026-11-15: a correct change raises the
-# limit).  Each target that compiles the unit is in this directory.
-set_source_files_properties(layout_note.cpp PROPERTIES COMPILE_OPTIONS "-fconstexpr-ops-limit=48000000")
+# takes more than 48000000 and at most 48250000 operations, measured with a
+# bisection of the limit on a parse of the unit, and
+# CRUCIBLE_CONSTEXPR_OPS_LIMIT is 33554432.  The name of each band and each
+# Graded holds its door, so the digest reads more characters than it read with
+# no door.  Each refined hash of the numerics that the Vigil holds adds the walk
+# of its Graded.  So this unit, and no other, takes a higher limit (the owner
+# decision of 2026-11-15: a correct change raises the limit).  Each target that
+# compiles the unit is in this directory.
+set_source_files_properties(layout_note.cpp PROPERTIES COMPILE_OPTIONS "-fconstexpr-ops-limit=58000000")
 
 # ── The layout table of the vessel libraries ─────────────────────────
 #

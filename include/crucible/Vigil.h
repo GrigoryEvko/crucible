@@ -959,8 +959,8 @@ private:
     // and gives the numerics of the start of the pipeline.  The initializer
     // of bg_ calls it before the start, while each other member is complete.
     // The body is in src/Vigil.cpp.
-    [[nodiscard, gnu::cold]] NumericsHash prepare_start_(::fixy::InitLoadCtx const& startup,
-                                                         ::fixy::Option<warden::Policy> const& watchdog);
+    [[nodiscard, gnu::cold]] FoldableNumericsHash prepare_start_(::fixy::InitLoadCtx const& startup,
+                                                                 ::fixy::Option<warden::Policy> const& watchdog);
 
     // Runs on the background thread when a new region is ready.  It must
     // not touch the persistence store: that owns mutable resident-cache and
@@ -1249,7 +1249,7 @@ private:
     // region cut before the point, so none reaches the slot after it.
     [[gnu::cold]] CRUCIBLE_NOINLINE void change_eager_numerics_(EagerNumerics live) {
         eager_ = live;
-        const NumericsHash numerics = compute_numerics_hash(cfg_.numerics, live);
+        const FoldableNumericsHash numerics = compute_numerics_hash(cfg_.numerics, live);
         cache_pending_region_();
         region_cache_.insert(held_regions_, pending_activation_);
         held_regions_.drop(pending_activation_);
@@ -1713,11 +1713,11 @@ private:
         // the Vigil declares before this state.  The numerics are the numerics
         // of the run (compute_numerics_hash).
         ReplayState(::foundation::effects::Alloc allocation, HeldRegions& held CRUCIBLE_LIFETIMEBOUND,
-                    NumericsHash numerics) noexcept
+                    FoldableNumericsHash numerics) noexcept
             : ctx_{allocation, held}, numerics_{numerics} {}
-        ReplayState(::foundation::effects::Alloc allocation, HeldRegions&& held, NumericsHash numerics) = delete(
-            "the context of the state keeps a Ref of the table, and a temporary table ends at the end of the "
-            "statement");
+        ReplayState(::foundation::effects::Alloc allocation, HeldRegions&& held, FoldableNumericsHash numerics) =
+            delete("the context of the state keeps a Ref of the table, and a temporary table ends at the end of the "
+                   "statement");
 
         [[nodiscard]] const CrucibleContext& context() const noexcept { return ctx_; }
         [[nodiscard]] Mode mode() const noexcept { return mode_.load(); }
@@ -1729,7 +1729,7 @@ private:
         // Returns true when the context replays.
         [[nodiscard]] bool activate(HeldRegions const& held, Holder const& source) {
             const RegionNode& region = *held.region_of(source).expect("a region that the context replays has a lease");
-            if (!(region.numerics == numerics_) || !ctx_.activate(source)) {
+            if (!(region.numerics == numerics_.value()) || !ctx_.activate(source)) {
                 deactivate();
                 return false;
             }
@@ -1754,7 +1754,7 @@ private:
                                          uint32_t div_pos) {
             const RegionNode& region =
                 *cache.region_of(held, slot).expect("a region that the context replays has a lease");
-            if (!(region.numerics == numerics_)) return false;
+            if (!(region.numerics == numerics_.value())) return false;
             return ctx_.switch_region(cache, slot, div_pos);
         }
 
@@ -1762,7 +1762,7 @@ private:
         // under the old numerics stops, the context counts a divergence, it
         // records from the next op, and the guard of the context ends its
         // lease.
-        void change_numerics(NumericsHash numerics) {
+        void change_numerics(FoldableNumericsHash numerics) {
             numerics_ = numerics;
             if (!ctx_.is_compiled()) return;
             ctx_.deactivate_on_divergence();
@@ -1792,7 +1792,7 @@ private:
 
     private:
         CrucibleContext ctx_;
-        NumericsHash numerics_{};
+        FoldableNumericsHash numerics_ = kDefaultNumerics;
         // The one writer of the mode cell.  The producer thread holds it, so
         // only the producer thread publishes a mode.  It stands before the
         // cell, which keeps its id.

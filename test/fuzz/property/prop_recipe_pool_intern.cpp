@@ -69,7 +69,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 // Pool authority: returned recipe carries the
                 // canonical compute_recipe_hash, ignoring any
                 // pre-set hash on the input.
-                if (stored->hash != compute_recipe_hash(recipe)) return false;
+                if (stored->hash != compute_recipe_hash(recipe).value()) return false;
                 static_cast<void>(interned.append(stored).expect("the list holds one Ref for each recipe"));
             }
 

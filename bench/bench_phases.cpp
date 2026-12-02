@@ -277,16 +277,17 @@ void check_ops_without_metas(::fixy::View<const TraceEntry> ops, ::fixy::View<co
 // BackgroundThread, so it reaches no arena of the BackgroundThread.
 BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState& state,
                                             MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
-                                            const LoadedTrace& trace CRUCIBLE_LIFETIMEBOUND, NumericsHash numerics,
-                                            TraceScratch::Epoch& scratch) {
+                                            const LoadedTrace& trace CRUCIBLE_LIFETIMEBOUND,
+                                            FoldableNumericsHash numerics, TraceScratch::Epoch& scratch) {
     return BackgroundThread::build_trace_from(state, meta_log, A, scratch, trace.entries.view(),
                                               trace.meta_starts.view(), trace.scope_hashes.view(),
                                               trace.callsite_hashes.view(), trace.depths.view(), numerics);
 }
 BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLog&&, const LoadedTrace&,
-                                            NumericsHash, TraceScratch::Epoch&) = delete("a temporary log ends first");
+                                            FoldableNumericsHash,
+                                            TraceScratch::Epoch&) = delete("a temporary log ends first");
 BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLog const&, LoadedTrace&&,
-                                            NumericsHash,
+                                            FoldableNumericsHash,
                                             TraceScratch::Epoch&) = delete("a temporary trace ends first");
 
 // ── Top-level Report via bench::run ──────────────────────────────────
@@ -296,7 +297,7 @@ BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, 
 // runs the build, and ends the epoch. The build does not write the arrays
 // of the trace, so each sample measures the same work.
 bench::Report run_fullpipeline(BackgroundThread::TraceBuildState& state, crucible::test::OpenLog& meta_log,
-                               const LoadedTrace& trace, NumericsHash numerics) {
+                               const LoadedTrace& trace, FoldableNumericsHash numerics) {
     TraceScratch scratch{compute_trace_block(trace)};
     MetaLog const& log = *meta_log.view();
 
@@ -319,7 +320,7 @@ bench::Report run_fullpipeline(BackgroundThread::TraceBuildState& state, crucibl
 // (Intel "How to Benchmark..." 2010 §3.2.1, via bench::rdtsc_start/end).
 
 void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundThread::PlanTarget target,
-                           crucible::test::OpenLog& meta_log, const LoadedTrace& trace, NumericsHash numerics,
+                           crucible::test::OpenLog& meta_log, const LoadedTrace& trace, FoldableNumericsHash numerics,
                            uint32_t iters) {
     bench::print("\n=== Top-level phase breakdown ({} ops, {} iters) ===\n", trace.num_ops, iters);
 
@@ -442,7 +443,7 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
 }
 
 void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::test::OpenLog& meta_log,
-                           const LoadedTrace& trace, NumericsHash numerics, uint32_t iters) {
+                           const LoadedTrace& trace, FoldableNumericsHash numerics, uint32_t iters) {
     bench::print("\n=== Phase 2 sub-part breakdown ({} ops, {} iters) ===\n", trace.num_ops, iters);
 
     const uint32_t count = trace.num_ops;
@@ -979,7 +980,7 @@ int run_bench(::fixy::os::Args const& arguments) {
     crucible::with_background_thread(
         ::foundation::effects::testing::test().alloc, sides.ring_side(), sides.log_side(), {},
         [&meta_log, &trace, iters, json](BackgroundThread const& /*bg*/, auto stopped) noexcept {
-            NumericsHash const numerics = stopped.numerics();
+            FoldableNumericsHash const numerics = stopped.numerics();
             BackgroundThread::PlanTarget const target = stopped.plan_target();
             bench::print("\n=== full pipeline (bench::run with BPF sensing) ===\n");
             ::fixy::FixedArray<bench::Report, 1> const reports{stopped.with_trace_build_state(

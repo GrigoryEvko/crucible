@@ -45,7 +45,8 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<ward
               .world_size = cfg_.world_size,
               .device_capability = ::fixy::mint_tagged<::fixy::tags::source::Meridian>(cfg_.device_capability)}} {}
 
-NumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup, ::fixy::Option<warden::Policy> const& watchdog) {
+FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
+                                           ::fixy::Option<warden::Policy> const& watchdog) {
     // An empty path gives no store.  The configured path is operator-supplied,
     // so it crosses the trust boundary here and is declared external until
     // the store's own sanitizer promotes it.  A root that does not open gives

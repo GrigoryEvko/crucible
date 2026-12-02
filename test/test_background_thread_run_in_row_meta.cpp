@@ -78,7 +78,7 @@ struct Work {
     // The build reads the first count elements of each array.
     [[nodiscard]] BackgroundThread::TraceBuild build(BackgroundThread::TraceBuildState& state,
                                                      MetaLog const& log CRUCIBLE_LIFETIMEBOUND,
-                                                     crucible::NumericsHash numerics,
+                                                     crucible::FoldableNumericsHash numerics,
                                                      ::foundation::effects::Alloc alloc,
                                                      crucible::TraceScratch::Epoch& scratch) const {
         return BackgroundThread::build_trace_from(state, log, alloc, scratch, first_ops(trace), first_ops(meta_starts),
@@ -86,14 +86,14 @@ struct Work {
                                                   first_ops(depths), numerics);
     }
     BackgroundThread::TraceBuild
-    build(BackgroundThread::TraceBuildState&, MetaLog&&, crucible::NumericsHash, ::foundation::effects::Alloc,
+    build(BackgroundThread::TraceBuildState&, MetaLog&&, crucible::FoldableNumericsHash, ::foundation::effects::Alloc,
           crucible::TraceScratch::Epoch&) const = delete("a temporary log ends before the build");
 
     // The region of the work, which the handle of a thread that runs no
     // pipeline builds from the log.
     template <class Stopped>
     [[nodiscard]] BuiltRegion build_region(Stopped& stopped, MetaLog const& log CRUCIBLE_LIFETIMEBOUND) const {
-        crucible::NumericsHash const numerics = stopped.numerics();
+        crucible::FoldableNumericsHash const numerics = stopped.numerics();
         const auto build_in_frame = [this, &log, numerics](BuildState& state) noexcept {
             const auto test = ::foundation::effects::testing::test();
             crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
@@ -246,7 +246,7 @@ static void check_overflow_build_leaves_tail(crucible::test::RigLog& metalog, St
     // The bodies of the frames and of the epochs capture the log by a const
     // reference, and not the thread.
     MetaLog const& log = *metalog.view();
-    crucible::NumericsHash const numerics = stopped.numerics();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
 
     Work overflowing;
     (void)overflowing.push_op_with_meta(metalog, 0);
@@ -299,7 +299,7 @@ static void check_unrecorded_nest_refuses_the_build(crucible::test::RigLog& meta
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     // The build reads no record of this log.
     MetaLog const& log = *metalog.view();
-    crucible::NumericsHash const numerics = stopped.numerics();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
 
     Work raised;
     raised.push_op_with_scalars(0, 1, 2);
@@ -365,7 +365,7 @@ static void check_publish_stage_releases_in_order(crucible::test::RigLog& log, S
     // the tail after each one.
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     MetaLog const& read_log = *log.view();
-    crucible::NumericsHash const numerics = stopped.numerics();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
     ::fixy::Option<BuiltRegion> first_built{};
     const auto build = [&first, &overflowing, &read_log, numerics, &test, &scratch,
                         &first_built](BuildState& state) noexcept {
@@ -506,7 +506,7 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
 
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     MetaLog const& log = *metalog.view();
-    crucible::NumericsHash const numerics = stopped.numerics();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
     ::fixy::Option<BuiltRegion> built_parts{};
     const auto build = [&work, &log, numerics, &test, &scratch, &built_parts](BuildState& state) noexcept {
         scratch.arena.with_epoch([&work, &state, &log, numerics, alloc = test.alloc,
@@ -585,7 +585,7 @@ static void check_build_and_release_pass_two_to_the_32(crucible::test::RigLog& m
 
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     MetaLog const& log = *metalog.view();
-    crucible::NumericsHash const numerics = stopped.numerics();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
     ::fixy::Option<BuiltRegion> built_parts{};
     const auto build = [&work, &log, numerics, &test, &scratch, &built_parts](BuildState& state) noexcept {
         scratch.arena.with_epoch([&work, &state, &log, numerics, alloc = test.alloc,
@@ -637,7 +637,7 @@ static void check_scalars_of_an_op_with_no_tensors(crucible::test::RigLog& metal
     const auto test = ::foundation::effects::testing::test();
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     MetaLog const& log = *metalog.view();
-    crucible::NumericsHash const numerics = stopped.numerics();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
 
     Work five_six;
     five_six.push_op_with_scalars(0, 5, 6);

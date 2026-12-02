@@ -3854,6 +3854,17 @@ crucible_neg_compile_test(neg_content_hash_default_construct
   "__builtin_trap.*is not a constant expression"
   "mint_refined<IsNonZero\\(\\), crucible::ContentHash>\\(crucible::ContentHash\\(\\)\\)")
 
+# A fold of a content hash takes a FoldableRecipeHash or a FoldableNumericsHash
+# (crucible/NumericalRecipe.h), which only compute_recipe_hash and
+# compute_numerics_hash make.  A recipe that no door hashed and a bare hash of
+# the numerics do not reach a fold, so a fold never folds zero or the marker.
+crucible_neg_compile_test(neg_content_hash_fold_of_an_unhashed_recipe
+  "no matching function for call to .compute_content_hash\\(.*const crucible::NumericalRecipe&\\)"
+  "neg_content_hash_fold_of_an_unhashed_recipe\\.cpp:17:[0-9]+: error:")
+crucible_neg_compile_test(neg_content_hash_fold_of_a_bare_numerics_hash
+  "no matching function for call to .compute_content_hash\\(.*crucible::NumericsHash\\)"
+  "neg_content_hash_fold_of_a_bare_numerics_hash\\.cpp:15:[0-9]+: error:")
+
 # The live slot of TransactionLog is
 # fixy::Tagged<Option<Ref<Transaction>>, source::Ring>: a Ref into the inline
 # slots of the ring, valid for the life of the log.

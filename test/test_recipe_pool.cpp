@@ -119,7 +119,7 @@ inline eff::Init init_cap() noexcept { return g_init; }
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_object(a, b));
         CRUCIBLE_TEST_ASSERT(kTest, pool.size() == 1);
 
-        CRUCIBLE_TEST_ASSERT(kTest, a->hash == crucible::compute_recipe_hash(fields));
+        CRUCIBLE_TEST_ASSERT(kTest, a->hash == crucible::compute_recipe_hash(fields).value());
         CRUCIBLE_TEST_ASSERT(kTest, a->accum_dtype == ScalarType::Float);
         CRUCIBLE_TEST_ASSERT(kTest, a->out_dtype == ScalarType::Half);
         CRUCIBLE_TEST_ASSERT(kTest, a->determinism == ReductionDeterminism::BITEXACT_TC);
@@ -152,7 +152,7 @@ inline eff::Init init_cap() noexcept { return g_init; }
         const RecipeRef r = pool.intern(alloc_cap(), poisoned);
         // Stored hash is compute_recipe_hash of the semantic fields,
         // NOT the poisoned value supplied by the caller.
-        CRUCIBLE_TEST_ASSERT(kTest, r->hash == crucible::compute_recipe_hash(poisoned));
+        CRUCIBLE_TEST_ASSERT(kTest, r->hash == crucible::compute_recipe_hash(poisoned).value());
         CRUCIBLE_TEST_ASSERT(kTest, r->hash != RecipeHash{0xDEADBEEFCAFEBABEULL});
     }
 
