@@ -2045,6 +2045,10 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     template <class HeldOwner, class Brand>
     friend class Keyed;
 
+    // The door of the columns of foundation/core/Columns.h gives an array the
+    // storage of the allocation door whose elements mint_heap_columns built.
+    friend class ColumnsFrameKeyDoor;
+
     // The read verbs view, the loop, get and the iteration verbs come from the
     // base RunReadVerbs.  The empty base stands first, and the array stays a
     // bare owner (BareOwner of foundation/core/Owner.h).

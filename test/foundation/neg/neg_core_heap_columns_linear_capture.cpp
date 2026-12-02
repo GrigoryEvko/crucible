@@ -1,0 +1,34 @@
+// The fill of mint_heap_columns captures a linear end by move.  The mint
+// calls fill for each row, and a call is no consume, so the end would end
+// with fill.  The mint refuses a fill that holds a linear value.
+
+#include <foundation/Linear.h>
+#include <foundation/core/Columns.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] End {
+    int handle = 0;
+    constexpr explicit End(int value) noexcept : handle{value} {}
+    constexpr End(End&&) noexcept = default;
+    constexpr End& operator=(End&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    End(End const&) = delete("a linear end of the fixture does not copy");
+    End& operator=(End const&) = delete("a linear end of the fixture does not copy");
+};
+}  // namespace
+
+int main() {
+    End end{1};
+    auto columns = ::foundation::core::mint_heap_columns(
+        ::foundation::effects::testing::test().alloc, 4, [held = std::move(end)](std::size_t position) noexcept {
+            return ::foundation::core::Record<std::uint64_t>{position + static_cast<std::size_t>(held.handle)};
+        });
+    return static_cast<int>(columns.size());
+}

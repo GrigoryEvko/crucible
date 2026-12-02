@@ -304,6 +304,7 @@ class ProtocolFrameKeyDoor;
 class AlignedBytesFrameKeyDoor;
 class OwnedRegionFrameKeyDoor;
 class CyclicBufferFrameKeyDoor;
+class ColumnsFrameKeyDoor;
 class KeyedMintFrameKeyDoor;
 class ThreadTasksFrameKeyDoor;
 class ParallelForFrameKeyDoor;
@@ -349,6 +350,7 @@ class FrameDoor final : ::foundation::NoObject<FrameDoor> {
     friend class ::foundation::core::AlignedBytesFrameKeyDoor;
     friend class ::foundation::core::OwnedRegionFrameKeyDoor;
     friend class ::foundation::core::CyclicBufferFrameKeyDoor;
+    friend class ::foundation::core::ColumnsFrameKeyDoor;
     friend class ::foundation::core::KeyedMintFrameKeyDoor;
     friend class ::foundation::core::ThreadTasksFrameKeyDoor;
     friend class ::foundation::core::ParallelForFrameKeyDoor;

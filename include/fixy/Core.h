@@ -29,6 +29,7 @@
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/ClassFamily.h>
+#include <foundation/core/Columns.h>
 #include <foundation/core/Compare.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/DataAddress.h>
@@ -261,6 +262,8 @@ using ::foundation::core::bytes;
 using ::foundation::core::build_fixed_array;
 using ::foundation::core::build_sealed;
 using ::foundation::core::classify_overlap;
+using ::foundation::core::ColumnRows;
+using ::foundation::core::ColumnsView;
 using ::foundation::core::copy;
 using ::foundation::core::copy_within;
 using ::foundation::core::CopySource;
@@ -277,6 +280,7 @@ using ::foundation::core::for_each_chunk;
 using ::foundation::core::for_each_chunk_pair;
 using ::foundation::core::FixedArray;
 using ::foundation::core::fixed_array_owner;
+using ::foundation::core::FixedColumns;
 using ::foundation::core::FixedHeapArray;
 using ::foundation::core::fixed_heap_array_owner;
 using ::foundation::core::FixedList;
@@ -285,6 +289,7 @@ using ::foundation::core::FreeGeneration;
 using ::foundation::core::Full;
 using ::foundation::core::HeapArray;
 using ::foundation::core::HeapBitSet;
+using ::foundation::core::HeapColumns;
 using ::foundation::core::Index;
 using ::foundation::core::index;
 using ::foundation::core::IndexCount;
@@ -309,6 +314,7 @@ using ::foundation::core::mint_heap_array_written;
 using ::foundation::core::mint_heap_array_zeroed;
 using ::foundation::core::mint_bit_set_from_bits;
 using ::foundation::core::mint_heap_bit_set;
+using ::foundation::core::mint_heap_columns;
 using ::foundation::core::mint_keyed;
 using ::foundation::core::mint_masked_array;
 using ::foundation::core::mint_slot_map;
@@ -343,6 +349,7 @@ using ::foundation::core::ViewMutChunks;
 using ::foundation::core::Walk;
 using ::foundation::core::widen_list;
 using ::foundation::core::with_mut;
+using ::foundation::core::with_rows;
 using ::foundation::core::write_each;
 using ::foundation::core::WindowPartText;
 using ::foundation::core::WindowWholeText;

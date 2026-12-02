@@ -6330,6 +6330,30 @@ foundation_neg_compile_test(neg_core_c_text_mint_from_pointer
 # index reads the element of the model, and a cursor never leaves its loop.
 foundation_test(test_core_branded)
 
+# The columns of one count: the mint builds each row from one call of its
+# fill, one row of a scope reads each column, and the fill door of the fixed
+# columns counts only the prefix of the tail that its body gives back.
+foundation_test(test_core_columns)
+
+# mint_heap_columns takes a fill that gives the Record of a row, and a fill
+# that holds a linear value by value binds to the deleted twin.
+foundation_neg_compile_test(neg_core_heap_columns_fill_of_a_value
+  "no matching function for call to .mint_heap_columns\\(foundation::core::Alloc, int, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
+  "is_heap_column_row_<")
+foundation_neg_compile_test(neg_core_heap_columns_linear_capture
+  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, std::size_t, Fill\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+
+# A body or an argument of the rows of heap columns that reaches a writer of
+# the columns could give them new storage under the rows, so with_rows
+# refuses it.
+foundation_neg_compile_test(neg_core_columns_rows_body_writes_the_columns
+  "use of deleted function .void foundation::core::with_rows\\(ColumnsView<Ts ...>, Body&&, Args&& ...\\)"
+  "a body or an argument of the rows of a scope reaches a writer of a HeapColumns of the types of the columns")
+foundation_neg_compile_test(neg_core_columns_rows_argument_writes_the_columns
+  "use of deleted function .void foundation::core::with_rows\\(ColumnsView<Ts ...>, Body&&, Args&& ...\\)"
+  "a body or an argument of the rows of a scope reaches a writer of a HeapColumns of the types of the columns")
+
 # The end of a View is the End of its loop, so a read of it does not compile.
 foundation_neg_compile_test(neg_core_view_end_read
   "no match for .operator\\*. .operand type is .foundation::core::ViewCursor<const int>::End"
@@ -7873,7 +7897,7 @@ foundation_neg_compile_test(neg_net_reflect_growth_without_door
 # links fixy.
 foreach(_death_test
     test_aligned_bytes test_core_array test_core_bit_set test_core_box test_core_branded test_core_bump_arena test_core_choice
-    test_core_enum_match test_core_grow test_core_heap test_core_heap_array test_core_hole test_core_iteration test_core_lend_count test_core_link test_core_list
+    test_core_columns test_core_enum_match test_core_grow test_core_heap test_core_heap_array test_core_hole test_core_iteration test_core_lend_count test_core_link test_core_list
     test_core_masked_array test_core_one_of test_core_report test_core_run_set test_core_scalar_arith test_core_text test_diag
     test_core_live_list test_core_segment_list test_core_slot_map test_core_small_list test_core_sort test_core_walk test_lattice_closure test_moved_from_token test_os_x86_level test_platform test_report_sink_pipe
     test_singleton_root test_swiss_table_buffer test_swiss_table_buffer_ignore test_thread_local_ref

@@ -45,6 +45,10 @@
 // makes each object of static or thread storage duration that holds it a
 // compile error, and each result of the mint that holds it in a capture or a
 // field (neg_branded_scope_static_local, neg_branded_scope_returns_closure).
+//
+// with_rows of foundation/core/Columns.h opens the same scope over the
+// columns of one count: one BrandedView of each column, with one brand, so
+// one index reads each column with no check.
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
@@ -80,6 +84,11 @@ template <class Element, ::foundation::brand::IsBrand Brand>
 class BrandedEnumerateCursor;
 
 }  // namespace detail
+
+// The rows of one scope over the columns of one count
+// (foundation/core/Columns.h).
+template <::foundation::brand::IsBrand Brand, class... Ts>
+class ColumnRows;
 
 // The door of the cursor of an enumerate loop over a branded view to the door
 // of a Ref (the doors of the owners above foundation/core/Ref.h).  Its one
@@ -371,10 +380,11 @@ template <class... Refused, class T, std::size_t Extent, class Body,
 
 // The View of one branded scope.  It comes only from mint_branded_scope,
 // and its count never changes, so each BrandedIndex<Brand> stays below it.
-// It holds the View that the mint took.  The two friends that build a
-// BrandedView are the mint, with the fresh brand of its instance, and
-// parallel() of a BrandedView of the same brand, from a View of the same
-// count.
+// It holds the View that the mint took.  The three friends that build a
+// BrandedView are the mint, with the fresh brand of its instance, parallel()
+// of a BrandedView of the same brand, from a View of the same count, and the
+// rows of a scope over columns (ColumnRows of foundation/core/Columns.h), from
+// the Views of columns of one count with the fresh brand of the scope.
 template <class T, ::foundation::brand::IsBrand Brand>
 class BrandedView final {
     View<T> run_{};
@@ -384,6 +394,8 @@ class BrandedView final {
     friend constexpr auto mint_branded_scope(View<U, Extent> view, Body&& body) noexcept;
     template <class U, ::foundation::brand::IsBrand OtherBrand>
     friend class BrandedView;
+    template <::foundation::brand::IsBrand OtherBrand, class... Columns>
+    friend class ColumnRows;
 
     constexpr explicit BrandedView(View<T> run) noexcept : run_{run} {}
 
