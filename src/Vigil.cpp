@@ -242,25 +242,31 @@ void Vigil::on_region_ready(::foundation::effects::Bg const& bg, BackgroundThrea
 
 // The slot holds the region that the foreground did not get, the cells of
 // held_regions_ hold the store words of the leases of the foreground, and the
-// transaction log holds each region that a rollback can restore.
+// transaction log holds each region that a rollback can restore.  The reads
+// come in this order: the slot, the cells, and the log.  The words of the
+// cells and the keys of the log are lists of a capacity of at most
+// RegionMarks::CAP, so widen_list takes each with no check.
 BackgroundThread::RegionMarks Vigil::read_region_marks_(BackgroundThread::PublishStage const& stage) noexcept {
-    BackgroundThread::RegionMarks marks{};
-    const PendingRegion handed = pending_region_.load_acquire();
-    for (const auto& record : handed)
-        marks.handed = ::fixy::some(record->key);
-    HeldRegions::CellReader::try_read(held_regions_)
+    using Marks = BackgroundThread::RegionMarks;
+    const ::fixy::Option<BackgroundThread::RegionKey> handed = pending_region_.load_acquire().match(
+        [](auto record) noexcept { return ::fixy::Option<BackgroundThread::RegionKey>::some(record->key); },
+        [] noexcept { return ::fixy::Option<BackgroundThread::RegionKey>{::fixy::none}; });
+    return HeldRegions::CellReader::try_read(held_regions_)
         .match(
-            [&marks](HeldRegions::Read read) noexcept {
-                for (const ::fixy::Index<HeldRegions::CAP> position : ::fixy::IndexRange<HeldRegions::CAP>{}) {
-                    if (position.raw() >= read.count) break;
-                    marks.hold(read.words.at(position).word);
-                }
-                marks.foreground = BackgroundThread::RegionMarks::Foreground::Read;
-                marks.foreground_generation = read.generation;
+            [this, &stage, handed](HeldRegions::Read read) noexcept {
+                return Marks{.held = ::fixy::widen_list<Marks::CAP>(std::move(read.words)),
+                             .kept = ::fixy::widen_list<Marks::CAP>(tx_log_.region_keys(stage)),
+                             .handed = handed,
+                             .foreground = Marks::Foreground::Read,
+                             .foreground_generation = read.generation};
             },
-            [&marks] noexcept { marks.foreground = BackgroundThread::RegionMarks::Foreground::Writing; });
-    tx_log_.for_each_region(stage, [&marks](BackgroundThread::RegionKey kept) noexcept { marks.keep(kept); });
-    return marks;
+            [this, &stage, handed] noexcept {
+                return Marks{.held = {},
+                             .kept = ::fixy::widen_list<Marks::CAP>(tx_log_.region_keys(stage)),
+                             .handed = handed,
+                             .foreground = Marks::Foreground::Writing,
+                             .foreground_generation = 0};
+            });
 }
 
 }  // namespace crucible

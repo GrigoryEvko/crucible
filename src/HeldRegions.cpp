@@ -16,15 +16,19 @@ namespace crucible {
 
 // The words of the cells leave the table here with the tag of the region
 // store, one of the two crossings of the word (the word of the region store).
+// write_cells_ counts at most CAP words, one for each lease of the table of CAP
+// slots, so no word of a write stands past the last position, and the gate of
+// each position by the count loses no word.
 ::fixy::Option<HeldRegions::Read> HeldRegions::CellReader::try_read(HeldRegions const& held) noexcept {
     return held.cells_.try_load().match(
         [](CellWords cells) noexcept {
-            Read read{.words = {}, .count = cells.count, .generation = cells.generation};
-            for (const ::fixy::Index<CAP> position : ::fixy::IndexRange<CAP>{}) {
-                read.words.set(position,
-                               HeldRegionWord{BackgroundThread::RegionWord{cells.words.at(position).word.raw()}});
-            }
-            return ::fixy::Option<Read>::some(read);
+            return ::fixy::Option<Read>::some(Read{
+                .words = ::fixy::fill_list<CAP>(
+                    [&cells](::fixy::Index<CAP> position) noexcept -> ::fixy::Option<BackgroundThread::RegionWord> {
+                        if (position.raw() >= cells.count) return ::fixy::none;
+                        return ::fixy::some(BackgroundThread::RegionWord{cells.words.at(position).word.raw()});
+                    }),
+                .generation = cells.generation});
         },
         [] noexcept { return ::fixy::Option<Read>{::fixy::none}; });
 }

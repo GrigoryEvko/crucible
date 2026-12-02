@@ -880,6 +880,12 @@ public:
     // later sweep, with a generation that is the same or later, and a release
     // that does not come now needs the same rule at a later sweep.  So each of
     // the two is later than with a finished write, and never earlier.
+    //
+    // An owner builds the marks in one designated initializer.  Each list
+    // comes from a list of a capacity of at most CAP, such as the words of one
+    // read of the holders, through widen_list, so the bound is in the type and
+    // no list can drop a word.  An owner with a second source of holders
+    // appends its words, and it handles the refusal of a full list.
     struct RegionMarks {
         static constexpr uint32_t CAP = 32;
 
@@ -912,18 +918,6 @@ public:
         ::fixy::Option<RegionKey> handed{};
         Foreground foreground = Foreground::Absent;
         uint64_t foreground_generation = 0;
-
-        // Adds the word of a region to the held regions.
-        void hold(RegionWord word) noexcept {
-            static_cast<void>(held.append(word).expect(
-                "the region marks of the pipeline are full: raise BackgroundThread::RegionMarks::CAP"));
-        }
-
-        // Adds the key of a region to the kept regions.
-        void keep(RegionKey key) noexcept {
-            static_cast<void>(kept.append(key).expect(
-                "the region marks of the pipeline are full: raise BackgroundThread::RegionMarks::CAP"));
-        }
     };
 
     // The call that gives the regions that the owner holds.  The publish stage

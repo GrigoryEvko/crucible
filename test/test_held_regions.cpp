@@ -61,8 +61,9 @@ struct Written {
 
 [[nodiscard]] Written read_written(HeldRegions const& held) noexcept {
     return HeldRegions::CellReader::try_read(held)
-        .map(
-            [](HeldRegions::Read read) noexcept { return Written{.generation = read.generation, .count = read.count}; })
+        .map([](HeldRegions::Read read) noexcept {
+            return Written{.generation = read.generation, .count = read.words.size()};
+        })
         .expect("no write stands open on the thread of the writer");
 }
 
@@ -88,9 +89,8 @@ struct Written {
     const HeldRegions::Read read =
         HeldRegions::CellReader::try_read(held).expect("no write stands open on the thread of the writer");
     bool is_named = false;
-    for (const ::fixy::Index<HeldRegions::CAP> position : ::fixy::IndexRange<HeldRegions::CAP>{}) {
-        if (position.raw() >= read.count) break;
-        is_named = is_named || read.words.at(position).word == word;
+    for (const RegionWord held_word : read.words) {
+        is_named = is_named || held_word == word;
     }
     return is_named;
 }
@@ -238,8 +238,10 @@ void test_a_read_mixes_no_two_writes() {
         while (last != WRITES) {
             for (const HeldRegions::Read& read : HeldRegions::CellReader::try_read(held)) {
                 const uint64_t expected = read.generation % 2;
-                mixed += read.count == expected ? 0u : 1u;
-                mixed += read.count == 1 && !(read.words.at(::fixy::index<0>()).word == word_at(5)) ? 1u : 0u;
+                const bool is_first_word_of_five =
+                    read.words.get(0).is_some_and([](auto const& first) noexcept { return *first == word_at(5); });
+                mixed += read.words.size() == expected ? 0u : 1u;
+                mixed += read.words.size() == 1 && !is_first_word_of_five ? 1u : 0u;
                 mixed += read.generation < last ? 1u : 0u;
                 last = read.generation;
             }

@@ -143,12 +143,19 @@ template <class LogType>
 }
 
 // The count of the regions that the log keeps for the transactions of its
-// ring (for_each_region).
+// ring (region_keys).
 template <class LogType>
-[[nodiscard]] std::uint32_t regions_in(LogType const& log, SoloOwner const& owner) {
-    std::uint32_t count = 0;
-    log.for_each_region(owner, [&count](RegionKey) noexcept { ++count; });
-    return count;
+[[nodiscard]] std::size_t regions_in(LogType const& log, SoloOwner const& owner) {
+    return log.region_keys(owner).size();
+}
+
+// True when the first key of region_keys is the key of the region, which is
+// the region of the newest transaction that holds one.
+template <class LogType>
+[[nodiscard]] bool is_newest_key(LogType const& log, SoloOwner const& owner, crucible::RegionNode const& region) {
+    RegionKey const wanted = region_key(region);
+    auto const keys = log.region_keys(owner);
+    return keys.get(0).is_some_and([wanted](auto const& held) noexcept { return *held == wanted; });
 }
 
 // A region of one op of the schema, with its merkle hash.  One frame on the
@@ -381,6 +388,7 @@ void fresh_claim_clears_the_region_of_its_slot(::foundation::effects::Alloc allo
         static_cast<void>(publish(log, owner, step, region_of_step(alloc, arena, step)));
     }
     CRUCIBLE_TEST_ASSERT(kTest, regions_in(log, owner) == 4);
+    CRUCIBLE_TEST_ASSERT(kTest, is_newest_key(log, owner, *region_of_step(alloc, arena, 4)));
     auto fifth = log.begin_tx(owner, ::fixy::session::StepId{5});
     CRUCIBLE_TEST_ASSERT(kTest, log.with_draft(owner, fifth, facts_of_tx).expect("fresh").step == 5);
     CRUCIBLE_TEST_ASSERT(kTest, regions_in(log, owner) == 3);

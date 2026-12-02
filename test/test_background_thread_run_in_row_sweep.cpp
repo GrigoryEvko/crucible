@@ -135,37 +135,57 @@ public:
     // The marks call.
     [[nodiscard]] Marks read_marks(BackgroundThread::PublishStage const&) noexcept { return marks(); }
 
-    // The marks at this time.
+    // The marks at this time, in one designated initializer, as an owner
+    // builds them (BackgroundThread::RegionMarks).
     [[nodiscard]] Marks marks() const noexcept {
-        Marks marks{};
-        for (const auto& record : slot_.load_acquire())
-            marks.handed = ::fixy::some(record->key);
-        for (const ::fixy::Option<Key>& kept : log_)
-            kept.match([&marks](Key key) noexcept { marks.keep(key); }, [] noexcept {});
-        if (kind_ == OwnerKind::WithNoForeground) return marks;
-        if (kind_ == OwnerKind::WithLeases) {
-            crucible::HeldRegions::CellReader::try_read(leases_).match(
-                [&marks](crucible::HeldRegions::Read read) noexcept {
-                    for (const ::fixy::Index<Cells::CAP> position : ::fixy::IndexRange<Cells::CAP>{}) {
-                        if (position.raw() >= read.count) break;
-                        marks.hold(read.words.at(position).word);
-                    }
-                    marks.foreground = Marks::Foreground::Read;
-                    marks.foreground_generation = read.generation;
-                },
-                [&marks] noexcept { marks.foreground = Marks::Foreground::Writing; });
-            return marks;
+        const ::fixy::Option<Key> handed =
+            slot_.load_acquire().match([](auto record) noexcept { return ::fixy::Option<Key>::some(record->key); },
+                                       [] noexcept { return ::fixy::Option<Key>{::fixy::none}; });
+        if (kind_ == OwnerKind::WithNoForeground) {
+            return Marks{.held = {},
+                         .kept = kept_(),
+                         .handed = handed,
+                         .foreground = Marks::Foreground::Absent,
+                         .foreground_generation = 0};
         }
-        held_.try_read().match(
-            [&marks](Cells::Read read) noexcept {
-                for (const uint64_t word : read.words) {
-                    if (word != 0) marks.hold(BackgroundThread::RegionWord{word});
-                }
-                marks.foreground = Marks::Foreground::Read;
-                marks.foreground_generation = read.generation;
+        if (kind_ == OwnerKind::WithLeases) {
+            return crucible::HeldRegions::CellReader::try_read(leases_).match(
+                [this, handed](crucible::HeldRegions::Read read) noexcept {
+                    return Marks{.held = ::fixy::widen_list<Marks::CAP>(std::move(read.words)),
+                                 .kept = kept_(),
+                                 .handed = handed,
+                                 .foreground = Marks::Foreground::Read,
+                                 .foreground_generation = read.generation};
+                },
+                [this, handed] noexcept {
+                    return Marks{.held = {},
+                                 .kept = kept_(),
+                                 .handed = handed,
+                                 .foreground = Marks::Foreground::Writing,
+                                 .foreground_generation = 0};
+                });
+        }
+        return held_.try_read().match(
+            [this, handed](Cells::Read read) noexcept {
+                return Marks{.held = ::fixy::widen_list<Marks::CAP>(
+                                 ::fixy::fill_list<Cells::CAP>([&read](Cells::Position position) noexcept {
+                                     const uint64_t word = read.words.at(position);
+                                     return word != 0 ? ::fixy::Option<BackgroundThread::RegionWord>::some(
+                                                            BackgroundThread::RegionWord{word})
+                                                      : ::fixy::Option<BackgroundThread::RegionWord>{::fixy::none};
+                                 })),
+                             .kept = kept_(),
+                             .handed = handed,
+                             .foreground = Marks::Foreground::Read,
+                             .foreground_generation = read.generation};
             },
-            [&marks] noexcept { marks.foreground = Marks::Foreground::Writing; });
-        return marks;
+            [this, handed] noexcept {
+                return Marks{.held = {},
+                             .kept = kept_(),
+                             .handed = handed,
+                             .foreground = Marks::Foreground::Writing,
+                             .foreground_generation = 0};
+            });
     }
 
     // Puts the key of a region into one place of the log, or takes the key out
@@ -200,6 +220,13 @@ public:
     [[nodiscard]] RecordLink newest_record() const noexcept { return newest_record_; }
 
 private:
+    // The keys of the log, in a list of the capacity of the marks, as an
+    // owner widens the keys of its transaction log.
+    [[nodiscard]] ::fixy::FixedList<Key, Marks::CAP> kept_() const noexcept {
+        return ::fixy::widen_list<Marks::CAP>(::fixy::fill_list<LOG_REGIONS>(
+            [this](::fixy::Index<LOG_REGIONS> position) noexcept { return log_.at(position); }));
+    }
+
     OwnerKind kind_;
     OnPublish on_publish_;
     Cells held_{};

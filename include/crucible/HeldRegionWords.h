@@ -16,13 +16,6 @@
 
 namespace crucible {
 
-// The word of one cell of HeldRegions: the store word of a lease, or the word
-// zero.  The word zero has the generation zero, which no key has, so it names
-// no slot of the store.
-struct HeldRegionWord {
-    BackgroundThread::RegionWord word{0};
-};
-
 // Where the region of a lease lives: in the region store of the pipeline,
 // under its word, or in the arena of a load, in its slot.  Only the table reads
 // it, at the insert of a lease.
@@ -38,11 +31,12 @@ private:
 };
 
 // The words of one write of the cells, with the tag of the region store: the
-// first count cells hold the store words of the leases, and generation counts
-// the writes up to this one.
+// store word of each lease of a region of the pipeline, and the count of the
+// writes up to this one.  The list holds at most CAP words, so an owner of the
+// pipeline widens it into the marks of a sweep with no check
+// (BackgroundThread::RegionMarks).
 struct HeldRegions::Read {
-    ::fixy::FixedArray<HeldRegionWord, CAP> words{};
-    uint64_t count = 0;
+    ::fixy::FixedList<BackgroundThread::RegionWord, CAP> words{};
     uint64_t generation = 0;
 };
 

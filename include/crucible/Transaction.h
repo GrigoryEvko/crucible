@@ -382,15 +382,16 @@ public:
         return region_of_(committed);
     }
 
-    // Gives the key of the region of each transaction in the ring to visit.
+    // The key of the region of each transaction in the ring, from the newest.
     // A rollback can make each such transaction active again, so the owner
-    // keeps each of these regions.  Complexity: O(N) in the ring capacity.
-    template <class Visit>
-    void for_each_region(Owner const&, Visit&& visit) const {
-        for (Slot const back : ::fixy::IndexRange<N>{}) {
-            if (back.raw() >= ring_.size()) break;
-            regions_.at(ring_.slot_back(back)).match([&visit](RegionKey region) { visit(region); }, [] {});
-        }
+    // keeps each of these regions.  The ring holds at most N transactions, so
+    // the list of the capacity N holds each key with no check.  Complexity:
+    // O(N) in the ring capacity.
+    [[nodiscard]] ::fixy::FixedList<RegionKey, N> region_keys(Owner const& /*owner*/) const noexcept {
+        return ::fixy::fill_list<N>([this](Slot back) noexcept -> ::fixy::Option<RegionKey> {
+            if (back.raw() >= ring_.size()) return ::fixy::none;
+            return regions_.at(ring_.slot_back(back));
+        });
     }
 
     [[nodiscard]] uint32_t size(Owner const&) const {
