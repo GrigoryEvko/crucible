@@ -25,6 +25,10 @@ void test_the_report_names_its_kind_and_its_site() {
         kTest, [] noexcept { fc::report_oracle(fc::OracleKind::consumed_twice); },
         ::fixy::TextView{"foundation: fatal: a Linear, an Affine or a parked end of a channel was consumed twice\n  at "
                          "test/foundation/test_core_oracle.cpp:"});
+    ::fixy::check::expect_dies(
+        kTest, [] noexcept { fc::report_oracle(fc::OracleKind::restated_write); },
+        ::fixy::TextView{"foundation: fatal: a door did not hold a fact that its own writes state: a write went to "
+                         "another place, or a later write changed it"});
 }
 
 // The fatal exit of an oracle whose fact is false: a cell and a check with no

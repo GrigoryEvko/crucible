@@ -34,6 +34,9 @@ static_assert(sizeof(HoldsAMark) == sizeof(std::uint32_t) + mark_bytes);
 static_assert(!std::is_convertible_v<bool, OracleCell<bool>> && !std::is_default_constructible_v<OracleCell<bool>>);
 static_assert(sizeof(OracleKind) == 1 && !std::is_convertible_v<OracleKind, int>);
 
+// The kind of a postcondition of a door of the product has its own value.
+static_assert(static_cast<std::uint8_t>(OracleKind::restated_write) == 8);
+
 // A write and a check that holds run in a constant evaluation, in each build.
 [[nodiscard]] consteval bool writes_and_checks_a_cell() noexcept {
     OracleCell<bool> mark{false};

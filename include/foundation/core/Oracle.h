@@ -78,6 +78,10 @@ enum class OracleKind : std::uint8_t {
     // A door used a parked end of a channel after a door consumed it
     // (fixy/concurrent/ParkedChannel.h).
     parked_end_used_after_consume = 7,
+    // A door does not hold a fact that its own writes state, such as a member
+    // that the door wrote a line before.  Each postcondition of this class in
+    // a door of the product takes this kind.
+    restated_write = 8,
 };
 
 namespace detail {
@@ -103,6 +107,9 @@ namespace detail {
             return "a Linear or a parked end of a channel ended, or took an assignment, while its obligation was open";
         case OracleKind::parked_end_used_after_consume:
             return "a door used a parked end of a channel after a door consumed it";
+        case OracleKind::restated_write:
+            return "a door did not hold a fact that its own writes state: a write went to another place, or a later "
+                   "write changed it";
         default:
             return "a test oracle of a kind with no text";
     }
