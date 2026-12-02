@@ -2096,7 +2096,10 @@ public:
     }
 
     // The probe key of the entry of key in the map, or no entry when the map
-    // does not hold the key.  The probes stop at the first empty slot.
+    // does not hold the key.  The probes stop at the first empty slot.  GCC
+    // calls it out of line at six loop sites of fill_region_runs_.  With
+    // CRUCIBLE_INLINE, bench_phases gave the same build_trace time and the
+    // same lookup phase within the spread, for 86 more hot instructions.
     [[nodiscard]] static PtrSlotPosition ptr_map_find(ScratchMap const& map, uint8_t gen, PtrMapKey key) noexcept {
         const uint64_t bucket_idx = hash_ptr(key);
         for (uint64_t probe = 0; probe < map.size(); probe++) {
