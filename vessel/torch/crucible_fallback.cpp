@@ -871,13 +871,8 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     // -- Compute hashes, mutability and the data arguments -------------
     // An operator with a refused name runs eagerly, and the fallback records
     // nothing, as for a tensor that fill_meta refuses below.
-    ::fixy::Option<SchemaInfo> facts = get_schema_info(vigil, op, schema);
-    if (facts.is_none()) [[unlikely]] {
-        run_unrecorded();
-        return;
-    }
-    const auto [schema_hash, is_mutable, is_foreach, data_arguments] =
-        static_cast<::fixy::Option<SchemaInfo>&&>(facts).expect("the test above");
+    CRUCIBLE_LET_ELSE(facts, get_schema_info(vigil, op, schema), run_unrecorded());
+    const auto [schema_hash, is_mutable, is_foreach, data_arguments] = facts;
 
     ExtractionResult extracted = extract_inputs(stack, args_begin, num_args, data_arguments, metas);
     MetaCount& counts = extracted.counts;
@@ -1039,12 +1034,9 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     //
     // The table refuses a thread that does not hold the handle, with no read
     // of the Vigil.  That refusal is this branch.
-    ::fixy::Option<::fixy::Ref<crucible::Vigil>> held = crucible::vessel::held_tls_vigil(state);
-    if (held.is_none()) [[unlikely]] {
-        op.redispatchBoxed(dispatch_keys & kAfterCrucibleKeyset, stack);
-        return;
-    }
-    crucible::Vigil& vigil = *std::move(held).expect("the test above found the Vigil");
+    CRUCIBLE_LET_ELSE(held, crucible::vessel::held_tls_vigil(state),
+                      op.redispatchBoxed(dispatch_keys & kAfterCrucibleKeyset, stack));
+    crucible::Vigil& vigil = *held;
 
     // The thread holds the handle, so it holds the producer role of the
     // Vigil, and the mint confirms its claim.  The context gives the record
@@ -1429,8 +1421,8 @@ CRUCIBLE_API uint32_t crucible_dispatch_storage_generation(void* storage) noexce
 // enumerator, and 0 with no write when i is past the last one.  The loader
 // compares the modes with TlsMode of crucible_native.py.
 CRUCIBLE_API uint32_t crucible_dispatch_mode_entry(uint32_t i, uint8_t* out_value, const char** out_name) noexcept {
-    if (i >= kModeCount) return 0;
-    const ModeEnumerator& mode = kModeEnumerators.at(::fixy::Index<kModeCount>::check(i).expect("the test above"));
+    CRUCIBLE_LET_ELSE(index, ::fixy::Index<kModeCount>::check(i), 0);
+    const ModeEnumerator& mode = kModeEnumerators.at(index);
     if (out_value != nullptr) *out_value = mode.value;
     if (out_name != nullptr) *out_name = mode.name;
     return 1;

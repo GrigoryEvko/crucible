@@ -599,9 +599,8 @@ validate_ffi_op(crucible::TraceRing::FromPytorchEntry raw,
                 ::fixy::ViewMut<crucible::TensorMeta, Brand, Extent>&& metas) noexcept {
     ::fixy::ViewMut<crucible::TensorMeta, Brand, Extent> held{std::move(metas)};
     if (!metas_are_well_formed(::fixy::View<const crucible::TensorMeta>{held.view()})) return ::fixy::none;
-    ::fixy::Option<crucible::TraceRing::ValidatedEntry> entry = crucible::validate_entry(std::move(raw));
-    if (!entry.is_some()) return ::fixy::none;
-    return crucible::mint_validated_op(std::move(entry).expect("the test above found the entry"), std::move(held));
+    CRUCIBLE_LET_ELSE(entry, crucible::validate_entry(std::move(raw)), ::fixy::none);
+    return crucible::mint_validated_op(std::move(entry), std::move(held));
 }
 
 }  // namespace crucible::vessel

@@ -826,7 +826,9 @@ template <std::size_t Position, class T>
     if constexpr (Position >= kMaxSchemaArguments) {
         return crucible::ScalarRole::STRUCTURAL;
     } else {
-        const ArgumentPosition position = argument_position_at(Position).expect("the test above bounds Position");
+        // The branch holds Position below kMaxSchemaArguments, so the
+        // constant index of Position is a position of the schema.
+        const ArgumentPosition position{::fixy::Index<kMaxSchemaArguments>{::fixy::index<Position>()}};
         if (is_structural_scalar(schema_hash, position)) return crucible::ScalarRole::STRUCTURAL;
         return role_of_kind<T>();
     }

@@ -207,9 +207,8 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
 // entry writes out with another status than LIVE.
 template <class Value, class Read>
 [[nodiscard]] static uint32_t answer(CrucibleHandle handle, Value* out, Read&& read) noexcept {
-    ::fixy::Option<crucible::vessel::TypedArray<Value>> checked = crucible::vessel::as_array_typed(out, 1);
-    if (checked.is_none()) return CRUCIBLE_HANDLE_REFUSED;
-    Value* const target = std::move(checked).expect("the test above found the out value").value();
+    CRUCIBLE_LET_ELSE(checked, crucible::vessel::as_array_typed(out, 1), CRUCIBLE_HANDLE_REFUSED);
+    Value* const target = checked.value();
     return on_held_vigil(handle, [target, &read](crucible::Vigil& vigil) noexcept -> uint32_t {
         *target = read(vigil);
         return CRUCIBLE_HANDLE_LIVE;
@@ -243,9 +242,8 @@ template <class Value, class Read>
 // and that thread runs this entry, so the mode stays the same for the read.
 template <class Read>
 [[nodiscard]] static uint32_t answer_in_replay(CrucibleHandle handle, void** out, Read&& read) noexcept {
-    ::fixy::Option<crucible::vessel::TypedArray<void*>> checked = crucible::vessel::as_array_typed(out, 1);
-    if (checked.is_none()) return CRUCIBLE_HANDLE_REFUSED;
-    void** const target = std::move(checked).expect("the test above found the out value").value();
+    CRUCIBLE_LET_ELSE(checked, crucible::vessel::as_array_typed(out, 1), CRUCIBLE_HANDLE_REFUSED);
+    void** const target = checked.value();
     return on_held_vigil(handle, [target, &read](crucible::Vigil& vigil) noexcept -> uint32_t {
         return read(vigil).match(
             [target](::fixy::Option<::fixy::RunAddress> address) noexcept -> uint32_t {
@@ -289,9 +287,8 @@ uint64_t crucible_layout_digest(void) noexcept { return crucible::vessel::librar
 // another live Vigil, and no free slot.  The admit of the table makes the two
 // refusals sure, and its refusal ends the new Vigil.
 uint32_t crucible_create(uint32_t eager_numerics, CrucibleHandle* out) noexcept {
-    ::fixy::Option<crucible::vessel::TypedArray<CrucibleHandle>> checked = crucible::vessel::as_array_typed(out, 1);
-    if (checked.is_none()) return CRUCIBLE_HANDLE_REFUSED;
-    CrucibleHandle* const target = std::move(checked).expect("the test above found the out value").value();
+    CRUCIBLE_LET_ELSE(checked, crucible::vessel::as_array_typed(out, 1), CRUCIBLE_HANDLE_REFUSED);
+    CrucibleHandle* const target = checked.value();
     const crucible::EagerNumerics eager{.bits = eager_numerics};
     if (!crucible::is_named_eager_word(eager)) return CRUCIBLE_HANDLE_REFUSED;
     if (!::foundation::effects::host::ProducerClaim<crucible::Vigil>::can_caller_use_brand())
@@ -470,13 +467,15 @@ fold_ffi_scalars(crucible::vessel::TypedArray<const int64_t> values, crucible::v
     crucible::vessel::ScalarArgs<true> scalars{};
     std::size_t position = 0;
     for (const int64_t value : value_view) {
-        ::fixy::Option<crucible::ScalarType2> tag =
-            ::fixy::enum_from<crucible::ScalarType2>(*tag_view.get(position).expect("the tags hold count elements"));
-        ::fixy::Option<crucible::ScalarRole> role =
-            ::fixy::enum_from<crucible::ScalarRole>(*role_view.get(position).expect("the roles hold count elements"));
-        if (tag.is_none() || role.is_none()) return ::fixy::none;
-        scalars.push(value, std::move(tag).expect("the test above found the tag"),
-                     std::move(role).expect("the test above found the role"));
+        CRUCIBLE_LET_ELSE(
+            tag,
+            ::fixy::enum_from<crucible::ScalarType2>(*tag_view.get(position).expect("the tags hold count elements")),
+            ::fixy::none);
+        CRUCIBLE_LET_ELSE(
+            role,
+            ::fixy::enum_from<crucible::ScalarRole>(*role_view.get(position).expect("the roles hold count elements")),
+            ::fixy::none);
+        scalars.push(value, tag, role);
         ++position;
     }
     return ::fixy::Option<crucible::vessel::ScalarArgs<true>>::some(scalars);
@@ -494,10 +493,10 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fold reads the records of a C caller pas
 fold_ffi_input_overflow(crucible::vessel::TypedMeta metas, uint32_t first, uint32_t end) noexcept {
     crucible::vessel::InputOverflow overflow{};
     for (uint32_t position = first; position < end; ++position) {
-        ::fixy::Option<crucible::TensorMeta> decoded =
-            crucible::vessel::decode_ffi_meta(crucible::vessel::metas_from_typed(metas)[position]);
-        if (decoded.is_none()) return ::fixy::none;
-        overflow.fold(std::move(decoded).expect("the test above found the record"));
+        CRUCIBLE_LET_ELSE(decoded,
+                          crucible::vessel::decode_ffi_meta(crucible::vessel::metas_from_typed(metas)[position]),
+                          ::fixy::none);
+        overflow.fold(std::move(decoded));
     }
     return ::fixy::Option<crucible::vessel::InputOverflow>::some(overflow);
 }
@@ -518,8 +517,7 @@ CrucibleDispatchResult crucible_dispatch_op(CrucibleHandle handle, uint64_t sche
         // count above 0 with a null pointer, or with a pointer that does not
         // have the alignment of a CrucibleMeta, gives the action REFUSED in
         // each build (as_meta_typed).  A count of 0 reads no record.
-        ::fixy::Option<crucible::vessel::TypedMeta> checked_metas = crucible::vessel::as_meta_typed(metas, n_metas);
-        if (checked_metas.is_none()) return refused_dispatch_result();
+        CRUCIBLE_LET_ELSE(checked_metas, crucible::vessel::as_meta_typed(metas, n_metas), refused_dispatch_result());
         // C→C++ boundary: the raw uint64_t becomes a strong hash type.  The
         // ladder writes the guard word from the decoded records.
         return dispatch_records(
@@ -529,8 +527,7 @@ CrucibleDispatchResult crucible_dispatch_op(CrucibleHandle handle, uint64_t sche
                 entry.num_inputs = num_inputs;
                 entry.num_outputs = num_outputs;
             },
-            std::move(checked_metas).expect("the test above found the records"),
-            ::foundation::core::WindowCount{n_metas});
+            checked_metas, ::foundation::core::WindowCount{n_metas});
     });
 }
 
@@ -550,31 +547,20 @@ CrucibleDispatchResult crucible_dispatch_op_ex(CrucibleHandle handle, uint64_t s
         if (uint32_t{num_inputs} + uint32_t{num_outputs} != n_metas) return refused_dispatch_result();
         // The caller gives the five fields of the front end, and the tag of
         // slot 4 is the entry's own (OpFlags::from_caller_byte).
-        ::fixy::Option<crucible::OpFlags> caller_flags = crucible::OpFlags::from_caller_byte(op_flags).ok();
-        if (caller_flags.is_none()) return refused_dispatch_result();
-        const crucible::OpFlags flags = std::move(caller_flags).expect("the test above found the flags");
+        CRUCIBLE_LET_ELSE(flags, crucible::OpFlags::from_caller_byte(op_flags).ok(), refused_dispatch_result());
         // The four arrays of the caller, tested as in crucible_dispatch_op.  A
         // count above 0 with a null pointer, or with a pointer that does not
         // have the alignment of its element, gives the action REFUSED.  A
         // count of 0 reads no element.
-        ::fixy::Option<crucible::vessel::TypedArray<const int64_t>> checked_values =
-            crucible::vessel::as_array_typed(scalar_values, num_scalars);
-        ::fixy::Option<crucible::vessel::TypedArray<const uint8_t>> checked_tags =
-            crucible::vessel::as_array_typed(scalar_tags, num_scalars);
-        ::fixy::Option<crucible::vessel::TypedArray<const uint8_t>> checked_roles =
-            crucible::vessel::as_array_typed(scalar_roles, num_scalars);
-        if (checked_values.is_none() || checked_tags.is_none() || checked_roles.is_none())
-            return refused_dispatch_result();
-        ::fixy::Option<crucible::vessel::ScalarArgs<true>> folded =
-            fold_ffi_scalars(std::move(checked_values).expect("the test above found the values"),
-                             std::move(checked_tags).expect("the test above found the tags"),
-                             std::move(checked_roles).expect("the test above found the roles"), num_scalars);
-        if (folded.is_none()) return refused_dispatch_result();
-        const crucible::vessel::ScalarArgs<true> scalars = std::move(folded).expect("the test above found the fold");
-        ::fixy::Option<crucible::vessel::TypedMeta> checked_metas = crucible::vessel::as_meta_typed(metas, n_metas);
-        if (checked_metas.is_none()) return refused_dispatch_result();
-        const crucible::vessel::TypedMeta metas_typed =
-            std::move(checked_metas).expect("the test above found the records");
+        CRUCIBLE_LET_ELSE(checked_values, crucible::vessel::as_array_typed(scalar_values, num_scalars),
+                          refused_dispatch_result());
+        CRUCIBLE_LET_ELSE(checked_tags, crucible::vessel::as_array_typed(scalar_tags, num_scalars),
+                          refused_dispatch_result());
+        CRUCIBLE_LET_ELSE(checked_roles, crucible::vessel::as_array_typed(scalar_roles, num_scalars),
+                          refused_dispatch_result());
+        CRUCIBLE_LET_ELSE(scalars, fold_ffi_scalars(checked_values, checked_tags, checked_roles, num_scalars),
+                          refused_dispatch_result());
+        CRUCIBLE_LET_ELSE(metas_typed, crucible::vessel::as_meta_typed(metas, n_metas), refused_dispatch_result());
 
         // The entry keeps the records of the native paths (extract_inputs and
         // extract_outputs of crucible_fallback.cpp): each input while there is
@@ -585,10 +571,9 @@ CrucibleDispatchResult crucible_dispatch_op_ex(CrucibleHandle handle, uint64_t s
         const uint16_t kept_outputs = ::fixy::min(num_outputs, static_cast<uint16_t>(kKeptRecords - kept_inputs));
         crucible::vessel::InputOverflow overflow{};
         if (num_inputs > kept_inputs) [[unlikely]] {
-            ::fixy::Option<crucible::vessel::InputOverflow> folded_inputs =
-                fold_ffi_input_overflow(metas_typed, kept_inputs, num_inputs);
-            if (folded_inputs.is_none()) return refused_dispatch_result();
-            overflow = std::move(folded_inputs).expect("the test above found the fold");
+            CRUCIBLE_LET_ELSE(folded_inputs, fold_ffi_input_overflow(metas_typed, kept_inputs, num_inputs),
+                              refused_dispatch_result());
+            overflow = folded_inputs;
         }
 
         // The trust ladder of crucible_dispatch_op (dispatch_records).  The
@@ -780,19 +765,19 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
     // The image of the trace of the active region, built in the body that
     // lends the region, so no link of the region outlives its lease.
     using Image = ::fixy::Option<::fixy::HeapArray<std::byte>>;
-    Image image = vigil
-                      ->with_active_region(vigil->mint_producer_context(),
-                                           [alloc = io.cap().alloc](crucible::RegionNode const& region) noexcept {
-                                               return trace_image_of(region, alloc);
-                                           })
-                      .match([](Image built) noexcept { return built; }, [] noexcept { return Image{}; });
-    if (image.is_none()) return 0;
+    CRUCIBLE_LET_ELSE(written,
+                      vigil
+                          ->with_active_region(vigil->mint_producer_context(),
+                                               [alloc = io.cap().alloc](crucible::RegionNode const& region) noexcept {
+                                                   return trace_image_of(region, alloc);
+                                               })
+                          .match([](Image built) noexcept { return built; }, [] noexcept { return Image{}; }),
+                      0);
 
     // The door writes a temporary file beside the target, syncs it, renames
     // it onto the target and syncs the directory (the durable replace of
     // fixy/os/Fs.h).  So a crash or a full disk leaves the old trace whole, and
     // each error of a step gives 0.
-    const ::fixy::HeapArray<std::byte> written = std::move(image).expect("the test above found the image");
     const ::fixy::View<std::byte const> file_image = written.view();
     const bool is_written = sanitized.match(
         [&io, file_image](const Sanitized& checked) noexcept {
@@ -884,14 +869,14 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
             if (te.is_mutable) flags = flags.with_mutable();
             if (te.torch_function) flags = flags.with_torch_function();
             rec.inference_mode = flags.bits();
-            // The record stores the first five scalars.  An absent array leaves
-            // the zeros of the record.
-            uint16_t stored = 0;
-            for (const int64_t value : te.scalar_args()) {
-                if (stored == 5) break;
-                rec.scalar_values.set(::fixy::Index<5>::check(stored).expect("the test above keeps the lane below 5"),
-                                      value);
-                ++stored;
+            // The record stores the first five scalars: each lane of the record
+            // takes the scalar at its position, when the entry holds one.  An
+            // absent array leaves the zeros of the record.
+            const ::fixy::View<const int64_t> scalars = te.scalar_args();
+            for (const ::fixy::Index<5> lane : ::fixy::IndexRange<5>{}) {
+                for (const auto value : scalars.get(lane.raw())) {
+                    rec.scalar_values.set(lane, *value);
+                }
             }
             cursor.put(crucible::encode_trace_op(rec));
         }
@@ -949,10 +934,8 @@ uint32_t crucible_active_num_ops(CrucibleHandle h, uint32_t* out) noexcept {
 // (as_array_typed).
 uint32_t crucible_active_region_slots(CrucibleHandle h, CrucibleSlot* out, uint32_t capacity,
                                       uint32_t* out_count) noexcept {
-    ::fixy::Option<crucible::vessel::TypedArray<CrucibleSlot>> checked_out =
-        crucible::vessel::as_array_typed(out, capacity);
-    if (checked_out.is_none()) return CRUCIBLE_HANDLE_REFUSED;
-    CrucibleSlot* const first = std::move(checked_out).expect("the test above found the out array").value();
+    CRUCIBLE_LET_ELSE(checked_out, crucible::vessel::as_array_typed(out, capacity), CRUCIBLE_HANDLE_REFUSED);
+    CrucibleSlot* const first = checked_out.value();
     return answer(h, out_count, [first, capacity](crucible::Vigil& vigil) noexcept -> uint32_t {
         return vigil
             .with_active_region(vigil.mint_producer_context(),
@@ -977,10 +960,8 @@ uint32_t crucible_active_region_slots(CrucibleHandle h, CrucibleSlot* out, uint3
 // nothing.
 uint32_t crucible_bound_scalars(CrucibleHandle h, CrucibleBoundScalar* out, uint32_t capacity,
                                 uint32_t* out_count) noexcept {
-    ::fixy::Option<crucible::vessel::TypedArray<CrucibleBoundScalar>> checked_out =
-        crucible::vessel::as_array_typed(out, capacity);
-    if (checked_out.is_none()) return CRUCIBLE_HANDLE_REFUSED;
-    CrucibleBoundScalar* const first = std::move(checked_out).expect("the test above found the out array").value();
+    CRUCIBLE_LET_ELSE(checked_out, crucible::vessel::as_array_typed(out, capacity), CRUCIBLE_HANDLE_REFUSED);
+    CrucibleBoundScalar* const first = checked_out.value();
     return answer(h, out_count, [first, capacity](crucible::Vigil& vigil) noexcept -> uint32_t {
         const crucible::VigilFgCtx fg = vigil.mint_producer_context();
         return vigil.with_bound_scalars(
