@@ -1,0 +1,55 @@
+// A quarantined unit.  Each order compare and each subtraction of two pointer
+// operands is pointer-pair: the six operators on two addresses (18 to 23), a
+// subtraction in a template body and an order compare whose pattern hides
+// the pointer type (26, 30), a closure (34), and the defaulted three-way
+// compare of a class with a pointer member, at the member (39).  The doors of
+// the base give no finding (45).  The opt-out region gives opted-out (50).
+#include <compare>
+#include <fixy/Pairs.h>
+#include <foundation/Quarantine.h>
+
+namespace planted {
+
+struct Pair {
+    int first{};
+    int second{};
+};
+
+long gap(Pair& pair) { return &pair.second - &pair.first; }
+bool before(Pair& pair) { return &pair.first < &pair.second; }
+bool not_after(Pair& pair) { return &pair.first <= &pair.second; }
+bool after(Pair& pair) { return &pair.second > &pair.first; }
+bool not_before(Pair& pair) { return &pair.second >= &pair.first; }
+bool three_way(Pair& pair) { return (&pair.first <=> &pair.second) < 0; }
+
+template <class T>
+long pattern_gap(T& first, T& second) { return &second - &first; }
+long use_pattern_gap(Pair& pair) { return pattern_gap(pair.first, pair.second); }
+
+template <class T>
+bool pattern_order(T left, T right) { return left < right; }
+bool use_pattern_order(Pair& pair) { return pattern_order(&pair.first, &pair.second); }
+
+long closure_gap(Pair& pair) {
+    auto const measure = [](int& first, int& second) { return &second - &first; };
+    return measure(pair.first, pair.second);
+}
+
+struct Holder {
+    int* slot = nullptr;
+    auto operator<=>(Holder const&) const = default;
+};
+bool holder_order(Holder const& left, Holder const& right) { return left < right; }
+
+long base_doors(Pair& pair) {
+    return ::fixy::count_between(pair.first, pair.second) + (::fixy::is_before(pair.first, pair.second) ? 1 : 0);
+}
+
+long probe(Pair& pair) {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test reads the layout of a pair")
+    long const offset = &pair.second - &pair.first;
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return offset;
+}
+
+}  // namespace planted

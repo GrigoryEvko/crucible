@@ -1,0 +1,19 @@
+#pragma once
+
+// A base header with two doors that read two addresses: the count of a run
+// from its two ends, and the order of two addresses.  An operation in the
+// base is a place of the base, so it gives no finding.
+
+namespace fixy {
+
+template <class T>
+constexpr long count_between(T const& first, T const& last) {
+    return &last - &first;
+}
+
+template <class T>
+constexpr bool is_before(T const& left, T const& right) {
+    return &left < &right;
+}
+
+}  // namespace fixy

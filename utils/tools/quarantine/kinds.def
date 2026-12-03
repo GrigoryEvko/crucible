@@ -143,6 +143,13 @@ CRUCIBLE_KIND(enum_cast, "enum-cast", quarantine, by_rule, place)
 // wraps gives a wrong size or a wrong index with no report.  The entity is
 // the door and the operator (the raw sizes of expression.cpp).
 CRUCIBLE_KIND(raw_size_arithmetic, "raw-size-arithmetic", quarantine, by_rule, place)
+// An order compare (<, <=, >, >= or <=>) or a subtraction of two operands of
+// a pointer type, in a quarantined file.  The order and the difference of
+// the addresses of two objects are not defined, and a sanitizer reports them
+// only on a path that a test runs.  An equality compare is defined, and it
+// is no finding.  The entity is the operator and the type of the left
+// operand (the pointer pairs of expression.cpp).
+CRUCIBLE_KIND(pointer_pair, "pointer-pair", quarantine, by_rule, place)
 
 // ── The rules with an error in each mode, the seals and the includes ────
 

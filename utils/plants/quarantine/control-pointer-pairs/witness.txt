@@ -1,0 +1,9 @@
+# A quarantined unit with no order compare and no subtraction of two pointer
+# operands compiles in the mode error with no error: an equality compare and
+# an inequality compare of two addresses, a compare and a difference of two
+# numbers, the doors of the base, and a subtraction of two addresses in an
+# unevaluated operand.  The plant plant-pointer-pairs refuses each order
+# compare and each subtraction of two pointer operands.
+
+compile clean src/uses.cpp mode=error
+exit clean pass

@@ -1167,6 +1167,12 @@ void report(bool can_add_dependencies) {
                      "and the door then gets a wrong size or index.  Compute it with %qs or %qs, or with a checked "
                      "form at the boundary of outside data",
                      entity.c_str(), "fixy::strict_add", "fixy::strict_mul");
+        } else if (is_error && !is_out && finding.kind == Kind::pointer_pair) {
+            error_at(finding.spelling,
+                     "quarantine: pointer-pair %s; the order and the difference of the addresses of two objects are "
+                     "not defined, and a sanitizer reports them only on a path that a test runs.  Count a run with "
+                     "the size of a %qs, find an element with %qs, or test an address with %qs or %qs",
+                     entity.c_str(), "fixy::View", "fixy::find", "fixy::is_window_of", "BumpArena::position_of");
         } else if (is_error && !is_out && is_include_kind(finding.kind)) {
             error_at(finding.spelling,
                      "quarantine: %s %s; the rule table does not let this file include the header, so include a "

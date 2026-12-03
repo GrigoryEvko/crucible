@@ -1,0 +1,36 @@
+// A quarantined unit with no order compare and no subtraction of two pointer
+// operands: an equality compare and an inequality compare of two addresses,
+// a compare and a difference of two numbers, the doors of the base, and an
+// order compare or a subtraction of two addresses in an unevaluated operand
+// (a sizeof, a noexcept and a decltype), also in a template body.
+#include <fixy/Pairs.h>
+
+namespace planted {
+
+struct Pair {
+    int first{};
+    int second{};
+};
+
+bool same(Pair& pair) { return &pair.first == &pair.second; }
+bool other(Pair& pair) { return &pair.first != &pair.second; }
+bool numbers(Pair& pair) { return pair.first < pair.second && pair.second - pair.first > 0; }
+
+long base_doors(Pair& pair) {
+    return ::fixy::count_between(pair.first, pair.second) + (::fixy::is_before(pair.first, pair.second) ? 1 : 0);
+}
+
+bool unevaluated(Pair& pair) { return sizeof(&pair.second - &pair.first) == sizeof(long); }
+
+bool declared(Pair& pair) {
+    decltype(&pair.second - &pair.first) const zero = 0;
+    return zero == 0 && noexcept(&pair.first < &pair.second);
+}
+
+template <class T>
+bool pattern_unevaluated(T& first, T& second) {
+    return sizeof(&second - &first) == sizeof(long) && noexcept(&first < &second);
+}
+bool use_pattern_unevaluated(Pair& pair) { return pattern_unevaluated(pair.first, pair.second); }
+
+}  // namespace planted

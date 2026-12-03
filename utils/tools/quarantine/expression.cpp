@@ -197,6 +197,28 @@
 //     location, so a route that a macro forms counts in the file that expands
 //     the macro.
 //
+// Pointer pairs (the rule quarantine)
+//     An order compare (<, <=, >, >= or <=>) or a subtraction whose two
+//     operands have a pointer type is the kind pointer-pair, in a quarantined
+//     file only.  The order and the difference of the addresses of two
+//     objects are not defined.  AddressSanitizer reports them only on a path
+//     that a test runs, and not for two objects of one block of an arena.  An
+//     equality compare is defined, so it is no finding.  The walk of the
+//     bodies, the walk of each instance of a template of a quarantined file
+//     and the walk of a folded initializer read each such node.  The walk of
+//     a defaulted operator of a quarantined class reads the compare of each
+//     member that the front end writes, at the place of the member.  An
+//     operation in an unevaluated operand computes no value, so it gives no
+//     finding.  The doors of the base are the size of a View, fixy::find,
+//     fixy::is_window_of, fixy::offset_of and BumpArena::position_of.  The
+//     entity is the operator and the type of the left operand.
+//     The limits: a pair inside a library template, such as std::less or
+//     std::distance of two pointers, is in an instance that the walk does
+//     not read.  An instance of a template of the base is a place of the
+//     base.  A constant that the front end folds and keeps as no tree, such
+//     as a template argument, the bound of an array or a case label, gives no
+//     finding.  A pair of two pointers to a function counts too.
+//
 // Casts into an enumeration (the rule quarantine)
 //     A cast of a number, a bool or a value of another enumeration into an
 //     enumeration with enumerators is the kind enum-cast, in a quarantined
@@ -340,6 +362,8 @@ struct BodyWalk {
     bool is_place_pinned = false;
     bool is_pattern = false;
     hash_set<tree>* visited = nullptr;
+    // The nodes of the unevaluated operands (the pointer pairs).
+    hash_set<tree> unevaluated;
     // The function whose body the walk reads, or null for an initializer.
     tree function = NULL_TREE;
     // The refined parameters of the function (the refined parameters).
@@ -1215,6 +1239,128 @@ void walk_initializers(tree node, Walk& walk, walk_tree_fn visit) {
     }
 }
 
+// ── The pointer pairs (the rule quarantine) ─────────────────────────────
+
+// The text of the operator of NODE when NODE is an order compare or a
+// subtraction whose two operands have a pointer type, or null.  A body that
+// is no template keeps a subtraction as POINTER_DIFF_EXPR, and a pattern as
+// MINUS_EXPR.  An operand of a type that depends on a parameter has no type
+// in a pattern, and the walk of the instance reads it.
+const char* pointer_pair_operator(tree node) {
+    const char* text = nullptr;
+    switch (TREE_CODE(node)) {
+        case POINTER_DIFF_EXPR:
+        case MINUS_EXPR:
+            text = "-";
+            break;
+        case LT_EXPR:
+            text = "<";
+            break;
+        case LE_EXPR:
+            text = "<=";
+            break;
+        case GT_EXPR:
+            text = ">";
+            break;
+        case GE_EXPR:
+            text = ">=";
+            break;
+        case SPACESHIP_EXPR:
+            text = "<=>";
+            break;
+        default:
+            return nullptr;
+    }
+    for (int index = 0; index < 2; ++index) {
+        tree operand = TREE_OPERAND(node, index);
+        tree type = operand != NULL_TREE ? TREE_TYPE(operand) : NULL_TREE;
+        if (type == NULL_TREE || TREE_CODE(type) != POINTER_TYPE) {
+            return nullptr;
+        }
+    }
+    return text;
+}
+
+// True when NODE holds an unevaluated operand: a sizeof, an alignof, a
+// noexcept, a decltype, a typeof, a requires-expression or a static_assert.
+// An operation there computes no value.
+bool is_unevaluated_root(tree node) {
+    switch (TREE_CODE(node)) {
+        case SIZEOF_EXPR:
+        case ALIGNOF_EXPR:
+        case NOEXCEPT_EXPR:
+        case DECLTYPE_TYPE:
+        case TYPEOF_TYPE:
+        case REQUIRES_EXPR:
+        case STATIC_ASSERT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+tree collect_unevaluated(tree* node_pointer, int*, void* data) {
+    static_cast<hash_set<tree>*>(data)->add(*node_pointer);
+    return NULL_TREE;
+}
+
+// An order compare or a subtraction of two pointer operands at LOCATION is
+// the kind pointer-pair.  record() counts it only in a quarantined file, so
+// the doors of the base give no finding.  UNEVALUATED holds the nodes of each
+// unevaluated operand that the walk met: a walk visits a node before its
+// operands, so the first visit of such an operand puts each of its nodes
+// there, and those nodes give no finding.  Complexity: linear in the nodes of
+// each unevaluated operand, one time for each walk.
+void check_pointer_pair(tree node, location_t location, hash_set<tree>& unevaluated) {
+    if (unevaluated.elements() != 0 && unevaluated.contains(node)) {
+        return;
+    }
+    if (is_unevaluated_root(node)) {
+        hash_set<tree> visited;
+        cp_walk_tree(&node, collect_unevaluated, &unevaluated, &visited);
+        return;
+    }
+    if (const char* operation = pointer_pair_operator(node)) {
+        record(Kind::pointer_pair, location,
+               std::string(operation) + " of " + type_text(TREE_TYPE(TREE_OPERAND(node, 0))));
+    }
+}
+
+// The walk of the body of a defaulted operator: the last place of the walk,
+// first the declaration of the operator, and the unevaluated nodes.
+struct DefaultedWalk {
+    location_t last = UNKNOWN_LOCATION;
+    hash_set<tree> unevaluated;
+};
+
+tree visit_defaulted_operator(tree* node_pointer, int*, void* data) {
+    tree node = *node_pointer;
+    DefaultedWalk& walk = *static_cast<DefaultedWalk*>(data);
+    if (EXPR_P(node) && EXPR_HAS_LOCATION(node)) {
+        walk.last = EXPR_LOCATION(node);
+    }
+    check_pointer_pair(node, walk.last, walk.unevaluated);
+    return NULL_TREE;
+}
+
+// The body of a defaulted operator of a class of a quarantined file, such as
+// a defaulted operator<=>.  The front end writes the compare of each member
+// with the place of the member, so a pointer member gives a pointer pair
+// there.  The walk of the bodies skips each defaulted function, and the walk
+// of an instance gives the same place.
+// Complexity: linear in the nodes of the body.
+void check_defaulted_operator(tree function) {
+    location_t location = DECL_SOURCE_LOCATION(function);
+    if (DECL_LANG_SPECIFIC(function) == nullptr || !DECL_DEFAULTED_FN(function) || !DECL_OVERLOADED_OPERATOR_P(function)
+        || DECL_SAVED_TREE(function) == NULL_TREE || !is_quarantined(location)) {
+        return;
+    }
+    hash_set<tree> visited;
+    DefaultedWalk walk;
+    walk.last = location;
+    cp_walk_tree(&DECL_SAVED_TREE(function), visit_defaulted_operator, &walk, &visited);
+}
+
 // ── The casts into an enumeration (the rule quarantine) ─────────────────
 
 // True when TYPE is an enumeration with at least one enumerator and no mark
@@ -1503,6 +1649,8 @@ struct EnumCastWalk {
     hash_set<tree>* visited = nullptr;
     // The places of the casts to a derived class.
     DowncastPlaces casts;
+    // The nodes of the unevaluated operands (the pointer pairs).
+    hash_set<tree> unevaluated;
 };
 
 tree visit_enum_cast(tree* node_pointer, int*, void* data) {
@@ -1515,6 +1663,7 @@ tree visit_enum_cast(tree* node_pointer, int*, void* data) {
         walk.last = EXPR_LOCATION(node);
     }
     check_downcast(node, walk.last, walk.casts);
+    check_pointer_pair(node, walk.last, walk.unevaluated);
     switch (TREE_CODE(node)) {
         case NOP_EXPR:
         case CONVERT_EXPR:
@@ -2817,6 +2966,7 @@ tree visit_body_node(tree* node_pointer, int* walk_subtrees, void* data) {
     if (!walk.is_place_pinned && EXPR_P(node) && EXPR_HAS_LOCATION(node)) {
         walk.last = EXPR_LOCATION(node);
     }
+    check_pointer_pair(node, walk.last, walk.unevaluated);
     if (EXPR_P(node) || TREE_CODE(node) == CONSTRUCTOR) {
         check_closure(TREE_TYPE(node));
     }
@@ -3002,6 +3152,7 @@ void on_pre_genericize(void* gcc_data, void*) {
     if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL) {
         return;
     }
+    check_defaulted_operator(function);
     if (is_in_instantiation(function)) {
         check_instantiation(function);
         check_instance_enum_casts(function);
