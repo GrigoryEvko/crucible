@@ -52,6 +52,12 @@ constexpr long kInterrupted = -static_cast<long>(std::to_underlying(os::Errno::e
 // The bytes of one read of read_all_into_.
 constexpr std::size_t kChunkBytes = 4096;
 
+// The error of a read whose text refused the bytes: efbig past the maximum of
+// the text, and enomem when the host gave no storage for its growth.
+[[nodiscard]] constexpr os::Errno errno_of_refusal_(core::GrowRefusal refusal) noexcept {
+    return refusal == core::GrowRefusal::full ? os::Errno::efbig : os::Errno::enomem;
+}
+
 }  // namespace
 
 UnitResult sync_data_(int descriptor) noexcept {
@@ -454,8 +460,9 @@ core::Result<std::size_t, os::Errno> read_all_into_(int descriptor, core::Alloc 
             .match(
                 [&](std::size_t count) {
                     is_at_end = count < kChunkBytes;
-                    if (text.append(allocation, core::mint_foreign_text(chunk, count).characters()).is_err()) {
-                        failure = os::Errno::efbig;
+                    auto const put = text.try_append(allocation, core::mint_foreign_text(chunk, count).characters());
+                    if (put.is_err()) {
+                        failure = errno_of_refusal_(put.err().value_or(core::GrowRefusal::full));
                         has_failed = true;
                         return;
                     }

@@ -402,7 +402,8 @@ has_entry_beneath_(int directory, ::foundation::core::CText path) noexcept;
 
 // Reads each byte of descriptor from its offset to the end of the file, and
 // puts the bytes after the characters of text.  It gives the count of the
-// bytes, or efbig when they do not fit below the maximum of text.
+// bytes, efbig when they do not fit below the maximum of text, or enomem when
+// the host gives no storage for a growth of text (GrowText::try_append).
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
 read_all_into_(int descriptor, ::foundation::core::Alloc allocation, ::foundation::core::GrowText& text) noexcept;
 
@@ -1944,10 +1945,13 @@ private:
 using read_only = ::fixy::atom::fs::mode<open_mode::ReadOnly>;
 
 // Reads the whole file at path under dir, and puts its bytes after the
-// characters of text.  It gives the count of the bytes, or efbig when they
-// do not fit below the maximum of text.  The allocation capability shows
-// the growth of text at the call.  A failed read leaves the bytes that it
-// put before the failure in text.  Complexity: linear in the size of the
+// characters of text.  It gives the count of the bytes, efbig when they do
+// not fit below the maximum of text, or enomem when the host gives no storage
+// for a growth of text.  The file comes from outside the program, so a size
+// that the host cannot hold is an error of the read, and never the end of the
+// process.  The allocation capability shows the growth of text at the call.
+// A failed read leaves the bytes that it put before the failure in text, and
+// a caller treats them as no file.  Complexity: linear in the size of the
 // file.
 template <class Marker, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::lookup>

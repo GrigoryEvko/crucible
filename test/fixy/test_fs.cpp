@@ -11,6 +11,7 @@
 #include <foundation/core/Array.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/Process.h>
 
 #include "../scratch_dir.h"
 
@@ -698,6 +699,67 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     return 0;
 }
 
+// The bytes of the file that read_past_the_room_gives_enomem reads, and the
+// room of the address space of its child: the text of the read grows past the
+// room long before the end of the file.
+constexpr std::int64_t kLargeFileBytes = std::int64_t{64} << 20;
+constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
+
+// A whole read of a file that the host cannot hold gives enomem, and the
+// process goes on.  The file has kLargeFileBytes zero bytes, and holds no
+// block of the disk: set_file_size gives the size with no write.  The read
+// runs in a child under an address-space limit of kReadRoomBytes more than its
+// size (limit_address_space of fixy/os/Process.h), so the growth of the text
+// fails long before the end of the file, with no touch of the memory of the
+// host.  The child exits with the code 0 when the read gives enomem.  The text
+// has no maximum of its own, as a reader of a file with no stated size has.
+[[nodiscard]] int read_past_the_room_gives_enomem(fs::TemporaryDirectory const& scratch) {
+    namespace core = foundation::core;
+    namespace fp = fixy::process;
+    IoBlockCtx ctx{eff::testing::test()};
+    fixy::TestRunnerCtx const test{eff::testing::test()};
+    eff::Alloc const alloc = eff::testing::test().alloc;
+
+    auto opened_root = fs::open_directory(ctx, sanitized(scratch.path().view()));
+    if (opened_root.is_err()) {
+        fixy::report(fixy::Sink::Err, "open_directory on the scratch directory failed (errno {})\n",
+                     errno_of(opened_root));
+        return 1;
+    }
+    fs::DirectoryHandle const root_handle = std::move(opened_root).expect("the scratch directory opened");
+    fs::DirectoryRef<fs::directory_rights> const root = root_handle.ref();
+    {
+        Opened<fs::FileOf<WriteCreate>> large = opened_of(fs::mint_file_at<WriteCreate>(ctx, root, "large"));
+        if (large.error_number != 0
+            || fs::set_file_size(ctx, large.file.ref(), fs::FileOffset{kLargeFileBytes}).is_err()) {
+            fixy::report(fixy::Sink::Err, "the file of {} bytes was not made (errno {})\n", kLargeFileBytes,
+                         large.error_number);
+            return 1;
+        }
+    }
+
+    auto const read_in_room = [&ctx, &test, alloc, root](fp::ForkedChild const& forked) noexcept {
+        if (fp::limit_address_space(test, forked, core::ByteCount{kReadRoomBytes}).is_err()) {
+            fp::exit_now(test, 2);
+        }
+        core::GrowText text = core::mint_grow_text(fixy::max_of<std::size_t>);
+        auto const read = fs::read_whole_at(ctx, alloc, root, "large", text);
+        fp::exit_now(test, read.err().value_or(foundation::os::Errno{}) == foundation::os::Errno::enomem ? 0 : 1);
+    };
+    fp::Child child = fp::spawn_child(test, read_in_room).expect("the test starts a child");
+    fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+    if (!report.is_exit_with(0)) {
+        fixy::report(fixy::Sink::Err, "a read past the room of the address space did not give ENOMEM:\n{}\n",
+                     report.output());
+        return 1;
+    }
+    if (fs::unlink_at(ctx, root, "large").is_err()) {
+        fixy::report(fixy::Sink::Err, "unlink_at did not remove the large file\n");
+        return 1;
+    }
+    return 0;
+}
+
 // The entry check of a full path reads the path with no directory handle.
 // It sees an entry that exists, sees no entry for a name that no directory
 // holds, and gives the error of the kernel for a path that does not resolve.
@@ -739,6 +801,7 @@ int main() {
     if (const int rc = open_beneath_ends_at_the_bound_of_its_tries(); rc != 0) return rc;
     if (const int rc = restarted_call_ends_at_the_first_other_word(); rc != 0) return rc;
     if (const int rc = calls_under_a_directory(scratch); rc != 0) return rc;
+    if (const int rc = read_past_the_room_gives_enomem(scratch); rc != 0) return rc;
     if (const int rc = open_under_a_directory_refuses_a_symbolic_link(); rc != 0) return rc;
     if (const int rc = has_entry_reads_a_full_path(); rc != 0) return rc;
     return 0;
