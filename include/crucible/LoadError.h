@@ -75,6 +75,11 @@ enum class LoadError : std::uint8_t {
     // The build of a region gives each input an op that runs before its op, or
     // no op.
     producer_out_of_order,
+    // The host gives no storage for a size that an image or a file names, such
+    // as the bytes of a file of the store or the pool of a memory plan.  The
+    // fallible doors of foundation/alloc/Layout.h give the refusal, and the
+    // process goes on.
+    storage_refused,
 };
 
 // The text of a reason, for a report to a person.  Each reason has its own
@@ -126,6 +131,8 @@ enum class LoadError : std::uint8_t {
             return ::fixy::TextView{"a slot of the memory plan has an id that is not its position in the slots"};
         case LoadError::producer_out_of_order:
             return ::fixy::TextView{"an op names the producer of an input at or after its own position"};
+        case LoadError::storage_refused:
+            return ::fixy::TextView{"the host gives no storage for a size that the image or the file names"};
         default:
             ::fixy::unreachable();
     }

@@ -164,6 +164,21 @@ public:
     // corrupt, so the open reads at most this many bytes of it.
     static constexpr std::size_t MAX_HEAD_BYTES = 32;
 
+    // The largest log of the commits that the open reads: 256 MiB.  A line of
+    // the log is at most about 60 bytes, so the log holds more than four
+    // million commits.  A longer log, a read error, and a host with no memory
+    // for the log each refuse the open with OpenError::log_unreadable, so the
+    // store never opens on a part of its log.
+    static constexpr std::size_t MAX_LOG_BYTES = std::size_t{256} << 20;
+
+    // The largest index of the batches of one session that a load of its
+    // events reads: 256 MiB.  A line of the index is at most about 90 bytes,
+    // so the index holds about three million batches.  A longer index, a read
+    // error, and a host with no memory for the index each refuse the load
+    // with IndexRead::refused and no event, so the load never gives the
+    // events of a part of the index.
+    static constexpr std::size_t MAX_INDEX_BYTES = std::size_t{256} << 20;
+
     using ContentAddressedRegionPayload = cipher::ContentAddressedPayload<RegionNode, DagArena>;
     using LoadedContentAddressedRegionPayload = cipher::LoadedContentAddressedPayload<RegionNode, DagArena>;
     using SessionEvent = ::fixy::session::SessionEvent;
@@ -212,6 +227,9 @@ public:
         no_permission,
         // The make or the open of a part fails for another reason.
         open_failed,
+        // The log of the commits does not read whole: a read error, no
+        // memory of the host for it, or more than MAX_LOG_BYTES.
+        log_unreadable,
     };
 
     // The text of a reason, for a report to a person.
@@ -520,9 +538,18 @@ public:
     // its LoadError.  A second index line of a batch that the load holds is
     // no skip, because a writer that stores a batch again appends its line
     // again.  A batch whose steps overlap the events of the load is a skip.
+    // An index that does not read whole (a read error, no memory of the host
+    // for it, or more than MAX_INDEX_BYTES) gives IndexRead::refused and no
+    // event.  A session with no index gives IndexRead::whole and no event.
+    enum class IndexRead : std::uint8_t {
+        whole,
+        refused,
+    };
+
     struct SessionEventLoad {
         ::fixy::SegmentList<SessionEvent> events{};
         std::size_t skipped_batches = 0;
+        IndexRead index_read = IndexRead::whole;
     };
 
     // The events of one session from the step from_step on, in step order.
@@ -701,14 +728,19 @@ private:
 
     // The log is a file, so it is data from outside the process, and this
     // load is its one check.  Malformed lines are skipped rather than fatal.
-    // A corrupt or truncated log leaves the in-memory state as a proper
-    // prefix of what was on disk instead of killing the process.  A line
-    // whose step is above MAX_COMMIT_STEP, whose order is above
-    // MAX_COMMIT_ORDER, or whose hash is zero, is corrupt.  The steps and the
-    // places of the commits only grow, so a line whose step goes back, or
-    // whose place does not grow, is a corrupt line too.  The load reports each line that it skips
-    // on the standard error, with the number of the line and the reason.
-    void load_log(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation);
+    // A log whose last line has no newline (a torn line: the read gave each
+    // byte, and the file ends in a part of a line) leaves the in-memory state
+    // as the lines before it.  A line whose step is above MAX_COMMIT_STEP,
+    // whose order is above MAX_COMMIT_ORDER, or whose hash is zero, is
+    // corrupt.  The steps and the places of the commits only grow, so a line
+    // whose step goes back, or whose place does not grow, is a corrupt line
+    // too.  The load reports each line that it skips on the standard error,
+    // with the number of the line and the reason.  A missing log is the empty
+    // log of a new store.  A read that does not give each byte of the log (a
+    // read error, no memory of the host, or more than MAX_LOG_BYTES) gives
+    // OpenError::log_unreadable, so the open never takes a part of the log.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenError> load_log(FileCtx const& file_ctx,
+                                                                   ::foundation::effects::Alloc allocation);
 };
 
 // The result of Cipher::open: an open store, or the reason that the open

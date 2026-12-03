@@ -764,6 +764,110 @@ static void test_failed_index_append_cuts_back(::fixy::TextView root) {
     CRUCIBLE_TEST_ASSERT(kTest, step_at(loaded, 0) == 10 && step_at(loaded, 4) == 14);
 }
 
+// The size of a file of a store that the child of a refused read cannot
+// hold, and the room of the address space of that child.  The file holds no
+// block of the disk.
+constexpr std::int64_t kRoomlessFileBytes = std::int64_t{64} << 20;
+constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
+
+// Sets the size of the file at path under the root of cipher to
+// kRoomlessFileBytes with no write: the bytes past the old end read zero, and
+// the file holds no new block of the disk.
+static void grow_store_file(crucible::Cipher const& cipher, ::fixy::CText path) {
+    using WriteCreate = ::fixy::atom::fs::mode<::fixy::fs::open_mode::WriteCreate>;
+    const ::fixy::fs::DirectoryHandle root = root_directory_of(cipher);
+    const ::fixy::fs::FileOf<WriteCreate> file = ::fixy::fs::mint_file_at<WriteCreate>(store_ctx(), root.ref(), path)
+                                                     .expect("the test opens the file of the store to size it")
+                                                     .consume();
+    CRUCIBLE_TEST_ASSERT(
+        kTest, ::fixy::fs::set_file_size(store_ctx(), file.ref(), ::fixy::fs::FileOffset{kRoomlessFileBytes}).is_ok());
+}
+
+// Runs body in a child under an address-space limit of kReadRoomBytes more
+// than its size, and ends the test when the child does not exit with the code
+// 0.  So the read of a file of kRoomlessFileBytes fails in the child with no
+// touch of the memory of the host.  A failed assert of the body ends the
+// child, and the test writes its output.
+template <class Body>
+static void require_in_read_room(Body body) {
+    namespace fp = ::fixy::process;
+    const auto limited = [&body](fp::ForkedChild const& forked) noexcept {
+        CRUCIBLE_TEST_ASSERT(
+            kTest, fp::limit_address_space(kTest, forked, ::foundation::core::ByteCount{kReadRoomBytes}).is_ok());
+        body();
+    };
+    fp::Child child = fp::spawn_child(kTest, limited).expect("the test starts a child");
+    const fp::ChildReport report = fp::wait(std::move(child)).expect("the test waits for its child");
+    if (!report.is_exit_with(0)) {
+        ::fixy::report(::fixy::Sink::Err, "the child of a refused read wrote:\n{}\n", report.output());
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && "the child of a refused read lives and passes");
+}
+
+// A log of the commits that the host cannot hold refuses the open with
+// log_unreadable: the open never takes a part of the log, and the process
+// goes on.  The log of the case has kRoomlessFileBytes bytes, and the open
+// runs in a child with a room of kReadRoomBytes.  The old open read the log
+// with no bound, and a host with no room for it ended the process.
+static void test_log_past_the_room_refuses_the_open(::fixy::TextView root) {
+    {
+        const crucible::Cipher made = open_cipher_under(root, ::fixy::TextView{"roomless_log"});
+        grow_store_file(made, ::fixy::CText{"log"});
+    }
+    ::foundation::os::PathText<crucible::Cipher::MAX_ROOT_PATH_BYTES> path{};
+    path.append(root).expect("the root of the test fits its path");
+    path.append(::fixy::TextView{"/roomless_log"}).expect("the root of the test fits its path");
+    require_in_read_room([&path] noexcept {
+        const auto opened = crucible::Cipher::open(
+            store_ctx(), g_test.alloc, ::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()));
+        CRUCIBLE_TEST_ASSERT(kTest, opened.is_err_and([](crucible::Cipher::OpenError reason) noexcept {
+            return reason == crucible::Cipher::OpenError::log_unreadable;
+        }));
+    });
+}
+
+// An index of a session that the host cannot hold refuses the load with
+// IndexRead::refused and no event, so the load never gives the events of a
+// part of the index as the whole session.  The old load read the index with
+// no bound, and a host with no room for it ended the process.
+static void test_index_past_the_room_refuses_the_load(::fixy::TextView root) {
+    auto cipher = open_cipher_under(root, ::fixy::TextView{"roomless_index"});
+    auto ov = cipher.mint_open_view(store_ctx());
+    const auto batch = session_batch(10, 5);
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.persist_session_events(store_ctx(), ov, g_test.alloc, batch.view()).is_ok());
+    const ::fixy::session::SessionTagId session = batch.view().get(0).expect("the batch holds five events")->session();
+    ::foundation::os::PathText<64> index = session_events_path(session);
+    index.append(::fixy::TextView{"index"}).expect("the index path fits its text");
+    grow_store_file(cipher, index.c_text());
+    require_in_read_room([&cipher, &ov, session] noexcept {
+        const auto loaded = cipher.load_session_events(store_ctx(), ov, g_test.alloc, session);
+        CRUCIBLE_TEST_ASSERT(kTest, loaded.index_read == crucible::Cipher::IndexRead::refused);
+        CRUCIBLE_TEST_ASSERT(kTest, loaded.events.size() == 0 && loaded.skipped_batches == 0);
+    });
+}
+
+// An object whose size the host cannot hold refuses the load with
+// storage_refused, and the process goes on.  The size is below
+// MAX_OBJECT_BYTES, so only the room of the child refuses it.  The old read
+// took the storage of the object from the door that does not fail, and a host
+// with no room for it ended the process.
+static void test_object_past_the_room_refuses_the_load(::fixy::TextView root) {
+    const crucible::Cipher cipher = open_cipher_under(root, ::fixy::TextView{"roomless_object"});
+    const auto ov = cipher.mint_open_view(store_ctx());
+    const crucible::ContentHash hash{0x5A170B1EC7AB5E00ULL};
+    ::foundation::os::PathText<crucible::Cipher::MAX_ROOT_PATH_BYTES> path{};
+    path.append(root).expect("the root of the test fits its path");
+    path.append(::fixy::TextView{"/roomless_object"}).expect("the root of the test fits its path");
+    write_object_file(path.c_text().view(), hash, ::fixy::View<const std::byte>{});
+    const ::foundation::os::PathText<64> object = beside_object_path(hash, ::fixy::TextView{""});
+    grow_store_file(cipher, object.c_text());
+    require_in_read_room([&cipher, &ov, hash] noexcept {
+        ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
+        const auto loaded = cipher.load_content_addressed(store_ctx(), ov, g_test.alloc, hash, arena);
+        CRUCIBLE_TEST_ASSERT(kTest, reason_of(loaded) == crucible::LoadError::storage_refused);
+    });
+}
+
 int main() {
     // The end of the owner removes the root of the test with each store below
     // it.
@@ -1269,6 +1373,9 @@ int main() {
         test_batch_after_a_torn_index_line(root_of(anchor));
         test_failed_index_append_cuts_back(root_of(anchor));
         test_keep_rename_faults_of_a_new_object(root_of(anchor));
+        test_log_past_the_room_refuses_the_open(root_of(anchor));
+        test_index_past_the_room_refuses_the_load(root_of(anchor));
+        test_object_past_the_room_refuses_the_load(root_of(anchor));
     }
 
     ::fixy::check::pass(kTest, "test_cipher: all tests passed\n");

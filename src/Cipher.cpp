@@ -439,8 +439,11 @@ read_batch_at_(Ctx const& ctx, ::foundation::effects::Alloc allocation, ::fixy::
     if (size <= 0 || static_cast<std::uint64_t>(size) > maximum) {
         return ::fixy::err(LoadError::file_size);
     }
-    ::fixy::HeapArray<std::byte> bytes =
-        ::fixy::mint_heap_array(allocation, static_cast<std::size_t>(size), std::byte{0});
+    // The size comes from the file, so a host with no storage for it refuses
+    // the read with storage_refused, and the process goes on.
+    const ::fixy::ElementCount byte_count{static_cast<std::size_t>(size)};
+    CRUCIBLE_TRY(bytes, ::fixy::try_mint_heap_array_zeroed<std::byte>(allocation, byte_count)
+                            .map_err([](::fixy::AllocError) noexcept { return LoadError::storage_refused; }));
     auto [count_read, filled] = ::fixy::with_mut(std::move(bytes), [&ctx, &file](auto run) noexcept {
         return ::fixy::fs::read_full(ctx, file.ref(), std::move(run)).value_or(0);
     });
@@ -920,23 +923,33 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
                                                       ::fixy::session::SessionTagId session,
                                                       ::fixy::session::StepId from_step) const {
     SessionEventLoad loaded{};
+    // A session with no directory or no index holds no event, and the index
+    // reads whole.  Each other error of the open or of the read refuses the
+    // load: the bytes that a failed read gave are a part of the index, and a
+    // load of a part gives the events of some batches as the whole session.
+    // A torn last line is no error of the read: the read gives each byte, and
+    // the parse stops at the line.
+    const auto is_missing = [](::foundation::os::Errno error) noexcept {
+        return error == ::foundation::os::Errno::enoent;
+    };
     const EntryPath session_directory = session_entry_(session);
-    CRUCIBLE_LET_ELSE(session_dir,
-                      with_file_ctx_(file_ctx,
-                                     [&](auto const& ctx) {
-                                         return ::fixy::fs::open_directory_at(ctx, root_directory_.ref(),
-                                                                              session_directory.c_text());
-                                     }),
-                      loaded);
+    auto opened = with_file_ctx_(file_ctx, [&](auto const& ctx) {
+        return ::fixy::fs::open_directory_at(ctx, root_directory_.ref(), session_directory.c_text());
+    });
+    if (opened.is_err()) {
+        if (!opened.err().is_some_and(is_missing)) loaded.index_read = IndexRead::refused;
+        return loaded;
+    }
+    auto session_dir = std::move(opened).expect("an open with no error gives the directory");
 
-    // The index has no bound of its own, so the text takes the largest
-    // count of a view.  A failed read leaves the bytes that it read in the
-    // text, and the parse reads them: a torn last line has no newline, and
-    // the loop stops at it.
-    ::fixy::GrowText index_text = ::fixy::mint_grow_text(::fixy::max_of<std::size_t>);
-    static_cast<void>(with_file_ctx_(file_ctx, [&](auto const& ctx) {
-        return ::fixy::fs::read_whole_at(ctx, allocation, session_dir.ref(), "index", index_text).is_ok();
-    }));
+    ::fixy::GrowText index_text = ::fixy::mint_grow_text(MAX_INDEX_BYTES);
+    const ::fixy::Result<std::size_t, ::foundation::os::Errno> read = with_file_ctx_(file_ctx, [&](auto const& ctx) {
+        return ::fixy::fs::read_whole_at(ctx, allocation, session_dir.ref(), "index", index_text);
+    });
+    if (read.is_err()) {
+        if (!read.err().is_some_and(is_missing)) loaded.index_read = IndexRead::refused;
+        return loaded;
+    }
     const ::fixy::HeapText index = ::fixy::freeze(std::move(index_text));
 
     uint64_t highest_loaded = from_step.raw();
@@ -1273,6 +1286,9 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
             return ::fixy::TextView{"the process may not make or open a part of the root"};
         case OpenError::open_failed:
             return ::fixy::TextView{"the make or the open of a part of the root fails"};
+        case OpenError::log_unreadable:
+            return ::fixy::TextView{"the log of the commits does not read whole: a read error, no memory for it, or "
+                                    "more than MAX_LOG_BYTES"};
         default:
             ::fixy::unreachable();
     }
@@ -1326,7 +1342,7 @@ Cipher::open_root_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocat
     static_cast<void>(with_file_ctx_(
         file_ctx, [&](auto ctx) { return open_durable_directory_at_(ctx, root_directory_, "objects").is_open(); }));
 
-    load_log(file_ctx, allocation);
+    CRUCIBLE_TRY(_, load_log(file_ctx, allocation));
 
     // The log is the record of the commits, so its last commit is the
     // head.  HEAD can lag the log after a failed HEAD write, and it is read
@@ -1345,15 +1361,22 @@ Cipher::open_root_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocat
     return ::fixy::Unit{};
 }
 
-void Cipher::load_log(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation) {
-    // The log has no bound of its own, so the text takes the largest count
-    // of a view.  A failed read leaves the bytes that it read in the text,
-    // and the parse reads them: a torn last line has no newline, and the
-    // loop stops at it.
-    ::fixy::GrowText text = ::fixy::mint_grow_text(::fixy::max_of<std::size_t>);
-    static_cast<void>(with_file_ctx_(file_ctx, [&](auto ctx) {
-        return ::fixy::fs::read_whole_at(ctx, allocation, root_directory_.ref(), "log", text).is_ok();
-    }));
+::fixy::Result<::fixy::Unit, Cipher::OpenError> Cipher::load_log(FileCtx const& file_ctx,
+                                                                 ::foundation::effects::Alloc allocation) {
+    // The text holds at most MAX_LOG_BYTES.  A missing log is the empty log
+    // of a new store.  Each other error of the read refuses the open: the
+    // bytes that a failed read gave are a part of the log, and an open on a
+    // part of the log takes an older head.  A torn last line is no error of
+    // the read: the read gives each byte, and the parse stops at the line.
+    ::fixy::GrowText text = ::fixy::mint_grow_text(MAX_LOG_BYTES);
+    const ::fixy::Result<std::size_t, ::foundation::os::Errno> read = with_file_ctx_(file_ctx, [&](auto ctx) {
+        return ::fixy::fs::read_whole_at(ctx, allocation, root_directory_.ref(), "log", text);
+    });
+    const bool is_missing = read.err().is_some_and(
+        [](::foundation::os::Errno error) noexcept { return error == ::foundation::os::Errno::enoent; });
+    if (read.is_err() && !is_missing) {
+        return ::fixy::err(OpenError::log_unreadable);
+    }
     const ::fixy::HeapText log_text = ::fixy::freeze(std::move(text));
     // Appends the commit of one line that parsed, or gives the reason that
     // the load skips the line.
@@ -1420,6 +1443,7 @@ void Cipher::load_log(FileCtx const& file_ctx, ::foundation::effects::Alloc allo
                 },
                 [&] noexcept { report_line(LogLineSkip::malformed); });
     }
+    return ::fixy::Unit{};
 }
 
 }  // namespace crucible

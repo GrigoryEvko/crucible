@@ -38,25 +38,38 @@ using crucible::Cipher;
 using crucible::ContentHash;
 namespace eff = ::foundation::effects;
 
-// The text of the root copies the characters of the directory.
-[[nodiscard]] static Cipher open_cipher(::fixy::TextView dir) {
+// The open of the store at the path dir: the store, or the reason that the
+// open refuses it.  The text of the root copies the characters of the
+// directory.
+[[nodiscard]] static crucible::CipherOpenResult open_result_of(::fixy::TextView dir) {
     ::foundation::core::GrowText root = ::foundation::core::mint_grow_text(Cipher::MAX_ROOT_PATH_BYTES);
     for (const char character : dir) {
         root.append(store_ctx().cap().alloc, character).expect("the text holds each character of the directory");
     }
     ::foundation::core::HeapText const root_path = ::foundation::core::freeze(std::move(root));
     return Cipher::open(store_ctx(), store_ctx().cap().alloc,
-                        ::fixy::mint_tagged<::fixy::tags::source::External>(root_path.view()))
-        .expect("the test opens its store");
+                        ::fixy::mint_tagged<::fixy::tags::source::External>(root_path.view()));
+}
+
+// The store at the path dir.  An open that refuses the store ends the test.
+[[nodiscard]] static Cipher open_cipher(::fixy::TextView dir) {
+    return open_result_of(dir).expect("the test opens its store");
+}
+
+// The path of the store name under the scratch directory of the test.
+[[nodiscard]] static ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES>
+store_path_of(::fixy::fs::TemporaryDirectory const& scratch, ::fixy::TextView name) {
+    ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path{};
+    path.append(scratch.path().view()).expect("the scratch directory fits the path of the store");
+    path.append('/').expect("the path of the store holds its slash");
+    path.append(name).expect("the name fits the path of the store");
+    return path;
 }
 
 // The store at the path name under the scratch directory of the test.  The
 // open makes the directory of the store when it is missing.
 [[nodiscard]] static Cipher open_store(::fixy::fs::TemporaryDirectory const& scratch, ::fixy::TextView name) {
-    ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path{};
-    path.append(scratch.path().view()).expect("the scratch directory fits the path of the store");
-    path.append('/').expect("the path of the store holds its slash");
-    path.append(name).expect("the name fits the path of the store");
+    const ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path = store_path_of(scratch, name);
     return open_cipher(path.c_text().view());
 }
 
@@ -803,35 +816,50 @@ static void test_pre_clause_orthogonal(::fixy::fs::TemporaryDirectory const& scr
 }
 
 // A store opened at a path makes a directory there.  A directory at the
-// path of the log makes its append fail, and a directory at the path of
-// HEAD makes the rename of the new HEAD fail, also for the root user.  Each
-// writer of HEAD writes a temporary file of its own name, so no directory
-// at a temporary name blocks the write.
+// path of HEAD makes the rename of the new HEAD fail, also for the root user.
+// Each writer of HEAD writes a temporary file of its own name, so no
+// directory at a temporary name blocks the write.
 
 // The log append is the commit.  When it fails, the commit reports the
-// failure and the head does not move, in memory and in HEAD.
+// failure and the head does not move, in memory and in HEAD.  The write
+// fault of the test fails the append with no byte, as a full disk does.
 static void test_failed_log_append_moves_no_head(::fixy::fs::TemporaryDirectory const& scratch) {
-    CRUCIBLE_TEST_ASSERT(kTest, open_store(scratch, "log_blocked/log").is_open());
-
     constexpr ContentHash kHash{0xA11CE5EEDULL};
     constexpr std::uint64_t kStep = 3u;
     {
-        auto cipher = open_store(scratch, "log_blocked");
+        auto cipher = open_store(scratch, "log_no_space");
         auto view = cipher.mint_open_view(store_ctx());
-        CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, kHash, kStep))
-                                        == Cipher::CommitError::log_append);
+        {
+            const ::fixy::fs::WriteFaultScope fault = ::fixy::fs::WriteFaultScope::arm(
+                kTest, ::foundation::core::ByteCount{0}, ::fixy::fs::WriteFailure::no_space);
+            CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, kHash, kStep))
+                                            == Cipher::CommitError::log_append);
+        }
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{});
         CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, kStep) == ContentHash{});
     }
 
     // The log holds no commit, so the open reads HEAD.  The failed commit
     // wrote no HEAD, so the reopen has no head.
-    auto reopened = open_store(scratch, "log_blocked");
+    auto reopened = open_store(scratch, "log_no_space");
     auto view = reopened.mint_open_view(store_ctx());
     CRUCIBLE_TEST_ASSERT(kTest, reopened.head() == ContentHash{});
     CRUCIBLE_TEST_ASSERT(kTest, reopened.hash_at_step(view, kStep) == ContentHash{});
 
     ::fixy::check::pass(kTest, "  failed_log_append_moves_no_head:        PASSED\n");
+}
+
+// A directory at the path of the log is a damaged store.  The read of the log
+// fails, so the open refuses the store with log_unreadable, and it does not
+// take an empty log and an older head from HEAD.
+static void test_log_that_does_not_read_refuses_the_open(::fixy::fs::TemporaryDirectory const& scratch) {
+    CRUCIBLE_TEST_ASSERT(kTest, open_store(scratch, "log_directory/log").is_open());
+    const ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path = store_path_of(scratch, "log_directory");
+    CRUCIBLE_TEST_ASSERT(kTest, open_result_of(path.c_text().view()).is_err_and([](Cipher::OpenError reason) noexcept {
+        return reason == Cipher::OpenError::log_unreadable;
+    }));
+
+    ::fixy::check::pass(kTest, "  log_that_does_not_read_refuses_the_open: PASSED\n");
 }
 
 // A commit whose log append fails after a part of its line cuts the log back
@@ -983,6 +1011,7 @@ int main() {
     test_canonical_row_acceptance(scratch);
     test_pre_clause_orthogonal(scratch);
     test_failed_log_append_moves_no_head(scratch);
+    test_log_that_does_not_read_refuses_the_open(scratch);
     test_failed_log_append_cuts_back(scratch);
     test_failed_head_write_keeps_the_old_head(scratch);
     test_failed_head_write_keeps_the_logged_commit(scratch);
