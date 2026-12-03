@@ -226,6 +226,15 @@
 # trusts the annotation only in a base file, and the headers of the repository
 # are outside the root of the plant.  The kind reads the annotation through the
 # family linear, which each build of the tree turns on with must-consume=on.
+#
+# In the unit appends a door of a container builds an element through a pointer
+# that a call gives back, and the element holds a borrow of a local, so a use of
+# the container after the end of the local is stale: an append in an inner scope
+# (42), an append through a static helper (53), a copy of the list, which reads
+# the list (64) and gives the copy the borrow (65), a list of a class that holds a
+# View (76), a SmallList of a class with a pointer (86), build_at of a FixedArray
+# (97), and an assignment of the source of an append (106).  The pointer member is
+# a quarantine line.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -803,3 +812,24 @@ finding empties view-escape stale-borrow src/empties.cpp:36:5 | borrow of items 
 finding empties view-escape stale-borrow src/empties.cpp:49:12 | borrow of items in shelf after the end of the scope of items
 error empties src/empties.cpp:36 | this use reads a borrow of items in views after the end of the scope of items
 error empties src/empties.cpp:49 | this use reads a borrow of items in shelf after the end of the scope of items
+
+compile appends src/appends.cpp
+flag appends -freflection
+exit appends fail
+finding appends quarantine raw-pointer-object src/appends.cpp:27:16 | at
+finding appends view-escape stale-borrow src/appends.cpp:42:12 | borrow of items in views after the end of the scope of items
+finding appends view-escape stale-borrow src/appends.cpp:53:12 | borrow of items in views after the end of the scope of items
+finding appends view-escape stale-borrow src/appends.cpp:64:24 | borrow of items in views after the end of the scope of items
+finding appends view-escape stale-borrow src/appends.cpp:65:12 | borrow of items in copy after the end of the scope of items
+finding appends view-escape stale-borrow src/appends.cpp:76:12 | borrow of items in holders after the end of the scope of items
+finding appends view-escape stale-borrow src/appends.cpp:86:12 | borrow of local in cursors after the end of the scope of local
+finding appends view-escape stale-borrow src/appends.cpp:97:12 | borrow of items in views after the end of the scope of items
+finding appends view-escape stale-borrow src/appends.cpp:106:12 | borrow of items in views after an assignment of items
+error appends src/appends.cpp:42 | this use reads a borrow of items in views after the end of the scope of items
+error appends src/appends.cpp:53 | this use reads a borrow of items in views after the end of the scope of items
+error appends src/appends.cpp:64 | this use reads a borrow of items in views after the end of the scope of items
+error appends src/appends.cpp:65 | this use reads a borrow of items in copy after the end of the scope of items
+error appends src/appends.cpp:76 | this use reads a borrow of items in holders after the end of the scope of items
+error appends src/appends.cpp:86 | this use reads a borrow of local in cursors after the end of the scope of local
+error appends src/appends.cpp:97 | this use reads a borrow of items in views after the end of the scope of items
+error appends src/appends.cpp:106 | this use reads a borrow of items in views after an assignment of items

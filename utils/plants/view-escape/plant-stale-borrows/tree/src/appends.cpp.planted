@@ -1,0 +1,109 @@
+// A door of a container builds an element through a pointer that a call gives
+// back: the slot of the run of a FixedList, the first slot of a SmallList, and
+// the slot that build_at of a FixedArray launders.  The element holds a borrow
+// of a local, so a use of the container after the end of the scope of the local
+// is stale: an append in an inner scope, an append through a helper, a copy of
+// the list, a list of a class that holds a View, a SmallList of a class with a
+// pointer, and build_at of a FixedArray.  An assignment of the source ends the
+// borrow too.
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/SmallList.h>
+#include <foundation/effects/Effect.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<int, 4>;
+using View = fc::View<int const>;
+using Views = fc::FixedList<View, 4>;
+
+struct Held {
+    View view{};
+};
+
+struct Cursor {
+    int const* at = nullptr;
+};
+
+fc::Alloc alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
+static void put(Views& views, View view) noexcept { static_cast<void>(views.append(view)); }
+
+unsigned long append_in_a_scope() noexcept {
+    Views views{};
+    {
+        Items items{};
+        static_cast<void>(items.append(1));
+        Items const& source = items;
+        static_cast<void>(views.append(source.view()));
+    }
+    return views.size();
+}
+
+unsigned long append_through_a_helper() noexcept {
+    Views views{};
+    {
+        Items items{};
+        static_cast<void>(items.append(2));
+        Items const& source = items;
+        put(views, source.view());
+    }
+    return views.size();
+}
+
+unsigned long copy_after_the_end() noexcept {
+    Views views{};
+    {
+        Items items{};
+        static_cast<void>(items.append(3));
+        Items const& source = items;
+        static_cast<void>(views.append(source.view()));
+    }
+    Views const copy = views;
+    return copy.size();
+}
+
+unsigned long list_of_a_holder() noexcept {
+    fc::FixedList<Held, 4> holders{};
+    {
+        Items items{};
+        static_cast<void>(items.append(4));
+        Items const& source = items;
+        static_cast<void>(holders.append(Held{source.view()}));
+    }
+    return holders.size();
+}
+
+unsigned long small_list_of_a_cursor() noexcept {
+    fc::SmallList<Cursor, 4> cursors =
+        fc::mint_small_list<Cursor, 4>(fc::Quantity<fc::unit::Element, unsigned long>{8});
+    {
+        int const local = 5;
+        static_cast<void>(cursors.append(alloc(), Cursor{&local}));
+    }
+    return cursors.size();
+}
+
+unsigned long build_in_an_array() noexcept {
+    fc::FixedArray<View, 2> views{};
+    {
+        Items items{};
+        static_cast<void>(items.append(6));
+        Items const& source = items;
+        views.build_at(fc::index<0>(), [](View given) noexcept { return given; }, source.view());
+    }
+    return views.at(fc::index<0>()).size();
+}
+
+unsigned long assignment_of_the_source() noexcept {
+    Views views{};
+    fc::HeapArray<int> items{};
+    fc::HeapArray<int> const& source = items;
+    static_cast<void>(views.append(source.view()));
+    items = fc::HeapArray<int>{};
+    return views.size();
+}
+
+}  // namespace planted

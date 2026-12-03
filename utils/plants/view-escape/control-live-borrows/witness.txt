@@ -115,6 +115,11 @@
 # clear through a reference local.  The list class is a planted header of the base,
 # include/foundation/PlantedList.h, as in the plant, and the kind reads the
 # annotation with must-consume=on.
+# In the unit appends a door of a container builds an element that holds a borrow
+# through a pointer that a call gives back, and no use is stale: the source
+# outlives the list, a list of numbers keeps no borrow, a use comes before the end
+# of the source, and the source of build_at of a FixedArray and of an append of a
+# SmallList outlives the container.  The pointer member is a quarantine line.
 
 compile live src/live.cpp
 flag live -freflection
@@ -242,3 +247,8 @@ finding hidden quarantine raw-new-delete src/hidden.cpp:101:47 | placement new
 compile empties src/empties.cpp must-consume=on
 flag empties -freflection
 exit empties pass
+
+compile appends src/appends.cpp
+flag appends -freflection
+exit appends pass
+finding appends quarantine raw-pointer-object src/appends.cpp:20:16 | at

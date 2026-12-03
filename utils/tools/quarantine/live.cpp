@@ -26,16 +26,24 @@
 //     element of an array is one place.  A base class is the same object.  Two
 //     places overlap when one path starts with the other one.  A reference local
 //     and a pointer local name the place of their initializer, until a different
-//     store.  std::move, std::forward and std::as_const give their argument back.
+//     store.  std::move, std::forward, std::as_const and __builtin_launder give
+//     their argument back.
 //     The placement operator new gives its pointer argument back, so a build
 //     through its result is a store into the place of that argument: the slot of
 //     an Option builds a payload whose move runs code that way (identity_position).
 //     The slot of a temporary pointer names the place of its initializer, as a
 //     pointer local does, because the front end keeps the address and the result
-//     of a placement new in such slots.  A comma names the place of its last
-//     operand, so the range reference of a range loop names the temporary that
-//     the front end binds to it through a comma, and that lives to the end of the
-//     loop.  A constructor whose object comes through a pointer that names a
+//     of a placement new in such slots, and a temporary pointer as a value names
+//     what its slot names.  A pointer that a call gives back names the object that
+//     the call lends to it: the one place of the loans of the result, as the
+//     object of a call through such a pointer takes them.  An element of a run is
+//     one place, so the slot of the run of a FixedList, the first slot of a
+//     SmallList and the slot that build_at of a FixedArray launders name their
+//     list, and an append into such a list stores into it.  Loans of two places
+//     name no place (fail open).  A comma names the place of its last operand, so
+//     the range reference of a range loop names the temporary that the front end
+//     binds to it through a comma, and that lives to the end of the loop.  A
+//     constructor whose object comes through a pointer that names a
 //     place stores into that place, and so does a store through such a pointer:
 //     the local at the root gets the loans of the value, and the effect on a
 //     parameter, such as this, keeps the store (the stores of a borrow).
@@ -380,9 +388,11 @@
 //     back.  The plant plant-live-limits of utils/plants/view-escape/ pins these
 //     findings.
 //     A container of borrows gives a loan through the store of its door, also when
-//     the door builds the element in raw storage with a placement new (the places).
-//     An element that a door builds through a pointer that names no place, as a
-//     pointer from a number, is no store that the walk reads.  A store through a closure, through
+//     the door builds the element in raw storage with a placement new, through the
+//     address that a call gives back (the places).  An element that a door builds
+//     through a pointer that names no place, as a pointer from a number or a slot
+//     in a block behind a pointer member, as a segment of a SegmentList, is no
+//     store that the walk reads (fail open).  A store through a closure, through
 //     a constructor of a holder or a maker of an owner with no mark, and a store
 //     into a holder that is no local, as a member of this, give no loan (fail
 //     open).  A loan of a store gives no second name to the rule two-names,
@@ -1276,17 +1286,27 @@ long part_index_of(tree callee) {
     return -1;
 }
 
+// The position of the argument that the call CALL gives back, or -1: the
+// position of its callee, and 0 for the internal function of
+// __builtin_launder, which gives its pointer argument back.
+int call_identity_position(tree call) {
+    if (CALL_EXPR_FN(call) == NULL_TREE) {
+        return CALL_EXPR_IFN(call) == IFN_LAUNDER ? 0 : -1;
+    }
+    return identity_position(cp_get_callee_fndecl_nofold(call));
+}
+
 // The call of an identity function at NODE, or null.
 tree identity_call(tree node) {
     if (node == NULL_TREE || TREE_CODE(node) != CALL_EXPR) {
         return NULL_TREE;
     }
-    int const position = identity_position(cp_get_callee_fndecl_nofold(node));
+    int const position = call_identity_position(node);
     return position >= 0 && call_expr_nargs(node) > position ? node : NULL_TREE;
 }
 
 // The argument that the identity call CALL gives back.
-tree identity_argument(tree call) { return CALL_EXPR_ARG(call, identity_position(cp_get_callee_fndecl_nofold(call))); }
+tree identity_argument(tree call) { return CALL_EXPR_ARG(call, call_identity_position(call)); }
 
 bool is_const_target(tree type) {
     if (!is_indirect_type(type)) {
@@ -1475,6 +1495,13 @@ private:
         }
         if ((VAR_P(node) || TREE_CODE(node) == PARM_DECL) && !DECL_HAS_VALUE_EXPR_P(node)) {
             auto found = state_.names.find(static_cast<int>(DECL_UID(node)));
+            if (found != state_.names.end()) {
+                return found->second;
+            }
+        }
+        // A temporary pointer as a value names what its slot names (the places).
+        if (TREE_CODE(node) == TARGET_EXPR && TARGET_EXPR_SLOT(node) != NULL_TREE && VAR_P(TARGET_EXPR_SLOT(node))) {
+            auto found = state_.names.find(static_cast<int>(DECL_UID(TARGET_EXPR_SLOT(node))));
             if (found != state_.names.end()) {
                 return found->second;
             }
@@ -2082,7 +2109,7 @@ private:
 
     std::vector<int> loans_of_call(tree call) {
         tree callee = cp_get_callee_fndecl_nofold(call);
-        if (is_identity_call(callee)) {
+        if (is_identity_call(callee) || identity_call(call) != NULL_TREE) {
             return identity_call(call) != NULL_TREE ? loans_at(identity_argument(call)) : std::vector<int>{};
         }
         bool const is_constructor = callee != NULL_TREE && DECL_CONSTRUCTOR_P(callee);
@@ -2247,17 +2274,45 @@ private:
 
     // The slot SLOT of a temporary pointer names the place of its initializer VALUE,
     // as a pointer local does.  The front end keeps the address that a placement new
-    // takes, and the pointer that it gives back, in such slots (the places).
+    // takes, and the pointer that it gives back, in such slots (the places).  A
+    // pointer that a call gives back names the object that the call lends to it.
     void name_pointer_slot(tree slot, tree value) {
         if (!is_indirect_type(TREE_TYPE(slot))) {
             return;
         }
         int const id = static_cast<int>(DECL_UID(slot));
         state_.names.erase(id);
-        int const place = place_of_pointee(value);
+        int place = place_of_pointee(value);
+        if (place == kNoPlace) {
+            place = place_of_lent_result(value);
+        }
         if (place != kNoPlace) {
             state_.names.emplace(id, place);
         }
+    }
+
+    // The place of the object that a call lends to the pointer VALUE that it gives
+    // back, or kNoPlace: the one place of the loans of VALUE, as the object of a
+    // call through such a pointer takes them (read_argument).  An element of a run
+    // is one place, so the slot of a list names the list.  Loans of two places name
+    // no place (fail open).  Complexity: linear in the loans of VALUE.
+    int place_of_lent_result(tree value) {
+        tree const call = strip_value(value);
+        if (call == NULL_TREE || TREE_CODE(call) != CALL_EXPR || identity_call(call) != NULL_TREE) {
+            return kNoPlace;
+        }
+        int found = kNoPlace;
+        for (int loan : loans_at(call)) {
+            int const place = loans_[loan].place;
+            if (place == kNoPlace || place == found) {
+                continue;
+            }
+            if (found != kNoPlace) {
+                return kNoPlace;
+            }
+            found = place;
+        }
+        return found;
     }
 
     // The place that the pointer NODE names through a pointer local or the slot of

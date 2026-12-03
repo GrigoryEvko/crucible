@@ -117,6 +117,22 @@ void test_clear_ends_the_borrows_of_the_list() {
     CRUCIBLE_TEST_ASSERT(kTest, views.size() == 0 && views.take_last().is_none());
 }
 
+// append() stores the View into the list, and a clear in each round before the
+// end of the source of that round leaves the list with no borrow of an ended
+// source, so the next round and the read after the loop compile.
+void test_clear_in_each_round_ends_the_borrows_of_the_list() {
+    FixedList<View<int const>, 2> views;
+    std::size_t total = 0;
+    for (int round = 0; round != 2; ++round) {
+        FixedList<int, 2> source;
+        static_cast<void>(source.append(round).expect("the list has room"));
+        static_cast<void>(views.append(std::as_const(source).view()).expect("the list has room"));
+        total += views.size();
+        views.clear();
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, total == 2 && views.size() == 0);
+}
+
 // expect_empty ends an empty list, and a list that still holds an element
 // ends the process with the reason.
 void test_expect_empty() {
@@ -976,6 +992,7 @@ int main() {
     test_append_until_full();
     test_take_last_and_clear();
     test_clear_ends_the_borrows_of_the_list();
+    test_clear_in_each_round_ends_the_borrows_of_the_list();
     test_expect_empty();
     test_each_element_ends_once();
     test_full_gives_a_linear_value_back();

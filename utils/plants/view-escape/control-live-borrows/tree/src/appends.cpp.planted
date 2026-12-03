@@ -1,0 +1,73 @@
+// A door of a container builds an element that holds a borrow through a
+// pointer that a call gives back, and no use of the container is stale: the
+// source outlives the list, a list of numbers keeps no borrow, a use of the list
+// comes before the end of the source, and the source of build_at of a
+// FixedArray and of an append of a SmallList outlives the container.
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/SmallList.h>
+#include <foundation/effects/Effect.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<int, 4>;
+using View = fc::View<int const>;
+using Views = fc::FixedList<View, 4>;
+
+struct Cursor {
+    int const* at = nullptr;
+};
+
+fc::Alloc alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
+unsigned long source_outlives_the_list() noexcept {
+    Items items{};
+    static_cast<void>(items.append(1));
+    Items const& source = items;
+    Views views{};
+    static_cast<void>(views.append(source.view()));
+    return views.size();
+}
+
+unsigned long list_of_numbers() noexcept {
+    Items numbers{};
+    {
+        int const local = 2;
+        static_cast<void>(numbers.append(local));
+    }
+    return numbers.size();
+}
+
+unsigned long use_before_the_end() noexcept {
+    Views views{};
+    unsigned long size = 0;
+    {
+        Items items{};
+        static_cast<void>(items.append(3));
+        Items const& source = items;
+        static_cast<void>(views.append(source.view()));
+        size = views.size();
+    }
+    return size;
+}
+
+unsigned long source_outlives_the_array() noexcept {
+    Items items{};
+    static_cast<void>(items.append(4));
+    Items const& source = items;
+    fc::FixedArray<View, 2> views{};
+    views.build_at(fc::index<0>(), [](View given) noexcept { return given; }, source.view());
+    return views.at(fc::index<0>()).size();
+}
+
+unsigned long source_outlives_the_small_list() noexcept {
+    int const local = 5;
+    fc::SmallList<Cursor, 4> cursors =
+        fc::mint_small_list<Cursor, 4>(fc::Quantity<fc::unit::Element, unsigned long>{8});
+    static_cast<void>(cursors.append(alloc(), Cursor{&local}));
+    return cursors.size();
+}
+
+}  // namespace planted

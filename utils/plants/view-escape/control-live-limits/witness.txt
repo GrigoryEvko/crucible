@@ -1,7 +1,7 @@
 # The rule does not see these reads of dead storage, and no line names the rule
-# view-escape: a container of borrows, the result of a generic closure, a call with
-# no body that takes a class which the unit never completes, and a borrow in an
-# out argument that a closure reads while a callee moves the owner on.  The mark
+# view-escape: the result of a generic closure, a call with no body that takes a
+# class which the unit never completes, and a borrow in an out argument that a
+# closure reads while a callee moves the owner on.  The mark
 # on the View of keep() states the store of its body, so the kind unmarked-store
 # of the rule lifetime-twin gives no line.  A View by value needs no deleted twin.
 
