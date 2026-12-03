@@ -169,6 +169,18 @@ struct InsideFrameOwner {
     }
 };
 static_assert(MovedFrameOwner<InsideFrameOwner>);
+// The door takes an owner that owns its run alone (OwnsLentRun): HeapArray and
+// MaskedArray do not copy, and a copy of a class with no address, as above,
+// copies its run.  A borrow in an element is a part of the run, so an owner of
+// Views passes.  An element that reaches its own type through a borrow does
+// not.
+static_assert(OwnsLentRun<HeapArray<int>> && OwnsLentRun<MaskedArray<int>> && OwnsLentRun<InsideFrameOwner>);
+static_assert(OwnsLentRun<HeapArray<Box<int>>> && MovedFrameOwner<HeapArray<View<int const>>>);
+struct ChainElement {
+    View<ChainElement> rest{};
+};
+static_assert(LendsFrameRun<HeapArray<ChainElement>> && !OwnsLentRun<HeapArray<ChainElement>>);
+static_assert(!detail::reaches_own_element_<Box<int>>() && detail::reaches_own_element_<ChainElement>());
 // The element door with no key lends an element that a body reads, and an
 // element that two threads can write at the same time.  A temporary lends
 // nothing.

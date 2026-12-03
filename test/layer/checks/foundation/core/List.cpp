@@ -177,8 +177,10 @@ static_assert(update_frame_size<FixedList<Owner, 8>>() == 2 * sizeof(void*));
 
 // The free frame door of foundation/core/Array.h takes a FixedList by move:
 // the list states the friend lend_frame_run_ (MovedFrameOwner).  A const list
-// lends no run.
+// lends no run.  A list holds its slots in place, so a copy of it copies its
+// run and gives no second owner of the run (OwnsLentRun).
 static_assert(MovedFrameOwner<FixedList<int, 8>> && !MovedFrameOwner<FixedList<int, 8> const>);
+static_assert(std::is_copy_constructible_v<FixedList<int, 8>> && OwnsLentRun<FixedList<int, 8>>);
 
 // The copy of a list of an element with a user-provided copy copies each
 // element, and the move gives each element to the target and leaves the

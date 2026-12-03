@@ -3160,6 +3160,19 @@ foreach(_frame_key_door region:Region array:Array
     "static constexpr foundation::core::detail::FrameKey foundation::core::${_frame_key_class}FrameKeyDoor::key_\\(\\). is private within this context"
     "neg_core_${_frame_key_file}_frame_key_door_private\\.cpp:[0-9]+:[0-9]+: error")
 endforeach()
+# The free frame door takes only an owner that owns its run alone (OwnsLentRun
+# of foundation/core/Array.h): a class of the base with the friend of a moved
+# owner that copies a View, holds a View with no copy, or copies an address of
+# its storage meets the refused twin of with_mut.  So does a partial
+# specialization or a specialized base that holds a View of a foreign run, and
+# an owner of an element that holds a View of a run of its own type.
+foreach(_frame_owner_fixture neg_core_frame_owner_copies_a_view neg_core_frame_owner_holds_a_view
+        neg_core_frame_owner_copies_a_pointer neg_core_frame_owner_partial_holds_a_view
+        neg_core_frame_owner_base_holds_a_view neg_core_frame_owner_element_names_its_run)
+  foundation_neg_compile_test(${_frame_owner_fixture}
+    "the free frame door takes an owner that owns its run alone"
+    "${_frame_owner_fixture}\\.cpp:[0-9]+:[0-9]+: error")
+endforeach()
 foundation_neg_compile_test(neg_core_niche_ref_outside_specialization
   "no matching function for call to .foundation::core::Ref<Forged, ForgeBrand>::Ref\\(<brace-enclosed initializer list>\\)."
   "no known conversion for argument 1 from .Forged\\*. to .foundation::core::detail::RefNullTag.")

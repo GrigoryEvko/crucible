@@ -375,20 +375,140 @@ struct FrameRunTaker final {
 
 }  // namespace detail
 
-// An owner that the free frame door takes by move (foundation/core/Frame.h): a
-// class of the base whose hidden friend lend_frame_run_(key, owner, lend) gives
-// lend the run of its elements for the time of one call, with the key of a
-// frame, and takes the run back when the call returns.  HeapArray, MaskedArray,
-// FixedList and SmallList state the friend.  A FixedArray states none, because
-// a move would copy its elements (ArrayFrameOwner).  The door makes a ViewMut of
-// the run that the friend gives, so the test of a class of the base keeps each
-// class outside the base out of the door.
+// An owner that lends its run to the free frame door: a class of the base
+// whose hidden friend lend_frame_run_(key, owner, lend) gives lend the run of
+// its elements for the time of one call, with the key of a frame, and takes
+// the run back when the call returns.  HeapArray, MaskedArray, FixedList and
+// SmallList state the friend.  A FixedArray states none, because a move would
+// copy its elements (ArrayFrameOwner).  The door makes a ViewMut of the run
+// that the friend gives, so the test of a class of the base keeps each class
+// outside the base out of the door.
 template <class Owner>
-concept MovedFrameOwner =
+concept LendsFrameRun =
     ::foundation::reflect::is_class_of_the_base_(^^Owner)
     && requires(detail::FrameKey const& key, Owner& owner, detail::FrameRunTaker<typename Owner::element_type> lend) {
            lend_frame_run_(key, owner, lend);
        };
+
+namespace detail {
+
+// The predicate "a part of the element reaches the type of the element through
+// a borrow" on the walk engine of foundation/core/TypeWalk.h.  The walk
+// follows a pointer, a reference and each type argument of a borrow to its
+// target, and the bases and the members of each other class.  It reads no type
+// argument of a class that is no borrow, such as the owner that the core of
+// foundation/core/Owner.h names.  A node of the type of the element past the
+// root is a hit.  A tag, which the walk cannot read, holds no value, so the
+// walk lists no tag.
+struct ReachesOwnElement {
+    static constexpr WalkRegion at_root = WalkRegion::first;
+    static constexpr WalkRegion past_root = WalkRegion::second;
+
+    std::meta::info element{};
+
+    static consteval void list_reached_(TypeWalk& walk, std::meta::info type) {
+        WalkNode const reached = reached_node_(type, past_root);
+        if (is_class_or_union_(reached.type) && !reached.may_read) return;
+        if (std::meta::is_function_type(reached.type)) return;
+        walk.push(reached);
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        std::meta::info const type = node.type;
+        if (node.region == past_root && type == element) return true;
+        if (std::meta::is_pointer_type(type)) {
+            list_reached_(walk, std::meta::remove_pointer(type));
+            return false;
+        }
+        if (std::meta::is_array_type(type)) {
+            list_reached_(walk, std::meta::remove_all_extents(type));
+            return false;
+        }
+        if (!is_class_or_union_(type) || !node.may_read) return false;
+        TypeParts const parts = walk.open(node);
+        if (walk.is_stopped()) return true;
+        if (parts.is_borrow || parts.is_frame_borrow) {
+            PartRun const run = parts.run();
+            for (std::size_t index = 0; index < parts.argument_count; ++index) {
+                list_reached_(walk, run[index].type);
+            }
+            return false;
+        }
+        HeldRun const held = walk.held_parts(node);
+        if (walk.is_stopped()) return true;
+        for (std::size_t index = 0; index < held.size(); ++index) {
+            TypePart const held_part = held[index];
+            if (held_part.has(PartFact::was_reference)) {
+                list_reached_(walk, held_part.type);
+            } else {
+                walk.push_held(held_part, past_root);
+            }
+        }
+        return false;
+    }
+};
+
+// True when a value of the owner holds a borrow (the region in_result of
+// HoldsBorrow of foundation/core/Choice.h) or an address (in_bytes) outside
+// the nodes of its element type.  The walk reads the class of the owner
+// itself, with each base and each member as the class states them.
+// Complexity: linear in the distinct types that the owner reaches, at compile
+// time only.
+template <class Owner>
+[[nodiscard]] consteval bool holds_outside_elements_(WalkRegion region) {
+    std::meta::info const element = ::foundation::reflect::bare_type(^^typename Owner::element_type);
+    return ::foundation::core::detail::run_walk_(HoldsBorrow{std::meta::info{}, element},
+                                                 ::foundation::reflect::bare_type(^^Owner), region);
+}
+
+// True when the element reaches its own type through a borrow
+// (ReachesOwnElement).  Complexity: linear in the distinct types that the
+// element reaches, at compile time only.
+template <class Element>
+[[nodiscard]] consteval bool reaches_own_element_() {
+    std::meta::info const element = ::foundation::reflect::bare_type(^^Element);
+    return ::foundation::core::detail::run_walk_(ReachesOwnElement{element}, element, ReachesOwnElement::at_root);
+}
+
+}  // namespace detail
+
+// An owner whose run no second owner names, from the facts of its type (the
+// alias proof of foundation/core/Frame.h).  Each clause reads the class of the
+// owner itself, so a partial specialization or a specialized base counts.
+//   1. The owner holds no borrow outside its elements, so no View, Ref or
+//      pointer of it names a run of another object.  An element that holds a
+//      borrow, such as the View of a HeapArray<View<int const>>, is a part of
+//      the run that the owner lends.
+//   2. Its copy does not compile, or it holds no address outside its
+//      elements, so a copy copies the run.  HeapArray, MaskedArray and
+//      SmallList do not copy.  A FixedList holds its slots in place.
+//   3. An element that holds a borrow does not reach its own type through it.
+//      Else the borrow in an element can name a run of elements of another
+//      owner, and the owner can lend that run.
+// Clause 3 reads only the type of the element, and not each type that the
+// element holds in place, such as Inner of struct Elem { Inner part;
+// View<Inner> other; }.  That View can name a part of an element of the
+// same run, but it opens no alias of two brands:
+//   - The owner lends a run of its element type, and a View<Inner> gives no
+//     run of Elem.  An owner of the element Inner that holds an Elem fails
+//     clause 1.
+//   - copy copies the bytes of the elements, and follows no View.
+//   - The restrict loop of write_each takes only elements that hold no borrow
+//     (RestrictKernel of foundation/core/Region.h).
+// So the wider clause would only refuse plain records, such as one of a count
+// and a View.
+// The type sees no door that gives a second owner of the same storage, such as
+// a member of an owner on the core that builds an owner of its own state.
+template <class Owner>
+concept OwnsLentRun =
+    !detail::holds_outside_elements_<Owner>(detail::HoldsBorrow::in_result)
+    && (!std::is_copy_constructible_v<Owner> || !detail::holds_outside_elements_<Owner>(detail::HoldsBorrow::in_bytes))
+    && (HoldsNoBorrow<typename Owner::element_type> || !detail::reaches_own_element_<typename Owner::element_type>());
+
+// An owner that the free frame door takes by move (foundation/core/Frame.h):
+// an owner that lends its run and owns that run alone.
+template <class Owner>
+concept MovedFrameOwner = LendsFrameRun<Owner> && OwnsLentRun<Owner>;
 
 // The free frame door of an owner that moves (the definition below).
 // ArrayFrameKeyDoor names it as a friend, so this declaration stands before
@@ -3161,6 +3281,17 @@ template <class... Refused, class Owner, class Body, ::foundation::brand::IsBran
     requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner>
               && StoringFrameBody<Body, typename Owner::element_type, Fresh>
 void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// An owner that lends its run and does not own it alone binds to this
+// overload, by each form of its argument, so the refusal gives its reason
+// (OwnsLentRun).
+template <class Owner, class Body>
+    requires LendsFrameRun<std::remove_cvref_t<Owner>> && (!OwnsLentRun<std::remove_cvref_t<Owner>>)
+void with_mut(Owner&& owner, Body&& body) =
+    delete("the free frame door takes an owner that owns its run alone (OwnsLentRun of foundation/core/Array.h): "
+           "an owner that holds a borrow, or that copies an address, lets a second owner name its run, and two "
+           "frames then give one run two brands.  Hold the run in place or on the core of foundation/core/Owner.h, "
+           "keep no borrow in the owner, and delete its copy");
 
 // A named owner stays with the caller while the body runs, so the body could
 // read or write it beside the ViewMut through a capture, or append to a

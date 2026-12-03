@@ -127,7 +127,8 @@
 //   A frame of a heap owner holds its owner by value, and a frame of a holder
 //   of an inline owner holds the one key of the holder, which no body of the
 //   frame reaches, so no two live frames hold one object.  An owner owns its
-//   storage alone, so the runs of two frames do not overlap.  Thus two
+//   storage alone (the free frame door asks OwnsLentRun of
+//   foundation/core/Array.h), so the runs of two frames do not overlap.  Thus two
 //   ViewMuts of two different brands name storage that does not overlap.  A call site that runs two times, in a loop or in
 //   a recursion, gives its two frames one brand.  One brand proves no
 //   difference, so a reader of the brands takes the slow and safe path for

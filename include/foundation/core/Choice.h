@@ -1403,6 +1403,11 @@ template <class Arm, class Payload>
 // there walks with its keeper (holds_loose_borrow_ of
 // foundation/core/BumpArena.h).
 //
+// cut is the element type of an owner, or a null reflection.  The walk reads
+// each node of that type as clear, so it judges the owner outside its
+// elements (OwnsLentRun of foundation/core/Array.h).  Only a walk with no
+// kept answer takes a cut, so each kept answer is the answer with no cut.
+//
 // A class that the walk cannot read stops the build at the door of the engine.
 // in_arena gives a hit for an incomplete class with no read, and only the root
 // can be one there.  The walk reads each pair of a type and a region one time,
@@ -1414,6 +1419,7 @@ struct HoldsBorrow {
     static constexpr WalkRegion in_arena = WalkRegion::third;
 
     std::meta::info keeper{};
+    std::meta::info cut{};
 
     // A plain class holds no borrow that an arena refuses.  A closure has no
     // kept parts, so it takes the read of its captures.
@@ -1519,6 +1525,7 @@ struct HoldsBorrow {
 
     [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
         std::meta::info const type = node.type;
+        if (cut != std::meta::info{} && type == cut) return false;
         if (node.region == in_arena) return visits_kept_(walk, node);
         if (std::meta::is_pointer_type(type) || std::meta::is_member_pointer_type(type)) return true;
         if (std::meta::is_array_type(type)) {
