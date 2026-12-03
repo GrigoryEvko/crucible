@@ -17,6 +17,8 @@
 #include <fixy/os/Path.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Parse.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/PathText.h>
@@ -44,6 +46,28 @@ check_temporary_directory(::foundation::core::TextView value) noexcept {
     TemporaryDirectoryPath path{};
     if (path.append(value).is_err()) return ::foundation::core::none;
     return ::foundation::core::Option<TemporaryDirectoryPath>::some(path);
+}
+
+// The bound and the step of the heap pad of a test process
+// (CRUCIBLE_TEST_HEAP_PAD).  A pad below one page moves the bits of an address
+// below 12, and a step of 16 bytes keeps the alignment of each later block.
+inline constexpr std::size_t kTestHeapPadBound = 4096;
+inline constexpr std::size_t kTestHeapPadStep = 16;
+
+// The heap pad of a value of CRUCIBLE_TEST_HEAP_PAD: a decimal count of
+// bytes above zero, below kTestHeapPadBound, and a multiple of
+// kTestHeapPadStep.  Each other value gives no value, zero too.  Complexity:
+// linear in the size of the value.
+[[nodiscard]] constexpr ::foundation::core::Option<::foundation::core::ByteCount>
+check_test_heap_pad(::foundation::core::TextView value) noexcept {
+    using Pad = ::foundation::core::Option<::foundation::core::ByteCount>;
+    return ::foundation::core::parse<std::size_t>(value).match(
+        [](std::size_t bytes) noexcept -> Pad {
+            bool const is_pad = bytes != 0 && bytes < kTestHeapPadBound && bytes % kTestHeapPadStep == 0;
+            if (!is_pad) return ::foundation::core::none;
+            return Pad::some(::foundation::core::ByteCount{bytes});
+        },
+        [](::foundation::core::ParseError) noexcept -> Pad { return ::foundation::core::none; });
 }
 
 // The DEBUGINFOD_URLS switch of a value of the variable: on when the value
@@ -97,6 +121,12 @@ struct Switches {
     ::foundation::core::Option<std::uint64_t> pmu_period_hardware{};
     ::foundation::core::Option<std::uint64_t> pmu_period_dynamic{};
     ::foundation::core::Option<std::uint64_t> pmu_period_software{};
+    // CRUCIBLE_TEST_HEAP_PAD: the bytes of the block that a test process with
+    // a digest line takes from the heap at its start (the heap pad of
+    // src/fixy/check/Check.cpp).  The runner of repetitions sets a new value
+    // for each round.  No value stands for an absent variable and for a value
+    // that check_test_heap_pad refuses, and the process then takes no block.
+    ::foundation::core::Option<::foundation::core::ByteCount> test_heap_pad{};
     // TMPDIR: the temporary directory of the host, which the temporary
     // directory door of fixy/os/Fs.h reads.  No value stands for an absent
     // variable and for a value that check_temporary_directory refuses, and

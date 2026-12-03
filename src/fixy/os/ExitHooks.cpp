@@ -81,6 +81,12 @@ constexpr std::size_t kLongestValue = static_cast<std::size_t>(__PTRDIFF_MAX__);
         [] noexcept -> Period { return core::none; });
 }
 
+// The heap pad that the variable name holds (check_test_heap_pad).
+[[nodiscard]] core::Option<core::ByteCount> read_test_heap_pad(core::CText name) noexcept {
+    return read_value(name).match([](core::TextView value) noexcept { return check_test_heap_pad(value); },
+                                  [] noexcept -> core::Option<core::ByteCount> { return core::none; });
+}
+
 // The checked path that the variable name holds (check_temporary_directory).
 [[nodiscard]] core::Option<TemporaryDirectoryPath> read_temporary_directory(core::CText name) noexcept {
     return read_value(name).match([](core::TextView value) noexcept { return check_temporary_directory(value); },
@@ -110,6 +116,7 @@ constinit Switches switches_at_start{};
         .pmu_period_hardware = read_period("CRUCIBLE_PERF_PMU_PERIOD_HW"),
         .pmu_period_dynamic = read_period("CRUCIBLE_PERF_PMU_PERIOD_IBS"),
         .pmu_period_software = read_period("CRUCIBLE_PERF_PMU_PERIOD_SW"),
+        .test_heap_pad = read_test_heap_pad("CRUCIBLE_TEST_HEAP_PAD"),
         .temporary_directory = read_temporary_directory("TMPDIR"),
     };
 }

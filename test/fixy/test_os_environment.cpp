@@ -9,6 +9,7 @@
 //   CRUCIBLE_PERF_PMU_PERIOD_HW=12345 the period 12345
 //   CRUCIBLE_PERF_PMU_PERIOD_IBS=0    no period: zero turns the sampling off
 //   CRUCIBLE_PERF_PMU_PERIOD_SW=-5    no period: the grammar refuses a sign
+//   CRUCIBLE_TEST_HEAP_PAD=4080       the heap pad of 4080 bytes
 //   TMPDIR=/var/tmp/                  the checked path /var/tmp/
 //   DEBUGINFOD_URLS absent            off
 // The launcher of the tests drops DEBUGINFOD_URLS, so no test can set it.
@@ -18,7 +19,9 @@
 // The cases of check_temporary_directory give the check of TMPDIR each text
 // that it refuses, and the longest path that it takes.  The cases of
 // has_debuginfod_server give the check of DEBUGINFOD_URLS the on state, which
-// no run of a test can set, and the off state.
+// no run of a test can set, and the off state.  The cases of
+// check_test_heap_pad give the check of CRUCIBLE_TEST_HEAP_PAD the two ends
+// that it takes, and each text that it refuses.
 
 #include <fixy/Core.h>
 #include <fixy/os/Environment.h>
@@ -27,6 +30,7 @@
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace {
@@ -58,6 +62,9 @@ namespace {
     if (switches->has_debuginfod_server) return 9;
     // Each call gives the one record of the process, and no copy of it.
     if (!fixy::same_object(fixy::env::switches(), switches)) return 10;
+    std::size_t const pad = switches->test_heap_pad.match([](fixy::ByteCount bytes) noexcept { return bytes.raw(); },
+                                                          [] noexcept { return std::size_t{0}; });
+    if (pad != 4080) return 11;
     return 0;
 }
 
@@ -107,12 +114,31 @@ namespace {
     return 0;
 }
 
+// True when the check of the heap pad takes text as the pad of bytes bytes.
+[[nodiscard]] bool is_pad_taken(fixy::TextView text, fixy::ByteCount bytes) noexcept {
+    return fixy::env::check_test_heap_pad(text).match([bytes](fixy::ByteCount pad) noexcept { return pad == bytes; },
+                                                      [] noexcept { return false; });
+}
+
+[[nodiscard]] int check_test_heap_pad_cases() noexcept {
+    if (!is_pad_taken("16", fixy::ByteCount{16})) return 41;
+    if (!is_pad_taken("4080", fixy::ByteCount{4080})) return 42;
+    if (fixy::env::check_test_heap_pad("0").is_some()) return 43;
+    if (fixy::env::check_test_heap_pad("8").is_some()) return 44;
+    if (fixy::env::check_test_heap_pad("4096").is_some()) return 45;
+    if (fixy::env::check_test_heap_pad("-16").is_some()) return 46;
+    if (fixy::env::check_test_heap_pad("16x").is_some()) return 47;
+    if (fixy::env::check_test_heap_pad("").is_some()) return 48;
+    return 0;
+}
+
 }  // namespace
 
 int main() {
     int failed = check_switches();
     if (failed == 0) failed = check_temporary_directory_cases();
     if (failed == 0) failed = check_debuginfod_cases();
+    if (failed == 0) failed = check_test_heap_pad_cases();
     if (failed != 0) {
         fixy::report(fixy::Sink::Err, "test_os_environment: check {} failed\n", failed);
         return failed;
