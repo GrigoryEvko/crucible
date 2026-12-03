@@ -14,13 +14,16 @@
 // ladder is open at both ends.
 //
 // Here a type that cannot be classified is a compile error naming the
-// type, and the answer for a specialization comes from three rosters
+// type, and the answer for a specialization comes from four rosters
 // read by reflection:
 //
 //   row_carrying   the family carries a row of its own, and the rule
 //                  that reads it is written beside the roster entry
 //   transparent    the family hides a payload and adds nothing, so the
 //                  answer is the answer for what it hides
+//   argument_carrying
+//                  the parts of the family are its type arguments, so
+//                  the answer is the answer for each type argument
 //   leaf           the family is a value with no row, stated once
 //
 // A type that is not a specialization is read for what it holds.  The
@@ -79,8 +82,10 @@
 #include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
+#include <foundation/core/Columns.h>
 #include <foundation/core/DataAddress.h>
 #include <foundation/core/PackedWord.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/RunSet.h>
 #include <foundation/effects/Capability.h>
@@ -120,7 +125,7 @@ struct payload_family_rule {
 
 namespace detail {
 
-// Three rosters
+// Four rosters
 //
 // Each entry is the reflection of a class template, so one entry covers
 // every specialization of that family.  The Graded entry covers every
@@ -154,6 +159,15 @@ inline constexpr std::meta::info transparent_payload_families[] = {
     ^^std::vector,  // the elements; the allocator holds no row
 };
 
+// A family whose parts are its type arguments: the walk reads each type
+// argument, and a value argument, such as the capacity of a FixedColumns,
+// holds no row.
+inline constexpr std::meta::info argument_carrying_payload_families[] = {
+    ^^::foundation::core::Record,  // the parts of the product
+    ^^::foundation::core::HeapColumns,  // the element of each column
+    ^^::foundation::core::FixedColumns,  // the element of each column; the capacity holds no row
+};
+
 // A family admitted as carrying nothing.  Every entry is a claim that
 // the template hides no effect row, and the claim is the reason the
 // entry needs a line of its own rather than falling through.
@@ -163,6 +177,25 @@ inline constexpr std::meta::info leaf_payload_families[] = {
     ^^::foundation::core::BumpArena,  // an arena holds storage and no effect row
     ^^::foundation::core::ForeignAddressKey,  // one word of the key of an address, with no pointer; no row
 };
+
+// The count of the rosters that name family, for the checks that read each
+// roster.  Complexity: the total of the sizes of the four rosters.
+[[nodiscard]] consteval std::size_t rosters_naming(std::meta::info family) noexcept {
+    std::size_t count = 0;
+    for (const auto entry : row_carrying_payload_families) {
+        if (entry == family) ++count;
+    }
+    for (const auto entry : transparent_payload_families) {
+        if (entry == family) ++count;
+    }
+    for (const auto entry : argument_carrying_payload_families) {
+        if (entry == family) ++count;
+    }
+    for (const auto entry : leaf_payload_families) {
+        if (entry == family) ++count;
+    }
+    return count;
+}
 
 [[nodiscard]] consteval bool is_specialization(std::meta::info type) noexcept {
     return std::meta::has_template_arguments(std::meta::dealias(type));
@@ -181,7 +214,7 @@ inline constexpr std::meta::info leaf_payload_families[] = {
     return false;
 }
 
-// The three membership questions.  Each reads one roster and nothing
+// The four membership questions.  Each reads one roster and nothing
 // else, so a family is on a roster because this header lists it.
 [[nodiscard]] consteval bool carries_row(std::meta::info type) noexcept {
     return family_is_on(type, row_carrying_payload_families);
@@ -189,6 +222,10 @@ inline constexpr std::meta::info leaf_payload_families[] = {
 
 [[nodiscard]] consteval bool is_transparent(std::meta::info type) noexcept {
     return family_is_on(type, transparent_payload_families);
+}
+
+[[nodiscard]] consteval bool carries_arguments(std::meta::info type) noexcept {
+    return family_is_on(type, argument_carrying_payload_families);
 }
 
 [[nodiscard]] consteval bool is_rostered_leaf(std::meta::info type) noexcept {
@@ -212,13 +249,7 @@ inline constexpr std::meta::info leaf_payload_families[] = {
 [[nodiscard]] consteval bool layer_rules_are_disjoint(std::span<const payload_family_rule> layer_rules) noexcept {
     for (std::size_t first = 0; first < layer_rules.size(); ++first) {
         const std::meta::info family = layer_rules[first].family;
-        for (const auto roster : {std::span<const std::meta::info>{row_carrying_payload_families},
-                                  std::span<const std::meta::info>{transparent_payload_families},
-                                  std::span<const std::meta::info>{leaf_payload_families}}) {
-            for (const auto entry : roster) {
-                if (entry == family) return false;
-            }
-        }
+        if (rosters_naming(family) != 0) return false;
         for (std::size_t second = first + 1; second < layer_rules.size(); ++second) {
             if (layer_rules[second].family == family) return false;
         }
@@ -332,6 +363,8 @@ struct PayloadRowWalk {
 //   * a row-carrying family adds its row, and a Computation also hands
 //     its payload to the walk;
 //   * a transparent family hands its hidden payload to the walk;
+//   * a family whose parts are its type arguments hands each type
+//     argument to the walk, and no value argument;
 //   * a rostered leaf adds nothing;
 //   * a family with a rule of the layer hands the arguments that the
 //     rule names to the walk, and the type of its carried member;
@@ -396,6 +429,10 @@ struct PayloadRowWalk {
                     continue;
                 }
                 reach(hidden);
+            } else if (carries_arguments(type)) {
+                for (const std::meta::info argument : std::meta::template_arguments_of(std::meta::dealias(type))) {
+                    if (std::meta::is_type(argument)) reach(argument);
+                }
             } else if (is_rostered_leaf(type)) {
                 continue;
             } else if (const payload_family_rule rule = layer_rule_of(type, layer_rules);
@@ -465,12 +502,13 @@ template <class Anchor = void>
     if (!walked.is_refused) return {};
     ::foundation::reflect::anchored_t<^^Anchor, std::string> text{
         "payload_row<T>: T is, or holds, a type this extractor cannot classify.  A class template "
-        "specialization whose family is on none of the three payload rosters in "
+        "specialization whose family is on none of the four payload rosters in "
         "fixy/concurrent/PayloadRow.h, and on no rule of the layer that asks, is refused, and so is a "
         "class that is only declared, or that holds state the walk cannot read, such as a class that "
         "holds only an unnamed bit-field.  A payload that hides "
         "another type must say what it hides: add the family to transparent_payload_families if it "
-        "unwraps, to row_carrying_payload_families with its rule if it carries a row of its own, or to "
+        "unwraps, to argument_carrying_payload_families if its parts are its type arguments, to "
+        "row_carrying_payload_families with its rule if it carries a row of its own, or to "
         "leaf_payload_families if it holds no row at all.  Answering Row<> for an unclassified type "
         "would let it satisfy every execution context.  The refused type: "};
     text += std::meta::display_string_of(walked.refused_type);
@@ -483,21 +521,22 @@ template <class T>
     return !walk_payload_row(^^T).is_refused;
 }
 
-// No family may sit on two rosters, or the order of the checks below
-// would decide the answer instead of the roster.
+// No family may sit on two rosters, or the order of the checks of the
+// walk would decide the answer instead of the roster.  Each entry of each
+// roster is the one entry of its family.  Complexity: the square of the
+// total of the sizes of the four rosters.
 [[nodiscard]] consteval bool rosters_are_disjoint() noexcept {
-    for (const auto carrying : row_carrying_payload_families) {
-        for (const auto transparent : transparent_payload_families) {
-            if (carrying == transparent) return false;
-        }
-        for (const auto leaf : leaf_payload_families) {
-            if (carrying == leaf) return false;
-        }
+    for (const auto entry : row_carrying_payload_families) {
+        if (rosters_naming(entry) != 1) return false;
     }
-    for (const auto transparent : transparent_payload_families) {
-        for (const auto leaf : leaf_payload_families) {
-            if (transparent == leaf) return false;
-        }
+    for (const auto entry : transparent_payload_families) {
+        if (rosters_naming(entry) != 1) return false;
+    }
+    for (const auto entry : argument_carrying_payload_families) {
+        if (rosters_naming(entry) != 1) return false;
+    }
+    for (const auto entry : leaf_payload_families) {
+        if (rosters_naming(entry) != 1) return false;
     }
     return true;
 }

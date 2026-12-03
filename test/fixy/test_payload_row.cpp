@@ -40,9 +40,10 @@ int g_failures = 0;
     } while (0)
 
 // The rosters, pinned.  A new family is one roster line plus one pin
-// here, which is what puts it in front of a reviewer.  The three rosters
-// hold twenty-six entries, because one Graded entry stands for every band
-// spelling.
+// here, which is what puts it in front of a reviewer.  The four rosters
+// hold twenty-nine entries, because one Graded entry stands for every band
+// spelling.  The check file of the header pins the roster of the families
+// whose parts are their type arguments.
 static_assert(std::size(c::detail::row_carrying_payload_families) == 2,
               "Two families carry a row of their own: a Computation carries the row it was produced under, "
               "and a Capability conveys the effect it authorizes.  A third means a new kind of payload "
@@ -193,6 +194,32 @@ void a_container_reports_its_element() {
     EXPECT((std::is_same_v<c::payload_row_t<std::vector<std::uint32_t>>, eff::Row<>>));
 }
 
+// A message of a pipeline that holds its ops as columns of one count.
+struct HeldColumns {
+    std::uint32_t count = 0;
+    ::fixy::HeapColumns<std::uint64_t, BgComp> ops{};
+};
+
+// The parts of a Record, of a HeapColumns and of a FixedColumns are their type
+// arguments.  Over a part that carries a row, the family carries that row.
+// Over plain parts, it carries the empty row.  The capacity of a FixedColumns
+// is a value and holds no row.  A computation has no default value, so the
+// column of a FixedColumns holds an Option of one.
+void a_product_and_columns_report_each_part() {
+    using MaybeBgComp = ::fixy::Option<BgComp>;
+    EXPECT((std::is_same_v<c::payload_row_t<::fixy::Record<std::uint32_t, BgComp>>, eff::Row<eff::Effect::Bg>>));
+    EXPECT((std::is_same_v<c::payload_row_t<::fixy::Record<std::uint32_t, double>>, eff::Row<>>));
+    EXPECT((std::is_same_v<c::payload_row_t<::fixy::HeapColumns<std::uint64_t, BgComp>>, eff::Row<eff::Effect::Bg>>));
+    EXPECT((std::is_same_v<c::payload_row_t<::fixy::HeapColumns<std::uint64_t, std::int32_t>>, eff::Row<>>));
+    EXPECT((std::is_same_v<c::payload_row_t<::fixy::FixedColumns<4, std::uint64_t, MaybeBgComp>>,
+                           eff::Row<eff::Effect::Bg>>));
+    EXPECT((std::is_same_v<c::payload_row_t<::fixy::FixedColumns<4, std::uint64_t, std::int32_t>>, eff::Row<>>));
+    // The walk reaches the columns that a class holds, alone and in a Box of
+    // the class, as a channel of Box values carries its messages.
+    EXPECT((std::is_same_v<c::payload_row_t<HeldColumns>, eff::Row<eff::Effect::Bg>>));
+    EXPECT((std::is_same_v<c::payload_row_t<::fixy::Box<HeldColumns>>, eff::Row<eff::Effect::Bg>>));
+}
+
 // payload_effect_row_t is the name the call sites spell.  It must be the
 // same projection, not a second one that could drift from it.
 void the_two_spellings_agree() {
@@ -207,12 +234,13 @@ int main() {
     every_row_is_a_runtime_object();
     a_wrapper_stack_reports_the_bottom();
     a_container_reports_its_element();
+    a_product_and_columns_report_each_part();
     the_two_spellings_agree();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "test_payload_row: %d failure(s)\n", g_failures);
         return 1;
     }
-    std::printf("test_payload_row: sixteen roster entries answer for every payload, and the rest are refused\n");
+    std::printf("test_payload_row: the roster entries answer for every payload, and the rest are refused\n");
     return 0;
 }
