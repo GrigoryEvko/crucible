@@ -1,0 +1,7 @@
+int self_assign(int value) {
+    auto body = [&value] noexcept {
+        value = value;
+    };
+    body();
+    return value;
+}

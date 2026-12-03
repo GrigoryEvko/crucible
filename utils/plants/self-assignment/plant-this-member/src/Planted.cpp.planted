@@ -1,0 +1,11 @@
+class Counter {
+public:
+    void set_count(int count) {
+        this->count_ = this->count_;
+        last_ = count;
+    }
+
+private:
+    int count_{};
+    int last_{};
+};

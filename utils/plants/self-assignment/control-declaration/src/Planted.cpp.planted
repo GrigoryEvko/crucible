@@ -1,0 +1,5 @@
+int declare(int value) {
+    int copy = copy;
+    bool is_same = value == value;
+    return is_same ? copy : value;
+}

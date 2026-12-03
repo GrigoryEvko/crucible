@@ -1,0 +1,9 @@
+class Counter {
+public:
+    explicit Counter(int count) {
+        count = count;
+    }
+
+private:
+    int count{};
+};

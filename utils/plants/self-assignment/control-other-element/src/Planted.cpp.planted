@@ -1,0 +1,6 @@
+int shift(int (&items)[4], int index) {
+    items[0] = items[1];
+    items[index] = items[index + 1];
+    items[index] = items[3];
+    return items[0];
+}

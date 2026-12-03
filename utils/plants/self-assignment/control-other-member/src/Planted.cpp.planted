@@ -1,0 +1,10 @@
+struct Window {
+    int first{};
+    int last{};
+};
+
+int copy_first(Window& window, Window& other) {
+    window.last = window.first;
+    window.first = other.first;
+    return window.last;
+}

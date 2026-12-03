@@ -1,0 +1,10 @@
+#include <utility>
+
+struct Box {
+    int part{};
+};
+
+Box move_into_itself(Box box) {
+    box = std::move(box);
+    return box;
+}

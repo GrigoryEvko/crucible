@@ -1,0 +1,8 @@
+struct Holder {
+    int part{};
+};
+
+int self_assign(Holder& holder) {
+    holder.part = holder.part;
+    return holder.part;
+}

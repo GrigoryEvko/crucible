@@ -1,0 +1,15 @@
+#pragma once
+
+namespace crucible {
+
+struct Window {
+    int first{};
+    int count{};
+};
+
+inline void keep_first(Window& window, int count) noexcept {
+    window.first = window.first;
+    window.count = count;
+}
+
+}  // namespace crucible

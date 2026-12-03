@@ -1,0 +1,12 @@
+int next(int value) noexcept;
+
+struct Cursor {
+    int position{};
+    int part() const noexcept;
+};
+
+int advance(int value, Cursor& cursor) {
+    value = next(value);
+    cursor.position = cursor.part();
+    return value + cursor.position;
+}

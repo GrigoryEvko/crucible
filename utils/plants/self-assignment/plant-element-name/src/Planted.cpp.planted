@@ -1,0 +1,8 @@
+struct Table {
+    int rows[4]{};
+};
+
+int self_assign(Table& table, int index) {
+    table.rows[index] = table.rows[index];
+    return table.rows[index];
+}

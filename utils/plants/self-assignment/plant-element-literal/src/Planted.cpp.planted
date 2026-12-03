@@ -1,0 +1,4 @@
+int self_assign(int (&items)[4]) {
+    items[2] = items[2];
+    return items[2];
+}

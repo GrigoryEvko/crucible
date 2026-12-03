@@ -1,0 +1,6 @@
+unsigned clear(unsigned value) {
+    value ^= value;
+    value -= value;
+    value |= value;
+    return value;
+}

@@ -1,0 +1,4 @@
+int self_assign(int* value) {
+    *value = *value;
+    return *value;
+}

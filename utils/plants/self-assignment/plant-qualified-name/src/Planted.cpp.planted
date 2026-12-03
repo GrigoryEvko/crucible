@@ -1,0 +1,7 @@
+namespace settings {
+inline int limit = 4;
+}
+
+void self_assign() {
+    settings::limit = settings::limit;
+}
