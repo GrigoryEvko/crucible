@@ -3387,6 +3387,23 @@ concept KernelOp = std::is_empty_v<Op> && std::is_nothrow_copy_constructible_v<O
 
 namespace detail {
 
+// The oracle of the alias proof of two brands (foundation/core/Frame.h): the
+// runs of two ViewMuts of two brands share no byte.  copy and write_each trust
+// the two brands, and give the compiler a memcpy or restrict pointers.  The
+// free frame door asks that an owner owns its run alone (OwnsLentRun of
+// foundation/core/Array.h), but no type sees a door that gives a second owner
+// of the same storage.  At -O3 such an owner gives a wrong value with no report
+// of a sanitizer.  So a build with the test oracles compares the bytes of the
+// two runs (shares_bytes), and ends the process when they share one.  A build
+// with none compares nothing.  Complexity: O(1).
+template <class T, class Brand, std::size_t Extent, class Input, class InputBrand, std::size_t InputExtent>
+void require_apart_runs_(ViewMut<T, Brand, Extent> const& out,
+                         ViewMut<Input, InputBrand, InputExtent> const& input) noexcept {
+    static constexpr Site here{};
+    ::foundation::core::require_oracle([&out, &input] noexcept { return !shares_bytes(run_of_(out), run_of_(input)); },
+                                       OracleKind::aliased_brands, here);
+}
+
 // The loop of write_each when no input overlaps the output.  Each pointer is
 // a restrict parameter, and GCC keeps the restrict of a parameter of an
 // inlined function, so the vectorized loop has no alias check.  Complexity:
@@ -3414,7 +3431,8 @@ template <class T, class Op, class... Elements>
 }  // namespace detail
 
 // Copies the elements of src into dst, a ViewMut and the ViewMut of a frame.
-// Two brands prove that the runs do not overlap, so the copy is one memcpy.
+// Two brands prove that the runs do not overlap, so the copy is one memcpy.  A
+// build with the test oracles checks the proof (detail::require_apart_runs_).
 // One brand proves no difference, so the copy is the memmove of
 // copy(View, View).  The counts can differ, so the copy gives a Result, with
 // LengthMismatch when they differ, and the copy then writes nothing.  The proof
@@ -3434,6 +3452,7 @@ template <class T, class Brand, std::size_t Extent, class SourceBrand, std::size
     } else {
         detail::require_run_(dst);
         detail::require_run_(src);
+        detail::require_apart_runs_(dst, src);
         __builtin_memcpy(target, source, dst.size() * sizeof(T));
     }
     return Unit{};
@@ -3467,7 +3486,9 @@ void copy(ViewMut<T, Brand, Extent> dst, View<Source, Extent> src) noexcept {
 // input has the count of out, or the door gives LengthMismatch and writes
 // nothing.  When each input is a ViewMut of a brand other than the brand of
 // out, and no element holds a borrow (RestrictKernel), the loop reads through
-// restrict pointers.  Each other call takes the loop of plain pointers.  The
+// restrict pointers, and a build with the test oracles checks that no input
+// shares a byte with out (detail::require_apart_runs_).  Each other call takes
+// the loop of plain pointers.  The
 // two loops give the same values, because the
 // loop of plain pointers reads each input at a position before it writes out
 // at that position.  The loop of restrict pointers tests a ViewMut of a fixed
@@ -3483,6 +3504,7 @@ template <class T, class Brand, std::size_t Extent, class Op, class... Inputs>
     if constexpr (RestrictKernel<T, Brand, Inputs...>) {
         detail::require_run_(out);
         (detail::require_run_(inputs), ...);
+        (detail::require_apart_runs_(out, inputs), ...);
         detail::write_each_disjoint_(target, count, op, first_of_(detail::BaseLayerRead{}, inputs)...);
     } else {
         detail::write_each_aliased_(target, count, op, first_of_(detail::BaseLayerRead{}, inputs)...);

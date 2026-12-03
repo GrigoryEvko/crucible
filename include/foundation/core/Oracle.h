@@ -82,6 +82,10 @@ enum class OracleKind : std::uint8_t {
     // that the door wrote a line before.  Each postcondition of this class in
     // a door of the product takes this kind.
     restated_write = 8,
+    // Two runs of two brands share a byte, so the alias proof of the brands
+    // is false (the alias proof of foundation/core/Frame.h).  A door of a
+    // kernel that trusts two brands checks it.
+    aliased_brands = 9,
 };
 
 namespace detail {
@@ -110,6 +114,9 @@ namespace detail {
         case OracleKind::restated_write:
             return "a door did not hold a fact that its own writes state: a write went to another place, or a later "
                    "write changed it";
+        case OracleKind::aliased_brands:
+            return "two runs of two brands share a byte, so the alias proof of the brands is false: an owner of a "
+                   "frame door shares its storage between two frames";
         default:
             return "a test oracle of a kind with no text";
     }

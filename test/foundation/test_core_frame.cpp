@@ -21,6 +21,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
 #include "philox_stream.h"
+#include "shared_run_owner.h"
 
 #include <cstddef>
 #include <type_traits>
@@ -1079,6 +1080,85 @@ void test_given_up_large_run_ends_the_process() {
     expect_given_up<write_into_it, kLarge>();
 }
 
+// ── An owner that shares its run ──────────────────────────────────────
+
+using SharedRunOwner = ::foundation::core::shared_run_probe::SharedRunOwner<int>;
+
+// The text of the end of a door of a kernel whose two brands name runs that
+// share a byte.
+constexpr ::fixy::TextView kAliasedBrands{"two runs of two brands share a byte"};
+
+// Gives Door the two views out of line.  So the optimizer proves no overlap of
+// the planted runs at the call, such as with -Wrestrict on the memcpy of copy,
+// and the oracle of the door stops the child.
+template <auto Door, class Target, class Source>
+[[gnu::noipa]] void call_door_out_of_line(Target target, Source const& source) noexcept {
+    Door(std::move(target), source);
+}
+
+// A run of 65 numbered elements.  Two owners of its parts [Source, Source +
+// Count) and [Target, Target + Count) open two frames, and Door gets the
+// ViewMut of the target by value and the ViewMut of the source by const
+// reference, out of line.  The two have two brands.  Gives the run back.
+template <std::size_t Source, std::size_t Target, std::size_t Count, auto Door>
+[[nodiscard]] HeapArray<int> run_through_two_owners() noexcept {
+    HeapArray<int> run = ::foundation::core::mint_heap_array_with<int>(
+        allocation(), 65, [](std::size_t position) noexcept { return static_cast<int>(position); });
+    return with_mut(std::move(run), [](auto whole) noexcept {
+        SharedRunOwner const all = SharedRunOwner::of(std::move(whole));
+        static_cast<void>(with_mut(all.share(Source, Count), [&all](auto source) noexcept {
+            static_cast<void>(with_mut(all.share(Target, Count), [&source](auto target) noexcept {
+                static_assert(
+                    !std::is_same_v<typename decltype(source)::brand_type, typename decltype(target)::brand_type>);
+                call_door_out_of_line<Door>(std::move(target), source);
+            }));
+        }));
+    });
+}
+
+// The copy of a dynamic extent, the copy of the fixed extent 16 and
+// write_each, each over the two runs.
+constexpr auto kCopyRun = [](auto target, auto const& source) noexcept {
+    ::foundation::core::copy(std::move(target), source).expect("the two runs have one count");
+};
+constexpr auto kCopyFixedRun = [](auto target, auto const& source) noexcept {
+    auto fixed = ::foundation::core::take_window<16>(std::move(target), 0).expect("sixteen elements fit");
+    ::foundation::core::copy(std::move(fixed), source).expect("the two runs have one count");
+};
+constexpr auto kTwiceRun = [](auto target, auto const& source) noexcept {
+    ::foundation::core::write_each(std::move(target), TwiceOp{}, source).expect("the two runs have one count");
+};
+
+// Two owners of one run give two frames of two brands over it, so copy takes
+// the memcpy and write_each the restrict loop.  When the two parts share no
+// byte, each door writes the values of its meaning, in each build.  When they
+// share a byte, a build with the test oracles ends the process before the
+// door writes.  A build with no oracle runs no such call: at -O3 the restrict
+// loop and the memcpy of a fixed extent then give a wrong value.
+void test_owner_that_shares_its_run() {
+    HeapArray<int> const copied = run_through_two_owners<0, 32, 32, kCopyRun>();
+    CRUCIBLE_TEST_ASSERT(kTest, holds_each(copied, [](std::size_t position) noexcept {
+                             return static_cast<int>(position >= 32 && position < 64 ? position - 32 : position);
+                         }));
+    HeapArray<int> const doubled = run_through_two_owners<0, 32, 32, kTwiceRun>();
+    CRUCIBLE_TEST_ASSERT(kTest, holds_each(doubled, [](std::size_t position) noexcept {
+                             return static_cast<int>(position >= 32 && position < 64 ? 2 * (position - 32) : position);
+                         }));
+    if constexpr (::foundation::has_test_oracles) {
+        ::fixy::check::expect_dies(
+            kTest, [] noexcept { static_cast<void>(run_through_two_owners<0, 1, 64, kCopyRun>()); }, kAliasedBrands);
+        ::fixy::check::expect_dies(
+            kTest, [] noexcept { static_cast<void>(run_through_two_owners<0, 1, 16, kCopyFixedRun>()); },
+            kAliasedBrands);
+        ::fixy::check::expect_dies(
+            kTest, [] noexcept { static_cast<void>(run_through_two_owners<0, 1, 64, kTwiceRun>()); }, kAliasedBrands);
+        ::fixy::check::expect_dies(
+            kTest, [] noexcept { static_cast<void>(run_through_two_owners<1, 0, 64, kTwiceRun>()); }, kAliasedBrands);
+        ::fixy::check::expect_dies(
+            kTest, [] noexcept { static_cast<void>(run_through_two_owners<0, 0, 64, kTwiceRun>()); }, kAliasedBrands);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1120,5 +1200,6 @@ int main() {
     test_old_name_of_a_fixed_extent();
     test_given_up_run_ends_the_process();
     test_given_up_large_run_ends_the_process();
+    test_owner_that_shares_its_run();
     return 0;
 }

@@ -36,6 +36,8 @@ static_assert(sizeof(OracleKind) == 1 && !std::is_convertible_v<OracleKind, int>
 
 // The kind of a postcondition of a door of the product has its own value.
 static_assert(static_cast<std::uint8_t>(OracleKind::restated_write) == 8);
+// The kind of the alias proof of two brands has its own value.
+static_assert(static_cast<std::uint8_t>(OracleKind::aliased_brands) == 9);
 
 // A write and a check that holds run in a constant evaluation, in each build.
 [[nodiscard]] consteval bool writes_and_checks_a_cell() noexcept {
