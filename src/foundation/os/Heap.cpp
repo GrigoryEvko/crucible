@@ -49,6 +49,27 @@ constexpr std::size_t kHugePageBytes = std::size_t{2} << 20;
           alignment);
 }
 
+// The storage of bytes at the alignment from the allocator of the C library,
+// or null when it refuses: malloc up to its own alignment, and aligned_alloc
+// above it.  The plain door and the door that can fail share it, so the two
+// take the same pick.
+[[nodiscard, gnu::always_inline]] inline void* take_storage_(std::size_t bytes, std::size_t alignment) noexcept {
+    return alignment <= kMallocAlignment ? __builtin_malloc(bytes) : __builtin_aligned_alloc(alignment, bytes);
+}
+
+// The zeroed storage of bytes from calloc, or null when it refuses.  calloc
+// of the C library writes zero only into a block of its own free list.  A
+// block that it maps new comes from fresh pages of the kernel, which hold
+// zero, so a large block costs no write.  The calloc of ThreadSanitizer
+// writes zero into each block.  An alignment above the alignment of calloc
+// ends the process.
+[[nodiscard, gnu::always_inline]] inline void* take_zeroed_storage_(std::size_t bytes, std::size_t alignment) noexcept {
+    if (alignment > kMallocAlignment) [[unlikely]] {
+        refuse_zeroed_alignment_(bytes, alignment);
+    }
+    return __builtin_calloc(1, bytes);
+}
+
 }  // namespace
 
 // Heap.h gives the declaration the attribute returns_nonnull.  GCC 16 at -O3
@@ -61,29 +82,31 @@ constexpr std::size_t kHugePageBytes = std::size_t{2} << 20;
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wsuggest-attribute=returns_nonnull"
 void* heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
-    void* const storage =
-        alignment <= kMallocAlignment ? __builtin_malloc(bytes) : __builtin_aligned_alloc(alignment, bytes);
+    void* const storage = take_storage_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
         no_storage_(bytes, alignment);
     }
     return storage;
 }
 
-// calloc of the C library writes zero only into a block of its own free
-// list.  A block that it maps new comes from fresh pages of the kernel, which
-// hold zero, so a large block costs no write.  The calloc of
-// ThreadSanitizer writes zero into each block.
 void* heap_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept {
-    if (alignment > kMallocAlignment) [[unlikely]] {
-        refuse_zeroed_alignment_(bytes, alignment);
-    }
-    void* const storage = __builtin_calloc(1, bytes);
+    void* const storage = take_zeroed_storage_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
         no_storage_(bytes, alignment);
     }
     return storage;
 }
 #pragma GCC diagnostic pop
+
+// The bodies of the two doors that can fail: the same picks, and the null
+// pointer of a refusal goes back to the door of Heap.h, which gives the error.
+void* heap_try_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
+    return take_storage_(bytes, alignment);
+}
+
+void* heap_try_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept {
+    return take_zeroed_storage_(bytes, alignment);
+}
 
 void heap_release_(void* storage, ::foundation::alloc::Layout /*layout*/) noexcept { __builtin_free(storage); }
 

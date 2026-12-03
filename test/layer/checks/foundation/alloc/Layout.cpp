@@ -74,6 +74,12 @@ static_assert(mint_layout(core::ByteCount{kMaxLayoutBytes - 62}, Alignment{64}).
 static_assert(Layout::of_array<std::uint64_t>(core::ElementCount{(kMaxLayoutBytes - 7) / 8}).is_ok());
 static_assert(Layout::of_array<std::uint64_t>(core::ElementCount{(kMaxLayoutBytes - 7) / 8 + 1}).is_err());
 
+// The largest block of a door that can fail is a layout, far below the
+// largest object, and its error is one byte (the fallible doors).
+static_assert(kMaxBlockBytes == std::size_t{1} << 40);
+static_assert(mint_layout(core::ByteCount{kMaxBlockBytes}, Alignment{4096}).is_ok());
+static_assert(sizeof(AllocError) == 1 && std::is_scoped_enum_v<AllocError>);
+
 // The unaligned storage of a layout holds its bytes rounded up to the
 // alignment and alignment - 1 bytes more, at an alignment of one.
 static_assert(mint_layout(core::ByteCount{1000}, Alignment{256})

@@ -17,6 +17,9 @@
 //                                  alignment, or an error of LayoutError
 //   layout.bytes(), layout.alignment()
 //
+//   kMaxBlockBytes                 the largest block of a door that can fail
+//   AllocError                     why a door that can fail gave no storage
+//
 //   SizeClass                      one of the 64 slot sizes of the allocator
 //                                  of the base, 1 to 64 (the size classes)
 //   slot_bytes(size_class)         the bytes of one slot of the class
@@ -53,6 +56,19 @@
 //   register, and no number converts to it.  Its value names a power of two
 //   by its contract, but a cast can name each number.  So mint_layout tests
 //   the power again, and only a Layout holds the fact.
+//
+// Fallible doors
+//   The doors of foundation/core/Heap.h whose names start with try_, and the
+//   try forms of the owners of the base, give a Result with an AllocError in
+//   place of the end of the process.  An owner that sizes its storage from
+//   data outside the program, such as a file or a peer of the network, takes
+//   them.  A layout past kMaxBlockBytes gives layout_too_large with no call of
+//   an allocator.  1 TiB is the top of the ladder of the window of
+//   foundation/alloc/Window.h, and the largest block of the allocators of
+//   AddressSanitizer and ThreadSanitizer.  So the error of such a request is
+//   the same in each build and on each host.  A request that the allocator
+//   refuses gives out_of_memory.  The allocator of the base gives window_full
+//   when its window has no room for the layout.
 //
 // Size classes
 //   Classes 1 to 8 hold 16 to 128 bytes in steps of 16.  Above 128 bytes each
@@ -106,6 +122,24 @@ enum class LayoutError : std::uint8_t {
     zero_bytes,
     alignment_not_power_of_two,
     too_large,
+};
+
+// The largest count of bytes of one block that a door of the allocation door
+// that can fail gives: 1 TiB (the fallible doors).
+inline constexpr std::size_t kMaxBlockBytes = std::size_t{1} << 40;
+
+// The reason that a door of the allocation door that can fail gives no
+// storage (the fallible doors).
+enum class AllocError : std::uint8_t {
+    // The allocator gave no storage: the host, the overcommit policy or a
+    // limit of the process refused the bytes.
+    out_of_memory,
+    // The window of the allocator of the base holds no free span of the
+    // layout.
+    window_full,
+    // The bytes of the layout are more than kMaxBlockBytes, so no door gives
+    // them, on each host.
+    layout_too_large,
 };
 
 // A type that has a layout: a complete object type.  A reference, a

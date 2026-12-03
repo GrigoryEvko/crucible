@@ -18,9 +18,12 @@
 //
 // The door takes one Layout of foundation/alloc/Layout.h, so a size and an
 // alignment cannot swap at a call, and each request has bytes above zero at
-// a power of two.  The door does not fail: a request that the allocator
+// a power of two.  The plain door does not fail: a request that the allocator
 // cannot give ends the process through fatal().  The tree does not run where
-// an exhausted memory can recover.
+// an exhausted memory of its own data can recover.  The two doors whose
+// names start with try_ can fail: they give a Result with an AllocError, for
+// an owner that sizes its storage from data outside the program (the
+// fallible doors of foundation/alloc/Layout.h).
 
 #include <foundation/ByteSeal.h>
 #include <foundation/alloc/Layout.h>
@@ -55,6 +58,15 @@ heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept;
   gnu::alloc_align(2)]] void*
 heap_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept;
 
+// The words of a layout of the two doors that can fail: the same requests,
+// and a null pointer when the allocator refuses one.  Only the two doors that
+// take a Layout call them.
+[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::alloc_size(1), gnu::alloc_align(2)]] void*
+heap_try_take_words_(std::size_t bytes, std::size_t alignment) noexcept;
+
+[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::alloc_size(1), gnu::alloc_align(2)]] void*
+heap_try_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept;
+
 // Gives the storage of the layout.  The bytes hold no value until the caller
 // writes them.  The result is never null.
 [[nodiscard, gnu::always_inline]] inline void* heap_allocate_(::foundation::alloc::Layout layout) noexcept {
@@ -79,6 +91,46 @@ template <class T>
 // byte.  The result is never null.
 [[nodiscard, gnu::always_inline]] inline void* heap_allocate_zeroed_(::foundation::alloc::Layout layout) noexcept {
     return heap_take_zeroed_words_(layout.bytes().raw(), static_cast<std::size_t>(layout.alignment()));
+}
+
+// The result of a door that can fail: the storage, or the reason that the
+// door gave none.
+using HeapTake = ::foundation::core::Result<void*, ::foundation::alloc::AllocError>;
+
+// Gives the storage of the layout, or the reason that it gives none (the
+// fallible doors of foundation/alloc/Layout.h).  A layout of more than
+// kMaxBlockBytes gives layout_too_large with no call of the allocator.  A
+// request that the allocator refuses gives out_of_memory.  The bytes hold no
+// value until the caller writes them.  An owner that sizes its storage from
+// data outside the program calls it in place of heap_allocate_.
+[[nodiscard, gnu::always_inline]] inline HeapTake try_heap_allocate_(::foundation::alloc::Layout layout) noexcept {
+    std::size_t const bytes = layout.bytes().raw();
+    if (bytes > ::foundation::alloc::kMaxBlockBytes) [[unlikely]] {
+        return HeapTake{::foundation::core::err(::foundation::alloc::AllocError::layout_too_large)};
+    }
+    void* const storage = heap_try_take_words_(bytes, static_cast<std::size_t>(layout.alignment()));
+    if (storage == nullptr) [[unlikely]] {
+        return HeapTake{::foundation::core::err(::foundation::alloc::AllocError::out_of_memory)};
+    }
+    return HeapTake{storage};
+}
+
+// The zeroed door that can fail: the storage of the layout with zero in each
+// byte, or the reason that it gives none, as try_heap_allocate_ gives it.
+// The alignment of the layout is at most 16 bytes, as for
+// heap_allocate_zeroed_, or the process ends: a larger alignment is a defect
+// of the caller, and no size from outside the program.
+[[nodiscard, gnu::always_inline]] inline HeapTake
+try_heap_allocate_zeroed_(::foundation::alloc::Layout layout) noexcept {
+    std::size_t const bytes = layout.bytes().raw();
+    if (bytes > ::foundation::alloc::kMaxBlockBytes) [[unlikely]] {
+        return HeapTake{::foundation::core::err(::foundation::alloc::AllocError::layout_too_large)};
+    }
+    void* const storage = heap_try_take_zeroed_words_(bytes, static_cast<std::size_t>(layout.alignment()));
+    if (storage == nullptr) [[unlikely]] {
+        return HeapTake{::foundation::core::err(::foundation::alloc::AllocError::out_of_memory)};
+    }
+    return HeapTake{storage};
 }
 
 // Spare storage.  An owner that holds storage past its elements, such as

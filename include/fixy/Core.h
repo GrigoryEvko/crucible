@@ -529,6 +529,12 @@ using ::foundation::alloc::LayoutResult;
 using ::foundation::alloc::mint_alignment;
 using ::foundation::alloc::mint_layout;
 
+// The error of a door of the allocation door that can fail, and the largest
+// block that such a door gives (the fallible doors of
+// foundation/alloc/Layout.h).
+using ::foundation::alloc::AllocError;
+using ::foundation::alloc::kMaxBlockBytes;
+
 // The 64 size classes of the allocator of the base, their slabs and their
 // bins (the size classes of foundation/alloc/Layout.h).
 using ::foundation::alloc::bin_capacity;

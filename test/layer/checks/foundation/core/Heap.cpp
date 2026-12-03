@@ -47,6 +47,16 @@ static_assert(noexcept(heap_release_(nullptr, ::foundation::alloc::Layout::of<in
 static_assert(!std::is_invocable_v<decltype(&heap_allocate_), std::size_t>);
 static_assert(!std::is_invocable_v<decltype(&heap_allocate_zeroed_), std::size_t>);
 
+// The two doors that can fail take one Layout too, and give the storage or
+// an AllocError, with no throw.
+using Fallible = Result<void*, ::foundation::alloc::AllocError>;
+static_assert(std::is_same_v<decltype(try_heap_allocate_(::foundation::alloc::Layout::of<int>())), Fallible>);
+static_assert(std::is_same_v<decltype(try_heap_allocate_zeroed_(::foundation::alloc::Layout::of<int>())), Fallible>);
+static_assert(noexcept(try_heap_allocate_(::foundation::alloc::Layout::of<int>())));
+static_assert(noexcept(try_heap_allocate_zeroed_(::foundation::alloc::Layout::of<int>())));
+static_assert(!std::is_invocable_v<decltype(&try_heap_allocate_), std::size_t>);
+static_assert(!std::is_invocable_v<decltype(&try_heap_allocate_zeroed_), std::size_t>);
+
 // The layout of count slots holds their bytes at the alignment of a slot.
 static_assert(slots_layout_<std::uint64_t>(3).bytes().raw() == 24);
 static_assert(slots_layout_<std::uint64_t>(3).alignment() == ::foundation::alloc::Alignment{8});
