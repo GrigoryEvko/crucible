@@ -621,11 +621,15 @@ tree held_proof_of_argument(tree argument, int depth) {
 }
 
 // The proof type that TYPE holds: the type itself, or through a pointer, a
-// reference, an array or a template argument.  Returns null when it holds
-// none.  The cache keeps the answer of each class.  Complexity: O(distinct
-// types in the type tree).
+// reference, an array, a template argument or the pattern of a pack
+// expansion.  Returns null when it holds none.  The cache keeps the answer of
+// each class.  Complexity: O(distinct types in the type tree).
 tree held_proof_of(tree type, int depth) {
     for (; type != NULL_TREE && depth < kTypeDepth; ++depth) {
+        if (TREE_CODE(type) == TYPE_PACK_EXPANSION) {
+            type = PACK_EXPANSION_PATTERN(type);
+            continue;
+        }
         if (TREE_CODE(type) != POINTER_TYPE && TREE_CODE(type) != REFERENCE_TYPE && TREE_CODE(type) != ARRAY_TYPE) {
             break;
         }
@@ -675,13 +679,18 @@ bool is_allocator_class(tree class_type) {
 
 // The proof type of an allocator that TYPE holds: an allocator class whose
 // template arguments hold a proof type, through a pointer, a reference, an
-// array or a written template argument.  Returns null when it holds none.
+// array or a written template argument, also inside an argument pack or the
+// pattern of a pack expansion.  Returns null when it holds none.
 // GCC keeps one specialization for the two spellings std::vector<P> and
 // std::vector<P, std::allocator<P>>, and the count of its written arguments
 // is the count of the first spelling of the unit.  The cache keeps the answer
 // of each class.  Complexity: O(distinct types in the type tree).
 tree allocator_proof_of(tree type, int depth) {
     for (; type != NULL_TREE && depth < kTypeDepth; ++depth) {
+        if (TREE_CODE(type) == TYPE_PACK_EXPANSION) {
+            type = PACK_EXPANSION_PATTERN(type);
+            continue;
+        }
         if (TREE_CODE(type) != POINTER_TYPE && TREE_CODE(type) != REFERENCE_TYPE && TREE_CODE(type) != ARRAY_TYPE) {
             break;
         }
@@ -709,8 +718,15 @@ tree allocator_proof_of(tree type, int depth) {
     }
     for (int index = 0; index < written && found == NULL_TREE; ++index) {
         tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument != NULL_TREE && TYPE_P(argument)) {
-            found = is_allocator ? held_proof_of(argument, depth + 1) : allocator_proof_of(argument, depth + 1);
+        // An argument pack is a type node that is no class, so the walk reads
+        // each type of it.
+        tree pack = argument != NULL_TREE && ARGUMENT_PACK_P(argument) ? ARGUMENT_PACK_ARGS(argument) : NULL_TREE;
+        int const count = pack != NULL_TREE ? TREE_VEC_LENGTH(pack) : 1;
+        for (int element = 0; element < count && found == NULL_TREE; ++element) {
+            tree each = pack != NULL_TREE ? TREE_VEC_ELT(pack, element) : argument;
+            if (each != NULL_TREE && TYPE_P(each)) {
+                found = is_allocator ? held_proof_of(each, depth + 1) : allocator_proof_of(each, depth + 1);
+            }
         }
     }
     caches.allocator_proof.emplace(main_type, found);
@@ -1740,13 +1756,17 @@ void note_route_templates(tree type, location_t location) {
 
 // True when TYPE names the class TARGET: TARGET itself, through a reference, a
 // pointer, an array, a cv qualifier, or a template argument of a class, to
-// kGateDepth levels.  A template type parameter names each class.
+// kGateDepth levels.  A template type parameter names each class.  The walk
+// reads each type of an argument pack, and the pattern of a pack expansion.
 bool names_class(tree type, tree target, int depth) {
     if (type == NULL_TREE || type == error_mark_node || depth > kGateDepth) {
         return false;
     }
     while (TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == POINTER_TYPE || TREE_CODE(type) == ARRAY_TYPE) {
         type = TREE_TYPE(type);
+    }
+    if (TREE_CODE(type) == TYPE_PACK_EXPANSION) {
+        return names_class(PACK_EXPANSION_PATTERN(type), target, depth + 1);
     }
     if (TREE_CODE(type) == TEMPLATE_TYPE_PARM) {
         return true;
@@ -1755,15 +1775,12 @@ bool names_class(tree type, tree target, int depth) {
     if (type == target) {
         return true;
     }
-    tree info = CLASS_TYPE_P(type) ? CLASSTYPE_TEMPLATE_INFO(type) : NULL_TREE;
-    tree arguments = info != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(TI_ARGS(info)) : NULL_TREE;
-    for (int index = 0; arguments != NULL_TREE && index < TREE_VEC_LENGTH(arguments); ++index) {
-        tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument != NULL_TREE && TYPE_P(argument) && names_class(argument, target, depth + 1)) {
-            return true;
-        }
+    if (!CLASS_TYPE_P(type)) {
+        return false;
     }
-    return false;
+    bool is_named = false;
+    visit_type_arguments(type, [&](tree argument) { is_named = is_named || names_class(argument, target, depth + 1); });
+    return is_named;
 }
 
 // True when the friend class BEFRIENDED can reach the class TARGET: through a

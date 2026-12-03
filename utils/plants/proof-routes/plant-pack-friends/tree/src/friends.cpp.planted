@@ -1,0 +1,39 @@
+// A friend class of a class that states synchronized{} reaches the class
+// through an argument pack: a field whose type names the class inside a pack,
+// and a parameter of a member function.  The friend writes the plain part
+// with no proof.  A friend class whose pack names no befriending class gives
+// no finding.
+#include <foundation/Transfer.h>
+
+namespace planted {
+
+// A class with an argument pack, as fixy::Record is.
+template <class... Ts>
+struct Record {};
+
+class Ledger;
+
+// The field names the ledger inside an argument pack.
+struct PackWriter {
+    Record<Ledger*, int> target;
+};
+
+// A parameter of a member function names the ledger inside an argument pack.
+struct PackTaker {
+    static void add(Record<int, Ledger&> target, int amount) noexcept;
+};
+
+// A friend class whose pack names no ledger: the control.
+struct PackClock {
+    Record<int, long> ticks;
+};
+
+class [[= ::foundation::transfer::synchronized{}]] Ledger {
+    int total_ = 0;
+
+    friend struct PackWriter;
+    friend struct PackTaker;
+    friend struct PackClock;
+};
+
+}  // namespace planted

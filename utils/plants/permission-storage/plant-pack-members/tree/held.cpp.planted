@@ -1,0 +1,11 @@
+#include <fixy/Held.h>
+
+namespace quarantined {
+
+// A token inside an argument pack, as a member of a class of a quarantined
+// file.
+struct Holder {
+    plant::Record<plant::Permission<plant::Tag>, int> pair;
+};
+
+}  // namespace quarantined

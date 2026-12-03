@@ -1,0 +1,13 @@
+# An owner whose member tag is inside an argument pack is an owner of that
+# tag, as an owner whose tag is one type argument is.  A second member of one
+# tag (25) and a local of an owner of a member tag (30) are errors in each
+# mode.  An argument pack is a type node of its own that is no class, and the
+# read of the tag reads each type of it.  The class with one member of its own
+# tag (18) gives no line.
+
+compile arenas src/arenas.cpp linear-shapes=on errors=arenas
+flag arenas -freflection
+exit arenas fail
+finding arenas brand-escape arena-member src/arenas.cpp:25:25 | planted::TwoPackTables: second, a second member of the member tag planted::TwoPackTables::Tag
+finding arenas brand-escape arena-member src/arenas.cpp:30:36 | planted::local_pack_table: local, an object of the arena planted::PackTable that is no member of the class of planted::PackOwner::Tag
+text arenas | nest the tag in the class beside its one member, which holds the arena itself

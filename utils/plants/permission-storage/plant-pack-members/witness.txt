@@ -1,0 +1,23 @@
+# A member whose type names a Permission inside an argument pack is a finding
+# of the rule permission-storage, as a member whose type names it inside one
+# argument is: as a plain member, as a static member, in a pack inside one
+# argument, in the pattern of a pack expansion of a class template pattern,
+# and in a quarantined unit.  An argument pack is a type node of its own that
+# is no class, and the walk reads each type of it.  In the mode error each
+# finding is an error.
+compile report held.cpp
+flag report -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Held.h
+exit report pass
+finding report permission-storage permission-member held.cpp:8:55 | quarantined::Holder::pair
+finding report permission-storage permission-member include/fixy/Held.h:39:33 | plant::Pattern::tokens
+finding report permission-storage permission-member include/fixy/Held.h:32:39 | plant::Deep::boxed
+finding report permission-storage static-permission include/fixy/Held.h:27:41 | plant::SharedPack::pair
+finding report permission-storage permission-member include/fixy/Held.h:24:34 | plant::Packed::pair
+compile error held.cpp mode=error findings=report
+flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Held.h
+exit error fail
+error error held.cpp:8 | quarantine: permission-member quarantined::Holder::pair;
+error error include/fixy/Held.h:39 | quarantine: permission-member plant::Pattern::tokens;
+error error include/fixy/Held.h:32 | quarantine: permission-member plant::Deep::boxed;
+error error include/fixy/Held.h:27 | quarantine: static-permission plant::SharedPack::pair;
+error error include/fixy/Held.h:24 | quarantine: permission-member plant::Packed::pair;

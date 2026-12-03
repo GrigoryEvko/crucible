@@ -1,0 +1,13 @@
+# An allocator of the proof type forge::Door inside an argument pack of the
+# type of a member is the kind allocator (expression.cpp, the proof routes),
+# as an allocator inside one argument is.  An argument pack is a type node of
+# its own that is no class, and the walk reads each type of it.  An allocator
+# of a type that is no proof type gives no line of the rule.  The quarantine
+# gives one line for each library class at its member.
+
+compile pools src/pools.cpp stage=c
+exit pools pass
+judge pools
+finding pools proof-routes allocator src/pools.cpp:16:46 | allocator: forge::Door
+finding pools quarantine std-object src/pools.cpp:16:46 | std::allocator
+finding pools quarantine std-object src/pools.cpp:21:38 | std::allocator

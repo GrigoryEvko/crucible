@@ -1,0 +1,24 @@
+// An allocator of the proof type inside an argument pack of the type of a
+// member is the route allocator.  An allocator of a type that is no proof
+// type gives no line of the rule.
+#include <memory>
+
+#include <forge/Door.h>
+
+namespace planted {
+
+// A class with an argument pack, as fixy::Record is.
+template <class... Ts>
+struct Record {};
+
+// The allocator of the proof type inside an argument pack.
+struct PackKeeper {
+    Record<std::allocator<forge::Door>, int> member;
+};
+
+// The allocator of a type that is no proof type inside an argument pack.
+struct PlainKeeper {
+    Record<std::allocator<int>, int> member;
+};
+
+}  // namespace planted

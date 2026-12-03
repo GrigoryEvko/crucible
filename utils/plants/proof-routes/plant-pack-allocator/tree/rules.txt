@@ -1,0 +1,5 @@
+# The rule table of the plant of an allocator inside an argument pack.  The
+# unit of src/ is quarantined, and a witness row names the proof type.
+layer floor 0 include/
+quarantine src/
+witness <forge/Door.h> private | forge::Door | forge::Door{}

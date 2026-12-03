@@ -1,0 +1,34 @@
+// An owner whose member tag is inside an argument pack: a second member of
+// one tag, and a local of an owner of a member tag.  Each one is an error in
+// each mode.
+
+#include <foundation/Brand.h>
+
+namespace planted {
+
+// An owner whose template arguments are one argument pack.
+template <class... Parts>
+struct [[= ::foundation::brand::branded_arena{}]] PackTable {
+    unsigned slots = 0;
+};
+
+// The owner of one table, which the local below names.
+struct PackOwner {
+    struct [[= ::foundation::brand::arena_member_brand{}]] Tag final {};
+    PackTable<int, Tag> table{};
+};
+
+// A second member of one tag.
+struct TwoPackTables {
+    struct [[= ::foundation::brand::arena_member_brand{}]] Tag final {};
+    PackTable<int, Tag> first{};
+    PackTable<Tag, int> second{};
+};
+
+// A local of a table of a member tag.
+unsigned local_pack_table() noexcept {
+    PackTable<int, PackOwner::Tag> local{};
+    return local.slots;
+}
+
+}  // namespace planted

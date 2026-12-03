@@ -1,0 +1,16 @@
+# A class of a base header with a static factory that returns a Result of the
+# class inside an argument pack has a door shape, as a class whose factory
+# returns the Result inside one argument has.  With no witness row it is a
+# finding of the rule witness-roster.  An argument pack is a type node of its
+# own that is no class, and the walk reads each type of it.  A static function
+# that returns a Result of a different class inside a pack gives no finding.
+# In the mode error the finding is an error, and the module of the rule judges
+# the line.
+compile report doors.cpp
+flag report -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Shapes.h
+exit report pass
+finding report witness-roster unrostered-witness include/fixy/Shapes.h:14:8 | plant::PackedResultFactory
+judge report
+compile error doors.cpp mode=error findings=report errors=report
+flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Shapes.h
+exit error fail

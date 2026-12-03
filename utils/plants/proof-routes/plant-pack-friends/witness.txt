@@ -1,0 +1,14 @@
+# A friend class that can reach a class that states synchronized{} through an
+# argument pack is the kind synchronized-friend (expression.cpp, the proof
+# routes), as a friend that reaches it through one argument is: a class with a
+# field whose type names the class inside a pack, and a class whose static
+# function takes it inside a pack.  An argument pack is a type node of its own
+# that is no class, and the walk reads each type of it.  A friend class whose
+# pack names no befriending class gives no finding.
+
+compile friends src/friends.cpp stage=c
+flag friends -freflection
+exit friends pass
+judge friends
+finding friends proof-routes synchronized-friend src/friends.cpp:31:52 | synchronized-friend: planted::Ledger befriends class planted::PackWriter
+finding friends proof-routes synchronized-friend src/friends.cpp:31:52 | synchronized-friend: planted::Ledger befriends class planted::PackTaker

@@ -1,0 +1,9 @@
+# A class that nests a member tag and holds one owner of that tag gives no
+# line, also when the tag is inside the argument pack of the owner, as the
+# last or as the first type of the pack.  A read of the type arguments that
+# does not read a pack gave the line "the member tag names no member" for
+# each of the two classes.
+
+compile arenas src/arenas.cpp linear-shapes=on
+flag arenas -freflection
+exit arenas pass

@@ -1,0 +1,25 @@
+// A library class inside an argument pack of the type of a member.
+#include <vector>
+
+namespace planted {
+
+template <class T>
+struct Box {
+    T value;
+};
+
+// A class with an argument pack, as fixy::Record is.
+template <class... Ts>
+struct Record {};
+
+// The library class inside one argument that is no pack.
+struct Keeper {
+    Box<std::vector<int>> member;
+};
+
+// The library class inside an argument pack.
+struct PackKeeper {
+    Record<std::vector<int>, int> member;
+};
+
+}  // namespace planted

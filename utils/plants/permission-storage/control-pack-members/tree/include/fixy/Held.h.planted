@@ -1,0 +1,53 @@
+#pragma once
+
+namespace foundation::permissions {
+template <class Tag, class Brand = void>
+class Permission {};
+}  // namespace foundation::permissions
+
+namespace control {
+
+using foundation::permissions::Permission;
+struct Tag {};
+
+template <class T>
+struct Box {
+    T value;
+};
+
+// A class with an argument pack, as fixy::Record is.
+template <class... Ts>
+struct Record {};
+
+// An argument pack that names no token.
+struct Plain {
+    Record<int, Tag> pair;
+};
+
+// The handle shape: the token folds to no byte, also inside an argument
+// pack.
+struct Handle {
+    int* state;
+    [[no_unique_address]] Record<Permission<Tag>> tokens;
+};
+
+// A pointer or a reference member holds no token of its own.
+struct Borrower {
+    Record<Permission<Tag>, int>* pointer;
+    Record<Permission<Tag>, int> const& reference;
+};
+
+// A class whose name only looks like the token, inside an argument pack.
+template <class T>
+struct PermissionLike {};
+struct Other {
+    Record<PermissionLike<Tag>, int> pair;
+};
+
+// A pack expansion whose pattern names no token, in a class template pattern.
+template <class... Ts>
+struct Pattern {
+    Record<Box<Ts>...> values;
+};
+
+}  // namespace control

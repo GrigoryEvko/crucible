@@ -1,0 +1,35 @@
+// A linear class with an argument pack holds the values that its type
+// arguments name.  An object of static storage duration of it with a linear
+// sum inside the pack holds a linear sum (the sum holders of linear.cpp), and
+// one with no sum inside the pack holds a linear value.
+#include <foundation/Linear.h>
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+using ::foundation::core::Option;
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    int handle = 0;
+    constexpr explicit Token(int value) noexcept : handle{value} {}
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    Token(const Token&) = delete;
+};
+
+// A linear class with an argument pack.  It holds its values behind a
+// handle, so no member names them, and it reads the size of each one.
+template <class... Payloads>
+struct [[= ::foundation::linear::linear{}]] Bundle {
+    unsigned long handle = 0;
+    unsigned long bytes = (sizeof(Payloads) + ... + 0);
+};
+
+// A linear sum inside the pack, and a pack with no linear sum.
+Bundle<Option<Token>, int> sum_bundle{};
+Bundle<int, long> plain_bundle{};
+
+}  // namespace planted

@@ -1,0 +1,4 @@
+# The rule table of the plant of a library class inside an argument pack.  The
+# unit of src/ is quarantined.
+layer floor 0 include/
+quarantine src/

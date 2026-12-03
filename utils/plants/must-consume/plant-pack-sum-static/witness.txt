@@ -1,0 +1,18 @@
+# An object of static storage duration of a linear class with a linear sum
+# inside its argument pack is the kind option-static (the sum holders of
+# linear.cpp), as an object of a linear class with the sum as its one type
+# argument is (line 32).  An argument pack is a type node of its own that is
+# no class, and the walk reads each type of it.  An object of the same class
+# with no sum inside the pack is the kind static-linear (line 33).  Each kind
+# is an error in each mode.  The class reads the size of each type of its
+# pack, so the unit completes the sum: a type that the unit never completes
+# holds no value.  The rule process-wide-state names each object that can
+# change and has no marker.
+
+compile statics src/statics.cpp must-consume=on errors=statics
+flag statics -freflection
+exit statics fail
+finding statics must-consume option-static src/statics.cpp:32:28 | planted::sum_bundle (planted::Bundle<foundation::core::Option<planted::Token>, int>)
+finding statics must-consume static-linear src/statics.cpp:33:19 | planted::plain_bundle (planted::Bundle<int, long int>)
+finding statics process-wide-state unmarked-static src/statics.cpp:32:28 | planted::sum_bundle
+finding statics process-wide-state unmarked-static src/statics.cpp:33:19 | planted::plain_bundle

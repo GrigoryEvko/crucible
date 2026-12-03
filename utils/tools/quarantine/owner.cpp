@@ -2440,6 +2440,20 @@ const std::vector<tree>& library_names_of_type(tree type, int depth) {
         case TYPE_PACK_EXPANSION:
             add_library_names_of_type(PACK_EXPANSION_PATTERN(type), depth + 1, names);
             break;
+        case TYPE_ARGUMENT_PACK: {
+            // An argument pack is a type node that is no class: the walk
+            // reads each type and each library template of it.
+            tree elements = ARGUMENT_PACK_ARGS(type);
+            for (int index = 0; elements != NULL_TREE && index < TREE_VEC_LENGTH(elements); ++index) {
+                tree element = TREE_VEC_ELT(elements, index);
+                if (element != NULL_TREE && TYPE_P(element)) {
+                    add_library_names_of_type(element, depth + 1, names);
+                } else if (element != NULL_TREE && TREE_CODE(element) == TEMPLATE_DECL && is_library_decl(element)) {
+                    names.push_back(DECL_NAME(element));
+                }
+            }
+            break;
+        }
         case RECORD_TYPE:
         case UNION_TYPE:
         case ENUMERAL_TYPE: {

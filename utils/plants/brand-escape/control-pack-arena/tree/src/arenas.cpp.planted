@@ -1,0 +1,30 @@
+// An owner whose member tag is inside an argument pack, with one member of
+// the tag in the class that nests the tag.  No line.
+
+#include <foundation/Brand.h>
+
+namespace planted {
+
+// An owner whose template arguments are one argument pack.
+template <class... Parts>
+struct [[= ::foundation::brand::branded_arena{}]] PackTable {
+    unsigned slots = 0;
+};
+
+// One member of the tag of the class, with the tag as the last and as the
+// first type of the pack.
+struct LastInPack {
+    struct [[= ::foundation::brand::arena_member_brand{}]] Tag final {};
+    PackTable<int, Tag> table{};
+};
+
+struct FirstInPack {
+    struct [[= ::foundation::brand::arena_member_brand{}]] Tag final {};
+    PackTable<Tag, int, long> table{};
+};
+
+unsigned read_slots(LastInPack const& last, FirstInPack const& first) noexcept {
+    return last.table.slots + first.table.slots;
+}
+
+}  // namespace planted

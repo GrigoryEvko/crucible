@@ -1,0 +1,42 @@
+#pragma once
+
+namespace foundation::permissions {
+template <class Tag, class Brand = void>
+class Permission {};
+}  // namespace foundation::permissions
+
+namespace plant {
+
+using foundation::permissions::Permission;
+struct Tag {};
+
+template <class T>
+struct Box {
+    T value;
+};
+
+// A class with an argument pack, as fixy::Record is.
+template <class... Ts>
+struct Record {};
+
+// A token inside an argument pack, as a member and as a static member.
+struct Packed {
+    Record<Permission<Tag>, int> pair;
+};
+struct SharedPack {
+    static Record<int, Permission<Tag>> pair;
+};
+
+// An argument pack inside one argument that is no pack.
+struct Deep {
+    Box<Record<int, Permission<Tag>>> boxed;
+};
+
+// A pack expansion whose pattern names the token, in a class template
+// pattern.
+template <class... Tags>
+struct Pattern {
+    Record<Permission<Tags>...> tokens;
+};
+
+}  // namespace plant

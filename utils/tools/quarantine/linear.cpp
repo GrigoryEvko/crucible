@@ -1322,8 +1322,9 @@ bool holds_linear_part(tree type, int depth) {
 // True when a part of the complete class TYPE is or holds a linear sum: a
 // base, a data member that is no reference, or a type argument when
 // IS_LINEAR tells that TYPE is linear (reaches_linear_sum).  A linear class is
-// linear by the values that its type arguments name, so it holds them.
-// Complexity: linear in the parts, and the walk of each part.
+// linear by the values that its type arguments name, so it holds them, also
+// each type of an argument pack.  Complexity: linear in the parts, and the
+// walk of each part.
 bool parts_hold_linear_sum(tree type, bool is_linear, ReachWalk& walk, int depth) {
     if (depth > kTypeDepth) {
         walk.reach_unread_part();
@@ -1331,11 +1332,9 @@ bool parts_hold_linear_sum(tree type, bool is_linear, ReachWalk& walk, int depth
     }
     bool holds_sum = false;
     each_value_part(type, [&](tree part) { holds_sum = holds_sum || reaches_linear_sum(part, walk, depth + 1); });
-    tree info = is_linear && !holds_sum ? CLASSTYPE_TEMPLATE_INFO(type) : NULL_TREE;
-    tree arguments = info != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(TI_ARGS(info)) : NULL_TREE;
-    for (int index = 0; !holds_sum && arguments != NULL_TREE && index < TREE_VEC_LENGTH(arguments); ++index) {
-        tree argument = TREE_VEC_ELT(arguments, index);
-        holds_sum = argument != NULL_TREE && TYPE_P(argument) && reaches_linear_sum(argument, walk, depth + 1);
+    if (is_linear && !holds_sum) {
+        visit_type_arguments(
+            type, [&](tree argument) { holds_sum = holds_sum || reaches_linear_sum(argument, walk, depth + 1); });
     }
     return holds_sum;
 }
@@ -5653,23 +5652,21 @@ bool is_borrow_class(tree type) {
 
 // The member tag of TYPE when TYPE is an owner of a member tag: a class with
 // the annotation branded_arena with a type argument that carries
-// arena_member_brand, at any position, such as the first argument of an
-// arena and the brand of a SlotMap.  The first such argument is the tag.
-// Null for each other type.  Complexity: linear in the type arguments.
+// arena_member_brand, at any position, also inside an argument pack, such as
+// the first argument of an arena and the brand of a SlotMap.  The first such
+// argument is the tag.  Null for each other type.  Complexity: linear in the
+// type arguments.
 tree member_arena_tag(tree type) {
     if (!carries_brand_mark(type, linear_names.branded_arena)) {
         return NULL_TREE;
     }
-    tree info = CLASSTYPE_TEMPLATE_INFO(TYPE_MAIN_VARIANT(type));
-    tree arguments = info != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(TI_ARGS(info)) : NULL_TREE;
-    for (int index = 0; arguments != NULL_TREE && index < TREE_VEC_LENGTH(arguments); ++index) {
-        tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument != NULL_TREE && TYPE_P(argument)
-            && carries_brand_mark(argument, linear_names.arena_member_brand)) {
-            return TYPE_MAIN_VARIANT(argument);
+    tree tag = NULL_TREE;
+    visit_type_arguments(TYPE_MAIN_VARIANT(type), [&](tree argument) {
+        if (tag == NULL_TREE && carries_brand_mark(argument, linear_names.arena_member_brand)) {
+            tag = TYPE_MAIN_VARIANT(argument);
         }
-    }
-    return NULL_TREE;
+    });
+    return tag;
 }
 
 // The first arena of a member tag that a value of TYPE holds as an owner:

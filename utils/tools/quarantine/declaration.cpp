@@ -1535,7 +1535,9 @@ void check_mint_alias(tree decl, std::unordered_map<tree, bool>& mint_classes) {
 // ── The rule permission-storage ─────────────────────────────────────────
 
 // True when TYPE names a class template named Permission, also through a
-// template argument, a pointer, a reference or an array in an argument.
+// template argument, a pointer, a reference or an array in an argument.  The
+// walk reads each type of an argument pack, and the pattern of a pack
+// expansion.
 bool names_permission(tree type, int depth) {
     if (type == NULL_TREE || depth > kTypeDepth) {
         return false;
@@ -1545,6 +1547,8 @@ bool names_permission(tree type, int depth) {
         case REFERENCE_TYPE:
         case ARRAY_TYPE:
             return names_permission(TREE_TYPE(type), depth + 1);
+        case TYPE_PACK_EXPANSION:
+            return names_permission(PACK_EXPANSION_PATTERN(type), depth + 1);
         case RECORD_TYPE:
         case UNION_TYPE:
             break;
@@ -1559,14 +1563,10 @@ bool names_permission(tree type, int depth) {
     if (identifier_text(DECL_NAME(TI_TEMPLATE(info))) == "Permission") {
         return true;
     }
-    tree arguments = INNERMOST_TEMPLATE_ARGS(TI_ARGS(info));
-    for (int index = 0; arguments != NULL_TREE && index < TREE_VEC_LENGTH(arguments); ++index) {
-        tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument != NULL_TREE && TYPE_P(argument) && names_permission(argument, depth + 1)) {
-            return true;
-        }
-    }
-    return false;
+    bool is_named = false;
+    visit_type_arguments(main_type,
+                         [&](tree argument) { is_named = is_named || names_permission(argument, depth + 1); });
+    return is_named;
 }
 
 // A member whose type names a Permission (the rulepermission-storage).  A
@@ -2287,8 +2287,9 @@ std::string spelled_type_name(tree type) {
 // True when TYPE holds Result<OWNER, ...> or expected<OWNER, ...>: the type
 // itself, the type that a pointer, a reference or an array holds, or a template
 // argument of a class.  The first argument names OWNER, or a class with its
-// NAME, and it is no pointer and no reference.  Complexity: O(nodes of the
-// type).
+// NAME, and it is no pointer and no reference.  The walk reads each type of an
+// argument pack, and the pattern of a pack expansion.  Complexity: O(nodes of
+// the type).
 bool holds_result_of(tree type, tree owner, const std::string& name, int depth) {
     if (type == NULL_TREE || depth > kTypeDepth) {
         return false;
@@ -2298,6 +2299,8 @@ bool holds_result_of(tree type, tree owner, const std::string& name, int depth) 
         case REFERENCE_TYPE:
         case ARRAY_TYPE:
             return holds_result_of(TREE_TYPE(type), owner, name, depth + 1);
+        case TYPE_PACK_EXPANSION:
+            return holds_result_of(PACK_EXPANSION_PATTERN(type), owner, name, depth + 1);
         case RECORD_TYPE:
         case UNION_TYPE:
             break;
@@ -2319,13 +2322,10 @@ bool holds_result_of(tree type, tree owner, const std::string& name, int depth) 
             return true;
         }
     }
-    for (int index = 0; index < count; ++index) {
-        tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument != NULL_TREE && TYPE_P(argument) && holds_result_of(argument, owner, name, depth + 1)) {
-            return true;
-        }
-    }
-    return false;
+    bool is_held = false;
+    visit_type_arguments(
+        main_type, [&](tree argument) { is_held = is_held || holds_result_of(argument, owner, name, depth + 1); });
+    return is_held;
 }
 
 // The door shapes of one class (the rulewitness-roster).

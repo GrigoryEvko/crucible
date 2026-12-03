@@ -1,0 +1,25 @@
+#pragma once
+
+namespace plant {
+
+template <class T, class E>
+class Result {};
+
+// A class with an argument pack, as fixy::Record and fixy::OneOf are.
+template <class... Ts>
+struct Record {};
+
+// A static factory that returns a Result of the class inside an argument
+// pack.
+struct PackedResultFactory {
+    static Record<Result<PackedResultFactory, int>, int> open() noexcept;
+};
+
+// A static function that returns a Result of a different class inside an
+// argument pack is no door of its class: the control.
+struct Other {};
+struct PackedReader {
+    static Record<Result<Other, int>, int> read() noexcept;
+};
+
+}  // namespace plant

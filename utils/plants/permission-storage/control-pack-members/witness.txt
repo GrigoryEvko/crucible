@@ -1,0 +1,8 @@
+# An argument pack that names no Permission, the [[no_unique_address]] member
+# of a handle whose pack names one, a pointer or a reference to a class whose
+# pack names one, a class with a similar name inside a pack, and a pack
+# expansion whose pattern names none give no finding, and the unit compiles in
+# the mode error.
+compile error held.cpp mode=error
+flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Held.h
+exit error pass

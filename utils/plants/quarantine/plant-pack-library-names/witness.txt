@@ -1,0 +1,14 @@
+# A library class inside an argument pack of the type of a member gives one
+# line at the member (22), as a library class inside one argument does (17).
+# The walk of the declared type reads each type of the pack (owner.cpp, the
+# folded names), so the name that the parser folds at the template argument
+# is the name of that line, and it gives no second line.  In the mode error
+# each line is an error.
+
+compile report src/walked.cpp
+exit report pass
+finding report quarantine std-object src/walked.cpp:17:27 | std::vector
+finding report quarantine std-object src/walked.cpp:22:35 | std::vector
+
+compile error src/walked.cpp mode=error out=no errors=report
+exit error fail
