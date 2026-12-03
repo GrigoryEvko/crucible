@@ -337,6 +337,14 @@ def refusal_cases(expect: testing.Expect) -> None:
         "a nested diagnostic with no gcc/kind names the third patch",
         refuses(lambda: parsed(without_kind), "third patch"),
     )
+    alone = sarif.results(json.dumps(without_kind).encode("utf-8"), "x")
+    expect(
+        "results() reads each result of that log at its place, with no related record",
+        [(item.option, item.path, item.line) for item in alone]
+        == [(item.option, item.path, item.line) for item in parsed(document).diagnostics]
+        and all(not item.children for item in alone),
+    )
+    expect("results() refuses text that is not JSON", refuses(lambda: sarif.results(b"{", "x"), "not JSON"))
     expect("a version other than 2.1.0 is refused", refuses(lambda: parsed({**document, "version": "2.0.0"})))
     expect("a log of two runs is refused", refuses(lambda: parsed({"version": "2.1.0", "runs": [{}, {}]})))
     expect("a single brace in a message is refused", refuses(lambda: sarif.plain_text("a { b", "x"), "placeholder"))

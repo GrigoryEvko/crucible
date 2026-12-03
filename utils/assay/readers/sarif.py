@@ -82,6 +82,14 @@ Diagnostics of the plugin
     A fixture renders its log with is_plugin_result, and the plugin then
     changes no line that its regular expressions read.
 
+Results alone
+    A related location of a result of the static analyzer, such as a note of
+    an out-of-bounds write, has no property gcc/kind, so parse() refuses the
+    log.  results() and read_results() read only the results of a log: the
+    kind, the option, the location and the message of each one, with no
+    related record.  The rule analyzer of utils/registry.txt reads a log in
+    this way, because it counts only the place and the option of each result.
+
 `guard selftest tests.readers.test_sarif` does the test of the module.
 """
 
@@ -483,8 +491,10 @@ def _related(location: Mapping[str, object], bases: Mapping[str, str], where: st
     return Diagnostic(Kind(kind_text), None, path, line, column, nesting, message, option, 0, False, snippet, ())
 
 
-def _result(result: Mapping[str, object], bases: Mapping[str, str], where: str) -> Diagnostic:
-    """Return the record of one result with its related records."""
+def _result(
+    result: Mapping[str, object], bases: Mapping[str, str], where: str, *, with_related: bool = True
+) -> Diagnostic:
+    """Return the record of one result, with its related records when with_related is True (the results alone)."""
     rule = _text(result.get("ruleId"), f"{where}.ruleId")
     option = ""
     if rule.startswith("-"):
@@ -502,7 +512,8 @@ def _result(result: Mapping[str, object], bases: Mapping[str, str], where: str) 
     place = _text_place(properties, place, where)
     nesting = _count(properties.get("nestingLevel"), f"{where}.nestingLevel")
     children = []
-    for index, value in enumerate(_list(result.get("relatedLocations"), f"{where}.relatedLocations")):
+    related = _list(result.get("relatedLocations"), f"{where}.relatedLocations") if with_related else []
+    for index, value in enumerate(related):
         record = _related(
             _object(value, f"{where}.relatedLocations[{index}]"), bases, f"{where}.relatedLocations[{index}]"
         )
@@ -575,13 +586,11 @@ def _notifications(run: Mapping[str, object], bases: Mapping[str, str], where: s
     return records
 
 
-def parse(data: bytes, where: str) -> Log:
-    """Read the records of a SARIF log of GCC: the results, then each internal compiler error.
-
-    Complexity: linear in the bytes of the log.
+def _run_of(data: bytes, where: str) -> tuple[Mapping[str, object], dict[str, str]]:
+    """Return the one run of a SARIF 2.1.0 log of GCC and the path of each of its base ids.
 
     Raises:
-        SarifError: If the bytes are not a SARIF 2.1.0 log of one run, or a record has a different shape
+        SarifError: If the bytes are not JSON in UTF-8, or not a SARIF 2.1.0 log of one run
     """
     try:
         document = json.loads(data.decode("utf-8"))
@@ -594,7 +603,43 @@ def parse(data: bytes, where: str) -> Log:
     if len(runs) != 1:
         raise SarifError(f"{where}: the log holds {len(runs)} runs, and a compile of GCC writes one")
     run = _object(runs[0], f"{where}.runs[0]")
-    bases = _bases(run, where)
+    return run, _bases(run, where)
+
+
+def results(data: bytes, where: str) -> tuple[Diagnostic, ...]:
+    """Read the results of a SARIF log of GCC, each with no related record (the results alone).
+
+    Complexity: linear in the bytes of the log.
+
+    Raises:
+        SarifError: If the bytes are not a SARIF 2.1.0 log of one run, or a result has a different shape
+    """
+    run, bases = _run_of(data, where)
+    return tuple(
+        _result(_object(value, f"{where}.results[{index}]"), bases, f"{where}.results[{index}]", with_related=False)
+        for index, value in enumerate(_list(run.get("results"), f"{where}.results"))
+    )
+
+
+def read_results(path: Path) -> tuple[Diagnostic, ...]:
+    """Read the results of the SARIF log of GCC at `path`, each with no related record (the results alone).
+
+    Raises:
+        SarifError: If the log does not have the shape that results() reads
+        OSError: If the file cannot be read
+    """
+    return results(path.read_bytes(), str(path))
+
+
+def parse(data: bytes, where: str) -> Log:
+    """Read the records of a SARIF log of GCC: the results, then each internal compiler error.
+
+    Complexity: linear in the bytes of the log.
+
+    Raises:
+        SarifError: If the bytes are not a SARIF 2.1.0 log of one run, or a record has a different shape
+    """
+    run, bases = _run_of(data, where)
     results = _list(run.get("results"), f"{where}.results")
     parsed = (
         _result(_object(value, f"{where}.results[{index}]"), bases, f"{where}.results[{index}]")
