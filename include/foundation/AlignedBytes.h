@@ -27,12 +27,20 @@
 //                   fresh pages of the kernel, so it writes no page either,
 //                   except under ThreadSanitizer, whose calloc writes each
 //                   byte
+//   try_mint_aligned_bytes(alloc, layout)
+//   try_mint_aligned_bytes_zeroed(alloc, layout)
+//                   the try forms of the two mints, for a layout from data
+//                   outside the program, such as the plan of a region of the
+//                   Cipher.  Each gives the block, or the AllocError of its
+//                   storage (the fallible doors of foundation/alloc/Layout.h),
+//                   in place of the end of the process
 // The allocation capability comes first, so each allocation shows at its
 // call.  The Layout of foundation/alloc/Layout.h gives the bytes and the
 // alignment of the block, so the two cannot swap, the bytes are above zero
 // and the alignment is a power of two.  Each mint thus allocates, and the
 // empty block is the default constructor of each state.  The allocation door
-// ends the process when the memory is exhausted, as for mint_heap_array.
+// of a plain mint ends the process when the memory is exhausted, as for
+// mint_heap_array.
 //
 // Storage
 //   A block takes its bytes rounded up to the alignment, and alignment - 1
@@ -266,6 +274,25 @@ struct AlignedBytesState {
     }
 };
 
+// The fields of a block of the layout, with the storage from the door of the
+// kind that can fail, or the AllocError of the door (the fallible doors of
+// foundation/alloc/Layout.h).  The door judges the unaligned storage, so a
+// layout whose storage passes kMaxBlockBytes gives layout_too_large.  A free
+// function, so the state stays a plain aggregate with no door of its own.
+// Complexity: one allocation.
+[[nodiscard]] CRUCIBLE_INLINE Result<AlignedBytesState, ::foundation::alloc::AllocError>
+try_allocate_block_state_(::foundation::alloc::Layout layout, ::foundation::detail::BlockStorage kind) noexcept {
+    using Taken = Result<AlignedBytesState, ::foundation::alloc::AllocError>;
+    ::foundation::alloc::Layout const stored = layout.unaligned_storage();
+    HeapTake taken = kind == ::foundation::detail::BlockStorage::zeroed ? try_heap_allocate_zeroed_(stored)
+                                                                        : try_heap_allocate_(stored);
+    if (taken.is_err()) [[unlikely]] {
+        return Taken{err(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
+    }
+    auto* const storage = static_cast<std::uint8_t*>(std::move(taken).expect("a take with no error holds storage"));
+    return Taken{AlignedBytesState{storage, layout.bytes().raw(), static_cast<std::size_t>(layout.alignment())}};
+}
+
 }  // namespace core::detail::owner
 
 // A block whose bytes each hold a value.  The core of foundation/core/Owner.h
@@ -367,6 +394,12 @@ public:
     CRUCIBLE_INLINE UnwrittenBytes(detail::AlignedBytesKey const& /*key*/, ::foundation::alloc::Layout layout) noexcept
         : Core{State::allocated(layout, detail::BlockStorage::unwritten)} {}
 
+    // The block of the fields of the unwritten door, with the key that only
+    // AlignedBytesDoor builds.  The try mint gives the fields that the door
+    // that can fail took.  The constructor is always inline, as the other
+    // constructor is.
+    CRUCIBLE_INLINE UnwrittenBytes(detail::AlignedBytesKey const& /*key*/, State const& state) noexcept : Core{state} {}
+
     UnwrittenBytes(UnwrittenBytes const&) =
         delete("an UnwrittenBytes owns its block alone: a copy would give it back two times");
     UnwrittenBytes& operator=(UnwrittenBytes const&) =
@@ -465,6 +498,33 @@ template <class Marker>
                                                                      ::foundation::alloc::Layout layout) noexcept {
     return AlignedBytes{detail::AlignedBytesDoor::key(),
                         core::detail::owner::AlignedBytesState::allocated(layout, detail::BlockStorage::zeroed)};
+}
+
+// The try form of mint_aligned_bytes, for a layout from data outside the
+// program: the block, or the AllocError of its storage (the fallible doors of
+// foundation/alloc/Layout.h).  Storage past kMaxBlockBytes gives
+// layout_too_large, and a refused request gives out_of_memory.  Complexity:
+// one allocation, and no write of a byte.
+template <class Marker>
+    requires CanMintAlignedBytes<Marker>
+[[nodiscard]] CRUCIBLE_INLINE core::Result<UnwrittenBytes, ::foundation::alloc::AllocError>
+try_mint_aligned_bytes(Marker /*allocation*/, ::foundation::alloc::Layout layout) noexcept {
+    CRUCIBLE_TRY(state, (core::detail::owner::try_allocate_block_state_(layout, detail::BlockStorage::unwritten)));
+    return core::Result<UnwrittenBytes, ::foundation::alloc::AllocError>{
+        UnwrittenBytes{detail::AlignedBytesDoor::key(), state}};
+}
+
+// The try form of mint_aligned_bytes_zeroed, as try_mint_aligned_bytes is the
+// try form of mint_aligned_bytes.  A large block comes from fresh pages of
+// the kernel, so the mint writes no page of it, except under ThreadSanitizer
+// (the mints).  Complexity: one allocation.
+template <class Marker>
+    requires CanMintAlignedBytes<Marker>
+[[nodiscard]] CRUCIBLE_INLINE core::Result<AlignedBytes, ::foundation::alloc::AllocError>
+try_mint_aligned_bytes_zeroed(Marker /*allocation*/, ::foundation::alloc::Layout layout) noexcept {
+    CRUCIBLE_TRY(state, (core::detail::owner::try_allocate_block_state_(layout, detail::BlockStorage::zeroed)));
+    return core::Result<AlignedBytes, ::foundation::alloc::AllocError>{
+        AlignedBytes{detail::AlignedBytesDoor::key(), state}};
 }
 
 // ── The windows of a block ─────────────────────────────────────────────────

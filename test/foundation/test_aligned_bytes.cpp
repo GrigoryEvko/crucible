@@ -7,7 +7,9 @@
 // at run time, also the alignment of a huge page.  The empty block is the
 // default constructor of each state, and a Layout has no zero bytes.  A move
 // gives the block to the target.  The doors of a Layout refuse an alignment
-// that is not a power of two, so no such request reaches a mint.
+// that is not a power of two, so no such request reaches a mint.  The try
+// mints give the same blocks, and an AllocError for a layout that the host or
+// the ceiling of the fallible doors refuses.
 
 #include <foundation/AlignedBytes.h>
 
@@ -21,6 +23,8 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 
+#include "limited_child.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -31,6 +35,8 @@ namespace {
 using ::foundation::AlignedBytes;
 using ::foundation::mint_aligned_bytes;
 using ::foundation::mint_aligned_bytes_zeroed;
+using ::foundation::try_mint_aligned_bytes;
+using ::foundation::try_mint_aligned_bytes_zeroed;
 using ::foundation::UnwrittenBytes;
 using ::foundation::alloc::Alignment;
 using ::foundation::alloc::Layout;
@@ -123,6 +129,77 @@ void test_zeroed_mint_reads_zero() {
     AlignedBytes const large = mint_aligned_bytes_zeroed(
         alloc, layout_of(ByteCount{std::size_t{33} << 20}, Alignment{::foundation::huge_page_bytes}));
     CRUCIBLE_FATAL_INVARIANT(sum_of(large) == 0);
+}
+
+// The try forms of the two mints give the block of the plain mint for a small
+// layout: the zeroed form reads zero, and the unwritten form takes a fill.
+void test_try_mints_give_blocks() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    AlignedBytes zeroed =
+        try_mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{4096}, Alignment{64})).expect("a small block");
+    CRUCIBLE_FATAL_INVARIANT(sum_of(zeroed) == 0 && zeroed.alignment() == 64);
+    CRUCIBLE_FATAL_INVARIANT(first_byte_is_aligned<64>(zeroed));
+    AlignedBytes const filled = try_mint_aligned_bytes(alloc, layout_of(ByteCount{17}, Alignment{8}))
+                                    .expect("a small block")
+                                    .fill(std::uint8_t{3});
+    CRUCIBLE_FATAL_INVARIANT(sum_of(filled) == 17 * std::size_t{3});
+}
+
+// The error of a try mint, or window_full for a mint that gave the block: no
+// door gives window_full before the allocator of the base, so no case below
+// expects it.
+template <class Taken>
+[[nodiscard]] ::foundation::alloc::AllocError alloc_error_of(Taken const& taken) noexcept {
+    return taken.err().value_or(::foundation::alloc::AllocError::window_full);
+}
+
+// Each try mint refuses a layout from outside the program with an error, in a
+// child under an address-space limit (limited_child.h).  The two mints reach
+// each refusal of the two doors of foundation/core/Heap.h that can fail, at
+// the edge of kMaxBlockBytes, with no call of a detail name.  In a build with
+// a sanitizer, the doors give their error only with the option
+// allocator_may_return_null=1, which the hook of src/foundation/os/Heap.cpp
+// sets.  An environment that sets the option to 0 makes the sanitizer end the
+// child, and this test fails.
+//   - The pool of the largest plan of a region, 256 GiB at the alignment of a
+//     huge page, gives out_of_memory at the limit.
+//   - kMaxBlockBytes bytes at the alignment 1 are storage of kMaxBlockBytes
+//     bytes, no layout_too_large: the allocator gets it, and the limit
+//     refuses it with out_of_memory.
+//   - One byte more gives layout_too_large with no call of the allocator, and
+//     so does kMaxBlockBytes at the alignment 4096, whose storage adds 4095
+//     bytes.
+void test_try_mints_refuse_layouts(::fixy::TestRunnerCtx const& test) {
+    using ::foundation::alloc::AllocError;
+    using ::foundation::alloc::kMaxBlockBytes;
+    Layout const pool = layout_of(ByteCount{std::size_t{256} << 30}, Alignment{::foundation::huge_page_bytes});
+    Layout const largest = layout_of(ByteCount{kMaxBlockBytes}, Alignment{1});
+    Layout const past_largest = layout_of(ByteCount{kMaxBlockBytes + 1}, Alignment{1});
+    Layout const past_storage = layout_of(ByteCount{kMaxBlockBytes}, Alignment{4096});
+    ::crucible::test::require_clean_exit(
+        test, ::crucible::test::run_under_limit(test, [&test, pool, largest] noexcept {
+            ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+            AllocError const unwritten_pool = alloc_error_of(try_mint_aligned_bytes(alloc, pool));
+            AllocError const zeroed_pool = alloc_error_of(try_mint_aligned_bytes_zeroed(alloc, pool));
+            AllocError const unwritten_largest = alloc_error_of(try_mint_aligned_bytes(alloc, largest));
+            AllocError const zeroed_largest = alloc_error_of(try_mint_aligned_bytes_zeroed(alloc, largest));
+            CRUCIBLE_TEST_ASSERT(test, unwritten_pool == AllocError::out_of_memory);
+            CRUCIBLE_TEST_ASSERT(test, zeroed_pool == AllocError::out_of_memory);
+            CRUCIBLE_TEST_ASSERT(test, unwritten_largest == AllocError::out_of_memory);
+            CRUCIBLE_TEST_ASSERT(test, zeroed_largest == AllocError::out_of_memory);
+        }));
+    ::crucible::test::require_clean_exit(
+        test, ::crucible::test::run_under_limit(test, [&test, past_largest, past_storage] noexcept {
+            ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+            AllocError const unwritten_past = alloc_error_of(try_mint_aligned_bytes(alloc, past_largest));
+            AllocError const zeroed_past = alloc_error_of(try_mint_aligned_bytes_zeroed(alloc, past_largest));
+            AllocError const unwritten_storage = alloc_error_of(try_mint_aligned_bytes(alloc, past_storage));
+            AllocError const zeroed_storage = alloc_error_of(try_mint_aligned_bytes_zeroed(alloc, past_storage));
+            CRUCIBLE_TEST_ASSERT(test, unwritten_past == AllocError::layout_too_large);
+            CRUCIBLE_TEST_ASSERT(test, zeroed_past == AllocError::layout_too_large);
+            CRUCIBLE_TEST_ASSERT(test, unwritten_storage == AllocError::layout_too_large);
+            CRUCIBLE_TEST_ASSERT(test, zeroed_storage == AllocError::layout_too_large);
+        }));
 }
 
 // fill writes its value into each byte, and the const View reads them.  A
@@ -455,6 +532,7 @@ int main() {
     test_empty_block();
     test_alignments();
     test_zeroed_mint_reads_zero();
+    test_try_mints_give_blocks();
     test_fill_reaches_each_byte();
     test_write_in_order();
     test_move();
@@ -469,6 +547,7 @@ int main() {
     // last one, ends the process.  Each refused call runs in a child through
     // expect_dies of the Check family.
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    test_try_mints_refuse_layouts(test);
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
