@@ -67,10 +67,14 @@ The scope
 
 The rows
     The ledger of a rule of the policy max holds at most one row for each
-    kind and item, and each row judges each build of the tree.  The registry
-    and the ledgers of assay.core.meter gives the row.  read_rows() gives the
-    rows of the kinds that a judge reads, and row_of() gives the row of one
-    kind and item, with no finding.  A row whose item a build does not hold
+    kind and item that judges each build, and at most one for each kind, item
+    and configuration that judges only the builds of that configuration.  The
+    registry and the ledgers of assay.core.meter gives the row, and the
+    configuration of a row of that module gives its form.  read_rows() gives
+    the rows of the kinds that a judge reads, and row_of() gives the row of
+    one kind and item, with no finding.  The judge gives each of them the
+    configuration of its build, and the row of that configuration takes the
+    place of the row of each build.  A row whose item a build does not hold
     gives no finding.
 
 The write
@@ -78,8 +82,19 @@ The write
     of a build.  The kind of the limit of a measure is the kind of its row.
     It writes a row only for an item above the limit that no
     row keeps: a new row, or a higher kept value of a row whose item rose
-    above it with its noise (the verdict).  Such a row needs the reason of
-    the call, and a call with no reason writes nothing.  raised_ledger()
+    above it with its noise (the verdict).  The row of the configuration of
+    the build judges a measure first, and the row of each build when it has
+    none.  A higher kept value stays in the row that judged the measure.  A
+    new row judges each build, but the write of a rule of
+    KEYED_RULES gives a new row the configuration of its build.  Such a row
+    needs the reason of
+    the call, and a call with no reason writes nothing.  The copy: a write of
+    a rule of KEYED_RULES with a reason also gives each item that the call
+    names and that only a row of each build keeps above the limit a row of
+    the configuration of the build (`guard write --row ITEM --build-dir DIR
+    --reason TEXT`).  The row of each build stays for the other builds, and
+    a lower removes it.  A write names no item for the raise of the gate, so
+    the raise copies no row.  raised_ledger()
     removes no row and lowers no kept value.  A build that does not hold an
     item, or holds it with a lower value, then keeps the row of a different
     build.  The write of the rules of the engine build then removes each row
@@ -110,7 +125,7 @@ from assay.core.value import Value
 # The names are only for the types, and a step meter does not pay their imports.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping
     from pathlib import Path
 
     from assay.core import ledger as rule_ledger
@@ -131,6 +146,9 @@ BENCH_DIRECTORY = "bench"
 # The rules of the cost and of the peak memory of one step, and the kinds of their items (the step rules).
 STEP_COST = "step-cost"
 STEP_MEMORY = "step-memory"
+# The rules whose write gives a new row the configuration of its build (the write).  A peak of memory depends on the
+# sanitizer and the options of a build, so the row of one build keeps nothing of a different build.
+KEYED_RULES = frozenset({STEP_MEMORY})
 COMPILE_KIND = "compile"
 LINK_KIND = "link"
 FIXTURE_KIND = "fixture"
@@ -241,7 +259,9 @@ def forms_of(shape: str | Mapping[str, str]) -> Mapping[str, str]:
     return {"": shape} if isinstance(shape, str) else shape
 
 
-def row_of(rule_id: str, kind: str, shape: str, ledger: str, item: str) -> tuple[Admission | None, str, str]:
+def row_of(
+    rule_id: str, kind: str, shape: str, ledger: str, item: str, configuration: str = ""
+) -> tuple[Admission | None, str, str]:
     """Return the row of one kind and item from the ledger of a rule of the policy max (the rows).
 
     Args:
@@ -250,6 +270,7 @@ def row_of(rule_id: str, kind: str, shape: str, ledger: str, item: str) -> tuple
         shape: The shape of the item of a row: ITEM_OUTPUT, ITEM_FILE or ITEM_NAME of assay.core.meter
         ledger: The file of the ledger.  The file is not there when the rule has no row
         item: The item
+        configuration: The configuration of the judged build, or "" for a build with none
 
     Returns:
         The row or None, the ledger as a message shows it, and the first problem of the ledger as `LINE: TEXT`, or an
@@ -258,7 +279,7 @@ def row_of(rule_id: str, kind: str, shape: str, ledger: str, item: str) -> tuple
     from assay.core import meter as cost_meter
 
     try:
-        rows, problems, shown = cost_meter.read_ledger_rows(rule_id, {kind: shape}, ledger)
+        rows, problems, shown = cost_meter.read_ledger_rows(rule_id, {kind: shape}, ledger, configuration=configuration)
     except OSError as error:
         return None, cost_meter.shown_ledger(ledger), f"0: the ledger cannot be read ({error})"
     found = rows.get((kind, item))
@@ -266,7 +287,7 @@ def row_of(rule_id: str, kind: str, shape: str, ledger: str, item: str) -> tuple
     return (None if found is None else Admission(*found)), shown, problem
 
 
-def read_rows(rule_id: str, shape: str | Mapping[str, str], ledger: Path) -> Rows:
+def read_rows(rule_id: str, shape: str | Mapping[str, str], ledger: Path, configuration: str = "") -> Rows:
     """Read the rows of the ledger of a rule of the policy max, for the kinds that a judge reads (the rows).
 
     Complexity: linear in the rows.
@@ -277,16 +298,19 @@ def read_rows(rule_id: str, shape: str | Mapping[str, str], ledger: Path) -> Row
             assay.core.meter.  For a rule with one limit for each kind, the shape of the item of each kind that the
             judge reads
         ledger: The file of the ledger.  The file is not there when the rule has no row
+        configuration: The configuration of the judged build, or "" for a build with none
 
     Returns:
-        The rows.  Also an error for each row that does not have the shape of its kind or has a kind that the rule
-        does not have, and an error for a file that cannot be read
+        The rows that judge the build.  Also an error for each row that does not have the shape of its kind or has a
+        kind that the rule does not have, and an error for a file that cannot be read
     """
     from assay.core import meter as cost_meter
     from assay.core import report as check_report
 
     try:
-        rows, problems, shown = cost_meter.read_ledger_rows(rule_id, forms_of(shape), str(ledger))
+        rows, problems, shown = cost_meter.read_ledger_rows(
+            rule_id, forms_of(shape), str(ledger), configuration=configuration
+        )
     except OSError as problem:
         shown = cost_meter.shown_ledger(str(ledger))
         unread = check_report.Finding("error", shown, 0, rule_id, f"the ledger cannot be read ({problem})")
@@ -296,22 +320,66 @@ def read_rows(rule_id: str, shape: str | Mapping[str, str], ledger: Path) -> Row
     return Rows(shown, admitted, errors)
 
 
+def judging_key(
+    base: Mapping[rule_ledger.Key, rule_ledger.Entry],
+    item: str,
+    form: str,
+    kind: str,
+    configuration: str,
+    is_keyed: bool,
+) -> rule_ledger.Key:
+    """Return the key of the row that judges a measure of a build, or the key of its new row (the write).
+
+    The row of the configuration of the build comes first, then the row of each build.  With neither, a new row of a
+    rule of KEYED_RULES (`is_keyed`) gets the configuration of the build, and each other new row judges each build.
+    A build with no configuration, and a row of a file, have only the row of each build.  Complexity: O(1).
+    """
+    from assay.core import ledger as rule_ledger
+    from assay.core import meter as cost_meter
+
+    path, entity = cost_meter.item_cells(item, form)
+    each_build = rule_ledger.Key(path, kind, entity)
+    own = own_key(item, form, kind, configuration)
+    if own is None:
+        return each_build
+    if own in base or (each_build not in base and is_keyed):
+        return own
+    return each_build
+
+
+def own_key(item: str, form: str, kind: str, configuration: str) -> rule_ledger.Key | None:
+    """Return the key of the row of an item of one configuration, or None with no configuration or for a file."""
+    from assay.core import ledger as rule_ledger
+    from assay.core import meter as cost_meter
+
+    if not configuration or form == cost_meter.ITEM_FILE:
+        return None
+    path, entity = cost_meter.item_cells(item, form, configuration)
+    return rule_ledger.Key(path, kind, entity)
+
+
 def raised_ledger(
     ledger: rule_ledger.Ledger,
     shape: str | Mapping[str, str],
     measures: Iterable[tuple[str, float, check_report.Budget]],
     reason: str | None,
+    configuration: str = "",
+    named: Collection[str] = (),
 ) -> rule_ledger.Ledger:
     """Return the ledger of a rule of the policy max with a row for each measure that no row keeps (the write).
 
-    The kind of the limit of a measure (check_report.Budget) is the kind of its row.  Complexity: linear in the
-    measures and the rows.
+    The kind of the limit of a measure (check_report.Budget) is the kind of its row, and judging_key() gives the row
+    of each measure.  A write of a rule of KEYED_RULES with a reason also gives each item of `named` above the limit
+    that only a row of each build keeps a row of the configuration of the build, and the row of each build stays for
+    the other builds (the copy of the write).  Complexity: linear in the measures and the rows.
 
     Args:
         ledger: The ledger at this time
         shape: The shape of the item of a row, as read_rows() takes it
         measures: The item, the value and the limit of each measure of the build
         reason: The reason of each new row and each higher kept value, or None
+        configuration: The configuration of the build of the measures, or "" for a build with none
+        named: The items that get the copy, of each kind of their measures
 
     Raises:
         rule_ledger.LedgerError: If a measure needs a row and the call gives no reason
@@ -319,17 +387,22 @@ def raised_ledger(
     from dataclasses import replace
 
     from assay.core import ledger as rule_ledger
-    from assay.core import meter as cost_meter
 
     forms = forms_of(shape)
     base = dict(ledger.base)
+    is_keyed = ledger.rule in KEYED_RULES
     unexplained: list[str] = []
     for item, value, budget in measures:
-        path, entity = cost_meter.item_cells(item, forms[budget.kind])
-        key = rule_ledger.Key(path, budget.kind, entity)
+        form = forms[budget.kind]
+        key = judging_key(base, item, form, budget.kind, configuration, is_keyed)
         earlier = base.get(key)
         kept = None if earlier is None else float(earlier.value)
-        if verdict(value, budget.limit, kept, noise_of(budget.unit)) not in (ERROR, RISEN):
+        found = verdict(value, budget.limit, kept, noise_of(budget.unit))
+        own = own_key(item, form, budget.kind, configuration)
+        if is_keyed and reason and item in named and own is not None and key != own and found == ADMITTED:
+            base[own] = rule_ledger.Entry(own, kept_value(value), reason)
+            continue
+        if found not in (ERROR, RISEN):
             continue
         if not reason:
             unexplained.append(f"{item} of the kind {budget.kind}" if budget.kind else item)

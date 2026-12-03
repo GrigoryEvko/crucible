@@ -4,6 +4,7 @@ usage: guard write --rule ID [--raise | --admit] [--reason TEXT] [--root DIR] [-
                    [--path PATH]...
        guard write --rule ID --row ITEM... [--kind KIND] --reason TEXT [--root DIR]
        guard write --rule ID --row ITEM... [--kind KIND] --lower --reason TEXT [--root DIR] --build-dir DIR...
+       guard write --rule ID --row ITEM... --reason TEXT [--root DIR] --build-dir DIR
        guard write --rule ID [ARG]...      a rule with a legacy module
 
 A rule with a module of its own: the command runs the rule and writes its
@@ -55,6 +56,14 @@ objects of the landing gate (lower_refusal()), so the row holds the largest
 value that the gate measures.  The write takes no mode and no --path.  The
 landing gate makes this write for `loop land --lower` (the lower of a budget
 of assay.loop.gate).
+
+--row with one --build-dir and --reason, and with no mode, no --path and no
+--kind, is the write of a rule of KEYED_RULES of assay.core.budget, such as
+step-memory, from that build, with the copy of that module: each named item
+of the build above its limit that only a row of each build keeps gets a row
+of the configuration of the build, and the row of each build stays.  Each
+named item must get such a row, else the write refuses the call, and the
+ledger stays (write_copied()).
 
 A rule of the policy none has no ledger.  Its module can write a data file
 from a build.  Then the function refresh(context) of the module writes the
@@ -269,6 +278,68 @@ def write_lowered(rule: rule_registry.Rule, root: Path, builds: Sequence[Path], 
     return 0
 
 
+def write_copied(rule: rule_registry.Rule, root: Path, build: Path, items: Sequence[str], reason: str) -> int:
+    """Write the ledger of a rule of KEYED_RULES from a build, with a row of its configuration for each named item.
+
+    The copy of assay.core.budget gives the rows.  Complexity: one write of the rule, and linear in the rows times the
+    items.
+
+    Returns:
+        0 when the ledger is written, 1 when a named item gets no row of the configuration or the write fails, 2 for a
+        rule that is not keyed or a build that does not apply
+    """
+    from assay.core import budget as cost_budget
+    from assay.core import meter as cost_meter
+    from assay.guard.engines.buildsys import cost_budgets
+    from assay.guard.engines.buildsys import runner as build_runner
+    from assay.guard.engines.meta import runner
+
+    if rule.id not in cost_budget.KEYED_RULES:
+        check_report.write_line(
+            f"guard write: --row with --build-dir writes rows of one configuration, and only the rules "
+            f"{', '.join(sorted(cost_budget.KEYED_RULES))} have them, not {rule.id}",
+            is_error=True,
+        )
+        return 2
+    context = build_runner.BuildContext(root, build)
+    context.rule = rule
+    try:
+        configuration = cost_budgets.configuration_name(context)
+        if not configuration:
+            check_report.write_line(
+                f"guard write: the build {build} gives no configuration, so no row of one configuration names it",
+                is_error=True,
+            )
+            return 2
+        written = cost_budgets.budget_written(rule.id, context, rule_ledger.read(rule, root), reason, frozenset(items))
+    except runner.NotApplicable as problem:
+        print(f"guard write: the rule {rule.id} does not apply: {problem}", file=sys.stderr)
+        return 2
+    except (rule_ledger.LedgerError, rows_grammar.RowsError) as problem:
+        print(f"guard write: the ledger of {rule.id} is not written: {problem}", file=sys.stderr)
+        return 1
+    configured_items: set[str] = set()
+    for key in written.base:
+        form = cost_budgets.ledger_forms(rule.id, (key.kind,))[key.kind]
+        scope = cost_meter.row_scope(key.path, key.entity, form)
+        if scope is not None and scope[1] == configuration:
+            configured_items.add(scope[0])
+    missing = [item for item in items if item not in configured_items]
+    if missing:
+        print(
+            f"guard write: the ledger of {rule.id} is not written: --row {missing[0]} names no item of the build above "
+            f"its limit, so it gets no row of the configuration {configuration}",
+            file=sys.stderr,
+        )
+        return 1
+    changed = rule_ledger.store(written, root)
+    print(
+        f"guard write: {rule_ledger.shown_path(rule.id)} holds {len(written.base)} rows"
+        + ("" if changed else ", with no change")
+    )
+    return 0
+
+
 def write_reasons(rule: rule_registry.Rule, root: Path, request: rule_ledger.RowReason) -> int:
     """Write the reason of each row that the request names into the ledger of a rule (the reason of a row).
 
@@ -347,6 +418,24 @@ def main(argv: list[str]) -> int:
 
         lowered = cost_budgets.LowerRequest(tuple(options.rows), options.kind, options.reason)
         return write_lowered(rule, options.root.resolve(), [path.resolve() for path in options.build_dirs], lowered)
+    if options.rows and options.build_dirs:
+        if (
+            not options.reason
+            or options.mode is not None
+            or options.paths
+            or options.kind
+            or len(options.build_dirs) > 1
+        ):
+            check_report.write_line(
+                "guard write: --row with --build-dir gives each named item of the build a row of its configuration: "
+                "give one --row ITEM or more, --reason TEXT and one --build-dir DIR, with no mode, no --path and no "
+                "--kind",
+                is_error=True,
+            )
+            return 2
+        return write_copied(
+            rule, options.root.resolve(), options.build_dirs[0].resolve(), tuple(options.rows), options.reason
+        )
     if options.rows or options.kind:
         if not options.rows or options.mode is not None or options.paths or options.build_dirs:
             check_report.write_line(

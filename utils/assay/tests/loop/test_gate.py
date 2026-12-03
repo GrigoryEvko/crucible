@@ -1915,6 +1915,32 @@ def budget_row_cases(expect: testing.Expect) -> None:
             expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
 
+def row_name_cases(expect: testing.Expect) -> None:
+    """Name a crossed row of a budget by an item, and give the item of `guard write --row` that names the one row."""
+    each = ("@build/CMakeFiles/a.dir/a.cpp.o", "compile", "-")
+    own = ("@x86_64-debug-analyzer-v3/CMakeFiles/a.dir/a.cpp.o", "compile", "-")
+    test_row = ("@x86_64-debug-analyzer-v3", "test", "test_heavy")
+    plain_test = ("-", "test", "test_heavy")
+    expect(
+        "an item names the row of each build and the row of one configuration of an output by its path with no "
+        "mark, and the row of one configuration also by its full path",
+        all(gate.is_named_row("CMakeFiles/a.dir/a.cpp.o", key) for key in (each, own))
+        and gate.is_named_row(own[0], own)
+        and not gate.is_named_row("a.cpp.o", own),
+    )
+    expect(
+        "an item names the row of a test of one configuration by its entity",
+        gate.is_named_row("test_heavy", test_row) and gate.is_named_row("test_heavy", plain_test),
+    )
+    expect(
+        "row_target() gives the path of an output row, the entity of a test row of each build, and 'PATH | ENTITY' "
+        "of a test row of one configuration, whose path alone names each test row of that configuration",
+        gate.row_target(own) == own[0]
+        and gate.row_target(plain_test) == "test_heavy"
+        and gate.row_target(test_row) == "@x86_64-debug-analyzer-v3 | test_heavy",
+    )
+
+
 LOWER_PATH = "utils/ledgers/step-cost.txt"
 LOWER_LEDGER = "format 1\nrule step-cost\n@build/CMakeFiles/a.dir/scan.cpp.o | compile | 123.912 | - | a kept cost\n"
 LOWER_REASON = "a cut of the door cost, measured at 111.0 G"
@@ -3091,6 +3117,7 @@ def main(argv: list[str]) -> int:
             ratchet_cases,
             budget_cases,
             budget_row_cases,
+            row_name_cases,
             lower_cases,
             host_use_cases,
             changed_tests_cases,

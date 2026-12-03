@@ -714,6 +714,50 @@ def run_rejected_hits(bench: Bench, verdicts: Verdicts) -> None:
     bench.table(QUIET)
 
 
+def run_configured_memory_ledger(bench: Bench, verdicts: Verdicts) -> None:
+    """A compile above the memory limit in a build of one configuration, and the rows of one configuration.
+
+    The registry of run_memory_ledger() holds.  The case removes the configuration of the build at its end.
+    """
+    expect = verdicts.expect
+    configuration_file = bench.root / cost_meter.CONFIGURATION_FILE
+    configuration_file.write_text("x86_64-debug-planted\n", encoding="utf-8")
+    bench.ledger("step-memory", "@x86_64-debug-planted/out/source.o | compile | 0.05 | - | the row of the build\n")
+    result = bench.launch(bench.tool)
+    expect(
+        "a row of the configuration of the build admits the compile, and the launcher prints no line",
+        result.exit == 0 and bench.record().get("result") == "built" and last_finding(result.stderr) is None,
+    )
+    bench.ledger("step-memory", "@x86_64-debug-other/out/source.o | compile | 0.05 | - | a different build\n")
+    result = bench.launch(bench.tool)
+    found_line = last_finding(result.stderr)
+    expect(
+        "a row of a different configuration does not admit the compile, and the error names the configuration of "
+        "the build",
+        result.exit == 1
+        and found_line is not None
+        and "no row of the kind compile" in found_line.message
+        and "for the configuration x86_64-debug-planted" in found_line.message,
+    )
+    bench.ledger(
+        "step-memory",
+        "@build/out/source.o | compile | 0.000001 | - | a row of each build under the peak\n"
+        "@x86_64-debug-planted/out/source.o | compile | 0.05 | - | the row of the build\n",
+    )
+    result = bench.launch(bench.tool)
+    expect(
+        "the row of the configuration of the build takes the place of the row of each build, and admits the compile",
+        result.exit == 0 and last_finding(result.stderr) is None,
+    )
+    configuration_file.unlink()
+    result = bench.launch(bench.tool)
+    found_line = last_finding(result.stderr)
+    expect(
+        "a build with no configuration reads only the row of each build, which keeps less than the peak",
+        result.exit == 1 and found_line is not None and "keeps it only up to" in found_line.message,
+    )
+
+
 def run_memory_ledger(bench: Bench, verdicts: Verdicts) -> None:
     """A compile above the memory limit, and the rows of the ledger that admit it or do not."""
     expect = verdicts.expect
@@ -775,6 +819,7 @@ def run_memory_ledger(bench: Bench, verdicts: Verdicts) -> None:
         "a row with no reason does not admit the compile, and the error gives the line of the row",
         result.exit == 1 and found_line is not None and "step-memory.txt:4: " in found_line.message,
     )
+    run_configured_memory_ledger(bench, verdicts)
     (bench.root / "build-kind.txt").unlink()
     result = bench.launch(bench.tool)
     found_line = last_finding(result.stderr)

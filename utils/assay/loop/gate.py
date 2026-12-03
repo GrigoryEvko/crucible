@@ -589,7 +589,8 @@ Raise of a budget
         text.  After it, `guard write --rule RULE --row ITEM [--kind KIND]
         --reason TEXT` gives each crossed row that an item names its own
         text (Step.written_row_texts()).  An item names a row by its path,
-        its path with no @build/ mark, or its entity (is_named_row()).  A
+        its path with no @build/ or @CONFIGURATION/ mark, or its entity
+        (is_named_row()).  A
         crossed row with no own text and no plain text, and an item that
         names no crossed row, each give a line that names the row or the
         item, and the raise writes nothing.  The verdict gives each such
@@ -1533,14 +1534,27 @@ def raised_lines(path: str, before: str, after: str) -> list[str]:
 
 
 def is_named_row(item: str, key: tuple[str, str, str]) -> bool:
-    """Tell if an item of `--budget-reason ITEM=TEXT` names a row: its path, its path with no @build/ mark, its entity.
+    """Tell if an item of `--budget-reason ITEM=TEXT` names a row: its path, its path with no mark, its entity.
 
-    The cell '-' is an empty cell, and no item names it (the raise of a budget).
+    The mark of a path is @build/ or @CONFIGURATION/ (assay.core.meter, the configuration of a row).  The cell '-' is
+    an empty cell, and no item names it (the raise of a budget).
     """
     path, _kind, entity = key
-    return (path != "-" and item in (path, path.removeprefix(cost_meter.BUILD_PATH_PREFIX))) or (
-        entity != "-" and item == entity
-    )
+    marked = path.startswith(cost_meter.SCOPE_MARK) and "/" in path
+    bare = path.partition("/")[2] if marked else path
+    return (path != "-" and item in (path, bare)) or (entity != "-" and item == entity)
+
+
+def row_target(key: tuple[str, str, str]) -> str:
+    """Return the item of `guard write --row` that names one row: its path, its entity, or "PATH | ENTITY" for both.
+
+    A row of a name of one configuration has the two cells, and its path @CONFIGURATION alone names each row of the
+    names of that configuration (named_keys() of assay.core.ledger).
+    """
+    path, _kind, entity = key
+    if path != "-" and entity != "-":
+        return f"{path} | {entity}"
+    return path if path != "-" else entity
 
 
 def is_checked(configuration: Configuration, rule_id: str) -> bool:
@@ -2814,8 +2828,7 @@ class Step:
                     )
                 if item:
                     used.add(item)
-                    target = key[0] if key[0] != "-" else key[2]
-                    writes.setdefault((rule, key[1], named[item]), []).append(target)
+                    writes.setdefault((rule, key[1], named[item]), []).append(row_target(key))
         problems += [
             f"--budget-reason {item}=TEXT names no crossed row of a budget, so its text goes into no row: give the "
             f"path or the entity of a crossed row"

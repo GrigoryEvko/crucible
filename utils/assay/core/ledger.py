@@ -17,7 +17,10 @@ File
 
     PATH is a path relative to the source root, a path of the build directory
     with the prefix @build/, or "-" for a row that names no file.  Key.path
-    is "" for such a row.
+    is "" for such a row.  In a ledger of a measured rule, a row of one
+    configuration has the prefix @CONFIGURATION/ in place of @build/, or the
+    PATH @CONFIGURATION in place of "-" (assay.core.meter, the configuration
+    of a row).
 
 Head comment
     The writer of a ledger owns its head comment.  A writer with a head

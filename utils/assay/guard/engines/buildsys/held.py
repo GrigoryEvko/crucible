@@ -139,7 +139,7 @@ def test_step_findings(rule: rule_registry.Rule, context: BuildContext) -> list[
         )
         place = context.shown(cost_record.test_record_file(build, name))
         program = teststep.program_item(record.program, str(build))
-        for row, message in teststep.judge(name, program, run, budget, ledgers):
+        for row, message in teststep.judge(name, program, run, budget, ledgers, str(build)):
             found.append(check_report.Finding("error", place, 0, row, message))
     return found
 

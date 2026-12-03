@@ -159,8 +159,9 @@ The registry and the ledgers
 
     read_ledger_rows() reads the ledger of a measured rule of the policy max,
     utils/ledgers/RULE.txt, through assay.core.ledger.  A row keeps one item
-    over the limit of its kind, and the rows judge each build of the tree
-    (assay.core.budget, the verdict and the rows):
+    over the limit of its kind.  A row judges each build of the tree, or the
+    builds of one configuration (the configuration of a row below, and
+    assay.core.budget, the verdict and the rows):
 
         PATH | KIND | VALUE | ENTITY | REASON
 
@@ -175,7 +176,23 @@ The registry and the ledgers
     so is a row that does not have the form of its kind.  A ledger that does
     not exist has no row, and the call then imports no module, so a launcher
     pays the import of assay.core.ledger only when a ledger exists.
-    write_ledger_rows() writes the rows of such a ledger again.
+    write_ledger_rows() writes the rows of such a ledger again, each as a row
+    of each build.
+
+The configuration of a row
+    A row of an output with the PATH @CONFIGURATION/OUTPUT, and a row of a
+    name with the PATH @CONFIGURATION, judge only a build of that
+    configuration: a build whose build-configuration.txt holds CONFIGURATION
+    (read_configuration()), such as x86_64-debug-analyzer-v3.  A row with the
+    PATH @build/OUTPUT or "-" judges each build.  The caller gives the
+    configuration of the build that it judges.  A build reads the row of its
+    configuration for an item first, and the row of each build when it has
+    none (row_scope(), parsed_ledger_rows()).  So a peak of one configuration
+    keeps no item of a different build.  A build with no
+    build-configuration.txt reads only the rows of each build.  CONFIGURATION
+    is a word of letters, digits, '.', '_' and '-' (CONFIGURATION_CHARACTERS),
+    and not the word build.  A row of a file of the source tree has no
+    configuration.
 
 The memo of the rows
     The import of assay.core.ledger and the parse of the registry cost about
@@ -278,6 +295,12 @@ LOOP_MASTER = os.path.join(UTILS, "bin", "loop")
 LEDGER_DIRECTORY = os.path.join(UTILS, "ledgers")
 # The prefix of a PATH cell that names a file of the build directory (assay.core.ledger, the file).
 BUILD_PATH_PREFIX = "@build/"
+# The mark of a PATH cell of a row of a build, and the word of the mark of a row of each build (the configuration of
+# a row).
+SCOPE_MARK = "@"
+EACH_BUILD_WORD = "build"
+# The characters of the name of a configuration in the PATH cell of a row (the configuration of a row).
+CONFIGURATION_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 # The cache of the rows of the ledgers of the measured rules, and the format of an entry (the memo of the rows).
 ROWS_CACHE = "ledger-rows"
 ROWS_FORMAT = 3
@@ -791,40 +814,88 @@ def item_row(form: str, kind: str) -> str:
     return f"{path} | {kind or '-'} | VALUE | {entity} | REASON"
 
 
-def item_of(path: str, entity: str, form: str) -> str | None:
-    """Return the item of a ledger row, or None when the PATH cell and the ENTITY cell do not have the form `form`.
+def is_configuration_name(word: str) -> bool:
+    """Tell if a word can name the configuration of a row: CONFIGURATION_CHARACTERS, and not the word build.
+
+    The configuration of a row gives the rule.
+    """
+    return bool(word) and word != EACH_BUILD_WORD and all(character in CONFIGURATION_CHARACTERS for character in word)
+
+
+def row_scope(path: str, entity: str, form: str) -> tuple[str, str] | None:
+    """Return the item of a ledger row and the configuration that it judges, or None for a row of another form.
+
+    The configuration is "" for a row that judges each build (the configuration of a row).
 
     Args:
         path: The PATH of the row, "" for the cell "-"
         entity: The ENTITY of the row, "" for the cell "-"
         form: ITEM_OUTPUT, ITEM_FILE or ITEM_NAME
     """
-    if form == ITEM_OUTPUT:
-        is_output = path.startswith(BUILD_PATH_PREFIX) and len(path) > len(BUILD_PATH_PREFIX) and not entity
-        return path[len(BUILD_PATH_PREFIX):] if is_output else None
     if form == ITEM_FILE:
-        return path if path and not path.startswith(BUILD_PATH_PREFIX) and not entity else None
-    return entity if not path and entity else None
-
-
-def item_cells(item: str, form: str) -> tuple[str, str]:
-    """Return the PATH and the ENTITY of the ledger row of an item of the form `form`, each "" for the cell "-"."""
+        return (path, "") if path and not path.startswith(BUILD_PATH_PREFIX) and not entity else None
     if form == ITEM_OUTPUT:
-        return BUILD_PATH_PREFIX + item, ""
+        if entity or not path.startswith(SCOPE_MARK):
+            return None
+        word, slash, output = path.removeprefix(SCOPE_MARK).partition("/")
+        if not slash or not output:
+            return None
+        if word == EACH_BUILD_WORD:
+            return output, ""
+        return (output, word) if is_configuration_name(word) else None
+    if not entity:
+        return None
+    if not path:
+        return entity, ""
+    word = path.removeprefix(SCOPE_MARK)
+    return (entity, word) if path.startswith(SCOPE_MARK) and is_configuration_name(word) else None
+
+
+def item_of(path: str, entity: str, form: str) -> str | None:
+    """Return the item of a ledger row, or None when the PATH cell and the ENTITY cell do not have the form `form`.
+
+    The item of a row of one configuration is the item alone (row_scope()).
+
+    Args:
+        path: The PATH of the row, "" for the cell "-"
+        entity: The ENTITY of the row, "" for the cell "-"
+        form: ITEM_OUTPUT, ITEM_FILE or ITEM_NAME
+    """
+    scope = row_scope(path, entity, form)
+    return None if scope is None else scope[0]
+
+
+def item_cells(item: str, form: str, configuration: str = "") -> tuple[str, str]:
+    """Return the PATH and the ENTITY of the ledger row of an item of the form `form`, each "" for the cell "-".
+
+    A configuration gives the cells of a row of that configuration (the configuration of a row).  A row of a file has
+    no configuration, so the configuration changes no cell of it.
+    """
+    if form == ITEM_OUTPUT:
+        mark = f"{SCOPE_MARK}{configuration}/" if configuration else BUILD_PATH_PREFIX
+        return mark + item, ""
     if form == ITEM_FILE:
         return item, ""
-    return "", item
+    return (f"{SCOPE_MARK}{configuration}" if configuration else ""), item
 
 
-def rows_memo(rule_id: str, forms: Mapping[str, str], path: str,
-              settle_ns: int = ROWS_SETTLE_NS) -> tuple[str, bool] | None:
+def scoped_cell(form: str) -> str:
+    """Return the PATH cell of a row of one configuration of the form `form`, for a message, or "" for a file."""
+    if form == ITEM_OUTPUT:
+        return f"{SCOPE_MARK}CONFIGURATION/OUTPUT"
+    return "" if form == ITEM_FILE else f"{SCOPE_MARK}CONFIGURATION"
+
+
+def rows_memo(rule_id: str, forms: Mapping[str, str], path: str, settle_ns: int = ROWS_SETTLE_NS,
+              configuration: str = "") -> tuple[str, bool] | None:
     """Return the entry of the rows of a ledger in the cache, and True when each input settled (the memo of the rows).
 
     The result is None with no cache, or when an input cannot be read.  An
     input settled when it did not change in `settle_ns` before the call.  A
     test gives a long period, so that its result does not change with the
     load of the host.  `forms` gives the form of the item of each kind that
-    the caller judges (read_ledger_rows()).
+    the caller judges, and `configuration` the configuration of the judged
+    build (read_ledger_rows()).  The two are a part of the key.
     """
     from assay.core import cache_root
 
@@ -841,7 +912,7 @@ def rows_memo(rule_id: str, forms: Mapping[str, str], path: str,
     import json
 
     fields = [[item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns, item.st_ctime_ns] for item in statuses]
-    material = json.dumps([ROWS_FORMAT, rule_id, sorted(forms.items()), os.path.realpath(path), fields])
+    material = json.dumps([ROWS_FORMAT, rule_id, sorted(forms.items()), os.path.realpath(path), fields, configuration])
     digest = hashlib.sha256(material.encode("utf-8", "surrogateescape")).hexdigest()[:32]
     is_settled = has_settled(max(item.st_ctime_ns for item in statuses), settle_ns)
     return os.path.join(base, ROWS_CACHE, digest[:2], f"{digest}.json"), is_settled
@@ -887,9 +958,9 @@ def write_rows_memo(entry: str, rows: dict[tuple[str, str], tuple[int, float, st
             pass
 
 
-def read_ledger_rows(rule_id: str, forms: Mapping[str, str], path: str,
-                     settle_ns: int = ROWS_SETTLE_NS) -> tuple[dict[tuple[str, str], tuple[int, float, str]],
-                                                               list[tuple[int, str]], str]:
+def read_ledger_rows(rule_id: str, forms: Mapping[str, str], path: str, settle_ns: int = ROWS_SETTLE_NS,
+                     configuration: str = "") -> tuple[dict[tuple[str, str], tuple[int, float, str]],
+                                                       list[tuple[int, str]], str]:
     """Read the ledger of a measured rule of the policy max: the row of each item of the kinds that the caller judges.
 
     The registry and the ledgers gives the rows.  A ledger that does not exist
@@ -902,10 +973,12 @@ def read_ledger_rows(rule_id: str, forms: Mapping[str, str], path: str,
             with one limit has the kind ""
         path: The ledger, from ledger_file()
         settle_ns: The settle period of the entry of the cache (rows_memo())
+        configuration: The configuration of the judged build, or "" for a build with none (the configuration of a
+            row)
 
     Returns:
-        The row of each kind and item, with its line, its value and its reason; each problem with its line, or line
-        0 for a problem of the file as a whole; and the path of the ledger from shown_ledger()
+        The row that judges the build for each kind and item, with its line, its value and its reason; each problem
+        with its line, or line 0 for a problem of the file as a whole; and the path of the ledger from shown_ledger()
 
     Raises:
         OSError: If the ledger exists and cannot be read, or the registry cannot be read
@@ -913,25 +986,29 @@ def read_ledger_rows(rule_id: str, forms: Mapping[str, str], path: str,
     shown = shown_ledger(path)
     if not os.path.isfile(path):
         return {}, [], shown
-    memo = rows_memo(rule_id, forms, path, settle_ns)
+    memo = rows_memo(rule_id, forms, path, settle_ns, configuration)
     held = read_rows_memo(memo[0]) if memo is not None else None
     if held is not None:
         return held[0], held[1], shown
-    rows, problems = parsed_ledger_rows(rule_id, forms, path)
+    rows, problems = parsed_ledger_rows(rule_id, forms, path, configuration)
     if memo is not None and memo[1]:
         write_rows_memo(memo[0], rows, problems)
     return rows, problems, shown
 
 
-def parsed_ledger_rows(rule_id: str, forms: Mapping[str, str],
-                       path: str) -> tuple[dict[tuple[str, str], tuple[int, float, str]], list[tuple[int, str]]]:
-    """Parse the ledger of a measured rule of the policy max, and return its rows and its problems.
+def parsed_ledger_rows(
+    rule_id: str, forms: Mapping[str, str], path: str, configuration: str = ""
+) -> tuple[dict[tuple[str, str], tuple[int, float, str]], list[tuple[int, str]]]:
+    """Parse the ledger of a measured rule of the policy max, and return the rows that judge a build and the problems.
 
     read_ledger_rows() calls it.  A row whose KIND is not a kind of the rule
     is a problem, and so is a row of a kind of `forms` whose PATH and ENTITY
     do not have the form of that kind (the registry and the ledgers).  The
     call skips a row of a different kind of the rule, because a different
-    judge reads it.  Complexity: linear in the rows.
+    judge reads it.  The row of the configuration of the build takes the
+    place of the row of each build of the same kind and item, and a row of a
+    different configuration judges nothing (the configuration of a row).
+    Complexity: linear in the rows.
 
     Raises:
         OSError: If the ledger or the registry cannot be read
@@ -952,6 +1029,7 @@ def parsed_ledger_rows(rule_id: str, forms: Mapping[str, str],
         return {}, [(problem.line, str(problem).removeprefix(f"{problem.path}:{problem.line}: "))]
     kinds = rule.threshold.kinds if rule.threshold is not None else ("",)
     rows: dict[tuple[str, str], tuple[int, float, str]] = {}
+    own_rows: dict[tuple[str, str], tuple[int, float, str]] = {}
     problems: list[tuple[int, str]] = []
     for key, entry in sorted(ledger.base.items(), key=lambda pair: pair[1].line):
         if key.kind not in kinds:
@@ -966,12 +1044,20 @@ def parsed_ledger_rows(rule_id: str, forms: Mapping[str, str],
         form = forms.get(key.kind)
         if form is None:
             continue
-        item = item_of(key.path, key.entity, form)
-        if item is None:
+        scope = row_scope(key.path, key.entity, form)
+        if scope is None:
             of_kind = f" of the kind {key.kind}" if key.kind else ""
-            problems.append((entry.line, f"a row{of_kind} of the rule {rule_id} is '{item_row(form, key.kind)}'"))
-        else:
+            text = f"a row{of_kind} of the rule {rule_id} is '{item_row(form, key.kind)}'"
+            if scoped_cell(form):
+                text += f", or the same row with the PATH {scoped_cell(form)} for one configuration"
+            problems.append((entry.line, text))
+            continue
+        item, judged = scope
+        if not judged:
             rows[(key.kind, item)] = (entry.line, float(entry.value), entry.reason)
+        elif judged == configuration:
+            own_rows[(key.kind, item)] = (entry.line, float(entry.value), entry.reason)
+    rows.update(own_rows)
     return rows, problems
 
 
@@ -981,6 +1067,8 @@ def write_ledger_rows(rule_id: str, forms: Mapping[str, str], path: str,
 
     The ledger takes `comment` as its head comment on each write
     (assay.core.ledger, the head comment).  A ledger with no row has no file.
+    Each row judges each build: the write gives no row of one configuration
+    (the configuration of a row).
 
     Args:
         rule_id: The ID of the measured rule

@@ -3,8 +3,9 @@
 `guard selftest tests.core.test_budget` runs the test.  Each case judges one
 value against a planted limit and planted rows.  Exit 0 when each case
 holds, else 1.  The cases of a ledger read the registry of the tree: the rule
-static-tls has one limit, and the rule step-cost has one limit for each kind
-of step.
+static-tls has one limit, and the rules step-cost and step-memory have one
+limit for each kind of step.  The write of step-memory gives a new row the
+configuration of its build.
 """
 
 import os
@@ -26,6 +27,13 @@ SCALAR_RULE = "static-tls"
 SCALAR_FORMS = {"": cost_meter.ITEM_OUTPUT}
 KEYED_RULE = "step-cost"
 KEYED_FORMS = {"compile": cost_meter.ITEM_FILE, "fixture": cost_meter.ITEM_FILE}
+# The rule of the tree whose write gives a new row the configuration of its build, the form of the item of two of its
+# kinds, and two configurations of a build (the configuration of a row of assay.core.meter).
+MEMORY_RULE = cost_budget.STEP_MEMORY
+MEMORY_FORMS = {"compile": cost_meter.ITEM_OUTPUT, "test": cost_meter.ITEM_NAME}
+CONFIGURATION = "x86_64-debug-analyzer-v3"
+OTHER_CONFIGURATION = "x86_64-debug-asan-v3"
+MEMORY_HEAD = f"# a planted ledger\nformat 1\nrule {MEMORY_RULE}\n"
 
 
 def rows_of(admitted: dict[str, float], kind: str = "compile") -> cost_budget.Rows:
@@ -209,6 +217,81 @@ def row_cases(expect: testing.Expect) -> None:
         )
 
 
+def configuration_cases(expect: testing.Expect) -> None:
+    """Read the row of the configuration of a build first, and the row of each build when it has none (the rows)."""
+    with tempfile.TemporaryDirectory(prefix="test-budget-") as scratch:
+        ledger = Path(scratch) / f"{MEMORY_RULE}.txt"
+        ledger.write_text(
+            f"{MEMORY_HEAD}"
+            f"@{CONFIGURATION}/keyed.o | compile | 7 | - | the row of one configuration\n"
+            "@build/both.o | compile | 5 | - | the row of each build\n"
+            f"@{CONFIGURATION}/both.o | compile | 8 | - | the row of one configuration for the same item\n"
+            f"@{CONFIGURATION} | test | 2 | test_keyed | the row of a test of one configuration\n",
+            encoding="utf-8",
+        )
+        own = cost_budget.read_rows(MEMORY_RULE, MEMORY_FORMS, ledger, CONFIGURATION)
+        other = cost_budget.read_rows(MEMORY_RULE, MEMORY_FORMS, ledger, OTHER_CONFIGURATION)
+        unnamed = cost_budget.read_rows(MEMORY_RULE, MEMORY_FORMS, ledger)
+        keyed = ("compile", "keyed.o")
+        expect(
+            "a row of one configuration keeps its item in a build of that configuration, and in no other build",
+            keyed in own.admitted
+            and own.admitted[keyed].value == 7.0
+            and keyed not in other.admitted
+            and keyed not in unnamed.admitted
+            and not own.problems
+            and not other.problems,
+        )
+        both = ("compile", "both.o")
+        expect(
+            "the row of the configuration of the build takes the place of the row of each build for the same item, "
+            "and each other build reads the row of each build",
+            own.admitted[both].value == 8.0
+            and other.admitted[both].value == 5.0
+            and unnamed.admitted[both].value == 5.0,
+        )
+        test = ("test", "test_keyed")
+        expect(
+            "a row of a name with the PATH @CONFIGURATION keeps the test in that configuration only",
+            test in own.admitted and test not in other.admitted and test not in unnamed.admitted,
+        )
+        found, _, problem = cost_budget.row_of(
+            MEMORY_RULE, "compile", cost_meter.ITEM_OUTPUT, str(ledger), "keyed.o", CONFIGURATION
+        )
+        missing, _, _ = cost_budget.row_of(
+            MEMORY_RULE, "compile", cost_meter.ITEM_OUTPUT, str(ledger), "keyed.o", OTHER_CONFIGURATION
+        )
+        expect(
+            "row_of() gives the row of the configuration of the call, and no row in a different configuration",
+            found is not None and found.value == 7.0 and not problem and missing is None,
+        )
+        ledger.write_text(
+            f"{MEMORY_HEAD}"
+            "@/empty.o | compile | 5 | - | a row with no configuration\n"
+            f"@{CONFIGURATION} | compile | 5 | - | a row of an output with no output\n"
+            f"@{CONFIGURATION}/entity.o | compile | 5 | test_x | a row of an output with an entity\n"
+            "@a:b/colon.o | compile | 5 | - | a configuration with a character that no name holds\n"
+            "@build | test | 2 | test_build | the word build names no configuration\n",
+            encoding="utf-8",
+        )
+        refused = cost_budget.read_rows(MEMORY_RULE, MEMORY_FORMS, ledger, CONFIGURATION)
+        expect(
+            "a row with no configuration, an output row with no output or with an entity, a configuration with a "
+            "character that no name holds, and the word build as a configuration are each an error at its line that "
+            "names the form of a row of one configuration, and they keep nothing",
+            not refused.admitted
+            and [problem.line for problem in refused.problems] == [4, 5, 6, 7, 8]
+            and "@CONFIGURATION/OUTPUT for one configuration" in refused.problems[0].message
+            and "@CONFIGURATION for one configuration" in refused.problems[4].message,
+        )
+        expect(
+            "item_cells() gives the cells of a row of one configuration, and a file has no configuration",
+            cost_meter.item_cells("x.o", cost_meter.ITEM_OUTPUT, CONFIGURATION) == (f"@{CONFIGURATION}/x.o", "")
+            and cost_meter.item_cells("test_x", cost_meter.ITEM_NAME, CONFIGURATION) == (f"@{CONFIGURATION}", "test_x")
+            and cost_meter.item_cells("src/A.cpp", cost_meter.ITEM_FILE, CONFIGURATION) == ("src/A.cpp", ""),
+        )
+
+
 def judge_cases(expect: testing.Expect) -> None:
     """Judge one value against the limit of its kind and the rows (the judge)."""
     empty = rows_of({})
@@ -383,6 +466,88 @@ def write_cases(expect: testing.Expect) -> None:
     )
 
 
+def keyed_write_cases(expect: testing.Expect) -> None:
+    """Give a new row of step-memory the configuration of its build, and raise a row in its own form (the write)."""
+    compiled = check_report.Budget(MEMORY_RULE, 4.0, "GB", "a planted quantity", "compile")
+    tested = check_report.Budget(MEMORY_RULE, 1.5, "GB", "a planted quantity", "test")
+    empty = rule_ledger.empty(rule_ledger.rule_of(MEMORY_RULE))
+    written = cost_budget.raised_ledger(empty, MEMORY_FORMS, [("new.o", 5.0, compiled)], "a reason", CONFIGURATION)
+    expect(
+        "a new row of step-memory gets the configuration of the build",
+        set(written.base) == {rule_ledger.Key(f"@{CONFIGURATION}/new.o", "compile", "")},
+    )
+    unnamed = cost_budget.raised_ledger(empty, MEMORY_FORMS, [("new.o", 5.0, compiled)], "a reason")
+    expect(
+        "a build with no configuration writes a row of each build",
+        set(unnamed.base) == {rule_ledger.Key("@build/new.o", "compile", "")},
+    )
+    named = cost_budget.raised_ledger(empty, MEMORY_FORMS, [("test_x", 2.0, tested)], "a reason", CONFIGURATION)
+    expect(
+        "a new row of a test gets the PATH @CONFIGURATION",
+        set(named.base) == {rule_ledger.Key(f"@{CONFIGURATION}", "test", "test_x")},
+    )
+    each_key = rule_ledger.Key("@build/each.o", "compile", "")
+    own_key = rule_ledger.Key(f"@{CONFIGURATION}/own.o", "compile", "")
+    ledger = replace(
+        empty,
+        base={
+            each_key: rule_ledger.Entry(each_key, 5.0, "a kept row of each build"),
+            own_key: rule_ledger.Entry(own_key, 5.0, "a kept row of one configuration"),
+        },
+    )
+    raised = cost_budget.raised_ledger(
+        ledger, MEMORY_FORMS, [("each.o", 6.0, compiled), ("own.o", 6.0, compiled)], "a reason", CONFIGURATION
+    )
+    expect(
+        "a risen row keeps its form: the row of each build stays a row of each build, and the row of the "
+        "configuration rises in place",
+        set(raised.base) == {each_key, own_key}
+        and raised.base[each_key].value == 6.0
+        and raised.base[own_key].value == 6.0,
+    )
+    other = cost_budget.raised_ledger(ledger, MEMORY_FORMS, [("own.o", 6.0, compiled)], "a reason", OTHER_CONFIGURATION)
+    expect(
+        "a row of a different configuration keeps nothing of the build, so the item gets a new row of the "
+        "configuration of the build, and the other row stays",
+        rule_ledger.Key(f"@{OTHER_CONFIGURATION}/own.o", "compile", "") in other.base
+        and other.base[own_key].value == 5.0,
+    )
+    admitted_key = rule_ledger.Key("@build/admitted.o", "compile", "")
+    unnamed_key = rule_ledger.Key("@build/unnamed.o", "compile", "")
+    admitting = replace(
+        empty,
+        base={
+            admitted_key: rule_ledger.Entry(admitted_key, 6.0, "a row of each build"),
+            unnamed_key: rule_ledger.Entry(unnamed_key, 6.0, "a row of each build"),
+        },
+    )
+    measured = [("admitted.o", 5.0, compiled), ("unnamed.o", 5.0, compiled)]
+    copied = cost_budget.raised_ledger(admitting, MEMORY_FORMS, measured, "a reason", CONFIGURATION, {"admitted.o"})
+    copy_key = rule_ledger.Key(f"@{CONFIGURATION}/admitted.o", "compile", "")
+    expect(
+        "the copy: a named item above the limit that only a row of each build keeps gets a row of the configuration "
+        "of the build with its own measure, the row of each build stays, and an unnamed item of the same write gets "
+        "no row",
+        set(copied.base) == {admitted_key, unnamed_key, copy_key}
+        and copied.base[copy_key].value == 5.0
+        and copied.base[admitted_key] == admitting.base[admitted_key],
+    )
+    unreasoned = cost_budget.raised_ledger(admitting, MEMORY_FORMS, measured, None, CONFIGURATION, {"admitted.o"})
+    expect("a write with no reason copies no row, and changes no row", unreasoned.base == admitting.base)
+    costed = check_report.Budget(KEYED_RULE, 140.0, "G", "a planted quantity", "compile")
+    plain = cost_budget.raised_ledger(
+        rule_ledger.empty(rule_ledger.rule_of(KEYED_RULE)),
+        {"compile": cost_meter.ITEM_OUTPUT},
+        [("x.o", 150.0, costed)],
+        "a reason",
+        CONFIGURATION,
+    )
+    expect(
+        "a new row of a rule that KEYED_RULES does not hold judges each build",
+        set(plain.base) == {rule_ledger.Key("@build/x.o", "compile", "")},
+    )
+
+
 def memo_cases(expect: testing.Expect) -> None:
     """Hold the cache of the rows of a ledger (the memo of the rows of assay.core.meter)."""
     rule, forms = SCALAR_RULE, SCALAR_FORMS
@@ -413,6 +578,15 @@ def memo_cases(expect: testing.Expect) -> None:
             expect(
                 "the forms of the kinds of the call are a part of the key of an entry",
                 other_forms is not None and other_forms[0] != entry,
+            )
+            configured = cost_meter.rows_memo(rule, forms, ledger, configuration=CONFIGURATION)
+            other_configured = cost_meter.rows_memo(rule, forms, ledger, configuration=OTHER_CONFIGURATION)
+            expect(
+                "the configuration of the judged build is a part of the key of an entry, so two configurations read "
+                "one ledger into two entries",
+                configured is not None
+                and other_configured is not None
+                and len({entry, configured[0], other_configured[0]}) == 3,
             )
             lined = {("", "first.o"): (4, 1.0, "the first line"), ("", "second.o"): (5, 2.0, "the second line")}
             cost_meter.write_rows_memo(
@@ -454,5 +628,16 @@ def main(argv: list[str]) -> int:
     return testing.run(
         __name__.removeprefix("assay."),
         argv,
-        (verdict_cases, crossing_cases, row_cases, judge_cases, rows_cases, write_cases, memo_cases, scope_cases),
+        (
+            verdict_cases,
+            crossing_cases,
+            row_cases,
+            configuration_cases,
+            judge_cases,
+            rows_cases,
+            write_cases,
+            keyed_write_cases,
+            memo_cases,
+            scope_cases,
+        ),
     )

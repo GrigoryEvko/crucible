@@ -81,15 +81,26 @@ Judge
     build does not hold gives no finding either.
 
 Ledgers
-    utils/ledgers/RULE.txt holds at most one row for each kind and item, with
-    the reason, and each row judges each build (assay.core.meter, the
-    registry and the ledgers).  KIND is "-" for a rule with one limit:
+    utils/ledgers/RULE.txt holds at most one row for each kind and item that
+    judges each build, and at most one for each kind, item and configuration
+    that judges only the builds of that configuration, each with the reason
+    (assay.core.meter, the registry and the ledgers, and the configuration of
+    a row).  KIND is "-" for a rule with one limit:
 
-        @build/OUTPUT | KIND | VALUE | - | REASON     an output of a step or an object
+        @build/OUTPUT | KIND | VALUE | - | REASON          an output of a step or an object, in each build
+        @CONFIGURATION/OUTPUT | KIND | VALUE | - | REASON  the same, in the builds of the configuration
 
-    `guard write --rule RULE --build-dir DIR --reason TEXT` writes a row for
+    The judge reads the rows with the configuration of the build
+    (configuration_name()), so the row of that configuration takes the place
+    of the row of each build.  `guard write --rule RULE --build-dir DIR
+    --reason TEXT` writes a row for
     each item of the build above the limit that no row keeps, through the
-    member function written of the rule (assay.core.budget, the write).  Then
+    member function written of the rule (assay.core.budget, the write).  A
+    new row of step-memory gets the configuration of the build, and a new row
+    of each other rule judges each build (KEYED_RULES of that module).  `guard
+    write --rule step-memory --row ITEM... --build-dir DIR --reason TEXT` also
+    gives each named item above the limit that only a row of each build keeps
+    a row of the configuration of the build (the copy of that module).  Then
     it prunes the rows (the prune).  It gives the ledger the head comment
     LEDGER_COMMENT (assay.core.ledger, the head comment).  A ledger with no
     row has no file.
@@ -114,8 +125,8 @@ Prune
         some sources, such as the BPF bytecode, only with some options, and
         git never held them, so their rows stay.  An object path of a
         different shape keeps its row.
-    The write keeps each other row: a link, a test and a fixture, and an
-    object that the build names.  A
+    The write keeps each other row: a link, a test and a fixture, an object
+    that the build names, and each row of a different configuration.  A
     measure of an object, a compile or a test changes with the build, so no
     row of such an item gets a lower value.
 
@@ -142,7 +153,11 @@ Lower
     build measures.  A row below the largest measure of its item stays, with
     a line, because a lower writes no higher value.  A row whose largest
     measure with the noise of its unit is at or below the limit keeps
-    nothing, and the write removes it.
+    nothing, and the write removes it.  A row of one configuration reads
+    only the builds of that configuration.  When no build of the call has
+    that configuration, such as the configuration of a preset of loop
+    nightly in a lower of the gate, the row stays with a line, and the lower
+    goes on with the other rows of its items.
 
 
 Complexity: one read of the compile database, the code model and the records of the outputs that a rule reads.
@@ -156,6 +171,7 @@ from functools import partial
 from pathlib import Path
 
 from assay.core import budget as cost_budget
+from assay.core import configuration as build_config
 from assay.core import ledger as rule_ledger
 from assay.core import meter as cost_meter
 from assay.core import record as cost_record
@@ -181,8 +197,10 @@ PARENT_PART = "__"
 # The head comment that the member function written gives each ledger.  ROWS tells the rows of the kinds of the rule.
 LEDGER_COMMENT = (
     "# The ledger of the rule {rule} of utils/registry.txt: the items that a row keeps over the limit of their kind,\n"
-    "# one row for each kind and item, and each row judges each build.  {rows}.  VALUE is the kept value, in\n"
+    "# one row for each kind and item, and each such row judges each build.  {rows}.  VALUE is the kept value, in\n"
     "# {unit}.  A row keeps its item up to VALUE with the noise of its unit (THE NOISE of utils/assay/core/budget.py).\n"
+    "# A row with @CONFIGURATION/ in place of @build/, or with @CONFIGURATION in place of '-', judges only the builds\n"
+    "# of that configuration (build-configuration.txt), and it takes the place of the row of each build there.\n"
     "# `python3 utils/bin/guard explain {rule}` tells the rule, and `python3 utils/bin/guard write --rule {rule}\n"
     "# --build-dir DIR --reason TEXT` writes a new row or a higher VALUE.\n"
 )
@@ -645,19 +663,35 @@ def budget_findings(rule_id: str, context: BuildContext) -> list[check_report.Fi
     return [*measured.problems, *rows.problems, *judged_values(rule_id, budgets, measured, rows)]
 
 
+def configuration_name(context: BuildContext) -> str:
+    """Return the name of the configuration of the build, or "" when the build gives none (the ledgers).
+
+    Raises:
+        NotApplicable: If the call gives no build directory
+    """
+    try:
+        return context.configuration().name
+    except build_config.ConfigurationError:
+        return ""
+
+
 def ledger_rows(context: BuildContext, rule_id: str, kinds: Collection[str]) -> cost_budget.Rows:
-    """Return the ledger rows of a rule, with each problem of the ledger as an error of the kind input (the ledgers)."""
+    """Return the rows of a rule that judge the build, with each problem of the ledger as an error of the kind input.
+
+    The ledgers give the rows.
+    """
     path = rule_ledger.ledger_path(rule_id, context.root)
-    rows = cost_budget.read_rows(rule_id, ledger_forms(rule_id, kinds), path)
+    rows = cost_budget.read_rows(rule_id, ledger_forms(rule_id, kinds), path, configuration_name(context))
     return rows.replaced(problems=tuple(replace(problem, kind="input") for problem in rows.problems))
 
 
 def budget_written(
-    rule_id: str, context: BuildContext, ledger: rule_ledger.Ledger, reason: str | None
+    rule_id: str, context: BuildContext, ledger: rule_ledger.Ledger, reason: str | None, named: Collection[str] = ()
 ) -> rule_ledger.Ledger:
     """Return the ledger of a rule with a row for each item of the build that no row keeps, and no stale row.
 
-    The ledgers give the rows, and the prune gives the rows that the write removes or lowers.
+    The ledgers give the rows, and the prune gives the rows that the write removes or lowers.  `named` gives the
+    items of the copy of the write (assay.core.budget, the write).
 
     Raises:
         NotApplicable: If the call gives no build directory, or the rule does not apply to the build
@@ -677,7 +711,7 @@ def budget_written(
         measures += [(name, value, budgets[TEST_KIND]) for name, value in test_measures(context, rule_id)]
     if FIXTURE_KIND in METER_KINDS.get(rule_id, ()):
         measures += [(name, value, budgets[FIXTURE_KIND]) for name, value in fixture_measures(context)]
-    raised = cost_budget.raised_ledger(ledger, forms, measures, reason)
+    raised = cost_budget.raised_ledger(ledger, forms, measures, reason, configuration_name(context), named)
     pruned = pruned_ledger(rule_id, context, raised, measured, budgets)
     units = " or ".join(sorted({budget.unit for budget in budgets.values()}))
     comment = LEDGER_COMMENT.format(rule=rule_id, rows=rows_text(forms), unit=units)
@@ -855,32 +889,40 @@ def lowered_ledger(
         raise rule_ledger.LedgerError(missing[0].message)
     forms = ledger_forms(rule_id, budgets)
     lowered_kinds = LOWERED_KINDS.get(rule_id, tuple(budgets))
-    named: dict[rule_ledger.Key, tuple[str, str]] = {}
+    named: dict[rule_ledger.Key, tuple[str, str, str]] = {}
     for key in ledger.base:
         form = forms.get(key.kind)
-        item = None if form is None else cost_meter.item_of(key.path, key.entity, form)
-        if item in request.items and (not request.kind or key.kind == request.kind):
-            named[key] = (key.kind, item)
-    found_items = {item for _, item in named.values()}
+        scope = None if form is None else cost_meter.row_scope(key.path, key.entity, form)
+        if scope is not None and scope[0] in request.items and (not request.kind or key.kind == request.kind):
+            named[key] = (key.kind, *scope)
+    found_items = {item for _, item, _ in named.values()}
     of_kind = f" of the kind {request.kind}" if request.kind else ""
     for item in request.items:
         if item not in found_items:
             raise rule_ledger.LedgerError(f"--row {item} names no row{of_kind} of the ledger of {rule_id}")
-    for kind, item in named.values():
+    for kind, item, _ in named.values():
         if kind not in lowered_kinds:
             raise rule_ledger.LedgerError(
                 f"the row of {item} has the kind {kind}, and a lower reads no measure of that kind: a test and a "
                 f"fixture have a record only after their run.  The kinds of a lower of {rule_id} are "
                 f"{', '.join(lowered_kinds)}"
             )
-    measures: dict[tuple[str, str], list[float]] = {}
+    wanted = {(kind, item) for kind, item, _ in named.values()}
+    measures: dict[tuple[str, str], list[tuple[str, float]]] = {}
     for context in contexts:
-        for kind_item, value in lower_values(context, rule_id, budgets, set(named.values())).items():
-            measures.setdefault(kind_item, []).append(value)
+        name = configuration_name(context)
+        for kind_item, value in lower_values(context, rule_id, budgets, wanted).items():
+            measures.setdefault(kind_item, []).append((name, value))
     base = dict(ledger.base)
     lines: list[str] = []
-    for key, (kind, item) in sorted(named.items(), key=lambda pair: pair[1]):
-        values = measures.get((kind, item))
+    for key, (kind, item, judged) in sorted(named.items(), key=lambda pair: pair[1]):
+        values = [value for name, value in measures.get((kind, item), []) if not judged or name == judged]
+        if not values and judged:
+            lines.append(
+                f"{item} of the kind {kind or '-'} of the configuration {judged}: {float(base[key].value):g} "
+                f"{budgets[kind].unit} stays, because no build of the call has that configuration"
+            )
+            continue
         if not values:
             raise rule_ledger.LedgerError(f"no build of the call measures {item} of the kind {kind or '-'}")
         budget = budgets[kind]

@@ -215,7 +215,9 @@ def build_item(output: str) -> str:
 def admission(step: str, output: str, peak_gb: float) -> tuple[bool, str]:
     """Look for the ledger row of the kind of the step that keeps an output above the limit of that kind.
 
-    A row keeps the output up to its kept value with the noise of the unit GB (assay.core.budget, the noise).
+    A row keeps the output up to its kept value with the noise of the unit GB (assay.core.budget, the noise).  The row
+    of the configuration of the build comes first, then the row of each build (assay.core.meter, the configuration of
+    a row).
 
     Args:
         step: "compile" or "link", the kind of the row
@@ -233,9 +235,11 @@ def admission(step: str, output: str, peak_gb: float) -> tuple[bool, str]:
         return False, (f"no build directory holds the output (no directory above it holds {cost_meter.KIND_FILE}), so "
                        f"no row of {shown} can admit it")
     item = os.path.relpath(output, build_dir)
-    row, shown, problem = cost_budget.row_of(MEMORY_RULE, step, cost_meter.ITEM_OUTPUT, ledger, item)
+    configuration = cost_meter.read_configuration(build_dir) or ""
+    row, shown, problem = cost_budget.row_of(MEMORY_RULE, step, cost_meter.ITEM_OUTPUT, ledger, item, configuration)
     if row is None:
-        words = f"no row of the kind {step} of {shown} keeps {item}"
+        of_build = f" for the configuration {configuration}" if configuration else ""
+        words = f"no row of the kind {step} of {shown} keeps {item}{of_build}"
         if problem:
             words += f", and the ledger has a problem at {shown}:{problem}"
         return False, words

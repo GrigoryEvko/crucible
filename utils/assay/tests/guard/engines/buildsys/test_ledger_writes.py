@@ -6,8 +6,9 @@ and writes a ledger or a list of it with `guard write`, or with the function of
 the rule.  The cases of the list compile planted headers with the patched
 compiler (assay.core.testing, the compiler).  The cases of the reason of a
 row write the reason of one row of a planted ledger of a count rule, of each
-rule of the policy max and of the rule of the policy baseline.  Exit 0 when
-each case holds, else 1.
+rule of the policy max and of the rule of the policy baseline.  The cases of
+a configuration judge, write and lower the rows of step-memory of one
+configuration.  Exit 0 when each case holds, else 1.
 """
 
 import tempfile
@@ -540,6 +541,103 @@ def lower_cases(expect: testing.Expect) -> None:
         )
 
 
+# A build of the configuration KIND with a compile over the limit 4 GB of step-memory and a compile under it, and two
+# configurations that the build does not have: one of a preset of loop nightly, and one more (the configuration of a
+# row of assay.core.meter).
+CONFIGURED_ROWS = f"""\
+format 1
+kind {KIND}
+compile CMakeFiles/lib.dir/heavy.cpp.o src/heavy.cpp cpu=1 peak=5
+compile CMakeFiles/lib.dir/light.cpp.o src/light.cpp cpu=1 peak=1
+link test/small_test cpu=1 peak=0.1
+"""
+HEAVY_OBJECT = "CMakeFiles/lib.dir/heavy.cpp.o"
+LIGHT_OBJECT = "CMakeFiles/lib.dir/light.cpp.o"
+NIGHTLY_CONFIGURATION = "x86_64-debug-analyzer-v3"
+OTHER_CONFIGURATION = "x86_64-debug-other"
+
+
+def configured_key(configuration: str, item: str, kind: str = "compile") -> rule_ledger.Key:
+    """Return the key of the ledger row of an output of the build that judges only one configuration."""
+    return rule_ledger.Key(f"@{configuration}/{item}", kind, "")
+
+
+def configured_cases(expect: testing.Expect) -> None:
+    """Judge, write, prune and lower the rows of step-memory of one configuration (the ledgers of cost_budgets)."""
+    with tempfile.TemporaryDirectory(prefix="test-ledger-configured-") as scratch:
+        context = context_of(Path(scratch), CONFIGURED_ROWS)
+        path = rule_ledger.ledger_path("step-memory", context.root)
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            f"format 1\nrule step-memory\n@{KIND}/{HEAVY_OBJECT} | compile | 5 | - | the row of the build\n",
+            encoding="utf-8",
+        )
+        own = cost_budgets.budget_findings("step-memory", context)
+        path.write_text(
+            f"format 1\nrule step-memory\n@{OTHER_CONFIGURATION}/{HEAVY_OBJECT} | compile | 5 | - | a different build\n",
+            encoding="utf-8",
+        )
+        other = cost_budgets.budget_findings("step-memory", context)
+        expect(
+            "a row of the configuration of the build keeps the compile, and a row of a different configuration "
+            "keeps nothing, so the compile is an error",
+            not [item for item in own if item.level == "error"]
+            and [(item.kind, item.entity) for item in other if item.level == "error"] == [("over-limit", HEAVY_OBJECT)],
+        )
+        other_key = configured_key(OTHER_CONFIGURATION, HEAVY_OBJECT)
+        kept = planted_ledger("step-memory", {other_key: 5.0})
+        written = cost_budgets.budget_written("step-memory", context, kept, "a planted reason")
+        expect(
+            "the write of step-memory gives the new row the configuration of the build, and keeps the row of a "
+            "different configuration",
+            set(written.base) == {configured_key(KIND, HEAVY_OBJECT), other_key}
+            and written.base[configured_key(KIND, HEAVY_OBJECT)].value == 5.0,
+        )
+        each_light = output_key(LIGHT_OBJECT, "compile")
+        nightly_light = configured_key(NIGHTLY_CONFIGURATION, LIGHT_OBJECT)
+        own_heavy = configured_key(KIND, HEAVY_OBJECT)
+        rows = planted_ledger("step-memory", {each_light: 5.0, nightly_light: 7.0, own_heavy: 6.0})
+        request = cost_budgets.LowerRequest((LIGHT_OBJECT, HEAVY_OBJECT), "", "a cut")
+        problem = raised(lambda: cost_budgets.lowered_ledger("step-memory", [context], rows, request))
+        lowered, lines = cost_budgets.lowered_ledger("step-memory", [context], rows, request)
+        expect(
+            "a lower of an item with a row of each build and a row of a configuration that no build of the call has "
+            "removes the row of each build, keeps the other row with a line, and does not refuse.  A row of the "
+            "configuration of a build of the call goes to the measure of that build",
+            not problem
+            and {key: entry.value for key, entry in lowered.base.items()} == {nightly_light: 7.0, own_heavy: 5.0}
+            and f"{LIGHT_OBJECT} of the kind compile: 5 GB removed, at 1 GB" in lines
+            and f"{LIGHT_OBJECT} of the kind compile of the configuration {NIGHTLY_CONFIGURATION}: 7 GB stays, "
+            "because no build of the call has that configuration"
+            in lines
+            and f"{HEAVY_OBJECT} of the kind compile: 6 -> 5 GB" in lines,
+        )
+        each_heavy = f"@build/{HEAVY_OBJECT} | compile | 6 | - | a row of each build"
+        path.write_text(f"format 1\nrule step-memory\n{each_heavy}\n", encoding="utf-8")
+        words = ["--rule", "step-memory", "--root", str(context.root), "--build-dir", str(context.require_build())]
+        status, said = testing.captured(lambda: guard_write.main([*words, "--row", HEAVY_OBJECT, "--reason", "a copy"]))
+        copied = ledger_values(context, "step-memory")
+        expect(
+            "guard write --row ITEM --build-dir DIR --reason TEXT gives the named item above the limit a row of the "
+            "configuration of the build, and the row of each build stays",
+            status == 0
+            and copied
+            == {
+                ("compile", f"@build/{HEAVY_OBJECT}"): (6.0, "a row of each build"),
+                ("compile", f"@{KIND}/{HEAVY_OBJECT}"): (5.0, "a copy"),
+            },
+        )
+        status, said = testing.captured(lambda: guard_write.main([*words, "--row", LIGHT_OBJECT, "--reason", "a copy"]))
+        expect(
+            "the write refuses a named item under the limit, which gets no row of the configuration, and the ledger "
+            "keeps its rows",
+            status == 1 and LIGHT_OBJECT in said and ledger_values(context, "step-memory") == copied,
+        )
+        costed = ["--rule", "step-cost", "--root", str(context.root), "--build-dir", str(context.require_build())]
+        status, said = testing.captured(lambda: guard_write.main([*costed, "--row", HEAVY_OBJECT, "--reason", "a"]))
+        expect("the write refuses the copy for a rule that KEYED_RULES does not hold", status == 2)
+
+
 def list_text(context: BuildContext) -> str:
     """Return the text of the list of header-constexpr-ops in the tree of a context."""
     return (context.root / header_constexpr.LIST).read_text(encoding="utf-8")
@@ -672,6 +770,7 @@ def main(argv: list[str]) -> int:
             object_prune_cases,
             hit_cases,
             lower_cases,
+            configured_cases,
             row_reason_cases,
             list_cases,
             compile_cases,

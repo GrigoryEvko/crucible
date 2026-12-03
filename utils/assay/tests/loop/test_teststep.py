@@ -765,6 +765,30 @@ def fallen_row_cases(expect: testing.Expect) -> None:
     )
 
 
+def configured_row_cases(expect: testing.Expect) -> None:
+    """Check that a row of a test with the PATH @CONFIGURATION keeps the test only in a build of that configuration."""
+    budget = {"step-memory": 1.5}
+    run = cost_meter.Measurement(0, 0.1, 0.0, 0.2, 2 * 1024 * 1024, 1.0, 0.0, None)
+    with tempfile.TemporaryDirectory(prefix="test-step-configured-") as directory:
+        Path(cost_meter.ledger_file("step-memory", directory)).write_text(
+            "format 1\nrule step-memory\n@x86_64-debug-planted | test | 2.5 | test_heavy | a row of one build\n",
+            encoding="utf-8",
+        )
+        build = Path(directory) / "build"
+        build.mkdir()
+        (build / cost_meter.CONFIGURATION_FILE).write_text("x86_64-debug-planted\n", encoding="utf-8")
+        own = test_launcher.judge("test_heavy", "test/test_heavy", run, budget, directory, str(build))
+        expect("a row of the configuration of the build keeps the test above the limit", own == [])
+        (build / cost_meter.CONFIGURATION_FILE).write_text("x86_64-debug-other\n", encoding="utf-8")
+        other = test_launcher.judge("test_heavy", "test/test_heavy", run, budget, directory, str(build))
+        unnamed = test_launcher.judge("test_heavy", "test/test_heavy", run, budget, directory)
+        expect(
+            "a row of a different configuration keeps nothing, and a judge with no build reads only the rows of "
+            "each build",
+            [row for row, _ in other] == ["step-memory"] and [row for row, _ in unnamed] == ["step-memory"],
+        )
+
+
 def bench_scope_cases(expect: testing.Expect) -> None:
     """Check that a test of the directory bench of the build has no judge, and that each other test has one."""
     budget = {"step-memory": 1.5}
@@ -1168,6 +1192,7 @@ def main(argv: list[str]) -> int:
             level_unit_cases,
             needs_cases,
             fallen_row_cases,
+            configured_row_cases,
             bench_scope_cases,
             version_unit_cases,
             launched_cases,

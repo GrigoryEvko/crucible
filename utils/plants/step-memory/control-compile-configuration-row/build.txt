@@ -1,0 +1,8 @@
+# A compile of 5 GB of peak memory, above the limit 4 GB of the kind compile, has a ledger row of the configuration of
+# the build: the row has @x86_64-debug-asan/ in place of @build/, and the build has the configuration
+# x86_64-debug-asan.  The row keeps the compile up to 5 GB, and the rule gives no finding.  A small link gives the
+# kind link an input.
+format 1
+kind x86_64-debug-asan
+compile CMakeFiles/lib.dir/slower.cpp.o src/slower.cpp cpu=25 peak=5
+link test/small_test cpu=1 peak=0.1

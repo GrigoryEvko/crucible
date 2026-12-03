@@ -452,20 +452,26 @@ def canonical_environment(environment: Mapping[str, str]) -> tuple[tuple[str, st
     return tuple(sorted(kept.items()))
 
 
-def ledger_row(row: str, name: str, ledgers: str | None = None) -> tuple[str, str, float] | None:
+def ledger_row(
+    row: str, name: str, ledgers: str | None = None, configuration: str = ""
+) -> tuple[str, str, float] | None:
     """Return the place, the reason and the kept value of the ledger row of the kind test that names a test.
+
+    The row of the configuration of the build comes first, then the row of each build (assay.core.meter, the
+    configuration of a row).
 
     Args:
         row: A rule of ROWS
         name: The name of the test
         ledgers: The directory of the ledgers, or None for the directory of CRUCIBLE_TEST_LEDGERS, else of the tree
+        configuration: The configuration of the build of the test, or "" for a build with none
 
     Returns:
         The place of the row (path:line), its reason and its kept value, or None
     """
     directory = ledgers if ledgers is not None else os.environ.get(LEDGERS_ENV)
     ledger = cost_meter.ledger_file(row, directory)
-    found, shown, _ = cost_budget.row_of(row, TEST_KIND, cost_meter.ITEM_NAME, ledger, name)
+    found, shown, _ = cost_budget.row_of(row, TEST_KIND, cost_meter.ITEM_NAME, ledger, name, configuration)
     return None if found is None else (f"{shown}:{found.line}", found.reason, found.value)
 
 
@@ -482,7 +488,12 @@ def program_item(program: str, build_dir: str | None) -> str:
 
 
 def judge(
-    name: str, program: str, run: cost_meter.Measurement, budget: dict[str, float], ledgers: str | None = None
+    name: str,
+    program: str,
+    run: cost_meter.Measurement,
+    budget: dict[str, float],
+    ledgers: str | None = None,
+    build_dir: str | None = None,
 ) -> list[tuple[str, str]]:
     """Compare the measures of one test with the limits of the kind test of its measured rules (the measured rules).
 
@@ -497,6 +508,8 @@ def judge(
         run: The measurement of the command, with its accurate instruction count or None
         budget: The limit of the kind test of each rule of ROWS that the registry gives
         ledgers: The directory of the ledgers (ledger_row()), or None
+        build_dir: The build directory of the test, or None.  Only a test above a limit reads the configuration of
+            the build (ledger_row())
 
     Returns:
         One (rule, message) for each rule with an error
@@ -512,7 +525,8 @@ def judge(
         if row not in budget or measure <= budget[row]:
             continue
         limit = budget[row]
-        admitted = ledger_row(row, name, ledgers)
+        configuration = (cost_meter.read_configuration(build_dir) or "") if build_dir is not None else ""
+        admitted = ledger_row(row, name, ledgers, configuration)
         kept = None if admitted is None else admitted[2]
         above = f"the test {name} {text}, above the limit of the kind test {limit:g} {unit}"
         noise = cost_budget.noise_of(unit)
@@ -821,7 +835,7 @@ def judge_and_record(
     thresholds = read_budget() if budget is None else budget
     no_findings: list[tuple[str, str]] = []
     item = program_item(program, build_dir)
-    findings = safely(lambda: judge(name, item, run, thresholds), no_findings)
+    findings = safely(lambda: judge(name, item, run, thresholds, build_dir=build_dir), no_findings)
     if status == 0 and findings:
         status, result = 1, "rejected"
     safely(lambda: report(finding_path, findings), None)
