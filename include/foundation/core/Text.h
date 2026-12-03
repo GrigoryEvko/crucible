@@ -229,6 +229,14 @@ public:
     // it is visible.
     [[nodiscard]] constexpr auto window(std::size_t offset, std::size_t count) const noexcept;
 
+    // The characters after the first count, or no character when this text
+    // holds count characters or fewer: a total suffix, with no Option, as
+    // suffix_after of a View.  One compare.
+    [[nodiscard]] constexpr TextView suffix_after(std::size_t count) const noexcept {
+        std::size_t const dropped = count < size() ? count : size();
+        return TextView{first_ + dropped, size() - dropped};
+    }
+
     // Two texts are equal when they hold the same characters in the same
     // order.  The cost is one compare for each character.
     [[nodiscard]] friend constexpr bool operator==(TextView left, TextView right) noexcept {

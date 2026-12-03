@@ -91,8 +91,9 @@ struct PathPart final {
     while (rest.size() != 0) {
         std::size_t const length = ::foundation::core::find(rest, '/').value_or(rest.size());
         ::foundation::core::TextView const part = rest.window(0, length).expect("a find gives an offset in the text");
-        std::size_t const after = length == rest.size() ? length : length + 1;
-        rest = rest.window(after, rest.size() - after).expect("the offset after the part is in the text");
+        // The rest after the part and its slash, or no character after the
+        // last part.
+        rest = rest.suffix_after(length + 1);
         if (part.size() != 0 && part != ::foundation::core::TextView{"."}) return PathPart{part, rest};
     }
     return PathPart{};

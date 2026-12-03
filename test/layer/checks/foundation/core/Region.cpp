@@ -368,6 +368,11 @@ static_assert(TextView{"cpulist"}.window(7, 1).is_none());
 static_assert(TextView{"cpulist"}.window(8, 0).is_none());
 static_assert(TextView{"cpulist"}.window(1, dynamic_extent).is_none());
 static_assert(TextView{}.window(0, 0).is_some());
+// suffix_after of a text is total, as suffix_after of a View.
+static_assert(TextView{"cpulist"}.suffix_after(3) == TextView{"list"});
+static_assert(TextView{"cpulist"}.suffix_after(7) == TextView{});
+static_assert(TextView{"cpulist"}.suffix_after(dynamic_extent) == TextView{});
+static_assert(TextView{}.suffix_after(1) == TextView{});
 
 // A cursor of a text never leaves the text, as a cursor of a View.
 [[nodiscard]] consteval char read_text_after_steps(int steps) noexcept {

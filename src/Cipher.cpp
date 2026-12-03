@@ -403,8 +403,9 @@ template <class Ctx>
     while (rest.size() != 0) {
         const std::size_t length = ::fixy::find(rest, '/').value_or(rest.size());
         const ::fixy::TextView part = rest.window(0, length).expect("a find gives an offset in the text");
-        const std::size_t after = ::fixy::min(length + 1, rest.size());
-        rest = rest.window(after, rest.size() - after).expect("the offset after the part is in the text");
+        // The rest after the part and its slash, or no character after the
+        // last part.
+        rest = rest.suffix_after(length + 1);
         if (part.size() == 0 || part == ::fixy::TextView{"."}) continue;
         Cipher::RootPath name{};
         const bool is_named = name.append(part).is_ok() && prefix.append(part).is_ok() && prefix.append('/').is_ok();
