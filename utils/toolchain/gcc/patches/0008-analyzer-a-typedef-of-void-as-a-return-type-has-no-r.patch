@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Grigory Evko <grigory@evko.io>
+Date: Thu, 3 Dec 2026 15:00:00 +0000
+Subject: [PATCH] analyzer: a typedef of void as a return type has no return
+ value
+
+region_model::pop_frame evaluates the RESULT_DECL of the function of the
+frame when its type is not void.  The test compares the type with
+void_type_node by identity.  A return type that is a typedef of void is a
+different node: for example 'typedef void nothing', or the C++ return type
+std::invoke_result_t<F> of a callable F that returns void.  So the analyzer
+reads the RESULT_DECL of such a function, which nothing initializes, and
+gives -Wanalyzer-use-of-uninitialized-value at the end of the function:
+
+  warning: use of uninitialized value ''result_decl' not supported by
+  dump_expr<expression error>'
+
+A frame door of a C++ library that returns the result of its body has this
+return type for each body that returns void, so each call of such a door
+gives the warning.  A return type spelled void gives no warning.
+
+Test the type with VOID_TYPE_P.
+
+gcc/analyzer/ChangeLog:
+
+	* region-model.cc (region_model::pop_frame): Test the type of the
+	result with VOID_TYPE_P, not by identity with void_type_node.
+
+gcc/testsuite/ChangeLog:
+
+	* g++.dg/analyzer/void-typedef-return.C: New test.
+---
+ gcc/analyzer/region-model.cc                       |  5 ++++-
+ gcc/testsuite/g++.dg/analyzer/void-typedef-return.C | 38 +++++++++++++++++++
+ 2 files changed, 42 insertions(+), 1 deletion(-)
+ create mode 100644 gcc/testsuite/g++.dg/analyzer/void-typedef-return.C
+
+diff --git a/gcc/analyzer/region-model.cc b/gcc/analyzer/region-model.cc
+--- a/gcc/analyzer/region-model.cc
++++ b/gcc/analyzer/region-model.cc
+@@ -6530,9 +6530,12 @@ region_model::pop_frame (tree result_lvalue,
+   /* Evaluate the result, within the callee frame.  */
+   tree fndecl = m_current_frame->get_function ().decl;
+   tree result = DECL_RESULT (fndecl);
+   const svalue *retval = nullptr;
++  /* The type of RESULT can be a typedef of void, which is a different
++     node than void_type_node.  A function of such a type has no return
++     value, so test the type and not the node.  */
+   if (result
+-      && TREE_TYPE (result) != void_type_node
++      && !VOID_TYPE_P (TREE_TYPE (result))
+       && eval_return_svalue)
+     {
+       retval = get_rvalue (result, ctxt);
+diff --git a/gcc/testsuite/g++.dg/analyzer/void-typedef-return.C b/gcc/testsuite/g++.dg/analyzer/void-typedef-return.C
+new file mode 100644
+--- /dev/null
++++ b/gcc/testsuite/g++.dg/analyzer/void-typedef-return.C
+@@ -0,0 +1,38 @@
++// A function whose return type is a typedef of void, or a dependent type that
++// is void, has no return value.  The analyzer must not read its RESULT_DECL as
++// an uninitialized value when it pops the frame.
++// { dg-do compile { target c++11 } }
++
++typedef void nothing;
++
++template <typename T> struct type_of { typedef T type; };
++
++struct slot { int value; };
++
++nothing bump (slot &s)
++{
++  s.value += 1;
++} // { dg-bogus "use of uninitialized value" }
++
++nothing bump_with_return (slot &s)
++{
++  s.value += 1;
++  return;
++} // { dg-bogus "use of uninitialized value" }
++
++template <typename Body>
++typename type_of<void>::type door (slot &s, Body body)
++{
++  return body (s);
++} // { dg-bogus "use of uninitialized value" }
++
++void add_one (slot &s) { s.value += 1; }
++
++int main ()
++{
++  slot s = { 0 };
++  bump (s);
++  bump_with_return (s);
++  door (s, add_one);
++  return s.value;
++}
