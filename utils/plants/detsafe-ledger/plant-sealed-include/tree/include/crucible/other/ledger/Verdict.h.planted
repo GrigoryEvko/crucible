@@ -1,0 +1,6 @@
+#pragma once
+namespace planted_other {
+struct Verdict {
+    int value = 0;
+};
+}  // namespace planted_other

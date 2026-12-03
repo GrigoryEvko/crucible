@@ -97,6 +97,36 @@ const std::string& layer_name(int layer) { return state.table.layers[static_cast
 
 int layer_rank(int layer) { return state.table.layers[static_cast<std::size_t>(layer)].rank; }
 
+// The search of a directive that entered no file, as libcpp does it: the
+// file BESIDE, when it is not empty, and then the name SPELLED in each
+// directory of the search chain from FIRST, in order.  Returns null when no
+// directory holds the name.  Complexity: O(directories of the chain) calls of
+// realpath().
+const FileEntry* search_skipped_include(const std::string& beside, cpp_dir* first, const std::string& spelled) {
+    if (!beside.empty()) {
+        std::string resolved = real_path(beside.c_str());
+        if (!resolved.empty()) {
+            return &entry_of_real_path(resolved);
+        }
+    }
+    for (cpp_dir* directory = first; directory != nullptr; directory = directory->next) {
+        std::string candidate = real_path((std::string(directory->name) + "/" + spelled).c_str());
+        if (!candidate.empty()) {
+            return &entry_of_real_path(candidate);
+        }
+    }
+    return nullptr;
+}
+
+// The target of each search of search_skipped_include, by its three inputs:
+// the file beside the includer (empty for a name that only the chain finds),
+// the first directory of the chain, and the spelled name.  A header that each
+// file of a unit includes gives one stopped directive for each includer, and
+// the result of a search does not change in a unit, so each distinct search
+// calls realpath() one time.  An entry of state.entries stays to the end of
+// the unit, so a kept target stays valid.
+std::map<std::tuple<std::string, const cpp_dir*, std::string>, const FileEntry*> skipped_targets;
+
 // The target of a directive that entered no file.  An include guard or
 // #pragma once stopped it, so the unit entered the target before.  The plugin
 // looks for the file as libcpp does: beside the includer for a quoted name,
@@ -105,27 +135,25 @@ int layer_rank(int layer) { return state.table.layers[static_cast<std::size_t>(l
 // the includer, which the include callback reads, also for an includer in a
 // subdirectory of that directory.  Returns null when no directory holds the
 // name, which the rules treat as a header outside the root.  Complexity:
-// O(directories of the chain).
+// O(log of the kept searches), and search_skipped_include for a new search.
 const FileEntry* resolve_skipped_include(const PendingInclude& pending) {
     const std::string& includer = pending.place.file->real;
-    std::string includer_directory = includer.substr(0, includer.rfind('/'));
+    std::string beside;
     if (!pending.is_angle && !pending.is_next && !includer.empty()) {
-        std::string beside = real_path((includer_directory + "/" + pending.spelled).c_str());
-        if (!beside.empty()) {
-            return &entry_of_real_path(beside);
-        }
+        beside = includer.substr(0, includer.rfind('/')) + "/" + pending.spelled;
     }
     cpp_dir* first = get_added_cpp_dirs(pending.is_angle ? INC_BRACKET : INC_QUOTE);
     if (pending.is_next && pending.has_next_directory) {
         first = pending.next_directory;
     }
-    for (cpp_dir* directory = first; directory != nullptr; directory = directory->next) {
-        std::string candidate = real_path((std::string(directory->name) + "/" + pending.spelled).c_str());
-        if (!candidate.empty()) {
-            return &entry_of_real_path(candidate);
-        }
+    auto key = std::make_tuple(std::move(beside), static_cast<const cpp_dir*>(first), pending.spelled);
+    auto found = skipped_targets.find(key);
+    if (found != skipped_targets.end()) {
+        return found->second;
     }
-    return nullptr;
+    const FileEntry* target = search_skipped_include(std::get<0>(key), first, pending.spelled);
+    skipped_targets.emplace(std::move(key), target);
+    return target;
 }
 
 // The prefix of the path of a file that the rule heavy-include reads.

@@ -3,5 +3,6 @@
 
 quarantine include/crucible/
 quarantine unit.cpp
+quarantine skipped.cpp
 
 seal include/crucible/Root.h include/crucible/ledger/
