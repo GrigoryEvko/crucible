@@ -55,11 +55,12 @@ int crucible_assume_probe_fn(int x) noexcept {
 // The linker generates `__start_<name>` and `__stop_<name>` only for a
 // section whose name is a valid C identifier.  A name containing a dot,
 // such as `.text.foo`, gets no such symbols, which is why both section
-// names here are plain identifiers.
-extern char __start_crucible_pre_probe[];
-extern char __stop_crucible_pre_probe[];
-extern char __start_crucible_assume_probe[];
-extern char __stop_crucible_assume_probe[];
+// names here are plain identifiers.  The address of each symbol is the
+// bound, so each declaration names one byte.
+extern char __start_crucible_pre_probe;
+extern char __stop_crucible_pre_probe;
+extern char __start_crucible_assume_probe;
+extern char __stop_crucible_assume_probe;
 
 }  // extern "C"
 
@@ -72,10 +73,15 @@ struct ProbeSizes {
     std::ptrdiff_t assume = 0;
 };
 
-// A cast on these subtractions would trip `-Werror=useless-cast`.
+// The two bounds of a section are two objects to the language, and the
+// difference of two pointers to two objects is undefined.  So each count is
+// the difference of the two integer addresses.
 [[nodiscard]] ProbeSizes probe_sizes() noexcept {
-    return ProbeSizes{__stop_crucible_pre_probe - __start_crucible_pre_probe,
-                      __stop_crucible_assume_probe - __start_crucible_assume_probe};
+    using Address = __UINTPTR_TYPE__;
+    return ProbeSizes{static_cast<std::ptrdiff_t>(__builtin_bit_cast(Address, &__stop_crucible_pre_probe)
+                                                  - __builtin_bit_cast(Address, &__start_crucible_pre_probe)),
+                      static_cast<std::ptrdiff_t>(__builtin_bit_cast(Address, &__stop_crucible_assume_probe)
+                                                  - __builtin_bit_cast(Address, &__start_crucible_assume_probe))};
 }
 
 }  // namespace
