@@ -258,7 +258,9 @@
 //     place ends.  A use is a read of the name of the object, of a reference or a
 //     pointer local that names it, of a part of it, and of a borrow of its own bytes
 //     after a call (ends_own_borrow), as the Ref that to() gives.  A capture by a
-//     reference reads nothing, and the object of a refill door is no use.  A use by
+//     reference reads nothing, and the object of a refill door is no use.  The
+//     address of a placement new is no use either, and the clobber before its
+//     constructor builds nothing: the constructor builds the object.  A use by
 //     the name after a move of that name into a named object stays with the rule
 //     use-after-move.  A move into a parameter by value of a try_ door stays with
 //     this kind, because that rule reads such a door as one that keeps its
@@ -1113,6 +1115,49 @@ int identity_position(tree function) {
 
 // True for a function that gives one of its arguments back.
 bool is_identity_call(tree function) { return identity_position(function) >= 0; }
+
+// The operands of the comma NODE in their order, with each nested comma opened.
+// An explicit stack takes the place of a recursion.  Complexity: linear in the
+// nodes of the comma.
+std::vector<tree> comma_operands(tree node) {
+    std::vector<tree> operands;
+    std::vector<tree> stack{node};
+    while (!stack.empty()) {
+        tree const top = stack.back();
+        stack.pop_back();
+        if (top != NULL_TREE && TREE_CODE(top) == COMPOUND_EXPR) {
+            stack.push_back(TREE_OPERAND(top, 1));
+            stack.push_back(TREE_OPERAND(top, 0));
+            continue;
+        }
+        operands.push_back(top);
+    }
+    return operands;
+}
+
+// True when the operand at INDEX of the comma OPERANDS keeps the address that a
+// later operand gives to a placement new: the front end evaluates the address
+// into the slot of a temporary, TARGET_EXPR <D1, address>, and then calls
+// operator new (size, D1).  Complexity: linear in the later operands.
+bool is_placement_address(const std::vector<tree>& operands, std::size_t index) {
+    tree const first = operands[index];
+    if (first == NULL_TREE || TREE_CODE(first) != TARGET_EXPR || TARGET_EXPR_SLOT(first) == NULL_TREE) {
+        return false;
+    }
+    for (std::size_t later = index + 1; later < operands.size(); ++later) {
+        tree call = operands[later];
+        if (call != NULL_TREE && TREE_CODE(call) == TARGET_EXPR) {
+            call = TARGET_EXPR_INITIAL(call);
+        }
+        call = strip_value(call);
+        if (call != NULL_TREE && TREE_CODE(call) == CALL_EXPR && call_expr_nargs(call) == 2
+            && is_placement_new(cp_get_callee_fndecl_nofold(call))
+            && strip_value(CALL_EXPR_ARG(call, 1)) == TARGET_EXPR_SLOT(first)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // ── The parts ──
 
@@ -3544,6 +3589,21 @@ private:
             case COND_EXPR:
                 walk_branches(TREE_OPERAND(node, 0), TREE_OPERAND(node, 1), TREE_OPERAND(node, 2));
                 return;
+            case COMPOUND_EXPR: {
+                // The address that a placement new takes is no use of a moved-from
+                // object: the new writes the storage and reads no object there, and
+                // the constructor through its result builds the object again (the
+                // moves).  The front end keeps that address in the slot of a
+                // temporary before the call of the new.
+                std::vector<tree> const operands = comma_operands(node);
+                for (std::size_t index = 0; index < operands.size(); ++index) {
+                    bool const outer =
+                        std::exchange(is_unread_object_, is_unread_object_ || is_placement_address(operands, index));
+                    walk_expression(operands[index]);
+                    is_unread_object_ = outer;
+                }
+                return;
+            }
             case TRUTH_ANDIF_EXPR:
             case TRUTH_ORIF_EXPR: {
                 walk_expression(TREE_OPERAND(node, 0));
@@ -3670,7 +3730,12 @@ private:
         note_parameter_copies(place, value);
         note_stored(place, value, TREE_TYPE(target));
         end_trivial_move(value, place);
-        note_built(place);
+        // A clobber builds nothing: the clobber before the constructor of a
+        // placement new starts the life of the storage, and the constructor builds
+        // the object after it reads its arguments (the moves).
+        if (value == NULL_TREE || !TREE_CLOBBER_P(value)) {
+            note_built(place);
+        }
         if (TREE_CODE(node) == INIT_EXPR) {
             transfer_temporary(value, place);
         } else {
@@ -3864,6 +3929,10 @@ private:
         // The object of a state test, as is_bound() of a binding, is no use of a
         // moved-from or unbound object: the test reads only the state (the unbinds).
         bool const is_state_read = count >= 1 && is_state_test(callee);
+        // The address of a placement new is no use either: the new writes the
+        // storage and reads no object there, and the constructor through its
+        // result builds the object again (the moves).
+        bool const is_placement = count == 2 && is_placement_new(callee);
         bool const is_try = is_try_door(callee);
         location_t const here = EXPR_HAS_LOCATION(call) ? EXPR_LOCATION(call) : location_;
         if (callee == NULL_TREE) {
@@ -3874,11 +3943,12 @@ private:
         for (int index = 0; index < count; ++index) {
             tree const parameter_type = walked_parameter != NULL_TREE ? TREE_VALUE(walked_parameter) : NULL_TREE;
             walked_parameter = walked_parameter != NULL_TREE ? TREE_CHAIN(walked_parameter) : NULL_TREE;
-            // The object of a refill door is no use of a moved-from object, and the
-            // object of a parameter by value of a try_ door is no named object (the
-            // moves).
+            // The object of a refill door and the address of a placement new are no
+            // use of a moved-from object, and the object of a parameter by value of a
+            // try_ door is no named object (the moves).
             bool const outer =
-                std::exchange(is_unread_object_, is_unread_object_ || ((is_refill || is_state_read) && index == 0));
+                std::exchange(is_unread_object_, is_unread_object_ || ((is_refill || is_state_read) && index == 0)
+                                                     || (is_placement && index == 1));
             tree const value = is_try && parameter_type != NULL_TREE && !is_indirect_type(parameter_type)
                                  ? object_of(argument_at(call, index))
                                  : NULL_TREE;

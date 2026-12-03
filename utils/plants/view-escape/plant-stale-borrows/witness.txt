@@ -179,7 +179,10 @@
 # second callee (57) and into a call by value (63); a closure that captures it by a
 # reference and moves it (70); a member function that moves its own object (76); a
 # move into a parameter by value of a try_ call that fails (82); and a reference
-# local (91) and a Ref of to() (98) after a move through a callee.
+# local (91) and a Ref of to() (98) after a move through a callee.  The address of
+# a placement new is no use, but the argument of its constructor reads the
+# moved-from array through the pointer of that address (107).  The pointer local
+# and the placement new are quarantine lines.
 #
 # In the unit placement a payload whose move runs code goes into storage through a
 # placement new, and the storage keeps the borrow of the channel: an Option filled
@@ -702,6 +705,9 @@ finding moves view-escape moved-use src/moves.cpp:76:12 | holder after a call of
 finding moves view-escape moved-use src/moves.cpp:82:16 | items after a move of items
 finding moves view-escape moved-use src/moves.cpp:91:22 | alias after a call of planted::take with items, which can move it
 finding moves view-escape moved-use src/moves.cpp:98:12 | alias after a call of planted::take with items, which can move it
+finding moves quarantine raw-pointer-object src/moves.cpp:105:18 | storage
+finding moves view-escape moved-use src/moves.cpp:107:58 | storage after a call of planted::take with items, which can move it
+finding moves quarantine raw-new-delete src/moves.cpp:107:66 | placement new
 error moves src/moves.cpp:45 | this use reads items after a call of planted::take with items, which can move it
 error moves src/moves.cpp:51 | this use reads items after a call of planted::take_on_one_path with items, which can move it
 error moves src/moves.cpp:57 | this use reads items after a call of planted::take_through_a_callee with items, which can move it
@@ -711,6 +717,7 @@ error moves src/moves.cpp:76 | this use reads holder after a call of planted::Ho
 error moves src/moves.cpp:82 | this use reads items after a move of items
 error moves src/moves.cpp:91 | this use reads alias after a call of planted::take with items, which can move it
 error moves src/moves.cpp:98 | this use reads alias after a call of planted::take with items, which can move it
+error moves src/moves.cpp:107 | this use reads storage after a call of planted::take with items, which can move it
 
 compile placement src/placement.cpp
 flag placement -freflection

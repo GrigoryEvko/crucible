@@ -115,4 +115,14 @@ unsigned long rebuild_in_a_closure() noexcept {
     return items.size();
 }
 
+// A placement new at the storage of the moved-from array builds the array again:
+// its address is no use, and the use after it reads the new array.
+unsigned long placement_after_a_move() noexcept {
+    Items items{};
+    Items* const storage = &items;
+    [[maybe_unused]] Items const taken = take(items);
+    ::new (static_cast<void*>(storage)) Items{};
+    return storage->size();
+}
+
 }  // namespace planted

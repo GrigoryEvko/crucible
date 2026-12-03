@@ -75,7 +75,9 @@
 # keeps the array when it fails, a move of one member and a use of the other one,
 # a use by the name after a move into a named object, which the rule
 # use-after-move judges, and a callee and a closure that build the array again
-# after a move through a callee.
+# after a move through a callee.  A placement new at the storage of the moved-from
+# array builds it again: its address is no use, and the use after it reads the new
+# array.  The pointer local and the placement new are quarantine lines.
 # In the unit placement a payload whose move runs code goes into storage through a
 # placement new, and no read is stale: an Option and a holder that the channel
 # outlives, a cell that a member function or a placement new in the body fills
@@ -198,6 +200,8 @@ exit closure_results pass
 compile moves src/moves.cpp
 flag moves -freflection
 exit moves pass
+finding moves quarantine raw-pointer-object src/moves.cpp:122:18 | storage
+finding moves quarantine raw-new-delete src/moves.cpp:124:47 | placement new
 
 compile placement src/placement.cpp
 flag placement -freflection

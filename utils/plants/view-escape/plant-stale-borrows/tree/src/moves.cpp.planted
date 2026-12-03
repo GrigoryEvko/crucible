@@ -98,4 +98,14 @@ unsigned long through_a_ref() noexcept {
     return alias->size();
 }
 
+// The address of a placement new at the storage of the moved-from array is no
+// use, but its argument reads the moved-from array through the same pointer.
+unsigned long placement_that_reads_the_moved_object() noexcept {
+    Items items{};
+    Items* const storage = &items;
+    [[maybe_unused]] Items const taken = take(items);
+    ::new (static_cast<void*>(storage)) Items{std::move(*storage)};
+    return storage->size();
+}
+
 }  // namespace planted
