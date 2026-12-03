@@ -1,0 +1,640 @@
+// The kinds of a finding of the quarantine plugin: one row for each kind.
+// plugin.h includes this file for the enumeration Kind and for the table
+// kKindRows, so a kind stands only here.  The comment above a row says what
+// the kind is.
+//
+// Row
+//     CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY)
+//     ENUMERATOR  the name of the kind in enum class Kind.  The order of the
+//                 rows is the order of the enumeration
+//     TEXT        the kind as a line of the report and a ledger spell it.  A
+//                 finding of the kind replace-pending has the entry of its
+//                 admit row after the text and a colon
+//     RULE        the enumerator of Rule of the rule that gives the kind
+//     MODE        by_rule      the way of its rule judges a finding: the
+//                              module of a family rule judges it against the
+//                              ledger of the rule (is_family_rule of
+//                              plugin.h), and a finding of each other rule is
+//                              an error in a file of the enforce mode error
+//                 each_mode    a finding is an error in each mode.  No
+//                              enforce mode changes it, and an opt-out region
+//                              covers it
+//                 record       no finding: a fact for a reader of the
+//                              records, which the registry names as a kind of
+//                              its rule
+//                 join_record  a record that the registry does not name: only
+//                              the module that joins the records reads it
+//     KEY         entity       the entity is part of the key of a finding: two
+//                              findings at one place with different entities
+//                              are two findings
+//                 place        the kind has one finding for each place
+//
+// Registry
+//     The registry utils/registry.txt names the kinds of each rule of the
+//     engine plugin a second time, for the readers that have no build.  The
+//     plugin writes each row that is no join_record to kinds.txt (the argument
+//     kinds of plugin.cpp), and the part kinds of the rule registry compares
+//     the two.  So a new row needs its kind in the registry row of its rule.
+//     opted-out and region are kinds of the report of a unit and no rows
+//     (kOptedOutKind and kRegionKind of plugin.h).
+//
+// Checks
+//     A row with a missing column does not compile.  plugin.h refuses, at
+//     compile time, a record of a rule that is no family rule, a line of a
+//     family rule with the key place, and two rows of one rule with one text.
+
+// ── The rule quarantine ─────────────────────────────────────────────────
+
+// A named reference to a declaration in namespace std.  A typedef or an alias
+// template of namespace std that the type of a declaration names is one too,
+// such as std::size_t.
+CRUCIBLE_KIND(std_entity, "std-entity", quarantine, by_rule, entity)
+// A variable, data member, parameter or return type whose type holds a class
+// or an enumeration of the standard library, also through a typedef of fixy,
+// such as std::memory_order.
+CRUCIBLE_KIND(std_object, "std-object", quarantine, by_rule, place)
+// The same, for a struct, union or enumeration in the global namespace of a
+// library header: a header outside the source root, such as a C header or the
+// header of a third-party library that -I names.
+CRUCIBLE_KIND(c_library_object, "c-library-object", quarantine, by_rule, place)
+// A variable, data member, parameter or return type of type T*.
+CRUCIBLE_KIND(raw_pointer_object, "raw-pointer-object", quarantine, by_rule, place)
+// The same, for a pointer to a function or to a member.
+CRUCIBLE_KIND(raw_function_pointer, "raw-function-pointer", quarantine, by_rule, place)
+// A variable or data member of type T[N], and a variable, data member,
+// parameter or return type of a reference to T[N].
+CRUCIBLE_KIND(c_array_object, "c-array-object", quarantine, by_rule, place)
+// A variable, data member, parameter or return type of long double, also
+// through a pointer, a reference or an array, and an expression of type long
+// double, such as a literal with the suffix L or a cast.  The entity of an
+// expression is "long double".  A long double has 64 bits of significand on
+// x86_64 and 113 on aarch64, so one computation gives two results on the two
+// targets.  The base refuses it in Float, in Formattable and in the Protocol
+// family.
+CRUCIBLE_KIND(long_double, "long-double", quarantine, by_rule, place)
+// A new-expression or a delete-expression, and a declaration of an allocation
+// function that is not deleted, such as a replacement of operator new.
+CRUCIBLE_KIND(raw_new_delete, "raw-new-delete", quarantine, by_rule, place)
+// A use of a function or a variable in the global namespace of a library
+// header, such as memcpy or optind, and a call of a builtin that has a
+// function of the C library behind it, such as __builtin_memcpy.  A use of a
+// foreign symbol of the tree is one too: a function or a variable that a file
+// of the root declares with an asm label or the attribute weakref, or with C
+// language linkage when the unit does not define it.
+CRUCIBLE_KIND(c_library_call, "c-library-call", quarantine, by_rule, entity)
+// The declaration of such a foreign symbol in a quarantined file, such as
+// extern "C" void abort() or a function with __asm__("memcpy").
+CRUCIBLE_KIND(foreign_symbol, "foreign-symbol", quarantine, by_rule, entity)
+// A call of each other builtin of GCC that the source spells, such as
+// __builtin_trap or __atomic_load_n, __builtin_bit_cast and va_arg.
+CRUCIBLE_KIND(compiler_builtin, "compiler-builtin", quarantine, by_rule, entity)
+// An asm statement, and a variable in a register that an asm label names.
+CRUCIBLE_KIND(inline_asm, "inline-asm", quarantine, by_rule, place)
+// An expansion of the macro assert of a system header.  libcpp reports the
+// expansion, so the finding is the same with and without NDEBUG.  A token
+// that the definition of assert spells, such as __assert_fail or
+// __builtin_FILE, is no finding of its own.
+CRUCIBLE_KIND(assert_expansion, "assert-expansion", quarantine, by_rule, place)
+// An include of a header outside the root that the allow rows do not give the
+// layer of the base file.
+CRUCIBLE_KIND(layer_header, "layer-header", quarantine, by_rule, entity)
+// An include of a door header by a file that is not its door.
+CRUCIBLE_KIND(door_header, "door-header", quarantine, by_rule, entity)
+// An include of a header of a higher layer, or of a file outside the base, by
+// a base file.
+CRUCIBLE_KIND(upward_include, "upward-include", quarantine, by_rule, entity)
+// A use that the admit row of ENTRY admits, when the row has `until FAMILY`,
+// such as std::bit_cast.  The report spells the kind replace-pending:ENTRY.
+// Each such row has a kind of its own, so the ratchet holds the uses of each
+// entry in each file and a new use of one entry cannot pass behind a removed
+// use of another.
+CRUCIBLE_KIND(replace_pending, "replace-pending", quarantine, by_rule, entity)
+// A std-entity in a base file that is no file of the language, in its
+// sentinel unit (the base kinds).
+CRUCIBLE_KIND(base_std_entity, "base-std-entity", quarantine, by_rule, entity)
+// The same, for a std-object.
+CRUCIBLE_KIND(base_std_object, "base-std-object", quarantine, by_rule, place)
+// The same, for a c-library-object.
+CRUCIBLE_KIND(base_c_library_object, "base-c-library-object", quarantine, by_rule, place)
+// The same, for a c-library-call.
+CRUCIBLE_KIND(base_c_library_call, "base-c-library-call", quarantine, by_rule, entity)
+// A copy of bytes into a type that holds the tag of a sum, a class with the
+// annotation foundation::core::closed_tag: a call of a function whose admit
+// row has plain-result, a __builtin_bit_cast, a memcpy, memmove, mempcpy or
+// memset onto such a type from a different type, a conversion of a pointer to
+// such a type into a pointer to bytes or to void that can write (the byte
+// views), and a member of such a type of a union with a second member of
+// bytes.  It is an error in each file under the root and in each mode (the
+// closed tags of library.cpp).
+CRUCIBLE_KIND(forged_tag, "forged-tag", quarantine, each_mode, place)
+// A cast of a number, a bool or a value of another enumeration into an
+// enumeration with enumerators, in a quarantined file: a static_cast, a
+// functional cast, a braced cast, a cast of C and the braced initializer of a
+// declaration, and an empty brace E{} whose 0 names no enumerator.  Such a
+// cast can make a value that names no enumerator.  An enumeration with the
+// mark open_values takes each value.  fixy::enum_from and
+// fixy::enum_from_field are the doors (the casts into an enumeration of
+// expression.cpp).
+CRUCIBLE_KIND(enum_cast, "enum-cast", quarantine, by_rule, place)
+// A sum or a product of an unsigned type of 64 bits with no constant operand,
+// as the size argument of a door of a size-door row or as the index of a
+// subscript of a class of a base file, in a quarantined file.  The argument
+// can pass through conversions and one const local.  A sum or a product that
+// wraps gives a wrong size or a wrong index with no report.  The entity is
+// the door and the operator (the raw sizes of expression.cpp).
+CRUCIBLE_KIND(raw_size_arithmetic, "raw-size-arithmetic", quarantine, by_rule, place)
+
+// ── The rules with an error in each mode, the seals and the includes ────
+
+// The rule contract-specifier: a `pre` or a `post` contract specifier, in each
+// file under the root and in each mode.
+CRUCIBLE_KIND(contract_specifier, "contract-specifier", contract_specifier, each_mode, place)
+// The rule binding-hook (binding.cpp, in each mode): a call of the hook of a
+// structured binding outside the initializer of a name of a binding.
+CRUCIBLE_KIND(binding_hook, "binding-hook", binding_hook, each_mode, place)
+// The rule borrow-match (borrow.cpp, in each mode): an assignment, a move or a
+// mutating call, in an arm of a borrow match, of the sum that the match reads.
+CRUCIBLE_KIND(borrow_match, "borrow-match", borrow_match, each_mode, place)
+// The rule detsafe-ledger (the seal rows, include.cpp): an #include of a file
+// under a sealed PREFIX by a file of the include closure of its seal ROOT.
+CRUCIBLE_KIND(sealed_include, "sealed-include", detsafe_ledger, by_rule, entity)
+// A declaration of the namespace of a sealed PREFIX in a file of that closure,
+// or a reference to a declaration of that namespace that such a file spells.
+CRUCIBLE_KIND(sealed_name, "sealed-name", detsafe_ledger, by_rule, entity)
+// The rule heavy-include (the heavy and light rows, include.cpp): an include
+// of a header with a heavy row by a file under include/.
+CRUCIBLE_KIND(heavy_include, "heavy-include", heavy_include, by_rule, entity)
+// An include of a header outside the root that no heavy row and no light row
+// gives, by such a file.
+CRUCIBLE_KIND(unmeasured_header, "unmeasured-header", heavy_include, by_rule, entity)
+// The rule layer-boundary (include.cpp): a declaration of the namespace of a
+// higher project root in a base file, or a reference to such a declaration
+// that a base file spells.
+CRUCIBLE_KIND(upward_name, "upward-name", layer_boundary, by_rule, entity)
+// The rule door-unit (include.cpp, the door units): an include of a door
+// header by its owner, when the owner is no source file.
+CRUCIBLE_KIND(header_door, "header-door", door_unit, by_rule, entity)
+// The include that adds the second family of system headers to a door file:
+// the Linux UAPI headers and the headers of the C library.
+CRUCIBLE_KIND(mixed_headers, "mixed-headers", door_unit, by_rule, entity)
+// The rule contract-semantic (unit.cpp, in each mode): a unit whose contract
+// semantic is not ignore and whose command line defines
+// CRUCIBLE_CONTRACT_SEMANTIC_IGNORE, or the reverse.
+CRUCIBLE_KIND(contract_semantic, "contract-semantic", contract_semantic, each_mode, entity)
+// The rule fast-math-override (unit.cpp, in each mode): a function of a file
+// under the root whose optimize attribute or GCC optimize pragma turns on a
+// fast-math option that the command line does not turn on.
+CRUCIBLE_KIND(fast_math_override, "fast-math-override", fast_math_override, each_mode, entity)
+
+// ── The families declaration property and expression shape ──────────────
+//
+// The rules of the families declaration property (declaration.cpp, the
+// family) and expression shape (expression.cpp) read each quarantined file,
+// and a base file in its sentinel unit (the sentinel of plugin.h).  A finding
+// of such a rule is an error only in the mode error, no opt-out region covers
+// it, and the module of its rule judges it against the ledger of the rule.
+
+// The rule mint.  No finding: one record of each mint, with its facts, for
+// the HS14 floor and the inventory of the mints.
+CRUCIBLE_KIND(mint_record, "mint", mint, record, entity)
+// No finding: one record of each alias of a class with a member mint in a
+// file of include/, for the count of the fixtures of the mint.
+CRUCIBLE_KIND(mint_alias, "mint-alias", mint, record, entity)
+// A mint with no [[nodiscard]].
+CRUCIBLE_KIND(mint_not_nodiscard, "mint-not-nodiscard", mint, by_rule, entity)
+// A mint with no noexcept.
+CRUCIBLE_KIND(mint_not_noexcept, "mint-not-noexcept", mint, by_rule, entity)
+// A mint template with no constraint.
+CRUCIBLE_KIND(mint_unconstrained, "mint-unconstrained", mint, by_rule, entity)
+// A mint that takes a context first, and no constraint of which names that
+// context.
+CRUCIBLE_KIND(mint_unfit_context, "mint-unfit-context", mint, by_rule, entity)
+// The rule permission-storage: a data member whose type names a Permission,
+// with no [[no_unique_address]].
+CRUCIBLE_KIND(permission_member, "permission-member", permission_storage, by_rule, entity)
+// A static data member whose type names a Permission.
+CRUCIBLE_KIND(static_permission, "static-permission", permission_storage, by_rule, entity)
+// The rule escape-doors: a public function that returns a reference or a raw
+// pointer, and is no accessor, no mint and no hatch.
+CRUCIBLE_KIND(bare_door, "bare-door", escape_doors, by_rule, entity)
+// Such a function that is a hatch, such as into_raw.
+CRUCIBLE_KIND(hatch, "hatch", escape_doors, by_rule, entity)
+// A public data member on the surface of a class that guards its storage.
+CRUCIBLE_KIND(public_member, "public-member", escape_doors, by_rule, entity)
+// A public base or a using-declaration whose members the rule cannot read.
+CRUCIBLE_KIND(unread_surface, "unread-surface", escape_doors, by_rule, entity)
+// The rule stub-discipline: a file with an honesty marker and no deprecation
+// CRUCIBLE_STUB, at its first marker.
+CRUCIBLE_KIND(marker_without_stub, "marker-without-stub", stub_discipline, by_rule, entity)
+// A file with a deprecation CRUCIBLE_STUB and no honesty marker, at its first
+// deprecation.
+CRUCIBLE_KIND(stub_without_marker, "stub-without-marker", stub_discipline, by_rule, entity)
+// The rule process-wide-state: an object with static or thread storage
+// duration that can change, with no CRUCIBLE_PROCESS_WIDE.
+CRUCIBLE_KIND(unmarked_static, "unmarked-static", process_wide_state, by_rule, entity)
+// A marked object of a template.
+CRUCIBLE_KIND(marker_in_template, "marker-in-template", process_wide_state, by_rule, entity)
+// A marked object with internal linkage.
+CRUCIBLE_KIND(marker_internal_linkage, "marker-internal-linkage", process_wide_state, by_rule, entity)
+// A marked object whose variable or function is not inline.
+CRUCIBLE_KIND(marker_not_inline, "marker-not-inline", process_wide_state, by_rule, entity)
+// A marked declaration that holds no such object.
+CRUCIBLE_KIND(marker_without_object, "marker-without-object", process_wide_state, by_rule, entity)
+// An object with static storage duration whose type holds a class that states
+// thread_bound{} (declaration.cpp, the thread-bound statics).
+CRUCIBLE_KIND(thread_bound_static, "thread-bound-static", process_wide_state, each_mode, place)
+// An object with static or thread storage duration whose type reaches a loan
+// key or a keyed owner through a path that is not const (declaration.cpp, the
+// loan-key statics), or an owner of the base with an end, outside the base
+// and with no marker CRUCIBLE_PROCESS_WIDE (the owner statics).
+CRUCIBLE_KIND(loan_key_static, "loan-key-static", process_wide_state, each_mode, place)
+// The rule lifetime-twin: a parameter that CRUCIBLE_LIFETIMEBOUND marks, with
+// no deleted overload that refuses a temporary there.
+CRUCIBLE_KIND(missing_twin, "missing-twin", lifetime_twin, by_rule, entity)
+// A parameter by a const reference that a return borrows, with no mark and no
+// overload that takes a temporary there (declaration.cpp, the borrowed
+// parameters).
+CRUCIBLE_KIND(missing_mark, "missing-mark", lifetime_twin, by_rule, entity)
+// A parameter with no mark whose borrow the body of a function stores in the
+// object of a different parameter or of this, when a caller can lack the body
+// (live.cpp, the stores of a borrow).
+CRUCIBLE_KIND(unmarked_store, "unmarked-store", lifetime_twin, by_rule, entity)
+// A parameter that the mark marks on one declaration of a function and not on
+// its definition (declaration.cpp, the rule lifetime-twin).
+CRUCIBLE_KIND(mark_mismatch, "mark-mismatch", lifetime_twin, by_rule, entity)
+// The rule view-escape (escape.cpp, the finding, in each mode): a return of a
+// borrow of a local, of a parameter by value or of a temporary.
+CRUCIBLE_KIND(escaped_borrow, "escaped-borrow", view_escape, each_mode, place)
+// A store of such a borrow into an object that outlives the frame: the object
+// of a parameter by reference, a member of the object of a member function, or
+// an object of static or thread storage (the stores).
+CRUCIBLE_KIND(stored_borrow, "stored-borrow", view_escape, each_mode, place)
+// An object of static or thread storage whose type holds a borrow type of the
+// base with a brand other than StaticStorageBrand, unless the object is const
+// and its constant initializer holds only addresses of objects of static
+// storage (the statics).
+CRUCIBLE_KIND(static_borrow, "static-borrow", view_escape, each_mode, place)
+// A use of a name that holds a borrow, after an event that can end the
+// borrowed object: a move, an assignment, a call or the end of a scope
+// (live.cpp).
+CRUCIBLE_KIND(stale_borrow, "stale-borrow", view_escape, each_mode, place)
+// A call whose two arguments name one object of a linear class or of a unique
+// borrow class, and one of them can write or move it (live.cpp).
+CRUCIBLE_KIND(two_names, "two-names", view_escape, each_mode, place)
+// A borrow class that names no object: it states refers{}, refers_unique{} or
+// refers_deep{}, holds no pointer, and states no refers_by_number{}
+// (route.cpp, the numbers).
+CRUCIBLE_KIND(number_borrow, "number-borrow", view_escape, each_mode, place)
+// A use of an object after an event that can leave it moved from or unbound,
+// on a route that the rule use-after-move does not see: a call whose body
+// moves the object, a closure that moves a capture, a second name, a try_
+// door by value, and a consuming member that empties the binding of a handle
+// (live.cpp, the moves and the unbinds).
+CRUCIBLE_KIND(moved_use, "moved-use", view_escape, each_mode, place)
+// The rule witness-roster: a class of a base file with a door shape and no
+// witness row of the rule table.
+CRUCIBLE_KIND(unrostered_witness, "unrostered-witness", witness_roster, by_rule, entity)
+// The rule proof-routes (expression.cpp, the proof routes): a union
+// definition.
+CRUCIBLE_KIND(route_union, "union", proof_routes, by_rule, entity)
+// A cast to a pointer or a reference to a proof type.
+CRUCIBLE_KIND(route_pointer_cast, "pointer-cast", proof_routes, by_rule, entity)
+// An allocator of the library of a proof type.
+CRUCIBLE_KIND(route_allocator, "allocator", proof_routes, by_rule, entity)
+// An explicit specialization of a function template.
+CRUCIBLE_KIND(route_function_specialization, "function-specialization", proof_routes, by_rule, entity)
+// An explicit specialization whose template arguments hold a pointer to a
+// member.
+CRUCIBLE_KIND(route_member_pointer_specialization, "member-pointer-specialization", proof_routes, by_rule, entity)
+// A specialization of a class template that a class of include/ befriends,
+// outside the file that defines the template.
+CRUCIBLE_KIND(route_friend_template_specialization, "friend-template-specialization", proof_routes, by_rule, entity)
+// An explicit instantiation directive.
+CRUCIBLE_KIND(route_explicit_instantiation, "explicit-instantiation", proof_routes, by_rule, entity)
+// A call of operator new, malloc, calloc, realloc or aligned_alloc with the
+// sizeof of a proof type in its arguments.
+CRUCIBLE_KIND(route_raw_allocation, "raw-allocation", proof_routes, by_rule, entity)
+// A friend function or friend function template of a class that states
+// synchronized{}, or a friend class of it that can reach it, which the door
+// check of foundation/Transfer.h cannot read.
+CRUCIBLE_KIND(route_synchronized_friend, "synchronized-friend", proof_routes, by_rule, entity)
+// A body outside a class that states its niche, with no niche key, that
+// writes a field of the class or calls a constructor or a writing member of
+// it that is not public (niche.cpp), which the check of the statement of
+// foundation/core/Choice.h cannot read.
+CRUCIBLE_KIND(route_niche_access, "niche-access", proof_routes, by_rule, entity)
+// A cast in a quarantined file that makes a pointer or a reference to a class
+// from a pointer or a reference to one of its base classes, or a pointer to a
+// member of a base class from a pointer to a member of a derived class, which
+// a capture gate of the base cannot read.  It is an error in each mode.
+CRUCIBLE_KIND(route_downcast, "downcast", proof_routes, each_mode, place)
+// The rule padded-list: an alias with a type that holds a fixed list of more
+// elements than the argument padded-list-limit, and the element type has a
+// padding bit.  The entity ends with the count and the padding bits of the
+// list.
+CRUCIBLE_KIND(padded_alias, "padded-alias", padded_list, by_rule, entity)
+// The same, for a variable or a data member.
+CRUCIBLE_KIND(padded_member, "padded-member", padded_list, by_rule, entity)
+// The same, for the return type of a function.
+CRUCIBLE_KIND(padded_return, "padded-return", padded_list, by_rule, entity)
+// The same, for a parameter that a function takes by value.
+CRUCIBLE_KIND(padded_parameter, "padded-parameter", padded_list, by_rule, entity)
+// The rule refined-pre-subsumption (expression.cpp, the refined parameters):
+// a precondition that tests again the predicate of a refined parameter.
+CRUCIBLE_KIND(refined_retest, "retest", refined_pre_subsumption, by_rule, entity)
+// The rule syscalls (expression.cpp, the grants): a system call that the
+// grant file issues and that its grant alias does not name.
+CRUCIBLE_KIND(grant_not_granted, "not-granted", syscalls, by_rule, entity)
+// A system call that the grant alias names and that the grant file does not
+// issue.
+CRUCIBLE_KIND(grant_not_issued, "not-issued", syscalls, by_rule, entity)
+// A helper NAME_sys whose syscall() number is not SYS_NAME.
+CRUCIBLE_KIND(grant_wrong_helper, "wrong-helper", syscalls, by_rule, entity)
+// A grant file whose alias, enumeration, grants or calls the plugin cannot
+// read.
+CRUCIBLE_KIND(grant_unread, "unread-grant", syscalls, by_rule, entity)
+// No finding: the unit compared the two sets.
+CRUCIBLE_KIND(grant_compared, "compared", syscalls, record, entity)
+
+// ── The family home (home.cpp) ──────────────────────────────────────────
+//
+// The rule home of the family home (home.cpp, the sites) reads where a
+// definition or a specialization stands.  A finding of the rule is an error
+// only in the mode error, no opt-out region covers it, and the module of the
+// rule judges it against the ledger of the rule.  The class of a home row
+// selects the sites and the kinds of its entity (home.cpp, the classes).
+
+// A definition or a specialization of the entity of a federation row, or a
+// definition of a part of it, outside the paths of its row.
+CRUCIBLE_KIND(federation_outside_home, "federation-outside-home", home, by_rule, entity)
+// A definition or a specialization of a class of an owner row outside the
+// paths of its row.
+CRUCIBLE_KIND(owner_outside_home, "owner-outside-home", home, by_rule, entity)
+// The definition of the function of a combine row outside the paths of its
+// row.
+CRUCIBLE_KIND(combine_outside_home, "combine-outside-home", home, by_rule, entity)
+// A function named combine_ids outside the scope of a combine row, or a
+// function or a lambda with the body of combine_ids.
+CRUCIBLE_KIND(combine_second_body, "second-body", home, by_rule, entity)
+// A declaration with a name that holds combine_ids and more.
+CRUCIBLE_KIND(combine_derived_name, "derived-name", home, by_rule, entity)
+// A specialization of the template of a split row that is not in the file
+// that defines each of its arguments, and not in a path of its row.
+CRUCIBLE_KIND(split_away_from_arguments, "away-from-arguments", home, by_rule, entity)
+// A specialization of a template of a trait row, or a declaration of a
+// namespace of a trait row, outside its home.
+CRUCIBLE_KIND(trait_outside_home, "outside-home", home, by_rule, entity)
+// A gate that reads a template that a unit can specialize.
+CRUCIBLE_KIND(trait_open_read, "open-read", home, by_rule, entity)
+// No finding: one site that a path of a home row admits, so that the module
+// of the rule finds a home row with no site.
+CRUCIBLE_KIND(home_at_home, "at-home", home, record, entity)
+
+// ── The family owner (owner.cpp) ────────────────────────────────────────
+//
+// The rules of the family owner (owner.cpp, the owner rows, the claims and
+// the names of the source) read where the code uses an entity.  A finding of
+// such a rule is an error only in the mode error, no opt-out region covers
+// it, and the module of its rule judges it against the ledger of the rule.
+// The rules are owners and syscalls (the claims and the denied calls).
+
+// The rule owners: a use of an entity of an owner row of the kind outside the
+// sites of the row.
+CRUCIBLE_KIND(lifetime_start, "lifetime-start", owners, by_rule, entity)
+// The rule syscalls: a call of a system call of a syscall row, or a call of
+// syscall() with the number of a macro SYS_NAME, in a file of the claim
+// trees.
+CRUCIBLE_KIND(raw_syscall, "raw-syscall", syscalls, by_rule, entity)
+// The rule syscalls: a use of an entity of an owner row of the kind outside
+// the sites of the row.
+CRUCIBLE_KIND(outside_door, "outside-door", syscalls, by_rule, entity)
+// The rule syscalls: a raw call of a system call that a deny row names.
+CRUCIBLE_KIND(denied_syscall, "denied-syscall", syscalls, by_rule, entity)
+// The rule owners: a name, a friend or a declared type of the owner of the
+// init door or of the background door.
+CRUCIBLE_KIND(door_use, "door-use", owners, by_rule, entity)
+// A name, a friend or a declared type of the testing door.
+CRUCIBLE_KIND(testing_use, "testing-use", owners, by_rule, entity)
+// A name of a detail namespace of a layer, and code in such a namespace,
+// outside the files of the layer.
+CRUCIBLE_KIND(detail_use, "detail-use", owners, by_rule, entity)
+// A use of access_context::unchecked.
+CRUCIBLE_KIND(unchecked_use, "unchecked-use", owners, by_rule, entity)
+// A using-declaration, an alias or a typedef of the class of access_context.
+CRUCIBLE_KIND(access_alias, "access-alias", owners, by_rule, entity)
+// A reflection of that class or of a namespace that holds it.
+CRUCIBLE_KIND(access_reflection, "access-reflection", owners, by_rule, entity)
+// A splice that names a member of an object, or the address of a member.
+CRUCIBLE_KIND(member_splice, "member-splice", owners, by_rule, entity)
+// A writable private or protected static data member of a class of include/.
+CRUCIBLE_KIND(open_static_member, "open-static-member", owners, by_rule, entity)
+// A function that uses unchecked and returns a member of a class that a walk
+// found.
+CRUCIBLE_KIND(walked_return, "walked-return", owners, by_rule, entity)
+
+// ── The family linear (linear.cpp) ──────────────────────────────────────
+
+// The rule must-consume (linear.cpp, the kinds): a linear object that leaves
+// its scope at an exit, and no path to that exit consumes it.
+CRUCIBLE_KIND(linear_unconsumed, "unconsumed", must_consume, by_rule, entity)
+// A linear object that leaves its scope at an exit, and only some paths to
+// that exit consume it.
+CRUCIBLE_KIND(linear_unconsumed_on_path, "unconsumed-on-path", must_consume, by_rule, entity)
+// A consume of a linear object that a path consumed.
+CRUCIBLE_KIND(linear_double_consume, "double-consume", must_consume, by_rule, entity)
+// A use of a linear object that a path consumed, as the object of a member or
+// by a reference.
+CRUCIBLE_KIND(linear_use_after_consume, "use-after-consume", must_consume, by_rule, entity)
+// An assignment to a linear object that holds a value that a path did not
+// consume.
+CRUCIBLE_KIND(linear_assign_over_live, "assign-over-live", must_consume, by_rule, entity)
+// A move assignment of an object from itself: the target and the source name
+// one object.  It is an error in each mode.
+CRUCIBLE_KIND(linear_self_move, "self-move", must_consume, each_mode, place)
+// A linear temporary that the code discards.
+CRUCIBLE_KIND(linear_discarded_temporary, "discarded-temporary", must_consume, by_rule, entity)
+// A function with a goto or a label.
+CRUCIBLE_KIND(linear_unanalyzed, "unanalyzed", must_consume, by_rule, entity)
+// No finding: one record of each linear-door row of the rule table that a
+// unit read, for the module of the rule, which refuses a row with no record.
+CRUCIBLE_KIND(linear_door, "door", must_consume, record, entity)
+// A linear sum, such as an Option of a linear payload, that can end with its
+// payload (option-unconsumed), and a temporary of one that the code discards
+// (option-discarded) (the sums of linear.cpp).
+CRUCIBLE_KIND(linear_option_unconsumed, "option-unconsumed", must_consume, each_mode, entity)
+CRUCIBLE_KIND(linear_option_discarded, "option-discarded", must_consume, each_mode, entity)
+// A door that needs an empty sum on a sum that each path shows full
+// (option-known-full), and a door that needs a full sum on a sum that each
+// path shows empty (option-known-empty) (the sums of linear.cpp).
+CRUCIBLE_KIND(linear_option_known_full, "option-known-full", must_consume, each_mode, entity)
+CRUCIBLE_KIND(linear_option_known_empty, "option-known-empty", must_consume, each_mode, entity)
+// An object of static or thread storage duration whose type is or holds a
+// linear sum by value (the sum holders of linear.cpp).
+CRUCIBLE_KIND(linear_option_static, "option-static", must_consume, each_mode, entity)
+// An object of static or thread storage duration whose type is or holds a
+// linear value by value and holds no linear sum, such as a token (the sum
+// holders of linear.cpp).  Each finding of the five option kinds and of
+// static-linear is an error in each mode.
+CRUCIBLE_KIND(linear_static_value, "static-linear", must_consume, each_mode, entity)
+// A function that moves a linear value out of a parameter that its caller
+// lends, a reference that is not const or the object of a plain member
+// function, and leaves it spent at an exit (the lent parameters of
+// linear.cpp), and a move of a linear value out of a place that no frame of
+// the function owns, such as a reference that a function gives back or a Ref
+// (the moves through a borrow of linear.cpp).
+CRUCIBLE_KIND(linear_borrow_move_out, "borrow-move-out", must_consume, by_rule, entity)
+// A call of a closure whose call operator moves a linear capture out, outside
+// a once door, so a second call gives a second value (the closures that move
+// a capture of linear.cpp).
+CRUCIBLE_KIND(linear_closure_move_out, "closure-move-out", must_consume, by_rule, entity)
+// A closure that a call owns, as the once door owns it, and whose call
+// operator leaves a linear capture by value live on a path, so the end of the
+// closure drops it (the closures that a call owns of linear.cpp).
+CRUCIBLE_KIND(linear_capture_unconsumed, "capture-unconsumed", must_consume, by_rule, entity)
+// A public function template of the base that calls a body of its caller,
+// gives it to a function that calls it, or tests its invocation, and whose
+// constraints state no gate HoldsNoLinearValue of include/foundation/Linear.h
+// for it (gate.cpp).  The count ledger counts its lines for each file
+// (is_file_keyed_kind of plugin.h).
+CRUCIBLE_KIND(linear_ungated_body, "ungated-body", must_consume, by_rule, entity)
+// The other rules of the family linear (linear.cpp, the shapes).  The rule
+// linear-containment: a class that cannot move, holds a linear part and has
+// no door at the end of its scope, where the end of the scope of a linear
+// part is no door either.
+CRUCIBLE_KIND(linear_pinned_holder, "pinned-holder", linear_containment, by_rule, entity)
+// A class that holds a linear part and has a user-provided copy.
+CRUCIBLE_KIND(linear_copyable_holder, "copyable-holder", linear_containment, by_rule, entity)
+// A declaration whose type holds a class of the library with a linear
+// argument.
+CRUCIBLE_KIND(linear_library_holder, "library-holder", linear_containment, by_rule, entity)
+// The rule linear-capture: a capture by reference of a linear object that is
+// no loan key, other than a capture by const reference of a class with no
+// door that consumes a const object.
+CRUCIBLE_KIND(linear_reference_capture, "reference-capture", linear_capture, by_rule, entity)
+// The rule drop-door: an assignment over a linear object that is no tracked
+// local, which drops its old value.
+CRUCIBLE_KIND(linear_untracked_assignment, "untracked-assignment", drop_door, by_rule, entity)
+// A delete-expression or a destructor call of a linear object outside a door.
+CRUCIBLE_KIND(linear_destroy, "destroy", drop_door, by_rule, entity)
+// The rule linear-forge: a union that holds a sealed type.
+CRUCIBLE_KIND(linear_sealed_union, "sealed-union", linear_forge, by_rule, entity)
+// A linear class that the checked lifetime start admits.
+CRUCIBLE_KIND(linear_unsealed_lifetime, "unsealed-lifetime", linear_forge, by_rule, entity)
+// The rule brand-escape: a fresh brand that leaves its scope, through a
+// return, a member, a static, a container, a function pointer or an alias.
+CRUCIBLE_KIND(brand_escaped_return, "escaped-return", brand_escape, by_rule, entity)
+CRUCIBLE_KIND(brand_escaped_member, "escaped-member", brand_escape, by_rule, entity)
+CRUCIBLE_KIND(brand_escaped_static, "escaped-static", brand_escape, by_rule, entity)
+CRUCIBLE_KIND(brand_escaped_container, "escaped-container", brand_escape, by_rule, entity)
+CRUCIBLE_KIND(brand_escaped_function_pointer, "escaped-function-pointer", brand_escape, by_rule, entity)
+CRUCIBLE_KIND(brand_escaped_alias, "escaped-alias", brand_escape, by_rule, entity)
+// A value of a scope brand that outlives the call of its mint (the scope
+// brands of linear.cpp).  Each finding of the two kinds is an error in each
+// mode.
+CRUCIBLE_KIND(brand_scope_static, "scope-static", brand_escape, each_mode, entity)
+CRUCIBLE_KIND(brand_scope_return, "scope-return", brand_escape, each_mode, entity)
+// A member arena tag that does not name exactly one member of the class that
+// nests it.
+CRUCIBLE_KIND(brand_arena_member, "arena-member", brand_escape, each_mode, entity)
+// An epoch brand in a member of a class that does not state the brand
+// (epoch-member), and in an object of static or thread storage duration
+// (epoch-static) (the arena brands of linear.cpp).  Each finding of
+// arena-member and of the two epoch kinds is an error in each mode.
+CRUCIBLE_KIND(brand_epoch_member, "epoch-member", brand_escape, each_mode, entity)
+CRUCIBLE_KIND(brand_epoch_static, "epoch-static", brand_escape, each_mode, entity)
+// The rule brand-reentry: a branded value in a call that can reach the
+// function that minted the brand again.
+CRUCIBLE_KIND(brand_reentry, "reentry", brand_reentry, by_rule, entity)
+
+// ── The family specialization home (specialization.cpp) ─────────────────
+//
+// Each finding of the rule specialization-home is an error in each mode, and
+// an opt-out region covers it (specialization.cpp, the kinds).
+
+// A specialization of a template of the tree outside the home of the
+// template, when the template has no open mark.
+CRUCIBLE_KIND(specialization_outside_home, "specialization", specialization_home, each_mode, entity)
+// A specialization of a template with the open mark outside its home, in a
+// file that does not define each of its arguments.
+CRUCIBLE_KIND(specialization_orphan, "orphan", specialization_home, each_mode, entity)
+// A variable template that a unit declares with extern before its definition,
+// at that declaration.
+CRUCIBLE_KIND(specialization_forward_declaration, "forward-declaration", specialization_home, each_mode, entity)
+// No finding: one record of each template with the open mark, at its home,
+// for the module of the rule, which refuses a record that no ledger row
+// admits.
+CRUCIBLE_KIND(specialization_open_extension, "open-extension", specialization_home, record, entity)
+
+// ── The family base namespace (namespace.cpp) ───────────────────────────
+//
+// Each finding of the rule base-namespace is an error in each mode, and an
+// opt-out region covers it (namespace.cpp, the kinds).
+
+// A declaration of the namespace foundation or fixy, or of a namespace inside
+// them, that a file outside the base spells, also a redeclaration and the
+// definition of an entity of the base.
+CRUCIBLE_KIND(base_namespace_declaration, "declaration", base_namespace, each_mode, entity)
+// A using-directive of such a namespace, and a using-directive of the global
+// namespace before a file of the base in the unit.
+CRUCIBLE_KIND(base_namespace_using_directive, "using-directive", base_namespace, each_mode, entity)
+
+// ── The family fresh brand (fresh_brand.cpp) ────────────────────────────
+//
+// Each finding of the rule fresh-brand is an error in each mode, and an
+// opt-out region covers it (fresh_brand.cpp, the kinds).
+
+// A template parameter whose default is a closure, a fresh brand, in a
+// deduced context of the function type of its template.
+CRUCIBLE_KIND(fresh_deduced_brand, "deduced-brand", fresh_brand, each_mode, entity)
+// Such a parameter with no parameter pack before it, so an explicit template
+// argument reaches it.
+CRUCIBLE_KIND(fresh_named_brand, "named-brand", fresh_brand, each_mode, entity)
+
+// ── The family definition home (definition.cpp) ─────────────────────────
+//
+// The rule definition-home (definition.cpp, the kinds) reads the header of
+// the argument sentinel only.  A finding of the rule is an error only in the
+// mode error, and the module of the rule judges it against the ledger of the
+// rule.
+
+// A friend declaration of a class of the header that names an entity that the
+// header does not define.
+CRUCIBLE_KIND(definition_friend, "friend", definition_home, by_rule, entity)
+// An entity that the header declares, with its definition in a different file
+// of the unit, and a definition in the header of a member or a friend of a
+// class of a different file.
+CRUCIBLE_KIND(definition_elsewhere, "elsewhere", definition_home, by_rule, entity)
+// An entity that the header declares, with no definition in the unit, other
+// than a class of a namespace and an out-of-line entity.
+CRUCIBLE_KIND(definition_undefined, "undefined", definition_home, by_rule, entity)
+// No finding: the records of a class that the header declares and the unit
+// does not define (declared), of a class that the header or a base source
+// file defines (defined), of the header of the unit (header), of a friend
+// that a home row names (homed), and of an out-of-line entity that a base
+// source file defines (body).  The module of the rule joins them over the
+// build (definition.cpp, the classes).
+CRUCIBLE_KIND(definition_declared, "declared", definition_home, join_record, entity)
+CRUCIBLE_KIND(definition_defined, "defined", definition_home, join_record, entity)
+CRUCIBLE_KIND(definition_header, "header", definition_home, join_record, entity)
+CRUCIBLE_KIND(definition_homed, "homed", definition_home, join_record, entity)
+CRUCIBLE_KIND(definition_body, "body", definition_home, join_record, entity)
+
+// ── The family library code (body.cpp) ──────────────────────────────────
+//
+// The records of the library code (body.cpp, the records) come from the
+// instructions of each function that the unit compiles.  They have no rule of
+// the registry.  The tag library-records stands in the place of the rule of
+// each line.  Each line is a record and no finding.
+
+// A body of a library function that the code of the tree inlines, at the call
+// site.
+CRUCIBLE_KIND(library_inlined, "inlined", library_records, join_record, entity)
+// A call of a library function by the code of the tree, with the symbol and
+// the name.
+CRUCIBLE_KIND(library_call, "call", library_records, join_record, entity)
+// A library variable or the address of a library function that the code of
+// the tree names.
+CRUCIBLE_KIND(library_reference, "reference", library_records, join_record, entity)
+// Each other symbol that the code of the tree can import: inside an inlined
+// library body, or one that the compiler adds.
+CRUCIBLE_KIND(library_symbol, "symbol", library_records, join_record, entity)

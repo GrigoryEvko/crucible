@@ -117,12 +117,13 @@ endif()
 option(CRUCIBLE_SYNTAX_ONLY "The units of this build directory are only parsed, by loop syntax" OFF)
 
 # The sources of the plugin: one unit for each rule family, and the headers
-# that each unit includes.  rows_reader.cpp is the host program of the rule
-# rows-readers, and no part of the plugin.
+# that each unit includes.  kinds.def holds the rows of the kinds, and plugin.h
+# includes it.  rows_reader.cpp is the host program of the rule rows-readers,
+# and no part of the plugin.
 set(_crucible_quarantine_units plugin rule_table regions contract binding borrow include unit library owner
     declaration expression niche home specialization namespace definition body linear gate fresh_brand escape route
     live)
-set(_crucible_quarantine_headers plugin.h rows.h)
+set(_crucible_quarantine_headers plugin.h rows.h kinds.def)
 set(CRUCIBLE_QUARANTINE_SOURCES "")
 foreach(_crucible_quarantine_unit IN LISTS _crucible_quarantine_units)
   list(APPEND CRUCIBLE_QUARANTINE_SOURCES "${CMAKE_CURRENT_LIST_DIR}/${_crucible_quarantine_unit}.cpp")

@@ -78,7 +78,7 @@
 //     stamps=DIR     the directory of the mode stamps (the dependencies)
 //     stamp=TEXT     the head line of the section holds it; a new value makes
 //                    the build system compile again
-//     kinds=PATH     write the kinds of each rule (kRuleKinds in plugin.h) to
+//     kinds=PATH     write the kinds of each rule (the rows of kinds.def) to
 //                    PATH, one row `kind RULE KIND`, and do no other work.  The
 //                    part kinds of the rule registry compares the file with
 //                    the registry
@@ -448,15 +448,23 @@ bool set_build(const std::string& build_argument) {
     return true;
 }
 
-// Writes the kinds of each rule to PATH (the argument kinds).  Returns false,
-// after an error, when the write fails.
+// Writes the kinds of each rule to PATH (the argument kinds): each row of
+// kinds.def that the registry names, which is each row that is no
+// join_record, and the two kinds of the report of the rule quarantine.  The
+// reader takes the rows as a set.
+// Returns false, after an error, when the write fails.
 bool write_kinds(const std::string& path) {
     std::string text =
         "# The kinds of the quarantine plugin, one row for each kind of each rule.  The plugin writes\n"
         "# this file for its argument kinds, and the part kinds of the rule registry compares it with the\n"
         "# registry.\n";
-    for (const RuleKind& rule_kind : kRuleKinds) {
-        text += std::string("kind ") + rule_kind.rule + " " + rule_kind.kind + "\n";
+    for (const KindRow& row : kKindRows) {
+        if (row.mode != KindMode::join_record) {
+            text += std::string("kind ") + rule_name(row.rule) + " " + row.text + "\n";
+        }
+    }
+    for (const char* report_kind : {kOptedOutKind, kRegionKind}) {
+        text += std::string("kind ") + rule_name(Rule::quarantine) + " " + report_kind + "\n";
     }
     if (!write_file_atomically(path, text)) {
         error("quarantine: cannot write the kinds to %s", path.c_str());

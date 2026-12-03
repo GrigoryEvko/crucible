@@ -396,23 +396,17 @@ constexpr const char* kSizeDoorFormat =
     "index argument in digits, and a reason";
 
 // The kind of a use outside the sites of an owner row of rule, as the row
-// spells it, or false when rule has no such kind.
+// spells it, or false when rule has no such kind.  The list names each kind
+// that an owner row can admit, a fact that no column of kinds.def holds.  The
+// rule and the text of each kind come from its row of kinds.def.
 bool owner_kind_of(Rule rule, const std::string& text, Kind& kind) {
-    struct OwnerKind {
-        Rule rule;
-        Kind kind;
+    constexpr Kind kOwnerKinds[] = {
+        Kind::lifetime_start, Kind::door_use,      Kind::testing_use,
+        Kind::detail_use,     Kind::unchecked_use, Kind::outside_door,
     };
-    constexpr OwnerKind kOwnerKinds[] = {
-        {Rule::owners, Kind::lifetime_start},
-        {Rule::owners, Kind::door_use},
-        {Rule::owners, Kind::testing_use},
-        {Rule::owners, Kind::detail_use},
-        {Rule::owners, Kind::unchecked_use},
-        {Rule::syscalls, Kind::outside_door},
-    };
-    for (const OwnerKind& known : kOwnerKinds) {
-        if (known.rule == rule && text == kind_name(known.kind)) {
-            kind = known.kind;
+    for (Kind known : kOwnerKinds) {
+        if (rule_of(known) == rule && text == kind_name(known)) {
+            kind = known;
             return true;
         }
     }
