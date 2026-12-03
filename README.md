@@ -48,7 +48,45 @@ cmake --preset ubsan-strict     # full UBSan on every target, signed overflow un
 cmake --preset verify           # Release code with every contract clause enforced
 ```
 
-The build presets and the test presets run 192 jobs (`CMakePresets.json`). A `-j N` on the command line of `cmake --build --preset` or `ctest --preset` replaces that count. On a host with fewer cores or less memory, give a smaller N. The heaviest translation unit is `vessel/torch/register.cpp`, and `vessel/torch/CMakeLists.txt` gives its measured time and memory.
+The build presets set no job count, so Ninja uses its default for the host. The test presets run one job for each core. A `-j N` on the command line of `cmake --build --preset` or `ctest --preset` replaces that count. On a host with little memory for each core, give a smaller N. The heaviest translation unit is `vessel/torch/register.cpp`, and `vessel/torch/CMakeLists.txt` gives its measured time and memory.
+
+### First build on a new host
+
+The host must have Linux on x86_64 or aarch64, Python 3.14 or a subsequent version, and a C++ compiler that can build GCC.
+
+1. Get the source code:
+
+   ```bash
+   git clone https://github.com/GrigoryEvko/crucible && cd crucible
+   ```
+
+2. Build the patched compiler. This step builds all of GCC, so it is the longest step:
+
+   ```bash
+   python3 utils/bin/setup gcc ~/.local/gcc16-patched-p8
+   ```
+
+3. Install the pinned tools of `utils/pins.txt`, and put the pinned CMake and mold first on the `PATH`. The presets need CMake 4.3 or a subsequent version:
+
+   ```bash
+   python3 utils/bin/setup install
+   export PATH="$(python3 utils/bin/setup install --print-bin cmake):$(python3 utils/bin/setup install --print-bin mold):$PATH"
+   ```
+
+4. Configure, build and do the tests:
+
+   ```bash
+   cmake --preset default
+   cmake --build --preset default
+   ctest --preset default
+   ```
+
+These notes apply to a new host:
+
+- `python3 utils/bin/setup check` tells you if an installed tool does not agree with its pin.
+- The preset `no-bpf` is the build for a host with no libbpf, no BPF clang or no `xxd`.
+- The PyTorch Vessel is a different build. The preset `vessel` needs the wheel of the patched PyTorch in the virtual environment `.venv-torch` of the source root. The base, the product library and their tests do not need PyTorch.
+- `cmake` and `ctest` are sufficient for a build and a test run. The `loop` commands of `utils/bin` add a slot pool and the landing gate for a host that many jobs share.
 
 ## Project layout
 
