@@ -37,6 +37,14 @@
 //   A body or an argument that reaches a writer of a HeapColumns of the types
 //   of the columns does not compile: a new storage of the columns would free
 //   the storage that the rows name.
+//   with_rows(fixed_columns, body, args...)
+//                       the owner form: the rows of the filled rows of a
+//                       FixedColumns.  A FixedColumns moves its storage to no
+//                       other object and takes no row away, so the door has no
+//                       gate of a writer of a HeapColumns.  A body or an
+//                       argument that reaches a writer of the FixedColumns,
+//                       also through an owner that holds it, such as a Box,
+//                       does not compile, and temporary columns are refused
 //   rows.size()         the count of the rows
 //   rows.rows()         each BrandedIndex of the scope, in order
 //   rows.try_row(raw)   Option<BrandedIndex<Brand>>: one compare.  A row from
@@ -331,6 +339,44 @@ template <class... Refused, class... Ts, class Body, class... Args,
              && ReachesNoColumnsWriter<Body, Ts...> && (GivesNoColumnsWriter<Args, Ts...> && ...))
 [[nodiscard]] constexpr auto with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept;
 
+// A body of the rows of a FixedColumns that reaches, through its captures, no
+// writer of a FixedColumns of the types and the capacity of the columns
+// (ReachesNoWriterOf of foundation/core/TypeWalk.h), and no erased object.  A
+// writer of the columns, or of an owner that holds them by value, such as a
+// Box or an Option of a class that holds them, could end the columns while
+// the rows name their storage: a reset of the owner, or a placement new on
+// the columns.  The walk reaches the columns through such an owner, so the
+// gate refuses its writer too.  The gate judges by type, as the gate of the
+// view form does.
+template <class Body, std::size_t N, class... Ts>
+concept ReachesNoFixedColumnsWriter =
+    ReachesNoErasedObject<Body> && ReachesNoWriterOf<std::remove_cvref_t<Body>, FixedColumns<N, Ts...>>;
+
+// An argument of the owner form of with_rows that gives the body no writer of
+// a FixedColumns of the types and the capacity of the columns, and no erased
+// object.  An argument that is not const is itself a place that the body can
+// write (HoldsNoWriterOf), and a const argument gives what it reaches alone
+// (ReachesNoWriterOf), as for GivesNoColumnsWriter.
+template <class Arg, std::size_t N, class... Ts>
+concept GivesNoFixedColumnsWriter = ReachesNoErasedObject<Arg>
+                                 && ((std::is_const_v<std::remove_reference_t<Arg>>
+                                      && ReachesNoWriterOf<std::remove_cvref_t<Arg>, FixedColumns<N, Ts...>>)
+                                     || (!std::is_const_v<std::remove_reference_t<Arg>>
+                                         && HoldsNoWriterOf<std::remove_cvref_t<Arg>, FixedColumns<N, Ts...>>));
+
+// The scope door of the rows of a FixedColumns (the owner form of
+// with_rows).  ColumnRows names it as a friend, and this header defines it
+// after FixedColumns.  The gate: a body of ReadsRows, and no writer of a
+// FixedColumns of the columns in the body (ReachesNoFixedColumnsWriter) or in
+// an argument (GivesNoFixedColumnsWriter).  The door takes the owner, so it
+// knows that the rows are the rows of a FixedColumns, and it has no gate of a
+// writer of a HeapColumns (the owner form).
+template <class... Refused, std::size_t N, class... Ts, class Body, class... Args,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
+             && ReachesNoFixedColumnsWriter<Body, N, Ts...> && (GivesNoFixedColumnsWriter<Args, N, Ts...> && ...))
+[[nodiscard]] constexpr auto with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) noexcept;
+
 // The rows of one scope over the columns of a ColumnsView: one BrandedView of
 // each column, each with the brand of the scope.  The columns have one count,
 // so an index that the scope proves below the count of one column is below
@@ -347,6 +393,11 @@ class ColumnRows final {
         requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Us...>, Args...>
                  && ReachesNoColumnsWriter<Body, Us...> && (GivesNoColumnsWriter<Args, Us...> && ...))
     friend constexpr auto with_rows(ColumnsView<Us...> view, Body&& body, Args&&... args) noexcept;
+    template <class... Refused, std::size_t M, class... Us, class Body, class... Args,
+              ::foundation::brand::IsBrand Fresh>
+        requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Us...>, Args...>
+                 && ReachesNoFixedColumnsWriter<Body, M, Us...> && (GivesNoFixedColumnsWriter<Args, M, Us...> && ...))
+    friend constexpr auto with_rows(FixedColumns<M, Us...> const& columns, Body&& body, Args&&... args) noexcept;
 
     // The BrandedView of each column of view, with the brand of the scope.
     template <std::size_t... Is>
@@ -737,5 +788,65 @@ public:
     template <class Body>
     void fill_tail(Body&& body) && = delete("a fill of temporary columns lends tails that the full expression ends");
 };
+
+// The owner form of with_rows: body gets the rows of the filled rows of
+// columns, with the fresh brand of the instance of the door, and then each
+// argument with its value category, and the door gives the result of body.
+// A FixedColumns has no door that moves its storage or takes rows away: it
+// does not copy and does not move, and append and fill_tail only add rows
+// past the count.  So no writer of a HeapColumns can free the rows, and the
+// door has no gate of one.  But the columns end with their owner, and C++
+// can end them in place: a reset of a Box or an Option that holds them, or a
+// placement new on them, through a second name that the body or an argument
+// reaches.  So the gate refuses a body or an argument that reaches a writer
+// of a FixedColumns of the types and the capacity of the columns, also
+// through such an owner (ReachesNoFixedColumnsWriter,
+// GivesNoFixedColumnsWriter).  The gate judges by type, so it also refuses a
+// writer of the same columns that only appends: append before or after the
+// scope.
+template <class... Refused, std::size_t N, class... Ts, class Body, class... Args, ::foundation::brand::IsBrand Fresh>
+    requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
+             && ReachesNoFixedColumnsWriter<Body, N, Ts...> && (GivesNoFixedColumnsWriter<Args, N, Ts...> && ...))
+constexpr auto with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) noexcept {
+    return static_cast<Body&&>(body)(ColumnRows<Fresh, Ts...>{columns.view()}, static_cast<Args&&>(args)...);
+}
+
+// The rows of temporary columns would end with the full expression.
+template <class... Refused, std::size_t N, class... Ts, class Body, class... Args>
+void with_rows(FixedColumns<N, Ts...> const&& columns, Body&& body, Args&&... args) =
+    delete("the rows of temporary columns end with the full expression: name the columns first");
+
+// A body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <class... Refused, std::size_t N, class... Ts, class Body, class... Args,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0)
+             && LinearBody<Body> && std::is_invocable_v<Body&&, ColumnRows<Fresh, Ts...>, Args...>
+void with_rows(FixedColumns<N, Ts...> const& columns, Body&& body,
+               Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A body that can store a borrow outside the scope binds to this overload, so
+// the refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
+template <class... Refused, std::size_t N, class... Ts, class Body, class... Args,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0)
+             && StoringBody<Body> && std::is_invocable_v<Body&&, ColumnRows<Fresh, Ts...>, Args...>
+void with_rows(FixedColumns<N, Ts...> const& columns, Body&& body,
+               Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// A body or an argument that reaches a writer of the columns, or an erased
+// object, binds to this overload (ReachesNoFixedColumnsWriter,
+// GivesNoFixedColumnsWriter).  The test of the reach comes first, so the twin
+// reads no call of a body that passes it.
+template <class... Refused, std::size_t N, class... Ts, class Body, class... Args,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0)
+             && (!(ReachesNoFixedColumnsWriter<Body, N, Ts...> && (GivesNoFixedColumnsWriter<Args, N, Ts...> && ...)))
+             && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
+void with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) =
+    delete("a body or an argument of the rows of a FixedColumns reaches a writer of a FixedColumns of the types of the "
+           "columns, or an erased object, so code in the body could end the columns, through a reset of their owner "
+           "or a placement new, while the rows name their storage: give the body the columns and their owner as "
+           "const, and write them before or after the scope");
 
 }  // namespace foundation::core

@@ -208,6 +208,40 @@ void test_fixed_append_and_full() {
     CRUCIBLE_TEST_ASSERT(kTest, is_each);
 }
 
+// The owner form of with_rows reads the rows of a FixedColumns.  A FixedColumns
+// moves its storage to no other object and takes no row away, so the door
+// admits an argument that writes a HeapColumns of the same types, which the
+// view form refuses, and the body gives that HeapColumns new storage while it
+// reads the rows.  The columns come to the body as const, and the scope keeps
+// its count.
+void test_fixed_rows_take_a_columns_writer() {
+    using Columns = FixedColumns<4, std::uint64_t, std::uint32_t, std::uint8_t>;
+    using Heap = HeapColumns<std::uint64_t, std::uint32_t, std::uint8_t>;
+    Columns columns{};
+    for (std::size_t position = 0; position < 3; ++position) {
+        CRUCIBLE_TEST_ASSERT(kTest, columns.append(model_row(position)).is_ok());
+    }
+    Heap written{};
+    Columns const& read_only = columns;
+    std::size_t const matched = with_rows(
+        columns,
+        [](auto rows, Heap& heap, Columns const& same) noexcept {
+            std::size_t found = 0;
+            for (auto const row : rows.rows()) {
+                Row const model = model_row(row.raw());
+                bool const is_model = rows.at(index<0>(), row) == model.at(index<0>())
+                                   && rows.at(index<1>(), row) == model.at(index<1>())
+                                   && rows.at(index<2>(), row) == model.at(index<2>());
+                found += is_model ? 1 : 0;
+            }
+            heap = mint_heap_columns(::foundation::effects::testing::test().alloc, rows.size(),
+                                     [](std::size_t position) noexcept { return model_row(position); });
+            return same.size() == rows.size() ? found : std::size_t{0};
+        },
+        written, read_only);
+    CRUCIBLE_TEST_ASSERT(kTest, matched == 3 && written.size() == 3 && columns.size() == 3);
+}
+
 // The fill door lends the free tail of each column, and the count grows by
 // the prefix that the body gives back.  A second fill starts after the
 // first, and a fill of full columns lends empty tails.
@@ -282,6 +316,7 @@ int main() {
     test_column_of_no_default_value();
     test_rows_take_arguments();
     test_fixed_append_and_full();
+    test_fixed_rows_take_a_columns_writer();
     test_fixed_fill_tail();
     test_refusals_abort(test);
     ::fixy::check::pass(kTest, "test_core_columns: all tests passed\n");

@@ -6371,6 +6371,20 @@ foundation_neg_compile_test(neg_core_columns_rows_body_writes_the_columns
 foundation_neg_compile_test(neg_core_columns_rows_argument_writes_the_columns
   "use of deleted function .void foundation::core::with_rows\\(ColumnsView<Ts ...>, Body&&, Args&& ...\\)"
   "a body or an argument of the rows of a scope reaches a writer of a HeapColumns of the types of the columns")
+# The owner form of with_rows reads the rows of a FixedColumns in place, so it
+# refuses temporary columns, whose rows end with the full expression.
+foundation_neg_compile_test(neg_core_fixed_columns_rows_of_a_temporary
+  "use of deleted function .void foundation::core::with_rows\\(const FixedColumns<N, Ts ...>&&, Body&&, Args&& ...\\)"
+  "the rows of temporary columns end with the full expression")
+# A body or an argument of the rows of a FixedColumns that reaches a writer of
+# an owner of such columns, such as an Option of a Box of a class that holds
+# them, could end the columns under the rows, so with_rows refuses it.
+foundation_neg_compile_test(neg_core_fixed_columns_rows_argument_resets_an_option_holder
+  "use of deleted function .void foundation::core::with_rows\\(const FixedColumns<N, Ts ...>&, Body&&, Args&& ...\\)"
+  "a body or an argument of the rows of a FixedColumns reaches a writer of a FixedColumns of the types of the columns")
+foundation_neg_compile_test(neg_core_fixed_columns_rows_body_resets_an_option_holder
+  "use of deleted function .void foundation::core::with_rows\\(const FixedColumns<N, Ts ...>&, Body&&, Args&& ...\\)"
+  "a body or an argument of the rows of a FixedColumns reaches a writer of a FixedColumns of the types of the columns")
 
 # The end of a View is the End of its loop, so a read of it does not compile.
 foundation_neg_compile_test(neg_core_view_end_read
