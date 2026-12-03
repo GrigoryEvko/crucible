@@ -1457,9 +1457,17 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   # tools, and benches when those trees are enabled.  The analyzer
   # preset disables sanitizers and benches by default; use it as a
   # diagnostic pass, not as the normal fast edit/build loop.
+  #
+  # -fdiagnostics-add-output=sarif writes each diagnostic of a compile
+  # into a SARIF file beside its object, in addition to the text output:
+  # the object NAME.cpp.o gives NAME.cpp.cpp.sarif.  The rule analyzer
+  # of utils/registry.txt counts the findings of those files.  The
+  # preset compiles with no ccache, because a ccache hit gives back the
+  # text of the warnings and no SARIF file.
   if(CRUCIBLE_ANALYZER)
     set(CRUCIBLE_ANALYZER_FLAGS
       -fanalyzer
+      -fdiagnostics-add-output=sarif
       -Wanalyzer-double-free
       -Wanalyzer-double-fclose
       -Wanalyzer-free-of-non-heap

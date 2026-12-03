@@ -26,7 +26,8 @@
         "CRUCIBLE_SANITIZE": "OFF",
         "CRUCIBLE_TSAN": "OFF",
         "CRUCIBLE_BENCH": "OFF",
-        "CRUCIBLE_WERROR": "OFF"
+        "CRUCIBLE_WERROR": "OFF",
+        "CRUCIBLE_USE_CCACHE": "OFF"
       },
       "vendor": { "crucible": { "tier": "nightly" } }
     },
