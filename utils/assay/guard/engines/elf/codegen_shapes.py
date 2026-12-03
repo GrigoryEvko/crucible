@@ -59,6 +59,10 @@ Compiles
     time for each target, with the command of the compile database less each
     word that starts with SANITIZER_WORDS.  A sanitizer adds a test to each
     memory access, and the test is not a part of the code of an operation.
+    The pattern fill of the preset ubsan-strict (PATTERN_FILL) adds a store
+    to each byte of a local with no initializer, and it is not a part of
+    that code either: the command takes the zero fill in its place, which
+    each build that ships has.
     The verdict reads these compiles.  When the command holds a sanitizer
     word, the rule also compiles the command with its sanitizer words for
     the first target.  The run then prints the counts of each pair with the
@@ -253,6 +257,12 @@ LOCAL_CONSTANT = ".LC"
 KEPT_PREFIXES = frozenset({"lock", "rep", "repz", "repe", "repnz", "repne"})
 # The words of a compile command that start a sanitizer.  The compile of the verdict has none of them (the compiles).
 SANITIZER_WORDS = ("-fsanitize", "-fno-sanitize")
+# The fill of a local with no initializer in the preset ubsan-strict, and the fill of each other preset
+# (cmake/CodeFlags.cmake).  The pattern fill is a test instrument, as a sanitizer is: it stores a byte into each byte
+# of such a local, also into the spare bytes of a sum, and no later store of the code merges with it.  The compile of
+# a verdict and each variant of the wrappers take the zero fill in its place (the compiles).
+PATTERN_FILL = "-ftrivial-auto-var-init=pattern"
+ZERO_FILL = "-ftrivial-auto-var-init=zero"
 # The flags that put a second test and a trap after a compare that gives a value (-fharden-compares), or on each edge
 # of a conditional branch (-fharden-conditional-branches) (the verdict).  Each build type other than Debug takes
 # -fharden-compares, and no build takes -fharden-conditional-branches (cmake/CodeFlags.cmake).  A word with the prefix
@@ -2262,7 +2272,8 @@ def has_sanitizer(entry: compdb.CompileEntry) -> bool:
 def command_words(entry: compdb.CompileEntry, obj: Path, with_sanitizers: bool, target: str | None = None) -> list[str]:
     """Return the compile command of a row with a different object (the compiles).
 
-    The command has no sanitizer word when `with_sanitizers` is False.  With a target, the command has no word that
+    The command has no sanitizer word when `with_sanitizers` is False, and the zero fill in place of the pattern fill
+    (PATTERN_FILL).  With a target, the command has no word that
     starts with TARGET_WORDS, and it ends with -march=TARGET (the targets).  With no target, the command keeps the
     target of the build.
     """
@@ -2277,6 +2288,8 @@ def command_words(entry: compdb.CompileEntry, obj: Path, with_sanitizers: bool, 
             index += 1
         elif target is not None and word.startswith(TARGET_WORDS):
             continue
+        elif word == PATTERN_FILL and not with_sanitizers:
+            words.append(ZERO_FILL)
         elif with_sanitizers or not word.startswith(SANITIZER_WORDS):
             words.append(word)
     return words if target is None else [*words, f"-march={target}"]
@@ -2470,8 +2483,11 @@ class Plan:
 
 
 def split_flags(flags: Iterable[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return the words that each build takes, and each word of PER_BUILD with no word of SWEPT, one time each."""
-    words = list(flags)
+    """Return the words that each build takes, and each word of PER_BUILD with no word of SWEPT, one time each.
+
+    The words that each build takes hold the zero fill in place of the pattern fill (PATTERN_FILL).
+    """
+    words = [ZERO_FILL if flag == PATTERN_FILL else flag for flag in flags]
     base = tuple(flag for flag in words if not flag.startswith(PER_BUILD + DROPPED))
     per_build = tuple(
         dict.fromkeys(flag for flag in words if flag.startswith(PER_BUILD) and not flag.startswith(SWEPT))

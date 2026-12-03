@@ -447,6 +447,21 @@ def flag_cases(expect: testing.Expect) -> None:
         shapes.command_words(entry, Path("/s/x.o"), with_sanitizers=True)[2:4]
         == ["-fsanitize=address", "-fno-sanitize-recover=all"],
     )
+    filled = compdb.CompileEntry(
+        "p.cpp", "/b", "/b/p.o", f"g++ -O1 {shapes.PATTERN_FILL} -fsanitize=undefined -o /b/p.o -c p.cpp"
+    )
+    expect(
+        "the compile of the verdict takes the zero fill in place of the pattern fill, and the compile with the "
+        "sanitizer keeps the pattern fill",
+        shapes.command_words(filled, Path("/s/x.o"), with_sanitizers=False)
+        == ["g++", "-O1", shapes.ZERO_FILL, "-o", "/s/x.o", "-c", "p.cpp"]
+        and shapes.command_words(filled, Path("/s/x.o"), with_sanitizers=True)[2] == shapes.PATTERN_FILL,
+    )
+    expect(
+        "the words that each build takes hold the zero fill in place of the pattern fill",
+        shapes.split_flags(["-fno-plt", shapes.PATTERN_FILL, "-O1"])[0] == ("-fno-plt", shapes.ZERO_FILL)
+        and shapes.split_flags(["-fno-plt", shapes.ZERO_FILL, "-O1"])[0] == ("-fno-plt", shapes.ZERO_FILL),
+    )
     native = compdb.CompileEntry(
         "p.cpp", "/b", "/b/p.o", "g++ -O3 -march=native -mtune=native -mcpu=native -o /b/p.o -c p.cpp"
     )
