@@ -55,9 +55,7 @@ struct RecipeWords {
 
 inline void run_recipe(::fixy::View<std::byte const> bytes) noexcept {
     ::fixy::FixedArray<std::byte, sizeof(NumericalRecipe)> image{};
-    const std::size_t taken = bytes.size() < image.size() ? bytes.size() : image.size();
-    image.copy_window(0, bytes.window(0, taken).expect("the input holds the bytes that the image takes"))
-        .expect("the image holds the bytes it takes");
+    static_cast<void>(image.copy_prefix_at(::fixy::Ranged<0, sizeof(NumericalRecipe) - 1>::constant<0>(), bytes));
     const ::fixy::FixedArray<std::byte, sizeof(NumericalRecipe)>& read = image;
     const RecipeWords words = ::fixy::decode<RecipeWords>(read).expect("each image of sixteen bytes is two words");
     const auto decoded = ::fixy::decode<NumericalRecipe>(words);

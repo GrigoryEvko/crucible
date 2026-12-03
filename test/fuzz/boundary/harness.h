@@ -27,6 +27,7 @@
 #include <foundation/os/Abort.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 
@@ -80,18 +81,18 @@ public:
         if constexpr (std::is_enum_v<T>) {
             return static_cast<T>(take<std::underlying_type_t<T>>());
         } else {
+            using Start = ::fixy::Ranged<0, static_cast<std::int64_t>(sizeof(T)) - 1>;
             ::fixy::FixedArray<std::byte, sizeof(T)> image{};
-            ::fixy::View<std::byte const> const part = take_bytes(sizeof(T));
-            image.copy_window(0, part).expect("a field holds its part");
+            // A part holds at most sizeof(T) bytes, so the copy takes each of them.
+            static_cast<void>(image.copy_prefix_at(Start::template constant<0>(), take_bytes(sizeof(T))));
             return ::fixy::bit_cast<T>(image);
         }
     }
 
     // The next count bytes, or each byte that is left when fewer are left.
     [[nodiscard]] ::fixy::View<std::byte const> take_bytes(std::size_t count) noexcept {
-        std::size_t const taken = count < rest_.size() ? count : rest_.size();
-        ::fixy::View<std::byte const> const head = rest_.window(0, taken).expect("the head fits the rest");
-        rest_ = rest_.window(taken, rest_.size() - taken).expect("the tail fits the rest");
+        ::fixy::View<std::byte const> const head = rest_.prefix_up_to(count);
+        rest_ = rest_.suffix_after(count);
         return head;
     }
 

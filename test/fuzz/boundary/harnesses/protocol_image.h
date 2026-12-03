@@ -94,9 +94,7 @@ using ImageSeeds = ::fixy::FixedList<Image, 3>;
 inline void run_protocol_image(::fixy::View<std::byte const> input) noexcept {
     namespace detail = protocol_image_detail;
     detail::Image bytes{};
-    std::size_t const taken = input.size() < detail::kImageBytes ? input.size() : detail::kImageBytes;
-    bytes.copy_window(0, input.window(0, taken).expect("the input holds the bytes that the image takes"))
-        .expect("the image holds the bytes it takes");
+    static_cast<void>(bytes.copy_prefix_at(::fixy::Ranged<0, detail::kImageBytes - 1>::constant<0>(), input));
     detail::Image const& read = bytes;
     ::fixy::decode<detail::Record>(read.view())
         .match(
