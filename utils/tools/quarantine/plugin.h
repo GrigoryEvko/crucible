@@ -2362,6 +2362,9 @@ struct OwnerClass {
 // Starts the reading of one body, which is wide or not.  A reference to an answer
 // of an earlier reading ends here.
 void begin_route_reading(bool is_wide);
+// Walks each kept answer of route.cpp again at each use, and gives an error at a
+// difference (the argument route-check).
+void check_route_answers();
 bool have_common_type(const TypeSet& first, const TypeSet& second);
 void add_types(TypeSet& set, const TypeSet& added);
 // Adds each type of CONTENTS to SET, apart from the mark of an erased type, which

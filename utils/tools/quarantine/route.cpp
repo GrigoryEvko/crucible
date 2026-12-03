@@ -83,7 +83,8 @@
 //     member is declared inside a reading, because no walk instantiates a
 //     template or declares a member.  An answer with an unread part outside the
 //     family, such as an open question of holds_borrow, holds only until
-//     begin_route_reading().
+//     begin_route_reading().  The argument route-check of plugin.cpp walks each
+//     kept answer again at each use, and gives an error at a difference.
 //
 //     A collection can free a tree.  The tree of each fact is a part of the class
 //     of the key of its answer: a field, the target of a pointer, a type argument
@@ -135,6 +136,13 @@ ReadFacts* facts_in_progress = nullptr;
 // The number of the reading in progress, which begin_route_reading() counts.
 unsigned reading_number = 1;
 
+// True when each use of a kept answer walks the answer again and compares (the
+// argument route-check of plugin.cpp).
+bool is_route_check = false;
+
+// True in such a walk again, which reads no open answer and keeps no answer.
+bool is_check_walk = false;
+
 // The special members of the class TYPE that the front end did not declare and
 // that is_fixed_class reads: one bit for each.
 unsigned lazy_members_of(tree type) {
@@ -142,7 +150,10 @@ unsigned lazy_members_of(tree type) {
          | (CLASSTYPE_LAZY_COPY_ASSIGN(type) ? 4U : 0U);
 }
 
-// True while the fact FACT holds.
+// True while the fact FACT holds.  The tree compiles with
+// -fannotations-on-definition-only (patch 0007 of utils/toolchain/gcc/patches/),
+// so no declaration of an incomplete class adds a mark of the base.  A GNU
+// attribute can change the list, so the compare stays.
 bool holds_fact(const ReadFact& fact) {
     if (fact.kind == ReadFact::Kind::lazy) {
         return lazy_members_of(fact.type) == fact.lazy_members;
@@ -188,10 +199,34 @@ void add_id(TypeSet& set, unsigned id) {
 
 bool has_id(const TypeSet& set, unsigned id) { return std::binary_search(set.begin(), set.end(), id); }
 
+// True when an answer and the answer of a walk again are the same (the argument
+// route-check).  An owner compares the sets that it names.
+bool is_same_answer(bool one, bool other) { return one == other; }
+
+bool is_same_answer(const TypeSet& one, const TypeSet& other) { return one == other; }
+
+bool is_same_answer(const BorrowRoute& one, const BorrowRoute& other) {
+    return one.reach == other.reach && one.is_erased == other.is_erased && one.route == other.route
+        && one.direct == other.direct && one.targets == other.targets;
+}
+
+bool is_same_answer(const std::vector<OwnerClass>& one, const std::vector<OwnerClass>& other) {
+    auto const is_same_owner = [](const OwnerClass& first, const OwnerClass& second) {
+        bool const has_same_state =
+            first.state == nullptr ? second.state == nullptr : second.state != nullptr && *first.state == *second.state;
+        return first.id == second.id && *first.behind == *second.behind && *first.own_behind == *second.own_behind
+            && has_same_state && first.has_raw_blocks == second.has_raw_blocks && first.is_fixed == second.is_fixed;
+    };
+    return std::equal(one.begin(), one.end(), other.begin(), other.end(), is_same_owner);
+}
+
 // The answers of one question for each type or each pair of types.
 template <typename Answer>
 class RouteAnswers {
 public:
+    // NAME is the name of the question in the error of the argument route-check.
+    explicit RouteAnswers(const char* name) : name_(name) {}
+
     // The answer for KEY, which MAKE gives one time, and again after a change of
     // a fact that it read.  A reference to an answer lives until the next
     // begin_route_reading().
@@ -201,9 +236,15 @@ public:
         if (found != closed_.end()) {
             return found->second;
         }
+        if (is_check_walk) {
+            return walk_for_check(make);
+        }
         auto& open = open_[is_wide_reading ? 1 : 0];
         auto kept = open.find(key);
         if (kept != open.end() && holds(kept->second)) {
+            if (is_route_check) {
+                check_again(kept->second, make);
+            }
             give_to_answer_in_progress(kept->second);
             return kept->second.answer;
         }
@@ -253,25 +294,64 @@ private:
         }
     }
 
+    // The answer of MAKE in a walk again.  It lives until the next reading.
+    template <typename Make>
+    const Answer& walk_for_check(Make make) {
+        if (checked_reading_ != reading_number) {
+            checked_.clear();
+            checked_reading_ = reading_number;
+        }
+        Answer answer = make();
+        std::size_t const place = checked_.size();
+        return checked_.emplace(place, std::move(answer)).first->second;
+    }
+
+    // Walks the answer of OPEN again, as a new reading does, and gives an error
+    // when the new answer differs (the argument route-check).
+    template <typename Make>
+    void check_again(const OpenAnswer& open, Make make) {
+        if (open.reading != 0) {
+            return;
+        }
+        unsigned const unread = unread_parts;
+        ReadFacts read;
+        ReadFacts* const outer = std::exchange(facts_in_progress, &read);
+        bool const was_check_walk = std::exchange(is_check_walk, true);
+        Answer const again = make();
+        is_check_walk = was_check_walk;
+        facts_in_progress = outer;
+        bool const is_open_again = unread_parts != unread || !read.facts.empty();
+        unread_parts = unread;
+        if (!is_open_again || !is_same_answer(again, open.answer)) {
+            error("quarantine: the kept answer %qs of route.cpp differs from a new walk of its key; a fact that the "
+                  "answer read changed, and the answer does not log it (the answers of route.cpp)",
+                  name_);
+        }
+    }
+
+    const char* name_;
     std::unordered_map<std::uint64_t, Answer> closed_;
     // The open answers of the narrow reading and of the wide reading.
     std::unordered_map<std::uint64_t, OpenAnswer> open_[2];
+    // The answers of the walks again of one reading, and its number.
+    std::map<std::size_t, Answer> checked_;
+    unsigned checked_reading_ = 0;
 };
 
-RouteAnswers<TypeSet> target_answers;
-RouteAnswers<TypeSet> owned_content_answers;
-RouteAnswers<TypeSet> content_answers;
-RouteAnswers<TypeSet> behind_answers;
-RouteAnswers<TypeSet> own_behind_answers;
-RouteAnswers<TypeSet> part_answers;
-RouteAnswers<TypeSet> cell_answers;
-RouteAnswers<TypeSet> inline_answers;
-RouteAnswers<TypeSet> held_answers;
-RouteAnswers<std::vector<OwnerClass>> owner_answers;
-RouteAnswers<BorrowRoute> route_answers;
-RouteAnswers<bool> keeps_answers;
-RouteAnswers<bool> raw_block_answers;
-RouteAnswers<TypeSet> state_answers;
+RouteAnswers<TypeSet> target_answers{"targets"};
+RouteAnswers<TypeSet> owned_content_answers{"owned contents"};
+RouteAnswers<TypeSet> content_answers{"contents"};
+RouteAnswers<TypeSet> behind_answers{"types behind"};
+RouteAnswers<TypeSet> own_behind_answers{"types behind itself"};
+RouteAnswers<TypeSet> part_answers{"ended parts"};
+RouteAnswers<TypeSet> cell_answers{"ended cells"};
+RouteAnswers<TypeSet> inline_answers{"inline types"};
+RouteAnswers<TypeSet> held_answers{"held types"};
+RouteAnswers<std::vector<OwnerClass>> owner_answers{"owners"};
+RouteAnswers<BorrowRoute> route_answers{"borrow route"};
+RouteAnswers<bool> keeps_answers{"keeps its blocks"};
+RouteAnswers<bool> raw_block_answers{"raw blocks"};
+RouteAnswers<TypeSet> state_answers{"state"};
 
 std::uint64_t pair_key(tree first, tree second) {
     return (static_cast<std::uint64_t>(TYPE_UID(first)) << 32) | TYPE_UID(second);
@@ -434,7 +514,8 @@ const TypeSet& targets_of(tree type) {
         unsigned const unread = unread_parts;
         add_targets(type, set, visits);
         tree const object = element_class(type);
-        if (unread_parts == unread && set.empty() && object != NULL_TREE && CLASS_TYPE_P(object)
+        // A walk again gives no finding: the first walk of the answer gave it.
+        if (unread_parts == unread && !is_check_walk && set.empty() && object != NULL_TREE && CLASS_TYPE_P(object)
             && is_borrow_class(object)) {
             check_or_wait(CheckSubject{object, NULL_TREE}, [object] { add_number_borrow(object); });
         }
@@ -933,6 +1014,8 @@ void begin_route_reading(bool is_wide) {
     is_wide_reading = is_wide;
     ++reading_number;
 }
+
+void check_route_answers() { is_route_check = true; }
 
 bool have_common_type(const TypeSet& first, const TypeSet& second) {
     auto one = first.begin();

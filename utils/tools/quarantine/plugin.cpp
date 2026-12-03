@@ -142,6 +142,11 @@
 //                    (definition.cpp).  Quarantine.cmake gives it to each
 //                    compile of the tree, and a compile of a plant of a
 //                    different rule has no such argument
+//     route-check=on
+//                    walk each kept answer of the family borrow route again
+//                    at each use, and give an error when the new answer
+//                    differs (route.cpp, the answers).  A unit of a plant
+//                    gives it, and no compile of the tree does
 //
 // Dependencies
 //     utils/assay/loop/stamps.py writes DIR/modes/PATH for each source file of
@@ -1237,6 +1242,7 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
     bool checks_base_namespace = false;
     bool checks_fresh_brand = false;
     bool checks_definition_home = false;
+    bool checks_route_answers = false;
     for (int index = 0; index < plugin_info->argc; ++index) {
         std::string key = plugin_info->argv[index].key;
         std::string value = plugin_info->argv[index].value != nullptr ? plugin_info->argv[index].value : "";
@@ -1329,10 +1335,18 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
                 return 1;
             }
             checks_definition_home = true;
+        } else if (key == "route-check") {
+            if (value != "on") {
+                error("quarantine: route-check is %qs; give route-check=on to walk each kept answer of the borrow "
+                      "route again at each use, or no such argument",
+                      value.c_str());
+                return 1;
+            }
+            checks_route_answers = true;
         } else {
             error("quarantine: unknown argument %qs; the arguments are root, build, rules, mode, out, stamps, stamp, "
                   "kinds, sentinel, not-standalone, padded-list-limit, library-records, must-consume, "
-                  "linear-shapes, specialization-home, base-namespace, fresh-brand and definition-home",
+                  "linear-shapes, specialization-home, base-namespace, fresh-brand, definition-home and route-check",
                   key.c_str());
             return 1;
         }
@@ -1409,6 +1423,9 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
     }
     if (checks_definition_home) {
         register_definition_home(plugin_info->base_name);
+    }
+    if (checks_route_answers) {
+        check_route_answers();
     }
     front_end_parse_file = lang_hooks.parse_file;
     lang_hooks.parse_file = parse_and_walk;

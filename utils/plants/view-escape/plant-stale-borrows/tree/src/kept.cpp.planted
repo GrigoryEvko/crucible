@@ -1,0 +1,54 @@
+// The facts that an answer of the borrow route reads and that change between two
+// bodies (the answers of route.cpp).  The unit runs with the argument route-check,
+// so each use of a kept answer walks the answer again and compares.
+//
+// A class of the base that keeps its blocks has a deleted move constructor and an
+// implicit copy assignment.  The front end declares the copy assignment only when a
+// lookup needs it, and the walk of the rule declares no member.  The body lazy_early
+// comes before that declaration, and the static_assert declares the copy assignment,
+// deleted.  The body lazy_late comes after it.  The two lines are false findings: no
+// callee can assign the class.  keep_taken_owners of live.cpp keeps the owners of the
+// class from its first question, where the copy assignment is lazy, so the two
+// bodies give a line.
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Owner.h>
+#include <foundation/core/Region.h>
+
+namespace foundation::core {
+
+class[[= owns_its_storage{}]] LazyBlocks final {
+public:
+    LazyBlocks() noexcept = default;
+    LazyBlocks(LazyBlocks const&) = delete("the blocks keep their place");
+    LazyBlocks(LazyBlocks&&) = delete("the blocks keep their place");
+    ~LazyBlocks() = default;
+    View<int const> view() const& noexcept { return items_.view(); }
+
+private:
+    HeapArray<int> items_{};
+};
+
+}  // namespace foundation::core
+
+namespace planted {
+
+using ::foundation::core::LazyBlocks;
+
+void change(LazyBlocks& blocks) noexcept;
+
+unsigned long lazy_early(LazyBlocks& blocks) noexcept {
+    auto const view = blocks.view();
+    change(blocks);
+    return view.size();
+}
+
+static_assert(!__is_assignable(LazyBlocks&, LazyBlocks const&));
+
+unsigned long lazy_late(LazyBlocks& blocks) noexcept {
+    auto const view = blocks.view();
+    change(blocks);
+    return view.size();
+}
+
+}  // namespace planted

@@ -29,7 +29,12 @@
 # storage at run time.  The unit early has a
 # class that the unit completes after the body that reads it (27), and a class that the
 # unit never completes (39).  The second compile of the unit stale shows that a parse
-# with no object gives the same errors.
+# with no object gives the same errors.  The unit kept runs with the argument
+# route-check, so each use of a kept answer of route.cpp walks the answer again.  A
+# lookup declares the copy assignment of a class between two bodies, and the two
+# bodies give a false line (43 and 51), because keep_taken_owners of live.cpp keeps
+# the owners of the class from its first question.  An answer that keeps the first
+# reading in the second body stops the compile with an error of the check.
 #
 # In the unit inner_owners an owner leaves its wrapper and then ends: with a local (68),
 # with a temporary (75), out of two wrappers (82), in an Option (90), out of an Option
@@ -833,3 +838,10 @@ error appends src/appends.cpp:76 | this use reads a borrow of items in holders a
 error appends src/appends.cpp:86 | this use reads a borrow of local in cursors after the end of the scope of local
 error appends src/appends.cpp:97 | this use reads a borrow of items in views after the end of the scope of items
 error appends src/appends.cpp:106 | this use reads a borrow of items in views after an assignment of items
+compile kept src/kept.cpp
+flag kept -freflection -fplugin-arg-crucible_quarantine-route-check=on
+exit kept fail
+finding kept view-escape stale-borrow src/kept.cpp:43:12 | borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
+finding kept view-escape stale-borrow src/kept.cpp:51:12 | borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
+error kept src/kept.cpp:43 | this use reads a borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
+error kept src/kept.cpp:51 | this use reads a borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
