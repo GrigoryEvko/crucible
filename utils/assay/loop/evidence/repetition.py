@@ -38,11 +38,18 @@ Digests
       * The address leg.  Each round is a new process, and the kernel gives
         it new bases of its stack, its heap and its maps.  A pass whose digest
         differs from the digest of the oldest kept sample at its key keeps a
-        failure with the two digests.  The bases move by whole pages, so an
-        order that reads only the bits of an address below 12 stays the same
-        in each round, and this leg does not see it.  AddressSanitizer moves
-        the base of its heap too, but in fewer rounds than the allocator of
-        the C library, so the leg runs in default and in release-v3.
+        failure with the two digests.  The bases move by whole pages, so the
+        runner also gives each round its own heap pad (pad_of_round()): the
+        variable HEAP_PAD_ENV of assay.loop.teststep in the environment of
+        the ctest run of the round.  A test with a digest line takes a block
+        of that size from the heap at its start (src/fixy/check/Check.cpp),
+        so the later blocks of the heap get other bits below 12 too.  The
+        launcher keeps the pad out of the key of the test.  The pad does not
+        move a block that the allocator maps alone, and under
+        AddressSanitizer it moves only the blocks of its own size class.
+        AddressSanitizer moves the base of its heap in fewer rounds than the
+        allocator of the C library, so the leg runs in default and in
+        release-v3.
       * The thread leg.  A test that runs one form at some thread counts
         prints one NAME for each count.  Two values of one NAME in one run
         keep a failure at once.
@@ -54,10 +61,12 @@ each round.  The read of the digest lines is linear in the bytes of the output o
 `guard selftest tests.loop.evidence.test_repetition` does a test of the module.
 """
 
+import contextlib
 import hashlib
+import os
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,6 +74,7 @@ from assay.core import record as cost_record
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.loop import affected
+from assay.loop import teststep as test_launcher
 from assay.loop.evidence import items as evidence_items
 from assay.loop.evidence import store as evidence_store
 from assay.loop.evidence import targets
@@ -82,6 +92,40 @@ DIGEST_FACT = "digest"
 OUTPUT_LIMIT_BYTES = 1 << 20
 # The ctest arguments of a round.
 ROUND_ARGUMENTS = ("--test-output-size-passed", str(OUTPUT_LIMIT_BYTES))
+# The step of a heap pad and the count of its steps below one page: the pad of a round is a multiple of PAD_STEP_BYTES
+# below PAD_STEPS * PAD_STEP_BYTES, as check_test_heap_pad of include/fixy/os/Environment.h takes it (the digests).
+PAD_STEP_BYTES = 16
+PAD_STEPS = 256
+# The odd factor of the steps of the pads of the rounds.  It is coprime to PAD_STEPS, so the rounds 1 to 255 give 255
+# pads, each above zero.  The pad grows by 656 bytes from round to round, modulo one page: 10.25 lines of 64 bytes.
+# So the rounds 1 to 10 move a later block by ten different counts of whole lines modulo 16 lines, the cycle of the
+# bits 6 to 9 of an address.  A stride near 1024 bytes, such as 61, gives two near rounds the same bits.
+PAD_STRIDE = 41
+
+
+def pad_of_round(number: int) -> int:
+    """Return the bytes of the heap pad of the round `number`, from 1 (the digests).
+
+    A round that is a multiple of PAD_STEPS gives 0, and the test then takes no pad.
+    """
+    return PAD_STEP_BYTES * ((PAD_STRIDE * number) % PAD_STEPS)
+
+
+@contextlib.contextmanager
+def heap_pad(number: int) -> Iterator[None]:
+    """Set the heap pad of the round `number` in the environment of this process, and restore the old value after it.
+
+    The ctest run of the round takes the environment of this process (assay.loop.affected, run_tests()).
+    """
+    old = os.environ.get(test_launcher.HEAP_PAD_ENV)
+    os.environ[test_launcher.HEAP_PAD_ENV] = str(pad_of_round(number))
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop(test_launcher.HEAP_PAD_ENV, None)
+        else:
+            os.environ[test_launcher.HEAP_PAD_ENV] = old
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,7 +327,8 @@ def run_rounds(
     estimate = max((item.unit_wall_s or 0.0 for item in chosen), default=0.0)
     state_dir = keys.build_dir / STATE_DIRECTORY
     state_dir.mkdir(exist_ok=True)
-    passes, failures, round_s = 0, [], []
+    passes, failures = 0, []
+    round_s: list[float] = []
     pending = list(chosen)
     reason = "each selected test has its target or a failure"
     while pending:
@@ -294,7 +339,10 @@ def run_rounds(
         round_start = time.monotonic()
         entries = tuple(item.test for item in pending)
         layers = affected.serial_last(entries, affected.test_layers(entries, [entry.name for entry in entries], jobs))
-        status, statuses = affected.run_tests(keys.build_dir, layers, state_dir, jobs, list(ROUND_ARGUMENTS), entries)
+        with heap_pad(len(round_s) + 1):
+            status, statuses = affected.run_tests(
+                keys.build_dir, layers, state_dir, jobs, list(ROUND_ARGUMENTS), entries
+            )
         round_s.append(time.monotonic() - round_start)
         if not statuses:
             reason = f"ctest gave no JUnit report (exit code {status})"

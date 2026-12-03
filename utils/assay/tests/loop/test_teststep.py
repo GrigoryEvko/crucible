@@ -520,6 +520,9 @@ class Planted:
             "the test gets no MAKEFLAGS, and it gets the value of MAKEFLAGS of the launcher as the jobserver of a test",
             status == 0,
         )
+        pad = test_launcher.HEAP_PAD_ENV
+        status, _ = self.launch_script("planted_heap_pad", "sh", "-c", f'test "${pad}" = 4080', **{pad: "4080"})
+        expect("the test gets the heap pad of the launcher with no change", status == 0)
 
     def limit_cases(self, expect: testing.Expect) -> None:
         """Check the limit of the kind test of step-memory, also on a CI runner."""
@@ -1058,6 +1061,11 @@ def environment_unit_cases(expect: testing.Expect) -> None:
         "the clean environment holds no mark of a traced run, so a launcher in the test drops it",
         test_launcher.TRACED_ENV
         not in dict(test_launcher.canonical_environment({**host, test_launcher.TRACED_ENV: "1"})),
+    )
+    expect(
+        "the clean environment holds no heap pad, so each round of the runner of repetitions keeps the key of a test",
+        test_launcher.canonical_environment({**host, test_launcher.HEAP_PAD_ENV: "4080"})
+        == test_launcher.canonical_environment(host),
     )
     expect(
         "with the caches off, the launcher stops the writes of compiled modules and names no prefix, as the masters do",

@@ -9,14 +9,18 @@ budget stops a round that has no room.  ASSAY_TEST_CTEST names the ctest of the 
 of PATH.
 """
 
+import os
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 from assay.core import cache, testing
 from assay.loop import affected
+from assay.loop import teststep as test_launcher
 from assay.loop.evidence import items as evidence_items
 from assay.loop.evidence import repetition, targets
 from assay.loop.evidence import store as evidence_store
+from assay.readers import ctest as ctest_reader
 from assay.tests.loop.evidence.test_items import ctest_program
 
 RULE = targets.STRESS.rule
@@ -36,7 +40,29 @@ def round_cases(expect: testing.Expect) -> None:
         store = evidence_store.EvidenceStore(root / "store")
         chosen = repetition.selection(keys, store, 2.0, NAMES)
         expect("the names select only the named tests", sorted(item.test.name for item in chosen) == sorted(NAMES))
-        outcome = repetition.run_rounds(keys, store, chosen, 600.0, 4)
+        pads: list[str | None] = []
+        real_run = affected.run_tests
+
+        def recorded_run(
+            build_dir: Path,
+            layers: list[list[str]],
+            state_dir: Path,
+            jobs: int,
+            ctest_arguments: list[str],
+            tests: tuple[ctest_reader.TestEntry, ...] = (),
+        ) -> tuple[int, dict[str, ctest_reader.TestStatus]]:
+            pads.append(os.environ.get(test_launcher.HEAP_PAD_ENV))
+            return real_run(build_dir, layers, state_dir, jobs, ctest_arguments, tests)
+
+        before = os.environ.get(test_launcher.HEAP_PAD_ENV)
+        with mock.patch.object(affected, "run_tests", side_effect=recorded_run):
+            outcome = repetition.run_rounds(keys, store, chosen, 600.0, 4)
+        expect(
+            f"the ctest run of each round gets the heap pad of its round, and the pad goes after the rounds: {pads}",
+            pads == [str(repetition.pad_of_round(1)), str(repetition.pad_of_round(2))]
+            and pads[0] != pads[1]
+            and os.environ.get(test_launcher.HEAP_PAD_ENV) == before,
+        )
         by_name = {item.name: item for item in evidence_items.class_items(keys, targets.STRESS)}
         passed = store.read(RULE, by_name["exe_ok"].key)
         failed = store.read(RULE, by_name["exe_bad"].key)
@@ -110,6 +136,11 @@ def digest_cases(expect: testing.Expect) -> None:
         "changed between two runs" in (repetition.digest_problem(changed, first.fact) or ""),
     )
     expect("a run with no digest line passes", repetition.digest_problem(repetition.Digests(), first.fact) is None)
+    pads = [repetition.pad_of_round(number) for number in range(1, repetition.PAD_STEPS)]
+    expect(
+        "the rounds 1 to 255 give 255 pads, each a multiple of 16 above zero and below one page",
+        len(set(pads)) == repetition.PAD_STEPS - 1 and all(0 < pad < 4096 and pad % 16 == 0 for pad in pads),
+    )
 
 
 def main(argv: list[str]) -> int:

@@ -119,6 +119,13 @@ Environment
       * It gives CALL_PROFILE_ENV and LINES_ENV of assay.core.meter to the
         test with no change, and the clean environment does not hold them
         (the cost of assay.core.calls).
+      * It gives HEAP_PAD_ENV to the test with no change, and the clean
+        environment does not hold it.  The runner of repetitions sets it to
+        a new value for each round, and a test with a digest line then takes
+        a block of that size from the heap at its start (the heap pad of
+        src/fixy/check/Check.cpp).  The pad moves the addresses of the heap,
+        and it changes no result of a correct test, so each round of a test
+        keeps one key (assay.loop.evidence.repetition, the digests).
     `loop test` puts the same environment into the key of each test behind
     the launcher (assay.loop.affected).  A variable that the launcher drops
     then changes no result and no key.  A variable that a test gets from its
@@ -326,10 +333,14 @@ PYCACHE_PREFIX_ENV = "PYTHONPYCACHEPREFIX"
 NO_BYTECODE_ENV = "PYTHONDONTWRITEBYTECODE"
 # The variable that keeps the working directory and the directory of the script off sys.path (the environment).
 SAFE_PATH_ENV = "PYTHONSAFEPATH"
-# The variables of the launcher that the clean environment does not hold.  The launcher gives the profile variables to
-# the test with no change (the environment).
+# The variable of the heap pad of a test process (CRUCIBLE_TEST_HEAP_PAD of include/fixy/os/Environment.h), which the
+# runner of repetitions sets for each round (the environment).
+HEAP_PAD_ENV = "CRUCIBLE_TEST_HEAP_PAD"
+# The variables of the launcher that the clean environment does not hold.  The launcher gives the profile variables and
+# the heap pad to the test with no change (the environment).
 PROFILE_NAMES = (cost_meter.CALL_PROFILE_ENV, cost_meter.LINES_ENV)
-PASSED_THROUGH = frozenset({LAUNCHED_ENV, TRACED_ENV, cost_meter.TEST_JOBSERVER_ENV, *PROFILE_NAMES})
+HANDED_NAMES = (*PROFILE_NAMES, HEAP_PAD_ENV)
+PASSED_THROUGH = frozenset({LAUNCHED_ENV, TRACED_ENV, cost_meter.TEST_JOBSERVER_ENV, *HANDED_NAMES})
 SEARCH_PATH = "PATH"
 # The options before the command, each with one value, and the one value of --trace (the read set).
 OPTIONS = ("--build-dir", "--name", "--emulator-words", "--trace", "--x86-level")
@@ -985,13 +996,13 @@ def main(argv: list[str]) -> int:
     # the environment for the child costs more.
     clean = canonical_environment(os.environ)
     makeflags = os.environ.get(cost_meter.MAKEFLAGS_ENV)
-    profiles = {variable: os.environ[variable] for variable in PROFILE_NAMES if os.environ.get(variable)}
+    handed = {variable: os.environ[variable] for variable in HANDED_NAMES if os.environ.get(variable)}
     os.environ.clear()
     os.environ.update(clean)
     os.environ[LAUNCHED_ENV] = name
     if makeflags:
         os.environ[cost_meter.TEST_JOBSERVER_ENV] = makeflags
-    os.environ.update(profiles)
+    os.environ.update(handed)
     traced_dir = None if trace == TRACE_NEVER or has_derived_inputs(command) else build_dir
     plan = None if traced_dir is None else safely(lambda: traced_run(traced_dir, name, command, version, clean), None)
     if plan is not None:
