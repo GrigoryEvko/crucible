@@ -394,7 +394,7 @@ def compiler_cases(expect: testing.Expect) -> None:
             compile_entry(build, "test/y.cpp", [compiler, *PLUGIN_WORDS, "-DFAIL"], "y.cpp.o"),
         ]
         compdb.plant(build, rows)
-        result = gauge_plugin.measure_unit(tree, gauge_plugin.Unit("build", "x.cpp.o"), 2, 0)
+        [result] = gauge_plugin.measure_unit([tree], gauge_plugin.Unit("build", "x.cpp.o"), 2, 0)
         logged = (tree / "words.log").read_text(encoding="utf-8").splitlines()
         expect(
             "two rounds give two compiles with no plugin and two with the plugin, in turns, each with the exit 0",
@@ -408,7 +408,7 @@ def compiler_cases(expect: testing.Expect) -> None:
             and f"-fplugin={PLUGIN}" in logged[1]
             and not any("-MD" in line for line in logged),
         )
-        failed = gauge_plugin.measure_unit(tree, gauge_plugin.Unit("build", "y.cpp.o"), 1, 1)
+        [failed] = gauge_plugin.measure_unit([tree], gauge_plugin.Unit("build", "y.cpp.o"), 1, 1)
         expect(
             "a compile that fails gives a problem, and no perf record",
             "not 0" in failed.problem and failed.profile is None,
@@ -438,6 +438,41 @@ def compiler_cases(expect: testing.Expect) -> None:
     )
 
 
+def pair_cases(expect: testing.Expect) -> None:
+    """Hold the rounds of a unit in two trees, with a planted compiler that logs the plugin of each compile."""
+    with tempfile.TemporaryDirectory(prefix="gauge-plugin-") as work:
+        root = Path(work)
+        compiler = testing.planted_program(root, "cc", COMPILER)
+        trees = []
+        for name in ("change", "main"):
+            tree = root / name
+            build = tree / "build"
+            build.mkdir(parents=True)
+            root_word = f"{gauge_plugin.ROOT_ARGUMENT}{tree}"
+            words = [compiler, "-DCRUCIBLE_QUARANTINE_ACTIVE", f"-fplugin=/{name}.so", root_word]
+            compdb.plant(build, [compile_entry(build, "test/x.cpp", words, "x.cpp.o")])
+            trees.append(tree)
+        change, base = gauge_plugin.measure_unit(trees, gauge_plugin.Unit("build", "x.cpp.o"), 2, 0)
+        logged = [line.split() for line in (root / "words.log").read_text(encoding="utf-8").splitlines()]
+        plugins = [next((word[10:] for word in words if word.startswith("-fplugin=/")), "-") for words in logged]
+        expect(
+            "each round compiles with no plugin, and then with the plugin of each tree, in an order that changes in "
+            "each round",
+            plugins == ["-", "change.so", "main.so", "-", "main.so", "change.so"],
+        )
+        expect(
+            "the second tree takes the compile with no plugin of each round as its own, and each tree has its runs",
+            [run.form for run in base.runs] == ["none", "plugin"] * 2
+            and [base.runs[0], base.runs[2]] == [change.runs[0], change.runs[2]]
+            and not change.problem
+            and not base.problem,
+        )
+        expect(
+            "the head of a directory that is no git work tree is unknown",
+            gauge_plugin.head_of(trees[0]) == "unknown",
+        )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
     groups = (
@@ -450,5 +485,6 @@ def main(argv: list[str]) -> int:
         table_cases,
         record_cases,
         compiler_cases,
+        pair_cases,
     )
     return testing.run(__name__.removeprefix("assay."), argv, groups)

@@ -70,13 +70,21 @@ Rank
     which the load of the host does not change, and it prints the largest and the smallest.
 
 Record and compare
-    --save FILE writes the result as JSON: the tree, its HEAD, the load average at the start and at the end, and each
-    run and each profile.  --compare FILE reads such a record, and it prints the change of the plugin part of each
-    unit and of the time of each source.  Run the two sides under the same kind of load.
+    --save FILE writes the result as JSON: the tree, its HEAD (with the words "with changes" for a tree whose tracked
+    files differ from it), the load average at the start and at the end, and each run and each profile.  --compare
+    FILE reads such a record, and it prints the change of the plugin part of each unit and of the time of each
+    source.  Two records of different hours can have a different load of the host, so their wall times compare badly.
+
+The pair
+    --against TREE measures each unit in a second tree too, such as a tree of main beside a tree of a change.  Each
+    round compiles the unit with no plugin in the first tree, and then with the plugin of each tree, in an order that
+    changes in each round.  The second tree takes the compile with no plugin of the round as its own.  A drift of
+    the load then reaches the two trees alike.  The command prints the tables of each tree and the change of the
+    first tree against the second.  --save-against FILE writes the record of the second tree.
 
 Usage
     loop gauge --plugin [--tree ROOT] [--runs N] [--perf-runs N] [--unit BUILD:OBJECT]... [--save FILE]
-                        [--compare FILE]
+                        [--compare FILE] [--against TREE [--save-against FILE]]
     loop gauge --plugin --rank [--tree ROOT] [--build BUILD] [--match REGEX] [--jobs N] [--top N] [--save FILE]
     guard selftest tests.loop.test_gauge_plugin
 
@@ -426,25 +434,41 @@ def measure_compile(directory: str, words: list[str]) -> Run:
     )
 
 
-def run_rounds(compile_unit: Compile, runs: int, drops_native: bool) -> list[Run]:
-    """Run the rounds of one unit: each round with no plugin and then with the plugin (the measure).
+def one_compile(compile_unit: Compile, form: str, drops_native: bool) -> Run:
+    """Run one compile of a unit in a form, with its outputs in a temporary directory (the measure).
+
+    Raises:
+        GaugeError: If the compiler cannot start, or a signal ended the compile
+    """
+    with tempfile.TemporaryDirectory(prefix="plugin-gauge-") as scratch:
+        try:
+            words = form_words(compile_unit, form, Path(scratch), drops_native)
+            measured = measure_compile(compile_unit.directory, words)
+        except OSError as problem:
+            raise GaugeError(f"the compiler of {compile_unit.object_path} cannot start: {problem}") from None
+    if measured.exit_code < 0:
+        raise GaugeError(f"the signal {-measured.exit_code} ended the compile of {compile_unit.object_path}")
+    return replace(measured, form=form)
+
+
+def run_rounds(compiles: Sequence[Compile], runs: int, drops_native: bool) -> list[list[Run]]:
+    """Run the rounds of one unit in one tree, or in two trees, and return the runs of each tree (the measure).
+
+    Each round compiles the unit with no plugin in the first tree, and then with the plugin of each tree.  The second
+    tree takes the compile with no plugin of the round as its own, and the order of the two plugins changes in each
+    round, so a drift of the load reaches the two trees alike (the pair).
 
     Raises:
         GaugeError: If a compile cannot start, or a signal ended it
     """
-    done: list[Run] = []
-    for _ in range(runs):
-        for form in (NONE_FORM, PLUGIN_FORM):
-            with tempfile.TemporaryDirectory(prefix="plugin-gauge-") as scratch:
-                try:
-                    measured = measure_compile(
-                        compile_unit.directory, form_words(compile_unit, form, Path(scratch), drops_native)
-                    )
-                except OSError as problem:
-                    raise GaugeError(f"the compiler of {compile_unit.object_path} cannot start: {problem}") from None
-            if measured.exit_code < 0:
-                raise GaugeError(f"the signal {-measured.exit_code} ended the compile of {compile_unit.object_path}")
-            done.append(replace(measured, form=form))
+    done: list[list[Run]] = [[] for _ in compiles]
+    for round_index in range(runs):
+        none = one_compile(compiles[0], NONE_FORM, drops_native)
+        for side in done:
+            side.append(none)
+        order = list(range(len(compiles)))
+        for index in order if round_index % 2 == 0 else reversed(order):
+            done[index].append(one_compile(compiles[index], PLUGIN_FORM, drops_native))
     return done
 
 
@@ -705,27 +729,38 @@ def script_samples(data: str, plugin: str, directory: str) -> tuple[Counter[tupl
     return found
 
 
-def measure_unit(tree: Path, unit: Unit, runs: int, records: int) -> UnitResult:
-    """Measure one unit: its rounds, and then its profile when `records` is more than 0 (the measure, the profile)."""
-    result = UnitResult(unit)
-    build_dir = tree / unit.build
+def measure_unit(trees: Sequence[Path], unit: Unit, runs: int, records: int) -> list[UnitResult]:
+    """Measure one unit in each tree: the rounds, and then a profile of each tree when `records` is more than 0.
+
+    One tree gives the measure, and two trees give the pair (the measure, the profile, the pair).  The result of each
+    tree is in the order of `trees`.
+    """
+    results = [UnitResult(unit) for _ in trees]
     try:
-        compile_unit = find_compile(build_dir, unit.suffix, build_config.is_parse_build(build_dir))
-        result.object_path = os.path.relpath(compile_unit.object_path, build_dir)
-        drops_native = compile_unit.is_parse and syntax.refuses_native(compile_unit.words[0])
-        result.runs = run_rounds(compile_unit, runs, drops_native)
-        failed = [run for run in result.runs if run.exit_code != 0]
+        compiles = []
+        for result, tree in zip(results, trees, strict=True):
+            build_dir = tree / unit.build
+            compile_unit = find_compile(build_dir, unit.suffix, build_config.is_parse_build(build_dir))
+            result.object_path = os.path.relpath(compile_unit.object_path, build_dir)
+            compiles.append(compile_unit)
+        drops_native = compiles[0].is_parse and syntax.refuses_native(compiles[0].words[0])
+        for result, done in zip(results, run_rounds(compiles, runs, drops_native), strict=True):
+            result.runs = done
+        failed = [run for result in results for run in result.runs if run.exit_code != 0]
         if failed:
             first = failed[0].exit_code
-            result.problem = f"{len(failed)} compiles exit with a status that is not 0, the first with {first}"
-            return result
-        if records > 0:
-            profile = Profile()
-            record_profile(compile_unit, records, drops_native, profile)
-            result.profile = profile
+            for result in results:
+                result.problem = f"{len(failed)} compiles exit with a status that is not 0, the first with {first}"
+            return results
+        for result, compile_unit in zip(results, compiles, strict=True):
+            if records > 0:
+                profile = Profile()
+                record_profile(compile_unit, records, drops_native, profile)
+                result.profile = profile
     except GaugeError as problem:
-        result.problem = str(problem)
-    return result
+        for result in results:
+            result.problem = str(problem)
+    return results
 
 
 def summary_of(runs: Sequence[Run]) -> Summary:
@@ -861,10 +896,7 @@ def compare_table(results: Sequence[UnitResult], before: Mapping[str, UnitResult
 
 def record_of(tree: Path, results: Sequence[UnitResult], loads: tuple[str, str]) -> dict[str, object]:
     """Return the JSON object of a record of a measure (record and compare)."""
-    try:
-        head = git.head(tree)
-    except git.GitError:
-        head = "unknown"
+    head = head_of(tree)
     units = [
         {
             "unit": result.unit.key,
@@ -918,36 +950,77 @@ def parsed_unit(text: str) -> Unit:
     return Unit(build, suffix)
 
 
-def measure(tree: Path, units: Sequence[Unit], runs: int, records: int, save: Path | None, compare: Path | None) -> int:
-    """Measure each unit, print the tables, and write or compare a record (the measure).
+@dataclass(frozen=True)
+class Request:
+    """The words of a measure: the tree, the tree of the pair or None, the rounds, the perf records and the files."""
+
+    tree: Path
+    against: Path | None
+    runs: int
+    records: int
+    save: Path | None
+    save_against: Path | None
+    compare: Path | None
+
+
+def measure(request: Request, units: Sequence[Unit]) -> int:
+    """Measure each unit in the tree, and in the tree of the pair, print the tables, and write or compare records.
 
     Returns:
         ExitCode.OK when each unit gives its numbers, else ExitCode.FINDINGS
     """
-    before = read_record(compare) if compare is not None else None
+    before = read_record(request.compare) if request.compare is not None else None
+    trees = [request.tree] if request.against is None else [request.tree, request.against]
     start_load = load_text()
-    write_lines([f"loop gauge --plugin: {len(units)} units, {runs} rounds, {records} perf records"])
-    results = []
+    write_lines([f"loop gauge --plugin: {len(units)} units, {request.runs} rounds, {request.records} perf records"])
+    write_lines(f"tree {index}: {tree} at {head_of(tree)}" for index, tree in enumerate(trees, start=1))
+    sides: list[list[UnitResult]] = [[] for _ in trees]
     for index, unit in enumerate(units, start=1):
-        result = measure_unit(tree, unit, runs, records)
-        results.append(result)
-        write_lines([f"unit {index} {unit.key}: {result.problem or 'measured'}; load average {load_text()}"])
-    end_load = load_text()
-    write_lines(["", f"units (p50 and spread; load average at the start {start_load}, at the end {end_load})"])
+        measured = measure_unit(trees, unit, request.runs, request.records)
+        for side, result in zip(sides, measured, strict=True):
+            side.append(result)
+        write_lines([f"unit {index} {unit.key}: {measured[0].problem or 'measured'}; load average {load_text()}"])
+    loads = (start_load, load_text())
+    for tree, results in zip(trees, sides, strict=True):
+        write_tables(tree, results, loads)
+    if before is not None:
+        write_compare(sides[0], before, str(request.compare))
+    if request.against is not None:
+        write_compare(sides[0], {result.unit.key: result for result in sides[1]}, f"{request.against} in each round")
+    for path, tree, results in ((request.save, trees[0], sides[0]), (request.save_against, trees[-1], sides[-1])):
+        if path is not None:
+            path.write_text(f"{json.dumps(record_of(tree, results, loads), indent=1)}\n", encoding="utf-8")
+            write_lines(["", f"the record of {tree} is in {path}"])
+    return ExitCode.FINDINGS if any(result.problem for side in sides for result in side) else ExitCode.OK
+
+
+def head_of(tree: Path) -> str:
+    """Return the HEAD commit of a tree, with the words "with changes" when a tracked file differs from it.
+
+    A directory that is no git work tree gives "unknown".
+    """
+    try:
+        head = git.head(tree)
+        return head if git.is_clean(tree) else f"{head} with changes"
+    except git.GitError:
+        return "unknown"
+
+
+def write_tables(tree: Path, results: Sequence[UnitResult], loads: tuple[str, str]) -> None:
+    """Write the table of the units, the table of the sources and the functions of each unit of one tree."""
+    write_lines(["", f"units of {tree} (p50 and spread; load average at the start {loads[0]}, at the end {loads[1]})"])
     write_lines(units_table(results))
-    write_lines(["", f"sources of the plugin (load average {end_load})", *sources_table(results)])
+    write_lines(["", f"sources of the plugin of {tree}", *sources_table(results)])
     for index, result in enumerate(results, start=1):
         lines = functions_table(index, result)
         write_lines(["", *lines] if lines else [])
-    if before is not None:
-        write_lines(["", f"change of the plugin part against {compare}", *compare_table(results, before)])
-        earlier = {key: source_ms(result) for key, result in before.items()}
-        write_lines(["", f"change of the ms of each source against {compare}", *sources_table(results, earlier)])
-    if save is not None:
-        text = json.dumps(record_of(tree, results, (start_load, end_load)), indent=1)
-        save.write_text(f"{text}\n", encoding="utf-8")
-        write_lines(["", f"the record is in {save}"])
-    return ExitCode.FINDINGS if any(result.problem for result in results) else ExitCode.OK
+
+
+def write_compare(results: Sequence[UnitResult], before: Mapping[str, UnitResult], name: str) -> None:
+    """Write the change of the plugin part of each unit, and of the ms of each source, against the results `before`."""
+    write_lines(["", f"change of the plugin part against {name}", *compare_table(results, before)])
+    earlier = {key: source_ms(result) for key, result in before.items()}
+    write_lines(["", f"change of the ms of each source against {name}", *sources_table(results, earlier)])
 
 
 def write_lines(lines: Iterable[str]) -> None:
@@ -1080,6 +1153,9 @@ def parser_of() -> argparse.ArgumentParser:
     parser.add_argument("--unit", type=parsed_unit, action="append", default=None, help=unit_help)
     parser.add_argument("--save", type=Path, default=None, help="write the record as JSON to this file")
     parser.add_argument("--compare", type=Path, default=None, help="print the change against this record")
+    against_help = "measure the units of this tree too, in the same rounds, and print the change against it"
+    parser.add_argument("--against", type=Path, default=None, help=against_help)
+    parser.add_argument("--save-against", type=Path, default=None, help="write the record of --against to this file")
     parser.add_argument("--rank", action="store_true", help="rank the units of a build by the plugin part")
     parser.add_argument("--build", default=DEFAULT_BUILD, help="the build directory of a rank, under the tree")
     parser.add_argument("--match", default=RANK_MATCH, help="the regular expression of the sources of a rank")
@@ -1107,12 +1183,19 @@ def main(argv: list[str]) -> int:
     except re.error as problem:
         check_report.write_line(f"loop gauge --plugin: --match is no regular expression: {problem}", is_error=True)
         return ExitCode.USAGE
+    if options.save_against is not None and options.against is None:
+        check_report.write_line("loop gauge --plugin: --save-against takes a tree of --against.", is_error=True)
+        return ExitCode.USAGE
     tree = options.tree.resolve()
+    against = options.against.resolve() if options.against is not None else None
     try:
         if options.rank:
             return rank(tree, options.build, match, options.jobs, options.top, options.save)
         units = options.unit or [Unit(build, suffix) for build, suffix in SAMPLE]
-        return measure(tree, units, options.runs, options.perf_runs, options.save, options.compare)
+        request = Request(
+            tree, against, options.runs, options.perf_runs, options.save, options.save_against, options.compare
+        )
+        return measure(request, units)
     except GaugeError as problem:
         check_report.write_line(f"loop gauge --plugin: {problem}", is_error=True)
         return ExitCode.FINDINGS
