@@ -7,6 +7,7 @@
 #include <foundation/core/Scan.h>
 
 #include "../foundation/nan_outputs.h"
+#include "../foundation/shared_run_owner.h"
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
@@ -296,9 +297,54 @@ void test_refusals_match_the_serial_scan() {
     CRUCIBLE_TEST_ASSERT(kTest, does_region_form_refuse(drawn));
 }
 
+using SharedFloats = ::foundation::core::shared_run_probe::SharedRunOwner<float>;
+
+// Scans input into out out of line, so the optimizer proves no overlap of the
+// planted runs at the call, and the oracle of the scan stops the child.  True
+// when the scan gives no error.
+template <class Input, class Out>
+[[gnu::noipa]] bool scan_out_of_line(tree::BgCtx const& ctx, Input const& input, Out out) noexcept {
+    return ::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
+               ctx, tree::test_alloc(), ::foundation::core::ScanKind::Inclusive, input, std::move(out))
+        .is_ok();
+}
+
+// A run of two runs of kTwoGrains floats.  Two owners of its parts [Source,
+// Source + kTwoGrains) and [Target, Target + kTwoGrains) open two frames, and
+// the parallel scan reads the source into the target.  The input and out have
+// two brands, so the scan makes no test of the overlap.  True when the scan
+// gives no error.
+template <std::size_t Source, std::size_t Target>
+[[nodiscard]] bool scan_through_two_owners() noexcept {
+    tree::BgCtx const ctx{tree::eff::testing::bg()};
+    HeapArray<float> run = tree::draw_floats(2 * kTwoGrains, 0x9A4A000Cu);
+    bool is_scanned = false;
+    run = ::foundation::core::with_mut(std::move(run), [&ctx, &is_scanned](auto whole) noexcept {
+        SharedFloats const all = SharedFloats::of(std::move(whole));
+        static_cast<void>(::foundation::core::with_mut(all.share(Source, kTwoGrains), [&ctx, &all, &is_scanned](
+                                                                                          auto input) noexcept {
+            static_cast<void>(::foundation::core::with_mut(all.share(Target, kTwoGrains), [&ctx, &input, &is_scanned](
+                                                                                              auto out) noexcept {
+                static_assert(::foundation::core::DisjointInput<decltype(input), typename decltype(out)::brand_type>);
+                is_scanned = scan_out_of_line(ctx, input, std::move(out));
+            }));
+        }));
+    });
+    return is_scanned;
+}
+
 void test_input_of_a_scan() {
     CRUCIBLE_TEST_ASSERT(kTest, scan_in_place_matches());
     CRUCIBLE_TEST_ASSERT(kTest, scan_branded_input_matches());
+    // Two parts of one run that share no byte scan in each build.  Two parts
+    // that share a byte end the process before a range starts, in a build with
+    // the test oracles.  A build with no oracle runs no such call.
+    CRUCIBLE_TEST_ASSERT(kTest, (scan_through_two_owners<0, kTwoGrains>()));
+    if constexpr (::foundation::has_test_oracles) {
+        ::fixy::check::expect_dies(
+            kTest, [] noexcept { static_cast<void>(scan_through_two_owners<0, 1>()); },
+            ::fixy::TextView{"two runs of two brands share a byte"});
+    }
 }
 
 void test_nan_scans_are_canonical() {

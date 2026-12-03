@@ -324,6 +324,12 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
             return TreeScanParts<T, Whole, Brand>{
                 ::foundation::core::err(::foundation::core::ScanError::PartialOverlap), std::move(carries)};
         }
+    } else {
+        // The brands prove that the input shares no byte with out, so the
+        // scan makes no test of the overlap.  A build with the test oracles
+        // checks that proof (detail::require_apart_runs_ of
+        // foundation/core/Region.h).
+        ::foundation::core::detail::require_apart_runs_(out, input);
     }
     ::foundation::core::GrainPlan<parallel_tree_grain> const plan = detail::plan_of_(in.size());
     WorkBudget const budget = detail::budget_of_<T>(in.size(), in.size());
