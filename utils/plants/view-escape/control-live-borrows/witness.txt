@@ -103,7 +103,11 @@
 # again leave no whole object moved from.  A parameter by a const reference, by an
 # rvalue reference and by value, a member with the && qualifier that moves its own
 # object, and a move constructor state the move in the signature.  The callee take
-# of the unit moves is static for the same reason.
+# of the unit moves is static for the same reason.  A consuming call of a callee
+# with no body gives no finding for a use through a second name when the callee is
+# a try_ door that fails, when the use comes before the call, or when a placement
+# new builds the object again at its storage after the call.  The pointer local and
+# the placement new are quarantine lines.
 
 compile live src/live.cpp
 flag live -freflection
@@ -225,3 +229,5 @@ exit unbinds pass
 compile hidden src/hidden.cpp
 flag hidden -freflection
 exit hidden pass
+finding hidden quarantine raw-pointer-object src/hidden.cpp:99:18 | storage
+finding hidden quarantine raw-new-delete src/hidden.cpp:101:47 | placement new

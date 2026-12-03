@@ -11,14 +11,16 @@
 # 50, 53 and 78 of facts.cpp and 45 of sums.cpp.  The two nodes of sums.cpp
 # (46, 48) reach an owning Option, an owner of the base with an end, so they
 # are the kind loan-key-static of process-wide-state too (declaration.cpp, the
-# owner statics).
+# owner statics).  The move out of a lent parameter (53) is static: its callee
+# has no body in the unit, so the kind hidden-move of the rule view-escape
+# refuses the body in a function that a different unit can call.
 
 compile facts src/facts.cpp must-consume=on
 flag facts -freflection
 exit facts pass
 judge facts
 finding facts must-consume double-consume src/facts.cpp:50:9 | planted::consume_twice: handle (planted::Handle)
-finding facts must-consume borrow-move-out src/facts.cpp:53:49 | planted::move_out_of_a_borrow: handle (planted::Handle)
+finding facts must-consume borrow-move-out src/facts.cpp:53:56 | planted::move_out_of_a_borrow: handle (planted::Handle)
 finding facts must-consume unconsumed src/facts.cpp:78:18 | planted::drop_a_sum_of_a_later_class: lease (planted::Lease<planted::Later>)
 finding facts must-consume unconsumed src/facts.cpp:88:19 | planted::drop_a_sum_of_a_prompt_class: lease (planted::Lease<planted::Prompt>)
 

@@ -61,4 +61,23 @@ Taker& Taker::operator=(Items& source) noexcept {
 
 void close_out(Handle& handle) noexcept { std::move(handle).close(); }
 
+// A consuming call of a callee with no body in the unit, by an rvalue reference
+// and of no try_ door, counts as a move for a use through a second name: a
+// reference local and a pointer local.
+void sink_elsewhere(Items&& items) noexcept;
+
+unsigned long through_a_reference_local() noexcept {
+    Items items{};
+    Items& alias = items;
+    sink_elsewhere(std::move(items));
+    return alias.size();
+}
+
+unsigned long through_a_pointer_local() noexcept {
+    Items items{};
+    Items* const alias = &items;
+    sink_elsewhere(std::move(items));
+    return alias->size();
+}
+
 }  // namespace planted

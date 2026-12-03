@@ -50,7 +50,7 @@ void consume_twice(Handle&& handle) {
     take(std::move(handle));
 }
 
-void move_out_of_a_borrow(Handle& handle) { take(std::move(handle)); }
+static void move_out_of_a_borrow(Handle& handle) { take(std::move(handle)); }
 
 // A class whose end of the scope is a door, unless its type argument holds a
 // sum, which the destructor of the class then ends.

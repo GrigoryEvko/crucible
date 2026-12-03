@@ -295,8 +295,9 @@ CRUCIBLE_KIND(number_borrow, "number-borrow", view_escape, each_mode, place)
 // A use of an object after an event that can leave it moved from or unbound,
 // on a route that the rule use-after-move does not see: a call whose body
 // moves the object, a closure that moves a capture, a second name, a try_
-// door by value, and a consuming member that empties the binding of a handle
-// (live.cpp, the moves and the unbinds).
+// door by value, a consuming member that empties the binding of a handle, and
+// a consuming call of a function with no body in the unit (live.cpp, the
+// moves, the unbinds and the hidden moves).
 CRUCIBLE_KIND(moved_use, "moved-use", view_escape, each_mode, place)
 // A body that a caller in a different unit can lack moves or unbinds the whole
 // object of a parameter by a reference to an object that is not const, or of

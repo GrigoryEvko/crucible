@@ -77,7 +77,7 @@ void consume_twice_late(Token&& token) noexcept {
     take(std::move(token));
 }
 void drop_late(Token&& token) noexcept { static_cast<void>(token); }
-void move_sum_out_late(Option<Key>& sum) noexcept { (take_sum)(std::move(sum)); }
+static void move_sum_out_late(Option<Key>& sum) noexcept { (take_sum)(std::move(sum)); }
 void end_late() {
     Lease<Holder> lease{};
     static_cast<void>(lease.word);

@@ -7961,6 +7961,12 @@ fixy_neg_compile_test(neg_view_escape_hidden_move_through_a_reference
 fixy_neg_compile_test(neg_view_escape_hidden_move_of_its_own_object
   "neg_view_escape_hidden_move_of_its_own_object\\.cpp:21:[0-9]+: error: this body moves or unbinds the whole object of a parameter"
   "hidden_move::Keeper::hand_over\\(\\) moves this")
+# A consuming call of a function with no body in the unit, by an rvalue
+# reference and of no try_ door, counts as a move for a read through a second
+# name.
+fixy_neg_compile_test(neg_view_escape_consumed_by_a_callee_with_no_body
+  "neg_view_escape_consumed_by_a_callee_with_no_body\\.cpp:22:[0-9]+: error: this use reads alias after a call of hidden_move::sink_elsewhere with items"
+  "which reaches a function with no body in this unit")
 
 # A closure captures a HeapArray by reference and gives a View of it: a call at
 # once, and a helper that takes the closure by value.  The result of the call

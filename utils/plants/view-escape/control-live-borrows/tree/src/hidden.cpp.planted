@@ -5,7 +5,10 @@
 // which moves a parameter by a reference.  Then a body that reads, one that
 // assigns, and one that moves and builds again.  Then a parameter by a const
 // reference, by an rvalue reference and by value, a member with the && qualifier
-// that moves its own object, and a move constructor.
+// that moves its own object, and a move constructor.  A consuming call of a
+// callee with no body gives no finding for a use through a second name when the
+// callee is a try_ door that fails, when the use comes before the call, or when a
+// placement new builds the object again at its storage after the call.
 #include <foundation/core/Array.h>
 
 #include <utility>
@@ -68,6 +71,35 @@ unsigned long callers() noexcept {
     [[maybe_unused]] Items const taken_here = take_in_this_unit(third);
     [[maybe_unused]] Items const taken_static = take_static(fourth);
     return 0;
+}
+
+bool try_elsewhere(Items&& items) noexcept;
+
+void consume_elsewhere(Items&& items) noexcept;
+
+unsigned long try_door_that_fails() noexcept {
+    Items items{};
+    Items& alias = items;
+    if (!try_elsewhere(std::move(items))) {
+        return alias.size();
+    }
+    return 0;
+}
+
+unsigned long use_before_the_call() noexcept {
+    Items items{};
+    Items& alias = items;
+    unsigned long const count = alias.size();
+    consume_elsewhere(std::move(items));
+    return count;
+}
+
+unsigned long placement_after_a_consuming_call() noexcept {
+    Items items{};
+    Items* const storage = &items;
+    consume_elsewhere(std::move(items));
+    ::new (static_cast<void*>(storage)) Items{};
+    return storage->size();
 }
 
 }  // namespace planted

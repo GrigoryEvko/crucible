@@ -7,7 +7,9 @@
 # The compile collected runs a garbage collection at each opportunity, and the
 # copy of a body keeps the trees that the front end folded: the lines of the
 # folded moves are the same in the open body (32 and 33) and in its twin (60 and
-# 61).
+# 61).  The late move of a lent sum (80) is static: its callee has no body in the
+# unit, so the kind hidden-move of the rule view-escape refuses the body in a
+# function that a different unit can call.
 
 compile early src/early.cpp must-consume=on
 flag early -freflection
@@ -23,7 +25,7 @@ finding early must-consume borrow-move-out src/early.cpp:73:49 | planted::move_o
 finding early must-consume borrow-move-out src/early.cpp:74:40 | planted::move_result_late: lent() (planted::Token)
 finding early must-consume double-consume src/early.cpp:77:9 | planted::consume_twice_late: token (planted::Token)
 finding early must-consume unconsumed src/early.cpp:79:24 | planted::drop_late: token (planted::Token)
-finding early must-consume borrow-move-out src/early.cpp:80:63 | planted::move_sum_out_late: sum (foundation::core::Option<planted::Key>)
+finding early must-consume borrow-move-out src/early.cpp:80:70 | planted::move_sum_out_late: sum (foundation::core::Option<planted::Key>)
 finding early must-consume unconsumed src/early.cpp:82:19 | planted::end_late: lease (planted::Lease<planted::Holder>)
 compile collected src/collected.cpp must-consume=on
 flag collected -freflection --param=ggc-min-expand=0 --param=ggc-min-heapsize=0

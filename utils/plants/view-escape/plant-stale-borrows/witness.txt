@@ -213,7 +213,9 @@
 # move of the parameter (45), a move on one path (47), a move of the own object by
 # a member with no && qualifier, at the function (53), a constructor (55) and an
 # assignment operator (57) that move from their argument, and a callee that closes
-# a handle (62).
+# a handle (62).  A consuming call of a callee with no body in the unit counts as
+# a move for a use through a second name, the kind moved-use: a reference local
+# (73) and a pointer local (80).  The pointer local is a quarantine line.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -772,9 +774,14 @@ finding hidden view-escape hidden-move src/hidden.cpp:53:6 | planted::Keeper::ha
 finding hidden view-escape hidden-move src/hidden.cpp:55:21 | planted::Taker::Taker() moves parameter 1
 finding hidden view-escape hidden-move src/hidden.cpp:57:32 | planted::Taker::operator=() moves parameter 1
 finding hidden view-escape hidden-move src/hidden.cpp:62:24 | planted::close_out() unbinds parameter 1
+finding hidden view-escape moved-use src/hidden.cpp:73:22 | alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
+finding hidden quarantine raw-pointer-object src/hidden.cpp:78:18 | alias
+finding hidden view-escape moved-use src/hidden.cpp:80:12 | alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
 error hidden src/hidden.cpp:45 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::take_out() moves parameter 1
 error hidden src/hidden.cpp:47 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::take_on_one_path() moves parameter 1
 error hidden src/hidden.cpp:53 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::Keeper::hand_over() moves this
 error hidden src/hidden.cpp:55 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::Taker::Taker() moves parameter 1
 error hidden src/hidden.cpp:57 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::Taker::operator=() moves parameter 1
 error hidden src/hidden.cpp:62 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::close_out() unbinds parameter 1
+error hidden src/hidden.cpp:73 | this use reads alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
+error hidden src/hidden.cpp:80 | this use reads alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit

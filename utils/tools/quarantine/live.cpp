@@ -248,7 +248,8 @@
 //     A call that takes the object by an rvalue reference counts only for the effect
 //     of the body, because a try_ door keeps the object when it fails.  Such a call
 //     of a callee that is no try_ door counts for a use when its body unbinds the
-//     object (the unbinds).  Each moved
+//     object (the unbinds), or when the unit has no body of it (the hidden moves).
+//     Each moved
 //     place has a history: an append-only list of its events, of the later calls
 //     that can build it again, and of the joins of the paths, in one arena of the
 //     unit (history_nodes).  A path keeps only the newest node of each history, its
@@ -340,8 +341,12 @@
 //     qualifier.  Then C++ carries the fact: the rule use-after-move reads the
 //     name, and this kind reads each consuming call.  A move of one part of the
 //     object, a store of the whole object again on each path, and a parameter by a
-//     pointer give no finding.  The units hidden of the plant plant-stale-borrows
-//     and of the control control-live-borrows pin these forms.
+//     pointer give no finding.  So a consuming call of a callee with no body in the
+//     unit, or of a function pointer, by an rvalue reference and of a callee that is
+//     no try_ door, counts as a move for each use through a second name (fail
+//     closed, is_unseen_consuming), and its finding names the call with no body.  A
+//     try_ door with no body keeps its rule.  The units hidden of the plant
+//     plant-stale-borrows and of the control control-live-borrows pin these forms.
 //
 // Records
 //     The front end gives a body before the body of a closure in it, and an
@@ -825,6 +830,8 @@ struct MoveEvent {
     bool is_lifted = false;
     unsigned name = 0;  // the DECL_UID of the name that a move into a named object reads, or 0
     Taking taking;
+    // The size of the part of TEXT that names the call and its object, for a call.
+    std::size_t call_text_size = 0;
 };
 
 // One node of the history of a moved place along a path (the moves): an event,
@@ -3101,9 +3108,13 @@ private:
         MoveEvent move;
         move.location = location_;
         // A finding names a call by an rvalue reference only when its body unbinds
-        // the object, so the text of such a call names the unbind.
+        // the object, so the text of such a call names the unbind.  The judgment
+        // gives a consuming call of a callee with no body in the unit the end of
+        // its own text after the call part (the hidden moves).
         move.text = "a call of " + (callee != NULL_TREE ? qualified_name(callee) : std::string("a function pointer"))
-                  + " with " + places_.text(place) + (is_rvalue ? ", which can unbind it" : ", which can move it");
+                  + " with " + places_.text(place);
+        move.call_text_size = move.text.size();
+        move.text += is_rvalue ? ", which can unbind it" : ", which can move it";
         move.is_call = true;
         move.is_effect_only = is_rvalue;
         // A consuming call that unbinds the object counts for a use (the unbinds).
@@ -5814,6 +5825,18 @@ unsigned moves_cuts = 0;
 bool moves_whole(const Taking& taking);
 bool unbinds_whole(const Taking& taking);
 
+// The end of the text of a consuming call of a callee with no body in the unit.
+constexpr const char* kNoBodyText = ", which reaches a function with no body in this unit";
+
+// True when EVENT is a consuming call of a callee with no body in the unit, or of
+// a function pointer: the call can move the object, and no body says that it
+// keeps the object, so it counts as a move (fail closed, the hidden moves).  A
+// try_ door gives no consuming call, and a lifted event keeps its own reading.
+bool is_unseen_consuming(const MoveEvent& event) {
+    return event.is_consuming_call && !event.is_lifted && !event.taking.is_capture
+        && read_functions.count(event.taking.callee) == 0 && deleted_functions.count(event.taking.callee) == 0;
+}
+
 // True when the event EVENT counts for READ: a use leaves an event of the effect
 // only, apart from a consuming call whose body unbinds the whole object, and a
 // move into a named object of the name of the use, and a borrow reads only the
@@ -5825,7 +5848,8 @@ bool counts_for(const MoveEvent& event, const HistoryRead& read) {
     if (read.is_effect) {
         return true;
     }
-    if (event.is_effect_only && !(event.is_consuming_call && unbinds_whole(event.taking))) {
+    if (event.is_effect_only
+        && !(event.is_consuming_call && (unbinds_whole(event.taking) || is_unseen_consuming(event)))) {
         return false;
     }
     if (read.is_calls_only) {
@@ -5876,7 +5900,8 @@ int holding_event(const HistoryRead& read) {
                     && (read.is_unbinds_only
                             ? item.event.is_unbind || (item.event.is_call && unbinds_whole(item.event.taking))
                             : !item.event.is_call || moves_whole(item.event.taking)
-                                  || (item.event.is_consuming_call && unbinds_whole(item.event.taking)))) {
+                                  || (item.event.is_consuming_call && unbinds_whole(item.event.taking))
+                                  || is_unseen_consuming(item.event))) {
                     result = node;
                 } else if (!known(item.previous, result)) {
                     waiting = item.previous;
@@ -6054,9 +6079,11 @@ void judge_moved_uses() {
             int const holding = holding_event(read);
             if (holding >= 0) {
                 const MoveEvent& move = history_nodes[static_cast<std::size_t>(holding)].event;
-                add_finding(Kind::moved_use, nullptr, place, use.name + " after " + move.text);
+                bool const is_unseen = is_unseen_consuming(move);
+                std::string const text = is_unseen ? move.text.substr(0, move.call_text_size) + kNoBodyText : move.text;
+                add_finding(Kind::moved_use, nullptr, place, use.name + " after " + text);
                 end_locations.emplace(place.spelling, move.location);
-                if (move.is_unbind || move.is_consuming_call) {
+                if (move.is_unbind || (move.is_consuming_call && !is_unseen)) {
                     unbound_uses.insert(place.spelling);
                 }
                 break;
