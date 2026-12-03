@@ -245,26 +245,25 @@ template <class Stopped>
                                        int64_t value) {
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
     const auto build_in_frame = [&log, numerics, value](BackgroundThread::TraceBuildState& state) noexcept {
-        ::fixy::FixedArray<crucible::TraceRing::Entry, 1> trace{};
-        trace.update(::fixy::index<0>(), [value](crucible::TraceRing::Entry& entry) noexcept {
-            entry.schema_hash = crucible::SchemaHash{0x7000ULL};
-            entry.shape_hash = crucible::ShapeHash{0x8000ULL};
-            entry.num_scalar_args = 2;
-            entry.scalar_values.set(::fixy::index<0>(), value);
-            entry.scalar_values.set(::fixy::index<1>(), int64_t{7});
-        });
-        const ::fixy::FixedArray<MetaIndex, 1> starts{MetaIndex::none()};
-        const ::fixy::FixedArray<crucible::ScopeHash, 1> scopes{};
-        const ::fixy::FixedArray<crucible::CallsiteHash, 1> sites{};
-        const ::fixy::FixedArray<crucible::OpDepth, 1> depths{};
+        crucible::TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{0x7000ULL};
+        entry.shape_hash = crucible::ShapeHash{0x8000ULL};
+        entry.num_scalar_args = 2;
+        entry.scalar_values.set(::fixy::index<0>(), value);
+        entry.scalar_values.set(::fixy::index<1>(), int64_t{7});
+        const crucible::TraceOpColumns ops = ::fixy::mint_heap_columns(
+            ::foundation::effects::testing::test().alloc, 1, [&entry](std::size_t /*position*/) noexcept {
+                return ::fixy::Record<crucible::TraceRing::Entry, MetaIndex, crucible::ScopeHash,
+                                      crucible::CallsiteHash, crucible::OpDepth>{
+                    entry, MetaIndex::none(), crucible::ScopeHash{}, crucible::CallsiteHash{}, crucible::OpDepth{}};
+            });
         crucible::TraceScratch scratch{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 16}};
         ::fixy::Option<BuiltRegion> built{};
         scratch.arena.with_epoch(
-            [&state, &log, &built, &trace, &starts, &scopes, &sites, &depths, numerics,
+            [&state, &log, &built, &ops, numerics,
              alloc = ::foundation::effects::testing::test().alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
                 built = ::fixy::Option<BuiltRegion>::some(
-                    BackgroundThread::build_trace_from(state, log, alloc, epoch, trace.view(), starts.view(),
-                                                       scopes.view(), sites.view(), depths.view(), numerics)
+                    BackgroundThread::build_trace_from(state, log, alloc, epoch, ops.view(), numerics)
                         .expect("the work builds a graph")
                         .region);
             });

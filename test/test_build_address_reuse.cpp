@@ -80,21 +80,17 @@ constexpr crucible::StorageGeneration kUnknownInSecondPeriod =
     return meta;
 }
 
-// The parallel arrays of one work of at most CAPACITY ops, for build_trace_from.
+// The rows of one work of at most CAPACITY ops, for build_trace_from.
 struct Work {
     static constexpr uint32_t CAPACITY = 8;
-    uint32_t count = 0;
-    ::fixy::FixedArray<TraceRing::Entry, CAPACITY> trace{};
-    ::fixy::FixedArray<MetaIndex, CAPACITY> meta_starts{};
-    ::fixy::FixedArray<crucible::ScopeHash, CAPACITY> scope_hashes{};
-    ::fixy::FixedArray<crucible::CallsiteHash, CAPACITY> callsite_hashes{};
-    ::fixy::FixedArray<crucible::OpDepth, CAPACITY> depths{};
+    ::fixy::FixedColumns<CAPACITY, TraceRing::Entry, MetaIndex, crucible::ScopeHash, crucible::CallsiteHash,
+                         crucible::OpDepth>
+        ops{};
 
     // An op of the depth that reads the inputs and writes the outputs.  Its
     // records go to the log, the inputs first.
     void push_op(crucible::test::RigLog& log, uint32_t op, ::fixy::View<const TensorMeta> inputs,
                  ::fixy::View<const TensorMeta> outputs, crucible::OpDepth depth = {}) {
-        CRUCIBLE_TEST_ASSERT(kTest, count < CAPACITY);
         ::fixy::FixedArray<TensorMeta, 4> records{};
         std::size_t filled = 0;
         for (const TensorMeta& meta : inputs) {
@@ -108,18 +104,14 @@ struct Work {
         const MetaIndex index = log.append_metas(
             ::fixy::View<const TensorMeta>{records.view()}.window(0, filled).expect("the records fit the array"));
         CRUCIBLE_TEST_ASSERT(kTest, index.is_valid());
-        const ::fixy::Index<CAPACITY> slot =
-            ::fixy::Index<CAPACITY>::check(count).expect("a test reads an element at or past the count of its array");
-        trace.update(
-            slot, [op, input_count = inputs.size(), output_count = outputs.size()](TraceRing::Entry& entry) noexcept {
-                entry.schema_hash = crucible::SchemaHash{0x7000ULL + op};
-                entry.shape_hash = crucible::ShapeHash{0x8000ULL + op};
-                entry.num_inputs = static_cast<uint16_t>(input_count);
-                entry.num_outputs = static_cast<uint16_t>(output_count);
-            });
-        meta_starts.set(slot, index);
-        depths.set(slot, depth);
-        ++count;
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{0x7000ULL + op};
+        entry.shape_hash = crucible::ShapeHash{0x8000ULL + op};
+        entry.num_inputs = static_cast<uint16_t>(inputs.size());
+        entry.num_outputs = static_cast<uint16_t>(outputs.size());
+        // A work of the test holds at most CAPACITY ops.
+        CRUCIBLE_TEST_ASSERT(
+            kTest, ops.append({entry, index, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth}).is_ok());
     }
 
     // An op that writes the tensor output and reads no tensor.
@@ -136,15 +128,6 @@ struct Work {
         push_op(log, op, inputs.view(), outputs.view(), depth);
     }
 
-    template <class T>
-    [[nodiscard]] ::fixy::View<const T> first_ops(::fixy::FixedArray<T, CAPACITY> const& column
-                                                  CRUCIBLE_LIFETIMEBOUND) const {
-        return column.view().window(0, count).expect("a work holds at most CAPACITY ops");
-    }
-    template <class T>
-    void first_ops(::fixy::FixedArray<T, CAPACITY> const&&) const =
-        delete("the View borrows the column, and a temporary ends with the full expression");
-
     // The region of the work.  The bodies of the frame and of the epoch capture
     // the log by a const reference, and not the thread.
     template <class Stopped>
@@ -157,9 +140,7 @@ struct Work {
                 scratch.arena.with_epoch(
                     [this, &state, &meta_log, numerics, &region](crucible::TraceScratch::Epoch& epoch) noexcept {
                         auto built = BackgroundThread::build_trace_from(
-                            state, meta_log, ::foundation::effects::testing::test().alloc, epoch, first_ops(trace),
-                            first_ops(meta_starts), first_ops(scope_hashes), first_ops(callsite_hashes),
-                            first_ops(depths), numerics);
+                            state, meta_log, ::foundation::effects::testing::test().alloc, epoch, ops.view(), numerics);
                         region = ::fixy::Option<BuiltRegion>::some(
                             std::move(built).expect("a work with the metadata of each op builds").region);
                     });

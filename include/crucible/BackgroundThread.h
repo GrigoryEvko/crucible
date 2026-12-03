@@ -580,6 +580,12 @@ private:
         ::fixy::mint_atomic_monotonic<uint64_t, ::fixy::SoleWriterProof<UncompiledRegionQueue, TotalWriter>>(0);
 };
 
+// The columns of a run of ops, one row for each op: the ring entry, the
+// metadata start, the scope hash, the callsite hash and the depth.  The trace
+// build reads their view.
+using TraceOpColumns = ::fixy::HeapColumns<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>;
+using TraceOpView = ::fixy::ColumnsView<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>;
+
 // The work of one iteration, from the detect stage to the build stage.
 struct BgBuildWork {
     bool commit_only = false;
@@ -594,15 +600,12 @@ struct BgBuildWork {
     // On a commit-only marker, the oldest record that a later work can hold
     // (DetectState::meta_floor when the detect stage made the marker).
     MetaIndex meta_floor = MetaIndex{0};
-    // The ops of the iteration, one element of each buffer for each op, each
-    // built from the held op.  An iteration has at most
-    // IterationDetector::MAX_PERIOD ops, so the five buffers take at most 90
-    // bytes for each op, 22.5 MiB together.  A commit-only marker holds none.
-    ::fixy::HeapArray<TraceRing::Entry> trace{};
-    ::fixy::HeapArray<MetaIndex> meta_starts{};
-    ::fixy::HeapArray<ScopeHash> scope_hashes{};
-    ::fixy::HeapArray<CallsiteHash> callsite_hashes{};
-    ::fixy::HeapArray<OpDepth> depths{};
+    // The ops of the iteration, one row for each op, built from the held op:
+    // the ring entry, the metadata start, the scope hash, the callsite hash
+    // and the depth.  An iteration has at most IterationDetector::MAX_PERIOD
+    // ops, so the five columns take at most 90 bytes for each op, 22.5 MiB
+    // together.  A commit-only marker holds no row.
+    TraceOpColumns ops{};
 };
 
 // Lifetime: a Box owns each message.  The producing stage owns the Box until
@@ -2280,59 +2283,50 @@ private:
     }
 
 public:
-    // Turns the ring entries of trace and their tensor metadata into a CSR
+    // Turns the ring entries of the ops and their tensor metadata into a CSR
     // property graph in scratch, and the parts of its region, with the state
     // of the trace build.  A test or a bench takes the state in
     // with_trace_build_state, and the build stage gives its own state on each
-    // work item.  The caller owns the five arrays, which hold one element for
-    // each op: meta_starts, scope_hashes, callsite_hashes and depths are
-    // parallel to trace.  meta_starts holds MetaIndex::none() for an op with
-    // no tensor arguments.  The build reads meta_log and never writes its
-    // tail.  The graph and its CSR arrays go into scratch.  The ops, their
-    // tensor metadata, their side arrays and their slots go into the parts of
-    // the region, which own their memory.  The content hash of the region
-    // folds numerics, the numerics of the stream at the cut of the ops
-    // (BgBuildWork::numerics).
+    // work item.  The owner of the columns of ops holds one row for each op,
+    // so the five columns have one count.  The metadata start of an op is
+    // MetaIndex::none() for an op with no tensor arguments.  The build reads
+    // meta_log and never writes its tail.  The graph and its CSR arrays go
+    // into scratch.  The ops, their tensor metadata, their side arrays and
+    // their slots go into the parts of the region, which own their memory.
+    // The content hash of the region folds numerics, the numerics of the
+    // stream at the cut of the ops (BgBuildWork::numerics).
     // The MetaLog is a log of a thread, and the walk of the borrows reads the
     // runs of the region as borrows, so the parameter is marked and a
     // temporary MetaLog binds to the deleted twin.
-    [[nodiscard]] static TraceBuild
-    build_trace_from(TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
-                     ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-                     ::fixy::View<const TraceRing::Entry> trace, ::fixy::View<const MetaIndex> meta_starts,
-                     ::fixy::View<const ScopeHash> scope_hashes, ::fixy::View<const CallsiteHash> callsite_hashes,
-                     ::fixy::View<const OpDepth> depths, FoldableNumericsHash numerics) noexcept
+    [[nodiscard]] static TraceBuild build_trace_from(TraceBuildState& state,
+                                                     MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
+                                                     ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
+                                                     TraceOpView ops, FoldableNumericsHash numerics) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
-        return build_trace_(state, meta_log, a, scratch, trace, meta_starts, scope_hashes, callsite_hashes, depths,
-                            numerics);
+        return build_trace_(state, meta_log, a, scratch, ops, numerics);
     }
     static TraceBuild build_trace_from(TraceBuildState&, MetaLog&&, ::foundation::effects::Alloc, TraceScratch::Epoch&,
-                                       ::fixy::View<const TraceRing::Entry>, ::fixy::View<const MetaIndex>,
-                                       ::fixy::View<const ScopeHash>, ::fixy::View<const CallsiteHash>,
-                                       ::fixy::View<const OpDepth>,
+                                       TraceOpView,
                                        FoldableNumericsHash) = delete("a temporary MetaLog ends before the build");
 
 private:
     // The build of build_trace_from, which the build stage calls on its own
     // thread, in src/BackgroundThreadTraceBuild.cpp.
-    [[nodiscard]] static TraceBuild
-    build_trace_(TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND, ::foundation::effects::Alloc a,
-                 TraceScratch::Epoch& scratch, ::fixy::View<const TraceRing::Entry> trace,
-                 ::fixy::View<const MetaIndex> meta_starts, ::fixy::View<const ScopeHash> scope_hashes,
-                 ::fixy::View<const CallsiteHash> callsite_hashes, ::fixy::View<const OpDepth> depths,
-                 FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+    [[nodiscard]] static TraceBuild build_trace_(TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
+                                                 ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
+                                                 TraceOpView ops, FoldableNumericsHash numerics) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY;
     static TraceBuild build_trace_(TraceBuildState&, MetaLog&&, ::foundation::effects::Alloc, TraceScratch::Epoch&,
-                                   ::fixy::View<const TraceRing::Entry>, ::fixy::View<const MetaIndex>,
-                                   ::fixy::View<const ScopeHash>, ::fixy::View<const CallsiteHash>,
-                                   ::fixy::View<const OpDepth>,
+                                   TraceOpView,
                                    FoldableNumericsHash) = delete("a temporary MetaLog ends before the build");
 
     // The body of build_trace_.  Each column is a fixy::BrandedView of
-    // one branded scope over the ops, so one index of an op reads each
-    // column with no check.  Only src/BackgroundThread.cpp instantiates it.
-    // The noexcept lambda of the branded scope calls it.  The body is
-    // noexcept too, so a Release inline of it in that lambda needs no
-    // terminate pad for its contract checks and its arrays.
+    // one branded scope over the rows of the ops (fixy::with_rows), so one
+    // row reads each column with no check.  Only
+    // src/BackgroundThreadTraceBuild.cpp instantiates it, in the noexcept
+    // body of that scope.  The body is noexcept too, so a Release inline of
+    // it in the body of the scope needs no terminate pad for its contract
+    // checks and its arrays.
     template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static TraceBuild
     build_trace_columns_(TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,

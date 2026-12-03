@@ -63,27 +63,22 @@ namespace {
 
 using BuildState = BackgroundThread::TraceBuildState;
 
-// One work item for build_trace_from: the parallel arrays of a run of ops.
+// One work item for build_trace_from: the rows of a run of ops.
 struct Work {
     static constexpr uint32_t CAPACITY = 8;
-    uint32_t count = 0;
-    ::fixy::FixedArray<TraceRing::Entry, CAPACITY> trace{};
-    ::fixy::FixedArray<MetaIndex, CAPACITY> meta_starts{};
-    ::fixy::FixedArray<crucible::ScopeHash, CAPACITY> scope_hashes{};
-    ::fixy::FixedArray<crucible::CallsiteHash, CAPACITY> callsite_hashes{};
-    ::fixy::FixedArray<crucible::OpDepth, CAPACITY> depths{};
+    ::fixy::FixedColumns<CAPACITY, TraceRing::Entry, MetaIndex, crucible::ScopeHash, crucible::CallsiteHash,
+                         crucible::OpDepth>
+        ops{};
 
-    // The graph of the count ops of the work, in the epoch, with the state of
-    // the build of a thread that runs no pipeline (with_trace_build_state).
-    // The build reads the first count elements of each array.
+    // The graph of the ops of the work, in the epoch, with the state of the
+    // build of a thread that runs no pipeline (with_trace_build_state).  The
+    // build reads the filled rows.
     [[nodiscard]] BackgroundThread::TraceBuild build(BackgroundThread::TraceBuildState& state,
                                                      MetaLog const& log CRUCIBLE_LIFETIMEBOUND,
                                                      crucible::FoldableNumericsHash numerics,
                                                      ::foundation::effects::Alloc alloc,
                                                      crucible::TraceScratch::Epoch& scratch) const {
-        return BackgroundThread::build_trace_from(state, log, alloc, scratch, first_ops(trace), first_ops(meta_starts),
-                                                  first_ops(scope_hashes), first_ops(callsite_hashes),
-                                                  first_ops(depths), numerics);
+        return BackgroundThread::build_trace_from(state, log, alloc, scratch, ops.view(), numerics);
     }
     BackgroundThread::TraceBuild
     build(BackgroundThread::TraceBuildState&, MetaLog&&, crucible::FoldableNumericsHash, ::foundation::effects::Alloc,
@@ -110,80 +105,67 @@ struct Work {
     template <class Stopped>
     BuiltRegion build_region(Stopped&, MetaLog&&) const = delete("a temporary log ends before the region");
 
-    // The first count elements of one array of the work.
-    template <class T>
-    [[nodiscard]] ::fixy::View<const T> first_ops(::fixy::FixedArray<T, CAPACITY> const& column
-                                                  CRUCIBLE_LIFETIMEBOUND) const {
-        return column.view().window(0, count).expect("a work holds at most CAPACITY ops");
+    // Puts the row of one op after the last op.  A work of the test holds at
+    // most CAPACITY ops.
+    void push_row(TraceRing::Entry const& entry, MetaIndex meta_start, crucible::OpDepth depth) {
+        CRUCIBLE_TEST_ASSERT(
+            kTest, ops.append({entry, meta_start, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth}).is_ok());
     }
-    template <class T>
-    void first_ops(::fixy::FixedArray<T, CAPACITY> const&&) const =
-        delete("the View borrows the column, and a temporary ends with the full expression");
+
+    // The entry of an op with one output tensor.
+    [[nodiscard]] static TraceRing::Entry output_entry(uint32_t op) {
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{0x7000ULL + op};
+        entry.shape_hash = crucible::ShapeHash{0x8000ULL + op};
+        entry.num_outputs = 1;
+        return entry;
+    }
+
+    // Appends the metadata of the output tensor of an op to the log, and gives
+    // its index.
+    [[nodiscard]] static MetaIndex append_output_meta(crucible::test::RigLog& log, uint32_t op) {
+        const ::fixy::FixedArray<crucible::TensorMeta, 1> record{output_meta(op)};
+        const MetaIndex index = log.append_metas(record.view());
+        CRUCIBLE_TEST_ASSERT(kTest, index.is_valid());
+        return index;
+    }
 
     // An op with one output tensor, whose metadata goes to the log.  Returns
     // the end of that metadata in the log.
     uint64_t push_op_with_meta(crucible::test::RigLog& log, uint32_t op) {
-        CRUCIBLE_TEST_ASSERT(kTest, count < CAPACITY);
-        const ::fixy::FixedArray<crucible::TensorMeta, 1> record{output_meta(op)};
-        const MetaIndex index = log.append_metas(record.view());
-        CRUCIBLE_TEST_ASSERT(kTest, index.is_valid());
-        ::fixy::Index<CAPACITY> const position =
-            ::fixy::Index<CAPACITY>::check(count).expect("a test reads an element at or past the count of its array");
-        trace.update(position, [op](TraceRing::Entry& entry) noexcept {
-            entry.schema_hash = crucible::SchemaHash{0x7000ULL + op};
-            entry.shape_hash = crucible::ShapeHash{0x8000ULL + op};
-            entry.num_outputs = 1;
-        });
-        meta_starts.set(position, index);
-        ++count;
+        const MetaIndex index = append_output_meta(log, op);
+        push_row(output_entry(op), index, crucible::OpDepth{});
         return index.raw() + 1;
     }
 
-    // An op with no tensor and two scalar arguments.  The foreground gives
-    // such an op no metadata index.
-    void push_op_with_scalars(uint32_t op, int64_t first, int64_t second) {
-        CRUCIBLE_TEST_ASSERT(kTest, count < CAPACITY);
-        ::fixy::Index<CAPACITY> const position =
-            ::fixy::Index<CAPACITY>::check(count).expect("a test reads an element at or past the count of its array");
-        trace.update(position, [op, first, second](TraceRing::Entry& entry) noexcept {
-            entry.schema_hash = crucible::SchemaHash{0x7000ULL + op};
-            entry.shape_hash = crucible::ShapeHash{0x8000ULL + op};
-            entry.num_scalar_args = 2;
-            entry.scalar_values.set(::fixy::index<0>(), first);
-            entry.scalar_values.set(::fixy::index<1>(), second);
-        });
-        meta_starts.set(position, MetaIndex::none());
-        ++count;
+    // The entry of an op with no tensor and two scalar arguments.
+    [[nodiscard]] static TraceRing::Entry scalar_entry(uint32_t op, int64_t first, int64_t second) {
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{0x7000ULL + op};
+        entry.shape_hash = crucible::ShapeHash{0x8000ULL + op};
+        entry.num_scalar_args = 2;
+        entry.scalar_values.set(::fixy::index<0>(), first);
+        entry.scalar_values.set(::fixy::index<1>(), second);
+        return entry;
+    }
+
+    // An op with no tensor and two scalar arguments, at a depth.  The
+    // foreground gives such an op no metadata index.
+    void push_op_with_scalars(uint32_t op, int64_t first, int64_t second, crucible::OpDepth depth = {}) {
+        push_row(scalar_entry(op, first, second), MetaIndex::none(), depth);
     }
 
     // An op with one output tensor and no metadata index, as the foreground
     // records it when the log is full.
-    void push_op_without_meta(uint32_t op) {
-        CRUCIBLE_TEST_ASSERT(kTest, count < CAPACITY);
-        ::fixy::Index<CAPACITY> const position =
-            ::fixy::Index<CAPACITY>::check(count).expect("a test reads an element at or past the count of its array");
-        trace.update(position, [op](TraceRing::Entry& entry) noexcept {
-            entry.schema_hash = crucible::SchemaHash{0x7000ULL + op};
-            entry.shape_hash = crucible::ShapeHash{0x8000ULL + op};
-            entry.num_outputs = 1;
-        });
-        meta_starts.set(position, MetaIndex::none());
-        ++count;
-    }
+    void push_op_without_meta(uint32_t op) { push_row(output_entry(op), MetaIndex::none(), crucible::OpDepth{}); }
 
     // The closing entry of a nest whose op did not reach the Vigil, at the
     // depth of that op, with no tensor, as Vigil::give_unrecorded_nest gives it.
     void push_closing_entry(crucible::OpDepth depth) {
-        CRUCIBLE_TEST_ASSERT(kTest, count < CAPACITY);
-        ::fixy::Index<CAPACITY> const position =
-            ::fixy::Index<CAPACITY>::check(count).expect("a test reads an element at or past the count of its array");
-        trace.update(position, [](TraceRing::Entry& entry) noexcept {
-            entry.schema_hash = crucible::kUnrecordedNestSchema;
-            entry.shape_hash = crucible::ShapeHash{0x8100ULL};
-        });
-        meta_starts.set(position, MetaIndex::none());
-        depths.set(position, depth);
-        ++count;
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::kUnrecordedNestSchema;
+        entry.shape_hash = crucible::ShapeHash{0x8100ULL};
+        push_row(entry, MetaIndex::none(), depth);
     }
 };
 
@@ -302,14 +284,12 @@ static void check_unrecorded_nest_refuses_the_build(crucible::test::RigLog& meta
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
 
     Work raised;
-    raised.push_op_with_scalars(0, 1, 2);
-    raised.depths.set(::fixy::index<0>(), crucible::OpDepth{1});
+    raised.push_op_with_scalars(0, 1, 2, crucible::OpDepth{1});
     raised.push_closing_entry(crucible::OpDepth{0});
     raised.push_op_with_scalars(1, 3, 4);
 
     Work recorded;
-    recorded.push_op_with_scalars(0, 1, 2);
-    recorded.depths.set(::fixy::index<0>(), crucible::OpDepth{1});
+    recorded.push_op_with_scalars(0, 1, 2, crucible::OpDepth{1});
     recorded.push_op_with_scalars(1, 3, 4);
 
     const auto build = [&raised, &recorded, &log, numerics, &test, &scratch](BuildState& state) noexcept {
@@ -356,11 +336,13 @@ static void check_meta_out_of_order_refuses_the_build(crucible::test::RigLog& me
     (void)in_order.push_op_with_meta(metalog, 0);
     (void)in_order.push_op_with_meta(metalog, 1);
 
+    // The first op of the swapped work starts at the metadata of the second
+    // op, and the second op at the metadata of the first.
     Work swapped;
-    const uint64_t first_end = swapped.push_op_with_meta(metalog, 2);
-    (void)swapped.push_op_with_meta(metalog, 3);
-    swapped.meta_starts.set(::fixy::index<0>(), MetaIndex{first_end});
-    swapped.meta_starts.set(::fixy::index<1>(), MetaIndex{first_end - 1});
+    const MetaIndex first_meta = Work::append_output_meta(metalog, 2);
+    const MetaIndex second_meta = Work::append_output_meta(metalog, 3);
+    swapped.push_row(Work::output_entry(2), second_meta, crucible::OpDepth{});
+    swapped.push_row(Work::output_entry(3), first_meta, crucible::OpDepth{});
 
     Work with_gap;
     (void)with_gap.push_op_with_meta(metalog, 4);
@@ -409,15 +391,14 @@ static void check_scalars_past_the_slots_refuse_the_build(crucible::test::RigLog
     // The ops hold no tensor, so the build reads no record of this log.
     MetaLog const& log = *metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
-    const ::fixy::Index<Work::CAPACITY> first =
-        ::fixy::Index<Work::CAPACITY>::check(0).expect("a work holds at least one op");
-
+    TraceRing::Entry seven_scalars = Work::scalar_entry(0, 1, 2);
+    seven_scalars.num_scalar_args = 7;
     Work past_the_slots;
-    past_the_slots.push_op_with_scalars(0, 1, 2);
-    past_the_slots.trace.update(first, [](TraceRing::Entry& entry) noexcept { entry.num_scalar_args = 7; });
+    past_the_slots.push_row(seven_scalars, MetaIndex::none(), crucible::OpDepth{});
+    TraceRing::Entry five_scalars = Work::scalar_entry(0, 1, 2);
+    five_scalars.num_scalar_args = 5;
     Work at_the_slots;
-    at_the_slots.push_op_with_scalars(0, 1, 2);
-    at_the_slots.trace.update(first, [](TraceRing::Entry& entry) noexcept { entry.num_scalar_args = 5; });
+    at_the_slots.push_row(five_scalars, MetaIndex::none(), crucible::OpDepth{});
 
     ::fixy::Option<BuiltRegion> built{};
     const auto build = [&past_the_slots, &at_the_slots, &log, numerics, &test, &scratch,

@@ -468,32 +468,20 @@ int run_bench(::fixy::os::Args const& arguments) {
         // BackgroundThread.
         MetaLog const& log = *meta_log.view();
 
-        // The build reads the first n entries of each batch.  The read doors of
-        // the five batches lend the runs in each call of the build, because a
-        // body of a door writes no object that holds a borrow, such as the log.
-        // Each body takes the runs of the outer bodies by value.
-        const auto build_drained = [&batch, &meta_batch, &scope_batch, &callsite_batch, &depth_batch, &log,
-                                    n](BackgroundThread::TraceBuildState& state, auto alloc, TraceScratch::Epoch& epoch,
-                                       FoldableNumericsHash numerics) noexcept {
-            batch.with_view([&](auto batch_run) noexcept {
-                meta_batch.with_view([&, batch_run](auto meta_run) noexcept {
-                    scope_batch.with_view([&, batch_run, meta_run](auto scope_run) noexcept {
-                        callsite_batch.with_view([&, batch_run, meta_run, scope_run](auto callsite_run) noexcept {
-                            depth_batch.with_view(
-                                [&, batch_run, meta_run, scope_run, callsite_run](auto depth_run) noexcept {
-                                    auto built = BackgroundThread::build_trace_from(
-                                        state, log, alloc, epoch,
-                                        batch_run.window(0, n).expect("the drain fills at most the batch"),
-                                        meta_run.window(0, n).expect("the drain fills at most the batch"),
-                                        scope_run.window(0, n).expect("the drain fills at most the batch"),
-                                        callsite_run.window(0, n).expect("the drain fills at most the batch"),
-                                        depth_run.window(0, n).expect("the drain fills at most the batch"), numerics);
-                                    bench::do_not_optimize(built);
-                                });
-                        });
-                    });
-                });
-            });
+        // The first n rows of the five batches as columns of one count, which
+        // the build reads.  The copy runs one time, before the measure.
+        const TraceOpColumns drained = ::fixy::mint_heap_columns(test.alloc, n, [&](std::size_t position) noexcept {
+            const ::fixy::Index<4096> slot =
+                ::fixy::Index<4096>::check(position).expect("the drain fills at most the batch");
+            return ::fixy::Record<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>{
+                batch.read(slot), meta_batch.read(slot), scope_batch.read(slot), callsite_batch.read(slot),
+                depth_batch.read(slot)};
+        });
+        const auto build_drained = [&drained, &log](BackgroundThread::TraceBuildState& state, auto alloc,
+                                                    TraceScratch::Epoch& epoch,
+                                                    FoldableNumericsHash numerics) noexcept {
+            auto built = BackgroundThread::build_trace_from(state, log, alloc, epoch, drained.view(), numerics);
+            bench::do_not_optimize(built);
         };
 
         bench::Report report{};
@@ -570,11 +558,8 @@ int run_bench(::fixy::os::Args const& arguments) {
                             bench::refill_meta_log(meta_log, loaded);
                             scratch.arena.with_epoch([&state, &log, alloc = test.alloc, &loaded,
                                                       numerics](TraceScratch::Epoch& epoch) noexcept {
-                                ::fixy::ColumnsView const ops = loaded.ops.view();
-                                auto built = BackgroundThread::build_trace_from(
-                                    state, log, alloc, epoch, ops.column(::fixy::index<0>()),
-                                    ops.column(::fixy::index<1>()), ops.column(::fixy::index<2>()),
-                                    ops.column(::fixy::index<3>()), ops.column(::fixy::index<4>()), numerics);
+                                auto built = BackgroundThread::build_trace_from(state, log, alloc, epoch,
+                                                                                loaded.ops.view(), numerics);
                                 bench::do_not_optimize(built);
                             });
                         });

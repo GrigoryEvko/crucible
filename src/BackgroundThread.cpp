@@ -593,26 +593,20 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
 
     ::fixy::Option<::fixy::Box<BgBuildWork>> built{::fixy::none};
     if (completed_len > 0) {
-        // Each buffer takes the oldest completed_len held ops, in order.  The
-        // object starts in the storage of the Box.
+        // The columns take the oldest completed_len held ops, in order, one
+        // row for each op.  The object starts in the storage of the Box.
         PendingOps const& held = pending_ops;
         FoldableNumericsHash const numerics = stream_numerics;
-        built = ::fixy::some(
-            ::fixy::mint_box_built<BgBuildWork>(alloc, [&held, alloc, completed_len, reset_point, numerics]() noexcept {
-                return BgBuildWork{
-                    .reset_point = reset_point,
-                    .numerics = numerics,
-                    .trace = ::fixy::mint_heap_array_with<TraceRing::Entry>(
-                        alloc, completed_len, [&held](size_t index) noexcept { return held.entry(index); }),
-                    .meta_starts = ::fixy::mint_heap_array_with<MetaIndex>(
-                        alloc, completed_len, [&held](size_t index) noexcept { return held.meta_start(index); }),
-                    .scope_hashes = ::fixy::mint_heap_array_with<ScopeHash>(
-                        alloc, completed_len, [&held](size_t index) noexcept { return held.scope_hash(index); }),
-                    .callsite_hashes = ::fixy::mint_heap_array_with<CallsiteHash>(
-                        alloc, completed_len, [&held](size_t index) noexcept { return held.callsite_hash(index); }),
-                    .depths = ::fixy::mint_heap_array_with<OpDepth>(
-                        alloc, completed_len, [&held](size_t index) noexcept { return held.depth(index); })};
-            }));
+        built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(alloc, [&held, alloc, completed_len, reset_point,
+                                                                         numerics]() noexcept {
+            return BgBuildWork{.reset_point = reset_point,
+                               .numerics = numerics,
+                               .ops = ::fixy::mint_heap_columns(alloc, completed_len, [&held](size_t index) noexcept {
+                                   return ::fixy::Record<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>{
+                                       held.entry(index), held.meta_start(index), held.scope_hash(index),
+                                       held.callsite_hash(index), held.depth(index)};
+                               })};
+        }));
     }
 
     // The last K ops begin the next iteration, and the ring keeps them.
@@ -1119,9 +1113,7 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
         build.scratch.arena.with_epoch([&build_state, &meta_log, alloc, &work,
                                         &publish](TraceScratch::Epoch& epoch) noexcept {
-            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.trace.view(),
-                                           work.meta_starts.view(), work.scope_hashes.view(),
-                                           work.callsite_hashes.view(), work.depths.view(), work.numerics)
+            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.ops.view(), work.numerics)
                 .match(
                     [&](BuiltTrace trace) noexcept {
                         publish = ::fixy::some(
