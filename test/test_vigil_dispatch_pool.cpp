@@ -100,19 +100,20 @@ void test_dispatch_pool_bounds() {
     CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized());
     CRUCIBLE_TEST_ASSERT(kTest, pool.pool_bytes() > 0);
 
-    uint64_t pool_bytes = pool.pool_bytes();
-
     for (uint32_t i = 0; i < NUM_OPS; i++) {
         auto d = make_op(4, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
         CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
 
-        auto* pool_base = crucible::test::host_ptr<uint8_t>(pool.pool_base());
         auto* p = crucible::test::host_ptr<uint8_t>(
             vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})
                 .expect("the replayed op has an output"));
-        CRUCIBLE_TEST_ASSERT(kTest, p >= pool_base);
-        CRUCIBLE_TEST_ASSERT(kTest, p + 4096 <= pool_base + pool_bytes);
+        // The output of the op starts at a byte of the pool, and its 4096
+        // bytes end inside the pool.  offset_of compares the two addresses as
+        // numbers, so an address outside the pool gives no position.
+        auto const offset = ::fixy::offset_of(pool.bytes(), *p);
+        CRUCIBLE_TEST_ASSERT(
+            kTest, offset.is_some_and([&pool](auto first) noexcept { return first + 4096 <= pool.bytes().size(); }));
     }
 
     CRUCIBLE_TEST_ASSERT(kTest, vigil.compiled_iterations() == 2);
