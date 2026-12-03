@@ -1537,11 +1537,12 @@ if(_CRUCIBLE_PGO_COMPILE_DEFINITIONS)
 endif()
 
 # ═══════════════════════════════════════════════════════════════
-# Section 5: The zero fill of automatic variables
+# Section 5: The fill of automatic variables
 #
-# Each build takes -ftrivial-auto-var-init=zero (229, P2795R5) from
-# CRUCIBLE_CODE_FLAGS of cmake/CodeFlags.cmake, so this section has no
-# flag of its own.
+# Each build takes the fill of a local with no initializer (229, P2795R5)
+# from CRUCIBLE_CODE_FLAGS of cmake/CodeFlags.cmake, so this section has no
+# flag of its own.  The fill is zero in each preset other than ubsan-strict,
+# which takes the pattern fill, so that a test sees a read of such a local.
 # ═══════════════════════════════════════════════════════════════
 
 # ═══════════════════════════════════════════════════════════════

@@ -40,8 +40,27 @@ else()
   set(_CRUCIBLE_CFI_FLAGS)
 endif()
 
-# The numbers are the numbers of the flag catalog of CMakeLists.txt.
-set(CRUCIBLE_CODE_FLAGS
+# The fill of each local with no initializer (229, P2795R5).  Each preset
+# other than ubsan-strict fills such a local with zero, so a read of it gives
+# the same bits on each run (DetSafe).  A zero is also a plausible value, so
+# a test does not see the read.  The preset ubsan-strict fills each byte of
+# such a local with 0xFE.  A read then gives a value that no test expects,
+# and the test set of that preset finds a local with no initializer.  The
+# fill is a word that changes with the kind of build, so the compare of the
+# code words leaves it out, and crucible_code_flag_problems() tests the fill
+# of a Release unit apart.  CRUCIBLE_LOCAL_FILL names the fill of this build
+# for a test.
+set(CRUCIBLE_RELEASE_FILL_FLAG -ftrivial-auto-var-init=zero)
+if(CRUCIBLE_UBSAN_STRICT)
+  set(CRUCIBLE_LOCAL_FILL pattern)
+else()
+  set(CRUCIBLE_LOCAL_FILL zero)
+endif()
+
+# The numbers are the numbers of the flag catalog of CMakeLists.txt.  The
+# list holds no fill flag: CRUCIBLE_CODE_FLAGS adds the fill of the build, and
+# crucible_release_code_target() adds the zero fill.
+set(_CRUCIBLE_COMMON_CODE_FLAGS
   -fno-omit-frame-pointer              #  53  frame ptr for profiling
   -fstack-protector-strong             #  54  stack canaries
   -fno-common                          #  55  no tentative definitions
@@ -58,7 +77,10 @@ set(CRUCIBLE_CODE_FLAGS
   -fstack-clash-protection             # 195  stack clash guard pages
   -fno-delete-null-pointer-checks      # 198  keep null checks
   -fstrict-enums                       # 203  assume valid enum values
-  -ftrivial-auto-var-init=zero         # 229  zero-fill uninit stack (P2795R5)
+)
+set(CRUCIBLE_CODE_FLAGS
+  ${_CRUCIBLE_COMMON_CODE_FLAGS}
+  -ftrivial-auto-var-init=${CRUCIBLE_LOCAL_FILL}  # 229  the fill of a local with no initializer
 )
 
 # A Debug build does not take 196.  The flag defends a binary against fault
@@ -109,8 +131,8 @@ set(CRUCIBLE_CODE_DEFINITIONS
 # CRUCIBLE_RELEASE_TRAP_FLAGS from this call.  The rule codegen-shapes
 # takes the flags of a Release build from the compile of such a target.
 function(crucible_release_code_target target)
-  target_compile_options(${target} PRIVATE ${CRUCIBLE_CODE_FLAGS} ${CRUCIBLE_RELEASE_CODE_FLAGS}
-                                           ${CRUCIBLE_RELEASE_TRAP_FLAGS})
+  target_compile_options(${target} PRIVATE ${_CRUCIBLE_COMMON_CODE_FLAGS} ${CRUCIBLE_RELEASE_FILL_FLAG}
+                                           ${CRUCIBLE_RELEASE_CODE_FLAGS} ${CRUCIBLE_RELEASE_TRAP_FLAGS})
   target_compile_definitions(${target} PRIVATE ${CRUCIBLE_CODE_DEFINITIONS})
   target_link_libraries(${target} PRIVATE crucible_fp_strict)
 endfunction()
@@ -125,7 +147,7 @@ set(_CRUCIBLE_NOT_CODE_PREFIXES
   -fvar-tracking -fno-var-tracking)
 set(_CRUCIBLE_PER_BUILD_PREFIXES
   -O -march= -mtune= -mcpu= -fPIC -fPIE -fpic -fpie -fsanitize -fno-sanitize -fprofile- -fno-profile-
-  -fbranch-probabilities -fauto-profile -fanalyzer -fcontract-evaluation-semantic=)
+  -fbranch-probabilities -fauto-profile -fanalyzer -fcontract-evaluation-semantic= -ftrivial-auto-var-init=)
 # A build with a sanitizer arms the consume tracker of fixy/Qtt.h on each unit
 # of the tree, and a target of the Release code keeps the Release form.
 set(_CRUCIBLE_PER_BUILD_DEFINITIONS
@@ -179,13 +201,17 @@ function(crucible_code_words out words)
   set(${out} "${codes}" PARENT_SCOPE)
 endfunction()
 
-# Sets OUT to at most three problems.  The first names the code words of
+# Sets OUT to at most four problems.  The first names the code words of
 # BASE_WORDS that RELEASE_WORDS lacks.  The second names the flags of
 # CRUCIBLE_RELEASE_CODE_FLAGS that RELEASE_WORDS lacks.  The third names the
 # code words of RELEASE_WORDS that BASE_WORDS and CRUCIBLE_RELEASE_CODE_FLAGS
-# lack.  BASE_WORDS are the words of a unit of the foundation library, and
-# RELEASE_WORDS are the words of a unit that must compile the code of a
-# Release build.  In a Debug build the base unit lacks
+# lack.  The fourth names a release unit whose last fill word is not
+# CRUCIBLE_RELEASE_FILL_FLAG: the compiler takes the last fill word, and the
+# compare of the code words leaves the fill out, because the base unit of the
+# preset ubsan-strict has the pattern fill.  BASE_WORDS are the words of a
+# unit of the foundation library, and RELEASE_WORDS are the words of a unit
+# that must compile the code of a Release build.  In a Debug build the base
+# unit lacks
 # CRUCIBLE_RELEASE_CODE_FLAGS, so the release unit must hold each flag of that
 # list too.  NAME names the release unit in each problem.
 # Complexity: quadratic in the code words, through IN_LIST.
@@ -228,6 +254,21 @@ function(crucible_code_flag_problems out name base_words release_words)
     list(JOIN extra " " words)
     string(CONCAT text "${name} compiles with ${words}, and the unit of the foundation library does not.  Remove "
                        "each flag from the target, so that it compiles the code of a Release build")
+    list(APPEND problems "${text}")
+  endif()
+  set(last_fill "")
+  foreach(word IN LISTS release_words)
+    if(word MATCHES "^-ftrivial-auto-var-init=")
+      set(last_fill "${word}")
+    endif()
+  endforeach()
+  if(NOT last_fill STREQUAL CRUCIBLE_RELEASE_FILL_FLAG)
+    if(last_fill STREQUAL "")
+      set(last_fill "no fill flag")
+    endif()
+    string(CONCAT text "${name} compiles with ${last_fill}, and a Release unit fills each local with no "
+                       "initializer with zero.  Give the target ${CRUCIBLE_RELEASE_FILL_FLAG} through "
+                       "crucible_release_code_target()")
     list(APPEND problems "${text}")
   endif()
   set(${out} "${problems}" PARENT_SCOPE)

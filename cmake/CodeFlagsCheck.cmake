@@ -187,6 +187,19 @@ if(SELF_TEST)
   _crucible_expect("a Release unit with a profile" FALSE "${found}")
   crucible_code_flag_problems(found "a taint unit" "${release_base};-fanalyzer;-Wanalyzer-malloc-leak" "${taint}")
   _crucible_expect("a unit under the analyzer" FALSE "${found}")
+  # The fill of a local with no initializer: the base unit of the preset
+  # ubsan-strict has the pattern fill, and a Release unit keeps the zero fill
+  # as its last fill word.
+  set(strict_base "${debug_base}")
+  list(TRANSFORM strict_base REPLACE "^-ftrivial-auto-var-init=zero$" "-ftrivial-auto-var-init=pattern")
+  crucible_code_flag_problems(found "a taint unit" "${strict_base}" "${taint}")
+  _crucible_expect("a taint unit against a unit with the pattern fill" FALSE "${found}")
+  set(planted "${taint}")
+  list(REMOVE_ITEM planted -ftrivial-auto-var-init=zero)
+  crucible_code_flag_problems(found "a taint unit" "${release_base}" "${planted}")
+  _crucible_expect("a taint unit with no fill flag" TRUE "${found}")
+  crucible_code_flag_problems(found "a taint unit" "${strict_base}" "${taint};-ftrivial-auto-var-init=pattern")
+  _crucible_expect("a taint unit with the pattern fill as its last fill word" TRUE "${found}")
 
   # The reader: a planted reply directory with the foundation library, two
   # targets, one with each flag and one with no stack protector, and a target

@@ -2604,6 +2604,18 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
   foundation_test(test_asan_pointer_pairs)
   target_link_libraries(test_asan_pointer_pairs PRIVATE fixy)
 endif()
+# A local with no initializer holds the fill of the build
+# (CRUCIBLE_LOCAL_FILL of cmake/CodeFlags.cmake): the byte 0xFE in the preset
+# ubsan-strict, and zero in each other preset.  The test reads such a local,
+# and the writer of the local is a unit of its own, so the compiler gives no
+# warning for the read.
+foundation_test(test_local_fill test_local_fill.cpp local_fill_writer.cpp)
+target_link_libraries(test_local_fill PRIVATE fixy)
+if(CRUCIBLE_LOCAL_FILL STREQUAL "pattern")
+  target_compile_definitions(test_local_fill PRIVATE CRUCIBLE_TEST_LOCAL_FILL=0xFEFEFEFEU)
+else()
+  target_compile_definitions(test_local_fill PRIVATE CRUCIBLE_TEST_LOCAL_FILL=0U)
+endif()
 # A report and a fatal exit to a standard error with no reader raise no
 # SIGPIPE in the thread, and the mask of the thread after the write is the
 # mask before it.
