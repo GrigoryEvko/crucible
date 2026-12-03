@@ -127,18 +127,15 @@ struct TraceOpRecord {
 };
 
 struct LoadedTrace {
-    // Parallel arrays, indexed by the same operation position.
-    ::fixy::HeapArray<TraceRing::Entry> entries;
-    ::fixy::HeapArray<MetaIndex> meta_starts;
-    ::fixy::HeapArray<ScopeHash> scope_hashes;
-    ::fixy::HeapArray<CallsiteHash> callsite_hashes;
-    ::fixy::HeapArray<OpDepth> depths;
+    // One row for each op, in the order of the ops: the ring entry, the
+    // metadata start, the scope hash, the callsite hash and the depth.  The
+    // columns have one count, the count of the ops.
+    ::fixy::HeapColumns<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth> ops;
 
-    // Every operation's metadata concatenated. The array above holds each
-    // operation's offset into this one.
+    // The metadata of each op, one run after the other.  The metadata start
+    // of an op is the offset of its run in this array.
     ::fixy::HeapArray<TensorMeta> metas;
 
-    uint32_t num_ops = 0;
     uint32_t num_metas = 0;
 };
 
@@ -294,22 +291,23 @@ read_exact_(Ctx const& io, TraceFileRef file, ::fixy::ViewMut<std::byte, Brand, 
             });
 }
 
-// Fills the ring entry, the metadata start, the scope hash and the callsite
-// hash of op i of trace from its record, and moves meta_cursor past the
-// tensors of the op.  An op that breaks a claim of an entry gives OpCorrupt,
-// and an op whose metadata runs past the metadata count gives
+// The row of one op of a loaded trace, in the order of the columns of
+// LoadedTrace::ops.
+using LoadedOpRow = ::fixy::Record<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>;
+
+// The row of op i from its record: the ring entry, the metadata start, the
+// scope hash, the callsite hash and the depth.  The decode moves meta_cursor
+// past the tensors of the op.  An op that breaks a claim of an entry gives
+// OpCorrupt, and an op whose metadata runs past num_metas gives
 // MetaRunPastCount.  A record of the first version is the first
 // TRACE_FIRST_OP_BYTES bytes of a record of today, so the op takes the depth
 // 0, the tag 0 on each scalar slot and no data slot (the first format).
 template <std::size_t RecordBytes>
     requires(RecordBytes == sizeof(TraceOpRecord) || RecordBytes == TRACE_FIRST_OP_BYTES)
-[[nodiscard]] inline ::fixy::Result<::fixy::Unit, TraceLoadError>
-decode_trace_op_(::fixy::View<std::byte const, RecordBytes> op_record, uint32_t i, LoadedTrace& trace,
+[[nodiscard]] inline ::fixy::Result<LoadedOpRow, TraceLoadError>
+decode_trace_op_(::fixy::View<std::byte const, RecordBytes> op_record, std::size_t i, uint32_t num_metas,
                  uint32_t& meta_cursor) noexcept {
     constexpr bool is_first_format = RecordBytes == TRACE_FIRST_OP_BYTES;
-    // The op fills a local entry, and the end of the decode writes it and the
-    // other values of the op into the columns of the trace, each through its
-    // element door.
     TraceRing::Entry entry{};
     entry.schema_hash = SchemaHash{read_record_field_<uint64_t, offsetof(TraceOpRecord, schema_hash)>(op_record)};
     entry.shape_hash = ShapeHash{read_record_field_<uint64_t, offsetof(TraceOpRecord, shape_hash)>(op_record)};
@@ -398,26 +396,20 @@ decode_trace_op_(::fixy::View<std::byte const, RecordBytes> op_record, uint32_t 
         // the left so the sum cannot overflow. The subtraction cannot
         // underflow either, because the cursor never passes the count, and
         // it is this very check that keeps that true.
-        if (total_tensors > trace.num_metas - meta_cursor) [[unlikely]] {
+        if (total_tensors > num_metas - meta_cursor) [[unlikely]] {
             ::fixy::report(::fixy::Sink::Err,
                            "load_trace: the metadata of op {} ({} tensors at the cursor {}) "
                            "runs past num_metas={}\n",
-                           i, total_tensors, meta_cursor, trace.num_metas);
+                           i, total_tensors, meta_cursor, num_metas);
             return ::fixy::err(TraceLoadError::MetaRunPastCount);
         }
         meta_start = MetaIndex{meta_cursor};
         meta_cursor += total_tensors;
     }
 
-    const auto write_at_op = [i](auto& column, auto const& value) noexcept { column.set(i, value); };
-    write_at_op(trace.entries, entry);
-    write_at_op(trace.meta_starts, meta_start);
-    write_at_op(trace.scope_hashes,
-                ScopeHash{read_record_field_<uint64_t, offsetof(TraceOpRecord, scope_hash)>(op_record)});
-    write_at_op(trace.callsite_hashes,
-                CallsiteHash{read_record_field_<uint64_t, offsetof(TraceOpRecord, callsite_hash)>(op_record)});
-    write_at_op(trace.depths, depth);
-    return ::fixy::Unit{};
+    return LoadedOpRow{
+        entry, meta_start, ScopeHash{read_record_field_<uint64_t, offsetof(TraceOpRecord, scope_hash)>(op_record)},
+        CallsiteHash{read_record_field_<uint64_t, offsetof(TraceOpRecord, callsite_hash)>(op_record)}, depth};
 }
 
 // The error of a load for a refusal of the schema table: a different name of
@@ -910,21 +902,36 @@ inline auto CheckedTraceImage::check(::fixy::View<std::byte const> image,
 namespace detail {
 
 // Decodes the op records and then the metadata records of a checked image of
-// the format of OpBytes and MetaBytes into trace, whose arrays hold the counts
-// of the image.  The first refusal of a record ends the decode.  Complexity:
-// linear in the records.
+// the format of OpBytes and MetaBytes into trace, whose metadata array holds
+// the count of the image.  The first refusal of a record ends the decode.
+// The op records come from the file, so the first pass checks each one at
+// this boundary, in each build.  The second pass mints the columns of the ops
+// once, from one decode of each record that the first pass admitted, so no
+// column holds a row of a refused record.  Complexity: linear in the records,
+// with two decodes of each op record.
 template <std::size_t OpBytes, std::size_t MetaBytes>
-[[nodiscard]] inline ::fixy::Result<::fixy::Unit, TraceLoadError> decode_trace_records_(CheckedTraceImage const& image,
-                                                                                        LoadedTrace& trace) noexcept {
+[[nodiscard]] inline ::fixy::Result<::fixy::Unit, TraceLoadError>
+decode_trace_records_(::foundation::effects::Alloc allocation, CheckedTraceImage const& image,
+                      LoadedTrace& trace) noexcept {
     uint32_t meta_cursor = 0;
-    uint32_t index = 0;
+    std::size_t op_count = 0;
     for (const ::fixy::View<std::byte const, OpBytes> op_record : image.op_records().template chunks<OpBytes>()) {
-        CRUCIBLE_TRY(_, decode_trace_op_<OpBytes>(op_record, index, trace, meta_cursor));
-        ++index;
+        CRUCIBLE_TRY(_, decode_trace_op_<OpBytes>(op_record, op_count, trace.num_metas, meta_cursor));
+        ++op_count;
     }
+    uint32_t row_cursor = 0;
+    trace.ops = ::fixy::mint_heap_columns(
+        allocation, op_count, [&image, &row_cursor, num_metas = trace.num_metas](std::size_t position) noexcept {
+            const ::fixy::View<std::byte const, OpBytes> op_record =
+                image.op_records()
+                    .template window<OpBytes>(position * OpBytes)
+                    .expect("the first pass read a record at each position below the count of the ops");
+            return decode_trace_op_<OpBytes>(op_record, position, num_metas, row_cursor)
+                .expect("the first pass admitted each op record of the image");
+        });
     // Each record goes through the checked door of TensorMeta, so no byte of
     // the file reaches a TensorMeta unchecked.
-    index = 0;
+    uint32_t index = 0;
     for (const ::fixy::View<std::byte const, MetaBytes> raw : image.meta_records().template chunks<MetaBytes>()) {
         const ::fixy::Option<TensorMeta> meta = decode_meta_record_<MetaBytes>(raw);
         if (meta.is_none()) [[unlikely]] {
@@ -1180,19 +1187,15 @@ load_trace_(Ctx const& io, ::fixy::Path<::fixy::tags::source::Sanitized> const& 
                  CheckedTraceImage::check(checked_header, ::fixy::View<std::byte const>{image.view()}, io.cap().alloc));
 
     LoadedTrace trace{};
-    trace.num_ops = checked_header.num_ops();
     trace.num_metas = checked_header.num_metas();
-    trace.entries = ::fixy::mint_heap_array(io.cap().alloc, trace.num_ops, TraceRing::Entry{});
-    trace.meta_starts = ::fixy::mint_heap_array(io.cap().alloc, trace.num_ops, MetaIndex{});
-    trace.scope_hashes = ::fixy::mint_heap_array(io.cap().alloc, trace.num_ops, ScopeHash{});
-    trace.callsite_hashes = ::fixy::mint_heap_array(io.cap().alloc, trace.num_ops, CallsiteHash{});
-    trace.depths = ::fixy::mint_heap_array(io.cap().alloc, trace.num_ops, OpDepth{});
     trace.metas = ::fixy::mint_heap_array(io.cap().alloc, trace.num_metas, TensorMeta{});
 
     if (checked_header.format() == TraceFormat::first) {
-        CRUCIBLE_TRY(_, (detail::decode_trace_records_<TRACE_FIRST_OP_BYTES, TRACE_FIRST_META_BYTES>(checked, trace)));
+        CRUCIBLE_TRY(_, (detail::decode_trace_records_<TRACE_FIRST_OP_BYTES, TRACE_FIRST_META_BYTES>(io.cap().alloc,
+                                                                                                     checked, trace)));
     } else {
-        CRUCIBLE_TRY(_, (detail::decode_trace_records_<sizeof(TraceOpRecord), TRACE_META_BYTES>(checked, trace)));
+        CRUCIBLE_TRY(_, (detail::decode_trace_records_<sizeof(TraceOpRecord), TRACE_META_BYTES>(io.cap().alloc, checked,
+                                                                                                trace)));
     }
 
     // The whole trace decodes before the first name goes into the table, so a

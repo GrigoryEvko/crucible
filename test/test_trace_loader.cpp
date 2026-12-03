@@ -121,6 +121,24 @@ static ::fixy::Result<LoadedTrace, TraceLoadError> load_image(::fixy::View<std::
     return loaded;
 }
 
+// The row of one op of a loaded trace: its entry, its metadata start, its
+// scope hash, its callsite hash and its depth.
+using OpRow = ::fixy::Record<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>;
+
+// A copy of the row of the first op of a loaded trace.  A trace with no op
+// ends the test.
+static OpRow first_op(LoadedTrace const& trace) {
+    return ::fixy::with_rows(trace.ops.view(), [](auto rows) noexcept {
+        return rows.try_row(0).match(
+            [&rows](auto row) noexcept {
+                return OpRow{rows.at(::fixy::index<0>(), row), rows.at(::fixy::index<1>(), row),
+                             rows.at(::fixy::index<2>(), row), rows.at(::fixy::index<3>(), row),
+                             rows.at(::fixy::index<4>(), row)};
+            },
+            [] noexcept -> OpRow { ::fixy::fatal("the loaded trace holds no op"); });
+    });
+}
+
 // An image of Bytes bytes of zero, with the bytes of header at its start.
 template <std::size_t Bytes>
 static ::fixy::FixedArray<std::byte, Bytes> make_image(HeaderImage const& header) {
@@ -195,9 +213,8 @@ static void test_happy_path_zero_ops() {
     const ::fixy::FixedArray<std::byte, 16 + kEmptyNameTable> image = make_image<16 + kEmptyNameTable>(hdr);
     const LoadedTrace t =
         load_image(image.view(), "crtrace-zero-ops.bin").expect("a header with zero counts and no name loads");
-    CRUCIBLE_TEST_ASSERT(kTest, t.num_ops == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, t.ops.size() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, t.num_metas == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, t.entries.size() == 0);
     ::fixy::check::pass(kTest, "  test_happy_path_empty:          PASSED\n");
 }
 
@@ -237,12 +254,13 @@ static void test_round_trip_single_op() {
     // The round trip of the encoders below gives the depth a value.
 
     const LoadedTrace t = load_image(buf.view(), "crtrace-single-op.bin").expect("a trace of one op loads");
-    CRUCIBLE_TEST_ASSERT(kTest, t.num_ops == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, t.entries.get(0).expect("the trace holds one op")->schema_hash.raw() == schema);
-    CRUCIBLE_TEST_ASSERT(kTest, t.entries.get(0).expect("the trace holds one op")->shape_hash.raw() == shape);
-    CRUCIBLE_TEST_ASSERT(kTest, t.scope_hashes.get(0).expect("the trace holds one op")->raw() == scope);
-    CRUCIBLE_TEST_ASSERT(kTest, t.callsite_hashes.get(0).expect("the trace holds one op")->raw() == callsite);
-    CRUCIBLE_TEST_ASSERT(kTest, t.depths.get(0).expect("the trace holds one op")->is_top());
+    CRUCIBLE_TEST_ASSERT(kTest, t.ops.size() == 1);
+    const OpRow op = first_op(t);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<0>()).schema_hash.raw() == schema);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<0>()).shape_hash.raw() == shape);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<2>()).raw() == scope);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<3>()).raw() == callsite);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<4>()).is_top());
     ::fixy::check::pass(kTest, "  test_round_trip_single_op:      PASSED\n");
 }
 
@@ -310,9 +328,10 @@ static void test_encoders_round_trip_through_the_loader() {
 
     const LoadedTrace trace = load_image(image.view(), "crtrace-encoders.bin").expect("an encoded trace loads");
 
-    CRUCIBLE_TEST_ASSERT(kTest, trace.num_ops == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, trace.ops.size() == 1);
     CRUCIBLE_TEST_ASSERT(kTest, trace.num_metas == 1);
-    const TraceRing::Entry& entry = *trace.entries.get(0).expect("the trace holds one op");
+    const OpRow op = first_op(trace);
+    const TraceRing::Entry& entry = op.at(::fixy::index<0>());
     CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash == record.schema_hash);
     CRUCIBLE_TEST_ASSERT(kTest, entry.shape_hash == record.shape_hash);
     CRUCIBLE_TEST_ASSERT(kTest, entry.num_inputs == 1);
@@ -320,9 +339,9 @@ static void test_encoders_round_trip_through_the_loader() {
     CRUCIBLE_TEST_ASSERT(kTest, entry.num_scalar_args == 1);
     CRUCIBLE_TEST_ASSERT(kTest, entry.scalar_values.at(::fixy::index<0>()) == -9);
     CRUCIBLE_TEST_ASSERT(kTest, entry.op_flags.is_grad_enabled());
-    CRUCIBLE_TEST_ASSERT(kTest, *trace.scope_hashes.get(0).expect("the trace holds one op") == record.scope_hash);
-    CRUCIBLE_TEST_ASSERT(kTest, *trace.callsite_hashes.get(0).expect("the trace holds one op") == record.callsite_hash);
-    CRUCIBLE_TEST_ASSERT(kTest, *trace.depths.get(0).expect("the trace holds one op") == record.depth);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<2>()) == record.scope_hash);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<3>()) == record.callsite_hash);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<4>()) == record.depth);
     CRUCIBLE_TEST_ASSERT(kTest, entry.packed_scalar_types() == record.scalar_types);
     CRUCIBLE_TEST_ASSERT(kTest, entry.get_scalar_type(0) == ScalarType2::FLOAT
                                     && entry.get_scalar_type(4) == ScalarType2::NONE);
@@ -409,8 +428,9 @@ static void test_first_format_loads() {
 
     const LoadedTrace trace =
         load_image(image.view(), ::fixy::CText{"crtrace-first-format.bin"}).expect("a trace of the first format loads");
-    CRUCIBLE_TEST_ASSERT(kTest, trace.num_ops == 1 && trace.num_metas == 1);
-    const TraceRing::Entry& entry = *trace.entries.get(0).expect("the trace holds one op");
+    CRUCIBLE_TEST_ASSERT(kTest, trace.ops.size() == 1 && trace.num_metas == 1);
+    const OpRow op = first_op(trace);
+    const TraceRing::Entry& entry = op.at(::fixy::index<0>());
     CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash.raw() == kSchema && entry.shape_hash.raw() == kShape);
     CRUCIBLE_TEST_ASSERT(kTest, entry.num_inputs == 0 && entry.num_outputs == 1 && entry.num_scalar_args == 1);
     CRUCIBLE_TEST_ASSERT(kTest, entry.scalar_values.at(::fixy::index<0>()) == -9);
@@ -420,9 +440,9 @@ static void test_first_format_loads() {
                                         .expect("the loader keeps a word of the inline slots")
                                         .role(crucible::ScalarSlot{::fixy::index<0>()})
                                     != crucible::ScalarRole::DATA);
-    CRUCIBLE_TEST_ASSERT(kTest, trace.scope_hashes.get(0).expect("the trace holds one op")->raw() == kScope);
-    CRUCIBLE_TEST_ASSERT(kTest, trace.callsite_hashes.get(0).expect("the trace holds one op")->raw() == kCallsite);
-    CRUCIBLE_TEST_ASSERT(kTest, trace.depths.get(0).expect("the trace holds one op")->is_top());
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<2>()).raw() == kScope);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<3>()).raw() == kCallsite);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<4>()).is_top());
 
     const TensorMeta& loaded = *trace.metas.get(0).expect("the trace holds one meta");
     CRUCIBLE_TEST_ASSERT(kTest, loaded.ndim == 2);
@@ -441,8 +461,8 @@ static void test_first_format_loads() {
 static void test_recorded_first_format_trace_loads() {
     const LoadedTrace trace = load_trace(kTestIo, sanitized(CRUCIBLE_TEST_FIRST_FORMAT_TRACE))
                                   .expect("the recorded trace of the first format loads");
-    CRUCIBLE_TEST_ASSERT(kTest, trace.num_ops == 1091 && trace.num_metas == 2369);
-    for (const OpDepth depth : trace.depths) {
+    CRUCIBLE_TEST_ASSERT(kTest, trace.ops.size() == 1091 && trace.num_metas == 2369);
+    for (const OpDepth depth : trace.ops.view().column(::fixy::index<4>())) {
         CRUCIBLE_TEST_ASSERT(kTest, depth.is_top());
     }
     ::fixy::check::pass(kTest, "  test_recorded_first_format:     PASSED\n");
@@ -481,7 +501,8 @@ static void test_flags_and_tags_that_no_writer_gives_are_refused() {
     record.grad_enabled = 1;
     record.scalar_types = 0x03FF;
     const LoadedTrace trace = load_one_op(record).expect("each field that a writer sets loads");
-    const TraceRing::Entry& entry = *trace.entries.get(0).expect("the trace holds one op");
+    const OpRow op = first_op(trace);
+    const TraceRing::Entry& entry = op.at(::fixy::index<0>());
     CRUCIBLE_TEST_ASSERT(kTest, entry.op_flags.bits() == 0xFF && entry.packed_scalar_types() == 0x03FF);
 
     TraceOpRecord gradient = record;
@@ -524,7 +545,8 @@ static void test_op_with_scalars_past_the_slots_is_refused() {
 
     record.data_slots = 0b1;
     const LoadedTrace trace = load_one_op(record).expect("a data slot below the count loads");
-    const TraceRing::Entry& entry = *trace.entries.get(0).expect("the trace holds one op");
+    const OpRow op = first_op(trace);
+    const TraceRing::Entry& entry = op.at(::fixy::index<0>());
     CRUCIBLE_TEST_ASSERT(kTest, entry.num_scalar_args == 1);
     CRUCIBLE_TEST_ASSERT(kTest, entry.data_slots()
                                         .expect("the loader keeps a word of the inline slots")
@@ -764,7 +786,7 @@ static void test_schema_name_table_round_trip() {
     const LoadedTrace t =
         load_trace(kTestIo, kVigilForeground, path, kNoReservedNames).expect("a trace with names loads");
 
-    CRUCIBLE_TEST_ASSERT(kTest, t.num_ops == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, t.ops.size() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, t.num_metas == 0);
 
     CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0xAAAA111122223333ULL}), "aten::add"));
@@ -1048,7 +1070,7 @@ static void test_cut_files_at_the_section_boundaries_are_refused() {
     const LoadedTrace trace =
         load_trace(kTestIo, kVigilForeground, path, kNoReservedNames).expect("the written file loads");
     remove_image(kFileName);
-    CRUCIBLE_TEST_ASSERT(kTest, trace.num_ops == 2 && trace.num_metas == 4);
+    CRUCIBLE_TEST_ASSERT(kTest, trace.ops.size() == 2 && trace.num_metas == 4);
     CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0xAAAA111122223333ULL}), "aten::add"));
     CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0xBBBB444455556666ULL}), "aten::mul"));
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
@@ -1088,7 +1110,7 @@ static void test_the_writer_maxima_pass_the_check() {
     }
     const LoadedTrace trace =
         load_image(longest.view(), "crtrace-longest-name.bin").expect("a name of the longest length loads");
-    CRUCIBLE_TEST_ASSERT(kTest, trace.num_ops == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, trace.ops.size() == 0);
     // The load that registers the names puts the whole name in the table.
     // The old loader refused a name past 256 characters at the C door only.
     ::fixy::FixedText<SCHEMA_NAME_MAX> longest_name{};
@@ -1154,12 +1176,13 @@ static void test_meta_exact_count_loads() {
     // Op claims exactly 5 tensors and 5 metas exist — in bounds, loads.
     const LoadedTrace t = load_one_op_with_metas</*n_metas=*/5>(InputCount{3}, OutputCount{2})
                               .expect("an op whose metadata fits the count loads");
-    CRUCIBLE_TEST_ASSERT(kTest, t.num_ops == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, t.ops.size() == 1);
     CRUCIBLE_TEST_ASSERT(kTest, t.num_metas == 5);
-    CRUCIBLE_TEST_ASSERT(kTest, t.entries.get(0).expect("the trace holds one op")->num_inputs == 3);
-    CRUCIBLE_TEST_ASSERT(kTest, t.entries.get(0).expect("the trace holds one op")->num_outputs == 2);
-    CRUCIBLE_TEST_ASSERT(kTest, t.meta_starts.get(0).expect("the trace holds one op")->raw()
-                                    == 0);  // sole op starts at metas[0]
+    const OpRow op = first_op(t);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<0>()).num_inputs == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<0>()).num_outputs == 2);
+    // The one op starts at the first record of the metadata.
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<1>()).raw() == 0);
     ::fixy::check::pass(kTest, "  test_meta_exact_count_loads:    PASSED\n");
 }
 
@@ -1187,10 +1210,12 @@ static void test_op_that_the_ladder_refuses_is_refused() {
                                     && "one output past the bound");
     const LoadedTrace inputs = load_one_op_with_metas<kMaxOpInputs>(InputCount{kMaxOpInputs}, OutputCount{0})
                                    .expect("an op of the most inputs loads");
-    CRUCIBLE_TEST_ASSERT(kTest, inputs.entries.get(0).expect("the trace holds one op")->num_inputs == kMaxOpInputs);
+    const OpRow input_op = first_op(inputs);
+    CRUCIBLE_TEST_ASSERT(kTest, input_op.at(::fixy::index<0>()).num_inputs == kMaxOpInputs);
     const LoadedTrace outputs = load_one_op_with_metas<kMaxOpOutputs>(InputCount{0}, OutputCount{kMaxOpOutputs})
                                     .expect("an op of the most outputs loads");
-    CRUCIBLE_TEST_ASSERT(kTest, outputs.entries.get(0).expect("the trace holds one op")->num_outputs == kMaxOpOutputs);
+    const OpRow output_op = first_op(outputs);
+    CRUCIBLE_TEST_ASSERT(kTest, output_op.at(::fixy::index<0>()).num_outputs == kMaxOpOutputs);
     ::fixy::check::pass(kTest, "  test_op_the_ladder_refuses:     PASSED\n");
 }
 

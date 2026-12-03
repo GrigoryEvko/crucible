@@ -538,7 +538,7 @@ int run_bench(::fixy::os::Args const& arguments) {
             }
             const LoadedTrace trace =
                 std::move(loaded_trace).expect("the load holds a trace after the check of its error");
-            ::fixy::report(::fixy::Sink::Err, "[trace] {}: {} ops, {} metas\n", path_view, trace.num_ops,
+            ::fixy::report(::fixy::Sink::Err, "[trace] {}: {} ops, {} metas\n", path_view, trace.ops.size(),
                            trace.num_metas);
 
             crucible::test::OpenLog meta_log{};
@@ -551,7 +551,7 @@ int run_bench(::fixy::os::Args const& arguments) {
             // are the part of run time.
             constexpr size_t kFloorBytes = size_t{1} << 20;
             constexpr ::fixy::ArenaBlockSize kFloor{Bytes{kFloorBytes}};
-            const size_t op_bytes = static_cast<size_t>(trace.num_ops) * 256;
+            const size_t op_bytes = trace.ops.size() * 256;
             TraceScratch scratch{kFloor.plus(Bytes{op_bytes - ::fixy::min(op_bytes, kFloorBytes)})};
             // The bodies capture the metadata log by a const reference, and
             // not the BackgroundThread.
@@ -563,16 +563,18 @@ int run_bench(::fixy::os::Args const& arguments) {
                     FoldableNumericsHash const numerics = stopped.numerics();
                     const auto measure = [&meta_log, &log, &scratch, &trace, &test, path_view,
                                           numerics](BackgroundThread::TraceBuildState& state) noexcept {
-                        const auto name = bench::format_name("build_trace ({} ops, from {})", trace.num_ops, path_view);
+                        const auto name =
+                            bench::format_name("build_trace ({} ops, from {})", trace.ops.size(), path_view);
                         return bench::run(name, [&] {
                             const LoadedTrace& loaded = trace;
                             bench::refill_meta_log(meta_log, loaded);
                             scratch.arena.with_epoch([&state, &log, alloc = test.alloc, &loaded,
                                                       numerics](TraceScratch::Epoch& epoch) noexcept {
+                                ::fixy::ColumnsView const ops = loaded.ops.view();
                                 auto built = BackgroundThread::build_trace_from(
-                                    state, log, alloc, epoch, loaded.entries.view(), loaded.meta_starts.view(),
-                                    loaded.scope_hashes.view(), loaded.callsite_hashes.view(), loaded.depths.view(),
-                                    numerics);
+                                    state, log, alloc, epoch, ops.column(::fixy::index<0>()),
+                                    ops.column(::fixy::index<1>()), ops.column(::fixy::index<2>()),
+                                    ops.column(::fixy::index<3>()), ops.column(::fixy::index<4>()), numerics);
                                 bench::do_not_optimize(built);
                             });
                         });

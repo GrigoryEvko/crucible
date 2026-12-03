@@ -178,23 +178,24 @@ inline void run_trace_file(::fixy::View<std::byte const> bytes) noexcept {
     CRUCIBLE_FUZZ_CLAIM("trace_file", global_schema_table().count() <= SCHEMA_TABLE_CAP);
     claim_names_registered(image);
     CRUCIBLE_FUZZ_CLAIM("trace_file", trace.metas.size() == trace.num_metas);
-    CRUCIBLE_FUZZ_CLAIM("trace_file", trace.entries.size() == trace.num_ops);
-    CRUCIBLE_FUZZ_CLAIM("trace_file", trace.depths.size() == trace.num_ops);
     for (const TensorMeta& meta : trace.metas)
         claim_meta_in_range(as_harness("trace_file"), meta);
-    for (const auto [entry, meta_start] : trace.entries.view()
-                                              .walk()
-                                              .try_zip(trace.meta_starts.view().walk())
-                                              .expect("the arrays of a trace are parallel")) {
-        // The load admits only an entry that the trust ladder of the vessel
-        // admits.
-        CRUCIBLE_FUZZ_CLAIM("trace_file", entry_is_well_formed(*entry));
-        const std::uint32_t tensors = std::uint32_t{entry->num_inputs} + std::uint32_t{entry->num_outputs};
-        if (tensors == 0) continue;
-        const MetaIndex start = *meta_start;
-        CRUCIBLE_FUZZ_CLAIM("trace_file", start.is_valid());
-        CRUCIBLE_FUZZ_CLAIM("trace_file", std::uint64_t{start.raw()} + tensors <= trace.num_metas);
-    }
+    // The columns of the ops have one count, so one row reads each column.
+    const std::size_t op_count = ::fixy::with_rows(trace.ops.view(), [num_metas = trace.num_metas](auto rows) noexcept {
+        for (const auto row : rows.rows()) {
+            const TraceRing::Entry& entry = rows.at(::fixy::index<0>(), row);
+            // The load admits only an entry that the trust ladder of the
+            // vessel admits.
+            CRUCIBLE_FUZZ_CLAIM("trace_file", entry_is_well_formed(entry));
+            const std::uint32_t tensors = std::uint32_t{entry.num_inputs} + std::uint32_t{entry.num_outputs};
+            if (tensors == 0) continue;
+            const MetaIndex start = rows.at(::fixy::index<1>(), row);
+            CRUCIBLE_FUZZ_CLAIM("trace_file", start.is_valid());
+            CRUCIBLE_FUZZ_CLAIM("trace_file", std::uint64_t{start.raw()} + tensors <= num_metas);
+        }
+        return rows.size();
+    });
+    CRUCIBLE_FUZZ_CLAIM("trace_file", op_count == trace.ops.size());
 }
 
 }  // namespace crucible::fuzz::boundary

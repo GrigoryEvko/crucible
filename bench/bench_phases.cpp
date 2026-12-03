@@ -84,8 +84,22 @@ using Bytes = ::fixy::Quantity<::fixy::unit::Byte, size_t>;
 [[nodiscard]] ::fixy::ArenaBlockSize compute_trace_block(const LoadedTrace& trace) noexcept {
     constexpr size_t kFloorBytes = size_t{1} << 20;
     constexpr ::fixy::ArenaBlockSize kFloor{Bytes{kFloorBytes}};
-    const size_t op_bytes = static_cast<size_t>(trace.num_ops) * 256;
+    const size_t op_bytes = trace.ops.size() * 256;
     return kFloor.plus(Bytes{op_bytes - ::fixy::min(op_bytes, kFloorBytes)});
+}
+
+// The View of column I of the ops of a loaded trace: the entries, the
+// metadata starts, the scope hashes, the callsite hashes or the depths.
+template <std::size_t I>
+[[nodiscard]] auto op_column(const LoadedTrace& trace CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return trace.ops.view().column(::fixy::index<I>());
+}
+template <std::size_t I>
+void op_column(const LoadedTrace&&) = delete("the View borrows the trace, and a temporary ends with the expression");
+
+// The count of the ops of a loaded trace, which the load bounds by MAX_OPS.
+[[nodiscard]] uint32_t op_count(const LoadedTrace& trace) noexcept {
+    return ::fixy::narrow<uint32_t>(trace.ops.size()).expect("a loaded trace holds at most MAX_OPS ops");
 }
 
 struct PhaseTiming {
@@ -279,9 +293,8 @@ BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState& s
                                             MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
                                             const LoadedTrace& trace CRUCIBLE_LIFETIMEBOUND,
                                             FoldableNumericsHash numerics, TraceScratch::Epoch& scratch) {
-    return BackgroundThread::build_trace_from(state, meta_log, A, scratch, trace.entries.view(),
-                                              trace.meta_starts.view(), trace.scope_hashes.view(),
-                                              trace.callsite_hashes.view(), trace.depths.view(), numerics);
+    return BackgroundThread::build_trace_from(state, meta_log, A, scratch, op_column<0>(trace), op_column<1>(trace),
+                                              op_column<2>(trace), op_column<3>(trace), op_column<4>(trace), numerics);
 }
 BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLog&&, const LoadedTrace&,
                                             FoldableNumericsHash,
@@ -301,7 +314,7 @@ bench::Report run_fullpipeline(BackgroundThread::TraceBuildState& state, crucibl
     TraceScratch scratch{compute_trace_block(trace)};
     MetaLog const& log = *meta_log.view();
 
-    bench::Run r{bench::format_name("build_trace (full pipeline, {} ops)", trace.num_ops)};
+    bench::Run r{bench::format_name("build_trace (full pipeline, {} ops)", trace.ops.size())};
     if (const int c = bench::env_core(); c >= 0) (void)r.core(c);
     return r.samples(500).warmup(10).batch(1).measure([&] {
         bench::refill_meta_log(meta_log, trace);
@@ -322,7 +335,7 @@ bench::Report run_fullpipeline(BackgroundThread::TraceBuildState& state, crucibl
 void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundThread::PlanTarget target,
                            crucible::test::OpenLog& meta_log, const LoadedTrace& trace, FoldableNumericsHash numerics,
                            uint32_t iters) {
-    bench::print("\n=== Top-level phase breakdown ({} ops, {} iters) ===\n", trace.num_ops, iters);
+    bench::print("\n=== Top-level phase breakdown ({} ops, {} iters) ===\n", trace.ops.size(), iters);
 
     const ::fixy::ArenaBlockSize arena_block = compute_trace_block(trace);
     const double nspc = bench::Timer::ns_per_cycle();
@@ -444,9 +457,9 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
 
 void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::test::OpenLog& meta_log,
                            const LoadedTrace& trace, FoldableNumericsHash numerics, uint32_t iters) {
-    bench::print("\n=== Phase 2 sub-part breakdown ({} ops, {} iters) ===\n", trace.num_ops, iters);
+    bench::print("\n=== Phase 2 sub-part breakdown ({} ops, {} iters) ===\n", trace.ops.size(), iters);
 
-    const uint32_t count = trace.num_ops;
+    const uint32_t count = op_count(trace);
     const double nspc = bench::Timer::ns_per_cycle();
     // The phases that copy the loop of build_trace take their buffers from
     // the heap, as build_trace does.  build_trace takes its graph from
@@ -455,7 +468,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
     MetaLog const& log = *meta_log.view();
 
     uint32_t trace_total_inputs = 0, trace_total_outputs = 0;
-    for (const TraceRing::Entry& entry : trace.entries) {
+    for (const TraceRing::Entry& entry : op_column<0>(trace)) {
         trace_total_inputs += entry.num_inputs;
         trace_total_outputs += entry.num_outputs;
     }
@@ -479,9 +492,9 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         uint32_t total_inputs = 0, total_outputs = 0, total_scalars = 0;
         // The reads of the scan of build_trace_from: one branded index of an
         // op reads each array.
-        const uint32_t scanned = ::fixy::mint_branded_scope(trace.entries.view(), [&](auto trace_data) noexcept {
+        const uint32_t scanned = ::fixy::mint_branded_scope(op_column<0>(trace), [&](auto trace_data) noexcept {
             const auto meta_data =
-                trace_data.parallel(trace.meta_starts.view()).expect("the arrays of a trace are parallel");
+                trace_data.parallel(op_column<1>(trace)).expect("the arrays of a trace are parallel");
             uint32_t ops = 0;
             for (const auto index : trace_data.indices()) {
                 const MetaIndex ms = meta_data.at(index);
@@ -514,7 +527,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
     double ns_p1 = 0;
     for (uint32_t iter = 0; iter < iters; iter++) {
         uint32_t total_inputs = 0, total_outputs = 0, total_scalars = 0;
-        for (const TraceRing::Entry& entry : trace.entries) {
+        for (const TraceRing::Entry& entry : op_column<0>(trace)) {
             total_inputs += entry.num_inputs;
             total_outputs += entry.num_outputs;
             total_scalars += ::fixy::min(uint32_t{entry.num_scalar_args}, kScalarSlots);
@@ -581,9 +594,9 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         bench::refill_meta_log(meta_log, trace);
         uint64_t max_meta_end = 0;
         MetaIndex first_meta = MetaIndex::none();
-        for (const auto [entry, meta_start] : trace.entries.view()
+        for (const auto [entry, meta_start] : op_column<0>(trace)
                                                   .walk()
-                                                  .try_zip(trace.meta_starts.view().walk())
+                                                  .try_zip(op_column<1>(trace).walk())
                                                   .expect("the arrays of a trace are parallel")) {
             const MetaIndex ms = *meta_start;
             if (ms.is_valid()) {
@@ -621,9 +634,9 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         uint64_t max_meta_end = 0;
         MetaIndex first_meta = MetaIndex::none();
         uint32_t total_inputs = 0, total_outputs = 0, total_scalars = 0;
-        for (const auto [entry, meta_start] : trace.entries.view()
+        for (const auto [entry, meta_start] : op_column<0>(trace)
                                                   .walk()
-                                                  .try_zip(trace.meta_starts.view().walk())
+                                                  .try_zip(op_column<1>(trace).walk())
                                                   .expect("the arrays of a trace are parallel")) {
             const MetaIndex ms = *meta_start;
             const TraceRing::Entry& re = *entry;
@@ -652,10 +665,10 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         crucible::test::OpenLog const& log_read = meta_log;
         const OpCounts counts{
             .metas = total_metas, .scalars = total_scalars, .inputs = total_inputs, .outputs = total_outputs};
-        const ::fixy::View<const MetaIndex> meta_starts = trace.meta_starts.view();
-        const ::fixy::View<const ScopeHash> scope_hashes = trace.scope_hashes.view();
-        const ::fixy::View<const CallsiteHash> callsite_hashes = trace.callsite_hashes.view();
-        const ::fixy::View<const OpDepth> depths = trace.depths.view();
+        const ::fixy::View<const MetaIndex> meta_starts = op_column<1>(trace);
+        const ::fixy::View<const ScopeHash> scope_hashes = op_column<2>(trace);
+        const ::fixy::View<const CallsiteHash> callsite_hashes = op_column<3>(trace);
+        const ::fixy::View<const OpDepth> depths = op_column<4>(trace);
         uint64_t t0 = 0;
         uint64_t t1 = 0;
 
@@ -665,8 +678,8 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         // run in the frame of the Box of the arena, which holds the runs.
         region_arena = ::fixy::with_mut(std::move(region_arena), [&](::fixy::BumpArena<DagArena>& arena) noexcept {
             const CopiedOps copied = ::fixy::mint_branded_scope(
-                trace.entries.view(), [&arena, &log_read, first_meta, counts, &t0, meta_starts, scope_hashes,
-                                       callsite_hashes, depths](auto trace_data) noexcept {
+                op_column<0>(trace), [&arena, &log_read, first_meta, counts, &t0, meta_starts, scope_hashes,
+                                      callsite_hashes, depths](auto trace_data) noexcept {
                     return copy_ops_(arena, log_read, first_meta, counts, t0, trace_data,
                                      trace_data.parallel(meta_starts).expect("the arrays of a trace are parallel"),
                                      trace_data.parallel(scope_hashes).expect("the arrays of a trace are parallel"),
@@ -678,7 +691,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
             t1 = bench::rdtsc_end();
             bench::do_not_optimize(ops);
             bench::do_not_optimize(copied.copied);
-            check_ops_without_metas(ops, trace.meta_starts.view());
+            check_ops_without_metas(ops, op_column<1>(trace));
         });
         ns_p2a += static_cast<double>(t1 - t0) * nspc;
     }
@@ -958,7 +971,7 @@ int run_bench(::fixy::os::Args const& arguments) {
         return 1;
     }
     const LoadedTrace trace = std::move(loaded).expect("the load holds a trace after the check of its error");
-    bench::print("Loaded {}: {} ops, {} metas\n", trace_path, trace.num_ops, trace.num_metas);
+    bench::print("Loaded {}: {} ops, {} metas\n", trace_path, trace.ops.size(), trace.num_metas);
 
     // An iteration count that is no decimal number gives zero iterations, as
     // atoi gives.
