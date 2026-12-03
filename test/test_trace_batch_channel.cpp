@@ -1,20 +1,19 @@
-// A batch of five keyed holders moves in a Box through a parked Box channel,
+// A batch of columns of one count moves in a Box through a parked Box channel,
 // from the stage that fills it to the stage that reads it.
 //
 // The batch has the form of the trace batch of the drain stage of the
-// background pipeline (crucible/BackgroundThread.h): a count and five arrays
-// of the element types of the trace ring, each in a holder Keyed with a brand
-// of its own.  The first stage builds each batch in place with mint_box, opens
-// the five holders in one nest of frames, and pushes the Box.  The second
-// stage receives the Box, and reads the count and each array through the read
-// frame of the Box.  The channel holds 2 batches and each wait parks at once,
-// so each stage parks many times.
+// background pipeline (crucible/BackgroundThread.h): one FixedColumns of the
+// element types of the trace ring.  The first stage builds each batch in place
+// with mint_box, fills the free tail of each column through the fill door, and
+// pushes the Box.  The second stage receives the Box, and reads each row in one
+// read frame of the Box and one scope of the rows.  The channel holds 2
+// batches and each wait parks at once, so each stage parks many times.
 //
-// The test holds four facts for a class of five holders.  mint_box builds the
-// class in place, because a holder does not move.  The gates of the channel
-// and of a stage admit the class.  A body of a frame of one holder opens the
-// next holder, and no body reaches the batch.  The reader gets each value that
-// the writer wrote, in the order of the batches.
+// The test holds four facts for the columns.  mint_box builds them in place,
+// because the columns do not move.  The gates of the channel, of a stage and
+// of the payload row admit them.  The fill door takes back the filled prefix,
+// and its count is the count of the rows.  The reader gets each value that the
+// writer wrote, in the order of the batches, and no row past the count.
 
 #include <crucible/TraceRing.h>
 #include <crucible/Types.h>
@@ -55,36 +54,22 @@ struct BatchTag {};
 
 struct Go {};
 
-// The count of the elements of each array, which is the count of the batch of
-// the drain stage.
+// The count of the rows that a batch holds at most, which is the count of the
+// batch of the drain stage.
 inline constexpr std::size_t kBatchSlots = 4096;
-using BatchSlot = ::fixy::Index<kBatchSlots>;
 
 // The count of the batches of one run.
 inline constexpr std::uint64_t kBatches = 12;
 
-// The brands of the five holders, one for each holder, so a body of a frame of
-// one holder can open the next one.
-struct EntriesBrand final {};
-struct MetasBrand final {};
-struct ScopesBrand final {};
-struct CallsitesBrand final {};
-struct DepthsBrand final {};
-
-struct HolderBatch {
-    std::uint32_t count = 0;
-    ::fixy::Keyed<::fixy::FixedArray<TraceRing::Entry, kBatchSlots>, EntriesBrand> entries{};
-    ::fixy::Keyed<::fixy::FixedArray<MetaIndex, kBatchSlots>, MetasBrand> meta_starts{};
-    ::fixy::Keyed<::fixy::FixedArray<ScopeHash, kBatchSlots>, ScopesBrand> scope_hashes{};
-    ::fixy::Keyed<::fixy::FixedArray<CallsiteHash, kBatchSlots>, CallsitesBrand> callsite_hashes{};
-    ::fixy::Keyed<::fixy::FixedArray<OpDepth, kBatchSlots>, DepthsBrand> depths{};
+struct ColumnBatch {
+    ::fixy::FixedColumns<kBatchSlots, TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth> ops{};
 };
 
-using BatchBox = ::fixy::Box<HolderBatch>;
+using BatchBox = ::fixy::Box<ColumnBatch>;
 
-// A holder does not copy and does not move, so the batch has neither, and only
+// The columns do not copy and do not move, so the batch has neither, and only
 // a build in place makes one.  The batch carries no effect row.
-static_assert(!std::is_copy_constructible_v<HolderBatch> && !std::is_move_constructible_v<HolderBatch>);
+static_assert(!std::is_copy_constructible_v<ColumnBatch> && !std::is_move_constructible_v<ColumnBatch>);
 static_assert(std::is_same_v<cc::payload_row_t<BatchBox>, eff::Row<>>);
 
 // The count of the ops of the batch with the label: an even label gives a
@@ -104,64 +89,55 @@ static_assert(std::is_same_v<cc::payload_row_t<BatchBox>, eff::Row<>>);
     return OpDepth{static_cast<std::uint16_t>((label + position) % 7)};
 }
 
-// Writes each element of the five arrays in one nest of five frames, and gives
-// the count of the ops of the batch.  Each body names the holders that it
-// opens next and the runs of the frames around it.  No body captures the
-// batch, because the batch holds the holder of the frame around the body.
-[[nodiscard]] std::uint32_t write_batch(HolderBatch& batch, std::uint64_t label) noexcept {
-    return batch.entries.with_mut([label, &metas = batch.meta_starts, &scopes = batch.scope_hashes,
-                                   &calls = batch.callsite_hashes, &depths = batch.depths](auto entries) noexcept {
-        return metas.with_mut([label, &scopes, &calls, &depths, &entries](auto meta_starts) noexcept {
-            return scopes.with_mut([label, &calls, &depths, &entries, &meta_starts](auto scope_hashes) noexcept {
-                return calls.with_mut(
-                    [label, &depths, &entries, &meta_starts, &scope_hashes](auto callsite_hashes) noexcept {
-                        return depths.with_mut(
-                            [label, &entries, &meta_starts, &scope_hashes, &callsite_hashes](auto depth_run) noexcept {
-                                std::uint64_t position = 0;
-                                for (TraceRing::Entry& entry : entries) {
-                                    entry.schema_hash = SchemaHash{word_of(label, position, 0)};
-                                    entry.num_inputs = static_cast<std::uint16_t>(position);
-                                    ++position;
-                                }
-                                position = 0;
-                                for (MetaIndex& meta : meta_starts) {
-                                    meta = MetaIndex{word_of(label, position, 1)};
-                                    ++position;
-                                }
-                                position = 0;
-                                for (ScopeHash& scope : scope_hashes) {
-                                    scope = ScopeHash{word_of(label, position, 2)};
-                                    ++position;
-                                }
-                                position = 0;
-                                for (CallsiteHash& callsite : callsite_hashes) {
-                                    callsite = CallsiteHash{word_of(label, position, 3)};
-                                    ++position;
-                                }
-                                position = 0;
-                                for (OpDepth& depth : depth_run) {
-                                    depth = depth_of(label, position);
-                                    ++position;
-                                }
-                                return count_of(label);
-                            });
-                    });
-            });
+// Writes each element of the free tail of each column through the fill door,
+// gives back the prefix of the count of the ops of the batch, and gives that
+// count.  The body names the label alone, because the batch holds the key of
+// the columns.
+[[nodiscard]] std::size_t write_batch(ColumnBatch& batch, std::uint64_t label) noexcept {
+    return batch.ops.fill_tail(
+        [label](auto entries, auto meta_starts, auto scope_hashes, auto callsite_hashes, auto depth_run) noexcept {
+            std::uint64_t position = 0;
+            for (TraceRing::Entry& entry : entries) {
+                entry.schema_hash = SchemaHash{word_of(label, position, 0)};
+                entry.num_inputs = static_cast<std::uint16_t>(position);
+                ++position;
+            }
+            position = 0;
+            for (MetaIndex& meta : meta_starts) {
+                meta = MetaIndex{word_of(label, position, 1)};
+                ++position;
+            }
+            position = 0;
+            for (ScopeHash& scope : scope_hashes) {
+                scope = ScopeHash{word_of(label, position, 2)};
+                ++position;
+            }
+            position = 0;
+            for (CallsiteHash& callsite : callsite_hashes) {
+                callsite = CallsiteHash{word_of(label, position, 3)};
+                ++position;
+            }
+            position = 0;
+            for (OpDepth& depth : depth_run) {
+                depth = depth_of(label, position);
+                ++position;
+            }
+            return ::fixy::take_prefix_up_to(std::move(entries), count_of(label));
         });
-    });
 }
 
-// True when the five elements of the slot hold the values of the batch with
+// True when the five elements of the row hold the values of the batch with
 // the label.
-[[nodiscard]] bool is_written_slot(HolderBatch const& ops, std::uint64_t label, BatchSlot slot) noexcept {
-    std::uint64_t const position = slot.raw();
-    TraceRing::Entry const entry = ops.entries.read(slot);
+template <class Rows, class Row>
+[[nodiscard]] bool is_written_row(Rows const& rows, std::uint64_t label, Row row) noexcept {
+    std::uint64_t const position = row.raw();
+    TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
     return entry.schema_hash == SchemaHash{word_of(label, position, 0)}
         && entry.num_inputs == static_cast<std::uint16_t>(position)
-        && ops.meta_starts.read(slot) == MetaIndex{word_of(label, position, 1)}
-        && ops.scope_hashes.read(slot) == ScopeHash{word_of(label, position, 2)}
-        && ops.callsite_hashes.read(slot) == CallsiteHash{word_of(label, position, 3)}
-        && ops.depths.read(slot) == depth_of(label, position);
+        && rows.at(::fixy::index<1>(), row) == MetaIndex{word_of(label, position, 1)}
+        && rows.at(::fixy::index<2>(), row) == ScopeHash{word_of(label, position, 2)}
+        && rows.at(::fixy::index<3>(), row) == CallsiteHash{word_of(label, position, 3)}
+        && rows.at(::fixy::index<4>(), row) == depth_of(label, position);
 }
 
 // What the last stage found: the count of the batches, the count of the ops
@@ -194,10 +170,8 @@ void fill_batches(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) noexce
     CRUCIBLE_FATAL_INVARIANT(in.template receive_waiting<ParkAtOnce>(ctx).is_ok());
     for (std::uint64_t label = 0; label < kBatches; ++label) {
         auto [count, filled] =
-            ::fixy::with_mut(::fixy::mint_box<HolderBatch>(ctx.cap().alloc), [label](HolderBatch& into) noexcept {
-                into.count = write_batch(into, label);
-                return into.count;
-            });
+            ::fixy::with_mut(::fixy::mint_box<ColumnBatch>(ctx.cap().alloc),
+                             [label](ColumnBatch& into) noexcept { return write_batch(into, label); });
         CRUCIBLE_FATAL_INVARIANT(count == count_of(label));
         out.template push_waiting<ParkAtOnce>(ctx, std::move(filled))
             .match([](::fixy::Unit) noexcept {},
@@ -209,9 +183,10 @@ void fill_batches(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) noexce
     std::move(in).close(ctx);
 }
 
-// Receives each Box, and reads the count and each slot below it through the
-// read frame of the Box.  A body of that frame captures the label and the
-// slot, and no borrow of the batch leaves it.
+// Receives each Box, and reads each row in one read frame of the Box and one
+// scope of the rows of its columns.  The summary comes to the two bodies as
+// an argument, the bodies capture the label alone, and no borrow of the batch
+// leaves them.
 template <class Input, class Sink>
 void read_batches(Input&& in, Sink&& out, ::fixy::BgLoadCtx const& ctx) noexcept {
     Summary summary{};
@@ -220,16 +195,19 @@ void read_batches(Input&& in, Sink&& out, ::fixy::BgLoadCtx const& ctx) noexcept
         if (received.is_err()) break;
         BatchBox const batch = std::move(received).expect("the test above found a batch");
         std::uint64_t const label = summary.batches;
-        std::uint32_t const count =
-            ::foundation::core::with_view(batch, [](HolderBatch const& ops) noexcept { return ops.count; });
+        const auto read_rows = [label](auto rows, Summary& found) noexcept {
+            for (auto const row : rows.rows()) {
+                found.is_exact = found.is_exact && is_written_row(rows, label, row);
+            }
+            return rows.size();
+        };
+        std::size_t const count = ::foundation::core::with_view(
+            batch,
+            [&read_rows](ColumnBatch const& ops, Summary& found) noexcept {
+                return ::fixy::with_rows(ops.ops.view(), read_rows, found);
+            },
+            summary);
         summary.is_exact = summary.is_exact && count == count_of(label);
-        for (std::uint32_t position = 0; position < count && position < kBatchSlots; ++position) {
-            BatchSlot const slot = BatchSlot::check(position).expect("the test of the loop bounds the slot");
-            summary.is_exact = summary.is_exact
-                            && ::foundation::core::with_view(batch, [label, slot](HolderBatch const& ops) noexcept {
-                                   return is_written_slot(ops, label, slot);
-                               });
-        }
         ++summary.batches;
         summary.ops += count;
     }
@@ -243,7 +221,7 @@ void run_batch_pipeline(::fixy::BgLoadCtx const& ctx, ::fixy::Atomic<std::uint64
     auto start_root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, StartTag>>();
     auto batch_root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, BatchTag>>();
     using Start = cc::ParkedChannel<cc::channel_t<Go, 1, decltype(start_root)>>;
-    using Batches = cc::ParkedChannel<cc::box_channel_t<HolderBatch, 2, decltype(batch_root)>>;
+    using Batches = cc::ParkedChannel<cc::box_channel_t<ColumnBatch, 2, decltype(batch_root)>>;
     static_assert(Batches::moves_its_items);
 
     Start start{};

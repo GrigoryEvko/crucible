@@ -268,29 +268,18 @@ struct JobDoneChannel {
 
 namespace {
 
-// Pops at most BATCH_SIZE entries of the ring into the five arrays of a
-// batch, through the consumer end of the ring, and gives the count.  Each
-// array lends its run in place through the frame door of its holder, so the
-// pop writes the arrays with no copy.  Each body names the ring, the holders
-// that it opens next and the runs of the frames around it.  No body captures
-// the batch, because the batch holds the holder of the frame around the body.
-[[nodiscard]] uint32_t pop_trace_batch(TraceRing::Consumer& ring, BackgroundThread::BgTraceBatch& batch) noexcept {
-    return batch.entries.with_mut([&ring, &metas = batch.meta_starts, &scopes = batch.scope_hashes,
-                                   &calls = batch.callsite_hashes, &depths = batch.depths](auto entries) noexcept {
-        return metas.with_mut([&ring, &scopes, &calls, &depths, &entries](auto meta_starts) noexcept {
-            return scopes.with_mut([&ring, &calls, &depths, &entries, &meta_starts](auto scope_hashes) noexcept {
-                return calls.with_mut(
-                    [&ring, &depths, &entries, &meta_starts, &scope_hashes](auto callsite_hashes) noexcept {
-                        return depths.with_mut(
-                            [&ring, &entries, &meta_starts, &scope_hashes, &callsite_hashes](auto depth_run) noexcept {
-                                return TraceRing::try_pop_batch(ring, std::move(entries), std::move(meta_starts),
-                                                                std::move(scope_hashes), std::move(callsite_hashes),
-                                                                std::move(depth_run));
-                            });
-                    });
-            });
+// Pops the entries of the ring into the free rows of the columns of a batch,
+// through the consumer end of the ring, and gives the count of the popped
+// rows.  The fill door of the columns lends the free tail of each column in
+// place, so the pop writes the columns with no copy, and the pop gives back
+// the filled prefix of the tail of the entries.  The body names the ring and
+// not the batch, because the batch holds the key of the columns.
+[[nodiscard]] std::size_t pop_trace_batch(TraceRing::Consumer& ring, BackgroundThread::BgTraceBatch& batch) noexcept {
+    return batch.ops.fill_tail(
+        [&ring](auto entries, auto meta_starts, auto scope_hashes, auto callsite_hashes, auto depths) noexcept {
+            return TraceRing::try_pop_batch(ring, std::move(entries), std::move(meta_starts), std::move(scope_hashes),
+                                            std::move(callsite_hashes), std::move(depths));
         });
-    });
 }
 
 // Pushes the Box into the channel of the producer.  While the channel is full,
@@ -625,19 +614,19 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
 // after it carries them.  Each applied restart reads the op of the newest
 // restart request after it reads the point, so it reads the op of that point
 // or of a newer request (request_restart).
-void BackgroundThread::apply_due_reset_(DetectState& detect) noexcept {
-    const StreamPoint requested = requested_reset_.get();
-    if (requested == applied_reset_.peek_relaxed()) return;
+void BackgroundThread::ResetCells::apply_due(DetectState& detect) noexcept {
+    const StreamPoint requested = requested_.get();
+    if (requested == applied_.peek_relaxed()) return;
     CRUCIBLE_FATAL_INVARIANT(requested.ops_before() >= detect.stream_ops);
     if (requested.ops_before() != detect.stream_ops) return;
     if (requested.restarts_detector()) {
-        detect.detector.restart_after_divergence(requested_divergent_op_.load_acquire());
+        detect.detector.restart_after_divergence(divergent_op_.load_acquire());
         detect.pending_ops.clear();
     }
-    // The cell holds the hash of a FoldableNumericsHash (requested_numerics_),
-    // so the checked mint holds.  It runs one time for each applied reset.
-    detect.stream_numerics = ::fixy::mint_refined<foldable_hash>(requested_numerics_.load_acquire());
-    applied_reset_.advance(requested);
+    // The cell holds the hash of a FoldableNumericsHash (numerics_), so the
+    // checked mint holds.  It runs one time for each applied reset.
+    detect.stream_numerics = ::fixy::mint_refined<foldable_hash>(numerics_.load_acquire());
+    applied_.advance(requested);
 }
 
 // The floor is the position of a held op or the cursor of the detect stage,
@@ -943,12 +932,9 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, ::fi
             return detail::bg_pipeline::pop_trace_batch(ring, into);
         });
     };
-    // The body of the frame of the batch: it fills the batch from the ring,
-    // and gives the count of the ops.
-    auto const fill = [&pop](BgTraceBatch& into) noexcept {
-        into.count = pop(into);
-        return into.count;
-    };
+    // The body of the frame of the batch: it fills the free rows of the batch
+    // from the ring, and gives the count of the rows that it filled.
+    auto const fill = [&pop](BgTraceBatch& into) noexcept { return pop(into); };
 
     while (true) {
         if (owner.stop_requested.peek()) break;
@@ -988,46 +974,54 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
     // the body captures no linear end.  The receive waits for a batch or for
     // the end of the stream, and it wakes the drain stage when that stage
     // waits for room.  The channel gives the batch in a Box, which ends with
-    // the call.  The stage reads the count and then each op in a read frame
-    // of the Box.  A body of such a frame captures only the slot, so it
-    // stores no borrow of the batch in the owner.
+    // the call.  The stage reads each row of the batch in one read frame of
+    // the Box and one scope of the rows of its columns.  The columns hold one
+    // count, so a row of the scope reads each column with no check.  The
+    // cells of the reset protocol, the count of the iterations, the state of
+    // the stage and the sink come to the two bodies as arguments.  So no body
+    // captures a writer, and no body stores a borrow of the batch.  The owner
+    // is no argument: it holds erased callables, which no gate of a frame
+    // reads through.
     const auto detect_next = [&owner, &stage, &detect, &ctx, alloc](Input& input, Output& sink) noexcept {
         // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
         CRUCIBLE_LET_ELSE(batch, input.template receive_waiting<detail::bg_pipeline::StagePolicy>(ctx), StageStep::End);
-        // The drain stage fills at most BATCH_SIZE ops.  The one test of the
-        // count proves the slot of each op, so the loop checks no slot.
-        const uint32_t op_count =
-            ::foundation::core::with_view(batch, [](BgTraceBatch const& ops) noexcept { return ops.count; });
-        if (op_count > BATCH_SIZE) [[unlikely]] {
-            ::fixy::fatal("a trace batch holds {} ops, more than BATCH_SIZE", op_count);
-        }
-        for (uint32_t i = 0; i < op_count; ++i) {
-            const BatchSlot slot = BatchSlot::check(i).expect("the test of the count bounds each slot");
-            const auto [entry, meta_start, scope_hash, callsite_hash, depth] =
-                ::foundation::core::with_view(batch, [slot](BgTraceBatch const& ops) noexcept {
-                    return ::fixy::Record<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>{
-                        ops.entries.read(slot), ops.meta_starts.read(slot), ops.scope_hashes.read(slot),
-                        ops.callsite_hashes.read(slot), ops.depths.read(slot)};
-                });
-            owner.apply_due_reset_(detect);
-            ++detect.stream_ops;
+        const auto detect_rows = [&stage, &ctx, alloc](auto rows, ResetCells& reset,
+                                                       ::fixy::AtomicMonotonic<uint32_t>& iterations,
+                                                       DetectState& state, Output& output) noexcept {
+            for (const auto row : rows.rows()) {
+                TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
+                MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
+                reset.apply_due(state);
+                ++state.stream_ops;
 
-            detect.pending_ops.push(
-                alloc, entry,
-                HeldRecordPositions{.meta_start = meta_start,
-                                    .record_start = detect.take_record_start(stage, entry, meta_start)},
-                scope_hash, callsite_hash, depth);
+                state.pending_ops.push(
+                    alloc, entry,
+                    HeldRecordPositions{.meta_start = meta_start,
+                                        .record_start = state.take_record_start(stage, entry, meta_start)},
+                    rows.at(::fixy::index<2>(), row), rows.at(::fixy::index<3>(), row),
+                    rows.at(::fixy::index<4>(), row));
 
-            if (detect.detector.check(alloc, entry.schema_hash, entry.shape_hash)) {
-                (void)owner.iterations_completed.bump();
-                detail::bg_pipeline::push_some(
-                    ctx, sink, detect.prepare_iteration_build_work(stage, alloc, owner.applied_reset_.peek_relaxed()));
+                if (state.detector.check(alloc, entry.schema_hash, entry.shape_hash)) {
+                    (void)iterations.bump();
+                    detail::bg_pipeline::push_some(
+                        ctx, output, state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage()));
+                }
+                state.drop_unclaimable_ops(stage);
             }
-            detect.drop_unclaimable_ops(stage);
-        }
+            // The columns hold at most BATCH_SIZE rows, so the count fits 32
+            // bits.
+            return static_cast<uint32_t>(rows.size());
+        };
+        const uint32_t op_count = ::foundation::core::with_view(
+            batch,
+            [&detect_rows](BgTraceBatch const& ops, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
+                           DetectState& state, Output& output) noexcept {
+                return ::fixy::with_rows(ops.ops, detect_rows, reset, iterations, state, output);
+            },
+            owner.reset_, owner.iterations_completed, detect, sink);
         // A reset at the end of the batch applies now, so the detector holds
         // no ops of the trace that diverged while it waits for the next op.
-        owner.apply_due_reset_(detect);
+        owner.reset_.apply_due(detect);
 
         // The snapshot goes out before the commit marker, so a flush that
         // reads the marker reads this snapshot or a later one.
@@ -1208,7 +1202,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
 void BackgroundThread::set_numerics_(FoldableNumericsHash numerics) noexcept {
     numerics_ = numerics;
     detect_state_(DetectStage{}).stream_numerics = numerics;
-    requested_numerics_.store_release(numerics.value());
+    reset_.set_numerics(numerics);
 }
 
 // No destructor body runs before the members end, so thread_, the last

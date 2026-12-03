@@ -1479,8 +1479,7 @@ public:
     // request or of a newer one.  A newer request replaces this one, as its
     // point does, and the detect stage applies the newer point after it.
     void request_restart(uint64_t ops_before, SchemaHash divergent_schema, ShapeHash divergent_shape) const noexcept {
-        requested_divergent_op_.store_release(IterationDetector::OpKey::of(divergent_schema, divergent_shape));
-        (void)requested_reset_.try_advance(StreamPoint::restart_at(ops_before));
+        reset_.request_restart(ops_before, divergent_schema, divergent_shape);
     }
 
     // A mark that replaced an unapplied restart would lose the restart, so
@@ -1489,12 +1488,7 @@ public:
     // stage applies after this read only makes the second restart one that a
     // mark would have done.  A mark writes no key, so such a restart reads
     // the key of the restart that it replaces.
-    void request_mark(uint64_t ops_before) const noexcept {
-        const StreamPoint last = requested_reset_.get();
-        const bool has_unapplied_restart = last.restarts_detector() && applied_reset_.get() != last;
-        (void)requested_reset_.try_advance(has_unapplied_restart ? StreamPoint::restart_at(ops_before)
-                                                                 : StreamPoint::mark_at(ops_before));
-    }
+    void request_mark(uint64_t ops_before) const noexcept { reset_.request_mark(ops_before); }
 
     // A change of the numerics of the run at a point, such as a change of
     // the eager word of the front end.  The op stream does not change with
@@ -1510,46 +1504,87 @@ public:
     // before this one, so each region cut between the two points is stale,
     // and no region gives out an old point with a newer hash.
     void request_numerics(uint64_t ops_before, FoldableNumericsHash numerics) const noexcept {
-        requested_numerics_.store_release(numerics.value());
-        request_mark(ops_before);
+        reset_.request_numerics(ops_before, numerics);
     }
 
-    [[nodiscard]] StreamPoint requested_reset() const noexcept { return requested_reset_.get(); }
+    [[nodiscard]] StreamPoint requested_reset() const noexcept { return reset_.requested(); }
 
     // The op of the last restart request.
-    [[nodiscard]] IterationDetector::OpKey requested_divergent_op() const noexcept {
-        return requested_divergent_op_.load_acquire();
-    }
+    [[nodiscard]] IterationDetector::OpKey requested_divergent_op() const noexcept { return reset_.divergent_op(); }
 
     // The point of the last reset that the detect stage applied.
-    [[nodiscard]] StreamPoint applied_reset() const noexcept { return applied_reset_.get(); }
+    [[nodiscard]] StreamPoint applied_reset() const noexcept { return reset_.applied(); }
 
 private:
-    // The two cells of the requests are mutable, because the const requests
-    // write them, and two threads can write each one.
-    mutable ::fixy::AtomicMonotonic<StreamPoint> requested_reset_ =
-        ::fixy::mint_atomic_monotonic<StreamPoint>(StreamPoint{});
-    // The numerics of the last request_numerics, or of set_numerics.  The
-    // producer writes it, and the detect stage reads it at each reset that it
-    // applies.  Each store writes the hash of a FoldableNumericsHash.  The cell
-    // holds the bare hash, because the base Atomic has no word for a Refined
-    // of a trivially copyable value.  So the detect stage mints the hash again
-    // with the checked mint, one time for each reset that it applies.
-    mutable ::fixy::Atomic<NumericsHash> requested_numerics_{kDefaultNumerics.value()};
-    // The op of the last restart request.  The producer writes it, and the
-    // detect stage reads it at each restart that it applies.
-    mutable ::fixy::Atomic<IterationDetector::OpKey> requested_divergent_op_{IterationDetector::OpKey{}};
-    // The detect stage is the one writer of the two below (the writer of a
-    // COUNTER of fixy/Mutation.h).
-    struct AppliedResetWriter final {};
-    ::fixy::AtomicMonotonic<StreamPoint, ::fixy::SoleWriterProof<BackgroundThread, AppliedResetWriter>> applied_reset_ =
-        ::fixy::mint_atomic_monotonic<StreamPoint, ::fixy::SoleWriterProof<BackgroundThread, AppliedResetWriter>>(
-            StreamPoint{});
+    // The cells of the reset protocol, and the doors of the protocol.  Each
+    // cell has one writer:
+    //   - requested_: the point of the last request.  The producer writes it
+    //     through the three requests, on its own thread or in a job on the
+    //     publish stage that it waits for.
+    //   - numerics_: the numerics of the last request_numerics, or of
+    //     set_numerics.  The producer writes it, or the caller of a Stopped
+    //     handle while no pipeline runs.
+    //   - divergent_op_: the op of the last restart request.  The producer
+    //     writes it.
+    //   - applied_: the point of the last reset that the detect stage applied.
+    //     The detect stage writes it (the writer of a COUNTER of
+    //     fixy/Mutation.h).
+    // The detect stage reads the three cells of the request and writes the
+    // applied point in apply_due.  It gives the cells to the frames of a batch
+    // as an argument, and no other part of the thread, because the thread holds
+    // erased callables, which no gate of a frame reads through.
+    class ResetCells {
+    public:
+        // The three requests of BackgroundThread.  They write only atomic
+        // cells, which two threads can write, so they are const.
+        void request_restart(uint64_t ops_before, SchemaHash divergent_schema,
+                             ShapeHash divergent_shape) const noexcept {
+            divergent_op_.store_release(IterationDetector::OpKey::of(divergent_schema, divergent_shape));
+            (void)requested_.try_advance(StreamPoint::restart_at(ops_before));
+        }
+        void request_mark(uint64_t ops_before) const noexcept {
+            const StreamPoint last = requested_.get();
+            const bool has_unapplied_restart = last.restarts_detector() && applied_.get() != last;
+            (void)requested_.try_advance(has_unapplied_restart ? StreamPoint::restart_at(ops_before)
+                                                               : StreamPoint::mark_at(ops_before));
+        }
+        void request_numerics(uint64_t ops_before, FoldableNumericsHash numerics) const noexcept {
+            set_numerics(numerics);
+            request_mark(ops_before);
+        }
+        // The numerics of the stream with no point, for set_numerics_ of a
+        // Stopped handle.
+        void set_numerics(FoldableNumericsHash numerics) const noexcept { numerics_.store_release(numerics.value()); }
 
-    // Applies the requested reset to the state of the detect stage when the
-    // count of ops that the stage read is at its point.  The detect stage
-    // calls it before each op and after each batch, with its state.
-    void apply_due_reset_(DetectState& detect) noexcept;
+        [[nodiscard]] StreamPoint requested() const noexcept { return requested_.get(); }
+        [[nodiscard]] IterationDetector::OpKey divergent_op() const noexcept { return divergent_op_.load_acquire(); }
+        [[nodiscard]] StreamPoint applied() const noexcept { return applied_.get(); }
+
+        // The applied point, as its one writer reads it: the detect stage.
+        [[nodiscard]] StreamPoint applied_by_detect_stage() const noexcept { return applied_.peek_relaxed(); }
+
+        // Applies the requested reset to the state of the detect stage when the
+        // count of ops that the stage read is at its point.  The detect stage
+        // calls it before each op and after each batch, with its state.
+        void apply_due(DetectState& detect) noexcept;
+
+    private:
+        // The cells of the request are mutable, because the const requests
+        // write them, and two threads can write each one.
+        mutable ::fixy::AtomicMonotonic<StreamPoint> requested_ =
+            ::fixy::mint_atomic_monotonic<StreamPoint>(StreamPoint{});
+        // Each store writes the hash of a FoldableNumericsHash.  The cell holds
+        // the bare hash, because the base Atomic has no word for a Refined of a
+        // trivially copyable value.  So the detect stage mints the hash again
+        // with the checked mint, one time for each reset that it applies.
+        mutable ::fixy::Atomic<NumericsHash> numerics_{kDefaultNumerics.value()};
+        mutable ::fixy::Atomic<IterationDetector::OpKey> divergent_op_{IterationDetector::OpKey{}};
+        struct AppliedWriter final {};
+        ::fixy::AtomicMonotonic<StreamPoint, ::fixy::SoleWriterProof<ResetCells, AppliedWriter>> applied_ =
+            ::fixy::mint_atomic_monotonic<StreamPoint, ::fixy::SoleWriterProof<ResetCells, AppliedWriter>>(
+                StreamPoint{});
+    };
+    ResetCells reset_{};
 
     // The mailbox of the publish-stage state.  It holds one of four values:
     //   closed_mark_()    no publish stage runs, so a caller may own the state
@@ -1686,32 +1721,22 @@ private:
 
 public:
     static constexpr uint32_t BATCH_SIZE = 4096;
-    using BatchSlot = ::fixy::Index<BATCH_SIZE>;
 
     // The payloads below are plain data.  A stage reaches the thread it
     // serves through its input end (StageInput), so no payload points back
     // at the owner, and the effect row of each payload is read off data
     // alone.
-    struct BatchEntriesBrand final {};
-    struct BatchMetasBrand final {};
-    struct BatchScopesBrand final {};
-    struct BatchCallsitesBrand final {};
-    struct BatchDepthsBrand final {};
 
-    // Each array stands in a keyed holder (foundation/core/Keyed.h) with a
-    // brand of its own.  A frame of an array opens only through its holder,
-    // and no door takes a key.  A body of a frame of one array can open the
-    // next array, and no body reaches the batch.  A holder does not move, so
-    // a batch is built in place in its Box.  The drain stage fills the batch
-    // in the frame of the Box.  Each later stage holds the Box as a const
-    // object, which lends no writer, and reads the arrays.
+    // The ops that the drain stage pops from the ring, one row for each op:
+    // the ring entry, the metadata start, the scope hash, the callsite hash
+    // and the depth.  The columns hold at most BATCH_SIZE rows, and their
+    // count is the count of the filled rows, so no reader compares a count
+    // with BATCH_SIZE.  The columns lend their free tails in place, so they
+    // do not move, and a batch is built in place in its Box.  The drain stage
+    // fills the batch in the frame of the Box.  Each later stage holds the
+    // Box as a const object, which lends no writer, and reads the rows.
     struct BgTraceBatch {
-        uint32_t count = 0;
-        ::fixy::Keyed<::fixy::FixedArray<TraceRing::Entry, BATCH_SIZE>, BatchEntriesBrand> entries{};
-        ::fixy::Keyed<::fixy::FixedArray<MetaIndex, BATCH_SIZE>, BatchMetasBrand> meta_starts{};
-        ::fixy::Keyed<::fixy::FixedArray<ScopeHash, BATCH_SIZE>, BatchScopesBrand> scope_hashes{};
-        ::fixy::Keyed<::fixy::FixedArray<CallsiteHash, BATCH_SIZE>, BatchCallsitesBrand> callsite_hashes{};
-        ::fixy::Keyed<::fixy::FixedArray<OpDepth, BATCH_SIZE>, BatchDepthsBrand> depths{};
+        ::fixy::FixedColumns<BATCH_SIZE, TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth> ops{};
     };
 
     struct BgPipelineDone {};

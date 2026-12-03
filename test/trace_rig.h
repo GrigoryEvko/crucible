@@ -349,10 +349,14 @@ private:
         });
     }
 
+    // The batch pop gives the filled prefix of the entries, and the body gives
+    // the count of that prefix.  A drain fills at most the count of its runs,
+    // so the count fits 32 bits.
     template <class... Erased>
     [[nodiscard]] uint32_t pop_batch_erased_(Erased... runs) noexcept {
         return local_.with_consumer([... held = std::move(runs)](TraceRing::Consumer& end) mutable noexcept {
-            return TraceRing::try_pop_batch(end, std::move(held)...);
+            return ::fixy::narrow<uint32_t>(TraceRing::try_pop_batch(end, std::move(held)...).size())
+                .expect("a drain fills at most the count of its runs");
         });
     }
 

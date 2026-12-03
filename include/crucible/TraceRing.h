@@ -628,18 +628,29 @@ public:
 
     // drain with each of the four parallel outputs, and the five outputs of
     // one size.  A batch consumer can rely on each popped entry having all
-    // five arrays populated.  The drain stage of the background thread calls
-    // it, and the forced inline with its copies keeps that stage free of a
-    // call and of a window check.
+    // five arrays populated.  The door gives the filled prefix of
+    // out_entries, so the count of the popped entries is the count of that
+    // prefix, as the fill door of a FixedColumns takes it back.  The drain
+    // stage of the background thread calls it, and the forced inline with its
+    // copies keeps that stage free of a call and of a window check.
     template <class Brand, std::size_t Extent, class Metas, class Scopes, class Callsites, class Depths>
         requires detail::is_drain_prefix_v<Metas, Scopes, Callsites, Depths>
-    [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE static uint32_t
+    [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE static ::fixy::ViewMut<Entry, Brand>
     try_pop_batch(Consumer& consumer, ::fixy::ViewMut<Entry, Brand, Extent> out_entries, Metas out_meta_starts,
                   Scopes out_scope_hashes, Callsites out_callsite_hashes, Depths out_depths) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
-        return drain_into_(consumer, erased_run_(std::move(out_entries)), erased_run_(std::move(out_meta_starts)),
-                           erased_run_(std::move(out_scope_hashes)), erased_run_(std::move(out_callsite_hashes)),
-                           erased_run_(std::move(out_depths)));
+        // The parallel runs take the erased identity, and the body of the
+        // reborrow holds each of them by value.  So the body reaches no writer
+        // of the brand of the entries, and it writes no run of this frame.
+        auto [count, entries] = ::fixy::reborrow(
+            std::move(out_entries),
+            [&consumer, metas = erased_run_(std::move(out_meta_starts)),
+             scopes = erased_run_(std::move(out_scope_hashes)), callsites = erased_run_(std::move(out_callsite_hashes)),
+             depths = erased_run_(std::move(out_depths))](::fixy::ViewMut<Entry, Brand, Extent> lent) mutable noexcept {
+                return drain_into_(consumer, erased_run_(std::move(lent)), std::move(metas), std::move(scopes),
+                                   std::move(callsites), std::move(depths));
+            });
+        return ::fixy::take_prefix_up_to(std::move(entries), count);
     }
 
     // Empties the ring: each counter and each copy of a counter go back to

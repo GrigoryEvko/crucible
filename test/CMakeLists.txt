@@ -2456,11 +2456,11 @@ crucible_neg_compile_test(neg_queued_region_copied
 crucible_neg_compile_test(neg_background_thread_start_takes_no_sides
   "no matching function for call to .crucible::BackgroundThread::Stopped<.anonymous.::Scope>::start\\("
   "candidate expects 2 arguments, 3 provided")
-# Each array of a trace batch stands in a keyed holder.  A body of a frame of
-# an array that reaches the batch does not compile, so no body opens a second
-# frame of the array.
+# The columns of a trace batch hold the one key of their frames.  A body of the
+# fill door that reaches the batch does not compile, so no body opens a second
+# fill of the columns.
 crucible_neg_compile_test(neg_trace_batch_frame_without_key
-  "neg_trace_batch_frame_without_key\\.cpp:17:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) & .with Refused"
+  "neg_trace_batch_frame_without_key\\.cpp:17:[0-9]+: error: use of deleted function .void foundation::core::FixedColumns<N, Ts>::fill_tail\\(Body&&\\) &"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
 # A job reaches the publish stage only through its view, so the door refuses a
 # capture that reaches the BackgroundThread, such as a Ref of it.
