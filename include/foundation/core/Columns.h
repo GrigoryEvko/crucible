@@ -337,7 +337,7 @@ template <class... Refused, class... Ts, class Body, class... Args,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
              && ReachesNoColumnsWriter<Body, Ts...> && (GivesNoColumnsWriter<Args, Ts...> && ...))
-[[nodiscard]] constexpr auto with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept;
+[[nodiscard]] CRUCIBLE_INLINE constexpr auto with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept;
 
 // A body of the rows of a FixedColumns that reaches, through its captures, no
 // writer of a FixedColumns of the types and the capacity of the columns
@@ -375,7 +375,8 @@ template <class... Refused, std::size_t N, class... Ts, class Body, class... Arg
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
              && ReachesNoFixedColumnsWriter<Body, N, Ts...> && (GivesNoFixedColumnsWriter<Args, N, Ts...> && ...))
-[[nodiscard]] constexpr auto with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) noexcept;
+[[nodiscard]] CRUCIBLE_INLINE constexpr auto with_rows(FixedColumns<N, Ts...> const& columns, Body&& body,
+                                                       Args&&... args) noexcept;
 
 // The rows of one scope over the columns of a ColumnsView: one BrandedView of
 // each column, each with the brand of the scope.  The columns have one count,
@@ -450,7 +451,7 @@ public:
 template <class... Refused, class... Ts, class Body, class... Args, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
              && ReachesNoColumnsWriter<Body, Ts...> && (GivesNoColumnsWriter<Args, Ts...> && ...))
-constexpr auto with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept {
+CRUCIBLE_INLINE constexpr auto with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept {
     return static_cast<Body&&>(body)(ColumnRows<Fresh, Ts...>{view}, static_cast<Args&&>(args)...);
 }
 
@@ -807,7 +808,7 @@ public:
 template <class... Refused, std::size_t N, class... Ts, class Body, class... Args, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
              && ReachesNoFixedColumnsWriter<Body, N, Ts...> && (GivesNoFixedColumnsWriter<Args, N, Ts...> && ...))
-constexpr auto with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) noexcept {
+CRUCIBLE_INLINE constexpr auto with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) noexcept {
     return static_cast<Body&&>(body)(ColumnRows<Fresh, Ts...>{columns.view()}, static_cast<Args&&>(args)...);
 }
 
