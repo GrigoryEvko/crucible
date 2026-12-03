@@ -299,6 +299,19 @@ constexpr void visit_bases_([[maybe_unused]] T const& object, [[maybe_unused]] V
     return std::meta::remove_cv(std::meta::dealias(std::meta::remove_all_extents(type)));
 }
 
+// True when the class holds a pointer to a virtual table, which no member
+// shows to reflection: the class is polymorphic, or it has a virtual base.
+// The bits of the pointer are an address.  A base reaches its own virtual
+// bases in its own visit.  Linear in the direct bases of the class.
+[[nodiscard]] consteval bool holds_table_pointer_at(std::meta::info type) {
+    if (std::meta::is_polymorphic_type(type)) return true;
+    auto const bases = std::meta::bases_of(type, std::meta::access_context::unchecked());
+    for (std::size_t index = 0; index < bases.size(); ++index) {
+        if (std::meta::is_virtual(bases[index])) return true;
+    }
+    return false;
+}
+
 // The predicate "a part of the class is not plain" of is_plain_at: a hit is a
 // class whose bytes are not its whole value, or a part of such a type.  The
 // visit judges the class and its direct parts by the rule of is_plain_at.
@@ -322,7 +335,8 @@ struct HoldsNonPlainPart {
         std::meta::info const type = node.type;
         if (!std::meta::is_class_type(type) || std::meta::is_empty_type(type) || parts.empty()) return true;
         if (!std::meta::annotations_of_with_type(type, ^^::foundation::lifetime::no_start_over_bytes).empty()
-            || !std::meta::annotations_of_with_type(type, ^^::foundation::core::closed_tag).empty()) {
+            || !std::meta::annotations_of_with_type(type, ^^::foundation::core::closed_tag).empty()
+            || holds_table_pointer_at(type)) {
             return true;
         }
         for (::foundation::reflect::TypeNode const& part : parts) {
@@ -356,7 +370,10 @@ struct HoldsNonPlainPart {
 // other empty base.  It refuses a class that carries the annotation
 // no_start_over_bytes (foundation/ByteSeal.h), whose values only its own
 // constructors make, and a class that carries the mark closed_tag
-// (Choice.h), whose bytes hold the tag of a sum.  It refuses a class that
+// (Choice.h), whose bytes hold the tag of a sum.  It refuses a polymorphic
+// class and a class with a virtual base, at each depth: such a class holds a
+// pointer to a virtual table that no member shows, so a copy of foreign bytes
+// would forge the address of the code that a call runs.  It refuses a class that
 // the walk cannot read: a class that the unit only declares, and a class
 // that is not empty and shows no base and no member to reflection, such as a
 // class that holds only an unnamed bit-field.  A closure is a class whose

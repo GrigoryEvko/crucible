@@ -6384,6 +6384,15 @@ foundation_neg_compile_test(neg_core_foreign_view_bool_element
 foundation_neg_compile_test(neg_core_foreign_view_enumeration_element
   "no matching function for call to .mint_foreign_view\\(const Mode\\*, int\\)."
   "required for the satisfaction of .BitValid<T>. \\[with T = Mode\\]")
+# A polymorphic class and a class with a virtual base hold a pointer to a
+# virtual table that no member shows, so a foreign run of such a class would
+# forge an address.  The plain walk refuses the two.
+foundation_neg_compile_test(neg_core_foreign_view_polymorphic_element
+  "no matching function for call to .mint_foreign_view\\(const Record\\*, int\\)."
+  "the expression .is_plain_at\\(.*\\(\\^\\^ T\\) \\[with T = Record\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_foreign_view_virtual_base_element
+  "no matching function for call to .mint_foreign_view\\(const Record\\*, int\\)."
+  "the expression .is_plain_at\\(.*\\(\\^\\^ T\\) \\[with T = Record\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_foreign_text_result_dropped
   "ignoring return value of .foundation::core::ForeignText foundation::core::mint_foreign_text\\(const char\\*, std::size_t\\)."
   "declared with attribute .nodiscard.")

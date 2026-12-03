@@ -350,6 +350,29 @@ static_assert(!BitValid<bool> && !BitValid<Contiguous> && !BitValid<Switch> && !
 static_assert(!BitValid<NicheWord> && !BitValid<FlaggedWord> && !BitValid<int*> && !BitValid<Annotated>);
 static_assert(!BitValid<HoldsSeal> && !BitValid<Token> && !BitValid<void> && !BitValid<int&>);
 
+// A polymorphic class and a class with a virtual base hold a pointer to a
+// virtual table that no member shows.  The bits of the pointer are an
+// address, so the walk refuses the class, a class that holds it and a class
+// that derives from it.  The negative fixtures
+// neg_core_foreign_view_polymorphic_element and
+// neg_core_foreign_view_virtual_base_element hold the View of a foreign run.
+struct WithTable {
+    virtual ~WithTable() = default;
+    std::uint64_t word = 0;
+};
+struct WithVirtualBase : virtual Doors {
+    std::uint64_t word = 0;
+};
+struct HoldsWithTable {
+    WithTable inner{};
+};
+struct DerivesFromVirtualBase : WithVirtualBase {
+    std::uint64_t other = 0;
+};
+static_assert(!is_plain_at(^^WithTable) && !is_plain_at(^^WithVirtualBase));
+static_assert(!is_plain_at(^^HoldsWithTable) && !is_plain_at(^^DerivesFromVirtualBase));
+static_assert(!BitValid<WithTable> && !BitValid<WithVirtualBase> && !BitValid<HoldsWithTable>);
+
 // The IEEE 754 bits of 1.0 and of -0.0f, and back.
 static_assert(bit_cast<std::uint64_t>(1.0) == 0x3FF0000000000000u && bit_cast<std::uint32_t>(-0.0f) == 0x80000000u);
 static_assert(bit_cast<std::uint32_t>(bit_cast<float>(std::uint32_t{0x7FC00001u})) == 0x7FC00001u);
