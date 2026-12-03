@@ -5,6 +5,8 @@
 
 #include <foundation/core/Columns.h>
 
+#include "limited_child.h"
+
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -19,7 +21,10 @@ namespace {
 // The context of the test, which each check of the Check family takes.
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
+using ::foundation::alloc::AllocError;
 using ::foundation::core::Atomic;
+using ::foundation::core::ByteCount;
+using ::foundation::core::ElementCount;
 using ::foundation::core::FixedColumns;
 using ::foundation::core::Full;
 using ::foundation::core::HeapColumns;
@@ -28,6 +33,7 @@ using ::foundation::core::index;
 using ::foundation::core::mint_heap_columns;
 using ::foundation::core::Record;
 using ::foundation::core::take_prefix_up_to;
+using ::foundation::core::try_mint_heap_columns;
 using ::foundation::core::with_rows;
 
 using Row = Record<std::uint64_t, std::uint32_t, std::uint8_t>;
@@ -130,6 +136,79 @@ void test_mint_builds_each_element_in_place() {
         return is_equal;
     });
     CRUCIBLE_TEST_ASSERT(kTest, is_each);
+}
+
+// The try mint builds the rows of the plain mint, for each count from 0 to
+// 40.
+void test_try_mint_builds_the_rows_of_the_plain_mint() {
+    for (std::size_t count = 0; count <= 40; ++count) {
+        auto taken = try_mint_heap_columns(::foundation::effects::testing::test().alloc, ElementCount{count},
+                                           model_part<0>, model_part<1>, model_part<2>);
+        CRUCIBLE_TEST_ASSERT(kTest, taken.is_ok());
+        auto const columns = std::move(taken).expect("the host gives the storage of 40 rows");
+        CRUCIBLE_TEST_ASSERT(kTest, columns.size() == count);
+        CRUCIBLE_TEST_ASSERT(kTest, holds_model_rows(columns));
+    }
+}
+
+// An element of 128 KiB.  kWideRows elements of it pass kMaxBlockBytes, and
+// kWideRows elements of one byte take 16 MiB.
+struct Wide {
+    ::foundation::core::FixedArray<std::byte, std::size_t{1} << 17> bytes{};
+};
+constexpr std::size_t kWideRows = std::size_t{1} << 24;
+
+// A later column whose bytes pass kMaxBlockBytes refuses the mint with
+// layout_too_large, before the allocation of that column.  The first column
+// took its storage, and it gives the storage back: a leak of it shows in
+// LeakSanitizer at the end of the test.  The refusal comes before the first
+// call of an init, so no element starts and no owner holds a part of the
+// columns.  The inits count their calls in an atomic cell.
+void test_refused_later_column_gives_back_the_earlier() {
+    Atomic<std::size_t> calls{0};
+    auto const taken = try_mint_heap_columns(
+        ::foundation::effects::testing::test().alloc, ElementCount{kWideRows},
+        [&calls](std::size_t position) noexcept {
+            static_cast<void>(calls.fetch_add_acq_rel(1));
+            return static_cast<std::uint8_t>(position & 0xFFu);
+        },
+        [&calls](std::size_t /*position*/) noexcept {
+            static_cast<void>(calls.fetch_add_acq_rel(1));
+            return Wide{};
+        });
+    CRUCIBLE_TEST_ASSERT(
+        kTest, taken.is_err_and([](AllocError error) noexcept { return error == AllocError::layout_too_large; }));
+    CRUCIBLE_TEST_ASSERT(kTest, calls.load_acquire() == 0);
+}
+
+// The room of the child of a refused column, and the count of its rows: the
+// first column takes 16 MiB, and the second column takes 128 MiB.
+constexpr std::size_t kColumnRoomBytes = std::size_t{64} << 20;
+constexpr std::size_t kRoomlessRows = std::size_t{1} << 24;
+
+// A later column that the host cannot hold refuses the mint with
+// out_of_memory, and the process goes on.  The mint runs in a child under an
+// address-space limit of kColumnRoomBytes (limited_child.h), and the child
+// exits with the code 0.  No init runs.
+void test_column_past_the_room_refuses_the_mint(::fixy::TestRunnerCtx const& test) {
+    ::fixy::process::ChildReport const report =
+        crucible::test::run_under_limit(test, ByteCount{kColumnRoomBytes}, [] noexcept {
+            Atomic<std::size_t> calls{0};
+            auto const taken = try_mint_heap_columns(
+                ::foundation::effects::testing::test().alloc, ElementCount{kRoomlessRows},
+                [&calls](std::size_t position) noexcept {
+                    static_cast<void>(calls.fetch_add_acq_rel(1));
+                    return static_cast<std::uint8_t>(position & 0xFFu);
+                },
+                [&calls](std::size_t position) noexcept {
+                    static_cast<void>(calls.fetch_add_acq_rel(1));
+                    return std::uint64_t{position};
+                });
+            CRUCIBLE_TEST_ASSERT(
+                kTest, taken.is_err_and([](AllocError error) noexcept { return error == AllocError::out_of_memory; }));
+            CRUCIBLE_TEST_ASSERT(kTest, calls.load_acquire() == 0);
+        });
+    crucible::test::require_clean_exit(test, report);
 }
 
 // The default columns and a mint of no row hold no row: the loop of the rows
@@ -366,6 +445,9 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_mint_calls_each_init_once_in_column_order();
     test_mint_builds_each_element_in_place();
+    test_try_mint_builds_the_rows_of_the_plain_mint();
+    test_refused_later_column_gives_back_the_earlier();
+    test_column_past_the_room_refuses_the_mint(test);
     test_columns_of_no_row();
     test_try_row_bounds_the_rows();
     test_set_row_writes_each_column();

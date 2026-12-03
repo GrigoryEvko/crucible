@@ -6379,6 +6379,15 @@ foundation_neg_compile_test(neg_core_heap_columns_init_bumps_a_counter
   "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, std::size_t, Inits ...\\)"
   "an init of the mint of a HeapColumns reaches a place that it could write")
 
+# try_mint_heap_columns takes the inits of mint_heap_columns, and an init that
+# holds a linear value by value binds to its deleted twin.
+foundation_neg_compile_test(neg_core_heap_columns_try_init_of_no_element
+  "no matching function for call to .try_mint_heap_columns\\(foundation::core::Alloc, foundation::core::ElementCount, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
+  "gives_heap_columns_<")
+foundation_neg_compile_test(neg_core_heap_columns_try_linear_capture
+  "use of deleted function .void foundation::core::try_mint_heap_columns\\(Marker, ElementCount, Inits ...\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+
 # A body or an argument of the rows of heap columns that reaches a writer of
 # the columns could give them new storage under the rows, so with_rows
 # refuses it.

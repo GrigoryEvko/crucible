@@ -165,6 +165,7 @@ struct GivesNoElement final {
 };
 static_assert(CanMintHeapColumns<Alloc, GivesWord, GivesHalfWord>);
 static_assert(std::is_same_v<heap_columns_t<GivesWord, GivesHalfWord>, Heap>);
+static_assert(std::is_same_v<HeapColumnsTake<GivesWord, GivesHalfWord>, Result<Heap, ::foundation::alloc::AllocError>>);
 static_assert(!CanMintHeapColumns<Alloc>);
 static_assert(!CanMintHeapColumns<Alloc, GivesWord, GivesWithThrow>);
 static_assert(!CanMintHeapColumns<Alloc, GivesWord, GivesReference>);

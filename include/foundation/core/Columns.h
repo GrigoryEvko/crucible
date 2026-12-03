@@ -24,6 +24,13 @@
 //                       exists outside the columns.  The type of a column is
 //                       the type that its init gives.  A count of zero
 //                       allocates nothing.
+//   try_mint_heap_columns(alloc, count, inits...)
+//                       the same rows, for a count from data outside the
+//                       program, or the AllocError of the first column that
+//                       the allocation door refuses (the fallible doors of
+//                       foundation/alloc/Layout.h).  The columns before it
+//                       give their storage back, no later column takes
+//                       storage, and no init runs
 //   Order of the calls: the mint builds the columns one after the other.  It
 //   calls the first init for each position in order, then the second init for
 //   each position, and so on.  So an init only reads: the mint calls it as a
@@ -246,6 +253,17 @@ concept CanMintHeapColumns = AllocationCapability<Marker> && detail::gives_heap_
 template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
 [[nodiscard]] heap_columns_t<Inits...> mint_heap_columns(Marker allocation, std::size_t count, Inits... inits) noexcept;
+
+// The HeapColumns of the try mint, or the AllocError of its storage.
+template <class... Inits>
+using HeapColumnsTake = Result<heap_columns_t<Inits...>, ::foundation::alloc::AllocError>;
+
+// The try mint of a HeapColumns.  HeapColumns names it as a friend, and this
+// header defines it after HeapColumns.
+template <class... Refused, class Marker, class... Inits>
+    requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
+[[nodiscard]] HeapColumnsTake<Inits...> try_mint_heap_columns(Marker allocation, ElementCount count,
+                                                              Inits... inits) noexcept;
 
 // The door of the columns to the key of the frame doors (the doors of the
 // owners above foundation/core/Frame.h).  Its members are private, and
@@ -531,6 +549,10 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     template <class... Refused, class Marker, class... Inits>
         requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
     friend heap_columns_t<Inits...> mint_heap_columns(Marker allocation, std::size_t count, Inits... inits) noexcept;
+    template <class... Refused, class Marker, class... Inits>
+        requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
+    friend HeapColumnsTake<Inits...> try_mint_heap_columns(Marker allocation, ElementCount count,
+                                                           Inits... inits) noexcept;
 
     constexpr explicit HeapColumns(Record<HeapArray<Ts>...>&& columns) noexcept
         : columns_{static_cast<Record<HeapArray<Ts>...>&&>(columns)} {}
@@ -538,6 +560,10 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // The fresh storage of the column of T, at the alignment of T.
     template <class T>
     using FreshColumn = FreshHeapElements<T, alignof(T)>;
+
+    // The fresh storage of each column, or the AllocError of the first column
+    // that the allocation door refuses.
+    using FreshTake = Result<Record<FreshColumn<Ts>...>, ::foundation::alloc::AllocError>;
 
     // The array of one column: each of its count elements starts in its place
     // in the fresh storage, from one call of init at its position, in the
@@ -583,6 +609,49 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
         }
         Record<FreshColumn<Ts>...> fresh{detail::fresh_heap_elements_<Ts, alignof(Ts)>(count)...};
         return fill_columns_(fresh, count, std::index_sequence_for<Ts...>{}, inits...);
+    }
+
+    // The fresh storage of count elements of each column, taken in the order
+    // of the columns, or the AllocError of the first column that the door
+    // that can fail refuses.  taken holds the storage of the columns before
+    // the next one.  A refusal returns at once, and the tokens of taken end
+    // with the calls before it, so each gives its storage back and no later
+    // column takes storage.  Complexity: one allocation for each column, and
+    // one call for each column.
+    template <class... Taken>
+    [[nodiscard]] static FreshTake take_fresh_columns_(ElementCount count, Taken&&... taken) noexcept {
+        constexpr std::size_t next = sizeof...(Taken);
+        if constexpr (next == sizeof...(Ts)) {
+            return FreshTake{Record<FreshColumn<Ts>...>{static_cast<Taken&&>(taken)...}};
+        } else {
+            using Next = column_element_t<next, Ts...>;
+            auto column = detail::try_fresh_heap_elements_<Next, alignof(Next)>(count);
+            if (column.is_err()) [[unlikely]] {
+                return FreshTake{err(column.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
+            }
+            return take_fresh_columns_(count, static_cast<Taken&&>(taken)...,
+                                       std::move(column).expect("a take with no error holds storage"));
+        }
+    }
+
+    // count rows of the try mint, or the AllocError of the first column that
+    // the allocation door refuses.  A refusal comes before the first call of
+    // an init, so no element starts and no owner holds a part of the columns.
+    // A Result of a HeapColumns names a complete HeapColumns, so the return
+    // type is deduced in the body.  Complexity: one allocation for each
+    // column, and O(count) calls of each init.
+    template <class... Inits>
+    [[nodiscard]] static auto try_build_(ElementCount count, Inits const&... inits) noexcept {
+        using Built = Result<HeapColumns, ::foundation::alloc::AllocError>;
+        if (count.raw() == 0) {
+            return Built{HeapColumns{}};
+        }
+        FreshTake taken = take_fresh_columns_(count);
+        if (taken.is_err()) [[unlikely]] {
+            return Built{err(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
+        }
+        Record<FreshColumn<Ts>...> fresh = std::move(taken).expect("a take with no error holds the storage");
+        return Built{fill_columns_(fresh, count.raw(), std::index_sequence_for<Ts...>{}, inits...)};
     }
 
     // Moves each part into the element of its column at position, below the
@@ -703,6 +772,42 @@ template <class... Refused, class Marker, class... Inits>
              && ArmsHoldNoLinearValue<Inits...> && (!(InitOnlyReads<Inits> && ...))
 void mint_heap_columns(Marker allocation, std::size_t count,
                        Inits... inits) = delete(CRUCIBLE_WRITING_COLUMN_INIT_REFUSAL);
+
+// The try form of mint_heap_columns, for a count from data outside the
+// program: count rows, with one init for each column, or the AllocError of
+// the first column whose storage the allocation door refuses (the fallible
+// doors of foundation/alloc/Layout.h).  The columns before it give their
+// storage back, and no init runs.  A count of zero gives the columns of no
+// row.  A count whose bytes in a column pass kMaxBlockBytes gives
+// layout_too_large, and a refused request gives out_of_memory.  The inits
+// run in the order of the plain mint.  Complexity: one allocation for each
+// column, and O(count) calls of each init.
+template <class... Refused, class Marker, class... Inits>
+    requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
+HeapColumnsTake<Inits...> try_mint_heap_columns(Marker /*allocation*/, ElementCount count, Inits... inits) noexcept {
+    return heap_columns_t<Inits...>::try_build_(count, inits...);
+}
+
+// The twins of the try mint, as the twins of the plain mint: an init that
+// holds a linear value by value, an init with a call that is not const, and
+// an init that reaches a place that it could write.
+template <class... Refused, class Marker, class... Inits>
+    requires(sizeof...(Refused) == 0) && AllocationCapability<Marker>
+             && (std::is_invocable_v<Inits&, std::size_t> && ...) && (LinearBody<Inits> || ...)
+void try_mint_heap_columns(Marker allocation, ElementCount count,
+                           Inits... inits) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class... Refused, class Marker, class... Inits>
+    requires(sizeof...(Refused) == 0)
+             && AllocationCapability<Marker> && (std::is_invocable_v<Inits&, std::size_t> && ...)
+             && ArmsHoldNoLinearValue<Inits...> && (!(std::is_invocable_v<Inits const&, std::size_t> && ...))
+void try_mint_heap_columns(Marker allocation, ElementCount count,
+                           Inits... inits) = delete(CRUCIBLE_MUTABLE_COLUMN_INIT_REFUSAL);
+template <class... Refused, class Marker, class... Inits>
+    requires(sizeof...(Refused) == 0)
+             && AllocationCapability<Marker> && (std::is_invocable_v<Inits const&, std::size_t> && ...)
+             && ArmsHoldNoLinearValue<Inits...> && (!(InitOnlyReads<Inits> && ...))
+void try_mint_heap_columns(Marker allocation, ElementCount count,
+                           Inits... inits) = delete(CRUCIBLE_WRITING_COLUMN_INIT_REFUSAL);
 
 // The columns of at most N rows in the object itself: one FixedArray<T, N>
 // for each column, and the count of the filled rows in one word.  Each
