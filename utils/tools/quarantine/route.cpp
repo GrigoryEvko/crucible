@@ -70,9 +70,27 @@
 //     An answer is a set of TYPE_UID values, which no collection reuses.  The
 //     family keeps an answer for the unit when the walk read each part of each
 //     class.  A walk that meets an incomplete class counts an unread part, so the
-//     body that asks waits for the end of the unit (the kept bodies of plugin.h),
-//     and its answer holds only until begin_route_reading().  A wide reading takes
-//     an incomplete class as one that can name, hold and own each object.
+//     body that asks waits for the end of the unit (the kept bodies of plugin.h).
+//     A wide reading takes an incomplete class as one that can name, hold and own
+//     each object, so each kind of reading has its own open answers.
+//
+//     An open answer holds the facts that it read and that can change before the
+//     end of the unit: each incomplete class with its attributes, and the lazy
+//     members of each class that is_fixed_class read.  The front end declares
+//     such a member only when a lookup needs it, so a body can find a member that
+//     a body before it did not.  The answer holds while each of its facts holds,
+//     and each use of the answer checks them.  No class becomes complete and no
+//     member is declared inside a reading, because no walk instantiates a
+//     template or declares a member.  An answer with an unread part outside the
+//     family, such as an open question of holds_borrow, holds only until
+//     begin_route_reading().
+//
+//     A collection can free a tree.  The tree of each fact is a part of the class
+//     of the key of its answer: a field, the target of a pointer, a type argument
+//     or a main variant, through complete classes, which no change reaches.  A use
+//     of an answer gives a live class of the key, so the collections kept each
+//     tree that this class reaches.  A collection frees the class of a key only
+//     when no tree names it, and then no use gives that key again.
 
 #include "plugin.h"
 
@@ -90,6 +108,77 @@ constexpr unsigned kVoidStorage = ~0U - 2U;
 // True in a wide reading (the answers).
 bool is_wide_reading = false;
 
+// A fact that an open answer read and that can change before the end of the unit
+// (the answers).
+struct ReadFact {
+    enum class Kind : std::uint8_t {
+        incomplete,  // an incomplete class and its attributes
+        lazy,  // the lazy members of a class that is_fixed_class read
+    };
+
+    Kind kind = Kind::incomplete;
+    tree type = NULL_TREE;
+    tree attributes = NULL_TREE;
+    unsigned lazy_members = 0;
+};
+
+// The facts that the walk of one answer read, and the count of its unread parts
+// that they explain.
+struct ReadFacts {
+    std::vector<ReadFact> facts;
+    unsigned explained_parts = 0;
+};
+
+// The facts of the answer in progress, or null outside each answer.
+ReadFacts* facts_in_progress = nullptr;
+
+// The number of the reading in progress, which begin_route_reading() counts.
+unsigned reading_number = 1;
+
+// The special members of the class TYPE that the front end did not declare and
+// that is_fixed_class reads: one bit for each.
+unsigned lazy_members_of(tree type) {
+    return (CLASSTYPE_LAZY_MOVE_CTOR(type) ? 1U : 0U) | (CLASSTYPE_LAZY_MOVE_ASSIGN(type) ? 2U : 0U)
+         | (CLASSTYPE_LAZY_COPY_ASSIGN(type) ? 4U : 0U);
+}
+
+// True while the fact FACT holds.
+bool holds_fact(const ReadFact& fact) {
+    if (fact.kind == ReadFact::Kind::lazy) {
+        return lazy_members_of(fact.type) == fact.lazy_members;
+    }
+    return !COMPLETE_TYPE_P(fact.type) && TYPE_ATTRIBUTES(fact.type) == fact.attributes;
+}
+
+// The walk in progress reads the incomplete class TYPE, an unread part.
+void note_incomplete_class(tree type) {
+    if (facts_in_progress != nullptr) {
+        facts_in_progress->facts.push_back(ReadFact{ReadFact::Kind::incomplete, type, TYPE_ATTRIBUTES(type), 0});
+        ++facts_in_progress->explained_parts;
+    }
+}
+
+// The walk in progress reads the lazy members of the class TYPE.
+void note_lazy_members(tree type) {
+    if (facts_in_progress != nullptr) {
+        facts_in_progress->facts.push_back(ReadFact{ReadFact::Kind::lazy, type, NULL_TREE, lazy_members_of(type)});
+    }
+}
+
+// Sorts FACTS by the TYPE_UID of their classes, and drops each copy.  Complexity:
+// O(n log n) in the facts of one answer, which are some.
+void sort_facts(std::vector<ReadFact>& facts) {
+    auto const before = [](const ReadFact& one, const ReadFact& other) {
+        return TYPE_UID(one.type) < TYPE_UID(other.type)
+            || (TYPE_UID(one.type) == TYPE_UID(other.type) && one.kind < other.kind);
+    };
+    auto const same = [](const ReadFact& one, const ReadFact& other) {
+        return one.type == other.type && one.kind == other.kind;
+    };
+    std::sort(facts.begin(), facts.end(), before);
+    facts.erase(std::unique(facts.begin(), facts.end(), same), facts.end());
+}
+
 void add_id(TypeSet& set, unsigned id) {
     auto const place = std::lower_bound(set.begin(), set.end(), id);
     if (place == set.end() || *place != id) {
@@ -103,30 +192,70 @@ bool has_id(const TypeSet& set, unsigned id) { return std::binary_search(set.beg
 template <typename Answer>
 class RouteAnswers {
 public:
-    // The answer for KEY, which MAKE gives one time.  A reference to an answer
-    // lives until the next begin_route_reading().
+    // The answer for KEY, which MAKE gives one time, and again after a change of
+    // a fact that it read.  A reference to an answer lives until the next
+    // begin_route_reading().
     template <typename Make>
     const Answer& get(std::uint64_t key, Make make) {
         auto found = closed_.find(key);
         if (found != closed_.end()) {
             return found->second;
         }
-        auto open = open_.find(key);
-        if (open != open_.end()) {
-            ++unread_parts;
-            return open->second;
+        auto& open = open_[is_wide_reading ? 1 : 0];
+        auto kept = open.find(key);
+        if (kept != open.end() && holds(kept->second)) {
+            give_to_answer_in_progress(kept->second);
+            return kept->second.answer;
         }
         unsigned const unread = unread_parts;
+        ReadFacts read;
+        ReadFacts* const outer = std::exchange(facts_in_progress, &read);
         Answer answer = make();
-        auto& answers = unread_parts == unread ? closed_ : open_;
-        return answers.emplace(key, std::move(answer)).first->second;
+        facts_in_progress = outer;
+        unsigned const parts = unread_parts - unread;
+        if (parts == 0 && read.facts.empty()) {
+            return closed_.emplace(key, std::move(answer)).first->second;
+        }
+        sort_facts(read.facts);
+        if (outer != nullptr) {
+            outer->facts.insert(outer->facts.end(), read.facts.begin(), read.facts.end());
+            outer->explained_parts += read.explained_parts;
+        }
+        OpenAnswer made{std::move(answer), std::move(read.facts), parts == read.explained_parts ? 0U : reading_number,
+                        parts != 0};
+        return open.insert_or_assign(key, std::move(made)).first->second.answer;
     }
 
-    void clear_open() { open_.clear(); }
-
 private:
+    // An answer that holds while each fact that it read holds.  An answer with an
+    // unread part that no fact explains holds only for its reading.
+    struct OpenAnswer {
+        Answer answer;
+        std::vector<ReadFact> facts;
+        unsigned reading = 0;  // the reading of an answer that holds only for it, or 0
+        bool has_unread_part = false;
+    };
+
+    static bool holds(const OpenAnswer& open) {
+        if (open.reading != 0) {
+            return open.reading == reading_number;
+        }
+        return std::all_of(open.facts.begin(), open.facts.end(), holds_fact);
+    }
+
+    // Gives the unread part and the facts of OPEN to the answer in progress, as
+    // its walk gave them to OPEN.
+    static void give_to_answer_in_progress(const OpenAnswer& open) {
+        unread_parts += open.has_unread_part ? 1U : 0U;
+        if (facts_in_progress != nullptr) {
+            facts_in_progress->facts.insert(facts_in_progress->facts.end(), open.facts.begin(), open.facts.end());
+            facts_in_progress->explained_parts += open.has_unread_part && open.reading == 0 ? 1U : 0U;
+        }
+    }
+
     std::unordered_map<std::uint64_t, Answer> closed_;
-    std::unordered_map<std::uint64_t, Answer> open_;
+    // The open answers of the narrow reading and of the wide reading.
+    std::unordered_map<std::uint64_t, OpenAnswer> open_[2];
 };
 
 RouteAnswers<TypeSet> target_answers;
@@ -169,6 +298,7 @@ tree readable_class(tree type, TypeSet* set = nullptr) {
     }
     if (!COMPLETE_TYPE_P(type)) {
         ++unread_parts;
+        note_incomplete_class(type);
         if (is_wide_reading && set != nullptr) {
             add_id(*set, kErasedType);
             add_id(*set, kRawBytes);
@@ -554,9 +684,13 @@ const TypeSet& state_of(tree type) {
 // move constructor and no assignment that a caller can use.
 bool is_fixed_class(tree type) {
     // A member that the front end did not declare can be one, and the walk declares
-    // none.
-    if (CLASSTYPE_LAZY_MOVE_CTOR(type) || CLASSTYPE_LAZY_MOVE_ASSIGN(type) || CLASSTYPE_LAZY_COPY_ASSIGN(type)
-        || classtype_has_non_deleted_move_ctor(type)) {
+    // none.  A subsequent body can find the member declared, so the answer that
+    // asks holds while the member stays lazy (the answers).
+    if (lazy_members_of(type) != 0) {
+        note_lazy_members(type);
+        return false;
+    }
+    if (classtype_has_non_deleted_move_ctor(type)) {
         return false;
     }
     for (ovl_iterator each(get_class_binding(type, assign_op_identifier)); each; ++each) {
@@ -797,20 +931,7 @@ BorrowRoute make_route(tree result, tree held) {
 
 void begin_route_reading(bool is_wide) {
     is_wide_reading = is_wide;
-    target_answers.clear_open();
-    owned_content_answers.clear_open();
-    content_answers.clear_open();
-    behind_answers.clear_open();
-    own_behind_answers.clear_open();
-    part_answers.clear_open();
-    cell_answers.clear_open();
-    inline_answers.clear_open();
-    held_answers.clear_open();
-    owner_answers.clear_open();
-    route_answers.clear_open();
-    keeps_answers.clear_open();
-    raw_block_answers.clear_open();
-    state_answers.clear_open();
+    ++reading_number;
 }
 
 bool have_common_type(const TypeSet& first, const TypeSet& second) {

@@ -236,6 +236,8 @@
 //         The comment of each such record names its root
 //       * a tree that a root of the plugin holds (plugin.cpp, the kept bodies,
 //         and linear.cpp, the folds of a template)
+//       * a tree that the class of a key reaches through complete classes,
+//         read only after a lookup of that key (route.cpp, the answers)
 //     The walks of the end of the parse are the last readers of such records
 //     (plugin.cpp, parse_and_walk).  The middle end frees the bodies that it
 //     emits, and each collection after the parse frees each identifier that no
