@@ -1678,10 +1678,16 @@ endif()
 # run with no environment: allocator_may_return_null and the pointer pair
 # checks.  A program that links no archive of the base keeps the definition
 # of the runtime, and its link does not fail.  A shared library gets no such
-# need, because the runtime reads the hook of the executable.
+# need, because the runtime reads the hook of the executable.  A build with
+# ThreadSanitizer does the same with the hook __tsan_default_options of that
+# file, so each program has allocator_may_return_null and halt_on_error in a
+# run with no environment: the first race ends it.
 if(_crucible_pointer_pair_flags)
   target_link_options(crucible_dialect INTERFACE
     "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:LINKER:--undefined=__asan_default_options>")
+elseif(_crucible_sanitizers STREQUAL "thread")
+  target_link_options(crucible_dialect INTERFACE
+    "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:LINKER:--undefined=__tsan_default_options>")
 endif()
 
 # ═══════════════════════════════════════════════════════════════

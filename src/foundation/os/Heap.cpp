@@ -145,7 +145,9 @@ void heap_unpoison_(void const* first, std::size_t bytes) noexcept { ::foundatio
 // (utils/assay/loop/teststep.py, the environment), so an option of the
 // environment does not turn the checks off there.  The hook of
 // ThreadSanitizer keeps halt_on_error, so the first race ends each process
-// of the tree, as the environment of the tests asks.  A library that the
+// of the tree, as the environment of the tests asks.  Each executable of a
+// build with ThreadSanitizer links this file too, through the same link
+// option with the name of its hook.  A library that the
 // process loads after the start of the runtime gives no option.  The runtime
 // declares each hook as a weak function, and this file declares it again
 // with default visibility, so the executable exports it, and the runtime
