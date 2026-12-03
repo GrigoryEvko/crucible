@@ -117,7 +117,13 @@ struct State {
         std::vector<int> flat = at;
         for (const std::vector<int>& queue : queues) {
             flat.push_back(-1);
-            flat.insert(flat.end(), queue.begin(), queue.end());
+            // Each message goes in by push_back.  An insert of a range reads
+            // the spare capacity of the vector, which is a false report of an
+            // invalid pointer pair under AddressSanitizer (CMakeLists.txt, the
+            // pointer pair checks).
+            for (std::size_t index = 0; index != queue.size(); ++index) {
+                flat.push_back(queue[index]);
+            }
         }
         return flat;
     }
