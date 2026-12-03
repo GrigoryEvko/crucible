@@ -121,6 +121,14 @@ struct moves_own_storage final {};
 // the body of such a door.  The rule trusts the annotation only in a base file.
 struct two_names_door final {};
 
+// The annotation of a member of a binding class that empties the binding, such
+// as unbind() of foundation/ChannelBinding.h.  The kind moved-use of the rule
+// view-escape reads a call of such a member on a part of an object as the end of
+// the whole object, so a consuming member that unbinds its handle and moves no
+// whole object leaves the handle moved from.  The rule trusts the annotation
+// only in a base file.
+struct unbinds_holder final {};
+
 // The annotation of the hook get<I> of a structured binding.  A direct call
 // on an rvalue moves one part out and drops the other parts.
 struct binding_hook final {};
@@ -151,6 +159,11 @@ struct sum final {};
 // process on an empty sum, such as expect.  The rule refuses such a call on
 // a sum whose content it knows, so the run-time check stays only for a sum
 // whose content the rule does not know.
+//
+// The kind moved-use of the rule view-escape reads tests_full and tests_empty
+// too.  A member of a base file that carries one of them is a state test, and
+// its object is no use of a moved-from or unbound object.  So is_bound() of
+// foundation/ChannelBinding.h carries tests_full, although a binding is no sum.
 struct empties final {};
 struct fills final {};
 struct tests_full final {};

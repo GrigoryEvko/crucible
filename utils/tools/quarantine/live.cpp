@@ -246,7 +246,9 @@
 //       a call of a closure that captures the object by a reference (a call of the
 //           capture)
 //     A call that takes the object by an rvalue reference counts only for the effect
-//     of the body, because a try_ door keeps the object when it fails.  Each moved
+//     of the body, because a try_ door keeps the object when it fails.  Such a call
+//     of a callee that is no try_ door counts for a use when its body unbinds the
+//     object (the unbinds).  Each moved
 //     place has a history: an append-only list of its events, of the later calls
 //     that can build it again, and of the joins of the paths, in one arena of the
 //     unit (history_nodes).  A path keeps only the newest node of each history, its
@@ -283,6 +285,39 @@
 //     moved from (fail closed).  The plant plant-stale-borrows and the control
 //     control-live-borrows of utils/plants/view-escape/ pin these forms (the units
 //     moves).
+//
+// Unbinds
+//     A consuming member that empties the binding of a handle, as close() && of the
+//     producer end of a channel, moves no whole object, and the handle stays
+//     nameable.  The kind moved-use reads such a call as an event too.  An unbind
+//     door is a member with the annotation unbinds_holder of foundation/Linear.h, as
+//     unbind() of a ChannelBinding.  The rule trusts the annotation only in a base
+//     file.  The events are these:
+//       a call of an unbind door, on the whole object that holds the binding: the
+//           place of the binding with each field step taken off (an unbind)
+//       a call that consumes the object, by an rvalue reference or as the object of
+//           an rvalue member, of a callee that is no try_ door (a consuming call: it
+//           counts for a use when its body unbinds the whole object)
+//       a consuming call of a part of the object, a field or a base part, on the
+//           whole object (a lifted event: it counts only for the read of the unbinds)
+//     A body unbinds the whole object of a parameter when the history of that object
+//     at an exit holds an unbind, or a call whose body unbinds it, and no later call
+//     of the path builds the object again (unbinds_whole, a read of the effect that
+//     counts only these events).  So the close() of a handle that forwards to the
+//     close() of the end that it derives from, or of an end that it holds as a
+//     member, unbinds the handle.  A lifted event counts for no other read, so a
+//     consuming member that moves one part of its object leaves each other part in
+//     use.  A use by the name that a consuming call moves stays with the rule
+//     use-after-move, as a use by the name after a move into a named object does.
+//     The object of a state test is no use, because the test reads only the state.
+//     A state test is a member with the annotation tests_full or tests_empty in a
+//     base file, as is_bound() of a ChannelBinding and is_some() of an Option.  The
+//     annotations are names of the family linear, so the kind reads them only with
+//     must-consume=on or linear-shapes=on, which each build of the tree gives.
+//     Limits: a function with no body in the unit unbinds nothing, and a callee that
+//     takes the object by an lvalue reference and closes one part of it gives the
+//     caller no event, as a move of a part gives none (fail open).  The units
+//     unbinds of the same plant and control pin these forms.
 //
 // Records
 //     The front end gives a body before the body of a closure in it, and an
@@ -756,6 +791,14 @@ struct MoveEvent {
     std::string text;
     bool is_call = false;
     bool is_effect_only = false;
+    // A call of a door that empties a binding of the object (the unbinds), and a
+    // call that consumes the object, by an rvalue reference or as the object of
+    // an rvalue member, of a callee that is no try_ door.
+    bool is_unbind = false;
+    bool is_consuming_call = false;
+    // A consuming call of a part, which leaves the whole object unbound when the
+    // callee unbinds the part.  It counts only for a read of the unbinds.
+    bool is_lifted = false;
     unsigned name = 0;  // the DECL_UID of the name that a move into a named object reads, or 0
     Taking taking;
 };
@@ -786,8 +829,9 @@ struct HistoryRead {
     unsigned name = 0;
     bool is_calls_only = false;
     bool is_effect = false;
+    bool is_unbinds_only = false;  // an effect read that counts only the unbinds
 
-    auto tied() const { return std::make_tuple(head, name, is_calls_only, is_effect); }
+    auto tied() const { return std::make_tuple(head, name, is_calls_only, is_effect, is_unbinds_only); }
     bool operator<(const HistoryRead& other) const { return tied() < other.tied(); }
 };
 
@@ -831,6 +875,10 @@ std::unordered_map<unsigned, TypeSet> taken_owners;
 
 // The end of the borrow of each finding, by the place of its use.
 std::unordered_map<location_t, location_t> end_locations;
+
+// The places of the uses that read an object after an unbind, so the notes of the
+// error name the unbind and no move (the unbinds).
+std::unordered_set<location_t> unbound_uses;
 
 // Keeps the owners of the class HELD that a call can end.  Returns false when the
 // walk could not read a part of a class.
@@ -2958,26 +3006,66 @@ private:
         }
     }
 
+    // A door that empties a binding, as unbind() of ChannelBinding, ends the whole
+    // object that holds the binding: the object stays nameable, and a later use of
+    // it reads an empty binding (the unbinds).  The whole object is the place with
+    // each field step taken off.
+    void note_unbind(tree callee, const Argument& object) {
+        for (int place : object.places) {
+            int const whole = whole_of_parts(place);
+            MoveEvent move;
+            move.location = location_;
+            move.text = "a call of " + qualified_name(callee) + " that empties a binding of " + places_.text(whole);
+            move.is_unbind = true;
+            note_move(whole, std::move(move));
+        }
+    }
+
     // A call of CALLEE takes the object at PLACE by a reference that writes it, or
     // as the object of a member function, at the parameter INDEX of the type HELD.
     // Its body can move the whole object, or store it whole again.  With
     // IS_RVALUE, the call takes it by an rvalue reference, and the event counts
-    // only for the effect of this body.
-    void note_move_call(tree callee, std::size_t index, tree held, int place, bool is_rvalue) {
+    // only for the effect of this body, unless the body unbinds the whole object
+    // and the callee is no try_ door.  NAME is the name that such a call moves.
+    void note_move_call(tree callee, std::size_t index, tree held, int place, bool is_rvalue, unsigned name = 0) {
         if (!has_complex_move(held)) {
             return;
         }
         MoveEvent move;
         move.location = location_;
+        // A finding names a call by an rvalue reference only when its body unbinds
+        // the object, so the text of such a call names the unbind.
         move.text = "a call of " + (callee != NULL_TREE ? qualified_name(callee) : std::string("a function pointer"))
-                  + " with " + places_.text(place) + ", which can move it";
+                  + " with " + places_.text(place) + (is_rvalue ? ", which can unbind it" : ", which can move it");
         move.is_call = true;
         move.is_effect_only = is_rvalue;
+        // A consuming call that unbinds the object counts for a use (the unbinds).
+        // A use by the name that the call moves stays with the rule use-after-move.
+        move.is_consuming_call = is_rvalue && !is_try_door(callee);
+        move.name = is_rvalue ? name : 0U;
         move.taking = taking_of_parameter(callee, index, held);
         if (!is_rvalue) {
             note_rebuild(place, move.taking);
         }
+        // A consuming call of a part that unbinds the part unbinds the whole object,
+        // as a handle that holds an end closes it (the unbinds).
+        int const whole = whole_of_parts(place);
+        if (move.is_consuming_call && whole != place) {
+            MoveEvent lifted = move;
+            lifted.is_lifted = true;
+            lifted.name = 0;
+            note_move(whole, std::move(lifted));
+        }
         note_move(place, std::move(move));
+    }
+
+    // The object at PLACE with each field step taken off: the whole object that
+    // holds the part (the unbinds).
+    int whole_of_parts(int place) const {
+        while (place != kNoPlace && places_.depth(place) > 0 && places_.kind(place) == StepKind::field) {
+            place = places_.parent(place);
+        }
+        return place;
     }
 
     // The place of the object that a use of the name DECL reads: the local or
@@ -3773,6 +3861,9 @@ private:
         bool const is_constructor = callee != NULL_TREE && DECL_CONSTRUCTOR_P(callee);
         bool const is_assignment = callee != NULL_TREE && DECL_ASSIGNMENT_OPERATOR_P(callee) && count == 2;
         bool const is_refill = is_refill_door(callee) && count >= 1;
+        // The object of a state test, as is_bound() of a binding, is no use of a
+        // moved-from or unbound object: the test reads only the state (the unbinds).
+        bool const is_state_read = count >= 1 && is_state_test(callee);
         bool const is_try = is_try_door(callee);
         location_t const here = EXPR_HAS_LOCATION(call) ? EXPR_LOCATION(call) : location_;
         if (callee == NULL_TREE) {
@@ -3786,7 +3877,8 @@ private:
             // The object of a refill door is no use of a moved-from object, and the
             // object of a parameter by value of a try_ door is no named object (the
             // moves).
-            bool const outer = std::exchange(is_unread_object_, is_unread_object_ || (is_refill && index == 0));
+            bool const outer =
+                std::exchange(is_unread_object_, is_unread_object_ || ((is_refill || is_state_read) && index == 0));
             tree const value = is_try && parameter_type != NULL_TREE && !is_indirect_type(parameter_type)
                                  ? object_of(argument_at(call, index))
                                  : NULL_TREE;
@@ -3868,6 +3960,9 @@ private:
                           && !arguments[0].places.empty() && parameter_index(arguments[0].places[0]) >= 0;
         for (std::size_t index = 0; index < arguments.size(); ++index) {
             take_argument(facts, arguments, index);
+        }
+        if (!arguments.empty() && is_unbind_door(callee)) {
+            note_unbind(callee, arguments[0]);
         }
         // An argument that keeps a moved object gets its loans after the call takes
         // the argument itself, so a change of its old value ends none of them.
@@ -4748,7 +4843,25 @@ private:
     void note_whole_move(const CallFacts& facts, const std::vector<Argument>& arguments, std::size_t index, int place,
                          bool is_same_class) {
         const Argument& argument = arguments[index];
-        if (!argument.is_named || !is_whole_of(place, argument.held)) {
+        if (!argument.is_named) {
+            return;
+        }
+        // A consuming call of a base part, as a handle that closes the end that it
+        // derives from, counts only for the unbinds of the whole object.
+        if (!is_whole_of(place, argument.held)) {
+            if (!facts.is_constructor && !facts.is_assignment && is_indirect_type(argument.parameter)
+                && has_complex_move(argument.held) && !is_try_door(facts.callee)) {
+                MoveEvent lifted;
+                lifted.location = location_;
+                lifted.text = "a call of " + qualified_name(facts.callee) + " with " + places_.text(place)
+                            + ", which can unbind it";
+                lifted.is_call = true;
+                lifted.is_effect_only = true;
+                lifted.is_consuming_call = true;
+                lifted.is_lifted = true;
+                lifted.taking = taking_of_parameter(facts.callee, index, argument.held);
+                note_move(whole_of_parts(place), std::move(lifted));
+            }
             return;
         }
         bool const is_self_move =
@@ -4761,7 +4874,9 @@ private:
         }
         if (!is_whole_move) {
             if (is_indirect_type(argument.parameter)) {
-                note_move_call(facts.callee, index, argument.held, place, true);
+                tree const name = named_root(argument.node);
+                note_move_call(facts.callee, index, argument.held, place, true,
+                               name != NULL_TREE ? DECL_UID(name) : 0U);
             }
             return;
         }
@@ -5573,22 +5688,29 @@ bool builds_whole(const Taking& taking) {
 // The memo of the judgment of the moves: the node of the event that holds below a
 // node of a history for one way of reading it, or -1, the answer of each taking,
 // the takings in hand, and a count of the cycles that cut an answer.
-using HoldingKey = std::tuple<int, unsigned, bool, bool>;
+using HoldingKey = std::tuple<int, unsigned, bool, bool, bool>;
 std::map<HoldingKey, int> holding_memo;
 std::unordered_map<std::uint64_t, bool> moves_memo;
 std::set<std::uint64_t> moves_in_progress;
+std::unordered_map<std::uint64_t, bool> unbinds_memo;
+std::set<std::uint64_t> unbinds_in_progress;
 unsigned moves_cuts = 0;
 
 bool moves_whole(const Taking& taking);
+bool unbinds_whole(const Taking& taking);
 
 // True when the event EVENT counts for READ: a use leaves an event of the effect
-// only, and a move into a named object of the name of the use, and a borrow reads
-// only the event of a call.  An effect reads each event.
+// only, apart from a consuming call whose body unbinds the whole object, and a
+// move into a named object of the name of the use, and a borrow reads only the
+// event of a call.  An effect reads each event.
 bool counts_for(const MoveEvent& event, const HistoryRead& read) {
+    if (event.is_lifted && !read.is_unbinds_only) {
+        return false;
+    }
     if (read.is_effect) {
         return true;
     }
-    if (event.is_effect_only) {
+    if (event.is_effect_only && !(event.is_consuming_call && unbinds_whole(event.taking))) {
         return false;
     }
     if (read.is_calls_only) {
@@ -5607,7 +5729,9 @@ bool counts_for(const MoveEvent& event, const HistoryRead& read) {
 // linear in the nodes below the head that the memo does not hold.
 int holding_event(const HistoryRead& read) {
     std::map<int, int> local;
-    auto key_of = [&](int node) { return HoldingKey{node, read.name, read.is_calls_only, read.is_effect}; };
+    auto key_of = [&](int node) {
+        return HoldingKey{node, read.name, read.is_calls_only, read.is_effect, read.is_unbinds_only};
+    };
     auto known = [&](int node, int& result) {
         if (node < 0) {
             result = -1;
@@ -5633,7 +5757,11 @@ int holding_event(const HistoryRead& read) {
         int waiting = -1;
         switch (item.kind) {
             case HistoryKind::event:
-                if (counts_for(item.event, read) && (!item.event.is_call || moves_whole(item.event.taking))) {
+                if (counts_for(item.event, read)
+                    && (read.is_unbinds_only
+                            ? item.event.is_unbind || (item.event.is_call && unbinds_whole(item.event.taking))
+                            : !item.event.is_call || moves_whole(item.event.taking)
+                                  || (item.event.is_consuming_call && unbinds_whole(item.event.taking)))) {
                     result = node;
                 } else if (!known(item.previous, result)) {
                     waiting = item.previous;
@@ -5703,6 +5831,42 @@ bool moves_whole(const Taking& taking) {
     return is_moved;
 }
 
+// True when a path of a body that the call of TAKING reaches leaves the whole
+// object of the taking unbound: a call of a door that empties a binding of it, or
+// a call that unbinds it, when no later call of the path builds it again (the
+// unbinds).  The rest is as moves_whole.
+bool unbinds_whole(const Taking& taking) {
+    if (!taking.is_capture && read_functions.count(taking.callee) == 0) {
+        return false;
+    }
+    auto const memo = unbinds_memo.find(taking.key);
+    if (memo != unbinds_memo.end()) {
+        return memo->second;
+    }
+    if (!unbinds_in_progress.insert(taking.key).second) {
+        ++moves_cuts;
+        return false;
+    }
+    unsigned const cuts = moves_cuts;
+    bool is_unbound = false;
+    auto const effect = unit_effects.find(taking.key);
+    if (effect != unit_effects.end()) {
+        for (int head : effect->second.all.moving) {
+            HistoryRead read{head, 0, false, true};
+            read.is_unbinds_only = true;
+            if (holding_event(read) >= 0) {
+                is_unbound = true;
+                break;
+            }
+        }
+    }
+    unbinds_in_progress.erase(taking.key);
+    if (is_unbound || cuts == moves_cuts) {
+        unbinds_memo.emplace(taking.key, is_unbound);
+    }
+    return is_unbound;
+}
+
 // Judges each use of a moved object at the end of the unit: a move, or a call
 // whose body leaves the whole object moved from on one path, when no later call
 // of the path stores the whole object again.  A use as the argument of a call
@@ -5720,6 +5884,9 @@ void judge_moved_uses() {
                 const MoveEvent& move = history_nodes[static_cast<std::size_t>(holding)].event;
                 add_finding(Kind::moved_use, nullptr, place, use.name + " after " + move.text);
                 end_locations.emplace(place.spelling, move.location);
+                if (move.is_unbind || move.is_consuming_call) {
+                    unbound_uses.insert(place.spelling);
+                }
                 break;
             }
         }
@@ -5729,6 +5896,8 @@ void judge_moved_uses() {
     holding_memo.clear();
     moves_memo.clear();
     moves_in_progress.clear();
+    unbinds_memo.clear();
+    unbinds_in_progress.clear();
 }
 
 }  // namespace
@@ -5823,12 +5992,16 @@ void finish_live_borrows() {
 
 void report_moved_use(const Finding& finding) {
     error_at(finding.spelling, "this use reads %s", finding.entity.c_str());
+    bool const is_unbound = unbound_uses.count(finding.spelling) != 0;
     auto end = end_locations.find(finding.spelling);
     if (end != end_locations.end()) {
-        inform(end->second, "the object can be moved from here, so the use reads a moved-from object");
+        inform(end->second, is_unbound ? "the object can be unbound here, so the use reads an empty binding"
+                                       : "the object can be moved from here, so the use reads a moved-from object");
     }
-    inform(finding.spelling, "use the object before the move, or assign it a new value after the move and before "
-                             "the use");
+    inform(finding.spelling, is_unbound ? "use the object before the call that unbinds it, and read only its state "
+                                          "after the call, with a state test of the base"
+                                        : "use the object before the move, or assign it a new value after the move "
+                                          "and before the use");
     inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 

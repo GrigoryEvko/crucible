@@ -40,15 +40,18 @@
 //   - a move through a callee that takes the handle by lvalue reference
 //   - a read through a pointer local of the handle
 //   - a try_ call that takes the handle by value and does not succeed
+//   - a consuming member that unbinds the handle and moves no whole object,
+//     such as release() && or close() &&, then a use through a second name,
+//     after a callee that makes the call, or after a closure that makes it
 //
 // A use through a reference that a call gives back is refused only for the
 // Ref of foundation::core::to(handle), taken before the move.  These routes
 // to a moved-from or unbound handle compile:
 //
-//   - a consuming member that unbinds the handle and moves no whole object,
-//     such as release() && or close() &&, then a use through a second name
 //   - a callee with no body in the unit
 //   - a callee that takes the handle by a raw pointer
+//   - a callee that takes a holder by lvalue reference and moves or closes one
+//     handle that the holder has as a member
 //   - an element at an index that the unit does not know, or a handle behind
 //     a pointer member or in an arena
 //
@@ -176,10 +179,16 @@ public:
     // For a consuming member that ends the handle without moving it into
     // another handle, such as one that hands its Permission back.  A handle
     // that holds an EndpointClaim gives the claim back before it unbinds.
-    constexpr void unbind() noexcept { channel_ = nullptr; }
+    // The annotation unbinds_holder makes the kind moved-use read the call as
+    // the end of the handle that holds the binding.
+    [[= ::foundation::linear::unbinds_holder{}]] constexpr void unbind() noexcept { channel_ = nullptr; }
 
-    // False only for a handle that was moved from or consumed.
-    [[nodiscard]] constexpr bool is_bound() const noexcept { return channel_ != nullptr; }
+    // False only for a handle that was moved from or consumed.  The annotation
+    // tests_full makes it the state test that the kind moved-use permits after
+    // a move or an unbind.
+    [[= ::foundation::linear::tests_full{}]] [[nodiscard]] constexpr bool is_bound() const noexcept {
+        return channel_ != nullptr;
+    }
 
     // The identity of the channel instance.  The identity of a handle that
     // was moved from or consumed is not bound.

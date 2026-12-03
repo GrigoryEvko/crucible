@@ -809,6 +809,9 @@ struct LinearNames {
     // The annotation of a door of the base whose body lends its object under two
     // names (the kind two-names of live.cpp).
     tree two_names_door = NULL_TREE;
+    // The annotation of a member of a binding class that empties the binding (the
+    // kind moved-use of live.cpp).
+    tree unbinds_holder = NULL_TREE;
 };
 
 LinearNames linear_names;
@@ -7839,6 +7842,28 @@ bool is_two_names_door(tree function) {
     return place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine).file_class == FileClass::base;
 }
 
+// True when FUNCTION carries the annotation unbinds_holder and a base file
+// declares it, as is_two_names_door().
+bool is_unbind_door(tree function) {
+    if (function == NULL_TREE || linear_names.unbinds_holder == NULL_TREE
+        || !carries_linear_annotation(function, linear_names.unbinds_holder)) {
+        return false;
+    }
+    return place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine).file_class == FileClass::base;
+}
+
+// True when FUNCTION carries the annotation tests_full or tests_empty and a base
+// file declares it: a const member that only reads the state of its object, as
+// is_some() of an Option or is_bound() of a ChannelBinding.
+bool is_state_test(tree function) {
+    if (function == NULL_TREE || linear_names.tests_full == NULL_TREE
+        || (!carries_linear_annotation(function, linear_names.tests_full)
+            && !carries_linear_annotation(function, linear_names.tests_empty))) {
+        return false;
+    }
+    return place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine).file_class == FileClass::base;
+}
+
 // An alias at namespace scope, from the walk of the declarations
 // (declaration.cpp), because the front end gives no event PLUGIN_FINISH_DECL
 // for an alias (the shapes).
@@ -8087,6 +8112,7 @@ void register_linear(const char* plugin_name, bool checks_must_consume, bool che
     linear_names.once_door = get_identifier("once_door");
     linear_names.moves_own_storage = get_identifier("moves_own_storage");
     linear_names.two_names_door = get_identifier("two_names_door");
+    linear_names.unbinds_holder = get_identifier("unbinds_holder");
     if (checks_must_consume) {
         register_callback(plugin_name, PLUGIN_FOLDED_INITIALIZER, on_folded_initializer, nullptr);
         register_callback(plugin_name, PLUGIN_EMPTY_CLASS_ASSIGNMENT, on_empty_class_assignment, nullptr);

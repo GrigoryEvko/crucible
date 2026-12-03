@@ -29,7 +29,13 @@
 // rule view-escape refuses two more shapes on each end, linear or not: a
 // callee that takes the end by an lvalue reference and moves it out, and a
 // try_ call that takes the end by value and fails.  The attacks below run
-// these shapes in PROBE regions, and the binding ends each of them.
+// these shapes in PROBE regions, and the binding ends each of them.  The
+// kind also refuses a use of an end after a consuming member that unbinds it
+// and moves no whole object, such as close() && of the producer of a merge,
+// through a second name or after a callee that makes the call (the fixtures
+// neg_view_escape_merge_producer_ref_after_its_close and
+// neg_view_escape_merge_producer_closed_through_a_callee).  The state test
+// is_bound() of a binding is the one read that the kind permits after it.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>

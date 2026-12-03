@@ -1,0 +1,106 @@
+// A use of a handle gives no finding of the kind moved-use when no path leaves
+// the handle unbound at the use: a use through a second name before the close, a
+// close on a path that returns with a use on the other path, the state test of
+// a bare binding after its unbind, a try_ door by an rvalue reference that
+// closes the handle only when it succeeds, and a consuming member that moves one
+// part of its object and unbinds nothing, with a use of the other part.
+#include <foundation/PlantedBinding.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+struct Chan {
+    int count = 0;
+};
+
+class End {
+public:
+    explicit End(Chan& chan) noexcept : binding_{chan} {}
+
+    void close() && noexcept { binding_.unbind(); }
+    bool try_push(int value) noexcept {
+        binding_->count += value;
+        return true;
+    }
+
+private:
+    fc::PlantedBinding<Chan> binding_;
+};
+
+class Handle : private End {
+public:
+    explicit Handle(Chan& chan) noexcept : End{chan} {}
+
+    void close() && noexcept { static_cast<End&&>(*this).close(); }
+    bool try_push(int value) noexcept { return End::try_push(value); }
+};
+
+bool try_hand_over(Handle&& handle, int flag) noexcept {
+    if (flag > 0) {
+        std::move(handle).close();
+        return true;
+    }
+    return false;
+}
+
+void keep(Items&& items) noexcept { [[maybe_unused]] Items const kept{std::move(items)}; }
+
+struct Pair {
+    Items first;
+    Items second;
+
+    void give_first() && noexcept { keep(std::move(first)); }
+};
+
+bool use_before_the_close() noexcept {
+    Chan chan{};
+    Handle producer{chan};
+    auto const alias = fc::to(producer);
+    bool const is_pushed = alias->try_push(1);
+    std::move(producer).close();
+    return is_pushed;
+}
+
+bool close_on_a_path_that_returns(int flag) noexcept {
+    Chan chan{};
+    Handle producer{chan};
+    Handle& alias = producer;
+    if (flag > 0) {
+        std::move(producer).close();
+        return false;
+    }
+    return alias.try_push(1);
+}
+
+bool state_test_of_a_bare_binding() noexcept {
+    Chan chan{};
+    fc::PlantedBinding<Chan> binding{chan};
+    binding.unbind();
+    return binding.is_bound();
+}
+
+bool try_that_keeps(int flag) noexcept {
+    Chan chan{};
+    Handle producer{chan};
+    Handle& alias = producer;
+    if (!try_hand_over(std::move(producer), flag)) {
+        return alias.try_push(1);
+    }
+    return false;
+}
+
+unsigned long other_part() noexcept {
+    Pair pair{};
+    Pair& alias = pair;
+    std::move(pair).give_first();
+    return alias.second.size();
+}
+
+}  // namespace planted

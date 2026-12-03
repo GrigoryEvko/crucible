@@ -3964,6 +3964,12 @@ void check_static_linear_value(tree decl, const std::string& entity);
 bool is_linear_class(tree type);
 bool states_linear(tree type);
 bool is_two_names_door(tree function);
+// True for a member of a binding class of the base that empties the binding, such
+// as unbind() of ChannelBinding (the kind moved-use of live.cpp).
+bool is_unbind_door(tree function);
+// True for a state test of the base, a member with the annotation tests_full or
+// tests_empty, as is_bound() of ChannelBinding (the kind moved-use of live.cpp).
+bool is_state_test(tree function);
 
 // An object of static or thread storage duration DECL that holds a borrow
 // type of the base: the kind static-borrow of the rule view-escape (the

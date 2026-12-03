@@ -1,0 +1,121 @@
+// A consuming member that empties the binding of a handle moves no whole object,
+// and the handle stays nameable.  A use of the handle after such a call, on a
+// route that the rule use-after-move does not see, is a finding of the kind
+// moved-use.  The handle derives from the end that holds the binding and forwards
+// its close() to it, as the producer handle of a merge channel does: a Ref of
+// to() taken before the close, a callee that takes the handle by a reference and
+// closes it, a reference local, and a closure that captures the handle by a
+// reference and closes it.  A holder closes the end that it holds as a member.
+// A bare binding is dereferenced after its unbind.  A state test of a class
+// outside the base carries the annotation tests_full, which the rule does not
+// trust there, so its call after the unbind is a use.
+#include <foundation/Linear.h>
+#include <foundation/PlantedBinding.h>
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Chan {
+    int count = 0;
+};
+
+class End {
+public:
+    explicit End(Chan& chan) noexcept : binding_{chan} {}
+
+    void close() && noexcept { binding_.unbind(); }
+    bool try_push(int value) noexcept {
+        binding_->count += value;
+        return true;
+    }
+
+private:
+    fc::PlantedBinding<Chan> binding_;
+};
+
+class Handle : private End {
+public:
+    explicit Handle(Chan& chan) noexcept : End{chan} {}
+
+    void close() && noexcept { static_cast<End&&>(*this).close(); }
+    bool try_push(int value) noexcept { return End::try_push(value); }
+};
+
+class Holder {
+public:
+    explicit Holder(Chan& chan) noexcept : end_{chan} {}
+
+    void close() && noexcept { std::move(end_).close(); }
+    bool try_push(int value) noexcept { return end_.try_push(value); }
+
+private:
+    End end_;
+};
+
+struct Probe {
+    fc::PlantedBinding<Chan> binding;
+
+    [[= ::foundation::linear::tests_full{}]] bool is_open() const noexcept { return binding->count >= 0; }
+};
+
+void close_through_a_reference(Handle& handle) noexcept { std::move(handle).close(); }
+
+void close_a_holder(Holder& holder) noexcept { std::move(holder).close(); }
+
+bool through_a_ref() noexcept {
+    Chan chan{};
+    Handle producer{chan};
+    auto const alias = fc::to(producer);
+    std::move(producer).close();
+    return alias->try_push(1);
+}
+
+bool through_a_callee() noexcept {
+    Chan chan{};
+    Handle producer{chan};
+    close_through_a_reference(producer);
+    return producer.try_push(1);
+}
+
+bool through_a_reference() noexcept {
+    Chan chan{};
+    Handle producer{chan};
+    Handle& alias = producer;
+    std::move(producer).close();
+    return alias.try_push(1);
+}
+
+bool through_a_closure() noexcept {
+    Chan chan{};
+    Handle producer{chan};
+    auto const close = [&producer]() noexcept { std::move(producer).close(); };
+    close();
+    return producer.try_push(1);
+}
+
+bool member_end() noexcept {
+    Chan chan{};
+    Holder holder{chan};
+    close_a_holder(holder);
+    return holder.try_push(1);
+}
+
+int bare_binding() noexcept {
+    Chan chan{};
+    fc::PlantedBinding<Chan> binding{chan};
+    binding.unbind();
+    return binding->count;
+}
+
+bool state_test_outside_the_base() noexcept {
+    Chan chan{};
+    Probe probe{fc::PlantedBinding<Chan>{chan}};
+    probe.binding.unbind();
+    return probe.is_open();
+}
+
+}  // namespace planted

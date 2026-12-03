@@ -1,7 +1,11 @@
 # The rule table of the control control-live-borrows of the rule view-escape.  The
-# units of src/ are quarantined.  The headers of the repository are outside the
-# root of the plant, so the table admits the names of the base that the
-# planted code uses.
+# units of src/ are quarantined, and the planted header of include/foundation/
+# is a base file.  The headers of the repository are outside the root of the
+# plant, so the table admits the names of the base that the planted code uses.
+
+layer low 0 include/foundation/
+allow low <foundation/Transfer.h>
+allow low <foundation/Linear.h>
 
 admit foundation::core | the owners, the arena, the Ref and the View whose borrows the planted code reads
 admit foundation::effects | the capability of an allocation

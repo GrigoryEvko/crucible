@@ -7940,6 +7940,18 @@ fixy_neg_compile_test(neg_view_escape_binding_kept_past_its_channel_by_a_setter
   "neg_view_escape_binding_kept_past_its_channel_by_a_setter\\.cpp:46:[0-9]+: error: this use reads a borrow of chan in holder"
   "after the end of the scope of chan")
 
+# The producer handle of a merge channel is not linear, and its close() &&
+# empties its binding and moves no whole object.  The kind moved-use of the rule
+# view-escape refuses a push through a Ref of to() that the body took before the
+# close, and a push by the name after a callee by an lvalue reference closed
+# the handle.
+fixy_neg_compile_test(neg_view_escape_merge_producer_ref_after_its_close
+  "neg_view_escape_merge_producer_ref_after_its_close\\.cpp:33:[0-9]+: error: this use reads alias after a call of fixy::concurrent::ProducerHandle::close with producer"
+  "which can unbind it")
+fixy_neg_compile_test(neg_view_escape_merge_producer_closed_through_a_callee
+  "neg_view_escape_merge_producer_closed_through_a_callee\\.cpp:37:[0-9]+: error: this use reads producer after a call of .anonymous namespace.::close_through_a_reference with producer"
+  "which can move it")
+
 # A closure captures a HeapArray by reference and gives a View of it: a call at
 # once, and a helper that takes the closure by value.  The result of the call
 # names the block of the array, so the rule view-escape refuses the read of the

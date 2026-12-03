@@ -1,0 +1,38 @@
+// A binding class of the base, as the ChannelBinding of the repository: a
+// pointer to a target that a move clears.  Its member unbind() carries the
+// annotation unbinds_holder, and its state test is_bound() carries the
+// annotation tests_full.  The headers of the repository are outside the root
+// of the plant, and the rule view-escape trusts the two annotations only in a
+// base file, so the plant holds a binding class of its own.
+#pragma once
+
+#include <foundation/Linear.h>
+#include <foundation/Transfer.h>
+
+namespace foundation::core {
+
+template <class Target>
+class[[= ::foundation::transfer::refers{^^Target}]] PlantedBinding final {
+public:
+    explicit constexpr PlantedBinding(Target& target) noexcept : target_{&target} {}
+
+    PlantedBinding(PlantedBinding const&) = delete("a copy would bind a second handle to the target of the first one");
+    PlantedBinding&
+    operator=(PlantedBinding const&) = delete("a copy would bind a second handle to the target of the first one");
+    constexpr PlantedBinding(PlantedBinding&& other) noexcept : target_{other.target_} { other.target_ = nullptr; }
+    PlantedBinding& operator=(PlantedBinding&&) = delete("a binding names one target for its life");
+    ~PlantedBinding() = default;
+
+    [[nodiscard]] constexpr Target* operator->() const noexcept { return target_; }
+
+    [[= ::foundation::linear::unbinds_holder{}]] constexpr void unbind() noexcept { target_ = nullptr; }
+
+    [[= ::foundation::linear::tests_full{}]] [[nodiscard]] constexpr bool is_bound() const noexcept {
+        return target_ != nullptr;
+    }
+
+private:
+    Target* target_{};
+};
+
+}  // namespace foundation::core

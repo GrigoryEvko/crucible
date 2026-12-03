@@ -186,6 +186,20 @@
 # in an inner scope (39), a holder whose setter fills an Option (57), a member
 # function that builds a side in a member of its object (80), and a placement new
 # in a member of a local (90).
+#
+# In the unit unbinds a consuming member empties the binding of a handle and moves
+# no whole object, and a use of the handle after it is the kind moved-use: a Ref
+# of to() taken before the close (74), a callee that takes the handle by a
+# reference and closes it (81), a reference local (89), a closure that captures
+# the handle by a reference and closes it (97), a holder that closes the end that
+# it holds as a member (104), a bare binding after its unbind (111), and a state
+# test of a class outside the base, whose annotation tests_full the rule does not
+# trust there (118).  The binding class is a planted header of the base,
+# include/foundation/PlantedBinding.h, and no code of the repository: the rule
+# trusts the annotations unbinds_holder and tests_full only in a base file, and
+# the headers of the repository are outside the root of the plant.  The kind
+# reads the annotations through the family linear, which each build of the tree
+# turns on with must-consume=on.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -712,3 +726,21 @@ error placement src/placement.cpp:39 | this use reads a borrow of chan in kept a
 error placement src/placement.cpp:57 | this use reads a borrow of chan in holder after the end of the scope of chan
 error placement src/placement.cpp:80 | this use reads a borrow of chan in cell after the end of the scope of chan
 error placement src/placement.cpp:90 | this use reads a borrow of chan in cell after the end of the scope of chan
+
+compile unbinds src/unbinds.cpp must-consume=on
+flag unbinds -freflection
+exit unbinds fail
+finding unbinds view-escape moved-use src/unbinds.cpp:74:12 | alias after a call of planted::Handle::close with producer, which can unbind it
+finding unbinds view-escape moved-use src/unbinds.cpp:81:12 | producer after a call of planted::close_through_a_reference with producer, which can move it
+finding unbinds view-escape moved-use src/unbinds.cpp:89:26 | alias after a call of planted::Handle::close with producer, which can unbind it
+finding unbinds view-escape moved-use src/unbinds.cpp:97:12 | producer after a call of a closure that captures producer, which can move it
+finding unbinds view-escape moved-use src/unbinds.cpp:104:12 | holder after a call of planted::close_a_holder with holder, which can move it
+finding unbinds view-escape moved-use src/unbinds.cpp:111:12 | binding after a call of foundation::core::PlantedBinding::unbind that empties a binding of binding
+finding unbinds view-escape moved-use src/unbinds.cpp:118:12 | probe after a call of foundation::core::PlantedBinding::unbind that empties a binding of probe
+error unbinds src/unbinds.cpp:74 | this use reads alias after a call of planted::Handle::close with producer, which can unbind it
+error unbinds src/unbinds.cpp:81 | this use reads producer after a call of planted::close_through_a_reference with producer, which can move it
+error unbinds src/unbinds.cpp:89 | this use reads alias after a call of planted::Handle::close with producer, which can unbind it
+error unbinds src/unbinds.cpp:97 | this use reads producer after a call of a closure that captures producer, which can move it
+error unbinds src/unbinds.cpp:104 | this use reads holder after a call of planted::close_a_holder with holder, which can move it
+error unbinds src/unbinds.cpp:111 | this use reads binding after a call of foundation::core::PlantedBinding::unbind that empties a binding of binding
+error unbinds src/unbinds.cpp:118 | this use reads probe after a call of foundation::core::PlantedBinding::unbind that empties a binding of probe

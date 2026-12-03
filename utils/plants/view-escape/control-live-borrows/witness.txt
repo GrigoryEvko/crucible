@@ -83,6 +83,17 @@
 # the channel, and a range loop over a temporary list, whose range reference names
 # the temporary, with a copy of an element that reads through a function with no
 # body.
+# In the unit unbinds no path leaves the handle unbound at a use, so no line names
+# the kind moved-use: a use through a Ref of to() before the close, a close on a
+# path that returns with a use on the other path, the state test of a bare binding
+# after its unbind, a try_ door by an rvalue reference that closes the handle only
+# when it succeeds, and a consuming member that moves one part of its object and
+# unbinds nothing, with a use of the other part.  The binding class is a planted
+# header of the base, include/foundation/PlantedBinding.h, and no code of the
+# repository: the rule trusts the annotations unbinds_holder and tests_full only
+# in a base file, and the headers of the repository are outside the root of the
+# control.  The kind reads the annotations through the family linear, which each
+# build of the tree turns on with must-consume=on.
 
 compile live src/live.cpp
 flag live -freflection
@@ -194,3 +205,7 @@ exit placement pass
 finding placement proof-routes union src/placement.cpp:60:11 | union: <anonymous>
 finding placement quarantine raw-new-delete src/placement.cpp:67:69 | placement new
 finding placement quarantine raw-new-delete src/placement.cpp:83:66 | placement new
+
+compile unbinds src/unbinds.cpp must-consume=on
+flag unbinds -freflection
+exit unbinds pass
