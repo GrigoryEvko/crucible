@@ -774,6 +774,11 @@ inline constexpr std::size_t brand_capacity = 64;
 
 // The records of every brand.  The claims fill them in order, and a record
 // never becomes free, so a scan can stop at the first record with no brand.
+//
+// The lock of the registry is no gate and holds no gate level (the level of a
+// gate).  Its section is a leaf with no code of a caller: a scan of the
+// records and the writes of one record, which take no other lock.  So no
+// order of the gates passes through it.
 struct BrandRegistry {
     std::atomic_flag lock{};
     std::array<BrandRecord, brand_capacity> records{};

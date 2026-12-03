@@ -225,6 +225,11 @@ public:
 // The cell of 128 bits through a lock (the two forms).  Each step takes the
 // lock, so two threads read and write one cell at the same time.  It is a
 // cell of its payload (foundation/Transfer.h).
+//
+// The lock of the cell is no gate and holds no gate level (the level of a gate
+// of foundation/effects/Ctx.h).  Its section is a leaf with no code of a
+// caller: a load, a store, or a compare and a store of 16 bytes, which takes
+// no other lock.  So no order of the gates passes through it.
 template <WideAtomicValue T>
 class[[= ::foundation::transfer::payload_cell{}]] WideAtomicByLock : ::foundation::Pinned<WideAtomicByLock<T>> {
     alignas(16) detail::WideWord word_ = 0;
