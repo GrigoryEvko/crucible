@@ -1,0 +1,11 @@
+int after_break(int count) {
+    int total{};
+    for (int index = 0; index < count; ++index) {
+        if (index == 3) {
+            break;
+            total += 100;
+        }
+        total += index;
+    }
+    return total;
+}

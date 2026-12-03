@@ -1,0 +1,8 @@
+int after_continue(int count) {
+    int total{};
+    for (int index = 0; index < count; ++index) {
+        continue;
+        total += index;
+    }
+    return total;
+}

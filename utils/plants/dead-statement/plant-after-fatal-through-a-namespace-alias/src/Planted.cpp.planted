@@ -1,0 +1,11 @@
+#include <foundation/core/Fatal.h>
+
+namespace fc = ::foundation::core;
+
+int after_fatal(int value) {
+    if (value < 0) {
+        fc::fatal("a negative value");
+        return 0;
+    }
+    return value;
+}

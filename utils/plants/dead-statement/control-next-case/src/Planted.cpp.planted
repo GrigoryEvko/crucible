@@ -1,0 +1,12 @@
+int next_case(int kind) {
+    switch (kind) {
+        case 0:
+            return 1;
+        case 1:
+            kind = 2;
+            break;
+        default:
+            break;
+    }
+    return kind;
+}

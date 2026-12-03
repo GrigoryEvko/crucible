@@ -1,0 +1,9 @@
+#include <fixy/Core.h>
+
+int after_fatal(int value) {
+    if (value < 0) {
+        ::fixy::fatal("a negative value");
+        return 0;
+    }
+    return value;
+}

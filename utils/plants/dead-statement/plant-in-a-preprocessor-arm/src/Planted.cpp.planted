@@ -1,0 +1,7 @@
+int in_an_arm(int value) {
+#if defined(PLANTED_ARM)
+    return value;
+    value += 1;
+#endif
+    return value + 1;
+}

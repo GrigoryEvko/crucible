@@ -1,0 +1,4 @@
+Task after_co_return(int value) {
+    co_return value;
+    value += 1;
+}

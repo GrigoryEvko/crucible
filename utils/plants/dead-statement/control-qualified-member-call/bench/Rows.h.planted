@@ -1,0 +1,15 @@
+#pragma once
+
+[[noreturn]] void finish(int outcome);
+
+template <class Worker>
+void stop_thread(Worker& worker) {
+    Worker::finish(worker);
+    worker.publish();
+}
+
+template <class Worker>
+void stop_member(Worker& worker) {
+    worker.finish();
+    worker.publish();
+}

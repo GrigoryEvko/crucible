@@ -1,0 +1,11 @@
+int in_a_case(int kind) {
+    switch (kind) {
+        case 0:
+            return 1;
+            kind = 5;
+            break;
+        default:
+            break;
+    }
+    return kind;
+}

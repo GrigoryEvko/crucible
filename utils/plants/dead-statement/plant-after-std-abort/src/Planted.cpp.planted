@@ -1,0 +1,9 @@
+#include <cstdlib>
+
+int after_abort(int value) {
+    if (value < 0) {
+        std::abort();
+        value = 0;
+    }
+    return value;
+}

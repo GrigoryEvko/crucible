@@ -1,0 +1,6 @@
+void stop_now(int code) noexcept;
+
+int after_stop(int value) {
+    stop_now(value);
+    return value + 1;
+}

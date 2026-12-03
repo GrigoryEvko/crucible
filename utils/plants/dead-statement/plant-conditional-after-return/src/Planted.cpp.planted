@@ -1,0 +1,6 @@
+int after_return(int value) {
+    return value;
+#if defined(PLANTED_ARM)
+    value += 1;
+#endif
+}

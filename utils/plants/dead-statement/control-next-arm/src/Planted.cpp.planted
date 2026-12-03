@@ -1,0 +1,10 @@
+int next_arm(int value) {
+#if defined(PLANTED_ARM)
+    return value;
+#elif defined(PLANTED_OTHER_ARM)
+    value += 2;
+#else
+    value += 1;
+#endif
+    return value;
+}

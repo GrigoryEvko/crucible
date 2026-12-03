@@ -1,0 +1,9 @@
+int after_unreachable(int kind) {
+    switch (kind) {
+        case 0:
+            return 1;
+        default:
+            __builtin_unreachable();
+            return 0;
+    }
+}

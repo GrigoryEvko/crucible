@@ -1,0 +1,7 @@
+#define PLANTED_POP _Pragma("GCC diagnostic pop")
+#define PLANTED_WORK PLANTED_POP count += 1;
+
+int after_return(int count) {
+    return count;
+    PLANTED_WORK
+}

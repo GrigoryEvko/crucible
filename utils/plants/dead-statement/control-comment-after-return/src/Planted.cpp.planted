@@ -1,0 +1,8 @@
+#define PLANTED_LIMIT 4
+
+int comment_after_return(int value) {
+    return value + PLANTED_LIMIT;
+    // A comment after the return.
+    /* A second comment. */
+#pragma GCC diagnostic pop
+}

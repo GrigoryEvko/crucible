@@ -1,0 +1,3 @@
+#pragma once
+
+[[noreturn]] void stop_now(int code) noexcept;

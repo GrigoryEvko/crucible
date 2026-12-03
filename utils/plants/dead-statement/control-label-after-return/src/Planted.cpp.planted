@@ -1,0 +1,6 @@
+int label_after_return(int value) {
+    if (value > 0) goto done;
+    return value;
+done:
+    return value + 1;
+}

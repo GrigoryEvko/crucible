@@ -1,0 +1,6 @@
+int after_return(int value) {
+    return value;
+    {
+        value += 1;
+    }
+}

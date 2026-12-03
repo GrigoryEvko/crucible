@@ -1,0 +1,9 @@
+__attribute__((noreturn)) void stop_the_process(int code) noexcept;
+
+int after_stop(int value) {
+    if (value < 0) {
+        stop_the_process(value);
+        value = 0;
+    }
+    return value;
+}

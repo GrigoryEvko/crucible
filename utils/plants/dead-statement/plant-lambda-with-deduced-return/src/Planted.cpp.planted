@@ -1,0 +1,11 @@
+template <class Scope>
+[[noreturn]] void release_twice(Scope& scope) noexcept;
+
+template <class Scope>
+int run(Scope& scope) {
+    auto body = [&scope] noexcept {
+        release_twice(scope);
+        return 0;
+    };
+    return body();
+}

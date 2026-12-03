@@ -1,0 +1,6 @@
+int after_goto(int value) {
+    goto done;
+    value += 1;
+done:
+    return value;
+}

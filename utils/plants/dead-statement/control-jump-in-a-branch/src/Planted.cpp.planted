@@ -1,0 +1,13 @@
+int jump_in_a_branch(int value) {
+    if (value < 0) return 0;
+    if (value > 10) {
+        return 10;
+    }
+    value += 1;
+    for (int index = 0; index < value; ++index) {
+        if (index == 3) break;
+        if (index == 1) continue;
+        value += index;
+    }
+    return value;
+}
