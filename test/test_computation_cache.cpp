@@ -87,12 +87,10 @@ namespace {
 using namespace test_computation_cache_functions;
 using ::fixy::check::pass;
 
-using Slot = ::fixy::Option<::fixy::Ref<cipher::CompiledBody>>;
+using Slot = ::fixy::Option<cipher::StaticBodyRef>;
 
-// The number of the workers of each race, and the bodies that they insert.
+// The number of the workers of each race.
 constexpr std::uint32_t kWorkerCount = 4;
-using Bodies = ::fixy::View<cipher::CompiledBody, kWorkerCount>;
-using BodyIndex = ::fixy::Index<kWorkerCount>;
 
 // One function under these rows is one slot for each row.
 namespace eff = ::foundation::effects;
@@ -114,40 +112,43 @@ cipher::CompiledBody empty_row_body{};
 cipher::CompiledBody blind_pair_body{};
 cipher::CompiledBody bg_io_body{};
 
-// The bodies of the races are runs of an arena of main, which lives to the end
-// of the tests.
-auto g_test = ::foundation::effects::testing::test();
+// The bodies of the races: one object of static storage for each race and each
+// worker.  A slot of the cache lives as long as the process, so an insert takes
+// only the Ref of a body of static storage.
+enum class Race : unsigned char {
+    disjoint,
+    contended,
+    disjoint_in_row,
+    contended_in_row,
+};
+enum class Worker : unsigned char {
+    first,
+    second,
+    third,
+    fourth,
+};
+template <Race Which, Worker Who>
+cipher::CompiledBody race_body{};
 
-// The family tag of the arena of the bodies of the races.
-struct[[= ::foundation::brand::arena_family_brand{}]] BodyArena final {};
-
-using BodyRuns = ::fixy::BumpArena<BodyArena>;
-
-// A run of one body for each worker of a race.  Each race takes its run in its
-// own body, and the arena keeps the bodies to the end of main, so the slots of
-// the cache name them after the race.
-[[nodiscard]] Bodies make_bodies(BodyRuns& runs) noexcept {
-    auto run = runs.array(g_test.alloc, kWorkerCount, cipher::CompiledBody{});
-    // A plain View of an arena run: the View carries no brand of its arena.
-    return run.view().window<kWorkerCount>(0).expect("the run holds one body for each worker");
+// The Ref of the body of one worker of one race.
+template <Race Which, Worker Who>
+[[nodiscard]] cipher::StaticBodyRef race_ref() noexcept {
+    return ::fixy::ref_of_static<race_body<Which, Who>>();
 }
 
 // True when the slot holds body.
 [[nodiscard]] bool holds(Slot slot, cipher::CompiledBody const& body) noexcept {
     return std::move(slot).match(
-        [&body](::fixy::Ref<cipher::CompiledBody> found) noexcept {
-            return ::fixy::same_object(found, ::fixy::to(body));
-        },
+        [&body](cipher::StaticBodyRef found) noexcept { return ::fixy::same_object(found, ::fixy::to(body)); },
         []() noexcept { return false; });
 }
 
-// The body at position of bodies.
-[[nodiscard]] cipher::CompiledBody& body_at(Bodies bodies, BodyIndex position) noexcept { return bodies.at(position); }
-
-// The Ref of a body on the erased brand.  A slot of the cache holds the
-// bodies of each site, so an insert takes a Ref on the erased brand.
-[[nodiscard]] ::fixy::Ref<cipher::CompiledBody> lend_erased(cipher::CompiledBody& body) noexcept {
-    return ::fixy::erase_brand(::fixy::to(body));
+// True when the slot holds the body of one of the four workers of the race
+// Which.
+template <Race Which>
+[[nodiscard]] bool holds_a_body_of(Slot const& slot) noexcept {
+    return holds(slot, race_body<Which, Worker::first>) || holds(slot, race_body<Which, Worker::second>)
+        || holds(slot, race_body<Which, Worker::third>) || holds(slot, race_body<Which, Worker::fourth>);
 }
 
 // The gate of one race.  Each worker counts itself ready and spins until the
@@ -206,10 +207,10 @@ bool computation_cache_smoke_test() noexcept {
     ok = ok && cipher::lookup_computation_cache<&p_unary, float>().is_none();
     ok = ok && cipher::lookup_computation_cache<&p_binary, int, double>().is_none();
 
-    cipher::insert_computation_cache<&p_unary, int>(lend_erased(smoke_body_a));
+    cipher::insert_computation_cache<&p_unary, int>(::fixy::ref_of_static<smoke_body_a>());
     ok = ok && holds(cipher::lookup_computation_cache<&p_unary, int>(), smoke_body_a);
 
-    cipher::insert_computation_cache<&p_unary, int>(lend_erased(smoke_body_b));
+    cipher::insert_computation_cache<&p_unary, int>(::fixy::ref_of_static<smoke_body_b>());
     ok = ok && holds(cipher::lookup_computation_cache<&p_unary, int>(), smoke_body_a);
 
     ok = ok && cipher::lookup_computation_cache<&p_unary, float>().is_none();
@@ -219,7 +220,7 @@ bool computation_cache_smoke_test() noexcept {
     // must still instantiate as a template rather than collapse onto
     // a plain function.
     ok = ok && cipher::lookup_computation_cache<&p_void>().is_none();
-    cipher::insert_computation_cache<&p_void>(lend_erased(smoke_body_c));
+    cipher::insert_computation_cache<&p_void>(::fixy::ref_of_static<smoke_body_c>());
     ok = ok && holds(cipher::lookup_computation_cache<&p_void>(), smoke_body_c);
     ok = ok && holds(cipher::lookup_computation_cache<&p_unary, int>(), smoke_body_a);
 
@@ -228,7 +229,7 @@ bool computation_cache_smoke_test() noexcept {
     // must not be folded onto one symbol.
     ok = ok && cipher::lookup_computation_cache<&p_throwing, int>().is_none();
     ok = ok && cipher::lookup_computation_cache<&p_noexcept, int>().is_none();
-    cipher::insert_computation_cache<&p_throwing, int>(lend_erased(smoke_body_d));
+    cipher::insert_computation_cache<&p_throwing, int>(::fixy::ref_of_static<smoke_body_d>());
     ok = ok && holds(cipher::lookup_computation_cache<&p_throwing, int>(), smoke_body_d);
     ok = ok && cipher::lookup_computation_cache<&p_noexcept, int>().is_none();
 
@@ -253,7 +254,7 @@ void test_lookup_before_insert_misses(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_insert_then_lookup_roundtrips(::fixy::TestRunnerCtx const& test) {
-    cipher::insert_computation_cache<&test_fn_a, int>(lend_erased(round_trip_body));
+    cipher::insert_computation_cache<&test_fn_a, int>(::fixy::ref_of_static<round_trip_body>());
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache<&test_fn_a, int>(), round_trip_body));
 }
 
@@ -262,7 +263,7 @@ void test_second_insert_is_idempotent(::fixy::TestRunnerCtx const& test) {
     // insert must not displace what it put there.
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache<&test_fn_a, int>(), round_trip_body));
 
-    cipher::insert_computation_cache<&test_fn_a, int>(lend_erased(overwrite_body));
+    cipher::insert_computation_cache<&test_fn_a, int>(::fixy::ref_of_static<overwrite_body>());
 
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache<&test_fn_a, int>(), round_trip_body));
     CRUCIBLE_TEST_ASSERT(test, !holds(cipher::lookup_computation_cache<&test_fn_a, int>(), overwrite_body));
@@ -277,7 +278,7 @@ void test_distinct_instantiations_are_isolated(::fixy::TestRunnerCtx const& test
 
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache<&test_fn_c, int>().is_none());
 
-    cipher::insert_computation_cache<&test_fn_b, int, double>(lend_erased(isolated_body));
+    cipher::insert_computation_cache<&test_fn_b, int, double>(::fixy::ref_of_static<isolated_body>());
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache<&test_fn_b, int, double>(), isolated_body));
 
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache<&test_fn_a, int>(), round_trip_body));
@@ -332,27 +333,26 @@ void test_hash_distribution_sanity(::fixy::TestRunnerCtx const& test) {
 // Four threads, four slots, no overlap.  Distinct instantiations
 // hold distinct atomics, so there is nothing for them to race on,
 // and every slot must end up holding its own thread's body.
-void test_concurrent_inserts_disjoint_slots(::fixy::TestRunnerCtx const& test, BodyRuns& runs) {
+void test_concurrent_inserts_disjoint_slots(::fixy::TestRunnerCtx const& test) {
     RaceGate gate{};
-    Bodies const disjoint_bodies = make_bodies(runs);
 
     // The instantiation is in the body of each worker, so each worker
     // reaches a different slot.
-    auto worker_0 = [&gate, &disjoint_bodies] noexcept {
+    auto worker_0 = [&gate] noexcept {
         wait_at(gate);
-        cipher::insert_computation_cache<&ct_fn_t0, int>(lend_erased(body_at(disjoint_bodies, ::fixy::index<0>())));
+        cipher::insert_computation_cache<&ct_fn_t0, int>(race_ref<Race::disjoint, Worker::first>());
     };
-    auto worker_1 = [&gate, &disjoint_bodies] noexcept {
+    auto worker_1 = [&gate] noexcept {
         wait_at(gate);
-        cipher::insert_computation_cache<&ct_fn_t1, int>(lend_erased(body_at(disjoint_bodies, ::fixy::index<1>())));
+        cipher::insert_computation_cache<&ct_fn_t1, int>(race_ref<Race::disjoint, Worker::second>());
     };
-    auto worker_2 = [&gate, &disjoint_bodies] noexcept {
+    auto worker_2 = [&gate] noexcept {
         wait_at(gate);
-        cipher::insert_computation_cache<&ct_fn_t2, int>(lend_erased(body_at(disjoint_bodies, ::fixy::index<2>())));
+        cipher::insert_computation_cache<&ct_fn_t2, int>(race_ref<Race::disjoint, Worker::third>());
     };
-    auto worker_3 = [&gate, &disjoint_bodies] noexcept {
+    auto worker_3 = [&gate] noexcept {
         wait_at(gate);
-        cipher::insert_computation_cache<&ct_fn_t3, int>(lend_erased(body_at(disjoint_bodies, ::fixy::index<3>())));
+        cipher::insert_computation_cache<&ct_fn_t3, int>(race_ref<Race::disjoint, Worker::fourth>());
     };
 
     // Hold every thread at the gate and release them together, so
@@ -360,43 +360,37 @@ void test_concurrent_inserts_disjoint_slots(::fixy::TestRunnerCtx const& test, B
     run_race(test, gate, std::move(worker_0), std::move(worker_1), std::move(worker_2), std::move(worker_3));
 
     CRUCIBLE_TEST_ASSERT(
-        test, holds(cipher::lookup_computation_cache<&ct_fn_t0, int>(), body_at(disjoint_bodies, ::fixy::index<0>())));
+        test, holds(cipher::lookup_computation_cache<&ct_fn_t0, int>(), race_body<Race::disjoint, Worker::first>));
     CRUCIBLE_TEST_ASSERT(
-        test, holds(cipher::lookup_computation_cache<&ct_fn_t1, int>(), body_at(disjoint_bodies, ::fixy::index<1>())));
+        test, holds(cipher::lookup_computation_cache<&ct_fn_t1, int>(), race_body<Race::disjoint, Worker::second>));
     CRUCIBLE_TEST_ASSERT(
-        test, holds(cipher::lookup_computation_cache<&ct_fn_t2, int>(), body_at(disjoint_bodies, ::fixy::index<2>())));
+        test, holds(cipher::lookup_computation_cache<&ct_fn_t2, int>(), race_body<Race::disjoint, Worker::third>));
     CRUCIBLE_TEST_ASSERT(
-        test, holds(cipher::lookup_computation_cache<&ct_fn_t3, int>(), body_at(disjoint_bodies, ::fixy::index<3>())));
+        test, holds(cipher::lookup_computation_cache<&ct_fn_t3, int>(), race_body<Race::disjoint, Worker::fourth>));
 }
 
 // Four threads, one slot, four different bodies.  One of them
 // wins and the other three find the slot taken and do nothing, so
 // the slot ends up holding one of the four and no hybrid of them.
 // The isolation test above left this slot empty.
-void test_concurrent_inserts_same_slot_first_wins(::fixy::TestRunnerCtx const& test, BodyRuns& runs) {
+void test_concurrent_inserts_same_slot_first_wins(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache<&test_fn_c, int>().is_none());
 
     RaceGate gate{};
-    Bodies const contended_bodies = make_bodies(runs);
-    auto contender_of = [&gate, &contended_bodies](BodyIndex position) noexcept {
-        return [&gate, &contended_bodies, position] noexcept {
+    auto contender_of = [&gate](cipher::StaticBodyRef body) noexcept {
+        return [&gate, body] noexcept {
             wait_at(gate);
-            cipher::insert_computation_cache<&test_fn_c, int>(lend_erased(body_at(contended_bodies, position)));
+            cipher::insert_computation_cache<&test_fn_c, int>(body);
         };
     };
-    run_race(test, gate, contender_of(::fixy::index<0>()), contender_of(::fixy::index<1>()),
-             contender_of(::fixy::index<2>()), contender_of(::fixy::index<3>()));
+    run_race(test, gate, contender_of(race_ref<Race::contended, Worker::first>()),
+             contender_of(race_ref<Race::contended, Worker::second>()),
+             contender_of(race_ref<Race::contended, Worker::third>()),
+             contender_of(race_ref<Race::contended, Worker::fourth>()));
 
     const Slot winner = cipher::lookup_computation_cache<&test_fn_c, int>();
     CRUCIBLE_TEST_ASSERT(test, winner.is_some());
-    bool is_one_of = false;
-    for (cipher::CompiledBody const& candidate : contended_bodies) {
-        if (holds(winner, candidate)) {
-            is_one_of = true;
-            break;
-        }
-    }
-    CRUCIBLE_TEST_ASSERT(test, is_one_of);
+    CRUCIBLE_TEST_ASSERT(test, holds_a_body_of<Race::contended>(winner));
 }
 
 // One function under three different rows is three slots.  A
@@ -407,7 +401,7 @@ void test_row_aware_slots_are_isolated_by_row(::fixy::TestRunnerCtx const& test)
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache_in_row<&test_fn_a, BgR, int>().is_none());
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache_in_row<&test_fn_a, IOR, int>().is_none());
 
-    cipher::insert_computation_cache_in_row<&test_fn_a, EmptyR, int>(lend_erased(empty_row_body));
+    cipher::insert_computation_cache_in_row<&test_fn_a, EmptyR, int>(::fixy::ref_of_static<empty_row_body>());
 
     CRUCIBLE_TEST_ASSERT(test,
                          holds(cipher::lookup_computation_cache_in_row<&test_fn_a, EmptyR, int>(), empty_row_body));
@@ -422,7 +416,7 @@ void test_row_aware_slots_are_isolated_by_row(::fixy::TestRunnerCtx const& test)
 void test_row_blind_and_row_aware_slots_disjoint(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache_in_row<&test_fn_b, EmptyR, int, double>().is_none());
 
-    cipher::insert_computation_cache_in_row<&test_fn_b, EmptyR, int, double>(lend_erased(blind_pair_body));
+    cipher::insert_computation_cache_in_row<&test_fn_b, EmptyR, int, double>(::fixy::ref_of_static<blind_pair_body>());
 
     CRUCIBLE_TEST_ASSERT(
         test, holds(cipher::lookup_computation_cache_in_row<&test_fn_b, EmptyR, int, double>(), blind_pair_body));
@@ -439,7 +433,7 @@ void test_row_aware_slot_id_is_type_driven_not_hash_driven(::fixy::TestRunnerCtx
     CRUCIBLE_TEST_ASSERT(
         test, cipher::computation_cache_key_in_row<&test_fn_a, BgIOR, int>
                   == cipher::computation_cache_key_in_row<&test_fn_a, eff::Row<eff::Effect::IO, eff::Effect::Bg>, int>);
-    cipher::insert_computation_cache_in_row<&test_fn_a, BgIOR, int>(lend_erased(bg_io_body));
+    cipher::insert_computation_cache_in_row<&test_fn_a, BgIOR, int>(::fixy::ref_of_static<bg_io_body>());
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache_in_row<&test_fn_a, BgIOR, int>(), bg_io_body));
     // A distinct type is a distinct slot.
     CRUCIBLE_TEST_ASSERT(
@@ -451,76 +445,67 @@ void test_row_aware_slot_id_is_type_driven_not_hash_driven(::fixy::TestRunnerCtx
 // families compile to the same shape, so this adds no new
 // argument, but it does catch a refactor that weakens the memory
 // ordering on one family and not the other.
-void test_concurrent_inserts_disjoint_slots_in_row(::fixy::TestRunnerCtx const& test, BodyRuns& runs) {
+void test_concurrent_inserts_disjoint_slots_in_row(::fixy::TestRunnerCtx const& test) {
     RaceGate gate{};
-    Bodies const disjoint_row_bodies = make_bodies(runs);
 
-    auto worker_0 = [&gate, &disjoint_row_bodies] noexcept {
+    auto worker_0 = [&gate] noexcept {
         wait_at(gate);
         cipher::insert_computation_cache_in_row<&cr_fn_t0, EmptyR, int>(
-            lend_erased(body_at(disjoint_row_bodies, ::fixy::index<0>())));
+            race_ref<Race::disjoint_in_row, Worker::first>());
     };
-    auto worker_1 = [&gate, &disjoint_row_bodies] noexcept {
+    auto worker_1 = [&gate] noexcept {
         wait_at(gate);
         cipher::insert_computation_cache_in_row<&cr_fn_t1, EmptyR, int>(
-            lend_erased(body_at(disjoint_row_bodies, ::fixy::index<1>())));
+            race_ref<Race::disjoint_in_row, Worker::second>());
     };
-    auto worker_2 = [&gate, &disjoint_row_bodies] noexcept {
+    auto worker_2 = [&gate] noexcept {
         wait_at(gate);
         cipher::insert_computation_cache_in_row<&cr_fn_t2, EmptyR, int>(
-            lend_erased(body_at(disjoint_row_bodies, ::fixy::index<2>())));
+            race_ref<Race::disjoint_in_row, Worker::third>());
     };
-    auto worker_3 = [&gate, &disjoint_row_bodies] noexcept {
+    auto worker_3 = [&gate] noexcept {
         wait_at(gate);
         cipher::insert_computation_cache_in_row<&cr_fn_t3, EmptyR, int>(
-            lend_erased(body_at(disjoint_row_bodies, ::fixy::index<3>())));
+            race_ref<Race::disjoint_in_row, Worker::fourth>());
     };
     run_race(test, gate, std::move(worker_0), std::move(worker_1), std::move(worker_2), std::move(worker_3));
 
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache_in_row<&cr_fn_t0, EmptyR, int>(),
-                                     body_at(disjoint_row_bodies, ::fixy::index<0>())));
+                                     race_body<Race::disjoint_in_row, Worker::first>));
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache_in_row<&cr_fn_t1, EmptyR, int>(),
-                                     body_at(disjoint_row_bodies, ::fixy::index<1>())));
+                                     race_body<Race::disjoint_in_row, Worker::second>));
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache_in_row<&cr_fn_t2, EmptyR, int>(),
-                                     body_at(disjoint_row_bodies, ::fixy::index<2>())));
+                                     race_body<Race::disjoint_in_row, Worker::third>));
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache_in_row<&cr_fn_t3, EmptyR, int>(),
-                                     body_at(disjoint_row_bodies, ::fixy::index<3>())));
+                                     race_body<Race::disjoint_in_row, Worker::fourth>));
 }
 
 // The same-slot race again, on the row-aware slots, for the same
 // reason.
-void test_concurrent_inserts_same_slot_first_wins_in_row(::fixy::TestRunnerCtx const& test, BodyRuns& runs) {
+void test_concurrent_inserts_same_slot_first_wins_in_row(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache_in_row<&cr_contention_fn, EmptyR, int>().is_none());
 
     RaceGate gate{};
-    Bodies const contended_row_bodies = make_bodies(runs);
-    auto contender_of = [&gate, &contended_row_bodies](BodyIndex position) noexcept {
-        return [&gate, &contended_row_bodies, position] noexcept {
+    auto contender_of = [&gate](cipher::StaticBodyRef body) noexcept {
+        return [&gate, body] noexcept {
             wait_at(gate);
-            cipher::insert_computation_cache_in_row<&cr_contention_fn, EmptyR, int>(
-                lend_erased(body_at(contended_row_bodies, position)));
+            cipher::insert_computation_cache_in_row<&cr_contention_fn, EmptyR, int>(body);
         };
     };
-    run_race(test, gate, contender_of(::fixy::index<0>()), contender_of(::fixy::index<1>()),
-             contender_of(::fixy::index<2>()), contender_of(::fixy::index<3>()));
+    run_race(test, gate, contender_of(race_ref<Race::contended_in_row, Worker::first>()),
+             contender_of(race_ref<Race::contended_in_row, Worker::second>()),
+             contender_of(race_ref<Race::contended_in_row, Worker::third>()),
+             contender_of(race_ref<Race::contended_in_row, Worker::fourth>()));
 
     const Slot winner = cipher::lookup_computation_cache_in_row<&cr_contention_fn, EmptyR, int>();
     CRUCIBLE_TEST_ASSERT(test, winner.is_some());
-    bool is_one_of = false;
-    for (cipher::CompiledBody const& candidate : contended_row_bodies) {
-        if (holds(winner, candidate)) {
-            is_one_of = true;
-            break;
-        }
-    }
-    CRUCIBLE_TEST_ASSERT(test, is_one_of);
+    CRUCIBLE_TEST_ASSERT(test, holds_a_body_of<Race::contended_in_row>(winner));
 }
 
 }  // namespace
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    BodyRuns runs = ::fixy::mint_bump_arena<BodyArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
     pass(test, "test_computation_cache:\n");
     test_smoke_test_then_guard_rejects_reinvocation(test);
     pass(test, "  smoke_test_then_guard_rejects_reinvocation: PASSED\n");
@@ -540,9 +525,9 @@ int main() {
     pass(test, "  same_signature_different_name_distinct_keys: PASSED\n");
     test_hash_distribution_sanity(test);
     pass(test, "  hash_distribution_sanity: PASSED\n");
-    test_concurrent_inserts_disjoint_slots(test, runs);
+    test_concurrent_inserts_disjoint_slots(test);
     pass(test, "  concurrent_inserts_disjoint_slots: PASSED\n");
-    test_concurrent_inserts_same_slot_first_wins(test, runs);
+    test_concurrent_inserts_same_slot_first_wins(test);
     pass(test, "  concurrent_inserts_same_slot_first_wins: PASSED\n");
     test_row_aware_slots_are_isolated_by_row(test);
     pass(test, "  row_aware_slots_are_isolated_by_row: PASSED\n");
@@ -550,9 +535,9 @@ int main() {
     pass(test, "  row_blind_and_row_aware_slots_disjoint: PASSED\n");
     test_row_aware_slot_id_is_type_driven_not_hash_driven(test);
     pass(test, "  row_aware_slot_id_is_type_driven_not_hash_driven: PASSED\n");
-    test_concurrent_inserts_disjoint_slots_in_row(test, runs);
+    test_concurrent_inserts_disjoint_slots_in_row(test);
     pass(test, "  concurrent_inserts_disjoint_slots_in_row: PASSED\n");
-    test_concurrent_inserts_same_slot_first_wins_in_row(test, runs);
+    test_concurrent_inserts_same_slot_first_wins_in_row(test);
     pass(test, "  concurrent_inserts_same_slot_first_wins_in_row: PASSED\n");
     pass(test, "test_computation_cache: ALL PASSED\n");
     return 0;

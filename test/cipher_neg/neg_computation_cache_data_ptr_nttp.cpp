@@ -23,10 +23,12 @@ struct CompiledBody {};
 
 inline int data_global = 42;  // Plain data, not a function.
 
+// The body has static storage, as an insert asks.
+inline crucible::cipher::CompiledBody body_global{};
+
 int main() {
     // &data_global is `int*` — IsCacheableFunction must reject:
     // is_function_v<int> is false.
-    crucible::cipher::CompiledBody body{};
-    crucible::cipher::insert_computation_cache<&data_global>(::fixy::to(body));
+    crucible::cipher::insert_computation_cache<&data_global>(::fixy::ref_of_static<body_global>());
     return 0;
 }

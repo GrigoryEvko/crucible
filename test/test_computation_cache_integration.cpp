@@ -85,12 +85,34 @@ namespace {
 
 using namespace test_computation_cache_integration_functions;
 
-using Slot = ::fixy::Option<::fixy::Ref<cipher::CompiledBody>>;
-using Bodies = ::fixy::View<cipher::CompiledBody>;
+using Slot = ::fixy::Option<cipher::StaticBodyRef>;
 
-// The family tag of the arena of the two populations of eight bodies, which
-// main holds.
-struct[[= ::foundation::brand::arena_family_brand{}]] PopulationArena final {};
+// The two populations of eight bodies of scenario 4: one object of static
+// storage for each lookup path and each member.  A slot of the cache lives as
+// long as the process, so an insert takes only the Ref of a body of static
+// storage.
+enum class Population : unsigned char {
+    blind,
+    aware,
+};
+enum class Member : unsigned char {
+    first,
+    second,
+    third,
+    fourth,
+    fifth,
+    sixth,
+    seventh,
+    eighth,
+};
+template <Population Path, Member Which>
+cipher::CompiledBody population_body{};
+
+// The Ref of one body of a population.
+template <Population Path, Member Which>
+[[nodiscard]] cipher::StaticBodyRef population_ref() noexcept {
+    return ::fixy::ref_of_static<population_body<Path, Which>>();
+}
 
 // The bodies that the scenarios insert.  Each object lives as long as the
 // process, as the slots do.
@@ -106,21 +128,8 @@ cipher::CompiledBody hot_body{};
 // True when the slot holds body.
 [[nodiscard]] bool holds(Slot slot, cipher::CompiledBody const& body) noexcept {
     return std::move(slot).match(
-        [&body](::fixy::Ref<cipher::CompiledBody> found) noexcept {
-            return ::fixy::same_object(found, ::fixy::to(body));
-        },
+        [&body](cipher::StaticBodyRef found) noexcept { return ::fixy::same_object(found, ::fixy::to(body)); },
         []() noexcept { return false; });
-}
-
-// The body at position of bodies.
-[[nodiscard]] cipher::CompiledBody& body_at(Bodies bodies, std::size_t position) noexcept {
-    return *bodies.get(position).expect("each position of the test is below eight");
-}
-
-// The Ref of a body on the erased brand.  A slot of the cache holds the
-// bodies of each site, so an insert takes a Ref on the erased brand.
-[[nodiscard]] ::fixy::Ref<cipher::CompiledBody> lend_erased(cipher::CompiledBody& body) noexcept {
-    return ::fixy::erase_brand(::fixy::to(body));
 }
 
 // Variadic, so that a comma inside a template argument list is not
@@ -138,8 +147,6 @@ cipher::CompiledBody hot_body{};
 
 int main() {
     ::fixy::report(::fixy::Sink::Err, "test_computation_cache_integration:\n");
-    ::fixy::BumpArena<PopulationArena> population_arena =
-        ::fixy::mint_bump_arena<PopulationArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
 
     // A dispatcher looks up, branches to the cached body on a hit, and
     // compiles and inserts on a miss.  If a lookup after an insert ever
@@ -150,7 +157,7 @@ int main() {
 
         ASSERT_TRUE(cipher::lookup_computation_cache<&ic_unary, int>().is_none());
 
-        cipher::insert_computation_cache<&ic_unary, int>(lend_erased(fast_path_body));
+        cipher::insert_computation_cache<&ic_unary, int>(::fixy::ref_of_static<fast_path_body>());
 
         // Looking up repeatedly, because a slot that reset itself would
         // pass a single probe.
@@ -168,14 +175,14 @@ int main() {
     {
         ::fixy::report(::fixy::Sink::Err, "  scenario 2 (row_blind_aware_disjoint): ");
 
-        cipher::insert_computation_cache_in_row<&ic_binary, EmptyR, int, double>(lend_erased(aware_body));
+        cipher::insert_computation_cache_in_row<&ic_binary, EmptyR, int, double>(::fixy::ref_of_static<aware_body>());
 
         ASSERT_TRUE(cipher::lookup_computation_cache<&ic_binary, int, double>().is_none());
         ASSERT_TRUE(holds(cipher::lookup_computation_cache_in_row<&ic_binary, EmptyR, int, double>(), aware_body));
 
         // With both slots occupied by different bodies, each lookup
         // still finds its own.
-        cipher::insert_computation_cache<&ic_binary, int, double>(lend_erased(blind_body));
+        cipher::insert_computation_cache<&ic_binary, int, double>(::fixy::ref_of_static<blind_body>());
 
         ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_binary, int, double>(), blind_body));
         ASSERT_TRUE(holds(cipher::lookup_computation_cache_in_row<&ic_binary, EmptyR, int, double>(), aware_body));
@@ -191,9 +198,9 @@ int main() {
     {
         ::fixy::report(::fixy::Sink::Err, "  scenario 3 (cross_row_body_isolation): ");
 
-        cipher::insert_computation_cache_in_row<&ic_void, EmptyR>(lend_erased(empty_row_body));
-        cipher::insert_computation_cache_in_row<&ic_void, BgR>(lend_erased(bg_row_body));
-        cipher::insert_computation_cache_in_row<&ic_void, IOR>(lend_erased(io_row_body));
+        cipher::insert_computation_cache_in_row<&ic_void, EmptyR>(::fixy::ref_of_static<empty_row_body>());
+        cipher::insert_computation_cache_in_row<&ic_void, BgR>(::fixy::ref_of_static<bg_row_body>());
+        cipher::insert_computation_cache_in_row<&ic_void, IOR>(::fixy::ref_of_static<io_row_body>());
 
         ASSERT_TRUE(holds(cipher::lookup_computation_cache_in_row<&ic_void, EmptyR>(), empty_row_body));
         ASSERT_TRUE(holds(cipher::lookup_computation_cache_in_row<&ic_void, BgR>(), bg_row_body));
@@ -218,62 +225,57 @@ int main() {
     {
         ::fixy::report(::fixy::Sink::Err, "  scenario 4 (population_disjointness): ");
 
-        // The two populations are runs of the arena, which keeps their bodies
-        // to the end of main, as the slots name them after the scenario.
-        ::fixy::ArenaRun<cipher::CompiledBody, PopulationArena> blind_run =
-            population_arena.array(::foundation::effects::testing::test().alloc, 8, cipher::CompiledBody{});
-        ::fixy::ArenaRun<cipher::CompiledBody, PopulationArena> aware_run =
-            population_arena.array(::foundation::effects::testing::test().alloc, 8, cipher::CompiledBody{});
-        // A plain View of an arena run: the View carries no brand of its arena.
-        Bodies const blind_population = blind_run.view();
-        // A plain View of an arena run: the View carries no brand of its arena.
-        Bodies const aware_population = aware_run.view();
+        // The two populations are objects of static storage, because the
+        // slots name them to the end of the process.
+        using enum Member;
+        constexpr Population blind = Population::blind;
+        constexpr Population aware = Population::aware;
 
-        cipher::insert_computation_cache<&ic_pop1, int>(lend_erased(body_at(blind_population, 0)));
-        cipher::insert_computation_cache<&ic_pop2, int>(lend_erased(body_at(blind_population, 1)));
-        cipher::insert_computation_cache<&ic_pop3, int>(lend_erased(body_at(blind_population, 2)));
-        cipher::insert_computation_cache<&ic_pop4, int>(lend_erased(body_at(blind_population, 3)));
-        cipher::insert_computation_cache<&ic_pop5, int>(lend_erased(body_at(blind_population, 4)));
-        cipher::insert_computation_cache<&ic_pop6, int>(lend_erased(body_at(blind_population, 5)));
-        cipher::insert_computation_cache<&ic_pop7, int>(lend_erased(body_at(blind_population, 6)));
-        cipher::insert_computation_cache<&ic_pop8, int>(lend_erased(body_at(blind_population, 7)));
+        cipher::insert_computation_cache<&ic_pop1, int>(population_ref<blind, first>());
+        cipher::insert_computation_cache<&ic_pop2, int>(population_ref<blind, second>());
+        cipher::insert_computation_cache<&ic_pop3, int>(population_ref<blind, third>());
+        cipher::insert_computation_cache<&ic_pop4, int>(population_ref<blind, fourth>());
+        cipher::insert_computation_cache<&ic_pop5, int>(population_ref<blind, fifth>());
+        cipher::insert_computation_cache<&ic_pop6, int>(population_ref<blind, sixth>());
+        cipher::insert_computation_cache<&ic_pop7, int>(population_ref<blind, seventh>());
+        cipher::insert_computation_cache<&ic_pop8, int>(population_ref<blind, eighth>());
 
         // The same functions and arguments again, on the row-aware
         // side.
-        cipher::insert_computation_cache_in_row<&ic_pop1, EmptyR, int>(lend_erased(body_at(aware_population, 0)));
-        cipher::insert_computation_cache_in_row<&ic_pop2, EmptyR, int>(lend_erased(body_at(aware_population, 1)));
-        cipher::insert_computation_cache_in_row<&ic_pop3, EmptyR, int>(lend_erased(body_at(aware_population, 2)));
-        cipher::insert_computation_cache_in_row<&ic_pop4, EmptyR, int>(lend_erased(body_at(aware_population, 3)));
-        cipher::insert_computation_cache_in_row<&ic_pop5, EmptyR, int>(lend_erased(body_at(aware_population, 4)));
-        cipher::insert_computation_cache_in_row<&ic_pop6, EmptyR, int>(lend_erased(body_at(aware_population, 5)));
-        cipher::insert_computation_cache_in_row<&ic_pop7, EmptyR, int>(lend_erased(body_at(aware_population, 6)));
-        cipher::insert_computation_cache_in_row<&ic_pop8, EmptyR, int>(lend_erased(body_at(aware_population, 7)));
+        cipher::insert_computation_cache_in_row<&ic_pop1, EmptyR, int>(population_ref<aware, first>());
+        cipher::insert_computation_cache_in_row<&ic_pop2, EmptyR, int>(population_ref<aware, second>());
+        cipher::insert_computation_cache_in_row<&ic_pop3, EmptyR, int>(population_ref<aware, third>());
+        cipher::insert_computation_cache_in_row<&ic_pop4, EmptyR, int>(population_ref<aware, fourth>());
+        cipher::insert_computation_cache_in_row<&ic_pop5, EmptyR, int>(population_ref<aware, fifth>());
+        cipher::insert_computation_cache_in_row<&ic_pop6, EmptyR, int>(population_ref<aware, sixth>());
+        cipher::insert_computation_cache_in_row<&ic_pop7, EmptyR, int>(population_ref<aware, seventh>());
+        cipher::insert_computation_cache_in_row<&ic_pop8, EmptyR, int>(population_ref<aware, eighth>());
 
-        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop1, int>(), body_at(blind_population, 0)));
-        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop2, int>(), body_at(blind_population, 1)));
-        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop3, int>(), body_at(blind_population, 2)));
-        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop4, int>(), body_at(blind_population, 3)));
-        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop5, int>(), body_at(blind_population, 4)));
-        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop6, int>(), body_at(blind_population, 5)));
-        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop7, int>(), body_at(blind_population, 6)));
-        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop8, int>(), body_at(blind_population, 7)));
+        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop1, int>(), population_body<blind, first>));
+        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop2, int>(), population_body<blind, second>));
+        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop3, int>(), population_body<blind, third>));
+        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop4, int>(), population_body<blind, fourth>));
+        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop5, int>(), population_body<blind, fifth>));
+        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop6, int>(), population_body<blind, sixth>));
+        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop7, int>(), population_body<blind, seventh>));
+        ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_pop8, int>(), population_body<blind, eighth>));
 
         ASSERT_TRUE(
-            holds(cipher::lookup_computation_cache_in_row<&ic_pop1, EmptyR, int>(), body_at(aware_population, 0)));
+            holds(cipher::lookup_computation_cache_in_row<&ic_pop1, EmptyR, int>(), population_body<aware, first>));
         ASSERT_TRUE(
-            holds(cipher::lookup_computation_cache_in_row<&ic_pop2, EmptyR, int>(), body_at(aware_population, 1)));
+            holds(cipher::lookup_computation_cache_in_row<&ic_pop2, EmptyR, int>(), population_body<aware, second>));
         ASSERT_TRUE(
-            holds(cipher::lookup_computation_cache_in_row<&ic_pop3, EmptyR, int>(), body_at(aware_population, 2)));
+            holds(cipher::lookup_computation_cache_in_row<&ic_pop3, EmptyR, int>(), population_body<aware, third>));
         ASSERT_TRUE(
-            holds(cipher::lookup_computation_cache_in_row<&ic_pop4, EmptyR, int>(), body_at(aware_population, 3)));
+            holds(cipher::lookup_computation_cache_in_row<&ic_pop4, EmptyR, int>(), population_body<aware, fourth>));
         ASSERT_TRUE(
-            holds(cipher::lookup_computation_cache_in_row<&ic_pop5, EmptyR, int>(), body_at(aware_population, 4)));
+            holds(cipher::lookup_computation_cache_in_row<&ic_pop5, EmptyR, int>(), population_body<aware, fifth>));
         ASSERT_TRUE(
-            holds(cipher::lookup_computation_cache_in_row<&ic_pop6, EmptyR, int>(), body_at(aware_population, 5)));
+            holds(cipher::lookup_computation_cache_in_row<&ic_pop6, EmptyR, int>(), population_body<aware, sixth>));
         ASSERT_TRUE(
-            holds(cipher::lookup_computation_cache_in_row<&ic_pop7, EmptyR, int>(), body_at(aware_population, 6)));
+            holds(cipher::lookup_computation_cache_in_row<&ic_pop7, EmptyR, int>(), population_body<aware, seventh>));
         ASSERT_TRUE(
-            holds(cipher::lookup_computation_cache_in_row<&ic_pop8, EmptyR, int>(), body_at(aware_population, 7)));
+            holds(cipher::lookup_computation_cache_in_row<&ic_pop8, EmptyR, int>(), population_body<aware, eighth>));
 
         // Distinct bodies are not enough.  Two slots that held
         // distinct pointers but shared a key would owe that only to
@@ -314,7 +316,7 @@ int main() {
     // the second block only compares against.
     {
         ::fixy::report(::fixy::Sink::Err, "  scenario 5a (lifetime_persist_insert): ");
-        cipher::insert_computation_cache<&ic_lifetime, int>(lend_erased(lifetime_body));
+        cipher::insert_computation_cache<&ic_lifetime, int>(::fixy::ref_of_static<lifetime_body>());
         ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_lifetime, int>(), lifetime_body));
         ::fixy::report(::fixy::Sink::Err, "PASSED\n");
     }
@@ -387,7 +389,7 @@ int main() {
     {
         ::fixy::report(::fixy::Sink::Err, "  scenario 7 (hot_loop_hit_rate): ");
 
-        cipher::insert_computation_cache<&ic_hotloop, int>(lend_erased(hot_body));
+        cipher::insert_computation_cache<&ic_hotloop, int>(::fixy::ref_of_static<hot_body>());
 
         for (int i = 0; i < 1024; ++i) {
             ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_hotloop, int>(), hot_body));

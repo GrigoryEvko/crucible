@@ -4473,6 +4473,12 @@ crucible_neg_compile_test(neg_computation_cache_forged_function_identity
   "neg_computation_cache_forged_function_identity\\.cpp:[0-9]+:[0-9]+: error: expected initializer before .<. token"
   "computation_cache_key: the function, its signature or an argument type has no stable identity"
   "required for the satisfaction of .HasStableFunctionIdentity<FnPtr>. .with FnPtr = &closure_key::")
+# A slot of the cache lives as long as the process, so an insert takes only
+# the Ref of a body of static storage.  The Ref of a local body carries a
+# different brand, and the insert of it does not compile.
+crucible_neg_compile_test(neg_computation_cache_insert_of_a_local_body
+  "no matching function for call to .insert_computation_cache<neg_computation_cache_insert_of_a_local_body_functions::cacheable_fn, int>\\(foundation::core::Ref<crucible::cipher::CompiledBody, "
+  "to type .crucible::cipher::StaticBodyRef. .aka .foundation::core::Ref<crucible::cipher::CompiledBody, foundation::core::StaticStorageBrand>.")
 
 # Every Cipher operation that reaches the store takes a context whose row
 # admits IO and Block: open, mint_open_view, record_event and

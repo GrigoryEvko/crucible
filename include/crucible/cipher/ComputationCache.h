@@ -35,6 +35,10 @@ namespace crucible::cipher {
 
 struct CompiledBody;
 
+// The Ref of a compiled body in a slot of the cache.  The brand states that
+// the body has static storage, so the Ref is valid to the end of the process.
+using StaticBodyRef = ::fixy::Ref<CompiledBody, ::fixy::StaticStorageBrand>;
+
 // Unconstrained, the parameter would take any structural value at
 // all: an integer, a pointer to a global, a pointer to a member
 // function. Each of those compiles into a slot that means nothing. A
@@ -131,21 +135,23 @@ template <auto FnPtr, typename RowOrBlind, typename... Args>
 }
 
 // An empty slot holds no body.  The cell holds the address of the body as
-// one word, and the empty word is the empty Option.
+// one word, and the empty word is the empty Option.  A slot lives as long as
+// the process, so it holds only a body of static storage: the Ref of a body
+// carries StaticStorageBrand, which only ref_of_static gives.
 template <auto FnPtr, typename RowOrBlind, typename... Args>
-inline ::fixy::Atomic<::fixy::Option<::fixy::Ref<CompiledBody>>> compiled_body_slot{};
+inline ::fixy::Atomic<::fixy::Option<StaticBodyRef>> compiled_body_slot{};
 
 template <auto FnPtr, typename RowOrBlind, typename... Args>
-[[nodiscard]] ::fixy::Option<::fixy::Ref<CompiledBody>> load_slot() noexcept {
+[[nodiscard]] ::fixy::Option<StaticBodyRef> load_slot() noexcept {
     return compiled_body_slot<FnPtr, RowOrBlind, Args...>.load_acquire();
 }
 
 // The first writer wins.  A refused swap means that a body is in the slot,
 // so a later writer drops the refusal in silence.
 template <auto FnPtr, typename RowOrBlind, typename... Args>
-void publish_slot(::fixy::Ref<CompiledBody> body) noexcept {
+void publish_slot(StaticBodyRef body) noexcept {
     static_cast<void>(compiled_body_slot<FnPtr, RowOrBlind, Args...>.cas_acq_rel(
-        ::fixy::none, ::fixy::Option<::fixy::Ref<CompiledBody>>::some(body)));
+        ::fixy::none, ::fixy::Option<StaticBodyRef>::some(body)));
 }
 
 }  // namespace detail
@@ -162,29 +168,31 @@ inline constexpr std::uint64_t computation_cache_key_in_row = detail::cache_key_
 
 template <auto FnPtr, typename... Args>
     requires IsCacheableFunction<FnPtr>
-[[nodiscard]] ::fixy::Option<::fixy::Ref<CompiledBody>> lookup_computation_cache() noexcept {
+[[nodiscard]] ::fixy::Option<StaticBodyRef> lookup_computation_cache() noexcept {
     return detail::load_slot<FnPtr, detail::RowBlind, Args...>();
 }
 
 template <auto FnPtr, typename Row, typename... Args>
     requires IsCacheableFunction<FnPtr> && IsEffectRow<Row>
-[[nodiscard]] ::fixy::Option<::fixy::Ref<CompiledBody>> lookup_computation_cache_in_row() noexcept {
+[[nodiscard]] ::fixy::Option<StaticBodyRef> lookup_computation_cache_in_row() noexcept {
     return detail::load_slot<FnPtr, Row, Args...>();
 }
 
 // A Ref is never null, so no insert can store a body that reads as a
 // miss. A caller that needs to know what is actually cached looks it up
-// again after its insert.
+// again after its insert.  An insert takes the Ref of a body of static
+// storage, which fixy::ref_of_static gives, because the slot keeps the Ref
+// to the end of the process.
 
 template <auto FnPtr, typename... Args>
     requires IsCacheableFunction<FnPtr>
-void insert_computation_cache(::fixy::Ref<CompiledBody> body) noexcept {
+void insert_computation_cache(StaticBodyRef body) noexcept {
     detail::publish_slot<FnPtr, detail::RowBlind, Args...>(body);
 }
 
 template <auto FnPtr, typename Row, typename... Args>
     requires IsCacheableFunction<FnPtr> && IsEffectRow<Row>
-void insert_computation_cache_in_row(::fixy::Ref<CompiledBody> body) noexcept {
+void insert_computation_cache_in_row(StaticBodyRef body) noexcept {
     detail::publish_slot<FnPtr, Row, Args...>(body);
 }
 
