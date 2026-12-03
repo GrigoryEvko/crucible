@@ -3021,9 +3021,8 @@ bool is_marked_process_wide(tree decl) {
 // owner while a frame of it lends it.  The owner statics read the files
 // outside the base only, and no object that the marker CRUCIBLE_PROCESS_WIDE
 // states (is_marked_process_wide).  The two give one line of the kind
-// loan-key-static.
-void check_loan_key_reach(tree decl, tree type, const std::string& entity) {
-    Place const place = property_place(DECL_SOURCE_LOCATION(decl));
+// loan-key-static at PLACE.
+void check_loan_key_reach(tree decl, tree type, const Place& place, const std::string& entity) {
     bool const reads_owners = place.file_class == FileClass::quarantined && !is_marked_process_wide(decl);
     if (holds_static_mark(type, StaticWalk::loan_key) || (reads_owners && holds_static_mark(type, StaticWalk::owner))) {
         record_property(Kind::loan_key_static, place, entity);
@@ -3034,40 +3033,65 @@ void check_loan_key_reach(tree decl, tree type, const std::string& entity) {
 // states thread_bound{}, and a variable with static or thread storage
 // duration whose type reaches a loan key, a keyed owner or an owner of the
 // base with an end (the thread-bound statics, the loan-key statics, the owner
-// statics), or holds a linear sum or a linear value (the statics of a linear
-// sum, the statics of a linear value).  ENTITY names it.
-void check_static_reach(tree decl, const std::string& entity) {
+// statics), or holds a linear sum, a linear value or a borrow (the statics of
+// a linear sum, the statics of a linear value, the statics of a borrow).
+// ENTITY names it, and PLACE is the place of the lines of this family.
+void check_static_reach(tree decl, const Place& place, const std::string& entity) {
     tree const type = static_object_type(decl);
     if (type == NULL_TREE) {
         return;
     }
     if (decl_storage_duration(decl) == dk_static && holds_static_mark(type, StaticWalk::thread_bound)) {
-        record_property(Kind::thread_bound_static, property_place(DECL_SOURCE_LOCATION(decl)), entity);
+        record_property(Kind::thread_bound_static, place, entity);
     }
-    check_loan_key_reach(decl, type, entity);
+    check_loan_key_reach(decl, type, place, entity);
     check_static_linear_sum(decl, entity);
     check_static_linear_value(decl, entity);
     check_static_borrow(decl, entity);
 }
 
+// The place of the variable DECL of an instance of a template: the place of
+// its pattern, in a quarantined file and in a base file.  A base file counts
+// in each unit that makes the instance, because the sentinel unit of the file
+// can make no instance with the same argument.
+Place instance_place(tree decl) {
+    Place const place = place_of(DECL_SOURCE_LOCATION(decl), Scope::quarantine);
+    bool const is_read = place.file_class == FileClass::quarantined || place.file_class == FileClass::base;
+    return place.file != nullptr && is_read ? place : Place{};
+}
+
 // A variable with static or thread storage duration of an instance of a
-// template whose place is outside the base: a static local of an instance of
-// a function template, a static data member of an instance of a class
-// template, and an instance of a variable template (the owner statics).  The
-// walk of the pattern cannot read a type that depends on a parameter, and
-// PLUGIN_FINISH_DECL gives each such variable when the front end makes the
-// instance.  Only the loan-key statics and the owner statics read it.
+// template: a static local of an instance of a function template, a static
+// data member of an instance of a class template, and an instance of a
+// variable template (the static kinds).  The walk of the pattern cannot read a
+// type that depends on a parameter, and it reads no static data member of a
+// class template and no variable template.  PLUGIN_FINISH_DECL gives each such
+// variable when the front end makes the instance, and each static kind reads
+// it (check_static_reach).  Two instances of one pattern have one place, so
+// they give one line of a kind.  An object of a number or of an enumeration
+// holds no class, and most instances are such a constant of a trait, so the
+// check ends there before it reads a place or makes a name.
 void check_instance_static(tree decl) {
-    if (!VAR_P(decl) || !is_from_instantiation(decl) || static_object_type(decl) == NULL_TREE
-        || property_place(DECL_SOURCE_LOCATION(decl)).file_class != FileClass::quarantined) {
+    if (!VAR_P(decl) || DECL_ARTIFICIAL(decl)) {
+        return;
+    }
+    tree const type = TREE_TYPE(decl);
+    tree const element = type != NULL_TREE && type != error_mark_node ? strip_array_types(type) : NULL_TREE;
+    if (element == NULL_TREE || INTEGRAL_OR_ENUMERATION_TYPE_P(element) || SCALAR_FLOAT_TYPE_P(element)) {
+        return;
+    }
+    if (!is_from_instantiation(decl) || static_object_type(decl) == NULL_TREE) {
+        return;
+    }
+    Place const place = instance_place(decl);
+    if (place.file == nullptr) {
         return;
     }
     tree const context = DECL_CONTEXT(decl);
     std::string entity = context != NULL_TREE && TREE_CODE(context) == FUNCTION_DECL
                            ? holder_name(context) + "::" + simple_name(decl)
                            : qualified_name(decl);
-    check_or_wait({decl},
-                  [decl, entity = std::move(entity)] { check_loan_key_reach(decl, static_object_type(decl), entity); });
+    check_or_wait({decl}, [decl, place, entity = std::move(entity)] { check_static_reach(decl, place, entity); });
 }
 
 void on_finish_instance_static(void* gcc_data, void*) { check_instance_static(static_cast<tree>(gcc_data)); }
@@ -3080,8 +3104,9 @@ void check_static_reach_locals(tree block, const std::string& prefix, int depth)
     for (; block != NULL_TREE && depth < kBlockDepth; block = BLOCK_CHAIN(block)) {
         for (tree decl = BLOCK_VARS(block); decl != NULL_TREE; decl = DECL_CHAIN(decl)) {
             if (VAR_P(decl) && !DECL_THIS_EXTERN(decl) && decl_storage_duration(decl) != dk_auto) {
-                check_or_wait({decl},
-                              [decl, entity = prefix + "::" + simple_name(decl)] { check_static_reach(decl, entity); });
+                check_or_wait({decl}, [decl, entity = prefix + "::" + simple_name(decl)] {
+                    check_static_reach(decl, property_place(DECL_SOURCE_LOCATION(decl)), entity);
+                });
             }
         }
         check_static_reach_locals(BLOCK_SUBBLOCKS(block), prefix, depth + 1);
@@ -4205,7 +4230,7 @@ struct PropertyWalk {
         check_process_wide_variable(decl, is_templated);
         if (!is_templated) {
             check_padded_declaration(decl, Kind::padded_member, padding);
-            check_static_reach(decl, qualified_name(decl));
+            check_static_reach(decl, property_place(DECL_SOURCE_LOCATION(decl)), qualified_name(decl));
         }
         if (is_honesty_marker(decl)) {
             note_stub(stubs, property_place(DECL_SOURCE_LOCATION(decl)), qualified_name(decl), true);

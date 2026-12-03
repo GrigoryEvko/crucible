@@ -1,0 +1,64 @@
+// The objects of static storage duration of the instances of a template that
+// hold no linear value, no borrow of a frame and no class that states
+// thread_bound{}: a number, a class with no such part, an Option of a Ref of
+// an object of static storage, and a thread_local object of a class that
+// states thread_bound{}.  A template with no instance gives no line.
+#include <fixy/Cache.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Plain {
+    int count = 0;
+};
+
+// A Ref of an object of static storage is valid to the end of the process.
+using StaticRef = fc::Ref<int const, fc::StaticStorageBrand>;
+
+struct [[= ::foundation::transfer::thread_bound{}]] PinnedEnd {
+    int handle = 0;
+    constexpr PinnedEnd() noexcept = default;
+    constexpr PinnedEnd(PinnedEnd&&) noexcept = default;
+    constexpr PinnedEnd& operator=(PinnedEnd&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    PinnedEnd(const PinnedEnd&) = delete;
+};
+
+// Each thread has its own object, so no thread reaches the object of a
+// different thread.
+template <class T>
+struct ThreadCache {
+    static inline thread_local T slot{};
+};
+
+// A template that no code instantiates.
+template <class T>
+struct Unused {
+    static inline T slot{};
+};
+
+// A use of an object, so the front end makes the definition of the instance.
+template <class T>
+[[nodiscard]] unsigned long size_of_object(T const& object) noexcept {
+    return sizeof(object);
+}
+
+[[nodiscard]] unsigned long make_instances() noexcept {
+    unsigned long total = 0;
+    total += size_of_object(plant::Cache<int>::slot) + size_of_object(plant::Cache<Plain>::slot)
+           + size_of_object(plant::Cache<fc::Option<StaticRef>>::slot);
+    total += plant::has_local_slot<int>() + plant::has_local_slot<Plain>()
+           + plant::has_local_slot<fc::Option<StaticRef>>();
+    total += size_of_object(plant::shelf<int>) + size_of_object(plant::shelf<Plain>)
+           + size_of_object(plant::shelf<fc::Option<StaticRef>>);
+    total += size_of_object(ThreadCache<PinnedEnd>::slot);
+    return total;
+}
+
+}  // namespace planted

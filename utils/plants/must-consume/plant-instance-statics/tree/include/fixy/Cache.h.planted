@@ -1,0 +1,24 @@
+#pragma once
+
+// Three templates of a base header whose object of static storage duration
+// has the type of the template parameter.
+namespace plant {
+
+// A static data member of a class template.
+template <class T>
+struct Cache {
+    static inline T slot{};
+};
+
+// A static local of a function template.
+template <class T>
+[[nodiscard]] bool has_local_slot() noexcept {
+    static T slot{};
+    return sizeof(slot) != 0;
+}
+
+// A variable template.
+template <class T>
+inline T shelf{};
+
+}  // namespace plant

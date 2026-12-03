@@ -2371,7 +2371,9 @@ crucible_neg_compile_test(neg_background_thread_handle_as_the_result
   "required for the satisfaction of .FrameResult<typename std::invoke_result<Body&&, Handles ...>::type, Scope>.")
 crucible_neg_compile_test(neg_background_thread_handle_in_static_storage
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint: .anonymous namespace.::kept_handle: kept"
-  "neg_background_thread_handle_in_static_storage\\.cpp:19:[0-9]+: error:")
+  "neg_background_thread_handle_in_static_storage\\.cpp:19:[0-9]+: error:"
+  "holds a borrow that names no object of static storage"
+  "holds a value of a class that states .thread_bound.")
 crucible_neg_compile_test(neg_background_thread_frame_named_body
   "use of deleted function .void crucible::with_background_thread\\("
   "with_background_thread owns its body and calls it one time")

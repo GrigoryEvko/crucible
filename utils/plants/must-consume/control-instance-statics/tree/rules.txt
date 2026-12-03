@@ -1,0 +1,8 @@
+# The rule table of the control of the statics of a template instance.
+# include/fixy/ is base code, and the unit of src/ is quarantined.  The table
+# admits the names of the base that the planted code uses.
+
+layer low 0 include/fixy/
+admit foundation::transfer | the thread_bound marker, which the planted code names
+admit foundation::core | the Choice family and the Ref, which the planted code holds
+quarantine src/

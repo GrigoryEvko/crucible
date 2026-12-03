@@ -5771,13 +5771,19 @@ fixy_neg_compile_test(neg_merge_frame_result_holds_the_handle
 fixy_neg_compile_test(neg_merge_frame_result_holds_a_closure_of_the_handle
   "no matching function for call to"
   "required for the satisfaction of .FrameResult<")
-# An object of static storage duration holds no handle of a frame.
+# An object of static storage duration holds no handle of a frame.  The slot
+# is the static local of an instance of a function template, and the static
+# kinds read each instance: the handle is a borrow, and the Option of the
+# producer handle is a linear sum.
 fixy_neg_compile_test(neg_channel_frame_handle_in_a_static_slot
   "static or thread storage duration holds a value of a scope brand"
-  "slot_of")
+  "slot_of"
+  "holds a borrow that names no object of static storage"
+  "holds a linear sum, and the end of the process or of the thread ends it with no consume")
 fixy_neg_compile_test(neg_merge_frame_handle_in_a_static_slot
   "static or thread storage duration holds a value of a scope brand"
-  "slot_of")
+  "slot_of"
+  "holds a borrow that names no object of static storage")
 # An object of static storage duration holds no linear value of a session: the
 # two slots of the two ends of a cycle of two sessions, and a static data
 # member of a token of a payload.  No path of a body consumes such a value, and
@@ -8277,23 +8283,30 @@ fixy_neg_compile_test(neg_library_destructor_through_capture
 # A CallRef erases the type of its callable, so it refuses a callable that
 # holds a scope brand: a function of a library, and a closure that captures
 # one.  A static CallRef would otherwise keep the function past the scope.
+# The static is a local of an instance of a template, and the static kinds
+# read each instance: a CallRef is a borrow that names no object of static
+# storage.
 fixy_neg_compile_test(neg_library_function_erased_into_static
   "a CallRef erases the type of its callable, so the rule brand-escape cannot read a scope brand behind it"
-  "neg_library_function_erased_into_static\\.cpp:[0-9]+:[0-9]+: error: use of deleted function")
+  "neg_library_function_erased_into_static\\.cpp:[0-9]+:[0-9]+: error: use of deleted function"
+  "holds a borrow that names no object of static storage")
 
 fixy_neg_compile_test(neg_library_function_erased_through_closure
   "a CallRef erases the type of its callable, so the rule brand-escape cannot read a scope brand behind it"
-  "neg_library_function_erased_through_closure\\.cpp:[0-9]+:[0-9]+: error: use of deleted function")
+  "neg_library_function_erased_through_closure\\.cpp:[0-9]+:[0-9]+: error: use of deleted function"
+  "holds a borrow that names no object of static storage")
 
 # The walk of a scope brand has no depth limit, and it reads the members of
 # each class of a function, also of a class nested in a local class.
 fixy_neg_compile_test(neg_library_function_erased_behind_nine_locals
   "a CallRef erases the type of its callable, so the rule brand-escape cannot read a scope brand behind it"
-  "neg_library_function_erased_behind_nine_locals\\.cpp:[0-9]+:[0-9]+: error: use of deleted function")
+  "neg_library_function_erased_behind_nine_locals\\.cpp:[0-9]+:[0-9]+: error: use of deleted function"
+  "holds a borrow that names no object of static storage")
 
 fixy_neg_compile_test(neg_library_function_erased_behind_nested_local
   "a CallRef erases the type of its callable, so the rule brand-escape cannot read a scope brand behind it"
-  "neg_library_function_erased_behind_nested_local\\.cpp:[0-9]+:[0-9]+: error: use of deleted function")
+  "neg_library_function_erased_behind_nested_local\\.cpp:[0-9]+:[0-9]+: error: use of deleted function"
+  "holds a borrow that names no object of static storage")
 
 fixy_neg_compile_test(neg_os_fs_mint_file_duplicate_mode
   "no matching function for call"

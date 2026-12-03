@@ -1,0 +1,27 @@
+# No object of static or thread storage duration of an instance of a
+# template that holds no linear value, no borrow of a frame and no class that
+# states thread_bound{} gives a line of the static kinds: an instance with a
+# number, with a class that has no such part, and with an Option of a Ref of
+# an object of static storage, in each of the three forms of the base header,
+# and a thread_local static data member of an instance with a class that
+# states thread_bound{} (statics.cpp:37).  A template that no code
+# instantiates gives no line of them either (43).  The compile sentinel is the
+# sentinel unit of the base header, and the compile plain is a unit that only
+# includes it.  The rule process-wide-state names each object that can change
+# and has no marker, a base header only in its sentinel unit.
+
+compile sentinel src/statics.cpp must-consume=on
+flag sentinel -freflection
+flag sentinel -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Cache.h
+exit sentinel pass
+finding sentinel process-wide-state unmarked-static include/fixy/Cache.h:10:21 | plant::Cache::slot
+finding sentinel process-wide-state unmarked-static include/fixy/Cache.h:16:14 | plant::has_local_slot()::slot
+finding sentinel process-wide-state unmarked-static include/fixy/Cache.h:22:10 | plant::shelf
+finding sentinel process-wide-state unmarked-static src/statics.cpp:37:34 | planted::ThreadCache::slot
+finding sentinel process-wide-state unmarked-static src/statics.cpp:43:21 | planted::Unused::slot
+
+compile plain src/statics.cpp must-consume=on
+flag plain -freflection
+exit plain pass
+finding plain process-wide-state unmarked-static src/statics.cpp:37:34 | planted::ThreadCache::slot
+finding plain process-wide-state unmarked-static src/statics.cpp:43:21 | planted::Unused::slot

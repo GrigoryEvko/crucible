@@ -3644,7 +3644,8 @@ foundation_neg_compile_test(neg_heap_scope_body_keeps_a_view
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_heap_scope_block_in_static
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
-  "KeepsBlock::operator\\(\\): kept")
+  "KeepsBlock::operator\\(\\): kept"
+  "holds a linear value, and the end of the process or of the thread ends it with no consume")
 foundation_neg_compile_test(neg_heap_scope_block_in_returned_closure
   "a scope mint gives a result that holds its own scope brand"
   "foundation::heap::mint_heap_scope: the result .anonymous.::ReturnsClosure::operator\\(\\)"
@@ -6305,7 +6306,8 @@ foundation_neg_compile_test(neg_core_with_mut_one_of_arm_can_throw
   "an arm of the frame door of a sum takes the RefMut of its part and throws nothing")
 foundation_neg_compile_test(neg_core_with_mut_static_borrow
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
-  "KeepsFirst::operator\\(\\): kept")
+  "KeepsFirst::operator\\(\\): kept"
+  "holds a borrow that names no object of static storage")
 # A write through the RefMut of a niche payload can write the empty value of
 # the niche, so the frame door of an Option refuses a niche that does not
 # state that no door builds its empty value.

@@ -1,0 +1,80 @@
+// Each object of static storage duration of an instance of a template, with
+// a linear sum, a linear value, a borrow and a class that states
+// thread_bound{} as the template argument: a static data member of a class
+// template, a static local of a function template and a variable template,
+// in a base header and in the quarantined unit.  The walk of a pattern cannot
+// read a type that names a parameter, so the rule reads each instance.
+#include <fixy/Cache.h>
+#include <foundation/Linear.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+using fc::Option;
+using IntView = fc::View<int const>;
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    int handle = 0;
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    Token(const Token&) = delete;
+};
+
+struct [[= ::foundation::transfer::thread_bound{}]] PinnedEnd {
+    int handle = 0;
+    constexpr PinnedEnd() noexcept = default;
+    constexpr PinnedEnd(PinnedEnd&&) noexcept = default;
+    constexpr PinnedEnd& operator=(PinnedEnd&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    PinnedEnd(const PinnedEnd&) = delete;
+};
+
+// The same three templates as the base header has, in the quarantined unit.
+template <class T>
+struct LocalCache {
+    static inline T slot{};
+};
+
+template <class T>
+[[nodiscard]] bool has_unit_slot() noexcept {
+    static T slot{};
+    return sizeof(slot) != 0;
+}
+
+template <class T>
+inline T unit_shelf{};
+
+// A use of an object, so the front end makes the definition of the instance.
+template <class T>
+[[nodiscard]] unsigned long size_of_object(T const& object) noexcept {
+    return sizeof(object);
+}
+
+// One instance of each template for each of the four types.
+[[nodiscard]] unsigned long make_instances() noexcept {
+    unsigned long total = 0;
+    total += size_of_object(plant::Cache<Option<Token>>::slot) + size_of_object(plant::Cache<Token>::slot)
+           + size_of_object(plant::Cache<IntView>::slot) + size_of_object(plant::Cache<PinnedEnd>::slot);
+    total += plant::has_local_slot<Option<Token>>() + plant::has_local_slot<Token>()
+           + plant::has_local_slot<IntView>() + plant::has_local_slot<PinnedEnd>();
+    total += size_of_object(plant::shelf<Option<Token>>) + size_of_object(plant::shelf<Token>)
+           + size_of_object(plant::shelf<IntView>) + size_of_object(plant::shelf<PinnedEnd>);
+    total += size_of_object(LocalCache<Option<Token>>::slot) + size_of_object(LocalCache<Token>::slot)
+           + size_of_object(LocalCache<IntView>::slot) + size_of_object(LocalCache<PinnedEnd>::slot);
+    total += has_unit_slot<Option<Token>>() + has_unit_slot<Token>() + has_unit_slot<IntView>()
+           + has_unit_slot<PinnedEnd>();
+    total += size_of_object(unit_shelf<Option<Token>>) + size_of_object(unit_shelf<Token>)
+           + size_of_object(unit_shelf<IntView>) + size_of_object(unit_shelf<PinnedEnd>);
+    return total;
+}
+
+}  // namespace planted

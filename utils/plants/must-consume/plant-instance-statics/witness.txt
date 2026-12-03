@@ -1,0 +1,93 @@
+# Each object of static storage duration of an instance of a template is a
+# line of the static kinds, as an object of a class that is no template is:
+# option-static for a linear sum, static-linear for a linear value,
+# static-borrow of the rule view-escape for a borrow, and thread-bound-static
+# of the rule process-wide-state for a class that states thread_bound{}.  The
+# three forms are a static data member of a class template (Cache.h:10,
+# statics.cpp:44), a static local of a function template (Cache.h:16,
+# statics.cpp:49) and a variable template (Cache.h:22, statics.cpp:54).  The
+# walk of a pattern cannot read a type that names a parameter, so the rule
+# reads each instance when the front end makes it (declaration.cpp,
+# check_instance_static).  The instances of one pattern have one place, so
+# they give one line of a kind.  Each kind is an error in each mode.
+#
+# The compile sentinel is the sentinel unit of the base header, and the
+# compile plain is a unit that only includes it.  The two give the lines of
+# the instances of the base header, because the sentinel unit of a header
+# makes no instance with the argument of a different unit.  The rule
+# process-wide-state names each object that can change and has no marker, a
+# base header only in its sentinel unit.  Each object of the unit that reaches
+# an owning Option, an owner of the base with an end, is the kind
+# loan-key-static too (the owner statics read the files outside the base).
+
+compile sentinel src/statics.cpp must-consume=on errors=sentinel
+flag sentinel -freflection
+flag sentinel -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Cache.h
+exit sentinel fail
+finding sentinel must-consume option-static include/fixy/Cache.h:10:21 | plant::Cache::slot (foundation::core::Option<planted::Token>)
+finding sentinel must-consume static-linear include/fixy/Cache.h:10:21 | plant::Cache::slot (planted::Token)
+finding sentinel view-escape static-borrow include/fixy/Cache.h:10:21 | plant::Cache::slot
+finding sentinel process-wide-state thread-bound-static include/fixy/Cache.h:10:21 | plant::Cache::slot
+finding sentinel process-wide-state unmarked-static include/fixy/Cache.h:10:21 | plant::Cache::slot
+finding sentinel must-consume option-static include/fixy/Cache.h:16:14 | plant::has_local_slot()::slot (foundation::core::Option<planted::Token>)
+finding sentinel must-consume static-linear include/fixy/Cache.h:16:14 | plant::has_local_slot()::slot (planted::Token)
+finding sentinel view-escape static-borrow include/fixy/Cache.h:16:14 | plant::has_local_slot()::slot
+finding sentinel process-wide-state thread-bound-static include/fixy/Cache.h:16:14 | plant::has_local_slot()::slot
+finding sentinel process-wide-state unmarked-static include/fixy/Cache.h:16:14 | plant::has_local_slot()::slot
+finding sentinel must-consume option-static include/fixy/Cache.h:22:10 | plant::shelf (foundation::core::Option<planted::Token>)
+finding sentinel must-consume static-linear include/fixy/Cache.h:22:10 | plant::shelf (planted::Token)
+finding sentinel view-escape static-borrow include/fixy/Cache.h:22:10 | plant::shelf
+finding sentinel process-wide-state thread-bound-static include/fixy/Cache.h:22:10 | plant::shelf
+finding sentinel process-wide-state unmarked-static include/fixy/Cache.h:22:10 | plant::shelf
+finding sentinel must-consume option-static src/statics.cpp:44:21 | planted::LocalCache::slot (foundation::core::Option<planted::Token>)
+finding sentinel must-consume static-linear src/statics.cpp:44:21 | planted::LocalCache::slot (planted::Token)
+finding sentinel view-escape static-borrow src/statics.cpp:44:21 | planted::LocalCache::slot
+finding sentinel process-wide-state thread-bound-static src/statics.cpp:44:21 | planted::LocalCache::slot
+finding sentinel process-wide-state loan-key-static src/statics.cpp:44:21 | planted::LocalCache::slot
+finding sentinel process-wide-state unmarked-static src/statics.cpp:44:21 | planted::LocalCache::slot
+finding sentinel must-consume option-static src/statics.cpp:49:14 | planted::has_unit_slot()::slot (foundation::core::Option<planted::Token>)
+finding sentinel must-consume static-linear src/statics.cpp:49:14 | planted::has_unit_slot()::slot (planted::Token)
+finding sentinel view-escape static-borrow src/statics.cpp:49:14 | planted::has_unit_slot()::slot
+finding sentinel process-wide-state thread-bound-static src/statics.cpp:49:14 | planted::has_unit_slot()::slot
+finding sentinel process-wide-state loan-key-static src/statics.cpp:49:14 | planted::has_unit_slot()::slot
+finding sentinel process-wide-state unmarked-static src/statics.cpp:49:14 | planted::has_unit_slot()::slot
+finding sentinel must-consume option-static src/statics.cpp:54:10 | planted::unit_shelf (foundation::core::Option<planted::Token>)
+finding sentinel must-consume static-linear src/statics.cpp:54:10 | planted::unit_shelf (planted::Token)
+finding sentinel view-escape static-borrow src/statics.cpp:54:10 | planted::unit_shelf
+finding sentinel process-wide-state thread-bound-static src/statics.cpp:54:10 | planted::unit_shelf
+finding sentinel process-wide-state loan-key-static src/statics.cpp:54:10 | planted::unit_shelf
+finding sentinel process-wide-state unmarked-static src/statics.cpp:54:10 | planted::unit_shelf
+
+compile plain src/statics.cpp must-consume=on errors=plain
+flag plain -freflection
+exit plain fail
+finding plain must-consume option-static include/fixy/Cache.h:10:21 | plant::Cache::slot (foundation::core::Option<planted::Token>)
+finding plain must-consume static-linear include/fixy/Cache.h:10:21 | plant::Cache::slot (planted::Token)
+finding plain view-escape static-borrow include/fixy/Cache.h:10:21 | plant::Cache::slot
+finding plain process-wide-state thread-bound-static include/fixy/Cache.h:10:21 | plant::Cache::slot
+finding plain must-consume option-static include/fixy/Cache.h:16:14 | plant::has_local_slot()::slot (foundation::core::Option<planted::Token>)
+finding plain must-consume static-linear include/fixy/Cache.h:16:14 | plant::has_local_slot()::slot (planted::Token)
+finding plain view-escape static-borrow include/fixy/Cache.h:16:14 | plant::has_local_slot()::slot
+finding plain process-wide-state thread-bound-static include/fixy/Cache.h:16:14 | plant::has_local_slot()::slot
+finding plain must-consume option-static include/fixy/Cache.h:22:10 | plant::shelf (foundation::core::Option<planted::Token>)
+finding plain must-consume static-linear include/fixy/Cache.h:22:10 | plant::shelf (planted::Token)
+finding plain view-escape static-borrow include/fixy/Cache.h:22:10 | plant::shelf
+finding plain process-wide-state thread-bound-static include/fixy/Cache.h:22:10 | plant::shelf
+finding plain must-consume option-static src/statics.cpp:44:21 | planted::LocalCache::slot (foundation::core::Option<planted::Token>)
+finding plain must-consume static-linear src/statics.cpp:44:21 | planted::LocalCache::slot (planted::Token)
+finding plain view-escape static-borrow src/statics.cpp:44:21 | planted::LocalCache::slot
+finding plain process-wide-state thread-bound-static src/statics.cpp:44:21 | planted::LocalCache::slot
+finding plain process-wide-state loan-key-static src/statics.cpp:44:21 | planted::LocalCache::slot
+finding plain process-wide-state unmarked-static src/statics.cpp:44:21 | planted::LocalCache::slot
+finding plain must-consume option-static src/statics.cpp:49:14 | planted::has_unit_slot()::slot (foundation::core::Option<planted::Token>)
+finding plain must-consume static-linear src/statics.cpp:49:14 | planted::has_unit_slot()::slot (planted::Token)
+finding plain view-escape static-borrow src/statics.cpp:49:14 | planted::has_unit_slot()::slot
+finding plain process-wide-state thread-bound-static src/statics.cpp:49:14 | planted::has_unit_slot()::slot
+finding plain process-wide-state loan-key-static src/statics.cpp:49:14 | planted::has_unit_slot()::slot
+finding plain process-wide-state unmarked-static src/statics.cpp:49:14 | planted::has_unit_slot()::slot
+finding plain must-consume option-static src/statics.cpp:54:10 | planted::unit_shelf (foundation::core::Option<planted::Token>)
+finding plain must-consume static-linear src/statics.cpp:54:10 | planted::unit_shelf (planted::Token)
+finding plain view-escape static-borrow src/statics.cpp:54:10 | planted::unit_shelf
+finding plain process-wide-state thread-bound-static src/statics.cpp:54:10 | planted::unit_shelf
+finding plain process-wide-state loan-key-static src/statics.cpp:54:10 | planted::unit_shelf
+finding plain process-wide-state unmarked-static src/statics.cpp:54:10 | planted::unit_shelf
