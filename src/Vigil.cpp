@@ -21,7 +21,7 @@ namespace crucible {
 static_assert(Vigil::Config::CIPHER_PATH_MAX == Cipher::MAX_ROOT_PATH_BYTES,
               "the bound of Vigil::Config::cipher_path must be the bound of the root of the store");
 
-Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<warden::Policy> const& watchdog)
+Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<warden::Policy> const& watchdog) noexcept
     : cfg_(std::move(cfg)),
       ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, VigilRingSides>(startup.cap().alloc)},
       meta_log_{

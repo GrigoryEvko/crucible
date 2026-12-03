@@ -210,7 +210,7 @@ private:
     // friends.  So each Vigil comes from the startup load context of a
     // caller, which the start of the background thread, the seals and the
     // store need.  The transaction log reads no clock and takes no context.
-    Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<warden::Policy> const& watchdog);
+    Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<warden::Policy> const& watchdog) noexcept;
 
     template <::foundation::effects::IsExecCtx Ctx>
         requires CtxFitsVigil<Ctx>
