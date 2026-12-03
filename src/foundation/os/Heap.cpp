@@ -138,15 +138,18 @@ void heap_unpoison_(void const* first, std::size_t bytes) noexcept { ::foundatio
 // checks, which each unit of such a build compiles in (CMakeLists.txt, the
 // pointer pair checks): with detect_invalid_pointer_pairs=2, an order compare
 // or a subtraction of two addresses in two objects ends the process with a
-// report, also in a run with no option in the environment.  A program that
-// does not link this file has no hook, and the test launcher gives each test
-// the option at the end of ASAN_OPTIONS (utils/assay/loop/teststep.py, the
-// environment).  The hook of ThreadSanitizer keeps
-// halt_on_error, so the first race ends each process of the tree, as the
-// environment of the tests asks.  A library that the process loads after the
-// start of the runtime gives no option.  The runtime declares each hook as a
-// weak function, and this file declares it again with default visibility, so
-// the executable exports it, and the runtime calls it.
+// report, also in a run with no option in the environment.  Each executable
+// of such a build links this file, because its link names the hook as a need
+// (CMakeLists.txt, the link option of crucible_dialect).  The test launcher
+// also gives each test the option at the end of ASAN_OPTIONS
+// (utils/assay/loop/teststep.py, the environment), so an option of the
+// environment does not turn the checks off there.  The hook of
+// ThreadSanitizer keeps halt_on_error, so the first race ends each process
+// of the tree, as the environment of the tests asks.  A library that the
+// process loads after the start of the runtime gives no option.  The runtime
+// declares each hook as a weak function, and this file declares it again
+// with default visibility, so the executable exports it, and the runtime
+// calls it.
 #if defined(__SANITIZE_ADDRESS__)
 extern "C" {
 [[gnu::visibility("default")]] char const* __asan_default_options() noexcept;

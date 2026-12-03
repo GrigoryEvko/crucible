@@ -971,7 +971,8 @@ endif()
 # pointer pair when the two addresses are in two objects.  The call reads the
 # run-time option detect_invalid_pointer_pairs, and with no option it reports
 # nothing.  The hook of src/foundation/os/Heap.cpp gives the option to each
-# program that links the heap door, the test launcher puts it at the end of
+# program that links an archive of the base (the link option of
+# crucible_dialect below), the test launcher puts it at the end of
 # ASAN_OPTIONS of each test (utils/assay/loop/teststep.py, the environment),
 # and the fuzz runner gives it to each harness (utils/assay/loop/fuzz.py).
 # The flags need -fsanitize=address, and they add no library to a link.  Each
@@ -1666,6 +1667,21 @@ if(_crucible_sanitizers)
     -fno-omit-frame-pointer)
   target_link_options(crucible_dialect INTERFACE
     -fsanitize=${_crucible_sanitizers})
+endif()
+# Each executable of a build with AddressSanitizer links the hook
+# __asan_default_options of src/foundation/os/Heap.cpp.  A link takes a member
+# of an archive only for a name that some object needs, and a program that
+# takes no storage from the heap door needs no name of that member.  The
+# option makes the name of the hook a need of each link, so the member comes
+# in from libfoundation.a, and its strong definition wins over the weak one of
+# the runtime.  Each program then has the default options of the hook in a
+# run with no environment: allocator_may_return_null and the pointer pair
+# checks.  A program that links no archive of the base keeps the definition
+# of the runtime, and its link does not fail.  A shared library gets no such
+# need, because the runtime reads the hook of the executable.
+if(_crucible_pointer_pair_flags)
+  target_link_options(crucible_dialect INTERFACE
+    "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:LINKER:--undefined=__asan_default_options>")
 endif()
 
 # ═══════════════════════════════════════════════════════════════
