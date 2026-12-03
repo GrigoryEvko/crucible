@@ -111,8 +111,11 @@
 //     pointer is a door.  A return of decltype(auto), of a dependent decltype
 //     or of a member type of a template that names a reference or a pointer
 //     can be one, and it is a door too.  An operator other than a conversion
-//     and a getter of kAccessors are accessors, and a mint is a door of its
-//     own rule.  A hatch of kHatches is the kind hatch, and each other door is
+//     is an accessor.  So is a getter with a name of kAccessors whose return
+//     statements each give a part of the object that it reads: its own object,
+//     or for a function with no object a parameter that is a reference to a
+//     class (is_part_getter).  A getter with such a name and no body in the
+//     unit is a door.  A mint is a door of its own rule.  A hatch of kHatches is the kind hatch, and each other door is
 //     the kind bare-door.  A deleted function, a friend with no body, a
 //     private or protected member, and a function that is no member and
 //     whose name ends with an underscore are no door.  A public member whose
@@ -1589,12 +1592,15 @@ void check_permission_member(tree decl) {
 
 // ── The rule escape-doors ───────────────────────────────────────────────
 
-// The names of a getter whose provenance is the object that it reads.
+// The names of a getter whose provenance is the object that it reads.  A name
+// alone frees no function: the returns of the body must give a part of that
+// object (is_part_getter).  Each name is the name of a function of the base
+// that hands out a raw reference or pointer.
 constexpr const char* kAccessors[] = {
-    "data",        "data_mut", "begin",    "end",       "cbegin",   "cend",    "front",  "back", "at",    "get",
-    "get_or_init", "peek",     "peek_mut", "value",     "resource", "ctx",     "in",     "out",  "input", "output",
-    "stage",       "machine",  "state",    "state_mut", "current",  "carrier", "handle", "pin",  "c_str", "sq_ring",
-    "cq_ring",     "sqes",     "observe",  "consume",   "try_get",  "raw_ptr", "graded", "cap",  "span",  "cspan",
+    "data",     "data_mut", "begin",     "end",     "front",   "back",   "at",    "get",    "peek",
+    "peek_mut", "value",    "resource",  "ctx",     "in",      "out",    "input", "output", "stage",
+    "machine",  "state",    "state_mut", "current", "carrier", "handle", "pin",   "c_str",  "sq_ring",
+    "cq_ring",  "sqes",     "observe",   "consume", "graded",  "cap",
 };
 
 // The explicit doors of the C boundary and of the hand-off of ownership.
@@ -1745,6 +1751,8 @@ bool can_hand_out(tree function) {
         && (DECL_LANG_SPECIFIC(function) == nullptr || !DECL_DELETED_FN(function)) && returns_raw(function);
 }
 
+bool is_part_getter(tree function);
+
 // The kind and the entity of a door.  An empty entity tells that the function
 // is no door.
 struct Door {
@@ -1754,11 +1762,12 @@ struct Door {
 
 // The door of FUNCTION, which can hand out a raw reference or pointer (the
 // rule escape-doors).  An operator other than a conversion, a mint, a getter
-// whose name kAccessors holds and a function that is no member and whose name
-// ends with an underscore are no door.  A member that a caller names through
-// a class is part of the surface of the class, whatever its name, so a
-// member whose name ends with an underscore is a door.  A hatch of kHatches
-// is the kind hatch.
+// whose name kAccessors holds and whose returns each give a part of the
+// object that it reads (is_part_getter), and a function that is no member and
+// whose name ends with an underscore are no door.  A member that a caller
+// names through a class is part of the surface of the class, whatever its
+// name, so a member whose name ends with an underscore is a door.  A hatch of
+// kHatches is the kind hatch.
 Door door_of(tree function) {
     Door door;
     if (DECL_CONV_FN_P(function)) {
@@ -1772,7 +1781,8 @@ Door door_of(tree function) {
     }
     std::string name = identifier_text(DECL_NAME(function));
     bool is_internal_helper = !name.empty() && name.back() == '_' && !DECL_FUNCTION_MEMBER_P(function);
-    bool is_accessor = is_one_of(name, kAccessors, sizeof(kAccessors) / sizeof(kAccessors[0]));
+    bool is_accessor =
+        is_one_of(name, kAccessors, sizeof(kAccessors) / sizeof(kAccessors[0])) && is_part_getter(function);
     if (name.empty() || is_internal_helper || is_accessor) {
         return door;
     }
@@ -2022,6 +2032,424 @@ bool returns_only_public_subobjects(tree function, tree class_type) {
     walk.bases = &bases;
     cp_walk_tree_without_duplicates(&body, walk_subobject_returns, &walk);
     return walk.saw_return && walk.is_each_subobject;
+}
+
+// ── The getters of an accessor name ─────────────────────────────────────
+
+// The roots of the walk of a getter: the objects whose parts the getter can
+// give.  A member function with an object has one root, its object parameter.
+// A function with no object, a static member function or a function that is
+// no member, has each parameter that is a reference to a class as a root, as
+// the get of a Record has its Record.
+// CALLEES collects each member function that a return calls on a part and
+// that is no getter by its name: the return gives a part only when each
+// return of that function gives a part of its own object (is_part_function).
+struct PartRoots {
+    bool has_object = false;
+    std::vector<tree> callees;
+};
+
+// True when the parameter PARAMETER is a root of ROOTS.  The test reads the
+// parameter itself and no list of the function, because the body of a friend
+// that a class template defines names the parameters of its pattern, also in
+// the function of an instance of the class.  A lambda is no part of the walk,
+// so each parameter that a return names is a parameter of the getter.
+bool is_root_parameter(tree parameter, const PartRoots& roots) {
+    if (roots.has_object) {
+        tree const holder = DECL_CONTEXT(parameter);
+        bool const is_explicit_object = holder != NULL_TREE && TREE_CODE(holder) == FUNCTION_DECL
+                                     && DECL_LANG_SPECIFIC(holder) != nullptr && DECL_XOBJ_MEMBER_FUNCTION_P(holder)
+                                     && DECL_ARGUMENTS(holder) == parameter;
+        return is_this_parameter(parameter) || is_explicit_object;
+    }
+    tree const type = TREE_TYPE(parameter);
+    return type != NULL_TREE && TYPE_REF_P(type) && CLASS_TYPE_P(TYPE_MAIN_VARIANT(TREE_TYPE(type)));
+}
+
+// The declaration that the callee CALLEE of a call names, in GENERIC or in a
+// template pattern: the function, or the first function of a set of
+// overloads.  Null for a name that names no declaration yet.
+tree callee_declaration(tree callee) {
+    for (int depth = 0; callee != NULL_TREE && depth < kTypeDepth; ++depth) {
+        switch (TREE_CODE(callee)) {
+            case ADDR_EXPR:
+            case TEMPLATE_ID_EXPR:
+            case COMPONENT_REF:
+                callee = TREE_OPERAND(callee, TREE_CODE(callee) == COMPONENT_REF ? 1 : 0);
+                continue;
+            case BASELINK:
+                callee = BASELINK_FUNCTIONS(callee);
+                continue;
+            case OVERLOAD:
+                callee = OVL_FIRST(callee);
+                continue;
+            case TEMPLATE_DECL:
+                callee = DECL_TEMPLATE_RESULT(callee);
+                continue;
+            default:
+                return TREE_CODE(callee) == FUNCTION_DECL ? callee : NULL_TREE;
+        }
+    }
+    return NULL_TREE;
+}
+
+bool gives_part(tree node, PartRoots& roots, int depth);
+
+// The root parameter that NODE names with no part between: the parameter
+// itself, under a cast, an address, a dereference and a move cast of the
+// library, such as this, *this, a class parameter and std::move of it.  Null
+// for each other expression.
+tree plain_root_of(tree node, const PartRoots& roots) {
+    for (int depth = 0; node != NULL_TREE && depth < kSurfaceDepth; ++depth) {
+        node = tree_strip_any_location_wrapper(node);
+        switch (TREE_CODE(node)) {
+            case NON_LVALUE_EXPR:
+            case VIEW_CONVERT_EXPR:
+            case PAREN_EXPR:
+            case NOP_EXPR:
+            case CONVERT_EXPR:
+            case STATIC_CAST_EXPR:
+            case CONST_CAST_EXPR:
+            case IMPLICIT_CONV_EXPR:
+            case ADDR_EXPR:
+            case INDIRECT_REF:
+                node = TREE_OPERAND(node, 0);
+                continue;
+            case CALL_EXPR: {
+                tree callee = CALL_EXPR_FN(node);
+                callee = callee != NULL_TREE ? tree_strip_any_location_wrapper(callee) : NULL_TREE;
+                tree const target = callee != NULL_TREE ? callee_declaration(callee) : NULL_TREE;
+                if (target == NULL_TREE || !is_std_move_cast(target) || call_expr_nargs(node) == 0) {
+                    return NULL_TREE;
+                }
+                node = CALL_EXPR_ARG(node, 0);
+                continue;
+            }
+            case PARM_DECL:
+                return is_root_parameter(node, roots) ? node : NULL_TREE;
+            default:
+                return NULL_TREE;
+        }
+    }
+    return NULL_TREE;
+}
+
+// The class of the object that the root parameter ROOT names: the class that
+// this points to, and the class that a reference parameter names.  Null for a
+// class that is not complete.
+tree class_of_root(tree root) {
+    tree type = TREE_TYPE(root);
+    if (type != NULL_TREE && INDIRECT_TYPE_P(type)) {
+        type = TREE_TYPE(type);
+    }
+    type = type != NULL_TREE && CLASS_TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
+    return type != NULL_TREE && COMPLETE_TYPE_P(type) ? type : NULL_TREE;
+}
+
+// True when NODE is a null pointer constant, under conversions: nullptr, or a
+// zero that the front end converted to a pointer type.
+bool is_null_pointer_constant(tree node) {
+    for (int depth = 0; node != NULL_TREE && depth < kSurfaceDepth; ++depth) {
+        node = tree_strip_any_location_wrapper(node);
+        if (TREE_CODE(node) != NOP_EXPR && TREE_CODE(node) != CONVERT_EXPR && TREE_CODE(node) != IMPLICIT_CONV_EXPR) {
+            break;
+        }
+        node = TREE_OPERAND(node, 0);
+    }
+    return node != NULL_TREE && TREE_CODE(node) == INTEGER_CST && integer_zerop(node);
+}
+
+// True when the call CALL gives a part of a root of ROOTS (gives_part).  A
+// call keeps the part of its object or of its argument only through one of
+// these functions:
+//   * a getter with a name of kAccessors or an operator, of a part.  The
+//     getter is a member function, and its object is the part.
+//   * expect of a part, as of the Option of a reference that a getter gives,
+//     and load and exchange of a part, as of an atomic member.
+//   * each other member function of a part that the call names, when each
+//     return of that function gives a part of its own object.  The walk
+//     records the function, and is_part_function reads it.
+//   * the function get that is no member, of a part: the get of a Record or
+//     of a tuple.
+//   * a move cast of the library, such as std::move, of a part.
+//   * the read doors first_of_ and strided_first_of_ of a view that is a
+//     part.  The view is the last argument.
+// Each other call gives no part: the rule cannot read what it returns.
+bool call_gives_part(tree call, PartRoots& roots, int depth) {
+    tree callee = CALL_EXPR_FN(call);
+    callee = callee != NULL_TREE ? tree_strip_any_location_wrapper(callee) : NULL_TREE;
+    int const count = call_expr_nargs(call);
+    if (callee == NULL_TREE) {
+        return false;
+    }
+    std::string const name = callee_name(callee);
+    tree const target = callee_declaration(callee);
+    bool const is_operator =
+        target != NULL_TREE ? DECL_OVERLOADED_OPERATOR_P(target) && !DECL_CONV_FN_P(target) : false;
+    bool const keeps_object = is_one_of(name, kAccessors, sizeof(kAccessors) / sizeof(kAccessors[0])) || is_operator
+                           || name == "expect" || name == "load" || name == "exchange";
+    // A member call of a template names its object in the callee, and a
+    // member name with no object names *this.  A member call of a body that
+    // is no template has its object as its first argument.
+    bool const is_member_callee =
+        target != NULL_TREE && DECL_LANG_SPECIFIC(target) != nullptr && DECL_OBJECT_MEMBER_FUNCTION_P(target);
+    bool const names_object = TREE_CODE(callee) == COMPONENT_REF || TREE_CODE(callee) == BASELINK;
+    if (names_object || is_member_callee) {
+        // The member functions that the call names and that are no getter by
+        // their name.  A template names a member of a dependent object by an
+        // identifier: when the object is a root itself, the name is each
+        // member function of that name in the class of the root.
+        std::vector<tree> named;
+        if (!keeps_object && is_member_callee) {
+            named.push_back(target);
+        } else if (!keeps_object && TREE_CODE(callee) == COMPONENT_REF) {
+            tree member_name = TREE_OPERAND(callee, 1);
+            if (member_name != NULL_TREE && TREE_CODE(member_name) == TEMPLATE_ID_EXPR) {
+                member_name = TREE_OPERAND(member_name, 0);
+            }
+            tree const root = plain_root_of(TREE_OPERAND(callee, 0), roots);
+            tree const holder = root != NULL_TREE ? class_of_root(root) : NULL_TREE;
+            bool const is_named = member_name != NULL_TREE && TREE_CODE(member_name) == IDENTIFIER_NODE;
+            for (tree member = holder != NULL_TREE && is_named ? TYPE_FIELDS(holder) : NULL_TREE; member != NULL_TREE;
+                 member = DECL_CHAIN(member)) {
+                tree const function = member_function(member);
+                if (function != NULL_TREE && DECL_NAME(function) == member_name) {
+                    named.push_back(function);
+                }
+            }
+        }
+        if (!keeps_object && named.empty()) {
+            return false;
+        }
+        bool const is_object_part =
+            TREE_CODE(callee) == COMPONENT_REF ? gives_part(TREE_OPERAND(callee, 0), roots, depth + 1)
+            : TREE_CODE(callee) == BASELINK    ? roots.has_object
+                                               : count > 0 && gives_part(CALL_EXPR_ARG(call, 0), roots, depth + 1);
+        if (is_object_part) {
+            roots.callees.insert(roots.callees.end(), named.begin(), named.end());
+        }
+        return is_object_part;
+    }
+    if (count == 0) {
+        return false;
+    }
+    bool const is_move = target != NULL_TREE ? is_std_move_cast(target) : false;
+    if (name == "get" || is_move) {
+        return gives_part(CALL_EXPR_ARG(call, 0), roots, depth + 1);
+    }
+    if (name == "first_of_" || name == "strided_first_of_") {
+        return gives_part(CALL_EXPR_ARG(call, count - 1), roots, depth + 1);
+    }
+    return false;
+}
+
+// True when the value NODE of a return statement gives a part of a root of
+// ROOTS (the rule escape-doors): a root itself, a subobject of a part at each
+// access, an element of a part, the value or the target of a pointer that is
+// a part, the address of a part, or a call that keeps the part
+// (call_gives_part).  A cast keeps the part, apart from a cast that reads the
+// bits as a different type.  A null pointer constant in one arm of a
+// conditional names no object, so the other arm decides.  Nothing else is a
+// part: an object of static storage, a local, a parameter that is no root and
+// a constant are none.  The walk reads the tree of a body before
+// cp_genericize, or the tree of a template.  Complexity: linear in the
+// expression.
+bool gives_part(tree node, PartRoots& roots, int depth) {
+    for (; node != NULL_TREE && depth < kSurfaceDepth; ++depth) {
+        node = tree_strip_any_location_wrapper(node);
+        switch (TREE_CODE(node)) {
+            case NON_LVALUE_EXPR:
+            case VIEW_CONVERT_EXPR:
+            case PAREN_EXPR:
+            case NOP_EXPR:
+            case CONVERT_EXPR:
+            case STATIC_CAST_EXPR:
+            case CONST_CAST_EXPR:
+            case IMPLICIT_CONV_EXPR:
+            case ADDR_EXPR:
+            case INDIRECT_REF:
+            case ARROW_EXPR:
+            case ARRAY_REF:
+            case POINTER_PLUS_EXPR:
+            case CLEANUP_POINT_EXPR:
+            case SAVE_EXPR:
+            case MUST_NOT_THROW_EXPR:
+                node = TREE_OPERAND(node, 0);
+                continue;
+            // The sum and the difference of a pointer and a count in a
+            // template, where the pointer is the first operand.
+            case PLUS_EXPR:
+            case MINUS_EXPR:
+                node = TREE_OPERAND(node, 0);
+                continue;
+            case TARGET_EXPR:
+                node = TARGET_EXPR_INITIAL(node);
+                continue;
+            case COMPOUND_EXPR:
+                node = TREE_OPERAND(node, 1);
+                continue;
+            case COMPONENT_REF:
+                // A static data member is an object of static storage.
+                if (VAR_P(TREE_OPERAND(node, 1))) {
+                    return false;
+                }
+                node = TREE_OPERAND(node, 0);
+                continue;
+            case COND_EXPR: {
+                tree const first = TREE_OPERAND(node, 1);
+                tree const second = TREE_OPERAND(node, 2);
+                if (is_null_pointer_constant(second)) {
+                    node = first;
+                    continue;
+                }
+                if (!is_null_pointer_constant(first) && !gives_part(first, roots, depth + 1)) {
+                    return false;
+                }
+                node = second;
+                continue;
+            }
+            case FIELD_DECL:
+                // A member name with no object in a template names *this.
+                return roots.has_object;
+            case PARM_DECL:
+                return is_root_parameter(node, roots);
+            case CALL_EXPR:
+                return call_gives_part(node, roots, depth);
+            default:
+                return false;
+        }
+    }
+    return false;
+}
+
+// The state of the walk of the return statements of a getter.
+struct PartReturns {
+    PartRoots* roots = nullptr;
+    bool saw_return = false;
+    bool is_each_part = true;
+};
+
+tree walk_part_returns(tree* node_pointer, int* walk_subtrees, void* data) {
+    tree node = *node_pointer;
+    if (node == NULL_TREE || TYPE_P(node) || TREE_CODE(node) == LAMBDA_EXPR) {
+        *walk_subtrees = 0;
+        return NULL_TREE;
+    }
+    if (TREE_CODE(node) != RETURN_EXPR) {
+        return NULL_TREE;
+    }
+    auto& walk = *static_cast<PartReturns*>(data);
+    tree value = TREE_OPERAND(node, 0);
+    if (value != NULL_TREE && TREE_CODE(value) == INIT_EXPR) {
+        value = TREE_OPERAND(value, 1);
+    }
+    walk.saw_return = true;
+    walk.is_each_part = walk.is_each_part && gives_part(value, *walk.roots, 0);
+    return NULL_TREE;
+}
+
+// What the return statements of one function give: IS_PART is true when each
+// one gives a part of a root of the function, and then CALLEES holds each
+// member function that a return calls on a part and whose own returns the
+// answer needs (PartRoots).
+struct GetterFact {
+    bool is_part = false;
+    std::vector<tree> callees;
+};
+
+// The fact of the return statements of the body of FUNCTION (gives_part).
+// The body is the tree before cp_genericize, or the tree of a template.  A
+// function with no body in the unit and a body with no return statement give
+// no part.  Complexity: linear in the body.
+GetterFact read_getter(tree function) {
+    GetterFact fact;
+    tree body = DECL_SAVED_TREE(function);
+    if (body == NULL_TREE) {
+        return fact;
+    }
+    PartRoots roots;
+    roots.has_object = DECL_LANG_SPECIFIC(function) != nullptr && DECL_OBJECT_MEMBER_FUNCTION_P(function);
+    PartReturns walk;
+    walk.roots = &roots;
+    cp_walk_tree_without_duplicates(&body, walk_part_returns, &walk);
+    fact.is_part = walk.saw_return && walk.is_each_part;
+    if (fact.is_part) {
+        fact.callees = std::move(roots.callees);
+    }
+    return fact;
+}
+
+// The fact of each function that a getter can be or can call, by DECL_UID:
+// from PLUGIN_PRE_GENERICIZE for a function that is no template, because the
+// walk of the end of the unit reads a lowered body, and from the walk of the
+// end of the unit for the pattern of a template, which keeps its tree.  The
+// trees of the callees are functions that their classes hold to the end of
+// the unit.  No collection reuses a DECL_UID.
+std::unordered_map<unsigned, GetterFact> getter_facts;
+
+// True when IDENTIFIER is a name of kAccessors.  Each body asks, so the
+// answer is one lookup of the identifier.
+bool is_accessor_name(tree identifier) {
+    static const std::unordered_set<tree> names = [] {
+        std::unordered_set<tree> found;
+        for (const char* name : kAccessors) {
+            found.insert(get_identifier(name));
+        }
+        return found;
+    }();
+    return identifier != NULL_TREE && names.count(identifier) != 0;
+}
+
+// True when the body of FUNCTION is the tree of a template: the pattern of a
+// function template, a member function of the pattern of a class template, or
+// a friend that a class template defines.  The front end made no instance of
+// it, so no event PLUGIN_PRE_GENERICIZE gave its fact, and the tree stays to
+// the end of the unit.
+bool keeps_template_tree(tree function) {
+    return DECL_LANG_SPECIFIC(function) != nullptr && DECL_TEMPLATE_INFO(function) != NULL_TREE
+        && DECL_USE_TEMPLATE(function) == 0;
+}
+
+// True when each return statement of FUNCTION gives a part of the object
+// that the function reads, and so does each member function that a return
+// calls on a part.  BUDGET is the count of the functions that the walk can
+// still read: a chain of calls past the bound gives no part, and so does a
+// function with no body in the unit, which fails closed.  Complexity: linear
+// in the functions of the chain, at most the bound.
+bool is_part_function(tree function, int& budget) {
+    if (budget <= 0) {
+        return false;
+    }
+    --budget;
+    auto known = getter_facts.find(DECL_UID(function));
+    if (known == getter_facts.end()) {
+        // A function with no fact has no body in the unit, or it is the
+        // pattern of a template.
+        if (DECL_SAVED_TREE(function) == NULL_TREE || !keeps_template_tree(function)) {
+            return false;
+        }
+        known = getter_facts.emplace(DECL_UID(function), read_getter(function)).first;
+    }
+    if (!known->second.is_part) {
+        return false;
+    }
+    // The read of a callee can add a fact, which moves the facts of the map.
+    std::vector<tree> const callees = known->second.callees;
+    for (tree callee : callees) {
+        if (!is_part_function(callee, budget)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when each return statement of FUNCTION, a function with a name of
+// kAccessors, gives a part of the object that the function reads (the rule
+// escape-doors).  A function with no body in the unit is no such getter, so
+// it is a door.
+bool is_part_getter(tree function) {
+    int budget = kSurfaceDepth;
+    return is_part_function(function, budget);
 }
 
 // True when CLASS_TYPE guards its storage (the surface): it is no aggregate,
@@ -4432,6 +4860,17 @@ void on_pre_genericize_property(void* gcc_data, void*) {
         && owner != NULL_TREE && CLASS_TYPE_P(owner) && can_hand_out(function) && in_base_file(function)
         && returns_only_public_subobjects(function, owner)) {
         subobject_getters.insert(static_cast<int>(DECL_UID(function)));
+    }
+    // A function with a name of kAccessors, and each member function that
+    // hands out a raw reference or pointer, which a getter can call on a part
+    // (the rule escape-doors, is_part_function).  The surface of a class of a
+    // base file reads the functions of a public base in each file, so the fact
+    // of a getter name has no file test.  A member function of a library file
+    // with a different name gets no fact, so a chain through it fails closed.
+    bool const is_member = DECL_LANG_SPECIFIC(function) != nullptr && DECL_OBJECT_MEMBER_FUNCTION_P(function);
+    if (is_accessor_name(DECL_NAME(function))
+        || (is_member && returns_raw(function) && !in_library_file_at(DECL_SOURCE_LOCATION(function)))) {
+        getter_facts[DECL_UID(function)] = read_getter(function);
     }
     if (!is_mint(function) || is_in_instantiation(function)
         || property_place(DECL_SOURCE_LOCATION(function)).file == nullptr) {

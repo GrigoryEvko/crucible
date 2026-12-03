@@ -1,0 +1,81 @@
+#pragma once
+
+// Each public function of a base header with the name of a getter whose
+// returns give no part of the object that it reads, and two functions with a
+// name that is no name of a getter.
+namespace plant {
+
+inline int shared_cell = 0;
+
+class Owner {
+public:
+    // A getter that gives an object of static storage.
+    int& value() const { return shared_cell; }
+    // A static member function that gives an object of static storage.
+    static int& current() { return shared_cell; }
+    // A getter with no body in the unit.
+    int* data();
+    // A getter that reads the bits of a member as a pointer.
+    int& at() const { return *__builtin_bit_cast(int*, address_); }
+    // A getter whose name is no name of a getter.
+    int* raw_ptr() const { return ptr_; }
+
+private:
+    int* ptr_ = nullptr;
+    unsigned long address_ = 0;
+};
+
+// A getter through a member function with no body in the unit.  The rule
+// cannot read what that function returns.
+class Inner {
+public:
+    int& far();
+
+private:
+    int value_ = 0;
+};
+class Outer {
+public:
+    int& get() { return inner_.far(); }
+
+private:
+    Inner inner_;
+};
+
+// A getter through a chain of member functions that is longer than the bound
+// of the walk.
+template <int Depth>
+class Link {
+    template <int>
+    friend class Link;
+    friend class LongChain;
+
+    int& hop_() { return next_.hop_(); }
+
+    Link<Depth - 1> next_;
+};
+template <>
+class Link<0> {
+    template <int>
+    friend class Link;
+
+    int& hop_() { return value_; }
+
+    int value_ = 0;
+};
+class LongChain {
+public:
+    int& get() { return chain_.hop_(); }
+
+private:
+    Link<70> chain_;
+};
+
+// A function that is no member and gives the target of a pointer parameter.
+inline int& get(int* raw) { return *raw; }
+// A function that is no member and gives a parameter that is a reference to
+// a number, with the name of a getter and with a name that is none.
+inline int* begin(int& cell) { return &cell; }
+inline int* try_get(int& cell) { return &cell; }
+
+}  // namespace plant

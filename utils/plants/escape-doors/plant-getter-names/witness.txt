@@ -1,0 +1,31 @@
+# The name of a getter alone frees no function.  A public function of a base
+# header with such a name is a door of the rule escape-doors when its returns
+# give no part of the object that it reads: a getter that gives an object of
+# static storage (13), a static member function that gives one (15), a getter
+# with no body in the unit (17), a getter that reads the bits of a member as a
+# pointer (19), a getter through a member function with no body in the unit
+# (39), a getter through a chain of member functions that is longer than the
+# bound of the walk (68), a function that is no member and gives the target of
+# a pointer parameter (75), and one that gives a parameter that is a reference
+# to a number (78).  The names raw_ptr (21), far (32) and try_get (79) are no
+# names of a getter, so each is a door whatever it gives.  In the mode error
+# each finding is an error.
+compile report getters.cpp
+flag report -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Getters.h
+exit report pass
+finding report escape-doors bare-door include/fixy/Getters.h:13:10 | plant::Owner::value() const
+finding report escape-doors bare-door include/fixy/Getters.h:15:17 | plant::Owner::current()
+finding report escape-doors bare-door include/fixy/Getters.h:17:10 | plant::Owner::data()
+finding report escape-doors bare-door include/fixy/Getters.h:19:10 | plant::Owner::at() const
+finding report escape-doors bare-door include/fixy/Getters.h:21:10 | plant::Owner::raw_ptr() const
+finding report escape-doors bare-door include/fixy/Getters.h:32:10 | plant::Inner::far()
+finding report escape-doors bare-door include/fixy/Getters.h:39:10 | plant::Outer::get()
+finding report escape-doors bare-door include/fixy/Getters.h:68:10 | plant::LongChain::get()
+finding report escape-doors bare-door include/fixy/Getters.h:75:13 | plant::get(int*)
+finding report escape-doors bare-door include/fixy/Getters.h:78:13 | plant::begin(int&)
+finding report escape-doors bare-door include/fixy/Getters.h:79:13 | plant::try_get(int&)
+finding report process-wide-state unmarked-static include/fixy/Getters.h:8:12 | plant::shared_cell
+
+compile error getters.cpp mode=error findings=report errors=report
+flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Getters.h
+exit error fail

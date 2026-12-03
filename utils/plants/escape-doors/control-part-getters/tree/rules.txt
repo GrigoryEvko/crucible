@@ -1,0 +1,7 @@
+# The rule table of a control of the rule escape-doors: include/fixy/ is base
+# code, and parts.cpp is quarantined.  The header moves a member with
+# std::move.
+layer low 0 include/fixy/
+allow low <utility>
+admit std::move arity 1 | a cast to an rvalue reference
+quarantine parts.cpp

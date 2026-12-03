@@ -1,0 +1,168 @@
+#pragma once
+
+#include <utility>
+
+// Each public function of a base header with the name of a getter whose
+// returns each give a part of the object that it reads.
+namespace control {
+
+// A cell with a load and an exchange, as an atomic cell has.
+template <class T>
+class Cell {
+public:
+    [[nodiscard]] T load() const noexcept { return value_; }
+    [[nodiscard]] T exchange(T next) noexcept {
+        T const previous = value_;
+        value_ = next;
+        return previous;
+    }
+
+private:
+    T value_{};
+};
+
+// The place of one element, as a Ref is, and the answer of a getter that can
+// find no element, as an Option of a Ref is.
+class Place {
+public:
+    constexpr explicit Place(int* target) noexcept : target_{target} {}
+    [[nodiscard]] int& operator*() const noexcept { return *target_; }
+
+private:
+    int* target_ = nullptr;
+};
+class Found {
+public:
+    constexpr explicit Found(int* target) noexcept : target_{target} {}
+    [[nodiscard]] Place expect(const char*) const noexcept { return Place{target_}; }
+
+private:
+    int* target_ = nullptr;
+};
+
+// A pair with a get that is no member, as a Record has.  The get gives a part
+// of a class parameter that it takes by reference.
+template <class First, class Second>
+struct Pair {
+    First first{};
+    Second second{};
+};
+template <class First, class Second>
+[[nodiscard]] First& get(Pair<First, Second>& pair) noexcept {
+    return pair.first;
+}
+
+// A get that a class template defines as a friend, as the hook of a structured
+// binding of a Record is.  Each instance of the class has its own function,
+// and the body of that function names the parameter of the pattern.
+// The rvalue form reads its part through a private member function, as the
+// rvalue get of a Record reads it through take_part_: each return of that
+// function gives a part of its own object.
+template <class First, class Second>
+class Bound {
+public:
+    [[nodiscard]] friend First& get(Bound& bound) noexcept { return bound.first_; }
+    [[nodiscard]] friend First&& get(Bound&& bound) noexcept { return std::move(bound).take_part_(); }
+
+private:
+    [[nodiscard]] First&& take_part_() && noexcept { return static_cast<First&&>(first_); }
+
+    First first_{};
+    Second second_{};
+};
+
+// A chain of member functions inside the bound of the walk.
+template <int Depth>
+class Link {
+    template <int>
+    friend class Link;
+    friend class ShortChain;
+
+    [[nodiscard]] int& hop_() noexcept { return next_.hop_(); }
+
+    Link<Depth - 1> next_;
+};
+template <>
+class Link<0> {
+    template <int>
+    friend class Link;
+
+    [[nodiscard]] int& hop_() noexcept { return value_; }
+
+    int value_ = 0;
+};
+class ShortChain {
+public:
+    [[nodiscard]] int& get() noexcept { return chain_.hop_(); }
+
+private:
+    Link<3> chain_;
+};
+
+// A run of elements and its read door, as a view of the base has.
+struct Run {
+    int* first = nullptr;
+};
+struct BaseRead {};
+[[nodiscard]] inline int* first_of_(BaseRead const&, Run const& run) noexcept { return run.first; }
+
+class Owner {
+public:
+    // A member, an element of a member array, and a member through this.
+    [[nodiscard]] int& get() noexcept { return value_; }
+    [[nodiscard]] int& at(unsigned long position) noexcept { return items_[position]; }
+    [[nodiscard]] int const& peek() const noexcept { return this->value_; }
+    // The value of a pointer member, the pointer past a count, and the target
+    // of the pointer.
+    [[nodiscard]] int* data() const noexcept { return ptr_; }
+    [[nodiscard]] int* end() const noexcept { return ptr_ + count_; }
+    [[nodiscard]] int& front() const noexcept { return *ptr_; }
+    // A null pointer constant in one arm of a conditional names no object.
+    [[nodiscard]] int* begin() const noexcept { return ptr_ == nullptr ? nullptr : ptr_ + 1; }
+    // The move of a member.
+    [[nodiscard]] int&& value() && noexcept { return std::move(value_); }
+    // The load and the exchange of a cell that is a member.
+    [[nodiscard]] int* observe() const noexcept { return slot_.load(); }
+    [[nodiscard]] int* consume() noexcept { return slot_.exchange(nullptr); }
+    // The expect of the answer of a getter of the object.
+    [[nodiscard]] Found handle() const noexcept { return Found{ptr_}; }
+    [[nodiscard]] int& back() const noexcept { return *handle().expect("the owner holds an element"); }
+    // The get of a member pair, and the read door of a member run.
+    [[nodiscard]] int& input() noexcept { return ::control::get(ports_); }
+    [[nodiscard]] int& current() const noexcept { return first_of_(BaseRead{}, run_)[0]; }
+    // A getter with an explicit object parameter.
+    [[nodiscard]] int const& cap(this Owner const& self) noexcept { return self.value_; }
+
+private:
+    int value_ = 0;
+    int items_[4]{};
+    int* ptr_ = nullptr;
+    unsigned long count_ = 0;
+    Cell<int*> slot_;
+    Pair<int, long> ports_;
+    Run run_;
+};
+
+// A static member function that gives a part of a class parameter that it
+// takes by reference.
+struct Ports {
+    [[nodiscard]] static int& input(Owner& owner) noexcept { return owner.get(); }
+};
+
+// The pattern of a class template: a member, the get of a member pair, and
+// the pointer past a count.
+template <class T>
+class Holder {
+public:
+    [[nodiscard]] T& get() noexcept { return value_; }
+    [[nodiscard]] T& input() noexcept { return ::control::get(ports_); }
+    [[nodiscard]] T* end() noexcept { return ptr_ + count_; }
+
+private:
+    T value_{};
+    T* ptr_ = nullptr;
+    unsigned long count_ = 0;
+    Pair<T, long> ports_;
+};
+
+}  // namespace control

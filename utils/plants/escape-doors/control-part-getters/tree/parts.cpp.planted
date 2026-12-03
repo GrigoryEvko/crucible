@@ -1,0 +1,16 @@
+#include <fixy/Parts.h>
+
+#include <utility>
+
+namespace quarantined {
+
+// An instance of the class template with the friend get, a call of each form
+// of the get, and a call of the getter of the short chain.
+[[nodiscard]] int read_bound() noexcept {
+    control::Bound<int, long> bound{};
+    control::ShortChain chain{};
+    int const first = get(bound);
+    return first + get(std::move(bound)) + chain.get();
+}
+
+}  // namespace quarantined

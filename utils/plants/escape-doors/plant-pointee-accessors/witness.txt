@@ -2,7 +2,9 @@
 # reference to something that is no public subobject of *this: through a
 # pointer member, or through a call.  Each public data member of such a class
 # is the kind public-member of the rule escape-doors, and the free function is
-# a door.  In the mode error each finding is an error.
+# a door.  The getter that calls that function gives no part of its object, so
+# the name of a getter does not free it, and it is a door too.  In the mode
+# error each finding is an error.
 compile report pointees.cpp
 flag report -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Pointees.h
 exit report pass
@@ -10,6 +12,7 @@ finding report escape-doors public-member include/fixy/Pointees.h:9:9 | plant::P
 finding report escape-doors public-member include/fixy/Pointees.h:20:10 | plant::Pointee::target
 finding report escape-doors bare-door include/fixy/Pointees.h:27:6 | plant::shared_cell()
 finding report escape-doors public-member include/fixy/Pointees.h:30:9 | plant::Called::count
+finding report escape-doors bare-door include/fixy/Pointees.h:32:24 | plant::Called::get()
 
 compile error pointees.cpp mode=error findings=report errors=report
 flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Pointees.h
