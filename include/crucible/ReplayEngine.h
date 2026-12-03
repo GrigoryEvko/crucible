@@ -509,11 +509,11 @@ private:
     // address for the id with no slot and for an external slot that its owner
     // did not register.  The word of the id with no slot is the largest word,
     // and the count of the column is at most kMaxNumSlots, so the one compare
-    // of the value read refuses that id too.  The engine is a friend of the
-    // pool, so it reads the column itself.
+    // of the read refuses that id too.  The engine is a friend of the pool, so
+    // it reads the column through the private door find_address_.
     [[nodiscard]] CRUCIBLE_INLINE static ::fixy::Option<::fixy::RunAddress>
     address_of_slot_(SlotId sid, PoolAllocator const& pool) noexcept {
-        const ::fixy::Option<::fixy::Option<::fixy::RunAddress>> found = pool.addresses_.read(sid.raw());
+        const ::fixy::Option<::fixy::Option<::fixy::RunAddress>> found = pool.find_address_(sid);
         return found.match([](::fixy::Option<::fixy::RunAddress> const& address) noexcept { return address; },
                            [] noexcept { return ::fixy::Option<::fixy::RunAddress>{::fixy::none}; });
     }

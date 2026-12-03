@@ -5001,6 +5001,9 @@ crucible_neg_compile_test(neg_pool_allocator_bytes_fill
 crucible_neg_compile_test(neg_pool_allocator_addresses_escape
   "no matching function for call to .crucible::PoolAllocator::with_addresses\\("
   "PoolColumnBody<.*lambda.*>")
+crucible_neg_compile_test(neg_pool_allocator_addresses_body_writes_pool
+  "no matching function for call to .crucible::PoolAllocator::with_addresses\\("
+  "ReachesNoWriterOf<.*HeapColumns<foundation::core::Option<foundation::core::RunAddress>, crucible::TensorDevice")
 crucible_neg_compile_test(neg_pool_allocator_addresses_of_temporary
   "use of deleted function .void crucible::PoolAllocator::with_addresses\\("
   "a temporary pool releases its memory at the end of the statement")
