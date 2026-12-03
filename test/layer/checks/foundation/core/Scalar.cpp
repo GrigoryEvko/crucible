@@ -245,6 +245,33 @@ static_assert(!DecodableFrom<Annotated, std::uint32_t> && !DecodableFrom<HoldsSe
 static_assert(!DecodableFrom<HoldsOnlyAnUnnamedBitField, std::uint32_t>);
 static_assert(DecodableFrom<CapturesWord, std::uint32_t> && DecodableFrom<std::uint32_t, CapturesWord>);
 
+// A bit-field holds fewer bits than its declared type, so the walk of the
+// padding bits gives false for each class with a bit-field member, also
+// for a class that is not plain.  Three bits of a word leave 29 padding bits.
+struct NarrowBitField {
+    std::uint32_t bits : 3;
+};
+struct OneBitFlag {
+    bool is_set : 1;
+};
+static_assert(!has_no_padding_bit_at(^^NarrowBitField) && !has_no_padding_bit_at(^^OneBitFlag));
+static_assert(!has_no_padding_bit_at(^^WithBitField) && has_no_padding_bit_at(^^HalfWords));
+// The walk gives false, which is safe, for some types with no padding bit: a
+// floating type other than float and double, and a member in the tail padding
+// of a base that is no POD, here because of its constructor.
+struct BaseWithConstructor {
+    constexpr BaseWithConstructor() noexcept {}
+    std::uint32_t word = 0;
+    std::uint8_t byte = 0;
+};
+struct FillsTailPadding : BaseWithConstructor {
+    std::uint8_t first = 0;
+    std::uint8_t second = 0;
+    std::uint8_t third = 0;
+};
+static_assert(sizeof(FillsTailPadding) == 8 && !has_no_padding_bit_at(^^FillsTailPadding));
+static_assert(!has_no_padding_bit_at(^^_Float16) && !has_no_padding_bit_at(^^_Float128));
+
 // An empty base holds no byte of its class.  A base of doors, which each code
 // can build, keeps its class plain, and the members fill the class.
 struct Doors {

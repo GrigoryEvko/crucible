@@ -426,8 +426,14 @@ struct HoldsCheckedLeaf {
 // members have none and fill it, read by their places: an empty base holds
 // no byte (is_empty_base_at of Equatable.h), each other part starts where the
 // part before it ends, and the last one ends at the size of the class.  A sum
-// of sizes would count one byte for each empty base.  The caller makes sure
-// that the type is plain, so no member is empty and none is a bit-field.
+// of sizes would count one byte for each empty base.  A bit-field member
+// gives false, because it holds fewer bits than its declared type.  The
+// answer is false, which is safe, for some types with no padding bit: each
+// floating type other than float and double, such as _Float16, __bf16,
+// _Float128 and _Complex double, a class with an empty member that has the
+// attribute no_unique_address, and a class with a part in the tail padding
+// of the part before it, such as a member of a class that derives from a
+// class that is no POD.
 // Linear in the number of subobject declarations that the walk reaches.
 [[nodiscard]] consteval bool has_no_padding_bit_at(std::meta::info spelled) {
     std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
@@ -442,6 +448,7 @@ struct HoldsCheckedLeaf {
         end += std::meta::size_of(part);
     }
     for (std::size_t index = 0; index < member_count(type); ++index) {
+        if (member_is_bit_field_at(type, index)) return false;
         std::meta::info const part = member_type_at(type, index);
         if (member_offset_at(type, index) != end || !has_no_padding_bit_at(part)) return false;
         end += std::meta::size_of(part);
