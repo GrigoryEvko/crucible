@@ -22,6 +22,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Process.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Index.h>
@@ -72,7 +73,9 @@ void test_a_subtraction_across_two_arrays_is_reported(TestRunnerCtx const& test)
     ::fixy::process::ChildReport const report = run_in_child(test, [] noexcept {
         FixedArray<int, 4> const left{1, 2, 3, 4};
         FixedArray<int, 4> const right{5, 6, 7, 8};
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the child makes the pair that the sanitizer must report")
         std::ptrdiff_t const gap = &right.at(index<0>()) - &left.at(index<0>());
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         ::foundation::core::report(::foundation::core::Sink::Err, "the subtraction across two arrays gave {}\n", gap);
     });
     CRUCIBLE_TEST_ASSERT(test, has_ended_with_report(report));
@@ -84,7 +87,9 @@ void test_a_compare_across_two_arrays_is_reported(TestRunnerCtx const& test) {
     ::fixy::process::ChildReport const report = run_in_child(test, [] noexcept {
         FixedArray<int, 4> const left{1, 2, 3, 4};
         FixedArray<int, 4> const right{5, 6, 7, 8};
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the child makes the pair that the sanitizer must report")
         bool const is_left_first = &left.at(index<0>()) < &right.at(index<0>());
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         ::foundation::core::report(::foundation::core::Sink::Err, "the compare across two arrays gave {}\n",
                                    is_left_first);
     });
@@ -98,8 +103,10 @@ void test_a_subtraction_across_two_heap_arrays_is_reported(TestRunnerCtx const& 
         ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
         HeapArray<int> const left = mint_heap_array(alloc, 4, 1);
         HeapArray<int> const right = mint_heap_array(alloc, 4, 2);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the child makes the pair that the sanitizer must report")
         std::ptrdiff_t const gap =
             &*right.get(0).expect("the array holds an element") - &*left.get(0).expect("the array holds an element");
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         ::foundation::core::report(::foundation::core::Sink::Err, "the subtraction across two heap arrays gave {}\n",
                                    gap);
     });
@@ -111,8 +118,10 @@ void test_a_subtraction_across_two_heap_arrays_is_reported(TestRunnerCtx const& 
 void test_a_pair_inside_one_array_is_accepted(TestRunnerCtx const& test) {
     ::fixy::process::ChildReport const report = run_in_child(test, [] noexcept {
         FixedArray<int, 4> const values{1, 2, 3, 4};
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the child makes two pairs in one array that the sanitizer must accept")
         std::ptrdiff_t const gap = &values.at(index<3>()) - &values.at(index<0>());
         bool const is_first_below = &values.at(index<0>()) < &values.at(index<3>());
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         if (gap != 3 || !is_first_below) {
             ::foundation::core::fatal("the addresses of one array have their order and their distance");
         }
