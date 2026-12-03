@@ -51,8 +51,8 @@ struct RegionCache {
     // Takes a lease of a region that no holder holds, such as a stale region
     // of the publication slot, for a new entry, as insert above does.  The
     // origin names the word of the region store (crucible/HeldRegionWords.h).
-    [[gnu::cold]] void insert(HeldRegions& held, HeldRegions::Origin const& origin, DagRef<RegionNode const> region)
-        CRUCIBLE_NO_THREAD_SAFETY;
+    [[gnu::cold]] void insert(HeldRegions& held, HeldRegions::Origin const& origin,
+                              DagRef<RegionNode const> region CRUCIBLE_LIFETIMEBOUND) CRUCIBLE_NO_THREAD_SAFETY;
 
     // The excluded region is the one that just diverged. The scan runs from
     // the most recently inserted entry backwards, because a shape that

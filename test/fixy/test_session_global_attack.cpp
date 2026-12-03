@@ -464,7 +464,7 @@ void fail(std::string_view what) {
     std::abort();
 }
 
-void set_branches(System& sys, int node, std::initializer_list<BranchSpec> specs) {
+void set_branches(System& sys, int node, std::initializer_list<BranchSpec> specs CRUCIBLE_LIFETIMEBOUND) {
     std::vector<Branch> branches;
     for (const BranchSpec& spec : specs) {
         branches.push_back(Branch{sys.role_of(spec.peer), sys.message_of(spec.label, spec.payload), spec.next});
@@ -474,8 +474,8 @@ void set_branches(System& sys, int node, std::initializer_list<BranchSpec> specs
 
 void set_alias(System& sys, int node, int target) { sys.nodes[static_cast<std::size_t>(node)].alias = target; }
 
-void add_queued(System& sys, std::string_view from, std::string_view to, std::string_view label,
-                std::string_view payload) {
+void add_queued(System& sys, std::string_view from, std::string_view to, std::string_view label CRUCIBLE_LIFETIMEBOUND,
+                std::string_view payload CRUCIBLE_LIFETIMEBOUND) {
     sys.initial_queues[sys.pair_of(sys.role_of(from), sys.role_of(to))].push_back(sys.message_of(label, payload));
 }
 

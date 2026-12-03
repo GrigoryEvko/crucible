@@ -173,10 +173,10 @@ struct BranchSpec {
     int next = -1;
 };
 
-void set_branches(System& sys, int node, std::initializer_list<BranchSpec> specs);
+void set_branches(System& sys, int node, std::initializer_list<BranchSpec> specs CRUCIBLE_LIFETIMEBOUND);
 void set_alias(System& sys, int node, int target);
-void add_queued(System& sys, std::string_view from, std::string_view to, std::string_view label,
-                std::string_view payload);
+void add_queued(System& sys, std::string_view from, std::string_view to, std::string_view label CRUCIBLE_LIFETIMEBOUND,
+                std::string_view payload CRUCIBLE_LIFETIMEBOUND);
 
 // Build the node graph of a local type.  The primary template has no
 // definition, so a combinator that the explorer does not model stops the

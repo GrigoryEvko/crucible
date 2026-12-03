@@ -33,11 +33,13 @@ namespace crucible {
         [] noexcept { return ::fixy::Option<Read>{::fixy::none}; });
 }
 
-void HeldRegions::hold_new(Holder& holder, Origin const& origin, DagRef<RegionNode const> region) noexcept {
+void HeldRegions::hold_new(Holder& holder, Origin const& origin,
+                           DagRef<RegionNode const> region CRUCIBLE_LIFETIMEBOUND) noexcept {
     replace_(holder, ::fixy::some(insert_(origin, region)));
 }
 
-void HeldRegions::hold_new(Holder& holder, LoadSlot slot, DagRef<RegionNode const> region) noexcept {
+void HeldRegions::hold_new(Holder& holder, LoadSlot slot,
+                           DagRef<RegionNode const> region CRUCIBLE_LIFETIMEBOUND) noexcept {
     const Lease lease{.origin = ::fixy::OneOf<HeldStoreWord, LoadSlot>{slot}, .region = region};
     replace_(holder, ::fixy::some(insert_lease_(lease)));
 }
@@ -64,7 +66,8 @@ uint32_t HeldRegions::lease_count() const noexcept {
 // The word of the origin enters the table here with no tag of the region
 // store.  CellReader::try_read below is the other crossing of the word (the
 // word of the region store).
-HeldRegions::LeaseKey HeldRegions::insert_(Origin const& origin, DagRef<RegionNode const> region) noexcept {
+HeldRegions::LeaseKey HeldRegions::insert_(Origin const& origin,
+                                           DagRef<RegionNode const> region CRUCIBLE_LIFETIMEBOUND) noexcept {
     using Stored = ::fixy::OneOf<HeldStoreWord, LoadSlot>;
     const Stored stored = origin.place_.match(
         [](BackgroundThread::RegionWord word) noexcept { return Stored{HeldStoreWord{word.raw()}}; },
@@ -74,7 +77,7 @@ HeldRegions::LeaseKey HeldRegions::insert_(Origin const& origin, DagRef<RegionNo
 
 // Each holder and each entry of the cache holds at most one lease, so a full
 // table is a defect of the holders, and the process ends.
-HeldRegions::LeaseKey HeldRegions::insert_lease_(Lease lease) noexcept {
+HeldRegions::LeaseKey HeldRegions::insert_lease_(Lease lease CRUCIBLE_LIFETIMEBOUND) noexcept {
     const LeaseKey key = leases_.insert(lease).expect(
         "the table of leases is full: each holder holds at most one lease, and the table has one slot more for the "
         "new lease of a holder before it ends its old lease");
@@ -156,7 +159,8 @@ void RegionCache::insert(HeldRegions& held, HeldRegions::Holder const& source) {
     }
 }
 
-void RegionCache::insert(HeldRegions& held, HeldRegions::Origin const& origin, DagRef<RegionNode const> region) {
+void RegionCache::insert(HeldRegions& held, HeldRegions::Origin const& origin,
+                         DagRef<RegionNode const> region CRUCIBLE_LIFETIMEBOUND) {
     if (holds_hash_(region->content_hash)) return;
     add_entry_(held, ::fixy::some(held.insert_(origin, region)), region->content_hash);
 }

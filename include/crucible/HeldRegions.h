@@ -184,12 +184,14 @@ public:
 
     // The holder takes a lease of the region of origin, and then ends its old
     // lease.  Each end and each take writes the cells.  Complexity: O(CAP).
-    [[gnu::cold]] void hold_new(Holder& holder, Origin const& origin, DagRef<RegionNode const> region) noexcept;
+    [[gnu::cold]] void hold_new(Holder& holder, Origin const& origin,
+                                DagRef<RegionNode const> region CRUCIBLE_LIFETIMEBOUND) noexcept;
 
     // The same for a region in the arena of a load, in its slot.  This origin
     // names no word of the store, so a unit with no word, such as a test of a
     // replay context, leases a region here.  Complexity: O(CAP).
-    [[gnu::cold]] void hold_new(Holder& holder, LoadSlot slot, DagRef<RegionNode const> region) noexcept;
+    [[gnu::cold]] void hold_new(Holder& holder, LoadSlot slot,
+                                DagRef<RegionNode const> region CRUCIBLE_LIFETIMEBOUND) noexcept;
 
     // The holder takes a second lease of the region of source, and then ends
     // its old lease.  A source with no lease leaves the holder with no lease.
@@ -248,12 +250,13 @@ private:
     // Puts a lease of the region of origin in a free slot, writes the cells,
     // and gives its key.  The word of the origin crosses into the table here
     // (the word of the region store).
-    [[nodiscard, gnu::cold]] LeaseKey insert_(Origin const& origin, DagRef<RegionNode const> region) noexcept;
+    [[nodiscard, gnu::cold]] LeaseKey insert_(Origin const& origin,
+                                              DagRef<RegionNode const> region CRUCIBLE_LIFETIMEBOUND) noexcept;
 
     // Puts a lease in a free slot, writes the cells, and gives its key.  Each
     // holder and each entry of the cache holds at most one lease, so a full
     // table is a defect of the holders, and the process ends.
-    [[nodiscard, gnu::cold]] LeaseKey insert_lease_(Lease lease) noexcept;
+    [[nodiscard, gnu::cold]] LeaseKey insert_lease_(Lease lease CRUCIBLE_LIFETIMEBOUND) noexcept;
 
     // A second lease of the region of source, or none for none.
     [[nodiscard, gnu::cold]] ::fixy::Option<LeaseKey> lease_again_(::fixy::Option<LeaseKey> source) noexcept;
