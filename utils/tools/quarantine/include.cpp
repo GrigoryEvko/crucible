@@ -153,7 +153,7 @@ void check_header_cost(const PendingInclude& pending, const FileEntry* target) {
 
 // The top directories of the Linux UAPI headers that `make headers_install`
 // writes.  glibc writes scsi/ too, so scsi/ is no UAPI directory here.
-constexpr std::string_view kUapiDirectories[] = {"asm", "asm-generic", "drm", "linux", "misc",
+constexpr std::string_view kUapiDirectories[] = {"asm", "asm-generic", "drm",   "linux", "misc",
                                                  "mtd", "rdma",        "sound", "video", "xen"};
 
 // The family of a system header (the door units).
@@ -237,7 +237,8 @@ void note_family_include(const PendingInclude& pending, const FileEntry* target)
     }
     HeaderFamily family = header_family(pending, target);
     if (family != HeaderFamily::other) {
-        family_includes.push_back(FamilyInclude{pending.place.file, pending.place, family, "<" + pending.spelled + ">"});
+        family_includes.push_back(
+            FamilyInclude{pending.place.file, pending.place, family, "<" + pending.spelled + ">"});
     }
 }
 
@@ -673,8 +674,8 @@ const std::unordered_map<std::string, int>& root_ranks() {
         std::unordered_map<std::string, int> made;
         for (const LayerRow& layer : state.table.layers) {
             for (const std::string& path : layer.paths) {
-                std::string root = has_prefix(path, "include/") || has_prefix(path, "src/") ? root_of_path(path)
-                                                                                           : std::string{};
+                std::string root =
+                    has_prefix(path, "include/") || has_prefix(path, "src/") ? root_of_path(path) : std::string{};
                 if (root.empty()) {
                     continue;
                 }
@@ -758,8 +759,8 @@ bool is_in_sealed_namespace(tree decl) {
     tree current = decl;
     for (int depth = 0; current != NULL_TREE && TREE_CODE(current) != NAMESPACE_DECL && depth < kTypeDepth; ++depth) {
         current = TYPE_P(current) ? CP_TYPE_CONTEXT(TYPE_MAIN_VARIANT(current))
-                  : DECL_P(current) ? CP_DECL_CONTEXT(current)
-                                    : NULL_TREE;
+                : DECL_P(current) ? CP_DECL_CONTEXT(current)
+                                  : NULL_TREE;
     }
     // The names of the namespaces, innermost first.  A namespace with no name
     // gives null, which no name of a seal row equals.
@@ -794,8 +795,8 @@ std::string namespace_of(tree decl) {
     tree current = decl;
     for (int depth = 0; current != NULL_TREE && TREE_CODE(current) != NAMESPACE_DECL && depth < kTypeDepth; ++depth) {
         current = TYPE_P(current) ? CP_TYPE_CONTEXT(TYPE_MAIN_VARIANT(current))
-                  : DECL_P(current) ? CP_DECL_CONTEXT(current)
-                                    : NULL_TREE;
+                : DECL_P(current) ? CP_DECL_CONTEXT(current)
+                                  : NULL_TREE;
     }
     return current == NULL_TREE || current == global_namespace ? std::string{} : qualified_name(current);
 }
@@ -833,8 +834,8 @@ bool is_named_at(tree decl, location_t location) {
             return true;
         }
         current = TYPE_P(current) ? CP_TYPE_CONTEXT(TYPE_MAIN_VARIANT(current))
-                  : DECL_P(current) ? CP_DECL_CONTEXT(current)
-                                    : NULL_TREE;
+                : DECL_P(current) ? CP_DECL_CONTEXT(current)
+                                  : NULL_TREE;
     }
     return false;
 }
@@ -843,8 +844,8 @@ bool is_named_at(tree decl, location_t location) {
 // location, so a declaration that a macro of a base file makes in a different
 // file is a declaration of that different file.
 Place declaration_place(tree decl) {
-    location_t point = linemap_resolve_location(line_table, DECL_SOURCE_LOCATION(decl),
-                                                LRK_MACRO_EXPANSION_POINT, nullptr);
+    location_t point =
+        linemap_resolve_location(line_table, DECL_SOURCE_LOCATION(decl), LRK_MACRO_EXPANSION_POINT, nullptr);
     return place_of(point, Scope::quarantine);
 }
 
@@ -871,7 +872,7 @@ using EdgesOf = std::unordered_map<const FileEntry*, std::vector<const IncludeEd
 // under a PREFIX of SEAL.  The walk does not enter a sealed file.
 // Complexity: O(edges of the unit).
 std::unordered_set<const FileEntry*> sealed_closure(const SealRow& seal, const FileEntry* root,
-                                                   const EdgesOf& edges_of) {
+                                                    const EdgesOf& edges_of) {
     std::unordered_set<const FileEntry*> closure{root};
     std::vector<const FileEntry*> queue{root};
     while (!queue.empty()) {
@@ -1077,8 +1078,8 @@ void note_project_reference(tree named, location_t location) {
     if ((!is_sealed && !is_upward) || !is_named_at(decl, location)) {
         return;
     }
-    std::string entity = TREE_CODE(decl) == NAMESPACE_DECL ? "the namespace " + qualified_name(decl)
-                                                           : qualified_name(decl);
+    std::string entity =
+        TREE_CODE(decl) == NAMESPACE_DECL ? "the namespace " + qualified_name(decl) : qualified_name(decl);
     if (is_sealed) {
         state.sealed_references.push_back(SealedReference{place, namespace_of(decl), entity});
     }
