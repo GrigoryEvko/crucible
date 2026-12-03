@@ -315,7 +315,7 @@ int main() {
 
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
     CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
 
     // The blocks of the external slots are in the scope for the time of the

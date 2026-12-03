@@ -136,9 +136,13 @@ struct CRUCIBLE_OWNER PoolAllocator {
         return is_inside && slot.offset_bytes % ALIGNMENT == 0;
     }
 
-    // Failure to allocate ends the process. A runtime that preallocates
-    // everything up front has nowhere to retreat to when the up-front
-    // allocation fails. Externally owned slots start null and are registered
+    // Builds the pool of the plan, or gives the AllocError of the storage that
+    // the host refused.  A plan comes from a file or from a caller, and it can
+    // name a pool that the host cannot give.  So the bytes and the columns
+    // come from the fallible doors (foundation/alloc/Layout.h).  On an error
+    // init writes no member: the pool stays empty, a later init of a plan
+    // that the host can give passes, and the caller decides what a refused
+    // pool means.  Externally owned slots start null and are registered
     // before replay.  The pool and the slot table allocate through the
     // allocation capability of the caller.
     //
@@ -146,8 +150,9 @@ struct CRUCIBLE_OWNER PoolAllocator {
     // the doors of the loop of the slots stay out of line, and the loop of a
     // plan of 4096 slots took twice the cycles of each slot.  An init of a lent
     // pool ends the process (the lent pool).
-    [[gnu::noinline]]
-    void init(::foundation::effects::Alloc allocation, const MemoryPlan& plan) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    [[nodiscard, gnu::noinline]]
+    ::fixy::Result<::fixy::Unit, ::fixy::AllocError> init(::foundation::effects::Alloc allocation,
+                                                          const MemoryPlan& plan) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         refuse_lent_change_();
         CRUCIBLE_PRE(!is_initialized());
         CRUCIBLE_PRE(pool_.size() == 0u);
@@ -158,7 +163,9 @@ struct CRUCIBLE_OWNER PoolAllocator {
 
         // Each allocation goes into a local first, and the members take the
         // locals after the last allocation, so no member changes before each
-        // allocation of the pool gave its storage.
+        // allocation of the pool gave its storage.  A refused allocation
+        // returns from here: the locals give back what they took, and no
+        // member changed.
         // A pool at least a huge page long is aligned to one so it can be
         // backed by huge pages. Anything smaller takes the base alignment.
         const bool is_huge = plan.pool_bytes >= crucible::warden::kHugePageBytes;
@@ -171,7 +178,8 @@ struct CRUCIBLE_OWNER PoolAllocator {
             // the kernel, so the mint writes no page outside ThreadSanitizer.
             ::fixy::Layout const layout = ::fixy::mint_layout(::fixy::ByteCount{plan.pool_bytes}, page_alignment)
                                               .expect("the pool of a plan of at most kMaxPoolBytes is a layout");
-            bytes = ::foundation::mint_aligned_bytes_zeroed(allocation, layout);
+            CRUCIBLE_TRY(taken_bytes, ::foundation::try_mint_aligned_bytes_zeroed(allocation, layout));
+            bytes = std::move(taken_bytes);
         }
 
         // The mint allocates each column one time and starts each row as the
@@ -182,11 +190,14 @@ struct CRUCIBLE_OWNER PoolAllocator {
         // the move into pool_ below keeps in its place.
         PoolSlotColumns columns{};
         if (plan_slots > 0) {
-            columns = ::fixy::mint_heap_columns(
-                allocation, plan_slots,
-                [](size_t /*position*/) noexcept { return ::fixy::Option<::fixy::RunAddress>{::fixy::none}; },
-                [](size_t /*position*/) noexcept { return TensorDevice{kHostDevice}; },
-                [](size_t /*position*/) noexcept { return ::fixy::View<uint8_t>{}; });
+            CRUCIBLE_TRY(taken_columns, ::fixy::try_mint_heap_columns(
+                                            allocation, ::fixy::ElementCount{plan_slots},
+                                            [](size_t /*position*/) noexcept {
+                                                return ::fixy::Option<::fixy::RunAddress>{::fixy::none};
+                                            },
+                                            [](size_t /*position*/) noexcept { return TensorDevice{kHostDevice}; },
+                                            [](size_t /*position*/) noexcept { return ::fixy::View<uint8_t>{}; }));
+            columns = std::move(taken_columns);
             const ::fixy::View<uint8_t> pool = bytes.view();
             std::size_t position = 0;
             for (TensorSlot const& slot : plan.slots.view()) {
@@ -217,6 +228,7 @@ struct CRUCIBLE_OWNER PoolAllocator {
                     && (plan_slots == 0u || is_initialized());
             },
             ::foundation::core::OracleKind::restated_write, here);
+        return ::fixy::Unit{};
     }
 
     // The destructor calls this on each path, so it has no cold attribute.

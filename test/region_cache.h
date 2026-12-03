@@ -7,7 +7,9 @@
 // of tests.
 
 #include <crucible/Vigil.h>
+#include <fixy/Ctx.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace test_region_cache {
@@ -32,6 +34,15 @@ inline constexpr crucible::ShapeHash SHAPE_B[NUM_OPS] = {
     crucible::ShapeHash{0x200}, crucible::ShapeHash{0x201}, crucible::ShapeHash{0x202}, crucible::ShapeHash{0x303},
     crucible::ShapeHash{0x304}, crucible::ShapeHash{0x305}, crucible::ShapeHash{0x306}, crucible::ShapeHash{0x307}};
 
+// The wide variant has the schemas and the shape hashes of B, and each tensor
+// from op 3 on holds kWideElements elements of 4 bytes, which is 8 GiB.  So
+// the pool of its plan is past the room of a child under an address-space
+// limit of kVigilRoomBytes, and below PoolAllocator::kMaxPoolBytes.  The
+// tensors are metadata only: no test touches their bytes.
+inline constexpr uint32_t kWideVariant = 2;
+inline constexpr int64_t kWideElements = int64_t{1} << 31;
+inline constexpr std::size_t kVigilRoomBytes = std::size_t{4} << 30;
+
 struct OpData {
     crucible::TraceRing::Entry entry{};
     ::fixy::FixedArray<crucible::TensorMeta, 2> metas{};
@@ -49,6 +60,13 @@ void align_and_activate(crucible::Vigil& vigil, const crucible::ShapeHash* shape
 // (test_region_cache_switch.cpp).
 void test_cache_switch_mid_iter();
 void test_cache_miss_fallback();
+
+// A region whose pool the host refuses, at the end of an alignment and at a
+// switch (test_region_cache_switch.cpp).  Each test runs its Vigil in a child
+// process under an address-space limit, so main runs them first, while the
+// test process has one thread.
+void test_refused_pool_at_an_alignment_records(::fixy::TestRunnerCtx const& test);
+void test_refused_pool_at_a_switch_records(::fixy::TestRunnerCtx const& test);
 
 // The data that crosses a switch (test_region_cache_migration.cpp).
 void test_cache_data_migration();

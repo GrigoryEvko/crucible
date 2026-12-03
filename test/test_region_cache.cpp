@@ -8,7 +8,8 @@
 //   this file                     the helpers, the tests of the cache
 //                                 alone and main
 //   ..._switch.cpp                a switch between two cached variants,
-//                                 and a lookup that misses
+//                                 a lookup that misses, and a region
+//                                 whose pool the host refuses
 //   ..._migration.cpp             the data that crosses a switch
 //   ..._repeated.cpp              switches back and forth
 
@@ -42,10 +43,10 @@ void* fake_ptr(uint32_t variant, uint32_t iter, uint32_t op) {
 
 namespace {
 
-// Variant 0 is A and variant 1 is B.
+// Variant 0 is A, variant 1 is B, and kWideVariant is the wide form of B.
 int64_t tensor_size(uint32_t variant, uint32_t op_idx) {
-    if (variant == 0) return 1024;
-    return (op_idx < 3) ? 1024 : 2048;
+    if (variant == 0 || op_idx < 3) return 1024;
+    return (variant == kWideVariant) ? kWideElements : 2048;
 }
 
 }  // namespace
@@ -283,6 +284,10 @@ void test_find_alternate_tracks_live_plan() {
 int main() {
     using namespace test_region_cache;
     ::fixy::report(::fixy::Sink::Out, "test_region_cache:\n");
+    // Each test of a refused pool runs its Vigil in a child process, so main
+    // runs them first, while the test process has one thread.
+    test_refused_pool_at_an_alignment_records(kTest);
+    test_refused_pool_at_a_switch_records(kTest);
     test_cache_dedup_and_cap();
     test_find_alternate_tracks_live_plan();
     test_cache_miss_fallback();

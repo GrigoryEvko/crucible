@@ -532,7 +532,7 @@ int main() {
         check_single_cpu_plan(*plan);
 
         PoolAllocator pool;
-        pool.init(::foundation::effects::testing::test().alloc, *plan);
+        pool.init(::foundation::effects::testing::test().alloc, *plan).expect("the host gives the pool");
 
         uint32_t slot_idx = 0;
         auto pv = pool.mint_initialized_view(kVigilForeground);
@@ -560,7 +560,7 @@ int main() {
         BenchRegion br{SCHEMA.view(), SHAPE.view()};
         crucible::test::LeaseRig leases{br.test.alloc, br.region};
         CrucibleContext engine_owner{br.test.alloc, leases.held};
-        (void)engine_owner.activate(leases.source());
+        engine_owner.activate(leases.source()).expect("the host gives the pool of the bench region");
         ReplayEngine& engine = engine_owner.engine(br.test);
         auto av = engine.mint_active_view(kVigilForeground);
 
@@ -581,7 +581,7 @@ int main() {
         BenchRegion br{SCHEMA.view(), SHAPE.view()};
         crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, br.region};
         CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
-        (void)ctx.activate(leases.source());
+        ctx.activate(leases.source()).expect("the host gives the pool of the bench region");
 
         // Each op opens one compiled scope, as a dispatch of the Vigil does.  The
         // body gives the step to the sink, as the row of the engine does, and the
@@ -616,7 +616,7 @@ int main() {
         BenchRegion br{big_sch.view(), big_shp.view()};
         crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, br.region};
         CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
-        (void)ctx.activate(leases.source());
+        ctx.activate(leases.source()).expect("the host gives the pool of the bench region");
 
         // Each op opens one compiled scope, and the body sinks the step, as in
         // the row of 8 ops.

@@ -63,7 +63,7 @@ void check_second_region(crucible::test::TraceRig& rig, BackgroundThread const& 
 
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region2};
     CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
     const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
         for (uint32_t i = 0; i < NUM_OPS; i++) {
             const ReplayStatus s = scope.advance(SCHEMA[i], SHAPE[i]).status();

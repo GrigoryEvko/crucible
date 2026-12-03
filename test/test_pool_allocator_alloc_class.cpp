@@ -80,7 +80,7 @@ static void test_slot_ptr_pinned_bit_equality() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
     const ::fixy::Option<::fixy::RunAddress> raw_0 = pool.slot_ptr(SlotId{0}, pv);
@@ -104,7 +104,7 @@ static void test_slot_ptr_pinned_type_identity() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
     using Got = decltype(pool.slot_ptr_pinned(SlotId{0}, pv));
@@ -182,7 +182,7 @@ static void test_pool_base_pinned_small_pool() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
 
     auto pinned = pool.pool_base_pinned();
     static_assert(std::is_same_v<decltype(pinned), PoolAllocator::PinnedAddress>);
@@ -210,7 +210,7 @@ static void test_pool_base_huge_pinned() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
 
     // The accessor has a precondition on the pool being at least one
     // huge page, which the plan above satisfies.
@@ -234,7 +234,7 @@ static void test_pool_relax_to_weaker() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
     auto pinned = pool.slot_ptr_pinned(SlotId{0}, pv);
@@ -279,7 +279,7 @@ static void test_e2e_fence_checked_consumer() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
     auto slot_pinned = pool.slot_ptr_pinned(SlotId{0}, pv);
@@ -302,7 +302,7 @@ static void test_pool_base_pinned_with_huge_alignment() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
 
     auto pool_pinned = pool.pool_base_pinned();
     static_assert(std::is_same_v<decltype(pool_pinned), PoolAllocator::PinnedAddress>);

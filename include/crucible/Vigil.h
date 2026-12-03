@@ -1001,7 +1001,8 @@ private:
     // of the leases after the get names it (the life of a region of
     // crucible/HeldRegions.h).  Then the region in the slot goes to the cache,
     // the alignment walk closes, and the context replays the region, or
-    // records when the region has no memory plan.  The body is in
+    // records when the region has no memory plan, or when the host refuses
+    // the pool of its plan.  The body is in
     // src/Vigil.cpp.  The lease of the Vigil keeps a Ref of the region, so the
     // region carries the mark.
     [[gnu::cold]] void adopt_region_(VigilFgCtx const& fg, Origin origin,
@@ -1404,8 +1405,11 @@ private:
 
         if (uint32_t{alignment_pos_.value()} >= threshold) {
             if (!replay_.activate(held_regions_, pending_activation_)) {
-                // A region with no memory plan, or with other numerics than
-                // the run, cannot replay.
+                // A region with no memory plan, with other numerics than the
+                // run, or with a pool that the host refuses does not replay.
+                // The lease of the alignment ends here, so the next op
+                // records, and no op asks for the same pool again before the
+                // pipeline publishes a region.
                 held_regions_.drop(pending_activation_);
                 return;
             }
@@ -1607,6 +1611,9 @@ private:
                 .expect("a compiled context holds an active region");
         if (!can_switch) return false;
 
+        // When the host refuses the pool of the alternative region, the
+        // context records after the call, and the caller takes the path of a
+        // divergence with no alternative region.
         if (!replay_.switch_region(held_regions_, region_cache_, slot, div_pos)) return false;
         // A switch that gives true holds the alternative region in the guard
         // of the context, so the read goes through the lease of the guard.
@@ -1759,15 +1766,19 @@ private:
 
         // Replays the region of source from its first op, and the guard of the
         // context takes a lease of it.  The context records when the region
-        // has no memory plan, or when its numerics are not the numerics of the
-        // run.  The table gives the region for the check of the numerics.
-        // Returns true when the context replays.
+        // has no memory plan, when its numerics are not the numerics of the
+        // run, or when the host refuses the pool of its plan
+        // (CrucibleContext::activate).  The table gives the region for the
+        // check of the numerics.  Returns true when the context replays.
         [[nodiscard]] bool activate(HeldRegions const& held, Holder const& source) {
             const bool is_of_run =
                 held.with_region(source, [numerics = numerics_.value()](
                                              RegionNode const& region) noexcept { return region.numerics == numerics; })
                     .expect("a region that the context replays has a lease");
-            if (!is_of_run || !ctx_.activate(source)) {
+            if (!is_of_run || ctx_.activate(source).is_err()) {
+                // A region of other numerics or with no plan leaves a
+                // compiled context on its old region, which stops here.  A
+                // refused pool left the context recording already.
                 deactivate();
                 return false;
             }
@@ -1778,16 +1789,18 @@ private:
         // Records from the next op, and the guard of the context ends its
         // lease.
         void deactivate() {
-            if (!ctx_.is_compiled()) return;
-            ctx_.deactivate();
-            mode_.publish_recording_after_divergence(mode_writer_);
+            if (ctx_.is_compiled()) ctx_.deactivate();
+            publish_recording_();
         }
 
         // Moves the replay to the region of the entry of the cache in slot at
         // div_pos.  The guard of the context takes a lease of it before the
         // lease of the old region ends.  The context stays compiled, so the
-        // mode does not change.  A region of other numerics gives false, and
-        // the context stays on its region.
+        // mode does not change.  A region of other numerics or with no memory
+        // plan gives false, and the context stays on its region.  A region
+        // whose pool the host refuses gives false too, and then the context
+        // records (CrucibleContext::switch_region), so the mode becomes the
+        // recording mode.
         [[nodiscard]] bool switch_region(HeldRegions const& held, RegionCache const& cache, RegionCache::Slot slot,
                                          uint32_t div_pos) {
             const bool is_of_run = cache
@@ -1797,7 +1810,9 @@ private:
                                                     })
                                        .expect("a region that the context replays has a lease");
             if (!is_of_run) return false;
-            return ctx_.switch_region(cache, slot, div_pos);
+            const bool is_switched = ctx_.switch_region(cache, slot, div_pos).is_ok();
+            if (!is_switched) publish_recording_();
+            return is_switched;
         }
 
         // The numerics of the run become numerics.  A region that replays
@@ -1808,7 +1823,7 @@ private:
             numerics_ = numerics;
             if (!ctx_.is_compiled()) return;
             ctx_.deactivate_on_divergence();
-            mode_.publish_recording_after_divergence(mode_writer_);
+            publish_recording_();
         }
 
         // Lends the compiled scope of the context to body while the context
@@ -1831,6 +1846,19 @@ private:
         }
 
     private:
+        // Publishes the recording mode when the context records and the cell
+        // still holds the compiled mode.  It is the one place that publishes
+        // the recording mode, and each door above that can stop the replay
+        // calls it after its change of the context.  A door of the context
+        // can stop the replay itself: a refused pool leaves the context
+        // recording (ActivationRefusal::storage_refused).  So the test reads
+        // the context after the call, and not the answer of the door.  A
+        // context that still replays keeps the compiled mode.
+        void publish_recording_() {
+            if (ctx_.is_compiled() || mode_.load() != Mode::COMPILED) return;
+            mode_.publish_recording_after_divergence(mode_writer_);
+        }
+
         CrucibleContext ctx_;
         FoldableNumericsHash numerics_ = kDefaultNumerics;
         // The one writer of the mode cell.  The producer thread holds it, so

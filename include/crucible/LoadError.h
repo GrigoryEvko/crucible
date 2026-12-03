@@ -76,9 +76,8 @@ enum class LoadError : std::uint8_t {
     // no op.
     producer_out_of_order,
     // The host gives no storage for a size that an image or a file names, such
-    // as the bytes of a file of the store or the pool of a memory plan.  The
-    // fallible doors of foundation/alloc/Layout.h give the refusal, and the
-    // process goes on.
+    // as the bytes of a file of the store.  The fallible doors of
+    // foundation/alloc/Layout.h give the refusal, and the process goes on.
     storage_refused,
 };
 

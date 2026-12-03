@@ -59,7 +59,7 @@ void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*b
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
     CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
     CRUCIBLE_TEST_ASSERT(kTest, crucible::test::replays_region(ctx, region));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().is_initialized());
@@ -100,7 +100,7 @@ void check_divergence(crucible::test::TraceRig& /*rig*/, BackgroundThread const&
                       DagRef<const RegionNode> region) noexcept {
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
     CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()));
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
     const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
         CrucibleContext const& context = scope.context();
         for (uint32_t i = 0; i < 3; i++) {

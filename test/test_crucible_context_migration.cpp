@@ -163,8 +163,8 @@ bool switch_to_plan(std::uint32_t new_count, std::uint32_t new_slot) {
     const crucible::RegionCache::Slot entry =
         cache.find(new_region->content_hash).expect("the cache holds the new region");
     CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held};
-    CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()));
-    const bool was_switched = context.switch_region(cache, entry, 1);
+    CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()).is_ok());
+    const bool was_switched = context.switch_region(cache, entry, 1).is_ok();
     return was_switched && crucible::test::replays_region(context, new_region);
 }
 
@@ -231,7 +231,7 @@ void test_smaller_new_slot_takes_its_own_size() {
     const crucible::RegionCache::Slot entry =
         cache.find(new_region->content_hash).expect("the cache holds the new region");
     CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held};
-    CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()));
+    CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()).is_ok());
     // The output of the first op holds each byte of the old slot.
     const auto fill_outputs = [](auto& views) noexcept {
         std::size_t count = 0;
@@ -250,7 +250,7 @@ void test_smaller_new_slot_takes_its_own_size() {
                });
     };
     CRUCIBLE_TEST_ASSERT(kTest, context.with_compiled(is_filled) == ::fixy::some(true));
-    CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, 1));
+    CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, 1).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, context.pool().bytes().size() == kSlotBytes);
     for (const std::uint8_t byte : context.pool().bytes()) {
         CRUCIBLE_TEST_ASSERT(kTest, byte == 0x5A);

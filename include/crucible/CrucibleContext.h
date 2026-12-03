@@ -161,6 +161,14 @@ enum class ExternalRefusal : uint8_t {
     PooledSlot,  // the plan puts the slot in the pool, which owns its bytes
 };
 
+// Why activate or switch_region of a context refused a region.  After no_plan
+// the context is as it was before the call.  After storage_refused the
+// context records, as after deactivate (CrucibleContext::refuse_storage_).
+enum class ActivationRefusal : std::uint8_t {
+    no_plan,  // the region has no memory plan, so it cannot replay
+    storage_refused,  // the host gave no storage for the pool of the plan of the region
+};
+
 struct CrucibleContext;
 class CompiledScope;
 
@@ -248,15 +256,26 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
     // of the context takes a second lease of the region and then ends its old
     // lease, before the engine binds the region (the life of a region of
     // crucible/HeldRegions.h).  A region with no memory plan cannot replay, so
-    // the context stays as it is and the call returns false.  A source with no
+    // the context stays as it is and the call gives no_plan.  A source with no
     // lease of the table of the context ends the process.
-    [[nodiscard]] bool activate(HeldRegions::Holder const& source) CRUCIBLE_NO_THREAD_SAFETY {
+    //
+    // A plan comes from a file or from a caller, and it can name a pool that
+    // the host cannot give.  Then the call gives storage_refused, and the
+    // context records with no plan, no region and no lease of its guard, as
+    // after deactivate (refuse_storage_).  A context that recorded before the
+    // call is as it was.  A context that replayed another region stopped that
+    // replay before the pool asked for storage, so the old and the new pool
+    // never live at one time, and the refusal ends the lease of the old
+    // region too.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ActivationRefusal> activate(HeldRegions::Holder const& source)
+        CRUCIBLE_NO_THREAD_SAFETY {
         const DagRef<RegionNode const> region =
             table_->region_of(source).expect("the source of an activation holds a lease of the table of the context");
-        CRUCIBLE_LET_ELSE(plan, region->plan.option(), false);
+        CRUCIBLE_LET_ELSE(plan, region->plan.option(), ::fixy::err(ActivationRefusal::no_plan));
 
         if (plan_.is_some()) stop_replay_();
-        pool_.init(allocation_, *plan);
+        if (pool_.init(allocation_, *plan).is_err()) [[unlikely]]
+            return refuse_storage_();
         hold_guard_(source);
         plan_ = ::fixy::some(plan);
 
@@ -273,7 +292,7 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
                     && ::fixy::same_target(region_, ::fixy::some(region));
             },
             ::foundation::core::OracleKind::restated_write, here);
-        return true;
+        return ::fixy::Unit{};
     }
 
     // Records from the next op, and ends the lease of the guard.  The lease
@@ -360,17 +379,24 @@ public:
     // a second lease of the new region after the migration read the old one,
     // and it ends the lease of the old region only then.  A region with no
     // memory plan cannot replay, so the context stays as it is and the call
-    // returns false.
-    [[nodiscard]] bool switch_region(RegionCache const& cache, RegionCache::Slot slot, uint32_t div_pos)
-        CRUCIBLE_NO_THREAD_SAFETY {
+    // gives no_plan.
+    //
+    // The plan of the new region can name a pool that the host cannot give.
+    // Then the call gives storage_refused, and the context records with no
+    // plan, no region and no lease of its guard, as after deactivate
+    // (refuse_storage_).  The context does not go back to the old region: at
+    // each of the two sites below the replay of the old region stopped before
+    // the new pool asked for storage.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ActivationRefusal>
+    switch_region(RegionCache const& cache, RegionCache::Slot slot, uint32_t div_pos) CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(plan_.is_some());
         static constexpr ::foundation::core::Site here{};
         const DagRef<RegionNode const> alt =
             cache.region_of(*table_, slot).expect("the cache gives the slot of an entry that holds a lease");
-        CRUCIBLE_LET_ELSE(new_plan, alt->plan.option(), false);
+        CRUCIBLE_LET_ELSE(new_plan, alt->plan.option(), ::fixy::err(ActivationRefusal::no_plan));
         // The lease change of the guard and the write of the plan state the
-        // pair of the new region on each path that gives true, so the check is
-        // an oracle of the test builds.
+        // pair of the new region on each path that gives a value, so the check
+        // is an oracle of the test builds.
         const auto holds_new_pair = [&] noexcept {
             return ::fixy::same_target(region_, ::fixy::some(alt))
                 && ::fixy::same_target(plan_, ::fixy::some(new_plan));
@@ -378,11 +404,17 @@ public:
 
         if (div_pos == 0) {
             stop_replay_();
-            pool_.init(allocation_, *new_plan);
+            // A refusal here finds the plan gone, the old pool ended and the
+            // guard still on the old region.  The context records after it,
+            // with no plan, no region and no lease.  No op of the old region
+            // ran in this iteration before the position 0, so the old pool
+            // held nothing to keep.
+            if (pool_.init(allocation_, *new_plan).is_err()) [[unlikely]]
+                return refuse_storage_();
             lend_guard_(cache, slot);
             plan_ = ::fixy::some(new_plan);
             ::foundation::core::require_oracle(holds_new_pair, ::foundation::core::OracleKind::restated_write, here);
-            return true;
+            return ::fixy::Unit{};
         }
 
         // The engine lets the old region go, and the lease change below binds
@@ -394,7 +426,16 @@ public:
         const ::foundation::AlignedBytes old_pool = pool_.detach(pv);
         // The listed reads name slots of the old plan.
         drop_external_reads_();
-        pool_.init(allocation_, *new_plan);
+        // A refusal here finds the engine clear, the pool empty, the plan and
+        // the guard still on the old region, and the bytes of the old pool in
+        // old_pool.  The context records after it, with no plan, no region and
+        // no lease, and the old bytes end with this call.  That is the state
+        // that a divergence with no alternative region gives: there the
+        // caller deactivates the context, and the pool of the old region ends
+        // too.  The front end ran each op before the divergence itself, so
+        // the record of the next ops reads no byte of the old pool.
+        if (pool_.init(allocation_, *new_plan).is_err()) [[unlikely]]
+            return refuse_storage_();
         // The migration reads the slots of the plans of the two regions.  It
         // reads the old region through the lease of the guard at the call, so
         // the read names the region that the guard holds then: a lease change
@@ -427,7 +468,7 @@ public:
         // the new one is the torn pair the activation contract guards
         // against.
         ::foundation::core::require_oracle(holds_new_pair, ::foundation::core::OracleKind::restated_write, here);
-        return true;
+        return ::fixy::Unit{};
     }
 
     // The context replays a region exactly when it holds the plan of that
@@ -443,6 +484,8 @@ public:
 
     [[nodiscard]] uint64_t compiled_iterations() const { return compiled_iterations_.get(); }
     [[nodiscard]] uint64_t diverged_count() const { return diverged_count_.get(); }
+    // The count of the activations and switches that gave storage_refused.
+    [[nodiscard]] uint64_t storage_refusals() const { return storage_refusals_.get(); }
     // Lends the region of the lease of the guard to body: the region that the
     // context replays.  The door gives the result of body, or none while the
     // context records.  The lease holds the region in the table, and the region
@@ -784,6 +827,28 @@ private:
         pool_.destroy();
     }
 
+    // The end of an activation or a switch whose pool the host refused
+    // (PoolAllocator::init).  The context goes to the state that deactivate
+    // gives, from each state that the three callers leave: no plan, no
+    // region, no lease of the guard, a clear engine and an empty pool.  So
+    // the context records from the next op, and no door of the compiled mode
+    // opens on a pool that was not built.  The count of the refusals goes up
+    // by one, and the door gives storage_refused.  The path is cold and out
+    // of line, so each caller holds one call of it.
+    //
+    // The context remembers no refused region.  A refusal of the host can end
+    // when memory comes back, so a later activation of the same region asks
+    // the host again, and that is the right behavior.  The bound is with the
+    // caller: a Vigil asks at most one time for each publication of a region,
+    // at the end of its alignment, at a load or at a rollback, and at most
+    // one time for each divergence, at a switch.  The replay or the record
+    // of an op asks for no storage, so no run of ops repeats a request.
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE ::fixy::Result<::fixy::Unit, ActivationRefusal> refuse_storage_() {
+        deactivate();
+        storage_refusals_.bump();
+        return ::fixy::err(ActivationRefusal::storage_refused);
+    }
+
     // True when the first byte of the bytes is aligned for an element of the
     // type, or the bytes hold no byte.  A complex element is aligned for its
     // part, so its alignment is half its size.  An element of one byte and
@@ -982,6 +1047,10 @@ private:
     HeldRegions::Holder guard_{};  // 16 bytes, offset 192
     // The count of divergences, with the type of the count of iterations.
     ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 208
+    // The count of the activations and switches whose pool the host refused
+    // (refuse_storage_), with the type of the count of iterations.  It is
+    // cold, as the count of divergences is.
+    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 216
     // The allocation capability that the constructor received.  The pool of
     // each activated region allocates only through it.  The tag is empty, so
     // it adds no storage.  It has no initializer, because the one

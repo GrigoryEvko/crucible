@@ -195,11 +195,11 @@ int main() {
         // lease of the region.
         crucible::test::LeaseRig leases{test.alloc, br.region};
         CrucibleContext engine_owner{test.alloc, leases.held};
-        (void)engine_owner.activate(leases.source());
+        engine_owner.activate(leases.source()).expect("the host gives the pool of the bench region");
         ReplayEngine& engine = engine_owner.engine(test);
 
         CrucibleContext ctx{test.alloc, leases.held};
-        (void)ctx.activate(leases.source());
+        ctx.activate(leases.source()).expect("the host gives the pool of the bench region");
 
         // The ops of the region, which each walk reads.
         const ::fixy::View<const TraceEntry> region_ops = br.region->ops.view();

@@ -4,6 +4,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
+#include "foundation/limited_child.h"
 #include "plan_rig.h"
 #include "tensor_data.h"
 #include <cstdint>
@@ -92,7 +93,7 @@ static void test_basic_init() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     // The view is checked once, here.  Every later call that takes it
     // treats it as proof and re-checks nothing.
     auto pv = pool.mint_initialized_view(kVigilForeground);
@@ -163,7 +164,7 @@ static void test_external_registration() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{1}, pv).is_none());
@@ -225,7 +226,7 @@ static void test_write_read_isolation() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
     std::memset(host_ptr(pool.slot_ptr(SlotId{0}, pv)), 0xAA, 256);
@@ -282,7 +283,7 @@ static void test_all_external() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized());
@@ -325,7 +326,7 @@ static void test_reinit() {
     MemoryPlan const& plan_a = *plan_a_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan_a);
+    pool.init(::foundation::effects::testing::test().alloc, plan_a).expect("the host gives the pool");
     CRUCIBLE_TEST_ASSERT(kTest, pool.pool_bytes() == 512);
     const ::fixy::Option<::fixy::RunAddress> old_base = pool.pool_base();
 
@@ -362,7 +363,7 @@ static void test_reinit() {
 
     const crucible::DagRef<MemoryPlan const> plan_b_ref = make_manual_plan(arena, slots_b_run.view(), 3072, 0);
     MemoryPlan const& plan_b = *plan_b_ref;
-    pool.init(::foundation::effects::testing::test().alloc, plan_b);
+    pool.init(::foundation::effects::testing::test().alloc, plan_b).expect("the host gives the pool");
     auto pv_b = pool.mint_initialized_view(kVigilForeground);
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized());
@@ -449,7 +450,7 @@ static void test_integration_with_sweep_line() {
     CRUCIBLE_TEST_ASSERT(kTest, plan.pool_bytes > 0);
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized());
@@ -525,7 +526,7 @@ static void test_device_of_slots() {
     const crucible::DagRef<MemoryPlan const> plan_ref = make_manual_plan(arena, slots_run.view(), 256, 1);
     MemoryPlan const& plan = *plan_ref;
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
     const crucible::TensorData pooled = pool.slot_data(SlotId{0}, pv).expect("slot 0 is pooled");
@@ -564,7 +565,7 @@ static void expect_abort_on_init(::fixy::TestRunnerCtx const& test, const Tensor
         test,
         [&plan] noexcept {
             PoolAllocator pool;
-            pool.init(::foundation::effects::testing::test().alloc, plan);
+            pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
         },
         refusal);
 }
@@ -655,7 +656,7 @@ static void test_slot_views() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan);
+    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto pv = pool.mint_initialized_view(kVigilForeground);
 
     const auto is_count = [](::fixy::View<float const> const& values) noexcept { return values.size() == 16; };
@@ -720,7 +721,7 @@ static std::size_t change_the_lent_pool(Change const& change) noexcept {
                                                   .pad2 = {}});
     const crucible::DagRef<MemoryPlan const> plan_ref = make_manual_plan(arena, slots_run.view(), 256, 0);
     MemoryPlan const& plan = *plan_ref;
-    g_lent_pool.init(::foundation::effects::testing::test().alloc, plan);
+    g_lent_pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     auto const pv = g_lent_pool.mint_initialized_view(kVigilForeground);
     return g_lent_pool.with_addresses(pv, [&change](crucible::AddressColumn column) noexcept {
         change();
@@ -750,8 +751,10 @@ static void test_lent_pool_refuses_a_change() {
     ::fixy::check::expect_dies(
         kTest,
         [] noexcept {
-            static_cast<void>(change_the_lent_pool(
-                [] noexcept { g_lent_pool.init(::foundation::effects::testing::test().alloc, MemoryPlan{}); }));
+            static_cast<void>(change_the_lent_pool([] noexcept {
+                g_lent_pool.init(::foundation::effects::testing::test().alloc, MemoryPlan{})
+                    .expect("the init of a lent pool ends the process before it asks for storage");
+            }));
         },
         refusal);
     ::fixy::check::expect_dies(
@@ -772,8 +775,104 @@ static void test_lent_pool_refuses_a_change() {
     ::fixy::check::pass(kTest, "  test_lent_pool_refuses_a_change: PASSED\n");
 }
 
+// A pool that the address space of a limited child does not hold, below
+// kMaxPoolBytes, so the precondition of init admits its plan.
+constexpr uint64_t kRoomlessPoolBytes = uint64_t{64} << 30;
+
+// The pooled slot of 256 bytes at the offset 0 of each plan of the refusal
+// tests.
+constexpr TensorSlot kFirstSlot{.offset_bytes = 0,
+                                .nbytes = 256,
+                                .birth_op = OpIndex{0},
+                                .death_op = OpIndex{1},
+                                .dtype = ScalarType::Float,
+                                .device_type = DeviceType::CPU,
+                                .device_idx = 0,
+                                .layout = Layout::Strided,
+                                .is_external = false,
+                                .pad = {},
+                                .slot_id = SlotId{0},
+                                .pad2 = {}};
+
+// True when the pool is in the state before an init: no bytes, no slot and no
+// external slot.
+[[nodiscard]] static bool is_empty_pool(PoolAllocator const& pool) {
+    return !pool.is_initialized() && pool.pool_bytes() == 0 && pool.num_slots() == 0 && pool.num_external() == 0
+        && pool.pool_base().is_none();
+}
+
+// An init of the small plan passes on the pool, which shows that a refused
+// init left it ready for a new init.
+static void require_small_init(PoolAllocator& pool, MemoryPlan const& small) {
+    CRUCIBLE_TEST_ASSERT(kTest, pool.init(::foundation::effects::testing::test().alloc, small).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized() && pool.pool_bytes() == 256 && pool.num_slots() == 1);
+    auto const pv = pool.mint_initialized_view(kVigilForeground);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{0}, pv) == pool.pool_base());
+}
+
+// A plan whose pool the host cannot give refuses the init with
+// out_of_memory, and the process goes on.  The pool stays empty, and an init
+// of a small plan then passes.  The init runs in a child under an
+// address-space limit (foundation/limited_child.h), so the request touches no
+// memory of the host, and the child exits with the code 0.
+static void test_pool_past_the_room_refuses_the_init(::fixy::TestRunnerCtx const& test) {
+    ::fixy::process::ChildReport const report = crucible::test::run_under_limit(test, [] noexcept {
+        auto const alloc = ::foundation::effects::testing::test().alloc;
+        ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+        auto const slots_run = arena.array(alloc, 1, kFirstSlot);
+        const crucible::DagRef<MemoryPlan const> roomless =
+            make_manual_plan(arena, slots_run.view(), kRoomlessPoolBytes, 0);
+        const crucible::DagRef<MemoryPlan const> small = make_manual_plan(arena, slots_run.view(), 256, 0);
+
+        PoolAllocator pool;
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             pool.init(alloc, *roomless).err() == ::fixy::some(::fixy::AllocError::out_of_memory));
+        CRUCIBLE_TEST_ASSERT(kTest, is_empty_pool(pool));
+        require_small_init(pool, *small);
+    });
+    crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "  test_pool_past_the_room_refuses_the_init: PASSED\n");
+}
+
+// The room of the child of the next test, and the count of the slots of its
+// plan: the host gives the 256 bytes of the pool, and the column of the bytes
+// of the slots, of 16 bytes for each slot, is past the room.
+constexpr std::size_t kColumnRoomBytes = std::size_t{4} << 20;
+constexpr std::size_t kRoomlessSlots = PoolAllocator::kMaxNumSlots;
+
+// The columns of the slots that the host cannot give refuse the init too,
+// after the bytes of the pool came.  The bytes go back, the pool stays empty,
+// and an init of a small plan then passes.  The test builds the plans before
+// the child starts, so the child asks only for the storage of the pool.
+static void test_columns_past_the_room_refuse_the_init(::fixy::TestRunnerCtx const& test) {
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+    TensorSlot external{kFirstSlot};
+    external.is_external = true;
+    auto const many_slots = arena.array(alloc, kRoomlessSlots, external);
+    const crucible::DagRef<MemoryPlan const> roomless = make_manual_plan(arena, many_slots.view(), 256, 0);
+    auto const one_slot = arena.array(alloc, 1, kFirstSlot);
+    const crucible::DagRef<MemoryPlan const> small = make_manual_plan(arena, one_slot.view(), 256, 0);
+
+    ::fixy::process::ChildReport const report =
+        crucible::test::run_under_limit(test, ::fixy::ByteCount{kColumnRoomBytes}, [roomless, small] noexcept {
+            PoolAllocator pool;
+            CRUCIBLE_TEST_ASSERT(kTest, pool.init(::foundation::effects::testing::test().alloc, *roomless).err()
+                                            == ::fixy::some(::fixy::AllocError::out_of_memory));
+            CRUCIBLE_TEST_ASSERT(kTest, is_empty_pool(pool));
+            require_small_init(pool, *small);
+        });
+    crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "  test_columns_past_the_room_refuse_the_init: PASSED\n");
+}
+
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_pool_allocator:\n");
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    // Each test of a refused pool runs its init in a child process, so main
+    // runs them first.
+    test_pool_past_the_room_refuses_the_init(test);
+    test_columns_past_the_room_refuse_the_init(test);
     test_basic_init();
     test_external_registration();
     test_write_read_isolation();
@@ -783,7 +882,6 @@ int main() {
     test_device_of_slots();
     test_slot_views();
     test_lent_pool_refuses_a_change();
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_slot_bounds_guard_is_armed(test);
     ::fixy::check::pass(test, "test_pool_allocator: all tests passed\n");
     return 0;

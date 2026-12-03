@@ -7,9 +7,18 @@ namespace crucible {
 
 static_assert(sizeof(DispatchResult) == 8, "DispatchResult: 1+1+2+4 = 8 bytes");
 
-static_assert(sizeof(CrucibleContext) == 216,
+static_assert(sizeof(CrucibleContext) == 224,
               "CrucibleContext: 56 engine + 16 mode and iterations + 24 external reads + 8 table + 80 pool + 8 "
-              "region + 16 guard + 8 divergences = 216");
+              "region + 16 guard + 8 divergences + 8 storage refusals = 224");
+
+// The two doors of an activation give the reason of a refusal, and no bool.
+static_assert(
+    std::is_same_v<decltype(std::declval<CrucibleContext&>().activate(std::declval<HeldRegions::Holder const&>())),
+                   ::fixy::Result<::fixy::Unit, ActivationRefusal>>);
+static_assert(std::is_same_v<decltype(std::declval<CrucibleContext&>().switch_region(
+                                 std::declval<RegionCache const&>(), std::declval<RegionCache::Slot>(), uint32_t{0})),
+                             ::fixy::Result<::fixy::Unit, ActivationRefusal>>);
+static_assert(std::is_same_v<std::underlying_type_t<ActivationRefusal>, std::uint8_t>);
 
 // A context binds its table at its construction, and a temporary table binds
 // to the deleted twin.
