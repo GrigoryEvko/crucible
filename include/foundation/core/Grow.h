@@ -21,6 +21,13 @@
 //                       View<char const> or one character after the last one,
 //                       and gives Unit, or Full<char> when they do not fit
 //                       below the maximum.  A refused append changes nothing
+//   try_append(alloc, text)
+//                       puts the characters of a TextView or of a
+//                       View<char const> after the last one, with the growth
+//                       from the door of the allocation door that can fail.
+//                       It gives Unit, GrowRefusal::full past the maximum, or
+//                       the GrowRefusal of the AllocError of a refused growth
+//                       (the try append).  A refused append changes nothing
 //   append_self(alloc, offset, count)
 //                       puts the count characters of the text from offset after
 //                       the last one, as append does.  The growth copies them
@@ -40,6 +47,15 @@
 // exhausted memory ends the process in the allocation door of
 // foundation/core/Heap.h.  The first storage holds one cache line.  The text has
 // no reserve and no resize.
+//
+// Try append
+//   A text that holds data from outside the program, such as the bytes of a
+//   file, grows through try_append.  Its growth takes the door of
+//   foundation/core/Heap.h that can fail, so a growth that the host refuses
+//   gives a GrowRefusal in place of the end of the process.  The refusal full
+//   is the Full<char> of append.  The three other refusals are the three
+//   AllocError kinds (grow_refusal_of), so a reader can tell a text past its
+//   maximum from a host with no memory for it.
 //
 // A growth moves each character into new storage, so it would end each borrow of
 // the text.  So the text gives no TextView and no cursor out of a frame.  A text
@@ -204,6 +220,32 @@ struct HeapTextState {
 
 }  // namespace detail
 
+// Why a try_append of a GrowText put no character (the try append).
+enum class GrowRefusal : std::uint8_t {
+    // The characters do not fit below the maximum of the text.
+    full,
+    // The growth got the AllocError of the same name from the door of the
+    // allocation door that can fail.
+    out_of_memory,
+    window_full,
+    layout_too_large,
+};
+
+// The GrowRefusal of an AllocError of a growth.  Complexity: O(1).
+[[nodiscard]] constexpr GrowRefusal grow_refusal_of(::foundation::alloc::AllocError error) noexcept {
+    switch (error) {
+        case ::foundation::alloc::AllocError::out_of_memory:
+            return GrowRefusal::out_of_memory;
+        case ::foundation::alloc::AllocError::window_full:
+            return GrowRefusal::window_full;
+        case ::foundation::alloc::AllocError::layout_too_large:
+            return GrowRefusal::layout_too_large;
+        default:
+            break;
+    }
+    unreachable();
+}
+
 class GrowText;
 
 // The mint is the friend of the text, whose one constructor is private.
@@ -285,13 +327,30 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] GrowText 
     // one allocation and O(size() + count) copies.
     void grow_and_put_(char const* characters, std::size_t count) noexcept;
 
+    // The growth of try_put_: the same growth, with the storage from the door
+    // of the allocation door that can fail.  A refused storage leaves the text
+    // as it was, and gives the GrowRefusal of the AllocError.  The body is in
+    // src/foundation/core/Grow.cpp.  Complexity: one allocation and
+    // O(size() + count) copies.
+    [[nodiscard]] Result<Unit, GrowRefusal> try_grow_and_put_(char const* characters, std::size_t count) noexcept;
+
+    // Puts the count characters at characters after the last one, in the
+    // storage that has room for them.  The characters can lie in the storage
+    // of this text below its count, as append_self gives them, so the copy is
+    // a move of bytes.  The storage past the count is poisoned (the spare
+    // storage of Heap.h), so a build with AddressSanitizer reports characters
+    // from there.  One copy.
+    void put_in_storage_(char const* characters, std::size_t count) noexcept {
+        if (count != 0) {
+            detail::unpoison_slots_(state_.first + state_.size, count);
+            __builtin_memmove(state_.first + state_.size, characters, count);
+        }
+        state_.size += count;
+    }
+
     // Puts the count characters at characters after the last one, or gives
     // Full<char> when they do not fit below the maximum.  Three compares and
-    // one copy.  The characters can lie in the storage of this text below its
-    // count, as append_self gives them, so the copy is a move of bytes.  The
-    // storage past the count is poisoned (the spare storage of Heap.h), so a
-    // build with AddressSanitizer reports characters from there.  A lent text
-    // ends the process (the lend count).
+    // one copy.  A lent text ends the process (the lend count).
     [[nodiscard]] Result<Unit, Full<char>> put_(char const* characters, std::size_t count) noexcept {
         detail::refuse_lent_owner_change_(state_.lends);
         if (count > state_.maximum - state_.size) [[unlikely]] {
@@ -301,11 +360,22 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] GrowText 
             grow_and_put_(characters, count);
             return Unit{};
         }
-        if (count != 0) {
-            detail::unpoison_slots_(state_.first + state_.size, count);
-            __builtin_memmove(state_.first + state_.size, characters, count);
+        put_in_storage_(characters, count);
+        return Unit{};
+    }
+
+    // The same put as put_, with the growth from the door that can fail: the
+    // refusal full for characters past the maximum, and the GrowRefusal of a
+    // refused storage.  A refused put changes nothing.
+    [[nodiscard]] Result<Unit, GrowRefusal> try_put_(char const* characters, std::size_t count) noexcept {
+        detail::refuse_lent_owner_change_(state_.lends);
+        if (count > state_.maximum - state_.size) [[unlikely]] {
+            return err(GrowRefusal::full);
         }
-        state_.size += count;
+        if (count > state_.capacity - state_.size) [[unlikely]] {
+            return try_grow_and_put_(characters, count);
+        }
+        put_in_storage_(characters, count);
         return Unit{};
     }
 
@@ -346,6 +416,24 @@ public:
         requires AllocationCapability<Marker>
     [[nodiscard]] Result<Unit, Full<char>> append(Marker /*allocation*/, View<char const> characters) & noexcept {
         return put_(first_of_(detail::BaseLayerRead{}, characters), characters.size());
+    }
+
+    // The try append: puts the characters of a text or of a View after the
+    // last one, as append does, with the growth from the door of the
+    // allocation door that can fail (the fallible doors of
+    // foundation/alloc/Layout.h).  It gives GrowRefusal::full when the
+    // characters do not fit below the maximum, and the GrowRefusal of the
+    // AllocError of a refused growth.  A refused append changes nothing.  A
+    // reader of data from outside the program, such as a file, takes it.
+    template <class Marker>
+        requires AllocationCapability<Marker>
+    [[nodiscard]] Result<Unit, GrowRefusal> try_append(Marker /*allocation*/, TextView text) & noexcept {
+        return try_put_(detail::text_first_(text), text.size());
+    }
+    template <class Marker>
+        requires AllocationCapability<Marker>
+    [[nodiscard]] Result<Unit, GrowRefusal> try_append(Marker /*allocation*/, View<char const> characters) & noexcept {
+        return try_put_(first_of_(detail::BaseLayerRead{}, characters), characters.size());
     }
 
     // Puts the count characters of this text from offset after the last

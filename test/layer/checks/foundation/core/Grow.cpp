@@ -72,6 +72,13 @@ static_assert(!Views<GrowText> && !Loops<GrowText> && Views<HeapText const> && L
 }
 static_assert(minted_text_is_empty());
 
+// Each AllocError of a growth gives the GrowRefusal of the same name, and no
+// AllocError gives full, which only the maximum of the text gives.
+static_assert(grow_refusal_of(::foundation::alloc::AllocError::out_of_memory) == GrowRefusal::out_of_memory);
+static_assert(grow_refusal_of(::foundation::alloc::AllocError::window_full) == GrowRefusal::window_full);
+static_assert(grow_refusal_of(::foundation::alloc::AllocError::layout_too_large) == GrowRefusal::layout_too_large);
+static_assert(sizeof(GrowRefusal) == 1);
+
 }  // namespace detail::grow_checks
 
 }  // namespace foundation::core

@@ -1,5 +1,6 @@
 // Tests of the growable text of the Region family: append across many growths,
-// the refusal at the maximum, an append of a part of the same text, the frame
+// the refusal at the maximum, the try append and its refused growth in a child
+// under an address-space limit, an append of a part of the same text, the frame
 // door, the freeze into a HeapText, the foreign doors of Region.h, and the CText
 // of a text that keeps a zero after its characters.
 // test/fixy/test_core_grow_lend.cpp holds the deaths of the lend count.
@@ -14,6 +15,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 
+#include "limited_child.h"
 #include "philox_stream.h"
 
 #include <cstddef>
@@ -31,6 +33,7 @@ namespace {
 
 using ::foundation::core::CText;
 using ::foundation::core::FixedArray;
+using ::foundation::core::GrowRefusal;
 using ::foundation::core::GrowText;
 using ::foundation::core::mint_grow_text;
 using ::foundation::core::TextView;
@@ -83,6 +86,48 @@ void test_text_appends() {
     CRUCIBLE_TEST_ASSERT(kTest, small.size() == 0);
     small.append(alloc, "xyz").expect("a cleared text is below its maximum");
     CRUCIBLE_TEST_ASSERT(kTest, holds(small, TextView{"xyz"}));
+}
+
+// try_append puts the characters of a text and of a View as append does, and
+// refuses characters past the maximum with full, with no change of the text.
+void test_try_append() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    GrowText text = mint_grow_text(16);
+    text.try_append(alloc, TextView{"crucible/"}).expect("the text is below its maximum");
+    FixedArray<char, 3> const letters{'a', 'b', 'c'};
+    text.try_append(alloc, letters.view()).expect("the text is below its maximum");
+    CRUCIBLE_TEST_ASSERT(kTest, holds(text, TextView{"crucible/abc"}));
+    auto const refused = text.try_append(alloc, TextView{"0123456789"});
+    CRUCIBLE_TEST_ASSERT(
+        kTest, refused.err().is_some_and([](GrowRefusal refusal) noexcept { return refusal == GrowRefusal::full; }));
+    CRUCIBLE_TEST_ASSERT(kTest, holds(text, TextView{"crucible/abc"}));
+    text.try_append(alloc, TextView{"0123"}).expect("four characters fit below sixteen");
+    CRUCIBLE_TEST_ASSERT(kTest, text.size() == 16);
+}
+
+// A growth that the host refuses gives out_of_memory, and the text keeps its
+// characters.  The growth runs in a child under an address-space limit of
+// kGrowthMargin bytes (limited_child.h), and the characters that the text
+// cannot take are two times the margin.  The text of the reads of a file has
+// no maximum of its own, as the text of this case.
+constexpr std::size_t kGrowthMargin = std::size_t{8} << 20;
+
+void test_try_append_refused_growth(::fixy::TestRunnerCtx const& test) {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    ::foundation::core::HeapArray<char> const source =
+        ::foundation::core::mint_heap_array_zeroed<char>(alloc, 2 * kGrowthMargin);
+    ::fixy::process::ChildReport const report = ::crucible::test::run_under_limit(
+        test, ::foundation::core::ByteCount{kGrowthMargin}, [&test, &source] noexcept {
+            ::foundation::effects::Alloc const child_alloc = ::foundation::effects::testing::test().alloc;
+            GrowText text = mint_grow_text(::foundation::core::max_view_count(1));
+            text.try_append(child_alloc, TextView{"head"}).expect("four characters fit");
+            auto const refused = text.try_append(child_alloc, source.view());
+            CRUCIBLE_TEST_ASSERT(test, refused.err().is_some_and([](GrowRefusal refusal) noexcept {
+                return refusal == GrowRefusal::out_of_memory;
+            }));
+            CRUCIBLE_TEST_ASSERT(test, holds(text, TextView{"head"}) && text.size() == 4);
+        });
+    ::crucible::test::require_clean_exit(test, report);
 }
 
 // append_self copies the characters of the text before the growth gives the
@@ -275,6 +320,8 @@ void test_c_text_doors() {
 
 int main() {
     test_text_appends();
+    test_try_append();
+    test_try_append_refused_growth(kTest);
     test_text_appends_itself();
     test_frame_door();
     test_freeze();

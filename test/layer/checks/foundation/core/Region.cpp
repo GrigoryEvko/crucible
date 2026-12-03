@@ -914,7 +914,7 @@ inline constexpr TextView region_names{
     "element_type brand_type extent capacity is_empty first last contains window split_at swap_at copy_within "
     "CopySource CopyTarget prefix prefix_up_to suffix suffix_after window_at get_mut swap indices index parallel "
     "check mask raw rest take take_first take_last expect_empty clear with_view with_element with_mut build_at "
-    "append_self freeze is_at_end remaining set exchange update insert remove drain move_to_back_if fill "
+    "append_self try_append freeze is_at_end remaining set exchange update insert remove drain move_to_back_if fill "
     "copy_from copy_window copy_prefix_at next_cyclic prev_cyclic Ranged lo hi constant narrow End"};
 
 // The brand that the check of a branded type names.  A program gets each

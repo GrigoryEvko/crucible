@@ -1,12 +1,13 @@
 // The cold bodies of the growable owners of the Region family
-// (foundation/core/Grow.h): the arithmetic of the next capacity, and the
-// growth of a GrowText.
+// (foundation/core/Grow.h): the arithmetic of the next capacity, and the two
+// growths of a GrowText.
 
 #include <foundation/core/Grow.h>
 
 #include <foundation/core/Heap.h>
 
 #include <cstddef>
+#include <utility>
 
 namespace foundation::core {
 
@@ -18,6 +19,36 @@ namespace {
 constexpr std::size_t kFirstStorageBytes = 64;
 
 }  // namespace
+
+namespace owner {
+
+namespace {
+
+// Moves the characters of the text into target, new storage of next
+// characters, puts the count characters at characters after them, and gives
+// the old storage back.  The characters can lie in the old storage, so the
+// copy comes before the release.  The two growths of a GrowText share it.
+// Complexity: O(size + count) copies.
+[[gnu::always_inline]] inline void move_into_storage_(GrowTextState& state, char* target, std::size_t next,
+                                                      char const* characters, std::size_t count) noexcept {
+    std::size_t const needed = state.size + count;
+    if (state.size != 0) {
+        __builtin_memcpy(target, state.first, state.size);
+    }
+    __builtin_memcpy(target + state.size, characters, count);
+    if (state.first != nullptr) {
+        unpoison_slots_(state.first, state.capacity);
+        heap_release_(static_cast<void*>(state.first), slots_layout_<char>(state.capacity));
+    }
+    state.first = target;
+    state.size = needed;
+    state.capacity = next;
+    poison_slots_(target + needed, next - needed);
+}
+
+}  // namespace
+
+}  // namespace owner
 
 std::size_t next_capacity_(std::size_t capacity, std::size_t needed, std::size_t maximum,
                            std::size_t element_bytes) noexcept {
@@ -35,21 +66,23 @@ std::size_t next_capacity_(std::size_t capacity, std::size_t needed, std::size_t
 }  // namespace detail
 
 void GrowText::grow_and_put_(char const* characters, std::size_t count) noexcept {
-    std::size_t const needed = state_.size + count;
-    std::size_t const next = detail::next_capacity_(state_.capacity, needed, state_.maximum, 1);
+    std::size_t const next = detail::next_capacity_(state_.capacity, state_.size + count, state_.maximum, 1);
     char* const target = static_cast<char*>(detail::heap_allocate_(detail::slots_layout_<char>(next)));
-    if (state_.size != 0) {
-        __builtin_memcpy(target, state_.first, state_.size);
+    detail::owner::move_into_storage_(state_, target, next, characters, count);
+}
+
+// The next capacity is at most the maximum of the text, which is at most the
+// largest count of a View, so slots_layout_ gives its layout with no fatal
+// exit, and the door judges it against kMaxBlockBytes.
+Result<Unit, GrowRefusal> GrowText::try_grow_and_put_(char const* characters, std::size_t count) noexcept {
+    std::size_t const next = detail::next_capacity_(state_.capacity, state_.size + count, state_.maximum, 1);
+    detail::HeapTake taken = detail::try_heap_allocate_(detail::slots_layout_<char>(next));
+    if (taken.is_err()) [[unlikely]] {
+        return err(grow_refusal_of(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory)));
     }
-    __builtin_memcpy(target + state_.size, characters, count);
-    if (state_.first != nullptr) {
-        detail::unpoison_slots_(state_.first, state_.capacity);
-        detail::heap_release_(static_cast<void*>(state_.first), detail::slots_layout_<char>(state_.capacity));
-    }
-    state_.first = target;
-    state_.size = needed;
-    state_.capacity = next;
-    detail::poison_slots_(target + needed, next - needed);
+    char* const target = static_cast<char*>(std::move(taken).expect("a take with no error holds storage"));
+    detail::owner::move_into_storage_(state_, target, next, characters, count);
+    return Unit{};
 }
 
 }  // namespace foundation::core

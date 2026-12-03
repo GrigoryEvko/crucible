@@ -8,6 +8,9 @@
 //   run_under_limit(test, body)        runs body in a child under a limit of
 //                                      its size and kChildMargin bytes more,
 //                                      and gives the report of the child
+//   run_under_limit(test, margin, body)
+//                                      the same, with the margin of the
+//                                      caller
 //   require_clean_exit(test, report)   ends the test when the child did not
 //                                      exit with the code 0
 //   require_death(test, report, text)  ends the test when the child did not
@@ -41,15 +44,20 @@ namespace crucible::test {
 inline constexpr std::size_t kChildMargin = std::size_t{1} << 30;
 
 template <class Body>
-[[nodiscard]] ::fixy::process::ChildReport run_under_limit(::fixy::TestRunnerCtx const& test, Body body) {
+[[nodiscard]] ::fixy::process::ChildReport run_under_limit(::fixy::TestRunnerCtx const& test,
+                                                           ::foundation::core::ByteCount margin, Body body) {
     namespace fp = ::fixy::process;
-    fp::Child child =
-        fp::spawn_child(test, [&test, &body](fp::ForkedChild const& forked) noexcept {
-            CRUCIBLE_TEST_ASSERT(
-                test, fp::limit_address_space(test, forked, ::foundation::core::ByteCount{kChildMargin}).is_ok());
-            body();
-        }).expect("the test starts a child");
+    auto const limited = [&test, margin, &body](fp::ForkedChild const& forked) noexcept {
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, margin).is_ok());
+        body();
+    };
+    fp::Child child = fp::spawn_child(test, limited).expect("the test starts a child");
     return fp::wait(std::move(child)).expect("the test waits for its child");
+}
+
+template <class Body>
+[[nodiscard]] ::fixy::process::ChildReport run_under_limit(::fixy::TestRunnerCtx const& test, Body body) {
+    return run_under_limit(test, ::foundation::core::ByteCount{kChildMargin}, static_cast<Body&&>(body));
 }
 
 inline void require_clean_exit(::fixy::TestRunnerCtx const& test, ::fixy::process::ChildReport const& report) {

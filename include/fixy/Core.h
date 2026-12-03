@@ -110,6 +110,8 @@ using ::foundation::core::unknown_enum_text;
 using ::foundation::core::FixedText;
 using ::foundation::core::ForeignText;
 using ::foundation::core::freeze;
+using ::foundation::core::grow_refusal_of;
+using ::foundation::core::GrowRefusal;
 using ::foundation::core::GrowText;
 using ::foundation::core::HeapText;
 using ::foundation::core::HexText;
