@@ -914,9 +914,8 @@ inline constexpr CarrierWitness kCarriers[] = {
      ^^::fixy::channels::LazyEstablishedChannel<::fixy::session::End, LazyChannelWire>},
 
     {^^::fixy::sched::SchedPriority, ^^::fixy::sched::SchedPriority<0>},
-    {^^::fixy::spin::Gate, ^^::fixy::spin::SpinLock<PureRegionTag>},
-    {^^::fixy::spin::Locked, ^^::fixy::spin::BlockingLocked<int, PureRegionTag>},
-    {^^::fixy::spin::GateGuard, ^^::fixy::spin::SpinGuard<PureRegionTag>},
+    {^^::fixy::spin::Gate, ^^::fixy::spin::SpinLock<PureRegionTag, ::fixy::GateLevel{1}>},
+    {^^::fixy::spin::Locked, ^^::fixy::spin::BlockingLocked<int, PureRegionTag, ::fixy::GateLevel{1}>},
 };
 
 // ── Stated zeros ─────────────────────────────────────────────────────
@@ -2160,11 +2159,10 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::SoleWriterProof, kPasskey},
     {^^::fixy::spin::UnwitnessedSpinLock, kDescriptor},
     {^^::fixy::spin::UnwitnessedBlockingLock, kDescriptor},
-    {^^::fixy::spin::try_acquire_t, "the tag that selects the guard that tries a gate one time: it holds no value and "
-                                    "makes no claim"},
-    {^^::fixy::spin::LockedGuard, "the guard of a lock that owns its data: it lives in one scope, lends the data to a "
-                                  "body, and is never a value in a signature"},
-    {^^::fixy::spin::LockedGuardKey, kPasskey},
+    {^^::fixy::spin::LockHold, "the hold of a bare lock that a gate door took: it lives in one scope of the door, "
+                               "gives the lock back at its end, and is never a value in a signature"},
+    {^^::fixy::spin::StartOrEndOwner, "the mark of a tag whose lock has the door with no context: a tag names it at "
+                                      "compile time, and it is never a value"},
     {^^::fixy::SharedLocked, "a shared lock that owns its data: it lends the data only to a body, and it is never a "
                              "value in a signature"},
     {^^::fixy::SharedLockEndKey, kPasskey},

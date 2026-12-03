@@ -2,6 +2,7 @@
 
 #include <fixy/os/SpinLock.h>
 
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
 
@@ -24,39 +25,45 @@ static_assert(std::atomic<std::uint32_t>::is_always_lock_free,
 // introspectable by is_empty_v, so PermissionTag cannot be satisfied.
 namespace gate_size_probe_ {
 struct SizeProbe {};
+inline constexpr ::fixy::GateLevel kSizeLevel{1};
 }  // namespace gate_size_probe_
 
-static_assert(alignof(SpinLock<gate_size_probe_::SizeProbe>) == alignof(UnwitnessedSpinLock)
-                  && alignof(BlockingLock<gate_size_probe_::SizeProbe>) == alignof(UnwitnessedBlockingLock),
+static_assert(alignof(SpinLock<gate_size_probe_::SizeProbe, gate_size_probe_::kSizeLevel>)
+                      == alignof(UnwitnessedSpinLock)
+                  && alignof(BlockingLock<gate_size_probe_::SizeProbe, gate_size_probe_::kSizeLevel>)
+                         == alignof(UnwitnessedBlockingLock),
               "fixy::spin::Gate must inherit substrate alignment (64 bytes). A cross-thread gate relies on "
               "cache-line isolation to stay clear of false sharing.");
-static_assert(sizeof(SpinLock<gate_size_probe_::SizeProbe>) == sizeof(UnwitnessedSpinLock)
-                  && sizeof(BlockingLock<gate_size_probe_::SizeProbe>) == sizeof(UnwitnessedBlockingLock),
-              "fixy::spin::Gate must be zero-overhead over the substrate — the Tag is phantom and must "
-              "EBO-collapse to zero bytes.");
+static_assert(sizeof(SpinLock<gate_size_probe_::SizeProbe, gate_size_probe_::kSizeLevel>) == sizeof(UnwitnessedSpinLock)
+                  && sizeof(BlockingLock<gate_size_probe_::SizeProbe, gate_size_probe_::kSizeLevel>)
+                         == sizeof(UnwitnessedBlockingLock),
+              "fixy::spin::Gate must be zero-overhead over the substrate — the Tag and the level are phantom and "
+              "must EBO-collapse to zero bytes.");
 
 }  // namespace fixy::spin
 
 namespace fixy::spin::detail::gate_self_test {
 
 struct ProbeTag {};
-struct ProbeBrand {};
+inline constexpr ::fixy::GateLevel kProbeLevel{1};
+inline constexpr ::fixy::GateLevel kDeeperLevel{2};
 
-static_assert(std::is_same_v<SpinLock<ProbeTag>::substrate_t, UnwitnessedSpinLock>
-                  && std::is_same_v<BlockingLock<ProbeTag>::substrate_t, UnwitnessedBlockingLock>,
+static_assert(std::is_same_v<SpinLock<ProbeTag, kProbeLevel>::substrate_t, UnwitnessedSpinLock>
+                  && std::is_same_v<BlockingLock<ProbeTag, kProbeLevel>::substrate_t, UnwitnessedBlockingLock>,
               "each gate must embed the bare lock of its strategy — substrate drift would break the alignas(64) "
               "and acquire/release contract.");
 
-static_assert(std::is_same_v<SpinGuard<ProbeTag, ProbeBrand>::permission_t,
-                             ::foundation::permissions::Permission<ProbeTag, ProbeBrand>>,
-              "a guard must hold the Permission of its gate's tag under the brand it was given — drift would "
-              "break the Permission-witness-at-acquire discipline.");
-
-static_assert(SpinLock<ProbeTag>::cache_tier == cache_tier_t::Hot
-                  && BlockingLock<ProbeTag>::cache_tier == cache_tier_t::Cold,
+static_assert(SpinLock<ProbeTag, kProbeLevel>::cache_tier == cache_tier_t::Hot
+                  && BlockingLock<ProbeTag, kProbeLevel>::cache_tier == cache_tier_t::Cold,
               "a spin gate is Hot and a blocking gate is Cold.  The annotation is how a gate is located.");
 
-static_assert(std::is_same_v<SpinLock<ProbeTag>::tag_type, ProbeTag>);
+static_assert(std::is_same_v<SpinLock<ProbeTag, kProbeLevel>::tag_type, ProbeTag>);
+
+// The levels of the fixy layer are levels, and each one is above each level
+// of the product (crucible) and below each level of foundation.
+static_assert(IsGateLevel<::fixy::GateLevel>);
+static_assert(::foundation::effects::GateLevelBelow<::fixy::GateLevel{255}, ::foundation::GateLevel{0}>
+              && !::foundation::effects::GateLevelBelow<::foundation::GateLevel{0}, ::fixy::GateLevel{255}>);
 
 // The kernel split of design note 2, read off the lattice.
 static_assert(waits_in_kernel(WaitStrategy::Block) && waits_in_kernel(WaitStrategy::Park)
@@ -64,14 +71,14 @@ static_assert(waits_in_kernel(WaitStrategy::Block) && waits_in_kernel(WaitStrate
 static_assert(!waits_in_kernel(WaitStrategy::UmwaitC01) && !waits_in_kernel(WaitStrategy::BoundedSpin)
               && !waits_in_kernel(WaitStrategy::SpinPause));
 
-// Neither a gate nor a guard can be copied or moved.
-static_assert(!std::is_copy_constructible_v<SpinLock<ProbeTag>> && !std::is_move_constructible_v<SpinLock<ProbeTag>>);
-static_assert(!std::is_copy_constructible_v<BlockingLock<ProbeTag>>
-              && !std::is_move_constructible_v<BlockingLock<ProbeTag>>);
-static_assert(!std::is_copy_constructible_v<SpinGuard<ProbeTag, ProbeBrand>>
-              && !std::is_move_constructible_v<SpinGuard<ProbeTag, ProbeBrand>>);
-static_assert(!std::is_copy_constructible_v<BlockingGuard<ProbeTag, ProbeBrand>>
-              && !std::is_move_constructible_v<BlockingGuard<ProbeTag, ProbeBrand>>);
+// Neither a gate nor a hold of a bare lock can be copied or moved.
+static_assert(!std::is_copy_constructible_v<SpinLock<ProbeTag, kProbeLevel>>
+              && !std::is_move_constructible_v<SpinLock<ProbeTag, kProbeLevel>>);
+static_assert(!std::is_copy_constructible_v<BlockingLock<ProbeTag, kProbeLevel>>
+              && !std::is_move_constructible_v<BlockingLock<ProbeTag, kProbeLevel>>);
+static_assert(!std::is_copy_constructible_v<LockHold<UnwitnessedBlockingLock>>
+              && !std::is_move_constructible_v<LockHold<UnwitnessedBlockingLock>>
+              && !std::is_constructible_v<LockHold<UnwitnessedBlockingLock>, UnwitnessedBlockingLock&>);
 static_assert(!std::is_copy_constructible_v<UnwitnessedSpinLock> && !std::is_move_constructible_v<UnwitnessedSpinLock>);
 static_assert(!std::is_copy_constructible_v<UnwitnessedBlockingLock>
               && !std::is_move_constructible_v<UnwitnessedBlockingLock>);
@@ -121,21 +128,93 @@ static_assert(!CtxMayAcquire<TestRunnerShape, WaitStrategy::BoundedSpin>
               && CtxMayAcquire<TestRunnerShape, WaitStrategy::AcquireWait>);
 
 // A Locked (design note 7) holds the bare lock of its strategy on its own
-// line, and then its data.  It does not copy or move, and neither does its
-// guard.  A body that gives a plain value passes, and a body that gives the
-// lent reference does not.
+// line, and then its data.  It does not copy or move.  A body that gives a
+// plain value passes, and a body that gives the lent reference does not.
 struct LockedData {
     std::uint64_t count = 0;
 };
-static_assert(alignof(SpinLocked<LockedData, ProbeTag>) == 64 && alignof(BlockingLocked<LockedData, ProbeTag>) == 64);
-static_assert(sizeof(BlockingLocked<LockedData, ProbeTag>) == 128,
+static_assert(alignof(SpinLocked<LockedData, ProbeTag, kProbeLevel>) == 64
+              && alignof(BlockingLocked<LockedData, ProbeTag, kProbeLevel>) == 64);
+static_assert(sizeof(BlockingLocked<LockedData, ProbeTag, kProbeLevel>) == 128,
               "the lock word fills one line, and the data starts the next line");
-static_assert(!std::is_copy_constructible_v<BlockingLocked<LockedData, ProbeTag>>
-              && !std::is_move_constructible_v<BlockingLocked<LockedData, ProbeTag>>);
-static_assert(!std::is_copy_constructible_v<LockedGuard<LockedData, UnwitnessedBlockingLock>>
-              && !std::is_move_constructible_v<LockedGuard<LockedData, UnwitnessedBlockingLock>>);
-static_assert(SpinLocked<LockedData, ProbeTag>::cache_tier == cache_tier_t::Hot
-              && BlockingLocked<LockedData, ProbeTag>::cache_tier == cache_tier_t::Cold);
+static_assert(!std::is_copy_constructible_v<BlockingLocked<LockedData, ProbeTag, kProbeLevel>>
+              && !std::is_move_constructible_v<BlockingLocked<LockedData, ProbeTag, kProbeLevel>>);
+static_assert(SpinLocked<LockedData, ProbeTag, kProbeLevel>::cache_tier == cache_tier_t::Hot
+              && BlockingLocked<LockedData, ProbeTag, kProbeLevel>::cache_tier == cache_tier_t::Cold);
+
+// The order of design note 8.  A context that holds no gate may take each
+// level.  A held context takes only a deeper level: not the level it holds,
+// and not a lower one.  The context of a gate door is the context of the
+// caller with the level of the gate.
+using HeldProbe = LockedCtx<BackgroundBlockCtx, kProbeLevel>;
+static_assert(
+    std::is_same_v<HeldProbe, eff::ExecCtx<eff::ctx_cap::Held<eff::Bg, kProbeLevel>, BackgroundBlockCtx::row_type>>);
+static_assert(CtxMayTake<BackgroundBlockCtx, WaitStrategy::AcquireWait, kProbeLevel>
+              && CtxMayTake<HeldProbe, WaitStrategy::AcquireWait, kDeeperLevel>);
+static_assert(!CtxMayTake<HeldProbe, WaitStrategy::AcquireWait, kProbeLevel>
+              && CtxTakesOutOfOrder<HeldProbe, WaitStrategy::AcquireWait, kProbeLevel>);
+static_assert(!CtxMayTake<LockedCtx<HeldProbe, kDeeperLevel>, WaitStrategy::AcquireWait, kProbeLevel>
+              && CtxTakesOutOfOrder<LockedCtx<HeldProbe, kDeeperLevel>, WaitStrategy::AcquireWait, kProbeLevel>);
+static_assert(!CtxTakesOutOfOrder<BackgroundBlockCtx, WaitStrategy::AcquireWait, kProbeLevel>
+              && !CtxTakesOutOfOrder<BackgroundCtx, WaitStrategy::AcquireWait, kProbeLevel>);
+
+// The two forms of a body: the held context and the data, or the data alone.
+// A body that reaches a context that can take a gate binds to the context
+// twin, and a body that reaches a context narrowed to a row with no Block and
+// no Div passes.
+struct TakesHeld {
+    std::uint64_t operator()(HeldProbe const& /*held*/, LockedData& data) const noexcept { return data.count; }
+};
+struct TakesData {
+    std::uint64_t operator()(LockedData& data) const noexcept { return data.count; }
+};
+struct KeepsContext {
+    BackgroundBlockCtx const& ctx;
+    void operator()(LockedData& data) const noexcept { static_cast<void>(data); }
+};
+struct KeepsNarrowContext {
+    BackgroundCtx const& ctx;
+    void operator()(LockedData& data) const noexcept { static_cast<void>(data); }
+};
+struct KeepsHeldContext {
+    HeldProbe const& held;
+    void operator()(LockedData& data) const noexcept { static_cast<void>(data); }
+};
+static_assert(
+    std::is_same_v<detail::gate_body_args_t<TakesHeld, HeldProbe, LockedData>,
+                   detail::BodyArgs<HeldProbe const&, LockedData&>>
+    && std::is_same_v<detail::gate_body_args_t<TakesData, HeldProbe, LockedData>, detail::BodyArgs<LockedData&>>);
+static_assert(GateBody<TakesHeld, detail::BodyArgs<HeldProbe const&, LockedData&>>
+              && GateBody<TakesData, detail::BodyArgs<LockedData&>>);
+static_assert(ReachesNoGateContext<KeepsNarrowContext> && !ReachesNoGateContext<KeepsContext>
+              && !ReachesNoGateContext<KeepsHeldContext>);
+static_assert(!GateBody<KeepsContext, detail::BodyArgs<LockedData&>>
+              && GateContextBody<KeepsContext, detail::BodyArgs<LockedData&>>
+              && GateBody<KeepsNarrowContext, detail::BodyArgs<LockedData&>>);
+// A source by value builds a context of any row, so it is a hit too, and an
+// erased object hides what it names.
+struct KeepsSource {
+    eff::Bg source;
+};
+struct KeepsErased {
+    ::foundation::core::ErasedAddress erased;
+};
+static_assert(!ReachesNoGateContext<KeepsSource> && !ReachesNoGateContext<KeepsErased>);
+static_assert(ReachesNoGateContext<LockedData> && ReachesNoGateContext<LockHold<UnwitnessedBlockingLock>>);
+
+// The door with no context of a Locked has one friend: the owner that the
+// mark of the tag names.  A tag that names a class with no mark, and a tag
+// with no owner, name no friend.
+struct MarkedOwner final {};
+struct MarkedTag final {
+    using start_or_end_owner = StartOrEndOwner<MarkedOwner>;
+};
+struct UnmarkedTag final {
+    using start_or_end_owner = MarkedOwner;
+};
+static_assert(std::is_same_v<detail::start_or_end_owner<MarkedTag>::type, MarkedOwner>);
+static_assert(std::is_same_v<detail::start_or_end_owner<UnmarkedTag>::type, detail::NoStartOrEndOwner>
+              && std::is_same_v<detail::start_or_end_owner<ProbeTag>::type, detail::NoStartOrEndOwner>);
 struct GivesCount {
     std::uint64_t operator()(LockedData const& data) const noexcept { return data.count; }
 };
@@ -162,25 +241,27 @@ static_assert(LockedBody<CopiesCount, LockedData> && !LockedStoringBody<CopiesCo
 static_assert(!LockedBody<KeepsData, LockedData> && LockedStoringBody<KeepsData, LockedData>
               && !LockedBorrowGivingBody<KeepsData, LockedData>);
 
-// Seven claims about this header cannot be written here.  An access
-// failure inside a requires-expression is a hard error in GCC 16 rather
-// than a substitution failure, so `!requires { gate.lock(); }` does not
-// compile even when the answer is the one wanted.  The claims are carried
-// by negative-compile fixtures instead:
+// Some claims about this header cannot be written here.  An access failure
+// inside a requires-expression is a hard error in GCC 16 rather than a
+// substitution failure, so `!requires { gate.lock(); }` does not compile
+// even when the answer is the one wanted.  A refusal of a call of a door is
+// a fixture too, so that the fixture shows the reason.  The claims are
+// carried by negative-compile fixtures instead:
 //
 //   neg_spin_lock_door_is_private       — gate.lock() from outside
 //   neg_spin_try_lock_door_is_private   — gate.try_lock() from outside
 //   neg_spin_unlock_door_is_private     — gate.unlock() from outside
-//   neg_spin_guard_under_bg_ctx         — a Bg context at the spin guard
-//   neg_spin_guard_under_init_ctx       — a cold init context at the spin
-//                                         guard
-//   neg_spin_lock_without_permission    — a guard with no Permission at all
-//   neg_blocking_guard_without_block    — a context without Block at the
-//                                         blocking guard
-//   neg_blocking_guard_without_permission — a blocking guard with no
+//   neg_spin_gate_under_bg_ctx          — a Bg context at the spin gate
+//   neg_spin_gate_under_init_ctx        — a cold init context at the spin
+//                                         gate
+//   neg_spin_gate_without_permission    — a door of a gate with no
+//                                         Permission at all
+//   neg_blocking_gate_without_block     — a context without Block at the
+//                                         blocking gate
+//   neg_blocking_gate_without_permission — a door of a blocking gate with no
 //                                         Permission at all
 //   neg_locked_read_with_no_guard       — a read of the data of a Locked
-//                                         with no guard
+//                                         with no door
 //   neg_locked_body_gives_the_data_out  — a body that gives the lent
 //                                         reference out
 //   neg_locked_start_or_end_door_of_another_class
@@ -188,5 +269,23 @@ static_assert(!LockedBody<KeepsData, LockedData> && LockedStoringBody<KeepsData,
 //                                         class that the tag does not name
 //   neg_locked_bare_lock_door_is_private
 //                                       — a bare lock taken by hand
+//   neg_locked_guard_form_is_gone       — a guard of a Locked
+//   neg_locked_with_no_level            — a Locked with no level
+//   neg_locked_takes_a_lower_level      — a body that holds level 2 takes
+//                                         level 1
+//   neg_locked_takes_the_gate_it_holds  — a body takes the gate it holds
+//   neg_locked_two_objects_of_one_gate_type
+//                                       — a body of one object takes a
+//                                         second object of its type
+//   neg_locked_base_gate_takes_a_product_gate
+//                                       — a body of a gate of fixy takes a
+//                                         gate of the product
+//   neg_locked_body_captures_the_outer_context
+//                                       — a body takes the next gate with the
+//                                         context of the caller
+//   neg_locked_data_holds_a_context     — a Locked of data that holds a
+//                                         context
+//   neg_spin_gate_takes_a_lower_level   — a body of a Gate that holds level 2
+//                                         takes a Gate of level 1
 
 }  // namespace fixy::spin::detail::gate_self_test

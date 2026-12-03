@@ -1,8 +1,8 @@
 // A background context that owns IO or Block could make a system call or
 // sleep inside a section another thread is spinning on.  The context here
 // owns Div, so the spin itself is permitted, and only its IO and Block
-// close the spin gate.  The guard's constructor carries the clause so the
-// diagnostic lands at the construction rather than one layer down.
+// close the spin gate.  The door carries the clause, so the diagnostic lands
+// at the call rather than one layer down.
 
 #include <fixy/os/SpinLock.h>
 #include <foundation/permissions/Permission.h>
@@ -20,8 +20,8 @@ using BgCtx =
 
 int main() {
     BgCtx ctx{eff::testing::bg()};
-    fixy::spin::SpinLock<GateTag> gate{};
+    fixy::spin::SpinLock<GateTag, fixy::GateLevel{1}> gate{};
     auto proof = foundation::permissions::mint_permission_root<GateTag>();
-    fixy::spin::SpinGuard guard{ctx, gate, proof};
+    gate.with(ctx, proof, []() noexcept {});
     return 0;
 }

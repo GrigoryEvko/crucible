@@ -17,6 +17,7 @@
 // each registration, withdrawal and snapshot, so a snapshot gives each
 // region with the length of its own registration.
 
+#include <crucible/GateLevel.h>
 #include <fixy/Core.h>
 #include <fixy/os/Pages.h>
 #include <fixy/os/SpinLock.h>
@@ -159,20 +160,23 @@ private:
         }
     }
 
-    // The tag of the list.  It names this class as the one owner of the door
-    // of the lock with no context (with_at_owner_start_or_end of
+    // The tag of the list.  Its mark names this class as the one owner of the
+    // door of the lock with no context (with_at_owner_start_or_end of
     // fixy/os/SpinLock.h): a registration runs in the constructor of a
     // component and a withdrawal in its destructor, and neither holds a
     // context.  The residual: a registration and a withdrawal block on the
-    // lock with no Block row in the type of their caller.
+    // lock with no Block row in the type of their caller, and the lock holds
+    // its level with no check.  So no body of the lock calls a function that
+    // registers or withdraws a region: that would lock the registry a second
+    // time.
     struct RegionsTag final {
-        using start_or_end_owner = HotRegionRegistry;
+        using start_or_end_owner = ::fixy::spin::StartOrEndOwner<HotRegionRegistry>;
     };
 
     // The list of the regions, which only a body inside the lock reaches.  A
     // waiter sleeps in the kernel, because a holder can lose its core during
     // a registration.  An uncontended lock and unlock make no system call.
-    ::fixy::spin::BlockingLocked<Snapshot, RegionsTag> regions_{};
+    ::fixy::spin::BlockingLocked<Snapshot, RegionsTag, ::crucible::GateLevel::region_registry> regions_{};
 };
 
 inline void register_hot_region(::fixy::pages::PageRange range, RegionShape shape = RegionShape::resized) noexcept {

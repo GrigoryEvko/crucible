@@ -23,8 +23,8 @@ static_assert(!std::is_default_constructible_v<HotRegionRegistryHandle>,
 // for it: the tag adds no member.
 struct RegistryLockProbeTag final {};
 static_assert(std::is_trivially_destructible_v<HotRegionRegistry::Snapshot>
-                  && std::is_trivially_destructible_v<
-                      ::fixy::spin::BlockingLocked<HotRegionRegistry::Snapshot, RegistryLockProbeTag>>,
+                  && std::is_trivially_destructible_v<::fixy::spin::BlockingLocked<
+                      HotRegionRegistry::Snapshot, RegistryLockProbeTag, ::crucible::GateLevel::region_registry>>,
               "The list and the lock of the registry must end with no code, so the static of the registry has no end "
               "at exit.");
 

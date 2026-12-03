@@ -12,7 +12,7 @@ struct GateTag {
 }  // namespace
 
 int main() {
-    fixy::spin::SpinLock<GateTag> gate{};
+    fixy::spin::SpinLock<GateTag, fixy::GateLevel{1}> gate{};
     gate.unlock();
     return 0;
 }

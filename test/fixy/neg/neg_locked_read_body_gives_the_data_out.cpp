@@ -21,7 +21,7 @@ using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Bl
 
 int main() {
     BlockCtx const ctx{eff::testing::bg()};
-    ::fixy::spin::BlockingLocked<std::uint64_t, CountTag> locked{};
+    ::fixy::spin::BlockingLocked<std::uint64_t, CountTag, ::fixy::GateLevel{1}> locked{};
     std::uint64_t const& escaped = std::as_const(locked).with(
         ctx, [](std::uint64_t const& count) noexcept -> std::uint64_t const& { return count; });
     return static_cast<int>(escaped);

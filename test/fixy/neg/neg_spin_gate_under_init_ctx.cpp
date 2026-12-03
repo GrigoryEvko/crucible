@@ -1,7 +1,7 @@
-// A cold init context owns IO and no Div.  A holder under it could make a
-// system call while other threads spin on the gate, and the wait has no
-// exit that the context permits, so the spin guard refuses it.  The
-// blocking guard is the gate for such work.
+// A cold init context owns IO and no Div.  The spin gate refuses a context
+// that could make a system call inside a section that another thread spins
+// on, and a context that owns no Div cannot spin at all.  The clause of the
+// door names the rule of the strategy.
 
 #include <fixy/Ctx.h>
 #include <fixy/os/SpinLock.h>
@@ -15,8 +15,8 @@ struct GateTag {
 
 int main() {
     fixy::ColdInitCtx ctx{foundation::effects::testing::init()};
-    fixy::spin::SpinLock<GateTag> gate{};
+    fixy::spin::SpinLock<GateTag, fixy::GateLevel{1}> gate{};
     auto proof = foundation::permissions::mint_permission_root<GateTag>();
-    fixy::spin::SpinGuard guard{ctx, gate, proof};
+    gate.with(ctx, proof, []() noexcept {});
     return 0;
 }

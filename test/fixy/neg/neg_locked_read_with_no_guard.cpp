@@ -13,6 +13,6 @@ struct CountTag final {};
 }  // namespace
 
 int main() {
-    ::fixy::spin::BlockingLocked<std::uint64_t, CountTag> locked{};
+    ::fixy::spin::BlockingLocked<std::uint64_t, CountTag, ::fixy::GateLevel{1}> locked{};
     return static_cast<int>(locked.data_);
 }

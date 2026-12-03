@@ -4,6 +4,7 @@
 // background state machine drives the swap, and its last step hands the
 // session to a new transport resource.  No in-flight data moves with it.
 
+#include <crucible/GateLevel.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/Refined.h>
@@ -287,7 +288,7 @@ private:
     // audit log, and a reader copies a whole plan or a whole event.  Without
     // the lock, two threads that start a swap at the same time can each write
     // the plan, and the loser can replace the plan of the swap that won.
-    ::fixy::spin::BlockingLocked<Guarded, GateTag> guarded_{};
+    ::fixy::spin::BlockingLocked<Guarded, GateTag, ::crucible::GateLevel::path_swap> guarded_{};
     // Only a body inside the lock writes the state, and state() reads it
     // without the lock, so an observer never waits on a transition.
     ::fixy::Atomic<SwapState> state_{SwapState::Stable};

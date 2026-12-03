@@ -31,7 +31,7 @@ using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Bl
 
 int main() {
     BlockCtx const ctx{eff::testing::bg()};
-    ::fixy::spin::BlockingLocked<Count, CountTag> locked{};
+    ::fixy::spin::BlockingLocked<Count, CountTag, ::fixy::GateLevel{1}> locked{};
     ::foundation::core::Option<::foundation::core::Ref<Count const, CountBrand>> kept{::foundation::core::none};
     std::as_const(locked).with(
         ctx, [&kept](Count const& count) noexcept { kept = ::foundation::core::some(::foundation::core::to(count)); });

@@ -24,4 +24,4 @@ struct LockTag {};
 
 }  // namespace
 
-int main() { return static_cast<int>(sizeof(::fixy::spin::BlockingLocked<Holder, LockTag>)); }
+int main() { return static_cast<int>(sizeof(::fixy::spin::BlockingLocked<Holder, LockTag, ::fixy::GateLevel{1}>)); }

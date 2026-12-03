@@ -86,7 +86,7 @@ unsigned long frozen_text(::fixy::GrowText first, ::fixy::GrowText second) noexc
 }
 
 unsigned long spin_lock(::fixy::TestRunnerCtx const& ctx) noexcept {
-    ::fixy::spin::BlockingLocked<Items, LockTag> locked{Items{}};
+    ::fixy::spin::BlockingLocked<Items, LockTag, ::fixy::GateLevel{1}> locked{Items{}};
     Items local{};
     auto const view = local.view();
     locked.with(ctx, [&local](Items& held) noexcept { held = std::move(local); });

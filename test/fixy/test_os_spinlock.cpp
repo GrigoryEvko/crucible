@@ -1,26 +1,32 @@
-// The witnessed gates, the spin gate and the blocking gate, acquired and
-// released through the guard, which is the one door each gate has.  Each
-// case gives the guard a context its wait strategy admits and a
-// Permission.
+// The witnessed gates, the spin gate and the blocking gate, taken and given
+// back through their doors.  Each case gives the door a context its wait
+// strategy admits and a Permission.  A body gets the held context of the gate
+// when it takes one argument, and a body of a held context takes a gate of a
+// deeper level.
 //
 // The cells that prove a door is CLOSED cannot live here: a private
 // member access is a compile error, not a runtime result. They are the
-// neg fixtures named in the header.
+// neg fixtures named in the check file of the header.
 
 #include <fixy/os/SpinLock.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/ThreadTasks.h>
 #include <foundation/permissions/Permission.h>
 
-#include <array>
-#include <atomic>
-#include <cstdio>
-#include <optional>
-#include <thread>
-
-namespace eff = foundation::effects;
-namespace perm = foundation::permissions;
-namespace spin = fixy::spin;
+#include <cstdint>
+#include <type_traits>
+#include <utility>
 
 namespace {
+
+namespace eff = ::foundation::effects;
+namespace perm = ::foundation::permissions;
+namespace spin = ::fixy::spin;
+
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
 // The shape a spinner has: a context that owns Div, because the wait has no
 // exit until the release, and owns neither IO nor Block.
@@ -33,168 +39,138 @@ using BackgroundBlockCtx =
 struct GateTag {
     using permission_row = eff::Row<>;
 };
+struct DeeperTag {
+    using permission_row = eff::Row<>;
+};
+
+inline constexpr ::fixy::GateLevel kGateLevel{1};
+inline constexpr ::fixy::GateLevel kDeeperLevel{2};
 
 // One case per gate: the gate and the context its strategy admits.
 struct SpinCase {
-    using gate_type = spin::SpinLock<GateTag>;
-    static constexpr const char* name = "spin";
+    using gate_type = spin::SpinLock<GateTag, kGateLevel>;
+    using deeper_type = spin::SpinLock<DeeperTag, kDeeperLevel>;
     [[nodiscard]] static SpinnerCtx context() noexcept { return SpinnerCtx{eff::testing::test()}; }
 };
 
 struct BlockingCase {
-    using gate_type = spin::BlockingLock<GateTag>;
-    static constexpr const char* name = "blocking";
+    using gate_type = spin::BlockingLock<GateTag, kGateLevel>;
+    using deeper_type = spin::BlockingLock<DeeperTag, kDeeperLevel>;
     [[nodiscard]] static BackgroundBlockCtx context() noexcept { return BackgroundBlockCtx{eff::testing::bg()}; }
 };
 
-// Whether a try guard acquires the gate now.  The try guard releases on
-// its way out, so the gate is as it was after the call.
-template <typename Ctx, typename Gate, typename Proof>
-[[nodiscard]] bool is_free(Ctx const& ctx, Gate& gate, Proof& proof) {
-    spin::GateGuard probe{spin::try_acquire, ctx, gate, proof};
-    return probe.was_acquired();
-}
-
+// The door runs the body and gives its value, and it gives the gate back
+// after the body, so a try after the door takes the gate.  A body that takes
+// one argument gets the held context, which takes a gate of a deeper level.
 template <typename Case>
-[[nodiscard]] int guard_releases_on_scope_exit() {
-    auto ctx = Case::context();
+void check_gate_releases_after_the_body() {
+    auto const ctx = Case::context();
     typename Case::gate_type gate{};
+    typename Case::deeper_type deeper{};
     auto proof = perm::mint_permission_root<GateTag>();
 
-    {
-        spin::GateGuard guard{ctx, gate, proof};
-        if (!guard.was_acquired()) {
-            std::fprintf(stderr, "%s: the plain guard constructor did not acquire\n", Case::name);
-            return 1;
-        }
-        if (is_free(ctx, gate, proof)) {
-            std::fprintf(stderr, "%s: a try guard acquired a gate that a guard held\n", Case::name);
-            return 1;
-        }
-    }
-    // The gate must be free again now that the guard has gone, and a
-    // second time, which says that the try guard released it as well.
-    if (!is_free(ctx, gate, proof) || !is_free(ctx, gate, proof)) {
-        std::fprintf(stderr, "%s: a guard did not release on scope exit\n", Case::name);
-        return 1;
-    }
-    return 0;
+    std::uint64_t const value = gate.with(ctx, proof, []() noexcept { return std::uint64_t{7}; });
+    CRUCIBLE_TEST_ASSERT(kTest, value == 7);
+
+    // The body mints the proof of the deeper gate itself: a body captures no
+    // linear value, so it holds the proof as its own local.
+    std::uint64_t const nested = gate.with(ctx, proof, [&deeper](auto const& held) noexcept {
+        auto deeper_proof = perm::mint_permission_root<DeeperTag>();
+        return deeper.with(held, deeper_proof, [](auto const& deeper_held) noexcept {
+            static_assert(std::remove_cvref_t<decltype(deeper_held)>::cap_type::level == kDeeperLevel);
+            return std::uint64_t{11};
+        });
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, nested == 11);
+
+    // The door gave the gate back, so a try takes it, two times.
+    CRUCIBLE_TEST_ASSERT(kTest, gate.try_with(ctx, proof, []() noexcept {}).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, gate.try_with(ctx, proof, []() noexcept { return std::uint64_t{3}; })
+                                        .match([](std::uint64_t given) noexcept { return given; },
+                                               []() noexcept { return std::uint64_t{0}; })
+                                    == 3);
 }
 
+// A holder takes the gate and waits in its body until a second thread tried
+// the gate.  The try gives no value and runs no body, and the plain door of
+// the second thread waits until the holder gives the gate back.  On the
+// blocking gate the second thread sleeps on the futex, so the release that
+// wakes a sleeper runs too.
 template <typename Case>
-[[nodiscard]] int try_guard_reports_a_contended_gate() {
-    auto ctx = Case::context();
+void check_a_held_gate_refuses_a_try_and_a_waiter_gets_it_after() {
     typename Case::gate_type gate{};
-    auto proof = perm::mint_permission_root<GateTag>();
+    ::fixy::Atomic<bool> is_held{false};
+    ::fixy::Atomic<bool> is_tried{false};
+    ::fixy::Atomic<bool> did_try_run_its_body{false};
+    ::fixy::Atomic<bool> has_waiter_acquired{false};
 
-    using HolderGuard = decltype(spin::GateGuard{ctx, gate, proof});
-    std::optional<HolderGuard> holder;
-    holder.emplace(ctx, gate, proof);
-    {
-        // The gate is held, so the try guard must report that it did not
-        // acquire, and must not release on destruction.
-        spin::GateGuard guard{spin::try_acquire, ctx, gate, proof};
-        if (guard.was_acquired()) {
-            std::fprintf(stderr, "%s: the try guard claimed a gate that was already held\n", Case::name);
-            return 1;
+    auto holder = [&gate, &is_held, &is_tried]() noexcept {
+        auto const ctx = Case::context();
+        auto proof = perm::mint_permission_root<GateTag>();
+        gate.with(ctx, proof, [&is_held, &is_tried]() noexcept {
+            is_held.store_release(true);
+            while (!is_tried.load_acquire()) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+        });
+    };
+    auto waiter = [&gate, &is_held, &is_tried, &did_try_run_its_body, &has_waiter_acquired]() noexcept {
+        auto const ctx = Case::context();
+        auto proof = perm::mint_permission_root<GateTag>();
+        while (!is_held.load_acquire()) {
+            CRUCIBLE_SPIN_PAUSE;
         }
-    }
-    // The first acquisition is still held: a guard that did not acquire
-    // must not have released it.
-    if (is_free(ctx, gate, proof)) {
-        std::fprintf(stderr, "%s: a try guard that failed to acquire released the holder's gate anyway\n", Case::name);
-        return 1;
-    }
-    holder.reset();
-    if (!is_free(ctx, gate, proof)) {
-        std::fprintf(stderr, "%s: the holder's guard did not release\n", Case::name);
-        return 1;
-    }
-    return 0;
+        bool const is_taken =
+            gate.try_with(ctx, proof, [&did_try_run_its_body]() noexcept { did_try_run_its_body.store_release(true); })
+                .is_some();
+        CRUCIBLE_TEST_ASSERT(kTest, !is_taken);
+        is_tried.store_release(true);
+        gate.with(ctx, proof, [&has_waiter_acquired]() noexcept { has_waiter_acquired.store_release(true); });
+    };
+    ::fixy::BgLoadCtx const bg{eff::testing::bg()};
+    ::fixy::thread::run_joined_raw_probe(bg, kTest, "the holder and the waiter take one gate on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(holder), std::move(waiter))
+        .expect("the thread door starts the holder and the waiter");
+    CRUCIBLE_TEST_ASSERT(kTest, !did_try_run_its_body.load_acquire());
+    CRUCIBLE_TEST_ASSERT(kTest, has_waiter_acquired.load_acquire());
 }
 
-// Four threads, one gate: the mutual exclusion the lock exists for. The
-// counter is plain, so a torn increment would show up as a short total.
-// On the blocking gate, four threads against one holder put waiters to
-// sleep, so the release path that wakes a sleeper runs too.
+// Four threads, one gate: the mutual exclusion the gate exists for.  The
+// counter is plain, so a torn increment would show up as a short total.  On
+// the blocking gate, four threads against one holder put waiters to sleep,
+// so the release path that wakes a sleeper runs too.
 template <typename Case>
-[[nodiscard]] int the_gate_actually_excludes() {
-    constexpr int kThreads = 4;
-    constexpr int kPerThread = 20000;
-    auto ctx = Case::context();
+void check_the_gate_excludes() {
+    constexpr std::uint64_t per_thread = 20000;
     typename Case::gate_type gate{};
-
-    long counter = 0;
-
-    {
-        std::array<std::jthread, kThreads> workers;
-        for (std::jthread& worker : workers) {
-            worker = std::jthread{[&]() noexcept {
-                auto proof = perm::mint_permission_root<GateTag>();
-                for (int iteration = 0; iteration < kPerThread; ++iteration) {
-                    spin::GateGuard guard{ctx, gate, proof};
-                    ++counter;
-                }
-            }};
+    std::uint64_t counter = 0;
+    auto adder = [&gate, &counter]() noexcept {
+        auto const ctx = Case::context();
+        auto proof = perm::mint_permission_root<GateTag>();
+        for (std::uint64_t step = 0; step < per_thread; ++step) {
+            gate.with(ctx, proof, [&counter]() noexcept { ++counter; });
         }
-    }
-
-    constexpr long kWant = static_cast<long>(kThreads) * kPerThread;
-    if (counter != kWant) {
-        std::fprintf(stderr, "%s: the gate did not exclude: counter is %ld, want %ld\n", Case::name, counter, kWant);
-        return 1;
-    }
-    return 0;
-}
-
-// A waiter that sleeps on a held blocking gate must wake when the holder
-// releases.  The holder keeps the gate until the waiter has announced
-// that it is about to wait, so the waiter reaches the contended path
-// rather than finding the gate free.
-[[nodiscard]] int a_sleeping_waiter_wakes_on_release() {
-    auto ctx = BlockingCase::context();
-    spin::BlockingLock<GateTag> gate{};
-    auto holder_proof = perm::mint_permission_root<GateTag>();
-    std::atomic<bool> is_waiter_ready{false};
-    std::atomic<bool> has_waiter_acquired{false};
-
-    using HolderGuard = decltype(spin::GateGuard{ctx, gate, holder_proof});
-    std::optional<HolderGuard> holder;
-    holder.emplace(ctx, gate, holder_proof);
-    std::jthread waiter{[&]() noexcept {
-        auto waiter_proof = perm::mint_permission_root<GateTag>();
-        is_waiter_ready.store(true, std::memory_order_release);
-        spin::GateGuard guard{ctx, gate, waiter_proof};
-        has_waiter_acquired.store(true, std::memory_order_release);
-    }};
-    while (!is_waiter_ready.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
-    }
-    // The waiter may be asleep or about to sleep; it must not hold the gate.
-    if (has_waiter_acquired.load(std::memory_order_acquire)) {
-        std::fprintf(stderr, "blocking: the waiter acquired a gate the holder still held\n");
-        return 1;
-    }
-    holder.reset();
-    waiter.join();
-    if (!has_waiter_acquired.load(std::memory_order_acquire)) {
-        std::fprintf(stderr, "blocking: the waiter did not acquire after the release\n");
-        return 1;
-    }
-    return 0;
+    };
+    ::fixy::BgLoadCtx const bg{eff::testing::bg()};
+    ::fixy::thread::run_joined_raw_probe(bg, kTest, "the four threads add to one count of one gate on purpose",
+                                         ::fixy::thread::ThreadOptions{}, auto{adder}, auto{adder}, auto{adder},
+                                         std::move(adder))
+        .expect("the thread door starts each adder");
+    CRUCIBLE_TEST_ASSERT(kTest, counter == 4 * per_thread);
 }
 
 template <typename Case>
-[[nodiscard]] int run_case() {
-    if (const int rc = guard_releases_on_scope_exit<Case>(); rc != 0) return rc;
-    if (const int rc = try_guard_reports_a_contended_gate<Case>(); rc != 0) return rc;
-    return the_gate_actually_excludes<Case>();
+void check_case() {
+    check_gate_releases_after_the_body<Case>();
+    check_a_held_gate_refuses_a_try_and_a_waiter_gets_it_after<Case>();
+    check_the_gate_excludes<Case>();
 }
 
 }  // namespace
 
 int main() {
-    if (const int rc = run_case<SpinCase>(); rc != 0) return rc;
-    if (const int rc = run_case<BlockingCase>(); rc != 0) return rc;
-    return a_sleeping_waiter_wakes_on_release();
+    check_case<SpinCase>();
+    check_case<BlockingCase>();
+    ::fixy::check::pass(kTest, "test_os_spinlock: PASSED\n");
+    return 0;
 }

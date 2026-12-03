@@ -1,5 +1,5 @@
 // The Permission is the witness that the caller owns what the gate
-// protects.  A guard built without one has nothing to prove.
+// protects.  A door of a gate called without one has nothing to prove.
 
 #include <fixy/os/SpinLock.h>
 
@@ -14,7 +14,7 @@ using SpinnerCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effe
 
 int main() {
     SpinnerCtx ctx{eff::testing::test()};
-    fixy::spin::SpinLock<GateTag> gate{};
-    fixy::spin::SpinGuard<GateTag> guard{ctx, gate};
+    fixy::spin::SpinLock<GateTag, fixy::GateLevel{1}> gate{};
+    gate.with(ctx, []() noexcept {});
     return 0;
 }

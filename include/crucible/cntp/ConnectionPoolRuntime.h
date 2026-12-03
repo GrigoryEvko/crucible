@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/GateLevel.h>
 #include <crucible/cntp/ConnectionPool.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -92,7 +93,7 @@ class ConnectionPool : public ::foundation::Pinned<ConnectionPool<T, MaxRemotes,
 
     // The lock word fills its own cache line, so a store to the state does
     // not invalidate the line that the waiters poll.
-    ::fixy::spin::BlockingLocked<State, GateTag> state_{};
+    ::fixy::spin::BlockingLocked<State, GateTag, ::crucible::GateLevel::connection_pool> state_{};
     PoolConfig config_{};
 
     // The mint is the only door, so a pool exists only where a context that

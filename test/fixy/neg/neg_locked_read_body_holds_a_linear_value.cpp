@@ -25,7 +25,7 @@ using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Bl
 
 int main() {
     BlockCtx const ctx{eff::testing::bg()};
-    ::fixy::spin::BlockingLocked<std::uint64_t, CountTag> locked{};
+    ::fixy::spin::BlockingLocked<std::uint64_t, CountTag, ::fixy::GateLevel{1}> locked{};
     auto held = ::foundation::permissions::mint_permission_root<HeldTag>();
     std::as_const(locked).with(
         ctx, [token = std::move(held)](std::uint64_t const& count) noexcept { static_cast<void>(count); });

@@ -4448,7 +4448,7 @@ fixy_neg_compile_test(neg_sess_event_log_returned_events_of_local
   "neg_sess_event_log_returned_events_of_local\\.cpp:19:[0-9]+: error: this function gives back a borrow of the local log"
   "and that object ends with the frame of the function")
 fixy_neg_compile_test(neg_locked_body_keeps_a_view_of_events
-  "neg_locked_body_keeps_a_view_of_events\\.cpp:42:16: error: use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) &"
+  "neg_locked_body_keeps_a_view_of_events\\.cpp:42:16: error: use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
 
 # An event exists only through a factory or the decoder, and a log does
@@ -9156,48 +9156,83 @@ fixy_test(test_parallelism_rule)
 # or a sentence from the header's own static_assert.  So no fixture can
 # satisfy its own gate by echoing itself.
 
-# Deviations 1 and 3 of fixy/os/SpinLock.h: the three doors are private,
-# and the guard is the way in and out.  A public door beside the guard
-# would let a caller acquire with no context, or release a gate that it
-# does not hold.
+# Design notes 1 and 3 of fixy/os/SpinLock.h: a gate has no lock, no try
+# and no unlock of its own, and its doors are the way in and out.  A public
+# door beside them would let a caller acquire with no context, or release a
+# gate that it does not hold.
 fixy_neg_compile_test(neg_spin_lock_door_is_private
-  "is private within this context"
-  "fixy::spin::Gate<Tag, Strategy>::lock\\(\\) \\[with Tag = \\{anonymous\\}::GateTag. foundation::algebra::lattices::WaitStrategy Strategy = foundation::algebra::lattices::WaitStrategy::BoundedSpin\\]")
+  "has no member named .lock."
+  "fixy::spin::Gate<\\{anonymous\\}::GateTag, foundation::algebra::lattices::WaitStrategy::BoundedSpin, \\(fixy::GateLevel\\)1>")
 
 fixy_neg_compile_test(neg_spin_try_lock_door_is_private
-  "is private within this context"
-  "fixy::spin::Gate<Tag, Strategy>::try_lock\\(\\) \\[with Tag = \\{anonymous\\}::GateTag. foundation::algebra::lattices::WaitStrategy Strategy = foundation::algebra::lattices::WaitStrategy::BoundedSpin\\]")
+  "has no member named .try_lock."
+  "fixy::spin::Gate<\\{anonymous\\}::GateTag, foundation::algebra::lattices::WaitStrategy::BoundedSpin, \\(fixy::GateLevel\\)1>")
 
 fixy_neg_compile_test(neg_spin_unlock_door_is_private
-  "is private within this context"
-  "fixy::spin::Gate<Tag, Strategy>::unlock\\(\\) \\[with Tag = \\{anonymous\\}::GateTag. foundation::algebra::lattices::WaitStrategy Strategy = foundation::algebra::lattices::WaitStrategy::BoundedSpin\\]")
+  "has no member named .unlock."
+  "fixy::spin::Gate<\\{anonymous\\}::GateTag, foundation::algebra::lattices::WaitStrategy::BoundedSpin, \\(fixy::GateLevel\\)1>")
 
-# Deviation 2, the spin side: a holder must not make a system call or
+# Design note 2, the spin side: a holder must not make a system call or
 # sleep inside the section.  The background context in the fixture owns
 # Div, so only its IO and Block close the spin gate.  A cold init context
 # owns IO and no Div, and the spin gate refuses it as well.
-fixy_neg_compile_test(neg_spin_guard_under_init_ctx
+fixy_neg_compile_test(neg_spin_gate_under_init_ctx
   "no operand of the disjunction is satisfied"
   "required for the satisfaction of .CtxMayAcquire<Ctx, Strategy>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<")
 
-fixy_neg_compile_test(neg_spin_guard_under_bg_ctx
+fixy_neg_compile_test(neg_spin_gate_under_bg_ctx
   "no operand of the disjunction is satisfied"
   "required for the satisfaction of .CtxMayAcquire<Ctx, Strategy>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Div> >; Strategy = foundation::algebra::lattices::WaitStrategy::BoundedSpin\\]")
 
-fixy_neg_compile_test(neg_spin_lock_without_permission
-  "no matching function for call to .fixy::spin::GateGuard<\\{anonymous\\}::GateTag, foundation::algebra::lattices::WaitStrategy::BoundedSpin, foundation::brand::DefaultBrand>::GateGuard\\("
+fixy_neg_compile_test(neg_spin_gate_without_permission
+  "no matching function for call to .fixy::spin::Gate<\\{anonymous\\}::GateTag, foundation::algebra::lattices::WaitStrategy::BoundedSpin, \\(fixy::GateLevel\\)1>::with\\(\\{anonymous\\}::SpinnerCtx&, "
   "candidate expects 3 arguments, 2 provided")
 
-# Deviation 2, the blocking side: a wait on the blocking gate is a block,
-# so a context that owns no Block is refused at the guard.
-fixy_neg_compile_test(neg_blocking_guard_without_block
+# Design note 2, the blocking side: a wait on the blocking gate is a block,
+# so a context that owns no Block is refused at the door.
+fixy_neg_compile_test(neg_blocking_gate_without_block
   "no operand of the disjunction is satisfied"
   "required for the satisfaction of .CtxMayAcquire<Ctx, Strategy>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >; Strategy = foundation::algebra::lattices::WaitStrategy::AcquireWait\\]")
 
+# Design note 8 of fixy/os/SpinLock.h: a body takes gates only in the order
+# of their levels.  A body that holds level 2 and takes level 1, a body that
+# takes the gate it holds, a body of one object that takes a second object of
+# its type, and a body of a gate of fixy that takes a gate of the product
+# each get the order refusal.  A body that captures the context of the
+# caller gets the refusal of the context twin, a Locked of data that holds a
+# context does not compile, and a gate states its level with no default.
+fixy_neg_compile_test(neg_locked_takes_a_lower_level
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) const & .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)2>, "
+  "the context holds a gate whose level is not below the level of this gate")
+fixy_neg_compile_test(neg_locked_takes_the_gate_it_holds
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) const & .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)1>, "
+  "the context holds a gate whose level is not below the level of this gate")
+fixy_neg_compile_test(neg_locked_two_objects_of_one_gate_type
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) const & .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)1>, "
+  "the context holds a gate whose level is not below the level of this gate")
+fixy_neg_compile_test(neg_locked_base_gate_takes_a_product_gate
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) const & .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)0>, "
+  "the context holds a gate whose level is not below the level of this gate")
+fixy_neg_compile_test(neg_spin_gate_takes_a_lower_level
+  "use of deleted function .void fixy::spin::Gate<Tag, Strategy, Level>::with\\(const Ctx&, foundation::permissions::Permission<Tag, Brand>&, Body&&\\) .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Test, \\(fixy::GateLevel\\)2>, "
+  "the context holds a gate whose level is not below the level of this gate")
+fixy_neg_compile_test(neg_locked_body_captures_the_outer_context
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) & .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, "
+  "a body of a gate reaches a context that can take a gate, so it could take the next gate with no level of this one")
+fixy_neg_compile_test(neg_locked_data_holds_a_context
+  "static assertion failed: fixy::spin::Locked<T, Tag, Strategy, Level>: the data reaches a context that can take a gate"
+  "neg_locked_data_holds_a_context\\.cpp:23:[0-9]+:   required from here")
+fixy_neg_compile_test(neg_locked_with_no_level
+  "neg_locked_with_no_level\\.cpp:14:[0-9]+: error: wrong number of template arguments \\(2, should be 3\\)"
+  "fixy::spin::BlockingLocked")
+fixy_neg_compile_test(neg_locked_guard_form_is_gone
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::lock\\(const Ctx&\\) const"
+  "a guard of a lock leaves the outer context in scope beside it, so the next gate in that scope would read no level")
+
 # Design note 7 of fixy/os/SpinLock.h: a Locked owns its data.  No code reads
-# the data with no guard, no body gives the lent reference out, only the
-# owner that the tag names calls the door with no context, and no code takes
-# a bare lock by hand.
+# the data with no door, no body gives the lent reference out, only the
+# owner that the mark of the tag names calls the door with no context, and
+# no code takes a bare lock by hand.
 fixy_neg_compile_test(neg_locked_read_with_no_guard
   "is private within this context"
   "data_")
@@ -9213,37 +9248,28 @@ fixy_neg_compile_test(neg_blocking_locked_of_a_linear_holder
 fixy_neg_compile_test(neg_shared_locked_of_a_linear_holder
   "neg_shared_locked_of_a_linear_holder\\.cpp:28:[0-9]+: error: template constraint failure"
   "HoldsNoLinearValue")
-# The read door of a const Locked and the door of a guard give each refused
-# body the reason of its twin: a result that holds a borrow, a linear value by
-# value, and a borrow that the body stores outside the lock.  The door of a
-# Locked gives the reason of the linear twin too.
+# The read door of a const Locked gives each refused body the reason of its
+# twin: a result that holds a borrow, a linear value by value, and a borrow
+# that the body stores outside the lock.  The door of a Locked gives the
+# reason of the linear twin too.
 fixy_neg_compile_test(neg_locked_read_body_gives_the_data_out
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) const &"
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) const &"
   "the result of a body of a lock leaves the lock, so it holds no reference and no address")
 fixy_neg_compile_test(neg_locked_read_body_holds_a_linear_value
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) const &"
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) const &"
   "the body holds a linear value by value, and the door calls it with no consume")
 fixy_neg_compile_test(neg_locked_read_body_keeps_a_ref_of_the_data
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) const &"
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_locked_body_holds_a_linear_value
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) &"
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) &"
   "the body holds a linear value by value, and the door calls it with no consume")
-fixy_neg_compile_test(neg_locked_guard_body_gives_the_data_out
-  "use of deleted function .void fixy::spin::LockedGuard<Data, Lock>::with\\(Body&&\\) &"
-  "the result of a body of a lock leaves the lock, so it holds no reference and no address")
-fixy_neg_compile_test(neg_locked_guard_body_holds_a_linear_value
-  "use of deleted function .void fixy::spin::LockedGuard<Data, Lock>::with\\(Body&&\\) &"
-  "the body holds a linear value by value, and the door calls it with no consume")
-fixy_neg_compile_test(neg_locked_guard_body_keeps_a_ref_of_the_data
-  "use of deleted function .void fixy::spin::LockedGuard<Data, Lock>::with\\(Body&&\\) &"
-  "a body of a frame door stores no borrow outside the frame")
 # A body that holds a linear value and gives a borrow, or that holds a linear
 # value and reaches a held side, gets the reason of the linear twin alone: the
 # twin of the result and the twin of the side state that the body holds no
 # linear value, so no call meets two twins.
 fixy_neg_compile_test(neg_locked_linear_body_gives_the_data_out
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) &"
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) &"
   "the body holds a linear value by value, and the door calls it with no consume")
 fixy_neg_compile_test(neg_spsc_ends_linear_body_gives_its_end_out
   "use of deleted function .void fixy::concurrent::with_producer\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, Body&&\\)"
@@ -9254,7 +9280,7 @@ fixy_neg_compile_test(neg_spsc_ends_held_linear_body_reaches_a_side
 # A body of a Locked that keeps a Ref of the data in a capture binds to the
 # store twin: the Ref would name the data after the unlock.
 fixy_neg_compile_test(neg_locked_body_keeps_a_ref_of_the_data
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy>::with\\(const Ctx&, Body&&\\) &"
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const Ctx&, Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_locked_start_or_end_door_of_another_class
   "is private within this context"
@@ -9274,8 +9300,8 @@ fixy_neg_compile_test(neg_shared_locked_end_gives_a_view
   "no matching function for call to .fixy::SharedLocked<.anonymous.::LeavesAView, .*::end_lock\\("
   "nested requirement .HoldsNoBorrow<decltype \\(data.leave_lock\\(key\\)\\)>. is not satisfied")
 
-fixy_neg_compile_test(neg_blocking_guard_without_permission
-  "no matching function for call to .fixy::spin::GateGuard<\\{anonymous\\}::GateTag, foundation::algebra::lattices::WaitStrategy::AcquireWait, \\{anonymous\\}::GateBrand>::GateGuard\\("
+fixy_neg_compile_test(neg_blocking_gate_without_permission
+  "no matching function for call to .fixy::spin::Gate<\\{anonymous\\}::GateTag, foundation::algebra::lattices::WaitStrategy::AcquireWait, \\(fixy::GateLevel\\)1>::with\\(\\{anonymous\\}::BgLoadCtx&, "
   "candidate expects 3 arguments, 2 provided")
 
 # Deviation 1 of fixy/concurrent/Spawn.h, and the hole fixy/Throws.h closes: the

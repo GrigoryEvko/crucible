@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/GateLevel.h>
 #include <crucible/cntp/Backpressure.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -62,7 +63,7 @@ class CreditFlowControl : public ::foundation::Pinned<CreditFlowControl<MaxFlows
     // steps are not atomic together.  The lock serializes them so one socket
     // cannot be published into two slots at once.  The lock owns no data:
     // each slot holds only atomics, which each thread reads with no lock.
-    ::fixy::spin::BlockingLocked<::fixy::Unit, StartGateTag> start_gate_{};
+    ::fixy::spin::BlockingLocked<::fixy::Unit, StartGateTag, ::crucible::GateLevel::credit_flow_start> start_gate_{};
 
     // The key of a flow is the number of the descriptor of its socket, at
     // most max_of<int>, so it never meets kEmptyFd or kReservedFd.

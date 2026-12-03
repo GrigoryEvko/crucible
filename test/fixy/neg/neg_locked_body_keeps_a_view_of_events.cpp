@@ -30,7 +30,7 @@ using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Bl
 
 int main() {
     BlockCtx const ctx{eff::testing::bg()};
-    ::fixy::spin::BlockingLocked<Count, CountTag> locked{};
+    ::fixy::spin::BlockingLocked<Count, CountTag, ::fixy::GateLevel{1}> locked{};
     s::SessionEventLog log;
     locked.with(ctx, [&log](Count& count) noexcept {
         s::SessionEventWriter writer = s::mint_session_event_writer(eff::testing::test().alloc, log);
