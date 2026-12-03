@@ -2,7 +2,9 @@
 // gives the two back in one aggregate by moves, the profiler first.  The Ref
 // still names the local senses of the function, which end with its frame.  The
 // kind escaped-borrow of the rule view-escape refuses the return, because the
-// trivial move of the profiler carries the borrow of the local senses.
+// trivial move of the profiler carries the borrow of the local senses.  The
+// read stays out of line, so an optimized build sees no dangling pointer of its
+// own.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Ref.h>
@@ -44,9 +46,11 @@ struct Keeper {
     return Keeper{.profiler = std::move(profiler), .senses = std::move(senses)};
 }
 
+[[gnu::noipa]] int first_of(Keeper const& keeper) noexcept { return keeper.profiler.first(); }
+
 }  // namespace
 
 int main() {
     Keeper const keeper = build_keeper();
-    return keeper.profiler.first();
+    return first_of(keeper);
 }

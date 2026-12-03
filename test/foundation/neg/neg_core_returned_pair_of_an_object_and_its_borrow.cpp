@@ -4,7 +4,8 @@
 // refuses the shape two times: the kind stale-borrow refuses the move of the
 // profiler after the move of the senses, because the move leaves the Ref on the
 // moved-from local, and the kind escaped-borrow refuses the return of a borrow
-// of the local senses.
+// of the local senses.  The read stays out of line, so an optimized build sees
+// no dangling pointer of its own.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Ref.h>
@@ -46,9 +47,11 @@ struct Keeper {
     return Keeper{.senses = std::move(senses), .profiler = std::move(profiler)};
 }
 
+[[gnu::noipa]] int first_of(Keeper const& keeper) noexcept { return keeper.profiler.first(); }
+
 }  // namespace
 
 int main() {
     Keeper const keeper = build_keeper();
-    return keeper.profiler.first();
+    return first_of(keeper);
 }
