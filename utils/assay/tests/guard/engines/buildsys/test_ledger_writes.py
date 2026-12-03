@@ -638,6 +638,34 @@ def configured_cases(expect: testing.Expect) -> None:
         expect("the write refuses the copy for a rule that KEYED_RULES does not hold", status == 2)
 
 
+# A second build of the configuration of a release, for the lower of the gate over two builds.
+RELEASE_ROWS = CONFIGURED_ROWS.replace(f"kind {KIND}", "kind x86_64-release-v3").replace("peak=1", "peak=2")
+
+
+def gate_lower_cases(expect: testing.Expect) -> None:
+    """Lower rows of step-memory as the gate does: `guard write --lower` over the builds of two configurations."""
+    with tempfile.TemporaryDirectory(prefix="test-ledger-gate-lower-") as scratch:
+        first = context_of(Path(scratch) / "first", CONFIGURED_ROWS)
+        second = context_of(Path(scratch) / "second", RELEASE_ROWS)
+        each_light = output_key(LIGHT_OBJECT, "compile")
+        nightly_light = configured_key(NIGHTLY_CONFIGURATION, LIGHT_OBJECT)
+        rule_ledger.store(planted_ledger("step-memory", {each_light: 5.0, nightly_light: 7.0}), first.root)
+        words = ["--rule", "step-memory", "--root", str(first.root), "--row", LIGHT_OBJECT, "--lower"]
+        builds = ["--build-dir", str(first.require_build()), "--build-dir", str(second.require_build())]
+        with mock.patch.object(guard_write, "lower_refusal", lambda _root, _builds: ""):
+            status, said = testing.captured(lambda: guard_write.main([*words, "--reason", "a cut", *builds]))
+        expect(
+            "the lower write of the gate for step-memory over two builds removes the row of each build that the two "
+            "builds measure below the limit, at the largest measure 2 GB, and keeps the row of a configuration that "
+            "no build of the call has, with a line",
+            status == 0
+            and ledger_values(first, "step-memory")
+            == {("compile", f"@{NIGHTLY_CONFIGURATION}/{LIGHT_OBJECT}"): (7.0, "a planted reason")}
+            and f"{LIGHT_OBJECT} of the kind compile: 5 GB removed, at 2 GB" in said
+            and "because no build of the call has that configuration" in said,
+        )
+
+
 def list_text(context: BuildContext) -> str:
     """Return the text of the list of header-constexpr-ops in the tree of a context."""
     return (context.root / header_constexpr.LIST).read_text(encoding="utf-8")
@@ -771,6 +799,7 @@ def main(argv: list[str]) -> int:
             hit_cases,
             lower_cases,
             configured_cases,
+            gate_lower_cases,
             row_reason_cases,
             list_cases,
             compile_cases,

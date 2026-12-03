@@ -617,7 +617,15 @@ Lower of a budget
     one configuration, and the gate has a build of each.  Thus a candidate
     with a lower (Candidate.lowers, `loop land --lower RULE ITEM
     --lower-reason TEXT`) lets the gate make that write in its own run.  The
-    rules are those of LOWER_RULES.
+    rules are those of LOWER_RULES.  The write reads the measures of the
+    records of the build of each configuration of objects: the machine code
+    of an object for object-size, and the record of a compile or a link for
+    step-cost and step-memory.  The build launcher writes such a record in
+    each build, and the record of a ccache hit keeps the instruction count
+    and the peak memory of the compile that made its object, from the cost
+    store (assay.core.record and assay.core.cost_store).  A row of one
+    configuration that no build of the gate has stays, such as a row of
+    step-memory of the preset analyzer of `loop nightly`.
       * The candidate selects each configuration, as --all-configurations
         and --v4 together do (the selection).  A lowered row holds the
         largest measure of each build, release too.
@@ -840,7 +848,7 @@ BUDGET_RULES = ("instruction-total", "object-size", "step-cost")
 BUDGET_TESTS = {f"{RULE_TEST_PREFIX}{rule.replace('-', '_')}": rule for rule in BUDGET_RULES}
 # The rules of a budget whose named rows the gate lowers for a candidate with a lower (the lower of a budget).  The rule
 # instruction-total has one total and no named row, and its write with no reason lowers it.
-LOWER_RULES = ("object-size", "step-cost")
+LOWER_RULES = ("object-size", "step-cost", "step-memory")
 # The rule of a failing item of a finding line (the failing items).
 ITEM_RULE = re.compile(r" \[(?P<rule>[^\]\s]+)\]$")
 # The configuration that runs the full suite for each change.  Its build gives the tests that read a build (the

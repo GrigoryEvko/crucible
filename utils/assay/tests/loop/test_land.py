@@ -434,6 +434,12 @@ def word_cases(expect: testing.Expect) -> None:
             lowering.lowers == (("step-cost", "a.o"), ("object-size", "b.o"))
             and lowering.lower_reason == "the cut of a door",
         )
+        memory_words = ["--lower", "step-memory", "test/CMakeFiles/t.dir/t.cpp.o", "--lower-reason", "a peak of one"]
+        _request, memory = land.parse(["--series", "wt/a", *memory_words, "--"], scratch)
+        expect(
+            "--lower takes the rule step-memory, whose rows of a compile and a link the gate lowers too",
+            memory.lowers == (("step-memory", "test/CMakeFiles/t.dir/t.cpp.o"),),
+        )
 
 
 def edit_cases(expect: testing.Expect) -> None:

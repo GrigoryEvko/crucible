@@ -13,7 +13,8 @@ Request
       --budget-reason TEXT      The gate raises each crossed row of a budget with this reason, else with the owner
                                 decision of 2026-11-15 (the budget reason)
       --budget-reason ITEM=TEXT The gate raises the crossed row of ITEM with this reason (the budget reason)
-      --lower RULE ITEM        The gate lowers the row of ITEM of RULE to the largest measure of its builds (the lower)
+      --lower RULE ITEM        The gate lowers the row of ITEM of RULE (object-size, step-cost or step-memory) to the
+                                largest measure of its builds (the lower)
       --lower-reason TEXT       The reason of the cut, which each lowered row of the request gets (the lower)
       --right-of-way            The batch takes the right of way before its first composition (the right of way)
       --check                   Run the gate on the commit, and do not land it
@@ -463,7 +464,11 @@ Lower
     on the build of each of its configurations, and it folds the lowered
     ledgers into the last commit (the lower of a budget of assay.loop.gate).
     The option --lower can occur more than one time, and RULE is a rule of
-    LOWER_RULES of assay.loop.gate.  The request file holds the rows and the
+    LOWER_RULES of assay.loop.gate: object-size, step-cost or step-memory.
+    ITEM is the item of the row: the output relative to the build directory,
+    with no mark @build/ or @CONFIGURATION/.  It names the row of each build
+    and each row of one configuration of the item, and a row of a
+    configuration that no build of the gate has stays.  The request file holds the rows and the
     reason.  Each row of a chain takes the reason of its own request
     (chain_lowers()), and a candidate with a lower runs each configuration.
     The verdict of each request of the run names each lowered row with its
