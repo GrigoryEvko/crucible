@@ -4,10 +4,21 @@
 // "whats the Elvish word for friend", and the input of length n holds the
 // bytes i % 251.  The scalar arm of a constant evaluation and the run-time
 // arm give the same bytes.
+//
+// The run-time arm also hashes inputs of Philox bytes at drawn lengths, and
+// the test prints the digest of those hashes through output_digest of
+// fixy/check/Check.h.  The level leg compares the digest of the arms of two
+// x86 levels, such as the AVX2 and the AVX-512 arms.
 
 #include <foundation/core/KeyedHash.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
 #include <foundation/Platform.h>
+#include <foundation/effects/Effect.h>
+
+#include "golden_digest.h"
+#include "philox_stream.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -147,6 +158,48 @@ void test_vectors() {
 
 void test_constant_arm() { static_assert(constant_arm_gives_the_vectors()); }
 
+// An input of Philox bytes.
+template <std::size_t Length>
+struct PhiloxInput final {
+    FixedArray<std::byte, Length> bytes{};
+
+    explicit PhiloxInput(::crucible::test::PhiloxStream& stream) noexcept {
+        for (auto const index : decltype(bytes)::indices()) {
+            bytes.set(index, static_cast<std::byte>(stream.next_word() & 0xFFu));
+        }
+    }
+};
+
+// The run-time arm hashes a prefix of a Philox input at each length of the
+// vectors and of the boundaries, and at 64 drawn lengths up to kLongest, and
+// the test prints the digest of the words of each hash.
+void test_digest_of_philox_inputs() {
+    using ::crucible::test::golden::fold_output;
+    ::crucible::test::PhiloxStream stream{0x4B484101u};
+    static PhiloxInput<kLongest> const input{stream};
+    std::uint64_t digest = ::crucible::test::golden::kFnvOffset;
+    auto const fold_hash = [&digest](std::size_t length) noexcept {
+        Hash256 const hash =
+            keyed_hash(vector_key(), input.bytes.view().window(0, length).expect("the length is in the input"));
+        digest = fold_output(digest, hash.word(::foundation::core::index<0>()));
+        digest = fold_output(digest, hash.word(::foundation::core::index<1>()));
+        digest = fold_output(digest, hash.word(::foundation::core::index<2>()));
+        digest = fold_output(digest, hash.word(::foundation::core::index<3>()));
+    };
+    for (Vector const& vector : kVectors) {
+        fold_hash(vector.length);
+    }
+    for (Vector const& vector : kBoundaries) {
+        fold_hash(vector.length);
+    }
+    for (int draw = 0; draw < 64; ++draw) {
+        fold_hash(stream.below(kLongest + 1));
+    }
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    ::fixy::check::output_digest(test, ::fixy::TextView{"keyed_hash of Philox inputs"},
+                                 ::fixy::check::OutputDigest{digest});
+}
+
 // The bytes of an output are the bytes of the vector, in the order of the
 // hex digits: the digits 2i and 2i + 1 are the byte i.
 constexpr bool bytes_follow_the_vector() noexcept {
@@ -190,6 +243,7 @@ void test_key_and_message_take_part() {
 int main() {
     test_vectors();
     test_constant_arm();
+    test_digest_of_philox_inputs();
     test_bytes_of_an_output();
     test_key_and_message_take_part();
     return 0;

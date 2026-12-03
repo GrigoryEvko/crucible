@@ -3480,8 +3480,10 @@ foundation_test(test_core_protocol)
 # refusal of decode with its offset, and the format.
 foundation_test(test_core_protocol_heap)
 # keyed_hash against the vectors of the official BLAKE3, at run time and in a
-# constant evaluation.
+# constant evaluation.  It prints the digest line of the hashes of Philox
+# inputs (the label output_digest of `loop evidence levels`).
 foundation_test(test_core_keyed_hash)
+set_property(TEST test_core_keyed_hash APPEND PROPERTY LABELS output_digest)
 # The stable identity image: the stable names of a function and of a list of
 # types, each after its count of bytes.
 foundation_test(test_core_stable_identity)
@@ -5294,7 +5296,10 @@ foundation_test(test_core_walk)
 # grains.
 foundation_test(test_core_reduce)
 foundation_test(test_core_scan)
+# The sort test prints the digest line of the sorted runs of each sort form
+# with a Philox input (the label output_digest of `loop evidence levels`).
 foundation_test(test_core_sort)
+set_property(TEST test_core_sort APPEND PROPERTY LABELS output_digest)
 
 # The golden bits: a digest of the bits of each output of each form, against
 # a digest that the test holds.  One digest holds for each target and each

@@ -8768,8 +8768,11 @@ fixy_neg_compile_test(neg_spawn_cut_loop_body_reads_a_capture
 
 # The fourth part of the match of the reductions and their nets: the parallel
 # forms follow the tree plan and the scan plan of runs of some grains.  The
-# parallel forms need the threads of fixy, so this part is a fixy test.
+# parallel forms need the threads of fixy, so this part is a fixy test.  Each
+# coupling and count of shards prints the digest line of each parallel form
+# under one name (the label output_digest of `loop evidence levels`).
 fixy_test(test_net_reductions_match_parallel)
+set_property(TEST test_net_reductions_match_parallel APPEND PROPERTY LABELS output_digest)
 
 # The parallel form of the pointwise walk against write_pointwise on the
 # calling thread, bit for bit, for 1, 2, 3, 4 and 8 shards.  Each element type

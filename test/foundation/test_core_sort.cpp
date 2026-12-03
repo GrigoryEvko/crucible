@@ -6,6 +6,11 @@
 // order that is not a strict weak order, the radix sort and the orders by key
 // against the comparator form, the runs of each sort entry inside buffers of
 // their exact count, and the ordered searches against a scan.
+//
+// Each sort of a Philox input prints the digest of its sorted runs through
+// output_digest of fixy/check/Check.h, one name for each sort form.  The
+// runner of repetitions compares the digests across runs, and the level leg
+// compares them across x86 levels.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -13,6 +18,7 @@
 #include <foundation/core/Sort.h>
 #include <foundation/effects/Effect.h>
 
+#include "golden_digest.h"
 #include "philox_stream.h"
 
 #include <cstddef>
@@ -28,8 +34,14 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::crucible::test::golden::fold_output;
+using ::crucible::test::golden::fold_outputs;
+using ::crucible::test::golden::kFnvOffset;
 using ::foundation::core::HeapArray;
 using ::foundation::core::View;
+
+using ::fixy::check::output_digest;
+using ::fixy::check::OutputDigest;
 
 [[nodiscard]] ::foundation::effects::Alloc test_alloc() noexcept {
     return ::foundation::effects::testing::test().alloc;
@@ -150,9 +162,10 @@ template <class Left, class Right>
 }
 
 // The network of N gives the bits of the naive sort, for floats of each
-// class.
+// class.  The result is the digest of the sorted runs of the trials.
 template <std::size_t N>
-void check_network_on_floats(::crucible::test::PhiloxStream& stream) noexcept {
+[[nodiscard]] std::uint64_t check_network_on_floats(::crucible::test::PhiloxStream& stream) noexcept {
+    std::uint64_t digest = kFnvOffset;
     for (int trial = 0; trial < 64; ++trial) {
         auto values = ::fixy::mint_keyed(::fixy::fixed_array_owner<float, N>);
         values.with_mut([&stream](auto run) noexcept {
@@ -167,23 +180,28 @@ void check_network_on_floats(::crucible::test::PhiloxStream& stream) noexcept {
         expected.with_mut([](auto run) noexcept { naive_sort(std::move(run)); });
         values.with_mut([](auto out) noexcept { ::foundation::core::sort_by_network(std::move(out)); });
         CRUCIBLE_TEST_ASSERT(kTest, have_same_bits(values, expected));
+        digest = values.with_view(
+            [digest](auto sorted) noexcept { return fold_outputs(digest, View<float const>{sorted}); });
     }
+    return digest;
 }
 
 void test_networks_agree_with_the_naive_sort() {
     ::crucible::test::PhiloxStream stream{0x50470001u};
-    check_network_on_floats<2>(stream);
-    check_network_on_floats<3>(stream);
-    check_network_on_floats<5>(stream);
-    check_network_on_floats<8>(stream);
-    check_network_on_floats<13>(stream);
-    check_network_on_floats<16>(stream);
-    check_network_on_floats<31>(stream);
-    check_network_on_floats<32>(stream);
-    check_network_on_floats<33>(stream);
-    check_network_on_floats<64>(stream);
-    check_network_on_floats<100>(stream);
-    check_network_on_floats<256>(stream);
+    std::uint64_t digest = kFnvOffset;
+    digest = fold_output(digest, check_network_on_floats<2>(stream));
+    digest = fold_output(digest, check_network_on_floats<3>(stream));
+    digest = fold_output(digest, check_network_on_floats<5>(stream));
+    digest = fold_output(digest, check_network_on_floats<8>(stream));
+    digest = fold_output(digest, check_network_on_floats<13>(stream));
+    digest = fold_output(digest, check_network_on_floats<16>(stream));
+    digest = fold_output(digest, check_network_on_floats<31>(stream));
+    digest = fold_output(digest, check_network_on_floats<32>(stream));
+    digest = fold_output(digest, check_network_on_floats<33>(stream));
+    digest = fold_output(digest, check_network_on_floats<64>(stream));
+    digest = fold_output(digest, check_network_on_floats<100>(stream));
+    digest = fold_output(digest, check_network_on_floats<256>(stream));
+    output_digest(kTest, ::fixy::TextView{"sort_by_network of special floats"}, OutputDigest{digest});
 }
 
 // The stable sort of owner with the scratch of scratch, through a frame of
@@ -208,11 +226,22 @@ struct Keyed {
 
 [[nodiscard]] bool is_below(Keyed const& left, Keyed const& right) noexcept { return left.key < right.key; }
 
+// The digest of a run of records: the key and the position of each record, in
+// the order of the run.
+[[nodiscard]] std::uint64_t digest_of_records(View<Keyed const> records) noexcept {
+    std::uint64_t digest = kFnvOffset;
+    for (Keyed const& record : records) {
+        digest = fold_output(digest, (std::uint64_t{record.key} << 32) | record.position);
+    }
+    return digest;
+}
+
 // The stable sort orders the records by key, keeps the input order of the
 // records of one key, and keeps each record, for each count to 300 and the
 // counts around each power of two to 2^16.
 void test_sort_stably_is_stable() {
     ::crucible::test::PhiloxStream stream{0x50470002u};
+    std::uint64_t digest = kFnvOffset;
     auto const by_key = [](Keyed const& left, Keyed const& right) noexcept { return is_below(left, right); };
     auto const check_count = [&](std::size_t count) noexcept {
         std::uint32_t position = 0;
@@ -242,6 +271,7 @@ void test_sort_stably_is_stable() {
                                                 || (before.key == record.key && before.position < record.position));
             }
         });
+        digest = fold_output(digest, digest_of_records(sorted));
     };
     for (std::size_t count = 0; count <= 300; ++count) {
         check_count(count);
@@ -251,11 +281,13 @@ void test_sort_stably_is_stable() {
         check_count(power);
         check_count(power + 1);
     }
+    output_digest(kTest, ::fixy::TextView{"sort_stably of records with shared keys"}, OutputDigest{digest});
 }
 
 // The stable sort of floats of each class gives the bits of the naive sort.
 void test_sort_stably_agrees_with_the_naive_sort() {
     ::crucible::test::PhiloxStream stream{0x50470003u};
+    std::uint64_t digest = kFnvOffset;
     ::fixy::FixedArray<std::size_t, 8> const counts{0, 1, 2, 31, 32, 33, 100, 1500};
     for (std::size_t const count : counts) {
         HeapArray<float> values = ::foundation::core::mint_heap_array_with<float>(
@@ -267,7 +299,9 @@ void test_sort_stably_agrees_with_the_naive_sort() {
         HeapArray<float> scratch = ::foundation::core::mint_heap_array(test_alloc(), count, 0.0f);
         CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(values, scratch));
         CRUCIBLE_TEST_ASSERT(kTest, same_bits(View<float const>{values.view()}, View<float const>{expected.view()}));
+        digest = fold_outputs(digest, View<float const>{values.view()});
     }
+    output_digest(kTest, ::fixy::TextView{"sort_stably of special floats"}, OutputDigest{digest});
 }
 
 // Records in key order stay in place, and records in the reverse key order
@@ -362,17 +396,21 @@ template <class KeyRule>
 // to the pivot, in the part of the quicksort above the small sorts.
 void test_sort_stably_of_few_keys() {
     ::crucible::test::PhiloxStream stream{0x50470006u};
+    std::uint64_t digest = kFnvOffset;
     ::fixy::FixedArray<std::size_t, 3> const counts{65536, 100003, 262147};
     for (std::size_t const count : counts) {
         HeapArray<Keyed> two =
             draw_records(count, [&](std::uint32_t) noexcept { return static_cast<std::uint32_t>(stream.below(2)); });
         CRUCIBLE_TEST_ASSERT(kTest, sorts_stably(two));
+        digest = fold_output(digest, digest_of_records(View<Keyed const>{two.view()}));
         HeapArray<Keyed> four =
             draw_records(count, [&](std::uint32_t) noexcept { return static_cast<std::uint32_t>(stream.below(4)); });
         CRUCIBLE_TEST_ASSERT(kTest, sorts_stably(four));
+        digest = fold_output(digest, digest_of_records(View<Keyed const>{four.view()}));
         HeapArray<Keyed> one = draw_records(count, [](std::uint32_t) noexcept { return std::uint32_t{7}; });
         CRUCIBLE_TEST_ASSERT(kTest, sorts_stably(one));
     }
+    output_digest(kTest, ::fixy::TextView{"sort_stably of records with few keys"}, OutputDigest{digest});
 }
 
 // The runs of the input: one strictly descending run, which the merge tree
@@ -559,9 +597,11 @@ template <class T>
 // The radix sort of Ascending and the comparator form of the same order as a
 // function of the caller give the same bits, for counts below and above
 // stable_sort_radix_count, and on each side of radix_wide_digit_count, where
-// a key of four bytes takes digits of 11 bits.
+// a key of four bytes takes digits of 11 bits.  The result is the digest of
+// the runs of the radix sort.
 template <class T>
-void check_radix_against_merge(::crucible::test::PhiloxStream& stream) noexcept {
+[[nodiscard]] std::uint64_t check_radix_against_merge(::crucible::test::PhiloxStream& stream) noexcept {
+    std::uint64_t digest = kFnvOffset;
     auto const by_order = [](T const& left, T const& right) noexcept {
         return ::foundation::core::Ascending{}(left, right);
     };
@@ -584,25 +624,29 @@ void check_radix_against_merge(::crucible::test::PhiloxStream& stream) noexcept 
                 CRUCIBLE_TEST_ASSERT(kTest,
                                      !by_order(value, *radix_view.get(index - 1).expect(
                                                           "a test reads an element at or past the count of its View")));
+            digest = fold_output(digest, word_of_element(value));
         }
     }
+    return digest;
 }
 
 void test_radix_sort_agrees_with_the_comparator_form() {
     ::crucible::test::PhiloxStream stream{0x50470005u};
-    check_radix_against_merge<std::uint8_t>(stream);
-    check_radix_against_merge<std::int8_t>(stream);
-    check_radix_against_merge<char>(stream);
-    check_radix_against_merge<std::uint16_t>(stream);
-    check_radix_against_merge<std::int16_t>(stream);
-    check_radix_against_merge<std::uint32_t>(stream);
-    check_radix_against_merge<std::int32_t>(stream);
-    check_radix_against_merge<std::uint64_t>(stream);
-    check_radix_against_merge<std::int64_t>(stream);
-    check_radix_against_merge<SignedTag>(stream);
-    check_radix_against_merge<ByteTag>(stream);
-    check_radix_against_merge<float>(stream);
-    check_radix_against_merge<double>(stream);
+    std::uint64_t digest = kFnvOffset;
+    digest = fold_output(digest, check_radix_against_merge<std::uint8_t>(stream));
+    digest = fold_output(digest, check_radix_against_merge<std::int8_t>(stream));
+    digest = fold_output(digest, check_radix_against_merge<char>(stream));
+    digest = fold_output(digest, check_radix_against_merge<std::uint16_t>(stream));
+    digest = fold_output(digest, check_radix_against_merge<std::int16_t>(stream));
+    digest = fold_output(digest, check_radix_against_merge<std::uint32_t>(stream));
+    digest = fold_output(digest, check_radix_against_merge<std::int32_t>(stream));
+    digest = fold_output(digest, check_radix_against_merge<std::uint64_t>(stream));
+    digest = fold_output(digest, check_radix_against_merge<std::int64_t>(stream));
+    digest = fold_output(digest, check_radix_against_merge<SignedTag>(stream));
+    digest = fold_output(digest, check_radix_against_merge<ByteTag>(stream));
+    digest = fold_output(digest, check_radix_against_merge<float>(stream));
+    digest = fold_output(digest, check_radix_against_merge<double>(stream));
+    output_digest(kTest, ::fixy::TextView{"radix sort of each key type"}, OutputDigest{digest});
 }
 
 // A less function of random answers is not a strict weak order, so it breaks
@@ -661,9 +705,11 @@ struct KeyedRecord {
 }
 
 // sort_stably by an order by key gives the records of the comparator form of
-// the same order.
+// the same order.  The result is the digest of the records in the order by
+// key: the bits of the float key, the short key and the position of each.
 template <class Order, class Comparator>
-void check_order_by_key(HeapArray<KeyedRecord> const& input, Order order, Comparator comparator) noexcept {
+[[nodiscard]] std::uint64_t check_order_by_key(HeapArray<KeyedRecord> const& input, Order order,
+                                               Comparator comparator) noexcept {
     View<KeyedRecord const> const source{input.view()};
     HeapArray<KeyedRecord> by_key = ::foundation::core::mint_heap_array_copy<KeyedRecord>(test_alloc(), source);
     HeapArray<KeyedRecord> by_comparator = ::foundation::core::mint_heap_array_copy<KeyedRecord>(test_alloc(), source);
@@ -672,6 +718,12 @@ void check_order_by_key(HeapArray<KeyedRecord> const& input, Order order, Compar
     CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(by_comparator, scratch, comparator));
     CRUCIBLE_TEST_ASSERT(
         kTest, has_same_records(View<KeyedRecord const>{by_key.view()}, View<KeyedRecord const>{by_comparator.view()}));
+    std::uint64_t digest = kFnvOffset;
+    for (KeyedRecord const& record : View<KeyedRecord const>{by_key.view()}) {
+        digest = fold_output(digest, (std::uint64_t{bits_of(record.key)} << 32) | record.position);
+        digest = fold_output(digest, std::uint64_t{::fixy::bit_cast<std::uint16_t>(record.short_key)});
+    }
+    return digest;
 }
 
 // order_by_key and order_by_key_descending give the records of the comparator
@@ -680,6 +732,7 @@ void check_order_by_key(HeapArray<KeyedRecord> const& input, Order order, Compar
 // short key of a function.
 void test_order_by_key_agrees_with_the_comparator_form() {
     ::crucible::test::PhiloxStream stream{0x50470007u};
+    std::uint64_t digest = kFnvOffset;
     ::fixy::FixedArray<std::size_t, 8> const counts{1, 255, 256, 1000, 4095, 4096, 4097, 65536};
     for (std::size_t const count : counts) {
         std::uint32_t position = 0;
@@ -692,23 +745,27 @@ void test_order_by_key_agrees_with_the_comparator_form() {
                 return record;
             });
         auto const by_short_key = [](KeyedRecord const& record) noexcept { return record.short_key; };
-        check_order_by_key(input, ::foundation::core::order_by_key(&KeyedRecord::key),
-                           [](KeyedRecord const& left, KeyedRecord const& right) noexcept {
-                               return ::foundation::core::Ascending{}(left.key, right.key);
-                           });
-        check_order_by_key(input, ::foundation::core::order_by_key_descending(&KeyedRecord::key),
-                           [](KeyedRecord const& left, KeyedRecord const& right) noexcept {
-                               return ::foundation::core::Ascending{}(right.key, left.key);
-                           });
-        check_order_by_key(input, ::foundation::core::order_by_key(by_short_key),
-                           [](KeyedRecord const& left, KeyedRecord const& right) noexcept {
-                               return left.short_key < right.short_key;
-                           });
-        check_order_by_key(input, ::foundation::core::order_by_key_descending(by_short_key),
-                           [](KeyedRecord const& left, KeyedRecord const& right) noexcept {
-                               return right.short_key < left.short_key;
-                           });
+        auto const key_up = [](KeyedRecord const& left, KeyedRecord const& right) noexcept {
+            return ::foundation::core::Ascending{}(left.key, right.key);
+        };
+        auto const key_down = [](KeyedRecord const& left, KeyedRecord const& right) noexcept {
+            return ::foundation::core::Ascending{}(right.key, left.key);
+        };
+        auto const short_key_up = [](KeyedRecord const& left, KeyedRecord const& right) noexcept {
+            return left.short_key < right.short_key;
+        };
+        auto const short_key_down = [](KeyedRecord const& left, KeyedRecord const& right) noexcept {
+            return right.short_key < left.short_key;
+        };
+        namespace core = ::foundation::core;
+        digest = fold_output(digest, check_order_by_key(input, core::order_by_key(&KeyedRecord::key), key_up));
+        digest =
+            fold_output(digest, check_order_by_key(input, core::order_by_key_descending(&KeyedRecord::key), key_down));
+        digest = fold_output(digest, check_order_by_key(input, core::order_by_key(by_short_key), short_key_up));
+        digest =
+            fold_output(digest, check_order_by_key(input, core::order_by_key_descending(by_short_key), short_key_down));
     }
+    output_digest(kTest, ::fixy::TextView{"order_by_key of records with float and short keys"}, OutputDigest{digest});
 }
 
 // The oracle of the runs of the sort.  Each run of the stable sort and of the

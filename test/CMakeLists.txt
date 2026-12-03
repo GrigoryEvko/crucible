@@ -381,10 +381,12 @@ target_compile_definitions(test_mimic_cpu_kernels PRIVATE CRUCIBLE_TEST_HAS_V3_U
 # on its own against a build whose codegen changed — a profile-guided build
 # is the case that motivated it — and so that the reason a red line matters
 # is attached to the test rather than remembered.  Exit codes, no assertion
-# macro, for the same reason test_serialize_release_gate uses them.
+# macro, for the same reason test_serialize_release_gate uses them.  It prints
+# the digest line of its outputs (the label output_digest of `loop evidence
+# levels`).
 crucible_test(test_bit_exact_replay_invariant)
 set_tests_properties(test_bit_exact_replay_invariant PROPERTIES
-  LABELS "determinism;axiom-detsafe")
+  LABELS "determinism;axiom-detsafe;output_digest")
 # The two serialize tests carry the checkpoint_format_stability gate of
 # misc/GUIDE.md §XIII.  Measured 2026-09-20: no TrainingCheckpoint type exists
 # in the code, so the DAG wire format that serialize_region writes is the

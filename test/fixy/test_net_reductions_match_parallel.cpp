@@ -358,14 +358,17 @@ inline constexpr std::size_t kSegmentElements = kSegments * 2 * kGrain;
 // holds the golden digest of each parallel form over runs of some grains, by
 // the rule of golden_digest.h.  The matches above show that the plan of each
 // run gives the same bits, so each digest also holds the bits of the plans.
-// The forms run on 8 shards, each on its own thread.
+// The forms run on each coupling and count of shards of is_each_coupling.
+// Each count prints the digest line of each form through output_digest of
+// fixy/check/Check.h, with one name for each form.  So the runner of
+// repetitions finds two counts of shards that give two digests of one form.
 
 inline constexpr ::fixy::FixedArray<std::size_t, 5> kGoldenCounts{kGrain + 1, 2 * kGrain, 3 * kGrain + 37,
                                                                   5 * kGrain + 1000, kLongest};
-inline constexpr spawn::BodyCoupling kGoldenCoupling = spawn::BodyCoupling::WaitOnEachOther;
 
-// Each parallel form gives its golden digest.  Each digest that differs
-// prints, so one run shows each of them.
+// Each parallel form gives its golden digest on the coupling and the count
+// of shards.  Each digest that differs prints, so one run shows each of them.
+template <spawn::BodyCoupling Coupling, std::size_t Shards>
 [[nodiscard]] bool are_parallel_digests_golden() noexcept {
     using ::crucible::test::golden::fold_output;
     using ::crucible::test::golden::fold_outputs;
@@ -383,9 +386,9 @@ inline constexpr spawn::BodyCoupling kGoldenCoupling = spawn::BodyCoupling::Wait
     std::uint64_t sums = kFnvOffset;
     std::uint64_t reduces = kFnvOffset;
     for (std::size_t const count : kGoldenCounts) {
-        sums = fold_output(sums, ::fixy::concurrent::sum_by_tree_in_parallel<kGoldenCoupling, 8>(
+        sums = fold_output(sums, ::fixy::concurrent::sum_by_tree_in_parallel<Coupling, Shards>(
                                      ctx, tree::test_alloc(), float_view.window(0, count).expect("the run fits")));
-        reduces = fold_output(reduces, ::fixy::concurrent::reduce_by_tree_in_parallel<kGoldenCoupling, 8>(
+        reduces = fold_output(reduces, ::fixy::concurrent::reduce_by_tree_in_parallel<Coupling, Shards>(
                                            ctx, tree::test_alloc(), word_view.window(0, count).expect("the run fits"),
                                            ::crucible::test::golden::Mix{})
                                            .expect("the run has elements"));
@@ -397,7 +400,7 @@ inline constexpr spawn::BodyCoupling kGoldenCoupling = spawn::BodyCoupling::Wait
          ::fixy::FixedArray<core::ScanKind, 2>{core::ScanKind::Inclusive, core::ScanKind::Exclusive}) {
         HeapArray<float> scanned = ::fixy::mint_heap_array(tree::test_alloc(), scan_run.size(), 0.0f);
         scanned = ::fixy::with_mut(std::move(scanned), [&](auto out) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<kGoldenCoupling, 8>(
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Coupling, Shards>(
                                              ctx, tree::test_alloc(), kind, scan_run, std::move(out))
                                              .is_ok()));
         });
@@ -411,12 +414,18 @@ inline constexpr spawn::BodyCoupling kGoldenCoupling = spawn::BodyCoupling::Wait
             float_view
                 .window(0, *checked.get(kSegments).expect("a test reads an element at or past the count of its View"))
                 .expect("the segments fit the run");
-        CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<kGoldenCoupling, 8>(
+        CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<Coupling, Shards>(
                                          ctx, elements, checked, std::move(out))
                                          .is_ok()));
     });
     std::uint64_t const segments = fold_outputs(kFnvOffset, View<float const>{segment_sums.view()});
 
+    using ::fixy::check::output_digest;
+    using ::fixy::check::OutputDigest;
+    output_digest(kTest, ::fixy::TextView{"sum_by_tree_in_parallel of float"}, OutputDigest{sums});
+    output_digest(kTest, ::fixy::TextView{"reduce_by_tree_in_parallel with a mix"}, OutputDigest{reduces});
+    output_digest(kTest, ::fixy::TextView{"scan_sums_in_parallel of float"}, OutputDigest{scans});
+    output_digest(kTest, ::fixy::TextView{"sum_segments_by_tree_in_parallel of float"}, OutputDigest{segments});
     bool const is_sum_golden = is_golden(kTest, "sum_by_tree_in_parallel of float", sums, 0xF9C1E83A119F9F4Eu);
     bool const is_reduce_golden =
         is_golden(kTest, "reduce_by_tree_in_parallel with a mix", reduces, 0x16332C815E486A72u);
@@ -434,7 +443,9 @@ int main() {
     bool const is_float = does_each_parallel_sum_and_scan_follow<float>(stream);
     bool const is_double = does_each_parallel_sum_and_scan_follow<double>(stream);
     bool const is_segment = does_parallel_segment_sum_follow(stream);
-    bool const is_golden = are_parallel_digests_golden();
+    bool const is_golden = is_each_coupling([]<spawn::BodyCoupling Coupling, std::size_t Shards>() noexcept {
+        return are_parallel_digests_golden<Coupling, Shards>();
+    });
     CRUCIBLE_TEST_ASSERT(kTest, is_reduce);
     CRUCIBLE_TEST_ASSERT(kTest, is_float);
     CRUCIBLE_TEST_ASSERT(kTest, is_double);

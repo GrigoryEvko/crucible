@@ -65,6 +65,7 @@
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
 
+#include "foundation/golden_digest.h"
 #include "plan_rig.h"
 
 #include <bit>
@@ -199,6 +200,8 @@ struct Built {
     uint32_t num_slots = 0;
     uint32_t num_external = 0;
     uint64_t offsets[kNumSlots]{};
+    // The fold of golden_digest.h over the offset of each slot of the plan.
+    uint64_t offset_digest = ::crucible::test::golden::kFnvOffset;
 };
 
 // Two regions, chained.  For a lone region compute_merkle_hash returns the
@@ -254,9 +257,25 @@ struct Built {
                 out.offsets[slot_index] =
                     plan->slots.view().get(slot_index).expect("the plan holds this slot")->offset_bytes;
             }
+            for (TensorSlot const& slot : plan->slots.view()) {
+                out.offset_digest = ::crucible::test::golden::fold_output(out.offset_digest, slot.offset_bytes);
+            }
         }
         return out;
     });
+}
+
+// The digest of the outputs of a build: the three hashes, the size of the
+// pool, the counts of the slots and the offset of each slot.
+[[nodiscard]] uint64_t digest_of(Built const& built) noexcept {
+    using ::crucible::test::golden::fold_output;
+    uint64_t digest = fold_output(::crucible::test::golden::kFnvOffset, built.head_content_hash);
+    digest = fold_output(digest, built.tail_content_hash);
+    digest = fold_output(digest, built.merkle_hash);
+    digest = fold_output(digest, built.pool_bytes);
+    digest = fold_output(digest, uint64_t{built.num_slots});
+    digest = fold_output(digest, uint64_t{built.num_external});
+    return fold_output(digest, built.offset_digest);
 }
 
 // The committed reference.  Printed by this test when it disagrees, so a
@@ -363,6 +382,12 @@ int main() {
             static_cast<unsigned long long>(kReferencePoolBytes), static_cast<unsigned long long>(first.pool_bytes));
         return 7;
     }
+
+    // The digest line of the outputs of the replay.  The runner of repetitions
+    // compares it across runs, and the level leg across x86 levels.
+    ::fixy::TestRunnerCtx const test{ctx};
+    ::fixy::check::output_digest(test, ::fixy::TextView{"bit-exact replay of two chained regions"},
+                                 ::fixy::check::OutputDigest{digest_of(first)});
 
     std::fprintf(stderr,
                  "OK: %u ops in two chained regions and %u slots reproduce across two arenas and two address "
