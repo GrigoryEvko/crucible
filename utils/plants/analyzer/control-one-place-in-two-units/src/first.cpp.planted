@@ -1,0 +1,5 @@
+#include "Shared.h"
+
+int first() {
+    return read_after_free();
+}

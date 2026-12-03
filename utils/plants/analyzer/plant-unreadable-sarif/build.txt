@@ -1,0 +1,5 @@
+# An analyzer build whose SARIF file is not a SARIF log.  The program of the compile is true, which writes nothing,
+# so the planted file of planted-build/ stays beside the planted object.
+format 1
+cache CRUCIBLE_ANALYZER type=BOOL | ON
+compile src/broken.cpp.o src/broken.cpp | true -std=c++26 -fanalyzer -fdiagnostics-add-output=sarif -c {root}/src/broken.cpp -o {build}/src/broken.cpp.o

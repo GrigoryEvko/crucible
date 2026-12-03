@@ -1,0 +1,12 @@
+#include <cstdlib>
+
+int read_before_free() {
+    int* value = static_cast<int*>(std::malloc(sizeof(int)));
+    if (value == nullptr) {
+        return 0;
+    }
+    *value = 1;
+    int const copy = *value;
+    std::free(value);
+    return copy;
+}

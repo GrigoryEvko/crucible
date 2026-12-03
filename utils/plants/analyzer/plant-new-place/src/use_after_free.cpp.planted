@@ -1,0 +1,21 @@
+#include <cstdlib>
+
+int read_after_free() {
+    int* value = static_cast<int*>(std::malloc(sizeof(int)));
+    if (value == nullptr) {
+        return 0;
+    }
+    *value = 1;
+    std::free(value);
+    return *value;
+}
+
+int read_after_free_again() {
+    int* value = static_cast<int*>(std::malloc(sizeof(int)));
+    if (value == nullptr) {
+        return 0;
+    }
+    *value = 2;
+    std::free(value);
+    return *value;
+}

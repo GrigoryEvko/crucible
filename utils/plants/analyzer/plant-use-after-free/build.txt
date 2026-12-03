@@ -1,0 +1,5 @@
+# An analyzer build with one unit that reads a block after its free.  The ledger has no row, so the place of the
+# kind use-after-free counts against a row of zero.
+format 1
+cache CRUCIBLE_ANALYZER type=BOOL | ON
+compile src/use_after_free.cpp.o src/use_after_free.cpp | {cxx} -std=c++26 -fanalyzer -fdiagnostics-add-output=sarif -c {root}/src/use_after_free.cpp -o {build}/src/use_after_free.cpp.o

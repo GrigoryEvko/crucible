@@ -1,0 +1,4 @@
+# A build whose CMake cache gives CRUCIBLE_ANALYZER the value OFF.  The rule does not apply to it.
+format 1
+cache CRUCIBLE_ANALYZER type=BOOL | OFF
+compile src/use_after_free.cpp.o src/use_after_free.cpp | {cxx} -std=c++26 -fanalyzer -fdiagnostics-add-output=sarif -c {root}/src/use_after_free.cpp -o {build}/src/use_after_free.cpp.o

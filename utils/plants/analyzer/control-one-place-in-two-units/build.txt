@@ -1,0 +1,6 @@
+# An analyzer build with two units that include one header with one place of the kind use-after-free.  The place
+# counts one time, so the ledger row of one place keeps it.
+format 1
+cache CRUCIBLE_ANALYZER type=BOOL | ON
+compile src/first.cpp.o src/first.cpp | {cxx} -std=c++26 -fanalyzer -fdiagnostics-add-output=sarif -c {root}/src/first.cpp -o {build}/src/first.cpp.o
+compile src/second.cpp.o src/second.cpp | {cxx} -std=c++26 -fanalyzer -fdiagnostics-add-output=sarif -c {root}/src/second.cpp -o {build}/src/second.cpp.o

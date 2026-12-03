@@ -1,0 +1,6 @@
+# An analyzer build with one place of the kind use-after-free, which a ledger row keeps, and one place of the kind
+# double-free, which no row names.  A kind with no row counts against a row of zero, so a kind that a new GCC adds
+# is a finding on its first night.
+format 1
+cache CRUCIBLE_ANALYZER type=BOOL | ON
+compile src/two_kinds.cpp.o src/two_kinds.cpp | {cxx} -std=c++26 -fanalyzer -fdiagnostics-add-output=sarif -c {root}/src/two_kinds.cpp -o {build}/src/two_kinds.cpp.o

@@ -1,0 +1,5 @@
+# An analyzer build with one unit that reads a block before its free.  The analyzer gives no warning, so the rule
+# gives no finding with no ledger row.
+format 1
+cache CRUCIBLE_ANALYZER type=BOOL | ON
+compile src/read_before_free.cpp.o src/read_before_free.cpp | {cxx} -std=c++26 -fanalyzer -fdiagnostics-add-output=sarif -c {root}/src/read_before_free.cpp -o {build}/src/read_before_free.cpp.o

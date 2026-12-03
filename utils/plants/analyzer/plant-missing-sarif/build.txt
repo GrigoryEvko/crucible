@@ -1,0 +1,5 @@
+# An analyzer build whose object is there with no SARIF file beside it, as a ccache hit leaves it.  The program of
+# the compile is true, which writes nothing, so the planted object stays alone.
+format 1
+cache CRUCIBLE_ANALYZER type=BOOL | ON
+compile src/cached.cpp.o src/cached.cpp | true -std=c++26 -fanalyzer -fdiagnostics-add-output=sarif -c {root}/src/cached.cpp -o {build}/src/cached.cpp.o

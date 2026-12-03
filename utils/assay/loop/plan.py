@@ -312,6 +312,15 @@ STEPS = (
         rules=("reconfigure-noop",),
     ),
     Step(
+        "analyzer",
+        tiers.Tier.NIGHTLY,
+        ("guard", "check", "--rule", "analyzer", BUILD_OPTION),
+        "counts the findings of GCC -fanalyzer in the SARIF files of the build of its preset, after the job of the "
+        "preset, against the ledger row of each directory and kind",
+        preset="analyzer",
+        rules=("analyzer",),
+    ),
+    Step(
         "bpf",
         tiers.Tier.NIGHTLY,
         ("ctest", "--label-regex", "^bpf$"),

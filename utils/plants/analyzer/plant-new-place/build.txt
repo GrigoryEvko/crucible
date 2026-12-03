@@ -1,0 +1,5 @@
+# An analyzer build with two places of the kind use-after-free in src/, and a ledger row that keeps one.  The
+# second place takes the count of the directory and the kind above its row.
+format 1
+cache CRUCIBLE_ANALYZER type=BOOL | ON
+compile src/use_after_free.cpp.o src/use_after_free.cpp | {cxx} -std=c++26 -fanalyzer -fdiagnostics-add-output=sarif -c {root}/src/use_after_free.cpp -o {build}/src/use_after_free.cpp.o
