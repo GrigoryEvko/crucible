@@ -127,6 +127,7 @@ from assay.core import cache, proc
 from assay.core import pins as pin_table
 from assay.core.paths import REPO_ROOT
 from assay.loop import bench
+from assay.loop import teststep as test_launcher
 from assay.readers import cmake as cmake_reader
 from assay.readers import compdb
 from assay.setup import gcc as patched_gcc
@@ -179,8 +180,12 @@ STOP_GRACE_S = 60
 # The time after SECONDS and STOP_GRACE_S that an instance gets before the limit of assay.core.proc stops its process
 # group.  The command `timeout` of the instance sends SIGINT first, and afl-fuzz then writes its state and ends.
 INSTANCE_MARGIN_S = 120
+# The options of AddressSanitizer end with the fixed options of the test launcher, so a harness of a campaign does the
+# pointer pair checks that a test does (assay.loop.teststep, the environment).
 SANITIZER_OPTIONS = {
-    "ASAN_OPTIONS": "abort_on_error=1:symbolize=0:detect_leaks=0:allocator_may_return_null=1",
+    test_launcher.ASAN_ENV: test_launcher.asan_options(
+        "abort_on_error=1:symbolize=0:detect_leaks=0:allocator_may_return_null=1"
+    ),
     "UBSAN_OPTIONS": "halt_on_error=1:abort_on_error=1:symbolize=0",
     "AFL_SKIP_CPUFREQ": "1",
     "AFL_NO_AFFINITY": "1",

@@ -961,6 +961,44 @@ if(CRUCIBLE_UBSAN_STRICT AND CRUCIBLE_ANALYZER)
   message(FATAL_ERROR "CRUCIBLE_UBSAN_STRICT and CRUCIBLE_ANALYZER are separate presets")
 endif()
 
+# The pointer pair checks of AddressSanitizer.  Each place that puts
+# -fsanitize=address on a unit also gives it these flags: crucible_dialect
+# below, the fuzz harnesses (test/fuzz/CMakeLists.txt) and the debug set of
+# the flag matrix (test/layer/CMakeLists.txt).  The language defines the order
+# and the difference of two addresses only in one array.  With the flags,
+# each order compare and each subtraction of two addresses first calls the
+# runtime, and the runtime ends the process with a report of an invalid
+# pointer pair when the two addresses are in two objects.  The call reads the
+# run-time option detect_invalid_pointer_pairs, and with no option it reports
+# nothing.  The hook of src/foundation/os/Heap.cpp gives the option to each
+# program that links the heap door, the test launcher puts it at the end of
+# ASAN_OPTIONS of each test (utils/assay/loop/teststep.py, the environment),
+# and the fuzz runner gives it to each harness (utils/assay/loop/fuzz.py).
+# The flags need -fsanitize=address, and they add no library to a link.  Each
+# flag is a word of its own, so a reader of the word -fsanitize=address still
+# finds that word.
+#
+# Limit of the checks.  The runtime knows the blocks of its allocator, the
+# variables of a stack and the globals.  Two objects in one block, such as
+# two objects of one arena block, and two objects in a map of the page
+# source, give no report.  So a run with no report is no proof that each pair
+# is in one object.
+#
+# False report.  For two addresses at most 2048 bytes apart, the runtime reads
+# each poisoned byte between them as the edge of an object.  An owner that
+# poisons its spare slots thus gets a report for a defined subtraction in one
+# block.  The owners of the base count such slots through slots_between_ of
+# foundation/core/Heap.h, which subtracts the addresses as numbers.
+# std::vector poisons its spare capacity too, because each build with
+# AddressSanitizer defines _GLIBCXX_SANITIZE_VECTOR.  A report whose first
+# frame is in stl_vector.h or vector.tcc, with the two addresses in one block
+# of operator new, is that false report, and no defect of the caller.  The
+# operations that read the capacity give it: an insert of a range, a resize
+# inside the capacity, reserve and capacity.  Write the code with push_back,
+# or with a container of the base, which is the form for new code in each
+# case.
+set(CRUCIBLE_POINTER_PAIR_FLAGS -fsanitize=pointer-compare -fsanitize=pointer-subtract)
+
 # ── The x86-64 level of a build ────────────────────────────────────
 #
 # CRUCIBLE_X86_LEVEL names the x86-64 level of a build: v1, v2, v3 or v4
@@ -1597,8 +1635,10 @@ endif()
 # set of GCC does not include float-cast-overflow, float-divide-by-zero and
 # bounds-strict, and the strict preset names them.
 set(_crucible_sanitizers "")
+set(_crucible_pointer_pair_flags "")
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
   set(_crucible_sanitizers address)
+  set(_crucible_pointer_pair_flags ${CRUCIBLE_POINTER_PAIR_FLAGS})
 elseif(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_TSAN)
   set(_crucible_sanitizers thread)
 elseif(CRUCIBLE_UBSAN_STRICT)
@@ -1620,6 +1660,7 @@ if(_crucible_sanitizers)
   target_compile_definitions(crucible_dialect INTERFACE CRUCIBLE_QTT_TRACK_CONSUME=1)
   target_compile_options(crucible_dialect INTERFACE
     -fsanitize=${_crucible_sanitizers}
+    ${_crucible_pointer_pair_flags}
     $<$<NOT:$<BOOL:${CRUCIBLE_TSAN}>>:-fno-sanitize-recover=all>
     $<$<BOOL:${CRUCIBLE_TSAN}>:-Wno-tsan>
     -fno-omit-frame-pointer)

@@ -2596,6 +2596,14 @@ if(CRUCIBLE_SAN_COMPILE_FLAGS OR CRUCIBLE_UBSAN_STRICT)
   foundation_test(test_core_assume_unreachable)
   target_link_libraries(test_core_assume_unreachable PRIVATE fixy)
 endif()
+# The pointer pair checks of AddressSanitizer end a child that subtracts or
+# compares the addresses of two arrays.  The checks need the two compile
+# flags of the default preset and the run-time option of the test launcher,
+# so only a build with AddressSanitizer has the test.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
+  foundation_test(test_asan_pointer_pairs)
+  target_link_libraries(test_asan_pointer_pairs PRIVATE fixy)
+endif()
 # A report and a fatal exit to a standard error with no reader raise no
 # SIGPIPE in the thread, and the mask of the thread after the write is the
 # mask before it.

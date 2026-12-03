@@ -86,6 +86,16 @@ Environment
         drops each other variable.
       * It sets each variable of FIXED_VALUES to its value: the locale
         C.UTF-8 and the time zone UTC.
+      * It puts ASAN_FIXED_OPTIONS at the end of ASAN_OPTIONS
+        (asan_options()).  A build with AddressSanitizer compiles each unit
+        with -fsanitize=pointer-compare,pointer-subtract (CMakeLists.txt, the
+        pointer pair checks), and the runtime does those checks only with
+        the option detect_invalid_pointer_pairs.  The value 2 also judges a
+        pair with one null address.  The runtime reads the options from
+        left to right, and the last value of an option wins.  So no option
+        of the shell or of a property of a test turns the checks off.  A
+        program of a build with no AddressSanitizer does not read the
+        variable.
       * It sets PYCACHE_PREFIX_ENV to the cache of the compiled modules in
         the cache root, the directory that each master names in
         sys.pycache_prefix.  A Python process of the test then reads and
@@ -307,6 +317,9 @@ KEPT_NAMES = frozenset(
 KEPT_PREFIXES = ("ASSAY_", "CCACHE_", "CRUCIBLE_", "SESSION_ORACLE_")
 # The variables that the launcher gives each test, with their values.
 FIXED_VALUES = (("LANG", "C.UTF-8"), ("LC_ALL", "C.UTF-8"), ("TZ", "UTC"))
+# The variable of the options of AddressSanitizer, and the options that the launcher puts at its end (the environment).
+ASAN_ENV = "ASAN_OPTIONS"
+ASAN_FIXED_OPTIONS = "detect_invalid_pointer_pairs=2"
 # The variable of the directory of the compiled modules of Python, and the variable that stops their writes (the
 # environment).
 PYCACHE_PREFIX_ENV = "PYTHONPYCACHEPREFIX"
@@ -399,6 +412,22 @@ def search_path(value: str) -> str:
     return os.pathsep.join(directories)
 
 
+def asan_options(value: str | None) -> str:
+    """Return the options of AddressSanitizer of a test: the options of the environment, then ASAN_FIXED_OPTIONS.
+
+    A value that ends with the fixed options stays as it is, so the clean
+    environment of a clean environment is the same environment.
+
+    Args:
+        value: The value of ASAN_OPTIONS in the environment of the launcher, or None
+    """
+    if not value:
+        return ASAN_FIXED_OPTIONS
+    if value == ASAN_FIXED_OPTIONS or value.endswith(":" + ASAN_FIXED_OPTIONS):
+        return value
+    return f"{value}:{ASAN_FIXED_OPTIONS}"
+
+
 def canonical_environment(environment: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
     """Return the clean environment of a test from the environment of the launcher, sorted by name (the environment).
 
@@ -413,6 +442,7 @@ def canonical_environment(environment: Mapping[str, str]) -> tuple[tuple[str, st
         else:
             del kept[SEARCH_PATH]
     kept.update(FIXED_VALUES)
+    kept[ASAN_ENV] = asan_options(kept.get(ASAN_ENV))
     kept[SAFE_PATH_ENV] = "1"
     caches = cache_root.base_root(environment)
     if caches is None:

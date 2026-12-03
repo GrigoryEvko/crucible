@@ -476,8 +476,8 @@ endif()
 set(_matrix_release -O3 ${_matrix_native} -DNDEBUG -U_GLIBCXX_ASSERTIONS -U_GLIBCXX_SANITIZE_VECTOR -fno-sanitize=all
     ${CRUCIBLE_RELEASE_CODE_FLAGS} ${CRUCIBLE_RELEASE_TRAP_FLAGS} -fno-strict-overflow)
 set(_matrix_debug -O1 -UNDEBUG -D_GLIBCXX_ASSERTIONS=1 -D_GLIBCXX_SANITIZE_VECTOR=1 -fno-sanitize=all)
-set(_matrix_flags_debug ${_matrix_debug} -fsanitize=address -fno-sanitize-recover=all -fno-strict-overflow
-    -fcontract-evaluation-semantic=enforce)
+set(_matrix_flags_debug ${_matrix_debug} -fsanitize=address ${CRUCIBLE_POINTER_PAIR_FLAGS}
+    -fno-sanitize-recover=all -fno-strict-overflow -fcontract-evaluation-semantic=enforce)
 set(_matrix_flags_release ${_matrix_release} -fcontract-evaluation-semantic=observe)
 set(_matrix_flags_tsan ${_matrix_debug} -fsanitize=thread -Wno-tsan -fno-strict-overflow
     -fcontract-evaluation-semantic=enforce)

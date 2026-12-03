@@ -30,6 +30,7 @@
 # depend on a variable of test/CMakeLists.txt.
 set(CRUCIBLE_FUZZ_SAN_COMPILE
   -fsanitize=address
+  ${CRUCIBLE_POINTER_PAIR_FLAGS}
   -fsanitize=undefined,bounds-strict
   -fno-sanitize-recover=all
   -fno-omit-frame-pointer

@@ -929,13 +929,29 @@ def environment_unit_cases(expect: testing.Expect) -> None:
         cost_meter.TEST_JOBSERVER_ENV: "-j4 --jobserver-auth=fifo:/tmp/earlier.fifo",
     }
     fixed = dict(test_launcher.canonical_environment(host))
+    armed = test_launcher.ASAN_FIXED_OPTIONS
     expect(
         "the launcher keeps HOME, the sanitizer options and the variables of its prefixes",
         fixed["HOME"] == "/home/planted"
-        and fixed["ASAN_OPTIONS"] == "detect_leaks=0"
+        and fixed["ASAN_OPTIONS"] == f"detect_leaks=0:{armed}"
         and fixed["CRUCIBLE_PLANTED"] == "kept"
         and fixed["ASSAY_TEST_CXX"] == "/opt/g++"
         and fixed["SESSION_ORACLE_CACHE"] == "/cache",
+    )
+    disarmed = dict(test_launcher.canonical_environment({**host, "ASAN_OPTIONS": "detect_invalid_pointer_pairs=0"}))
+    expect(
+        "the launcher arms the pointer pair checks of AddressSanitizer with no option in its environment, and after "
+        "an option of its environment that turns them off, because the runtime takes the last value of an option",
+        armed == "detect_invalid_pointer_pairs=2"
+        and dict(test_launcher.canonical_environment({}))["ASAN_OPTIONS"] == armed
+        and dict(test_launcher.canonical_environment({"ASAN_OPTIONS": ""}))["ASAN_OPTIONS"] == armed
+        and disarmed["ASAN_OPTIONS"] == f"detect_invalid_pointer_pairs=0:{armed}",
+    )
+    expect(
+        "the clean environment of a clean environment is the same environment, so a launcher in a test changes no "
+        "option of the first one",
+        test_launcher.canonical_environment(fixed) == test_launcher.canonical_environment(host)
+        and test_launcher.asan_options(armed) == armed,
     )
     expect(
         "the launcher drops each other variable, the name of the test that it sets itself, and the two jobserver "

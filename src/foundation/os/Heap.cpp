@@ -134,7 +134,14 @@ void heap_unpoison_(void const* first, std::size_t bytes) noexcept { ::foundatio
 // so an option of the environment wins.  An environment that sets
 // allocator_may_return_null=0 thus brings back the end of the process in the
 // allocator of the sanitizer, and a door that can fail then gives no error in
-// that process.  The hook of ThreadSanitizer keeps
+// that process.  The hook of AddressSanitizer also arms the pointer pair
+// checks, which each unit of such a build compiles in (CMakeLists.txt, the
+// pointer pair checks): with detect_invalid_pointer_pairs=2, an order compare
+// or a subtraction of two addresses in two objects ends the process with a
+// report, also in a run with no option in the environment.  A program that
+// does not link this file has no hook, and the test launcher gives each test
+// the option at the end of ASAN_OPTIONS (utils/assay/loop/teststep.py, the
+// environment).  The hook of ThreadSanitizer keeps
 // halt_on_error, so the first race ends each process of the tree, as the
 // environment of the tests asks.  A library that the process loads after the
 // start of the runtime gives no option.  The runtime declares each hook as a
@@ -145,7 +152,7 @@ extern "C" {
 [[gnu::visibility("default")]] char const* __asan_default_options() noexcept;
 }
 
-char const* __asan_default_options() noexcept { return "allocator_may_return_null=1"; }
+char const* __asan_default_options() noexcept { return "allocator_may_return_null=1:detect_invalid_pointer_pairs=2"; }
 #endif
 
 #if defined(__SANITIZE_THREAD__)
