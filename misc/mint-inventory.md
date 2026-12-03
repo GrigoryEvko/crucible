@@ -413,6 +413,7 @@ that the axis does not apply to the row.
 | `mint_foreground_context` | `include/foundation/effects/Ctx.h` | Y | Y | Y | · | token | · | HS14: 4 |
 | `mint_from_ctx` | `include/foundation/effects/Capability.h` | Y | Y | Y | Y | ctx | Y | HS14: 6 |
 | `mint_from_image` | `include/foundation/effects/ImageRead.h` | Y | Y | Y | Y | ctx | Y | HS14: 6 |
+| `mint_held_context` | `include/foundation/effects/Ctx.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_kernel_context` | `include/foundation/effects/Ctx.h` | Y | - | Y | Y | token | · | HS14: 3 |
 
 ## include/foundation/heap/
@@ -447,4 +448,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 83 | 47 | 28 | 8 | 0 | 6 |
-| substrate (`include/foundation/`, `include/fixy/`) | 205 | 71 | 130 | 4 | 0 | 1 |
+| substrate (`include/foundation/`, `include/fixy/`) | 206 | 72 | 130 | 4 | 0 | 1 |

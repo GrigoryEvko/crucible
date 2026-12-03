@@ -36,7 +36,6 @@ test/fixy/neg/neg_scoped_view_escapes_through_private_member.cpp | erased-brand 
 test/fixy/neg/neg_sess_mint_unselected_arm_sends_unheld_permission.cpp | erased-brand | 1 | foundation::permissions::Permission | -
 test/fixy/neg/neg_sess_send_unheld_permission.cpp | erased-brand | 2 | foundation::permissions::Permission | -
 test/fixy/neg/neg_shared_read_element_gives_a_ref.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
-test/fixy/neg/neg_spin_lock_without_permission.cpp | erased-brand | 1 | fixy::spin::SpinGuard | -
 test/fixy/neg/neg_spsc_end_pair_held_body_keeps_an_end.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
 test/fixy/neg/neg_spsc_end_pair_kept_past_its_frame.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
 test/fixy/neg/neg_spsc_ends_body_keeps_its_end.cpp | erased-brand | 1 | foundation::core::Ref | a negative-compile fixture of the store check keeps an erased Ref of a lent object in a capture, and the door refuses the body
@@ -79,7 +78,6 @@ test/fixy/row_hash_census.h | erased-brand | 1 | fixy::OwnedRegion | -
 test/fixy/row_hash_census.h | erased-brand | 1 | fixy::ScopedView | -
 test/fixy/row_hash_census.h | erased-brand | 1 | fixy::SharedRead | -
 test/fixy/row_hash_census.h | erased-brand | 1 | fixy::SharedRegion | -
-test/fixy/row_hash_census.h | erased-brand | 1 | fixy::spin::SpinGuard | -
 test/fixy/row_hash_census.h | erased-brand | 1 | foundation::permissions::LentPermission | -
 test/fixy/row_hash_census.h | erased-brand | 1 | foundation::permissions::Permission | -
 test/fixy/row_hash_census.h | erased-brand | 1 | foundation::permissions::ReadLoan | -

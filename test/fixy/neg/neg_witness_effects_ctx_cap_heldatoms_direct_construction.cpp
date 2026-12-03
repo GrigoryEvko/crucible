@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// fixy::spin::LockedGuard<int, fixy::spin::UnwitnessedBlockingLock> in utils/rule-table.txt.  Edit the row, not this file.
+// foundation::effects::ctx_cap::HeldAtoms<foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc>> in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// fixy::spin::LockedGuard<int, fixy::spin::UnwitnessedBlockingLock> attests to a fact that it cannot see.  The expression below is
+// foundation::effects::ctx_cap::HeldAtoms<foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc>> attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "is private within this context".
 //
@@ -10,7 +10,7 @@
 // parentheses.  The source spells it with braces, so the text of the fixture
 // cannot match it.
 
-#include <fixy/os/SpinLock.h>
+#include <foundation/effects/Ctx.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::spin::LockedGuard<int, fixy::spin::UnwitnessedBlockingLock>{forge::lvalue<fixy::spin::LockedGuardKey>(), forge::lvalue<fixy::spin::UnwitnessedBlockingLock>(), forge::lvalue<int>()};
+    [[maybe_unused]] auto forged = foundation::effects::ctx_cap::HeldAtoms<foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc>>{forge::lvalue<foundation::effects::Bg const>()};
     return 0;
 }

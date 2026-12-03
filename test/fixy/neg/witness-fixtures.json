@@ -1162,6 +1162,16 @@
       "constructor": "(?<!~)\\bFg\\("
     },
     {
+      "name": "neg_witness_effects_ctx_cap_held_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bHeld\\("
+    },
+    {
+      "name": "neg_witness_effects_ctx_cap_heldatoms_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bHeldAtoms\\("
+    },
+    {
       "name": "neg_witness_effects_ctx_cap_kernelsource_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bKernelSource\\("
@@ -1832,14 +1842,9 @@
       "constructor": "(?<!~)\\bShardPlace\\("
     },
     {
-      "name": "neg_witness_spin_lockedguard_direct_construction",
+      "name": "neg_witness_spin_lockhold_direct_construction",
       "reason": "is private within this context",
-      "constructor": "(?<!~)\\bLockedGuard\\("
-    },
-    {
-      "name": "neg_witness_spin_lockedguardkey_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bLockedGuardKey\\("
+      "constructor": "(?<!~)\\bLockHold\\("
     },
     {
       "name": "neg_witness_tagged_direct_construction",
@@ -2010,6 +2015,14 @@
       "header": "foundation/effects/Ctx.h"
     },
     {
+      "type": "foundation::effects::ctx_cap::Held<foundation::effects::Bg, foundation::GateLevel{1}>",
+      "header": "foundation/effects/Ctx.h"
+    },
+    {
+      "type": "foundation::effects::ctx_cap::HeldAtoms<foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc>>",
+      "header": "foundation/effects/Ctx.h"
+    },
+    {
       "type": "foundation::effects::KernelCall<forge::brand, foundation::core::kFpModeIeee>",
       "header": "foundation/effects/Ctx.h"
     },
@@ -2026,11 +2039,7 @@
       "header": "fixy/os/SpinBudget.h"
     },
     {
-      "type": "fixy::spin::LockedGuardKey",
-      "header": "fixy/os/SpinLock.h"
-    },
-    {
-      "type": "fixy::spin::LockedGuard<int, fixy::spin::UnwitnessedBlockingLock>",
+      "type": "fixy::spin::LockHold<fixy::spin::UnwitnessedBlockingLock>",
       "header": "fixy/os/SpinLock.h"
     },
     {
