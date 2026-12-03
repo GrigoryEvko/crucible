@@ -76,6 +76,7 @@
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
+#include <foundation/core/Id.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
@@ -143,6 +144,25 @@ template <TestContext Ctx, typename First, typename... Rest>
 pass(Ctx const& /*test*/, ::foundation::core::Fmt<std::type_identity_t<First>, std::type_identity_t<Rest>...> text,
      First first, Rest... rest) noexcept {
     ::foundation::core::report(::foundation::core::Sink::Out, text, first, rest...);
+}
+
+// The tag of the value of an output digest.
+struct OutputDigestTag final {};
+
+// The value of an output digest: a hash of the bits of an output of a test,
+// such as the fold of test/foundation/golden_digest.h.
+using OutputDigest = ::foundation::core::Id<OutputDigestTag, std::uint64_t>;
+
+// Writes the digest of one output of a test to standard output, as the line
+// "crucible-digest VALUE NAME".  NAME is the rest of the line, and holds no
+// line break.  The runner of repetitions
+// (utils/assay/loop/evidence/repetition.py) compares the lines of two runs at
+// one key, and each run has other bases of its maps.  The nightly entry
+// compares the lines of the builds of two x86 levels.  The thread counts of
+// one run give one NAME, so they must give one value.
+template <TestContext Ctx>
+void output_digest(Ctx const& test, ::foundation::core::TextView name, OutputDigest digest) noexcept {
+    pass(test, "crucible-digest {} {}\n", digest.raw(), name);
 }
 
 // The failure arm of CRUCIBLE_TEST_ASSERT: writes "assert: CONDITION" and the

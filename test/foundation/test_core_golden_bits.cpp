@@ -477,9 +477,11 @@ void test_golden_bits() {
     CRUCIBLE_TEST_ASSERT(kTest, digest_left_folds(float_view) != digest_tree_sums(float_view));
 
     // Each form prints its digest when it differs, so one run gives each
-    // digest that differs.
+    // digest that differs.  Each form also prints its digest line, which the
+    // runner of repetitions compares across runs and x86 levels.
     std::size_t differences = 0;
     auto const compare = [&](TextView form, std::uint64_t digest, std::uint64_t golden) noexcept {
+        ::fixy::check::output_digest(kTest, form, ::fixy::check::OutputDigest{digest});
         if (!is_golden(kTest, form, digest, golden)) ++differences;
     };
     View<double const> const double_view{doubles.view()};

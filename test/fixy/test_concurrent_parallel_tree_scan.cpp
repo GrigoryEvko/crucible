@@ -6,6 +6,7 @@
 #include <fixy/concurrent/ParallelTree.h>
 #include <foundation/core/Scan.h>
 
+#include "../foundation/golden_digest.h"
 #include "../foundation/nan_outputs.h"
 #include "../foundation/shared_run_owner.h"
 #include <fixy/Ctx.h>
@@ -51,10 +52,14 @@ void scan_both(tree::BgCtx const& ctx, ::foundation::core::ScanKind kind, View<f
 }
 
 // The parallel sum scans give the bits of the scans of one thread for each
-// count.
+// count.  The digest of the parallel scans goes out under name, which each
+// shard count of one list of counts shares, so the runner of repetitions
+// finds two shard counts that give two digests.
 template <spawn::BodyCoupling Coupling, std::size_t Shards, std::size_t Counts>
-void check_scans(View<float const> all, ::fixy::FixedArray<std::size_t, Counts> const& counts) noexcept {
+void check_scans(View<float const> all, ::fixy::FixedArray<std::size_t, Counts> const& counts,
+                 ::fixy::TextView name) noexcept {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
+    std::uint64_t digest = ::crucible::test::golden::kFnvOffset;
     for (std::size_t const count : counts) {
         View<float const> const part = all.window(0, count).expect("the part fits the run");
         HeapArray<float> parallel_scan = ::foundation::core::mint_heap_array(tree::test_alloc(), count, 0.0f);
@@ -62,21 +67,26 @@ void check_scans(View<float const> all, ::fixy::FixedArray<std::size_t, Counts> 
         scan_both<Coupling, Shards>(ctx, ::foundation::core::ScanKind::Inclusive, part, parallel_scan, single_scan);
         CRUCIBLE_TEST_ASSERT(
             kTest, tree::same_runs(View<float const>{parallel_scan.view()}, View<float const>{single_scan.view()}));
+        digest = ::crucible::test::golden::fold_outputs(digest, View<float const>{parallel_scan.view()});
         scan_both<Coupling, Shards>(ctx, ::foundation::core::ScanKind::Exclusive, part, parallel_scan, single_scan);
         CRUCIBLE_TEST_ASSERT(
             kTest, tree::same_runs(View<float const>{parallel_scan.view()}, View<float const>{single_scan.view()}));
+        digest = ::crucible::test::golden::fold_outputs(digest, View<float const>{parallel_scan.view()});
     }
+    ::fixy::check::output_digest(kTest, name, ::fixy::check::OutputDigest{digest});
 }
 
 void test_scans_on_each_thread_count() {
     HeapArray<float> const run = tree::draw_floats(tree::kLongest, 0x9A4A0005u);
     View<float const> const all{run.view()};
-    check_scans<spawn::BodyCoupling::WaitOnEachOther, 1>(all, tree::kCounts);
-    check_scans<spawn::BodyCoupling::WaitOnEachOther, 2>(all, tree::kCounts);
-    check_scans<spawn::BodyCoupling::WaitOnEachOther, 4>(all, tree::kCounts);
-    check_scans<spawn::BodyCoupling::WaitOnEachOther, 8>(all, tree::kCounts);
-    check_scans<spawn::BodyCoupling::WaitOnEachOther, 16>(all, tree::kWideCounts);
-    check_scans<spawn::BodyCoupling::Independent, 8>(all, tree::kCounts);
+    ::fixy::TextView const scans{"parallel sum scans of the counts kCounts"};
+    check_scans<spawn::BodyCoupling::WaitOnEachOther, 1>(all, tree::kCounts, scans);
+    check_scans<spawn::BodyCoupling::WaitOnEachOther, 2>(all, tree::kCounts, scans);
+    check_scans<spawn::BodyCoupling::WaitOnEachOther, 4>(all, tree::kCounts, scans);
+    check_scans<spawn::BodyCoupling::WaitOnEachOther, 8>(all, tree::kCounts, scans);
+    check_scans<spawn::BodyCoupling::WaitOnEachOther, 16>(
+        all, tree::kWideCounts, ::fixy::TextView{"parallel sum scans of the counts kWideCounts"});
+    check_scans<spawn::BodyCoupling::Independent, 8>(all, tree::kCounts, scans);
 }
 
 // Each output of the parallel scan and of the scan of one thread has the
