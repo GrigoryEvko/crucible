@@ -8,7 +8,9 @@
 // calloc, aligned_alloc and free (rule R5, the doors of the rule
 // artifact-symbols).
 // The allocator of the C library owns the state of the
-// heap, so the door issues no raw system call.
+// heap, so the door issues no raw system call.  In a build with a sanitizer,
+// the file also holds the hook of the default options of the sanitizer, so
+// its allocator gives a null pointer as the allocator of the C library does.
 
 #include <foundation/core/Heap.h>
 
@@ -96,3 +98,37 @@ void heap_unpoison_(void const* first, std::size_t bytes) noexcept { ::foundatio
 #endif
 
 }  // namespace foundation::core::detail
+
+// The default options of the sanitizer of the build.  The allocator of
+// AddressSanitizer and of ThreadSanitizer ends the process at a request that
+// it cannot give, unless allocator_may_return_null is set.  With the option,
+// malloc, calloc and aligned_alloc give a null pointer, as the allocator of
+// the C library does.  So the plain door ends the process through its own
+// fatal exit with its text, and a door that can fail gives its error, in each
+// build.  operator new of the C++ library still ends the process at such a
+// request in AddressSanitizer.  The runtime reads the hook by its C name at
+// its start, before main, and the options of the environment come after it,
+// so an option of the environment wins.  An environment that sets
+// allocator_may_return_null=0 thus brings back the end of the process in the
+// allocator of the sanitizer, and a door that can fail then gives no error in
+// that process.  The hook of ThreadSanitizer keeps
+// halt_on_error, so the first race ends each process of the tree, as the
+// environment of the tests asks.  A library that the process loads after the
+// start of the runtime gives no option.  The runtime declares each hook as a
+// weak function, and this file declares it again with default visibility, so
+// the executable exports it, and the runtime calls it.
+#if defined(__SANITIZE_ADDRESS__)
+extern "C" {
+[[gnu::visibility("default")]] char const* __asan_default_options() noexcept;
+}
+
+char const* __asan_default_options() noexcept { return "allocator_may_return_null=1"; }
+#endif
+
+#if defined(__SANITIZE_THREAD__)
+extern "C" {
+[[gnu::visibility("default")]] char const* __tsan_default_options() noexcept;
+}
+
+char const* __tsan_default_options() noexcept { return "allocator_may_return_null=1:halt_on_error=1"; }
+#endif
