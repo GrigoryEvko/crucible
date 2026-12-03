@@ -169,7 +169,8 @@ public:
     // N copies of fill in new storage at the alignment Align, with the key
     // that only HeapArrayDoor builds.  Only the mint holds the key.
     // Complexity: one allocation and N copies.
-    FixedHeapArray(detail::HeapArrayKey const& key, T const& fill) noexcept : storage_{key, N, fill} {}
+    FixedHeapArray(detail::HeapArrayKey const& key, T const& fill) noexcept
+        : storage_{key, detail::fresh_heap_elements_<T, Align>(N), fill} {}
 
     // The array promises its N elements to its end, so the storage keeps its
     // address until each element ended (the end of the array).

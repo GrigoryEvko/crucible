@@ -1444,6 +1444,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::WriteLease,
      "the write-only lease of the fresh elements of one mint: it lives in the frame of the mint, and it is never a "
      "value in a kernel signature"},
+    {^^::foundation::core::FreshHeapElements,
+     "the fresh storage of one mint of a HeapArray: it lives in the frame of the mint, and it is never a value in a "
+     "kernel signature"},
     {^^::foundation::core::MaskedArray,
      "an array of a power-of-two count of elements on the heap: it holds storage and makes no claim about what the "
      "elements hold"},

@@ -1,10 +1,12 @@
-// Tests of foundation/core/Array.h: HeapArray and its five mints.
+// Tests of foundation/core/Array.h: HeapArray, its five mints, and the try
+// forms of the four mints that take a count.
 
 #include <foundation/core/Array.h>
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
@@ -13,6 +15,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 
+#include "limited_child.h"
 #include "philox_stream.h"
 
 #include <cstddef>
@@ -22,12 +25,17 @@
 
 namespace {
 
+using ::foundation::core::ElementCount;
 using ::foundation::core::HeapArray;
 using ::foundation::core::mint_heap_array;
 using ::foundation::core::mint_heap_array_copy;
 using ::foundation::core::mint_heap_array_with;
 using ::foundation::core::mint_heap_array_written;
 using ::foundation::core::mint_heap_array_zeroed;
+using ::foundation::core::try_mint_heap_array;
+using ::foundation::core::try_mint_heap_array_with;
+using ::foundation::core::try_mint_heap_array_written;
+using ::foundation::core::try_mint_heap_array_zeroed;
 using ::foundation::core::WriteLease;
 
 // The allocation tag passes the gate of the mint, and a different tag does
@@ -283,6 +291,102 @@ void test_too_long_aborts(::fixy::TestRunnerCtx const& test) {
         ::foundation::core::TextView{
             "foundation: fatal: a HeapArray of 4611686018427387903 elements of 8 bytes is longer than the "
             "largest View"});
+}
+
+// The try forms of the four mints that take a count give the array of the
+// plain mint for a small count, and the empty array for a count of zero.
+void test_try_forms_give_arrays() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    HeapArray<std::uint32_t> const filled =
+        try_mint_heap_array(alloc, ElementCount{4}, std::uint32_t{7}).expect("four elements fit");
+    CRUCIBLE_FATAL_INVARIANT(filled.size() == 4);
+    for (std::uint32_t const element : filled) {
+        CRUCIBLE_FATAL_INVARIANT(element == 7);
+    }
+    CRUCIBLE_FATAL_INVARIANT(try_mint_heap_array(alloc, ElementCount{0}, std::uint32_t{7}).expect("no element").size()
+                             == 0);
+
+    HeapArray<std::uint32_t> const built =
+        try_mint_heap_array_with<std::uint32_t>(alloc, ElementCount{3}, [](std::size_t position) noexcept {
+            return static_cast<std::uint32_t>(position * 10);
+        }).expect("three elements fit");
+    CRUCIBLE_FATAL_INVARIANT(built.size() == 3);
+    CRUCIBLE_FATAL_INVARIANT(*built.get(2).expect("the position is below the count") == 20);
+
+    HeapArray<std::uint64_t, 64> const zeros =
+        try_mint_heap_array_zeroed<std::uint64_t, 64>(alloc, ElementCount{5}).expect("five elements fit");
+    CRUCIBLE_FATAL_INVARIANT(zeros.size() == 5);
+    for (std::uint64_t const element : zeros) {
+        CRUCIBLE_FATAL_INVARIANT(element == 0);
+    }
+
+    auto const put_two = [](WriteLease<std::uint32_t>& lease) noexcept {
+        lease.put(5);
+        lease.put(6);
+    };
+    HeapArray<std::uint32_t> const written =
+        try_mint_heap_array_written<std::uint32_t>(alloc, ElementCount{2}, put_two).expect("two elements fit");
+    CRUCIBLE_FATAL_INVARIANT(written.size() == 2);
+    CRUCIBLE_FATAL_INVARIANT(*written.get(1).expect("the position is below the count") == 6);
+}
+
+// The error of a try form, or window_full for a form that gave the array: no
+// door gives window_full before the allocator of the base, so no case below
+// expects it.
+template <class Taken>
+[[nodiscard]] ::foundation::alloc::AllocError alloc_error_of(Taken const& taken) noexcept {
+    return taken.err().value_or(::foundation::alloc::AllocError::window_full);
+}
+
+// Each try form refuses a count from outside the program with an error, in a
+// child under an address-space limit (limited_child.h).  A count of two times
+// the margin of the limit gives out_of_memory.  A count whose bytes pass
+// kMaxBlockBytes gives layout_too_large, and so does a count past the largest
+// View, which the plain mint ends the process for.  An init and a writer do
+// not run after a refusal.
+void test_try_forms_refuse_counts(::fixy::TestRunnerCtx const& test) {
+    using ::foundation::alloc::AllocError;
+    ElementCount const past_limit{2 * ::crucible::test::kChildMargin / sizeof(std::uint64_t)};
+    ElementCount const too_large{::foundation::alloc::kMaxBlockBytes / sizeof(std::uint64_t) + 1};
+    ElementCount const past_view{~std::size_t{0} / 4};
+    ::crucible::test::require_clean_exit(
+        test, ::crucible::test::run_under_limit(test, [&test, past_limit, too_large, past_view] noexcept {
+            ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+            bool is_called = false;
+            auto const init = [&is_called](std::size_t /*position*/) noexcept {
+                is_called = true;
+                return std::uint64_t{0};
+            };
+            auto const writer = [&is_called](WriteLease<std::uint64_t>& /*lease*/) noexcept { is_called = true; };
+            ::foundation::core::FixedArray<ElementCount, 3> const counts{past_limit, too_large, past_view};
+            for (ElementCount const count : counts) {
+                AllocError const expected =
+                    count == past_limit ? AllocError::out_of_memory : AllocError::layout_too_large;
+                AllocError const filled = alloc_error_of(try_mint_heap_array(alloc, count, std::uint64_t{0}));
+                AllocError const built = alloc_error_of(try_mint_heap_array_with<std::uint64_t>(alloc, count, init));
+                AllocError const zeroed = alloc_error_of(try_mint_heap_array_zeroed<std::uint64_t>(alloc, count));
+                AllocError const written =
+                    alloc_error_of(try_mint_heap_array_written<std::uint64_t>(alloc, count, writer));
+                CRUCIBLE_TEST_ASSERT(test, filled == expected && built == expected);
+                CRUCIBLE_TEST_ASSERT(test, zeroed == expected && written == expected);
+            }
+            CRUCIBLE_TEST_ASSERT(test, !is_called);
+        }));
+}
+
+// The end of fresh storage that no array took (FreshHeapElements of Array.h).
+// A token that a path drops gives its storage back one time, and so do a
+// token that a move empties and the token that took its storage.  The cases
+// run in the test process, so the leak check of AddressSanitizer at the end
+// of the test reads a leak of a token that gives nothing back, and the
+// sanitizer ends the test at a second release.  A test reaches the token only
+// through the door of namespace detail that the mints call.
+void test_fresh_storage_ends_once() {
+    { [[maybe_unused]] auto const dropped = ::foundation::core::detail::fresh_heap_elements_<std::uint64_t, 8>(16); }
+    {
+        auto moved_from = ::foundation::core::detail::fresh_heap_elements_<std::uint64_t, 8>(16);
+        [[maybe_unused]] auto const taker = std::move(moved_from);
+    }
 }
 
 // The property: an array of a random count and a random fill holds the fill
@@ -742,6 +846,9 @@ int main() {
     test_equality();
     test_order();
     test_too_long_aborts(test);
+    test_try_forms_give_arrays();
+    test_try_forms_refuse_counts(test);
+    test_fresh_storage_ends_once();
     test_agrees_with_plain_model();
     test_with_builds_in_place();
     test_copy_of_view();

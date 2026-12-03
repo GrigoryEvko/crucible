@@ -7469,7 +7469,7 @@ foreach(loan_key_fixture of_unkeyed in_a_class_of_no_key)
 endforeach()
 foundation_neg_compile_test(neg_core_heap_array_mint_forged_body
   "no matching function for call to .foundation::core::HeapArray<int>::HeapArray\\(<brace-enclosed initializer list>\\)."
-  "HeapArray\\(const foundation::core::detail::HeapArrayKey&, std::size_t, const T&\\) requires  is_nothrow_copy_constructible_v<T>")
+  "HeapArray\\(const foundation::core::detail::HeapArrayKey&, foundation::core::FreshHeapElements<T, Align>, const T&\\) requires  is_nothrow_copy_constructible_v<T>")
 # Each of the four other mints of a HeapArray takes the allocation capability
 # first.  mint_heap_array_with takes an init whose result is exactly the
 # element, mint_heap_array_copy an element that copies, mint_heap_array_zeroed

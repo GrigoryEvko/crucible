@@ -934,3 +934,21 @@ struct OutsideFrameOwner {
 static_assert(!::foundation::core::MovedFrameOwner<OutsideFrameOwner>);
 
 }  // namespace array_frame_owner_checks
+
+// The fresh storage of a HeapArray goes to one array: it moves and does not
+// copy or assign, and its end gives back storage that no array took.  No
+// public member gives its address, and no number or pointer builds one.
+namespace fresh_heap_elements_checks {
+
+using Fresh = ::foundation::core::FreshHeapElements<int, 4>;
+
+template <class Token>
+concept GivesStorage = requires(Token& token) { token.take_storage(); };
+
+static_assert(std::is_nothrow_move_constructible_v<Fresh> && !std::is_copy_constructible_v<Fresh>);
+static_assert(!std::is_copy_assignable_v<Fresh> && !std::is_move_assignable_v<Fresh>);
+static_assert(!std::is_trivially_destructible_v<Fresh> && std::is_nothrow_destructible_v<Fresh>);
+static_assert(!GivesStorage<Fresh>);
+static_assert(!std::is_constructible_v<Fresh, int*, std::size_t> && !std::is_default_constructible_v<Fresh>);
+
+}  // namespace fresh_heap_elements_checks

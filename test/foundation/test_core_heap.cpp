@@ -5,7 +5,9 @@
 // that is not a power of two.  The run-time doors of Layout refuse such a
 // request with an error, and the process goes on.  The owners of the base,
 // such as Box, give the door only layouts of their types.  test_core_box
-// tests the storage that the door gives, through Box.
+// tests the storage that the door gives, through Box.  Each request that the
+// allocator refuses runs in a child under an address-space limit
+// (limited_child.h).
 
 #include <foundation/core/Heap.h>
 
@@ -15,19 +17,21 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/Process.h>
 #include <foundation/alloc/Layout.h>
-#include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/os/Abort.h>
+
+#include "limited_child.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <utility>
 
 namespace {
 
 namespace alloc = ::foundation::alloc;
 namespace fp = ::fixy::process;
 
+using ::crucible::test::kChildMargin;
+using ::crucible::test::require_death;
+using ::crucible::test::run_under_limit;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::expect_dies;
 using ::foundation::core::ByteCount;
@@ -80,36 +84,6 @@ void test_zeroed_door_refuses_a_large_alignment(TestRunnerCtx const& test) {
         },
         ::foundation::core::TextView{
             "foundation: fatal: the zeroed allocation door got a request of 64 bytes at the alignment 64"});
-}
-
-// The margin of the address-space limit of a child of a large request.
-constexpr std::size_t kChildMargin = std::size_t{1} << 30;
-
-// Runs body in a child under an address-space limit of its size and
-// kChildMargin bytes more (the address-space limit of fixy/os/Process.h),
-// and gives the report of the child.  So a large request of body fails with
-// no touch of the memory of the host.  A child whose limit fails ends by
-// SIGABRT with the text of the assert.
-template <class Body>
-[[nodiscard]] fp::ChildReport run_under_limit(TestRunnerCtx const& test, Body body) {
-    fp::Child child =
-        fp::spawn_child(test, [&test, &body](fp::ForkedChild const& forked) noexcept {
-            CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, ByteCount{kChildMargin}).is_ok());
-            body();
-        }).expect("the test starts a child");
-    return fp::wait(std::move(child)).expect("the test waits for its child");
-}
-
-// Ends the test when the child of the report did not end by SIGABRT with
-// expected in its standard error.  The output of the child goes to the
-// standard error of the test first.
-void require_death(TestRunnerCtx const& test, fp::ChildReport const& report, TextView expected) {
-    bool const is_abort = report.is_signaled_by(::foundation::os::kAbortSignal);
-    bool const has_text = ::foundation::core::find(report.output(), expected).is_some();
-    if (!is_abort || !has_text) {
-        ::foundation::core::report(::foundation::core::Sink::Err, "the child wrote:\n{}\n", report.output());
-    }
-    CRUCIBLE_TEST_ASSERT(test, is_abort && has_text);
 }
 
 // The allocator refuses a request that no address space holds, and the door

@@ -1,9 +1,10 @@
 // A file outside Array.h writes an explicit specialization of
 // mint_heap_array.  The rules of the base refuse such a specialization, and
 // this probe writes it in an opt-out region.  HeapArray has no constructor
-// from a pointer and grants mint_heap_array no friend, so the body of the
-// specialization cannot build an owner of storage that the allocation door
-// did not give, which the destructor would free.
+// from a pointer: its keyed constructors take the fresh storage of the
+// allocation door (FreshHeapElements).  It grants mint_heap_array no friend, so
+// the body of the specialization cannot build an owner of storage that the
+// allocation door did not give, which the destructor would free.
 
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
