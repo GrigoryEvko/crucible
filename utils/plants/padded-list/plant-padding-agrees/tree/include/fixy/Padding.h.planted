@@ -1,0 +1,165 @@
+// The table of the padding bits: a list of two elements of each class.  The
+// rule padded-list reads each list at the threshold 1, so each element type
+// with a padding bit gives a line with the padding bits of one element, as
+// the plugin counts them.  The unit src/table.cpp states the answer of the
+// base for each type.
+#pragma once
+
+#include <fixy/Core.h>
+#include <foundation/core/Protocol.h>
+
+#include <cstdint>
+
+namespace plant {
+
+struct Tag final {};
+
+enum class Phase : std::uint8_t { idle, busy };
+enum class Switch : bool { off, on };
+enum Loose { loose_first = 1, loose_second = 2 };
+
+// Classes with no padding bit.
+struct Exact { std::uint32_t first; std::uint32_t second; };
+struct NamedPad { std::int32_t value; bool is_set; std::uint8_t pad_low; std::uint16_t pad_high; };
+struct Empty {};
+struct OtherEmpty {};
+struct EmptyBase : Empty { std::int32_t value; };
+struct TwoEmptyBases : Empty, OtherEmpty { std::int32_t value; };
+struct WideInteger { __int128 value; };
+struct OneBool { bool value; };
+struct OneLoose { Loose value; };
+struct OneSwitch { Switch value; };
+
+// Classes with padding bits: a bool beside an int, a tail pad, an empty
+// member, an array of a padded class, an alignment, and a float that holds
+// fewer bits than its size.
+struct BoolInt { bool is_set; std::int32_t value; };
+struct IntBool { std::int32_t value; bool is_set; };
+struct WideNarrow { std::uint64_t wide; std::uint8_t narrow; };
+struct EmptyMember { Empty empty; std::int32_t value; };
+struct EmptyTwice : Empty { Empty again; std::int32_t value; };
+struct HoldsPadded { IntBool items[2]; };
+struct NestsPadded { IntBool inner; std::int32_t tail; };
+// A class with private members is no POD, so a class that derives from it can
+// put a member in its tail padding.
+class NotPod {
+    std::int32_t value_ = 0;
+    char flag_ = 0;
+};
+struct PartialTail : NotPod { char rest; };
+struct alignas(16) Aligned { std::int32_t value; };
+struct LongDouble { long double value; };
+struct ComplexLongDouble { _Complex long double value; };
+struct HoldsComplexLongDouble { std::uint64_t head; _Complex long double value; };
+struct Null { decltype(nullptr) value; };
+struct HoldsNull { std::uint64_t head; decltype(nullptr) value; };
+
+// Bit-fields: the plugin counts the bits of each named bit-field.
+struct NarrowBits { std::uint32_t bits : 3; };
+struct FullBits { std::uint32_t low : 16; std::uint32_t high : 16; };
+struct UnnamedBits { std::uint32_t low : 8; std::uint32_t : 8; std::uint32_t high : 16; };
+struct OneBitFlag { bool is_set : 1; };
+struct BitsThenInt { std::uint8_t low : 4; std::int32_t value; };
+struct OnlyUnnamedBits { std::uint32_t : 8; };
+
+// Types with no padding bit that the base reads as padded (a safe refusal).
+struct Half { _Float16 value; };
+struct Brain { __bf16 value; };
+struct Quad { _Float128 value; };
+struct ComplexDouble { _Complex double value; };
+struct FillsTail : NotPod { char first; char second; char third; };
+struct SharesTail { [[no_unique_address]] NotPod head; char first; char second; char third; };
+struct SharesEmpty { [[no_unique_address]] Empty empty; std::int32_t value; };
+class WithTable {
+public:
+    virtual ~WithTable() = default;
+
+private:
+    std::uint64_t value_ = 0;
+};
+
+// Unions.  The plugin counts the bits that no member holds.  The base asks
+// that each value has one representation, so a member shorter than the union
+// makes padding for the base.
+union Short { std::uint64_t wide; std::uint8_t narrow; };
+union Crossed { IntBool pair; BoolInt other; };
+union BothPadded { IntBool pair; IntBool other; };
+
+// Classes of the base.
+using IdWord = ::fixy::Id<Tag, std::uint32_t>;
+using OptionInt = ::fixy::Option<std::int32_t>;
+using OptionWide = ::fixy::Option<std::uint64_t>;
+using OptionId = ::fixy::Option<IdWord>;
+using OptionBool = ::fixy::Option<bool>;
+using ResultInt = ::fixy::Result<std::int32_t, Phase>;
+using SumIntLong = ::fixy::OneOf<std::int32_t, std::int64_t>;
+using RecordIntChar = ::fixy::Record<std::int32_t, char>;
+using RecordTwoWide = ::fixy::Record<std::uint64_t, std::uint64_t>;
+using ArrayInt = ::fixy::FixedArray<std::int32_t, 4>;
+using ArrayPadded = ::fixy::FixedArray<IntBool, 2>;
+using ListInt = ::fixy::FixedList<std::int32_t, 4>;
+using SideInt = ::fixy::Side<Tag, std::int32_t>;
+using LineInt = ::fixy::CacheLine<std::int32_t>;
+using Fault = ::foundation::core::DecodeFault;
+
+template <class T>
+using Pair = T[2];
+
+using ListOfExact = Pair<Exact>;
+using ListOfNamedPad = Pair<NamedPad>;
+using ListOfEmptyBase = Pair<EmptyBase>;
+using ListOfTwoEmptyBases = Pair<TwoEmptyBases>;
+using ListOfWideInteger = Pair<WideInteger>;
+using ListOfOneBool = Pair<OneBool>;
+using ListOfOneLoose = Pair<OneLoose>;
+using ListOfOneSwitch = Pair<OneSwitch>;
+using ListOfEmpty = Pair<Empty>;
+using ListOfBoolInt = Pair<BoolInt>;
+using ListOfIntBool = Pair<IntBool>;
+using ListOfWideNarrow = Pair<WideNarrow>;
+using ListOfEmptyMember = Pair<EmptyMember>;
+using ListOfEmptyTwice = Pair<EmptyTwice>;
+using ListOfHoldsPadded = Pair<HoldsPadded>;
+using ListOfNestsPadded = Pair<NestsPadded>;
+using ListOfNotPod = Pair<NotPod>;
+using ListOfPartialTail = Pair<PartialTail>;
+using ListOfAligned = Pair<Aligned>;
+using ListOfLongDouble = Pair<LongDouble>;
+using ListOfComplexLongDouble = Pair<ComplexLongDouble>;
+using ListOfHoldsComplexLongDouble = Pair<HoldsComplexLongDouble>;
+using ListOfNull = Pair<Null>;
+using ListOfHoldsNull = Pair<HoldsNull>;
+using ListOfNarrowBits = Pair<NarrowBits>;
+using ListOfFullBits = Pair<FullBits>;
+using ListOfUnnamedBits = Pair<UnnamedBits>;
+using ListOfOneBitFlag = Pair<OneBitFlag>;
+using ListOfBitsThenInt = Pair<BitsThenInt>;
+using ListOfOnlyUnnamedBits = Pair<OnlyUnnamedBits>;
+using ListOfHalf = Pair<Half>;
+using ListOfBrain = Pair<Brain>;
+using ListOfQuad = Pair<Quad>;
+using ListOfComplexDouble = Pair<ComplexDouble>;
+using ListOfFillsTail = Pair<FillsTail>;
+using ListOfSharesTail = Pair<SharesTail>;
+using ListOfSharesEmpty = Pair<SharesEmpty>;
+using ListOfWithTable = Pair<WithTable>;
+using ListOfShort = Pair<Short>;
+using ListOfCrossed = Pair<Crossed>;
+using ListOfBothPadded = Pair<BothPadded>;
+using ListOfIdWord = Pair<IdWord>;
+using ListOfOptionInt = Pair<OptionInt>;
+using ListOfOptionWide = Pair<OptionWide>;
+using ListOfOptionId = Pair<OptionId>;
+using ListOfOptionBool = Pair<OptionBool>;
+using ListOfResultInt = Pair<ResultInt>;
+using ListOfSumIntLong = Pair<SumIntLong>;
+using ListOfRecordIntChar = Pair<RecordIntChar>;
+using ListOfRecordTwoWide = Pair<RecordTwoWide>;
+using ListOfArrayInt = Pair<ArrayInt>;
+using ListOfArrayPadded = Pair<ArrayPadded>;
+using ListOfListInt = Pair<ListInt>;
+using ListOfSideInt = Pair<SideInt>;
+using ListOfLineInt = Pair<LineInt>;
+using ListOfFault = Pair<Fault>;
+
+}  // namespace plant

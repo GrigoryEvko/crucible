@@ -1,0 +1,67 @@
+// The two engines of the padding bits give one answer for each class of the
+// table of fixy/Padding.h: has_no_padding_bit_at of the base, which the
+// static_asserts of this unit state, and the value bits of the plugin, which
+// the lines of the rule padded-list give.  A class gives a line exactly when
+// the base reads a padding bit in it, with the two kinds of difference that
+// the comments name: a type with no padding bit that the base refuses, which
+// is safe, and a union.  A class whose two answers differ in another way adds
+// or drops a line, or fails its static_assert.  The count of each line is the
+// count of __builtin_clear_padding of GCC.
+#include <fixy/Padding.h>
+
+#include <foundation/core/Scalar.h>
+
+namespace plant {
+
+// True when the base reads each bit of a value of T as a value bit.
+template <class T>
+consteval bool has_no_padding() {
+    return ::foundation::core::detail::has_no_padding_bit_at(^^T);
+}
+
+// True when the bytes of a value of T are its whole value.
+template <class T>
+consteval bool is_plain() {
+    return ::foundation::core::detail::is_plain_at(^^T);
+}
+
+// No padding bit, and no line.
+static_assert(has_no_padding<Exact>() && has_no_padding<NamedPad>() && has_no_padding<EmptyBase>());
+static_assert(has_no_padding<TwoEmptyBases>() && has_no_padding<WideInteger>() && has_no_padding<OneBool>());
+static_assert(has_no_padding<OneLoose>() && has_no_padding<OneSwitch>() && has_no_padding<IdWord>());
+static_assert(has_no_padding<OptionId>() && has_no_padding<RecordTwoWide>() && has_no_padding<ArrayInt>());
+static_assert(has_no_padding<SideInt>() && has_no_padding<Fault>());
+
+// Padding bits, and one line each.
+static_assert(!has_no_padding<Empty>() && !has_no_padding<BoolInt>() && !has_no_padding<IntBool>());
+static_assert(!has_no_padding<WideNarrow>() && !has_no_padding<EmptyMember>() && !has_no_padding<EmptyTwice>());
+static_assert(!has_no_padding<HoldsPadded>() && !has_no_padding<NestsPadded>());
+static_assert(!has_no_padding<NotPod>() && !has_no_padding<PartialTail>() && !has_no_padding<Aligned>());
+static_assert(!has_no_padding<LongDouble>() && !has_no_padding<ComplexLongDouble>());
+static_assert(!has_no_padding<HoldsComplexLongDouble>() && !has_no_padding<Null>() && !has_no_padding<HoldsNull>());
+static_assert(!has_no_padding<OptionInt>() && !has_no_padding<ResultInt>() && !has_no_padding<RecordIntChar>());
+static_assert(!has_no_padding<ArrayPadded>() && !has_no_padding<LineInt>());
+
+// A bit-field holds fewer bits than its type, so the base gives false for each
+// class with a bit-field.  The plugin counts the bits of each named bit-field,
+// so two halves of a word give no line.
+static_assert(!has_no_padding<NarrowBits>() && !has_no_padding<UnnamedBits>() && !has_no_padding<OneBitFlag>());
+static_assert(!has_no_padding<BitsThenInt>() && !has_no_padding<OnlyUnnamedBits>() && !has_no_padding<FullBits>());
+
+// No padding bit, and no line, but the base gives false, which is safe: a
+// float other than float and double, a part in a tail pad, an empty member
+// that shares the place of a part, and a pointer to a virtual table that no
+// member shows.  Such a class is no plain class either.
+static_assert(sizeof(FillsTail) == 8 && sizeof(SharesTail) == 8);
+static_assert(!has_no_padding<Half>() && !has_no_padding<Brain>() && !has_no_padding<Quad>());
+static_assert(!has_no_padding<ComplexDouble>() && !has_no_padding<FillsTail>() && !has_no_padding<SharesTail>());
+static_assert(!has_no_padding<SharesEmpty>() && !has_no_padding<WithTable>() && !is_plain<WithTable>());
+
+// A union, and a class of the base that holds one.  The plugin counts the bits
+// that no member holds, and only BothPadded gives a line.  The base asks that
+// each value has one representation, so it gives false for each.
+static_assert(!has_no_padding<Short>() && !has_no_padding<Crossed>() && !has_no_padding<BothPadded>());
+static_assert(!has_no_padding<OptionWide>() && !has_no_padding<OptionBool>() && !has_no_padding<SumIntLong>());
+static_assert(!has_no_padding<ListInt>());
+
+}  // namespace plant

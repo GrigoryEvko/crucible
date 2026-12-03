@@ -1,0 +1,10 @@
+# The rule table of the plant plant-padding-agrees of the rule padded-list.
+# The planted header of include/fixy/ is a base file, and the unit of src/ is
+# quarantined.  The headers of the repository are outside the root of the
+# plant, so the table admits the names of the base that the planted code uses.
+layer low 0 include/fixy/
+allow low <fixy/Core.h>
+allow low <foundation/core/Protocol.h>
+allow low <cstdint>
+admit foundation::core | the classes of the base and the walks of the padding bits that the table names
+quarantine src/

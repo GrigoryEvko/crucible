@@ -362,7 +362,10 @@
 //     type are the bit ranges of its scalar members, its named bit-fields, its
 //     bases and its pointer to the virtual table.  The other bits are padding.
 //     A floating-point type holds the bits of its precision, and the 80-bit
-//     long double of x86-64 then has padding.  A union holds the union of the
+//     long double of x86-64 then has padding.  A complex type holds the value
+//     bits of its two parts, each at its place.  A std::nullptr_t holds no
+//     value bit, because its value is its type and no read takes its bytes.
+//     __builtin_clear_padding of GCC agrees.  A union holds the union of the
 //     bit ranges of its members.  When the members have more than kMostRanges
 //     ranges, the union holds the value bits of its largest member, and the
 //     rule then fails closed.  The rule reads the type of each alias,
@@ -4287,11 +4290,23 @@ void array_ranges(tree type, RangeFacts& result, PaddingFacts& facts, int depth)
     }
 }
 
+// The value ranges of the complex type TYPE: the ranges of its element type at
+// the place of the real part and at the place of the imaginary part.
+void complex_ranges(tree type, RangeFacts& result, PaddingFacts& facts, int depth) {
+    tree element = TREE_TYPE(type);
+    append_ranges(element, 0, result, facts, depth + 1);
+    if (result.is_complete) {
+        append_ranges(element, size_in_bits(element), result, facts, depth + 1);
+    }
+}
+
 // The bit ranges of an object of TYPE that hold a value, joined and sorted
 // (the rulepadded-list).  Only the value bits of a union read them.  A
-// reference holds a pointer, and a floating-point type holds the bits of its
-// precision.  A type deeper than kTypeDepth holds no value bit, and the walk
-// then fails closed.  The walk keeps the answer of each type.
+// reference holds a pointer, a floating-point type holds the bits of its
+// precision, a complex type holds the ranges of its two parts, and a
+// std::nullptr_t holds no range.  A type deeper than kTypeDepth holds no
+// value bit, and the walk then fails closed.  The walk keeps the answer of
+// each type.
 // Complexity: O(kMostRanges log kMostRanges) at most, one time for each type.
 const RangeFacts& value_ranges(tree type, PaddingFacts& facts, int depth) {
     static const RangeFacts kNoRange;
@@ -4312,7 +4327,9 @@ const RangeFacts& value_ranges(tree type, PaddingFacts& facts, int depth) {
         record_ranges(type, result, facts, depth);
     } else if (TREE_CODE(type) == REAL_TYPE) {
         result.ranges.emplace_back(0, static_cast<std::uint64_t>(TYPE_PRECISION(type)));
-    } else if (std::uint64_t bits = size_in_bits(type); bits != 0) {
+    } else if (TREE_CODE(type) == COMPLEX_TYPE) {
+        complex_ranges(type, result, facts, depth);
+    } else if (std::uint64_t bits = size_in_bits(type); bits != 0 && TREE_CODE(type) != NULLPTR_TYPE) {
         result.ranges.emplace_back(0, bits);
     }
     if (result.is_complete) {
@@ -4358,9 +4375,10 @@ std::uint64_t union_value_bits(tree type, PaddingFacts& facts, int depth) {
 // The number of the bits of an object of TYPE that hold a value (the rule
 // padded-list).  The fields of a class do not overlap in their value bits,
 // and the value bits of a class are then the sum of the value bits of its
-// fields.  An array holds the value bits of each element.  A type deeper
-// than kTypeDepth holds no value bit, and the walk then fails closed.  The
-// walk keeps the answer of each type.
+// fields.  An array holds the value bits of each element, a complex type the
+// value bits of its two parts, and a std::nullptr_t no value bit.  A type
+// deeper than kTypeDepth holds no value bit, and the walk then fails closed.
+// The walk keeps the answer of each type.
 // Complexity: linear in the fields of the type, one time for each type.
 std::uint64_t value_bits(tree type, PaddingFacts& facts, int depth) {
     type = TYPE_MAIN_VARIANT(type);
@@ -4384,7 +4402,9 @@ std::uint64_t value_bits(tree type, PaddingFacts& facts, int depth) {
         }
     } else if (TREE_CODE(type) == REAL_TYPE) {
         bits = static_cast<std::uint64_t>(TYPE_PRECISION(type));
-    } else {
+    } else if (TREE_CODE(type) == COMPLEX_TYPE) {
+        bits = saturated_product(2, value_bits(TREE_TYPE(type), facts, depth + 1));
+    } else if (TREE_CODE(type) != NULLPTR_TYPE) {
         bits = size_in_bits(type);
     }
     facts.value_bits.emplace(type, bits);

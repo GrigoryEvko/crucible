@@ -1,0 +1,51 @@
+# The two engines of the padding bits give one answer for each class of the
+# table: has_no_padding_bit_at of the base, which the static_asserts of the
+# unit state, and the value bits of the plugin.  At the threshold 1, each list
+# of two elements of a class with a padding bit gives a line with the padding
+# bits of one element, the count of __builtin_clear_padding of GCC.  A class
+# whose two answers differ adds or drops a line, or fails its static_assert.
+# The plugin of main read a std::nullptr_t as 64 value bits and a complex type
+# as its size: it gave no line of Null, HoldsNull and ComplexLongDouble, and
+# the count 64 of HoldsComplexLongDouble.  The base of main read
+# a bit-field as its declared type, and the classes NarrowBits and OneBitFlag
+# then failed their static_asserts.  The classes in a list of a class, and the
+# lists of FixedArray, give a line of their own, and each union of the base
+# file is a line of the rule proof-routes.
+
+compile table src/table.cpp sentinel=include/fixy/Padding.h padded-list-limit=1
+flag table -freflection
+exit table pass
+judge table
+finding table padded-list padded-member include/fixy/Padding.h:41:30 | plant::HoldsPadded::items: plant::IntBool \| count=2 holes=24
+finding table proof-routes union include/fixy/Padding.h:84:7 | union: Short
+finding table proof-routes union include/fixy/Padding.h:85:7 | union: Crossed
+finding table proof-routes union include/fixy/Padding.h:86:7 | union: BothPadded
+finding table padded-list padded-alias include/fixy/Padding.h:99:7 | plant::ArrayPadded: plant::IntBool \| count=2 holes=24
+finding table padded-list padded-alias include/fixy/Padding.h:116:7 | plant::ListOfEmpty: plant::Empty \| count=2 holes=8
+finding table padded-list padded-alias include/fixy/Padding.h:117:7 | plant::ListOfBoolInt: plant::BoolInt \| count=2 holes=24
+finding table padded-list padded-alias include/fixy/Padding.h:118:7 | plant::ListOfIntBool: plant::IntBool \| count=2 holes=24
+finding table padded-list padded-alias include/fixy/Padding.h:119:7 | plant::ListOfWideNarrow: plant::WideNarrow \| count=2 holes=56
+finding table padded-list padded-alias include/fixy/Padding.h:120:7 | plant::ListOfEmptyMember: plant::EmptyMember \| count=2 holes=32
+finding table padded-list padded-alias include/fixy/Padding.h:121:7 | plant::ListOfEmptyTwice: plant::EmptyTwice \| count=2 holes=32
+finding table padded-list padded-alias include/fixy/Padding.h:122:7 | plant::ListOfHoldsPadded: plant::HoldsPadded \| count=2 holes=48
+finding table padded-list padded-alias include/fixy/Padding.h:123:7 | plant::ListOfNestsPadded: plant::NestsPadded \| count=2 holes=24
+finding table padded-list padded-alias include/fixy/Padding.h:124:7 | plant::ListOfNotPod: plant::NotPod \| count=2 holes=24
+finding table padded-list padded-alias include/fixy/Padding.h:125:7 | plant::ListOfPartialTail: plant::PartialTail \| count=2 holes=16
+finding table padded-list padded-alias include/fixy/Padding.h:126:7 | plant::ListOfAligned: plant::Aligned \| count=2 holes=96
+finding table padded-list padded-alias include/fixy/Padding.h:127:7 | plant::ListOfLongDouble: plant::LongDouble \| count=2 holes=48
+finding table padded-list padded-alias include/fixy/Padding.h:128:7 | plant::ListOfComplexLongDouble: plant::ComplexLongDouble \| count=2 holes=96
+finding table padded-list padded-alias include/fixy/Padding.h:129:7 | plant::ListOfHoldsComplexLongDouble: plant::HoldsComplexLongDouble \| count=2 holes=160
+finding table padded-list padded-alias include/fixy/Padding.h:130:7 | plant::ListOfNull: plant::Null \| count=2 holes=64
+finding table padded-list padded-alias include/fixy/Padding.h:131:7 | plant::ListOfHoldsNull: plant::HoldsNull \| count=2 holes=64
+finding table padded-list padded-alias include/fixy/Padding.h:132:7 | plant::ListOfNarrowBits: plant::NarrowBits \| count=2 holes=29
+finding table padded-list padded-alias include/fixy/Padding.h:134:7 | plant::ListOfUnnamedBits: plant::UnnamedBits \| count=2 holes=8
+finding table padded-list padded-alias include/fixy/Padding.h:135:7 | plant::ListOfOneBitFlag: plant::OneBitFlag \| count=2 holes=7
+finding table padded-list padded-alias include/fixy/Padding.h:136:7 | plant::ListOfBitsThenInt: plant::BitsThenInt \| count=2 holes=28
+finding table padded-list padded-alias include/fixy/Padding.h:137:7 | plant::ListOfOnlyUnnamedBits: plant::OnlyUnnamedBits \| count=2 holes=8
+finding table padded-list padded-alias include/fixy/Padding.h:148:7 | plant::ListOfBothPadded: plant::BothPadded \| count=2 holes=24
+finding table padded-list padded-alias include/fixy/Padding.h:150:7 | plant::ListOfOptionInt: foundation::core::Option<int> \| count=2 holes=24
+finding table padded-list padded-alias include/fixy/Padding.h:154:7 | plant::ListOfResultInt: foundation::core::Result<int, plant::Phase> \| count=2 holes=24
+finding table padded-list padded-alias include/fixy/Padding.h:156:7 | plant::ListOfRecordIntChar: foundation::core::Record<int, char> \| count=2 holes=24
+finding table padded-list padded-alias include/fixy/Padding.h:159:7 | plant::ListOfArrayPadded: foundation::core::FixedArray<plant::IntBool, 2> \| count=2 holes=48
+finding table padded-list padded-alias include/fixy/Padding.h:159:7 | plant::ListOfArrayPadded: plant::IntBool \| count=4 holes=24
+finding table padded-list padded-alias include/fixy/Padding.h:162:7 | plant::ListOfLineInt: foundation::core::CacheLine<int> \| count=2 holes=480
