@@ -177,6 +177,14 @@ static_assert(single_view().prefix_up_to(dynamic_extent).size() == 1);
 static_assert(View<int const>{}.prefix_up_to(5).size() == 0);
 static_assert(sum_of(detail::view_of_object_(single_value).prefix_up_to(4)) == 7, "a View of a fixed extent too");
 
+// suffix_after is the rest of prefix_up_to, and it is total too: a count at or
+// past the size gives the empty View at the end.
+static_assert(sum_of(single_view().suffix_after(0)) == 7);
+static_assert(single_view().suffix_after(1).size() == 0);
+static_assert(single_view().suffix_after(dynamic_extent).size() == 0);
+static_assert(View<int const>{}.suffix_after(5).size() == 0);
+static_assert(sum_of(detail::view_of_object_(single_value).suffix_after(0)) == 7, "a View of a fixed extent too");
+
 // is_empty is true only for a View of no element.  A View of a fixed extent
 // always holds an element, because a fixed extent of zero names no View: the
 // constant of a fixed extent is false, and no View of the extent zero gives
@@ -886,9 +894,10 @@ static_assert(std::is_same_v<decltype(update_each(std::declval<ViewMut<int, Uniq
 // ── The closed surface ────────────────────────────────────────────────
 
 // The family list of plan section 11.4, with the names of the headers of
-// the family that are on main: element_type, extent, is_empty, first, last
-// and contains of a View, capacity of an owner, raw, check and mask of an
-// Index, rest of the chunks,
+// the family that are on main: element_type, extent, is_empty, first, last,
+// contains and suffix_after of a View, capacity of an owner, copy_prefix_at of
+// an array of a fixed count, raw, check and mask of an Index, rest of the
+// chunks,
 // prefix, suffix and window_at of a View of a fixed extent, is_at_end and remaining of a
 // cursor that a holder keeps between two calls, get_mut of a ViewMut, the
 // writer of one element, and move_to_back_if of a FixedList, the order of use
@@ -898,10 +907,10 @@ inline constexpr TextView region_names{
     "View ViewMut Index StaticIndex IndexRange BrandedIndex TextView CText FixedText GrowText HeapText FixedArray "
     "FixedList HeapArray HeapRing RingView FixedTable HeapTable Full Held LengthMismatch dynamic_extent "
     "element_type brand_type extent capacity is_empty first last contains window split_at swap_at copy_within "
-    "CopySource CopyTarget prefix prefix_up_to suffix window_at get_mut swap indices index parallel "
+    "CopySource CopyTarget prefix prefix_up_to suffix suffix_after window_at get_mut swap indices index parallel "
     "check mask raw rest take take_first take_last expect_empty clear with_view with_element with_mut build_at "
     "append_self freeze is_at_end remaining set exchange update insert remove drain move_to_back_if fill "
-    "copy_from copy_window next_cyclic prev_cyclic Ranged lo hi constant narrow End"};
+    "copy_from copy_window copy_prefix_at next_cyclic prev_cyclic Ranged lo hi constant narrow End"};
 
 // The brand that the check of a branded type names.  A program gets each
 // brand from mint_branded_scope.

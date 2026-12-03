@@ -1147,6 +1147,15 @@ public:
         return View<T>{first_, kept};
     }
 
+    // The elements after the first count, or no element when this View holds
+    // count elements or fewer: a total suffix, with no Option, the rest of
+    // prefix_up_to(count).  One compare.  The result is a View<T>, as for
+    // prefix_up_to.
+    [[nodiscard]] constexpr auto suffix_after(std::size_t count) const noexcept {
+        std::size_t const dropped = count < size() ? count : size();
+        return View<T>{first_ + dropped, size() - dropped};
+    }
+
     // The Window elements from offset, as an Option<View<T, Window>>, or
     // no value when they do not fit.
     template <std::size_t Window>

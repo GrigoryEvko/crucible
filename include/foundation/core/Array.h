@@ -70,6 +70,10 @@
 //                       the elements from the position start become the
 //                       elements of a View.  A View that does not fit gives
 //                       LengthMismatch, and the door then writes nothing
+//   array.copy_prefix_at(start, view)
+//                       the elements from the position start, a Ranged below
+//                       N, become the first elements of a View that fit there,
+//                       and the door gives their count, with no Result
 //   array.swap(other)   the two arrays exchange the two elements at each index
 // A value door lends no element and no run.  Its value comes to it as an
 // argument, so no code of the caller runs while the door writes, and no second
@@ -1246,6 +1250,25 @@ public:
         requires RegionCopyElement<T>
     {
         return detail::copy_into_window_(run_of_(self), start, source);
+    }
+
+    // The first elements of source that fit from start, copied into the run
+    // from start, and their count: the smaller of the count of source and of
+    // the elements from start to the end.  The Ranged proves start below N, so
+    // the elements from start are a window of the run, and the door has no
+    // Result.  A View has no brand, so the source can be a View of this array,
+    // and the copy is one memmove.  Complexity: O(count).
+    [[nodiscard]] CRUCIBLE_INLINE ElementCount copy_prefix_at(this Owner& self,
+                                                              Ranged<0, static_cast<std::int64_t>(N) - 1> start,
+                                                              View<T const> source) noexcept
+        requires RegionCopyElement<T>
+    {
+        std::size_t const at = start.raw();
+        std::size_t const room = N - at;
+        std::size_t const count = source.size() < room ? source.size() : room;
+        __builtin_memmove(first_of_(detail::BaseLayerRead{}, run_of_(self)) + at,
+                          first_of_(detail::BaseLayerRead{}, source), count * sizeof(T));
+        return ElementCount{count};
     }
 
     // The frame door of one element (the element door): body gets the

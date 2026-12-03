@@ -206,14 +206,27 @@ concept CopiesWindow = requires(Array&& array, View<int const> source) {
     static_cast<void>(static_cast<Array&&>(array).copy_window(0, source));
 };
 template <class Array>
+concept CopiesPrefix = requires(Array&& array, Ranged<0, 3> start, View<int const> source) {
+    static_cast<void>(static_cast<Array&&>(array).copy_prefix_at(start, source));
+};
+template <class Array>
 concept SwapsArrays =
     requires(Array&& array, std::remove_cvref_t<Array>& other) { static_cast<Array&&>(array).swap(other); };
 template <class Array>
 concept HasValueDoors = SetsElement<Array> && ExchangesElement<Array> && UpdatesElement<Array> && FillsRun<Array>
-                     && CopiesRun<Array> && CopiesWindow<Array> && SwapsArrays<Array>;
+                     && CopiesRun<Array> && CopiesWindow<Array> && CopiesPrefix<Array> && SwapsArrays<Array>;
 template <class Array>
 concept HasNoValueDoor = !SetsElement<Array> && !ExchangesElement<Array> && !UpdatesElement<Array> && !FillsRun<Array>
-                      && !CopiesRun<Array> && !CopiesWindow<Array> && !SwapsArrays<Array>;
+                      && !CopiesRun<Array> && !CopiesWindow<Array> && !CopiesPrefix<Array> && !SwapsArrays<Array>;
+// copy_prefix_at takes a start that a Ranged proves below the count: a raw
+// number and a Ranged that reaches the count give no call.
+template <class Array, class Start>
+concept CopiesPrefixAt = requires(Array& array, Start start, View<int const> source) {
+    static_cast<void>(array.copy_prefix_at(start, source));
+};
+static_assert(CopiesPrefixAt<FixedArray<int, 4>, Ranged<0, 3>> && CopiesPrefixAt<FixedArray<int, 4>, Ranged<1, 2>>
+              && CopiesPrefixAt<FixedArray<int, 4>, Index<4>>);
+static_assert(!CopiesPrefixAt<FixedArray<int, 4>, std::size_t> && !CopiesPrefixAt<FixedArray<int, 4>, Ranged<0, 4>>);
 static_assert(HasValueDoors<FixedArray<int, 4>&>);
 static_assert(HasNoValueDoor<FixedArray<int, 4> const&> && HasNoValueDoor<FixedArray<int, 4>>);
 // swap exchanges the elements of two arrays of one type, element by element.
