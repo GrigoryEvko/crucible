@@ -29,3 +29,9 @@ inline int read_relative() { return ledger::verdict_value(); }
 #if defined(PLANT_MACRO)
 #define PLANT_READ_VERDICT() ::crucible::ledger::verdict_value()
 #endif
+#if defined(PLANT_NESTED)
+inline int read_nested() { return ::crucible::ledger::detail::nested_value(); }
+inline int read_inline() { return ::crucible::ledger::inline_value(); }
+inline int read_hidden() { return ::crucible::ledger::hidden_value(); }
+inline int read_other() { return ::crucible::other::ledger::other_value(); }
+#endif

@@ -6,8 +6,11 @@
 # includes the ledger first, so the closure does not open the namespace: each
 # reference that a file of the closure spells is a finding, a qualified name
 # from :: and a name relative to namespace crucible, and also the body of a
-# macro of the closure that a different file expands.  In the mode error, each
-# finding is an error.
+# macro of the closure that a different file expands.  A reference to a
+# declaration in a namespace inside the sealed namespace is a finding too: a
+# named one, an inline one and one with no name.  A namespace that holds the
+# names of the seal row only inside it, such as crucible::other::ledger, is no
+# sealed namespace.  In the mode error, each finding is an error.
 
 compile forward alone.cpp
 flag forward -DPLANT_FORWARD
@@ -34,6 +37,13 @@ compile macro unit.cpp
 flag macro -DPLANT_MACRO
 exit macro pass
 finding macro detsafe-ledger sealed-name include/crucible/Root.h:30:63 | crucible::ledger::verdict_value in the include closure of include/crucible/Root.h
+
+compile nested unit.cpp
+flag nested -DPLANT_NESTED
+exit nested pass
+finding nested detsafe-ledger sealed-name include/crucible/Root.h:33:75 | crucible::ledger::detail::nested_value in the include closure of include/crucible/Root.h
+finding nested detsafe-ledger sealed-name include/crucible/Root.h:34:67 | crucible::ledger::inline_value in the include closure of include/crucible/Root.h
+finding nested detsafe-ledger sealed-name include/crucible/Root.h:35:67 | crucible::ledger::(anonymous namespace)::hidden_value in the include closure of include/crucible/Root.h
 
 compile error alone.cpp mode=error out=no errors=forward
 flag error -DPLANT_FORWARD

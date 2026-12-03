@@ -751,10 +751,39 @@ const TopFacts& facts_of_top(tree top) {
     return state.top_facts.emplace(top, facts).first->second;
 }
 
+// True when the outermost names of the namespace SCOPE and of each namespace
+// around it, with no inline namespace, are NAMES, outermost first.  SCOPE has
+// COUNT such names, so the walk passes the innermost COUNT less the size of
+// NAMES, and then it reads NAMES from its end.  A namespace with no name has
+// no name of a row.  Complexity: O(depth of the scopes).
+bool has_outer_names(tree scope, std::size_t count, const std::vector<std::string>& names) {
+    if (names.size() > count) {
+        return false;
+    }
+    std::size_t passed = count - names.size();
+    std::size_t index = names.size();
+    for (; index > 0; scope = CP_DECL_CONTEXT(scope)) {
+        if (DECL_NAMESPACE_INLINE_P(scope)) {
+            continue;
+        }
+        if (passed > 0) {
+            --passed;
+            continue;
+        }
+        --index;
+        if (DECL_NAME(scope) == NULL_TREE || names[index] != IDENTIFIER_POINTER(DECL_NAME(scope))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // True when the namespaces of DECL, outermost first and with no inline
 // namespace, start with the names of a namespace of a seal row.  This is the
 // test is_in_namespace(namespace_of(DECL), the names of the row) with no text.
-// Complexity: O(depth of the scopes).
+// The test keeps no list of the names: the first walk counts them, and
+// has_outer_names reads the names of each row from the scopes again.
+// Complexity: O(depth of the scopes times the namespaces of the seal rows).
 bool is_in_sealed_namespace(tree decl) {
     tree current = decl;
     for (int depth = 0; current != NULL_TREE && TREE_CODE(current) != NAMESPACE_DECL && depth < kTypeDepth; ++depth) {
@@ -762,26 +791,17 @@ bool is_in_sealed_namespace(tree decl) {
                 : DECL_P(current) ? CP_DECL_CONTEXT(current)
                                   : NULL_TREE;
     }
-    // The names of the namespaces, innermost first.  A namespace with no name
-    // gives null, which no name of a seal row equals.
-    std::array<const char*, kTypeDepth> names{};
     std::size_t count = 0;
-    for (tree scope = current; scope != NULL_TREE && scope != global_namespace && count < names.size();
-         scope = CP_DECL_CONTEXT(scope)) {
+    int depth = 0;
+    for (tree scope = current; scope != NULL_TREE && scope != global_namespace && depth < kTypeDepth;
+         scope = CP_DECL_CONTEXT(scope), ++depth) {
         if (TREE_CODE(scope) != NAMESPACE_DECL) {
             return false;
         }
-        if (!DECL_NAMESPACE_INLINE_P(scope)) {
-            names[count++] = DECL_NAME(scope) != NULL_TREE ? IDENTIFIER_POINTER(DECL_NAME(scope)) : nullptr;
-        }
+        count += DECL_NAMESPACE_INLINE_P(scope) ? 0 : 1;
     }
     for (const std::vector<std::string>& sealed : sealed_namespaces()) {
-        bool is_prefix = sealed.size() <= count;
-        for (std::size_t index = 0; is_prefix && index < sealed.size(); ++index) {
-            const char* name = names[count - 1 - index];
-            is_prefix = name != nullptr && sealed[index] == name;
-        }
-        if (is_prefix) {
+        if (has_outer_names(current, count, sealed)) {
             return true;
         }
     }
