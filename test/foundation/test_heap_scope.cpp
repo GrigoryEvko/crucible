@@ -145,12 +145,11 @@ void old_name_of_a_block_ends_the_process(TestRunnerCtx const& test) {
         test,
         [] noexcept {
             static_cast<void>(
-                heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
+                heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
                     auto block = scope.template allocate<alloc::SizeClass{4}>();
                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one block, so a release ends the process")
                     release_twice(scope, block, block);
                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-                    return 0;
                 }));
         },
         kEmptiedBlock);
@@ -158,12 +157,11 @@ void old_name_of_a_block_ends_the_process(TestRunnerCtx const& test) {
         test,
         [] noexcept {
             static_cast<void>(
-                heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
+                heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
                     auto block = scope.template allocate<alloc::SizeClass{4}>();
                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one block, so a release ends the process")
                     release_the_old_name(scope, block, block);
                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-                    return 0;
                 }));
         },
         kEmptiedBlock);
@@ -171,13 +169,12 @@ void old_name_of_a_block_ends_the_process(TestRunnerCtx const& test) {
         test,
         [] noexcept {
             static_cast<void>(
-                heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
+                heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
                     auto block = scope.template allocate<alloc::SizeClass{4}>();
                     auto target = scope.template allocate<alloc::SizeClass{4}>();
                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one block, so a release ends the process")
                     release_the_old_name_after_an_assignment(scope, block, block, target);
                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-                    return 0;
                 }));
         },
         kEmptiedBlock);
