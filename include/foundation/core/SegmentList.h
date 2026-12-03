@@ -942,7 +942,9 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         std::size_t left = run.size();
         while (left != 0) {
             Claim const claim = claim_slot_();
-            std::size_t const room = static_cast<std::size_t>(claim.end - claim.slot);
+            // The slots after the claimed one hold poison, so the door counts
+            // them (slots_between_ of Heap.h).
+            std::size_t const room = detail::slots_between_(claim.slot, claim.end);
             std::size_t const count = left < room ? left : room;
             detail::unpoison_slots_(claim.slot, count);
             for (std::size_t offset = 0; offset != count; ++offset) {

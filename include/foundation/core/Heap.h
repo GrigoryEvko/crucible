@@ -30,6 +30,7 @@
 #include <foundation/core/AllocTag.h>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace foundation::core {
 
@@ -169,6 +170,30 @@ constexpr void unpoison_slots_(T const* first, std::size_t count) noexcept {
     if !consteval {
         if (count != 0) heap_unpoison_(static_cast<void const*>(first), count * sizeof(T));
     }
+}
+
+// The count of the slots from first to last (the spare storage).  The two
+// are addresses of one run of slots, and last is the address of a slot at or
+// after first, or the end of the run.  The language defines the subtraction
+// of the two pointers, and each build with no AddressSanitizer does that
+// subtraction.  A build with AddressSanitizer checks each subtraction and
+// each order compare of two pointers (CMakeLists.txt, the pointer pair
+// checks).  For two addresses at most 2048 bytes apart, its runtime reads
+// each poisoned byte between them as the edge of an object.  The spare slots
+// of an owner hold poison, so the pointer form there ends the process with a
+// false report of an invalid pointer pair.  In such a build the door
+// subtracts the two addresses as numbers, which the runtime does not check.
+// An owner takes each count over slots that can hold poison from this door.
+// A constant evaluation has no number of an address and no sanitizer, so it
+// subtracts the pointers in each build.
+template <class T>
+[[nodiscard]] constexpr std::size_t slots_between_(T const* first, T const* last) noexcept {
+#if defined(__SANITIZE_ADDRESS__)
+    if !consteval {
+        return (__builtin_bit_cast(std::uintptr_t, last) - __builtin_bit_cast(std::uintptr_t, first)) / sizeof(T);
+    }
+#endif
+    return static_cast<std::size_t>(last - first);
 }
 
 }  // namespace detail
