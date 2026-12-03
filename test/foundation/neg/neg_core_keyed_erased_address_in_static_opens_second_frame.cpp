@@ -5,7 +5,8 @@
 // brands over the same storage, against the alias proof of
 // foundation/core/Frame.h, and the copy of two brands would take its memcpy
 // over the overlap.  An erased address is a borrow of its object, so the rule
-// view-escape refuses the static object that holds it.
+// view-escape refuses the static object that holds it.  The copy stays out of
+// line, so an optimized build proves no overlap of its own.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/CallRef.h>
@@ -26,6 +27,11 @@ struct Reach {
 
 fc::ErasedAddress kept_reach{};
 
+template <class Target, class Source>
+[[gnu::noipa]] void copy_parts(Target target, Source const& source) noexcept {
+    fc::copy(std::move(target), source).expect("one count");
+}
+
 }  // namespace
 
 int main() {
@@ -38,7 +44,7 @@ int main() {
         auto outer_part = fc::take_window<63>(std::move(outer), 0).expect("the window fits");
         reached.holder.with_mut([&outer_part](auto inner) noexcept {
             auto inner_part = fc::take_window<63>(std::move(inner), 1).expect("the window fits");
-            fc::copy(std::move(inner_part), outer_part).expect("one count");
+            copy_parts(std::move(inner_part), outer_part);
         });
     });
     return 0;
