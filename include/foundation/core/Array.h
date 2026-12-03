@@ -1257,7 +1257,10 @@ public:
     // the elements from start to the end.  The Ranged proves start below N, so
     // the elements from start are a window of the run, and the door has no
     // Result.  A View has no brand, so the source can be a View of this array,
-    // and the copy is one memmove.  Complexity: O(count).
+    // and the copy is one memmove.  Complexity: O(count).  Use it where a
+    // source that does not fit has a meaning, and read the count.  Where a
+    // test bounds the source, use copy_window with a check, so a defect of
+    // that test stops the process and copies no short run.
     [[nodiscard]] CRUCIBLE_INLINE ElementCount copy_prefix_at(this Owner& self,
                                                               Ranged<0, static_cast<std::int64_t>(N) - 1> start,
                                                               View<T const> source) noexcept

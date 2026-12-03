@@ -231,7 +231,9 @@ public:
 
     // The characters after the first count, or no character when this text
     // holds count characters or fewer: a total suffix, with no Option, as
-    // suffix_after of a View.  One compare.
+    // suffix_after of a View.  One compare.  Use it where a count past the
+    // end has a meaning.  Where a test bounds the count, use window with a
+    // check.
     [[nodiscard]] constexpr TextView suffix_after(std::size_t count) const noexcept {
         std::size_t const dropped = count < size() ? count : size();
         return TextView{first_ + dropped, size() - dropped};

@@ -1150,7 +1150,9 @@ public:
     // The elements after the first count, or no element when this View holds
     // count elements or fewer: a total suffix, with no Option, the rest of
     // prefix_up_to(count).  One compare.  The result is a View<T>, as for
-    // prefix_up_to.
+    // prefix_up_to.  Use it where a count past the end has a meaning.  Where
+    // a test bounds the count, use window with a check, so a defect of that
+    // test stops the process and gives no short result.
     [[nodiscard]] constexpr auto suffix_after(std::size_t count) const noexcept {
         std::size_t const dropped = count < size() ? count : size();
         return View<T>{first_ + dropped, size() - dropped};
