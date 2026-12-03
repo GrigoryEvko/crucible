@@ -340,7 +340,8 @@ template <std::size_t Views, std::size_t Capacity>
 
 // The plan of a pointwise walk, with the facts of the alias proof that pick
 // its path: is_shared when an input can name an element of out at a
-// different index, and is_restrict when no input names an element of out.
+// different index, and is_restrict when no input names an element of out and
+// no element holds a borrow (RestrictPointwise).
 template <std::size_t Views, std::size_t Capacity>
 struct PointwisePlan {
     WalkPlan<Views, Capacity> plan{};
@@ -348,11 +349,22 @@ struct PointwisePlan {
     bool is_restrict = true;
 };
 
+// The elements of a dense loop of restrict pointers: no element of out or of
+// an input holds a borrow.  An element that holds a borrow, such as a View
+// that the caller made before the frame of out, can name the run of out, and
+// the op can read out through it while the loop writes out.  So such
+// elements take the loop of plain pointers, as for RestrictKernel of
+// foundation/core/Region.h.
+template <class T, class... Es>
+concept RestrictPointwise = HoldsNoBorrow<std::remove_const_t<T>> && (HoldsNoBorrow<std::remove_const_t<Es>> && ...);
+
 // The plan of a pointwise walk over views of equal sizes that hold an
 // element: the order and the alias proof.  A shared input keeps the row-major
 // order of the logical sizes.  Else views that are each dense read one run,
 // and other views take the order of order_axes_.  write_pointwise and the walk
-// of rows share this plan.  O(rank^2 * views).
+// of rows share this plan.  An input that the type proves apart (apart[i])
+// takes no compare of its run, and a build with the test oracles checks that
+// proof.  O(rank^2 * views).
 template <class T, std::size_t Rank, std::size_t... Is, class... Es>
 [[nodiscard]] constexpr PointwisePlan<1 + sizeof...(Es), StridedLanes<Rank>::capacity>
 plan_pointwise_(std::index_sequence<Is...> /*inputs*/, bool const (&apart)[sizeof...(Es) + 1],
@@ -363,6 +375,7 @@ plan_pointwise_(std::index_sequence<Is...> /*inputs*/, bool const (&apart)[sizeo
     Lanes const& shape = strided_lanes_of_(target);
     Lanes const lanes[views] = {shape, strided_lanes_of_(sources)...};
     PointwisePlan<views, Lanes::capacity> planned{};
+    planned.is_restrict = RestrictPointwise<T, Es...>;
     if consteval {
         // A constant evaluation reads no address as a number, so it takes
         // the stated order.
@@ -371,6 +384,17 @@ plan_pointwise_(std::index_sequence<Is...> /*inputs*/, bool const (&apart)[sizeo
         if constexpr (sizeof...(Es) > 0) {
             T const* const out = strided_first_of_(target);
             auto const relate = [&](bool is_apart, auto const& source) noexcept {
+                if (is_apart) {
+                    // The oracle of the alias proof of two brands
+                    // (detail::require_apart_runs_ of foundation/core/Region.h).
+                    static constexpr Site here{};
+                    ::foundation::core::require_oracle(
+                        [out, &shape, &source] noexcept {
+                            return relation_of_(out, shape, strided_first_of_(source), strided_lanes_of_(source))
+                                == RunOverlap::Disjoint;
+                        },
+                        OracleKind::aliased_brands, here);
+                }
                 RunOverlap const relation =
                     is_apart ? RunOverlap::Disjoint
                              : relation_of_(out, shape, strided_first_of_(source), strided_lanes_of_(source));

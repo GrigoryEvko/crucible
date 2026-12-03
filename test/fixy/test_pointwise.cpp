@@ -25,6 +25,8 @@
 
 #include "pointwise_rig.h"
 
+#include "../foundation/shared_run_owner.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -168,6 +170,115 @@ void static_rank_one(::fixy::TestRunnerCtx const& test) noexcept {
     pass(test, "  static_rank_one: PASSED\n");
 }
 
+// ── Two frames of one run ─────────────────────────────────────────────
+
+using SharedFloats = ::foundation::core::shared_run_probe::SharedRunOwner<float>;
+
+// Negates source into out out of line, so the optimizer proves no overlap of
+// the planted runs at the call, and the oracle of the walk stops the child.
+template <class Out, class Source>
+[[gnu::noipa]] void negate_out_of_line(Out& out, Source const& source) noexcept {
+    static_cast<void>(::foundation::core::write_pointwise(out, Negate{}, source).is_ok());
+}
+
+// A run of 81 numbered floats.  Two owners of its parts [Source, Source + 40)
+// and [Target, Target + 40) open two frames, and write_pointwise negates the
+// source into the target, each a dense view of 2 by 20.  The two views have
+// two brands.  Gives the run back.
+template <std::size_t Source, std::size_t Target>
+[[nodiscard]] ::fixy::HeapArray<float> negate_through_two_owners() noexcept {
+    ::fixy::HeapArray<float> run =
+        ::fixy::mint_heap_array_with<float>(::foundation::effects::testing::test().alloc, 81,
+                                            [](std::size_t position) noexcept { return static_cast<float>(position); });
+    return ::fixy::with_mut(std::move(run), [](auto whole) noexcept {
+        SharedFloats const all = SharedFloats::of(std::move(whole));
+        static_cast<void>(::fixy::with_mut(all.share(Source, 40), [&all](auto source_run) noexcept {
+            static_cast<void>(::fixy::with_mut(all.share(Target, 40), [&source_run](auto target_run) noexcept {
+                ::fixy::FixedArray<std::size_t, 2> const sizes{2, 20};
+                ::fixy::FixedArray<std::size_t, 2> const strides{20, 1};
+                auto const source =
+                    ::fixy::mint_strided_view_mut(std::move(source_run), sizes.view(), strides.view(), 0)
+                        .expect("a dense matrix has no overlap");
+                auto out = ::fixy::mint_strided_view_mut(std::move(target_run), sizes.view(), strides.view(), 0)
+                               .expect("a dense matrix has no overlap");
+                negate_out_of_line(out, source);
+            }));
+        }));
+    });
+}
+
+// Two owners of one run give two frames of two brands over it, so the walk
+// takes the proof of the brands and compares no run.  Over two parts that
+// share no byte, the walk negates each element, in each build.  Over two parts
+// that share a byte, a build with the test oracles ends the process before
+// the walk writes.  A build with no oracle runs no such call.
+void shared_run_of_two_brands(::fixy::TestRunnerCtx const& test) noexcept {
+    ::fixy::HeapArray<float> const negated = negate_through_two_owners<0, 40>();
+    bool is_negated = true;
+    std::size_t position = 0;
+    for (float const element : negated.view()) {
+        float const expected =
+            position >= 40 && position < 80 ? -static_cast<float>(position - 40) : static_cast<float>(position);
+        is_negated =
+            is_negated && ::fixy::bit_cast<std::uint32_t>(element) == ::fixy::bit_cast<std::uint32_t>(expected);
+        ++position;
+    }
+    CRUCIBLE_TEST_ASSERT(test, is_negated);
+    if constexpr (::foundation::has_test_oracles) {
+        ::fixy::check::expect_dies(
+            test, [] noexcept { static_cast<void>(negate_through_two_owners<0, 1>()); },
+            ::fixy::TextView{"two runs of two brands share a byte"});
+    }
+    pass(test, "  shared_run_of_two_brands: PASSED\n");
+}
+
+// The op of an element that views the element of out before its own place.
+struct NextOfPrevious final {
+    int operator()(::fixy::View<int const> const& previous) const noexcept {
+        int value = 0;
+        for (int const element : previous) {
+            value = element;
+        }
+        return value + 1;
+    }
+};
+
+// An input of elements that hold a borrow takes the loop of plain pointers
+// (RestrictPointwise), also when its run shares no byte with out.  Each input
+// element views the element of out before the place that it writes, so the op
+// reads each element that the loop wrote one step before, and out[i] becomes
+// i.
+void borrowed_elements(::fixy::TestRunnerCtx const& test) noexcept {
+    static_assert(!::foundation::core::detail::RestrictPointwise<int, ::fixy::View<int const> const>);
+    static_assert(::foundation::core::detail::RestrictPointwise<float, float const, double const>);
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    ::fixy::HeapArray<int> out = ::fixy::mint_heap_array(alloc, 33, 0);
+    ::fixy::View<int const> const elements{out.view()};
+    ::fixy::HeapArray<::fixy::View<int const>> const before =
+        ::fixy::mint_heap_array_with<::fixy::View<int const>>(alloc, 32, [elements](std::size_t position) noexcept {
+            return elements.window(position, 1).expect("one element fits");
+        });
+    ::fixy::FixedArray<std::size_t, 1> const sizes{32};
+    ::fixy::FixedArray<std::size_t, 1> const dense{1};
+    ::fixy::StridedView<::fixy::View<int const> const, 1> const views =
+        ::fixy::mint_strided_view(before.view(), sizes.view(), dense.view(), 0).expect("the input fits");
+    bool is_written = false;
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an element of an input views the run of out, a borrow from before the frame")
+    out = ::fixy::with_mut(std::move(out), [&](auto whole) noexcept {
+        auto target = ::fixy::mint_strided_view_mut(std::move(whole), sizes.view(), dense.view(), 1).expect("dense");
+        is_written = ::foundation::core::write_pointwise(target, NextOfPrevious{}, views).is_ok();
+    });
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    bool is_counted = true;
+    int expected = 0;
+    for (int const element : out.view()) {
+        is_counted = is_counted && element == expected;
+        ++expected;
+    }
+    CRUCIBLE_TEST_ASSERT(test, is_written && is_counted);
+    pass(test, "  borrowed_elements: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -176,6 +287,8 @@ int main() {
     shape_mismatch(test);
     fill_and_edges(test);
     static_rank_one(test);
+    shared_run_of_two_brands(test);
+    borrowed_elements(test);
     ::test_pointwise::test_the_float_cases(test);
     ::test_pointwise::test_the_float_multiply_add(test);
     ::test_pointwise::test_the_double_cases(test);
