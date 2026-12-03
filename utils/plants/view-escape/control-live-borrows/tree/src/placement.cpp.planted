@@ -1,0 +1,140 @@
+// A payload whose move runs code goes into storage through a placement new, and
+// the storage ends before the channel, or the code empties it before the end of
+// the channel, so no read is stale: an Option and a holder that the channel
+// outlives, a cell that a member function or a placement new in the body fills
+// while the channel lives, and an Option that an assignment empties before the
+// end of the scope of the channel.  The range reference of a range loop over a
+// temporary list names the temporary, which lives to the end of the loop, so a
+// copy of an element that reads through a function with no body is no stale read.
+#include <foundation/ChannelBinding.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+
+#include <new>
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Chan {
+    int value = 4;
+    struct Side {
+        ::foundation::ChannelBinding<Chan> binding;
+        [[nodiscard]] int read() const noexcept { return binding->value; }
+    };
+    [[nodiscard]] Side open() noexcept {
+        return Side{::foundation::ChannelBinding<Chan>{*this, ::foundation::BindingKey<Chan>{}}};
+    }
+};
+
+int read_kept(fc::Option<Chan::Side> const& kept) noexcept {
+    return kept.match([](Chan::Side const& side) noexcept { return side.read(); }, [] noexcept { return 0; });
+}
+
+int fill_in_the_scope_of_the_channel() noexcept {
+    Chan chan{};
+    fc::Option<Chan::Side> kept{};
+    kept.fill(chan.open());
+    return read_kept(kept);
+}
+
+class Holder {
+public:
+    void keep(Chan::Side side) noexcept { kept_.fill(std::move(side)); }
+    [[nodiscard]] int read() const noexcept { return read_kept(kept_); }
+
+private:
+    fc::Option<Chan::Side> kept_{};
+};
+
+int keep_while_the_channel_lives() noexcept {
+    Chan chan{};
+    Holder holder{};
+    holder.keep(chan.open());
+    return holder.read();
+}
+
+struct Cell {
+    union {
+        Chan::Side side;
+    };
+    bool is_full = false;
+    Cell() noexcept {}
+    ~Cell() {}
+    void put(Chan::Side&& made) noexcept {
+        ::new (static_cast<void*>(&side)) Chan::Side(std::move(made));
+        is_full = true;
+    }
+    [[nodiscard]] int read() const noexcept { return is_full ? side.read() : 0; }
+};
+
+int build_in_a_member_while_the_channel_lives() noexcept {
+    Chan chan{};
+    Cell cell{};
+    cell.put(chan.open());
+    return cell.read();
+}
+
+int build_in_a_local_while_the_channel_lives() noexcept {
+    Chan chan{};
+    Cell cell{};
+    ::new (static_cast<void*>(&cell.side)) Chan::Side(chan.open());
+    cell.is_full = true;
+    return cell.read();
+}
+
+int empty_before_the_end_of_the_channel() noexcept {
+    fc::Option<Chan::Side> kept{};
+    int value = 0;
+    {
+        Chan chan{};
+        kept.fill(chan.open());
+        value = read_kept(kept);
+        kept = fc::Option<Chan::Side>{};
+    }
+    return value + read_kept(kept);
+}
+
+struct Numbers;
+
+int read_number(Numbers const& numbers, int index) noexcept;
+
+struct NumberRef {
+    fc::Ref<Numbers const> list;
+    int index = 0;
+    [[nodiscard]] int value() const noexcept;
+};
+
+struct Numbers {
+    fc::FixedArray<int, 4> values{};
+    struct Cursor {
+        fc::Ref<Numbers const> list;
+        int index = 0;
+        [[nodiscard]] NumberRef operator*() const noexcept { return NumberRef{list, index}; }
+        Cursor& operator++() noexcept {
+            ++index;
+            return *this;
+        }
+        [[nodiscard]] bool operator!=(Cursor const& other) const noexcept { return index != other.index; }
+    };
+    ~Numbers() {}
+    [[nodiscard]] Cursor begin() const noexcept { return Cursor{fc::erase_brand(fc::to(*this)), 0}; }
+    [[nodiscard]] Cursor end() const noexcept { return Cursor{fc::erase_brand(fc::to(*this)), 4}; }
+};
+
+inline int NumberRef::value() const noexcept { return read_number(*list, index); }
+
+Numbers make_numbers() noexcept;
+
+int copy_in_a_range_loop_over_a_temporary() noexcept {
+    int total = 0;
+    for (const auto ref : make_numbers()) {
+        int const copy = ref.value();
+        total += copy;
+    }
+    return total;
+}
+
+}  // namespace planted

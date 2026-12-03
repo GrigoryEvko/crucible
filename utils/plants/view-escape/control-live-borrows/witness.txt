@@ -76,6 +76,13 @@
 # a use by the name after a move into a named object, which the rule
 # use-after-move judges, and a callee and a closure that build the array again
 # after a move through a callee.
+# In the unit placement a payload whose move runs code goes into storage through a
+# placement new, and no read is stale: an Option and a holder that the channel
+# outlives, a cell that a member function or a placement new in the body fills
+# while the channel lives, an Option that an assignment empties before the end of
+# the channel, and a range loop over a temporary list, whose range reference names
+# the temporary, with a copy of an element that reads through a function with no
+# body.
 
 compile live src/live.cpp
 flag live -freflection
@@ -180,3 +187,10 @@ exit closure_results pass
 compile moves src/moves.cpp
 flag moves -freflection
 exit moves pass
+
+compile placement src/placement.cpp
+flag placement -freflection
+exit placement pass
+finding placement proof-routes union src/placement.cpp:60:11 | union: <anonymous>
+finding placement quarantine raw-new-delete src/placement.cpp:67:69 | placement new
+finding placement quarantine raw-new-delete src/placement.cpp:83:66 | placement new

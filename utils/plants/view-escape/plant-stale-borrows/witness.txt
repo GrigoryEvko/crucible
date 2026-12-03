@@ -180,6 +180,12 @@
 # reference and moves it (70); a member function that moves its own object (76); a
 # move into a parameter by value of a try_ call that fails (82); and a reference
 # local (91) and a Ref of to() (98) after a move through a callee.
+#
+# In the unit placement a payload whose move runs code goes into storage through a
+# placement new, and the storage keeps the borrow of the channel: an Option filled
+# in an inner scope (39), a holder whose setter fills an Option (57), a member
+# function that builds a side in a member of its object (80), and a placement new
+# in a member of a local (90).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -691,3 +697,18 @@ error moves src/moves.cpp:76 | this use reads holder after a call of planted::Ho
 error moves src/moves.cpp:82 | this use reads items after a move of items
 error moves src/moves.cpp:91 | this use reads alias after a call of planted::take with items, which can move it
 error moves src/moves.cpp:98 | this use reads alias after a call of planted::take with items, which can move it
+
+compile placement src/placement.cpp
+flag placement -freflection
+exit placement fail
+finding placement view-escape stale-borrow src/placement.cpp:39:22 | borrow of chan in kept after the end of the scope of chan
+finding placement view-escape stale-borrow src/placement.cpp:57:12 | borrow of chan in holder after the end of the scope of chan
+finding placement view-escape stale-borrow src/placement.cpp:80:12 | borrow of chan in cell after the end of the scope of chan
+finding placement view-escape stale-borrow src/placement.cpp:90:12 | borrow of chan in cell after the end of the scope of chan
+finding placement proof-routes union src/placement.cpp:61:11 | union: <anonymous>
+finding placement quarantine raw-new-delete src/placement.cpp:68:69 | placement new
+finding placement quarantine raw-new-delete src/placement.cpp:87:70 | placement new
+error placement src/placement.cpp:39 | this use reads a borrow of chan in kept after the end of the scope of chan
+error placement src/placement.cpp:57 | this use reads a borrow of chan in holder after the end of the scope of chan
+error placement src/placement.cpp:80 | this use reads a borrow of chan in cell after the end of the scope of chan
+error placement src/placement.cpp:90 | this use reads a borrow of chan in cell after the end of the scope of chan

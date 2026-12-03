@@ -7923,6 +7923,17 @@ fixy_neg_compile_test(neg_view_escape_ref_of_a_local_that_holds_a_borrow
   "neg_view_escape_ref_of_a_local_that_holds_a_borrow\\.cpp:17:[0-9]+: error: this function gives back a borrow of the local local"
   "and that object ends with the frame of the function")
 
+# A side of a channel holds a ChannelBinding, whose move runs code, so fill()
+# of an Option builds it with a placement new.  The Option and a holder whose
+# setter fills it keep the borrow of the channel, so the rule view-escape
+# refuses a read after the end of the scope of the channel.
+fixy_neg_compile_test(neg_view_escape_binding_kept_past_its_channel_by_fill
+  "neg_view_escape_binding_kept_past_its_channel_by_fill\\.cpp:36:[0-9]+: error: this use reads a borrow of chan in kept"
+  "after the end of the scope of chan")
+fixy_neg_compile_test(neg_view_escape_binding_kept_past_its_channel_by_a_setter
+  "neg_view_escape_binding_kept_past_its_channel_by_a_setter\\.cpp:46:[0-9]+: error: this use reads a borrow of chan in holder"
+  "after the end of the scope of chan")
+
 # A closure captures a HeapArray by reference and gives a View of it: a call at
 # once, and a helper that takes the closure by value.  The result of the call
 # names the block of the array, so the rule view-escape refuses the read of the

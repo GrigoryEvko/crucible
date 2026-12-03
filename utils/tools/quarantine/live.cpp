@@ -27,6 +27,18 @@
 //     places overlap when one path starts with the other one.  A reference local
 //     and a pointer local name the place of their initializer, until a different
 //     store.  std::move, std::forward and std::as_const give their argument back.
+//     The placement operator new gives its pointer argument back, so a build
+//     through its result is a store into the place of that argument: the slot of
+//     an Option builds a payload whose move runs code that way (identity_position).
+//     The slot of a temporary pointer names the place of its initializer, as a
+//     pointer local does, because the front end keeps the address and the result
+//     of a placement new in such slots.  A comma names the place of its last
+//     operand, so the range reference of a range loop names the temporary that
+//     the front end binds to it through a comma, and that lives to the end of the
+//     loop.  A constructor whose object comes through a pointer that names a
+//     place stores into that place, and so does a store through such a pointer:
+//     the local at the root gets the loans of the value, and the effect on a
+//     parameter, such as this, keeps the store (the stores of a borrow).
 //     A door of a borrow class that gives a reference or a pointer to its target,
 //     as operator* and operator-> of a Ref, names the dereference of the place of
 //     the borrow, so a body that writes through a Ref parameter ends its target.
@@ -295,8 +307,10 @@
 //     by an rvalue reference ends the number, also when it keeps the owner or gives it
 //     back.  The plant plant-live-limits of utils/plants/view-escape/ pins these
 //     findings.
-//     A container of borrows gives no loan: an element that a door builds in raw
-//     storage is no store that the walk reads.  A store through a closure, through
+//     A container of borrows gives a loan through the store of its door, also when
+//     the door builds the element in raw storage with a placement new (the places).
+//     An element that a door builds through a pointer that names no place, as a
+//     pointer from a number, is no store that the walk reads.  A store through a closure, through
 //     a constructor of a holder or a maker of an owner with no mark, and a store
 //     into a holder that is no local, as a member of this, give no loan (fail
 //     open).  A loan of a store gives no second name to the rule two-names,
@@ -1030,8 +1044,27 @@ tree strip_value(tree node) {
     return node;
 }
 
-// True for a function of std that gives its argument back.
-bool is_identity_call(tree function) { return is_std_move_cast(function) || is_std_as_const(function); }
+// True for the placement operator new(size_t, void*) of <new>, which gives its
+// pointer argument back.  A build through its result builds the object at that
+// place, as the slot of an Option builds a payload whose move runs code.
+bool is_placement_new(tree function) {
+    return function != NULL_TREE && TREE_CODE(function) == FUNCTION_DECL && DECL_LANG_SPECIFIC(function) != nullptr
+        && DECL_OVERLOADED_OPERATOR_IS(function, NEW_EXPR) && TYPE_ARG_TYPES(TREE_TYPE(function)) != NULL_TREE
+        && std_placement_new_fn_p(function);
+}
+
+// The position of the argument that FUNCTION gives back, or -1 for a function
+// that gives no argument back: 0 for a function of std that gives its argument
+// back, and 1 for the placement operator new.
+int identity_position(tree function) {
+    if (is_std_move_cast(function) || is_std_as_const(function)) {
+        return 0;
+    }
+    return is_placement_new(function) ? 1 : -1;
+}
+
+// True for a function that gives one of its arguments back.
+bool is_identity_call(tree function) { return identity_position(function) >= 0; }
 
 // ── The parts ──
 
@@ -1115,11 +1148,15 @@ long part_index_of(tree callee) {
 
 // The call of an identity function at NODE, or null.
 tree identity_call(tree node) {
-    return node != NULL_TREE && TREE_CODE(node) == CALL_EXPR && is_identity_call(cp_get_callee_fndecl_nofold(node))
-                && call_expr_nargs(node) >= 1
-             ? node
-             : NULL_TREE;
+    if (node == NULL_TREE || TREE_CODE(node) != CALL_EXPR) {
+        return NULL_TREE;
+    }
+    int const position = identity_position(cp_get_callee_fndecl_nofold(node));
+    return position >= 0 && call_expr_nargs(node) > position ? node : NULL_TREE;
 }
+
+// The argument that the identity call CALL gives back.
+tree identity_argument(tree call) { return CALL_EXPR_ARG(call, identity_position(cp_get_callee_fndecl_nofold(call))); }
 
 bool is_const_target(tree type) {
     if (!is_indirect_type(type)) {
@@ -1202,7 +1239,7 @@ tree object_of(tree node) {
             continue;
         }
         if (tree call = identity_call(node)) {
-            node = strip_value(CALL_EXPR_ARG(call, 0));
+            node = strip_value(identity_argument(call));
             continue;
         }
         break;
@@ -1280,7 +1317,7 @@ private:
             case MODIFY_EXPR:
                 return place_of_lvalue(TREE_OPERAND(node, 0));
             case CALL_EXPR:
-                return identity_call(node) != NULL_TREE ? place_of_pointee(CALL_EXPR_ARG(node, 0)) : kNoPlace;
+                return identity_call(node) != NULL_TREE ? place_of_pointee(identity_argument(node)) : kNoPlace;
             default:
                 return kNoPlace;
         }
@@ -1295,9 +1332,14 @@ private:
         if (TREE_CODE(node) == ADDR_EXPR) {
             return place_of_lvalue(TREE_OPERAND(node, 0));
         }
+        // A comma gives its last operand, as the null test of UBSan gives the object
+        // of a constructor.
+        if (TREE_CODE(node) == COMPOUND_EXPR) {
+            return place_of_pointee(TREE_OPERAND(node, 1));
+        }
         if (TREE_CODE(node) == CALL_EXPR) {
             if (identity_call(node) != NULL_TREE) {
-                return place_of_pointee(CALL_EXPR_ARG(node, 0));
+                return place_of_pointee(identity_argument(node));
             }
             return is_target_door(node) ? places_.dereference(place_of_pointee(CALL_EXPR_ARG(node, 0))) : kNoPlace;
         }
@@ -1440,7 +1482,7 @@ private:
         }
         // std::move of a door of a part names the part, as the door does (the parts).
         if (tree const identity = identity_call(node)) {
-            tree const door = strip_value(CALL_EXPR_ARG(identity, 0));
+            tree const door = strip_value(identity_argument(identity));
             if (door != NULL_TREE && TREE_CODE(door) == CALL_EXPR
                 && part_index_of(cp_get_callee_fndecl_nofold(door)) >= 0) {
                 return loans_of_value(door);
@@ -1911,7 +1953,7 @@ private:
     std::vector<int> loans_of_call(tree call) {
         tree callee = cp_get_callee_fndecl_nofold(call);
         if (is_identity_call(callee)) {
-            return argument_count(call) >= 1 ? loans_at(argument_at(call, 0)) : std::vector<int>{};
+            return identity_call(call) != NULL_TREE ? loans_at(identity_argument(call)) : std::vector<int>{};
         }
         bool const is_constructor = callee != NULL_TREE && DECL_CONSTRUCTOR_P(callee);
         tree type = type_of_callee(call, callee);
@@ -2070,6 +2112,60 @@ private:
         std::vector<int> loans = loans_of_value(value);
         if (!loans.empty()) {
             state_.loans.emplace(id, std::move(loans));
+        }
+    }
+
+    // The slot SLOT of a temporary pointer names the place of its initializer VALUE,
+    // as a pointer local does.  The front end keeps the address that a placement new
+    // takes, and the pointer that it gives back, in such slots (the places).
+    void name_pointer_slot(tree slot, tree value) {
+        if (!is_indirect_type(TREE_TYPE(slot))) {
+            return;
+        }
+        int const id = static_cast<int>(DECL_UID(slot));
+        state_.names.erase(id);
+        int const place = place_of_pointee(value);
+        if (place != kNoPlace) {
+            state_.names.emplace(id, place);
+        }
+    }
+
+    // The place that the pointer NODE names through a pointer local or the slot of
+    // a pointer, as the result of a placement new, or kNoPlace.
+    int place_through_pointer(tree node) {
+        for (int depth = 0; node != NULL_TREE && depth < kTypeDepth; ++depth) {
+            node = strip_value(node);
+            if (node != NULL_TREE && TREE_CODE(node) == COMPOUND_EXPR) {
+                node = TREE_OPERAND(node, 1);
+                continue;
+            }
+            break;
+        }
+        if (node == NULL_TREE || !(VAR_P(node) || TREE_CODE(node) == PARM_DECL) || DECL_HAS_VALUE_EXPR_P(node)) {
+            return kNoPlace;
+        }
+        auto const found = state_.names.find(static_cast<int>(DECL_UID(node)));
+        return found != state_.names.end() ? found->second : kNoPlace;
+    }
+
+    // A store of a value with the loans LOANS into the part PLACE of a local,
+    // through a pointer that names the part (place_through_pointer).  The local
+    // keeps the loans of its other parts, and a store of the whole local replaces
+    // its loans.
+    void store_through_pointer(int place, std::vector<int> loans) {
+        if (place == kNoPlace || places_.has_dereference(place)) {
+            return;
+        }
+        tree const root = places_.root_decl(place);
+        if (!VAR_P(root) || DECL_HAS_VALUE_EXPR_P(root) || TREE_STATIC(root) || !holds_borrow(TREE_TYPE(root))) {
+            return;
+        }
+        int const id = static_cast<int>(DECL_UID(root));
+        if (places_.depth(place) == 0) {
+            state_.loans.erase(id);
+        }
+        if (!loans.empty()) {
+            add_indices(state_.loans[id], loans);
         }
     }
 
@@ -2916,7 +3012,7 @@ private:
                     if (identity_call(node) == NULL_TREE) {
                         return NULL_TREE;
                     }
-                    node = CALL_EXPR_ARG(node, 0);
+                    node = identity_argument(node);
                     continue;
                 case VAR_DECL:
                 case PARM_DECL:
@@ -3342,6 +3438,7 @@ private:
                 walk_expression(TARGET_EXPR_INITIAL(node));
                 result_slot_ = NULL_TREE;
                 if (TARGET_EXPR_SLOT(node) != NULL_TREE && DECL_P(TARGET_EXPR_SLOT(node))) {
+                    name_pointer_slot(TARGET_EXPR_SLOT(node), TARGET_EXPR_INITIAL(node));
                     end_trivial_move(TARGET_EXPR_INITIAL(node), places_.root(TARGET_EXPR_SLOT(node)));
                     transfer_temporary(TARGET_EXPR_INITIAL(node), places_.root(TARGET_EXPR_SLOT(node)));
                     if (has_end(TREE_TYPE(TARGET_EXPR_SLOT(node)))) {
@@ -3501,6 +3598,9 @@ private:
             store_local(stripped, value);
         } else if (TREE_CODE(stripped) == COMPONENT_REF) {
             store_member(stripped, value);
+        } else if (TREE_CODE(stripped) == INDIRECT_REF
+                   && place_through_pointer(TREE_OPERAND(stripped, 0)) != kNoPlace) {
+            store_through_pointer(place, loans_of_value(value));
         }
     }
 
@@ -4851,6 +4951,18 @@ private:
         if (TREE_CODE(call) == AGGR_INIT_EXPR) {
             object = slot;
         } else if (is_constructor && argument_count(call) >= 1) {
+            // A constructor that builds its object through a pointer that names a
+            // place, as the result of a placement new, stores the object into that
+            // place (the places).
+            int const place = place_through_pointer(argument_at(call, 0));
+            if (place != kNoPlace) {
+                tree const callee = cp_get_callee_fndecl_nofold(call);
+                note_parameter_copies(place, call);
+                note_stored(place, call, DECL_CONTEXT(callee));
+                note_built(place);
+                store_through_pointer(place, loans_of_call(call));
+                return;
+            }
             object = object_of(argument_at(call, 0));
         }
         if (object == NULL_TREE || !VAR_P(object) || DECL_HAS_VALUE_EXPR_P(object) || TREE_STATIC(object)
@@ -5005,7 +5117,7 @@ void add_roots_of_argument(tree node, std::vector<tree>& roots) {
             case AGGR_INIT_EXPR: {
                 tree const constructor = cp_get_callee_fndecl_nofold(node);
                 if (identity_call(node) != NULL_TREE) {
-                    node = CALL_EXPR_ARG(node, 0);
+                    node = identity_argument(node);
                     continue;
                 }
                 if (constructor != NULL_TREE && DECL_CONSTRUCTOR_P(constructor) && argument_count(node) == 2) {

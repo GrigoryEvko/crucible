@@ -1,0 +1,93 @@
+// A payload whose move runs code, as a side that holds a ChannelBinding, goes
+// into the slot of an Option through a placement new.  The slot keeps the borrow
+// of the channel, so a read of the Option after the end of the scope of the
+// channel is stale: a fill in an inner scope, and a setter of a holder that
+// calls fill.  A member function that builds the side in a member of its object
+// by a placement new, and a placement new in a member of a local, keep the
+// borrow the same way.
+#include <foundation/ChannelBinding.h>
+#include <foundation/core/Choice.h>
+
+#include <new>
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Chan {
+    int value = 4;
+    struct Side {
+        ::foundation::ChannelBinding<Chan> binding;
+        [[nodiscard]] int read() const noexcept { return binding->value; }
+    };
+    [[nodiscard]] Side open() noexcept {
+        return Side{::foundation::ChannelBinding<Chan>{*this, ::foundation::BindingKey<Chan>{}}};
+    }
+};
+
+int read_kept(fc::Option<Chan::Side> const& kept) noexcept {
+    return kept.match([](Chan::Side const& side) noexcept { return side.read(); }, [] noexcept { return 0; });
+}
+
+int fill_in_a_scope() noexcept {
+    fc::Option<Chan::Side> kept{};
+    {
+        Chan chan{};
+        kept.fill(chan.open());
+    }
+    return read_kept(kept);
+}
+
+class Holder {
+public:
+    void keep(Chan::Side side) noexcept { kept_.fill(std::move(side)); }
+    [[nodiscard]] int read() const noexcept { return read_kept(kept_); }
+
+private:
+    fc::Option<Chan::Side> kept_{};
+};
+
+int keep_through_a_setter() noexcept {
+    Holder holder{};
+    {
+        Chan chan{};
+        holder.keep(chan.open());
+    }
+    return holder.read();
+}
+
+struct Cell {
+    union {
+        Chan::Side side;
+    };
+    bool is_full = false;
+    Cell() noexcept {}
+    ~Cell() {}
+    void put(Chan::Side&& made) noexcept {
+        ::new (static_cast<void*>(&side)) Chan::Side(std::move(made));
+        is_full = true;
+    }
+    [[nodiscard]] int read() const noexcept { return is_full ? side.read() : 0; }
+};
+
+int build_in_a_member() noexcept {
+    Cell cell{};
+    {
+        Chan chan{};
+        cell.put(chan.open());
+    }
+    return cell.read();
+}
+
+int build_in_a_local() noexcept {
+    Cell cell{};
+    {
+        Chan chan{};
+        ::new (static_cast<void*>(&cell.side)) Chan::Side(chan.open());
+        cell.is_full = true;
+    }
+    return cell.read();
+}
+
+}  // namespace planted
