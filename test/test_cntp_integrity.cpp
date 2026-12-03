@@ -36,6 +36,26 @@ unwrap_error(ci::IntegrityWrappedMessage<ci::IntegrityOwnedPayload<PayloadBytes>
             [](ci::IntegrityError error) noexcept { return ::fixy::some(error); });
 }
 
+// True when three updates of the streaming hash, at each pair of cuts of the
+// bytes, give the one-shot hash: the held bytes below one stripe, a stripe
+// that the held bytes and the next update complete, more stripes after it,
+// and an update with no held byte that hashes in place.  O(n^3) for n bytes.
+[[nodiscard]] bool is_each_split_the_one_shot(::fixy::View<std::byte const> bytes, std::uint64_t one_shot) {
+    for (std::size_t first = 0; first <= bytes.size(); ++first) {
+        for (std::size_t second = first; second <= bytes.size(); ++second) {
+            auto stream = ci::xxhash64_streaming();
+            bool const is_updated = stream.update(bytes.prefix_up_to(first)).is_ok()
+                                 && stream.update(bytes.suffix_after(first).prefix_up_to(second - first)).is_ok()
+                                 && stream.update(bytes.suffix_after(second)).is_ok();
+            bool const is_same =
+                stream.digest().match([one_shot](ci::IntegrityHash hash) noexcept { return hash.value() == one_shot; },
+                                      [](ci::IntegrityError) noexcept { return false; });
+            if (!is_updated || !is_same) return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -68,6 +88,7 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, stream.update(bytes.window(7, 25).expect("25 bytes fit")).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, stream.update(bytes.window(32, 64).expect("64 bytes fit")).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, stream.digest().expect("the digest is not zero").value() == one_shot);
+    CRUCIBLE_TEST_ASSERT(kTest, is_each_split_the_one_shot(bytes, one_shot));
 
     auto wrapped = ci::wrap(payload).expect("the hash of the payload is not zero");
     CRUCIBLE_TEST_ASSERT(kTest, wrapped.hash.value() == one_shot);

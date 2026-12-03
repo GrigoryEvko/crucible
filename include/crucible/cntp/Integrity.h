@@ -291,39 +291,28 @@ public:
         if (data.size() == 0) {
             return ::fixy::Unit{};
         }
+        // The size test reads the bytes of the caller.
         if (data.size() > ::fixy::max_of<std::uint64_t> - total_len_) {
             return ::fixy::err(IntegrityError::LengthOverflow);
         }
         total_len_ += data.size();
 
-        // The room is the count of the bytes that complete the held stripe.
-        std::size_t const held = held_bytes();
-        std::size_t const room = detail::xxh_stripe_bytes - held;
-        if (data.size() < room) {
-            memory_.copy_window(held, data).expect("the bytes fit in the room");
-            memory_size_ = held + data.size();
+        // With no held byte, the stripes of the data hash in place.
+        if (held_.raw() == 0) {
+            hash_and_hold_(data);
             return ::fixy::Unit{};
         }
 
-        ::fixy::View<std::byte const> rest = data;
-        if (held != 0) {
-            memory_.copy_window(held, data.window(0, room).expect("the bytes fill the room"))
-                .expect("the room ends at the end of the stripe");
-            detail::process_stripe(memory_.view(), v1_, v2_, v3_, v4_);
-            rest = data.window(room, data.size() - room).expect("the bytes after the room");
-            memory_size_ = 0;
-        }
-
-        auto const stripes = rest.chunks<detail::xxh_stripe_bytes>();
-        for (::fixy::View<std::byte const, detail::xxh_stripe_bytes> stripe : stripes) {
-            detail::process_stripe(stripe, v1_, v2_, v3_, v4_);
-        }
-
-        auto const tail = stripes.rest();
-        if (tail.size() != 0) {
-            memory_.copy_window(0, tail).expect("the tail is shorter than one stripe");
-            memory_size_ = tail.size();
-        }
+        // The bytes that fit after the held bytes.  A sum below one stripe is
+        // the new count of the held bytes.  Else the taken bytes complete the
+        // held stripe, which hashes, and the rest of the data follows it.
+        ::fixy::ElementCount const taken = memory_.copy_prefix_at(held_, data);
+        HeldBytes::check(held_.raw() + taken.raw())
+            .match([this](HeldBytes held) noexcept { held_ = held; },
+                   [this, data, taken] noexcept {
+                       detail::process_stripe(memory_.view(), v1_, v2_, v3_, v4_);
+                       hash_and_hold_(data.suffix_after(taken.raw()));
+                   });
         return ::fixy::Unit{};
     }
 
@@ -342,16 +331,24 @@ public:
         hash += total_len_;
         // The held bytes are below one stripe, so the prefix of their count
         // holds each of them.
-        return admit_integrity_hash(detail::finalize_tail(hash, memory_.view().prefix_up_to(held_bytes())));
+        return admit_integrity_hash(detail::finalize_tail(hash, memory_.view().prefix_up_to(held_.raw())));
     }
 
 private:
-    // The count of the bytes in memory_.  It is below one stripe in each
-    // state, because update() processes each full stripe.
-    [[nodiscard]] constexpr std::size_t held_bytes() const noexcept {
-        std::size_t const held = memory_size_;
-        [[assume(held < detail::xxh_stripe_bytes)]];
-        return held;
+    // The count of the bytes in memory_: below one stripe in each state,
+    // because update() hashes each full stripe.
+    using HeldBytes = ::fixy::Ranged<0, detail::xxh_stripe_bytes - 1>;
+
+    // Hashes each stripe of data in place, and holds the bytes after the last
+    // stripe.  A rest of the stripes is shorter than one stripe, so the copy
+    // takes each byte of it, and the count of the stripe index holds it.
+    CRUCIBLE_HOT void hash_and_hold_(::fixy::View<std::byte const> data) noexcept {
+        auto const stripes = data.chunks<detail::xxh_stripe_bytes>();
+        for (::fixy::View<std::byte const, detail::xxh_stripe_bytes> stripe : stripes) {
+            detail::process_stripe(stripe, v1_, v2_, v3_, v4_);
+        }
+        ::fixy::ElementCount const stored = memory_.copy_prefix_at(HeldBytes::constant<0>(), stripes.rest());
+        held_ = ::fixy::Index<detail::xxh_stripe_bytes>::mask(stored.raw());
     }
 
     std::uint64_t seed_ = 0;
@@ -361,7 +358,7 @@ private:
     std::uint64_t v3_ = 0;
     std::uint64_t v4_ = 0;
     ::fixy::FixedArray<std::byte, detail::xxh_stripe_bytes> memory_{};
-    std::size_t memory_size_ = 0;
+    HeldBytes held_ = HeldBytes::constant<0>();
 };
 
 [[nodiscard]] constexpr XxHash64State xxhash64_streaming(std::uint64_t seed = 0) noexcept {
