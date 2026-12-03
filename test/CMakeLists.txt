@@ -21,81 +21,73 @@
 #             memory leaks at process exit
 # AxInitSafe: ASan's use-after-scope catches scoped variable misuse
 #
-# -fsanitize=address (ASan + LeakSan):
-#   325. heap-buffer-overflow    OOB heap access
-#   326. stack-buffer-overflow   OOB stack access
-#   327. global-buffer-overflow  OOB global access
-#   328. use-after-free          heap use after free
-#   329. use-after-scope         scoped var use after scope exit
-#   330. double-free             free same pointer twice
-#   331. alloc-dealloc-mismatch  new[] with delete (not delete[])
-#   332. stack-use-after-return  return addr of local
-#   333. memory-leaks            LeakSan at exit (Linux only)
+# The lists below hold only the checks that the compiler of the tree has and
+# that a build turns on.  GCC has no check of an unsigned wrap, of an implicit
+# conversion or of nullability: the sets integer, implicit-conversion,
+# nullability and local-bounds are sets of Clang, and GCC refuses their names.
 #
-# -fsanitize=undefined (15 sub-checks):
-#   225. alignment               misaligned pointer deref
-#   226. bool                    bool with invalid value
-#   227. builtin                 __builtin with bad args
-#   228. enum                    enum with invalid value
-#   229. float-cast-overflow     float→int overflow
-#   230. float-divide-by-zero    float /0
-#   231. integer-divide-by-zero  int /0
-#   232. nonnull-attribute       null to [[nonnull]]
-#   233. null                    null pointer deref
-#   234. pointer-overflow        ptr arithmetic overflow
-#   235. return                  missing return in non-void
-#   236. shift                   shift ≥ bitwidth
-#   237. signed-integer-overflow signed overflow
-#   238. unreachable             __builtin_unreachable hit
-#   239. vla-bound               VLA with bad size
+# -fsanitize=address, on every target of the default preset.  Each name is
+# the name of the report of the runtime:
+#   heap-buffer-overflow     a read or a write past a block of the heap
+#   stack-buffer-overflow    a read or a write past a variable of a stack
+#   global-buffer-overflow   a read or a write past a global
+#   heap-use-after-free      a use of a block after its release
+#   stack-use-after-scope    a use of a variable after the end of its scope
+#   stack-use-after-return   a use of a variable after the return of its
+#                            function
+#   double-free              a second release of a block
+#   alloc-dealloc-mismatch   a release in a different form than the
+#                            allocation, such as new[] with delete
+#   use-after-poison         a use of bytes that an owner poisoned
+#                            (foundation/os/Poison.h)
+#   a leak                   a block with no reference at the end of the
+#                            process (LeakSanitizer, a part of ASan on Linux)
 #
-# -fsanitize=integer (5 sub-checks):
-#   240. unsigned-integer-overflow     unsigned wrap
-#   241. implicit-unsigned-integer-truncation
-#   242. implicit-signed-integer-truncation
-#   243. implicit-integer-sign-change  sign flip
-#   244. unsigned-shift-base           unsigned shift oflow
+# -fsanitize=pointer-compare and -fsanitize=pointer-subtract, with ASan (the
+# pointer pair checks of the root CMakeLists.txt):
+#   invalid-pointer-pair     an order compare or a subtraction of two
+#                            addresses in two objects
+# The runtime does this check only with the option
+# detect_invalid_pointer_pairs, which the hook of src/foundation/os/Heap.cpp
+# and the test launcher give.  It sees only the blocks of its allocator, the
+# variables of a stack and the globals.  A report whose first frame is in
+# stl_vector.h or vector.tcc, with the two addresses in one block, is a false
+# report: the vector poisons its spare capacity, and the runtime reads poison
+# between two near addresses as the edge of an object.  Such a report names
+# no defect of the caller.  Write the code with push_back or with a container
+# of the base (the root CMakeLists.txt gives the rule and the door of the
+# base owners).
 #
-# -fsanitize=nullability (3 sub-checks):
-#   245. nullability-arg         null to _Nonnull param
-#   246. nullability-assign      null to _Nonnull var
-#   247. nullability-return      null from _Nonnull func
+# -fsanitize=undefined,bounds-strict, on the test executables of the default
+# preset (the factories below).  The set undefined of GCC holds these checks:
+#   alignment                  a use of an address below the alignment of
+#                              its type
+#   bool, enum                 a load of a value that the type does not hold
+#   bounds, bounds-strict      an index past an array, also past a flexible
+#                              array member
+#   builtin                    a zero argument of a count builtin
+#   integer-divide-by-zero     an integer division by zero
+#   nonnull-attribute          a null argument of a nonnull parameter
+#   null                       a use of a null pointer
+#   object-size                a use past the known size of an object
+#   pointer-overflow           an address computation that wraps
+#   return                     the end of a value function with no return
+#   returns-nonnull-attribute  a null result of a returns_nonnull function
+#   shift                      a shift count outside the bits of the type
+#   signed-integer-overflow    a signed overflow.  Under -fno-strict-overflow,
+#                              which each preset other than ubsan-strict
+#                              takes, it reads only the division and the
+#                              remainder
+#   unreachable                a call that reaches __builtin_unreachable
+#   vla-bound                  a bound of a variable length array that is
+#                              not positive
+#   vptr                       a use of an object through a wrong dynamic type
 #
-# -fsanitize=implicit-conversion (4 sub-checks):
-#   248. implicit-integer-truncation (combined)
-#   249. implicit-integer-sign-change (combined)
-#   250. implicit-integer-arithmetic-value-change
-#   251. implicit-integer-bitfield-truncation
-#
-# Additional:
-#   252. float-divide-by-zero (explicit standalone)
-#   253. local-bounds           array bounds check
-#
-# ═══════════════════════════════════════════════════════════════
-# SECTION 9: GCC sanitizers — Debug test builds only
-#
-# -fsanitize=undefined (GCC sub-checks):
-#   254. alignment
-#   255. bool
-#   256. enum
-#   257. float-cast-overflow
-#   258. float-divide-by-zero
-#   259. integer-divide-by-zero
-#   260. nonnull-attribute
-#   261. null
-#   262. pointer-overflow
-#   263. return
-#   264. returns-nonnull-attribute
-#   265. shift
-#   266. signed-integer-overflow
-#   267. unreachable
-#   268. vla-bound
-#   269. object-size
-#
-# Additional GCC-only:
-#   270. bounds-strict          strict array bounds
-#   271. pointer-compare        pointer comparison UB
-#   272. pointer-subtract       pointer subtract UB
+# The preset ubsan-strict puts the set undefined, bounds-strict and these
+# two checks, which the set undefined of GCC does not hold, on every target:
+#   float-cast-overflow        a cast of a float to an integer type that does
+#                              not hold its value
+#   float-divide-by-zero       a float division by zero
 #
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
   set(CRUCIBLE_SAN_COMPILE_FLAGS
