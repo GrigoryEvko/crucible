@@ -277,11 +277,13 @@
 //     call of the path builds it again.  A join holds when one of its paths holds, so
 //     a cancel holds only when each path makes the call.  The calls join to their
 //     least fixed point.  Complexity: linear in the events, the calls and the uses.
-//     Limits: a function with no body in the unit moves nothing, a move of a base
-//     moves only that part of the object, the walk does not track an object behind
-//     a raw pointer, because a run of the walk is one place, and a move of the
-//     object of a member function counts only for the effect, because such a body
-//     builds its own object again through its members (fail open).  A body that
+//     Limits: a function with no body in the unit moves nothing through a
+//     reference that writes the object, and the unit of its body proves it (the
+//     hidden moves).  A move of a base moves only that part of the object, the
+//     walk does not track an object behind a raw pointer, because a run of the walk
+//     is one place, and a move of the object of a member function counts only for
+//     the effect, because such a body builds its own object again through its
+//     members (fail open).  A body that
 //     stores the object through a second callee builds nothing, and a move of an
 //     object into itself through two names, as move_into(held, held), leaves it
 //     moved from (fail closed).  The plant plant-stale-borrows and the control
@@ -316,10 +318,30 @@
 //     base file, as is_bound() of a ChannelBinding and is_some() of an Option.  The
 //     annotations are names of the family linear, so the kind reads them only with
 //     must-consume=on or linear-shapes=on, which each build of the tree gives.
-//     Limits: a function with no body in the unit unbinds nothing, and a callee that
-//     takes the object by an lvalue reference and closes one part of it gives the
-//     caller no event, as a move of a part gives none (fail open).  The units
-//     unbinds of the same plant and control pin these forms.
+//     Limits: a function with no body in the unit unbinds nothing through a
+//     reference that writes the object, and the unit of its body proves it (the
+//     hidden moves).  A callee that takes the object by an lvalue reference and
+//     closes one part of it gives the caller no event, as a move of a part gives
+//     none (fail open).  The units unbinds of the same plant and control pin these
+//     forms.
+//
+// Hidden moves
+//     A caller reads a call of a function with no body in the unit as no move and
+//     no unbind of an object that the call takes by a reference that writes it.
+//     The unit of the body proves that reading: a function that a caller in a
+//     different unit can lack (external linkage, no inline body, no instance of a
+//     template, no destructor and no closure, and a constructor or an assignment
+//     operator too) gives the kind hidden-move when its body can leave the whole
+//     object of a parameter by a reference to an object that is not const moved
+//     from or unbound, or its own object through a member with no && qualifier
+//     (moves_whole and unbinds_whole of the effect).  The finding of this has the
+//     place of the function.  The fix states the move in the signature: a
+//     parameter by an rvalue reference or by value, or a member with the &&
+//     qualifier.  Then C++ carries the fact: the rule use-after-move reads the
+//     name, and this kind reads each consuming call.  A move of one part of the
+//     object, a store of the whole object again on each path, and a parameter by a
+//     pointer give no finding.  The units hidden of the plant plant-stale-borrows
+//     and of the control control-live-borrows pin these forms.
 //
 // Records
 //     The front end gives a body before the body of a closure in it, and an
@@ -5412,24 +5434,47 @@ bool can_lack_body(tree function) {
         && !LAMBDA_FUNCTION_P(function) && !DECL_ARTIFICIAL(function);
 }
 
+// True when a caller in a different unit can lack the body of FUNCTION, so that
+// caller reads a call of it as no move (the hidden moves): a function of external
+// linkage with no inline body, no instance of a template, no destructor and no
+// closure.  A constructor and an assignment operator count too, because such a
+// caller cannot see a move from an argument either.
+bool can_hide_move(tree function) {
+    bool const is_instance = DECL_LANG_SPECIFIC(function) != nullptr && DECL_TEMPLATE_INFO(function) != NULL_TREE
+                          && DECL_TEMPLATE_INSTANTIATION(function);
+    return decl_linkage(function) == lk_external && !DECL_DECLARED_INLINE_P(function) && !is_instance
+        && !DECL_DESTRUCTOR_P(function) && !LAMBDA_FUNCTION_P(function) && !DECL_ARTIFICIAL(function);
+}
+
 // The functions of the unit that store a borrow of a parameter and that a caller
 // can lack, in the order of their bodies (the verified mark).
 std::vector<tree> store_definitions;
 std::unordered_set<unsigned> store_definition_ids;
 
+// The functions of the unit whose body can leave the object of a parameter moved
+// from or unbound and that a caller can lack, in the order of their bodies (the
+// hidden moves).
+std::vector<tree> move_definitions;
+std::unordered_set<unsigned> move_definition_ids;
+
 // Adds the records of the body of FUNCTION to the records of the unit.
 void commit(tree function, Reading&& reading) {
     read_functions.insert(DECL_UID(function));
     bool has_store = false;
+    bool has_move = false;
     for (auto& [key, effect] : reading.effects) {
         Effect& known = unit_effects[key];
         known.all.add(effect.all);
         known.inner.add(effect.inner);
         known.stores.add(effect.stores);
         has_store = has_store || !effect.stores.sources.empty() || !effect.stores.steps.empty();
+        has_move = has_move || !effect.all.moving.empty();
     }
     if (has_store && can_lack_body(function) && store_definition_ids.insert(DECL_UID(function)).second) {
         store_definitions.push_back(function);
+    }
+    if (has_move && can_hide_move(function) && move_definition_ids.insert(DECL_UID(function)).second) {
+        move_definitions.push_back(function);
     }
     for (StaleUse& use : reading.uses) {
         stale_uses.push_back(std::move(use));
@@ -5937,6 +5982,63 @@ bool unbinds_whole(const Taking& taking) {
     return is_unbound;
 }
 
+// The name of FUNCTION as the code spells it: a constructor by the name of its
+// class.
+std::string spelled_function_name(tree function) {
+    tree const owner = DECL_CONTEXT(function);
+    if (!DECL_CONSTRUCTOR_P(function) || owner == NULL_TREE || !TYPE_P(owner) || TYPE_NAME(owner) == NULL_TREE) {
+        return qualified_name(function);
+    }
+    return qualified_name(owner) + "::" + simple_name(TYPE_NAME(owner));
+}
+
+// The hidden moves: each function that a caller in a different unit can lack, and
+// whose body can leave the whole object of a parameter by a reference to an
+// object that is not const, or its own object through a member with no &&
+// qualifier, moved from or unbound, gives the kind hidden-move.  Such a caller
+// reads the call as no move, so the signature must state the move: a parameter
+// by an rvalue reference or by value, or a member with the && qualifier.  The
+// object of a constructor and of an assignment operator is no parameter here, and
+// the finding of this has the place of the function.  Complexity: the parameters
+// of the functions, each one memoized query of moves_whole and unbinds_whole.
+void check_hidden_moves() {
+    for (tree function : move_definitions) {
+        bool const has_object = DECL_IOBJ_MEMBER_FUNCTION_P(function);
+        bool const is_special = DECL_CONSTRUCTOR_P(function) || DECL_ASSIGNMENT_OPERATOR_P(function);
+        int index = 0;
+        for (tree parameter = DECL_ARGUMENTS(function); parameter != NULL_TREE;
+             parameter = DECL_CHAIN(parameter), ++index) {
+            tree const type = TREE_TYPE(parameter);
+            bool const is_object = has_object && index == 0;
+            bool const is_lvalue_reference =
+                TREE_CODE(type) == REFERENCE_TYPE && !TYPE_REF_IS_RVALUE(type) && !is_const_target(type);
+            bool const is_moving_object =
+                is_object && !is_special && !FUNCTION_RVALUE_QUALIFIED(TREE_TYPE(function)) && !is_const_target(type);
+            if (!(is_object ? is_moving_object : is_lvalue_reference)) {
+                continue;
+            }
+            Taking taking;
+            taking.callee = DECL_UID(function);
+            taking.key = parameter_key(function, index);
+            // A consuming call that unbinds the object counts as a move of it too,
+            // so the unbind names the finding first.
+            bool const is_unbound = unbinds_whole(taking);
+            if (!is_unbound && !moves_whole(taking)) {
+                continue;
+            }
+            Place const place = place_of(is_object ? DECL_SOURCE_LOCATION(function) : DECL_SOURCE_LOCATION(parameter),
+                                         Scope::quarantine);
+            if (place.file != nullptr) {
+                add_finding(Kind::hidden_move, nullptr, place,
+                            spelled_function_name(function) + "() " + (is_unbound ? "unbinds " : "moves ")
+                                + parameter_text(function, index));
+            }
+        }
+    }
+    move_definitions.clear();
+    move_definition_ids.clear();
+}
+
 // Judges each use of a moved object at the end of the unit: a move, or a call
 // whose body leaves the whole object moved from on one path, when no later call
 // of the path stores the whole object again.  A use as the argument of a call
@@ -6054,6 +6156,7 @@ void finish_live_borrows() {
             }
         }
     }
+    check_hidden_moves();
     judge_moved_uses();
     stale_uses.clear();
     unit_effects.clear();
@@ -6072,6 +6175,18 @@ void report_moved_use(const Finding& finding) {
                                           "after the call, with a state test of the base"
                                         : "use the object before the move, or assign it a new value after the move "
                                           "and before the use");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
+}
+
+void report_hidden_move(const Finding& finding) {
+    error_at(finding.spelling,
+             "this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller "
+             "in a different unit cannot see the move: %s",
+             finding.entity.c_str());
+    inform(finding.spelling, "such a caller reads the call as no move, so its use after the call reads a moved-from "
+                             "object or an empty binding");
+    inform(finding.spelling, "take the object by an rvalue reference or by value, or give the member the %<&&%> "
+                             "qualifier, so the signature states the move");
     inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 

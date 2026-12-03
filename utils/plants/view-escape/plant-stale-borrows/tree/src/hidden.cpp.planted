@@ -1,0 +1,64 @@
+// A caller in a different unit sees only the declaration of a function of
+// external linkage, and it reads a call of it as no move.  So a body that can
+// leave the whole object of a parameter by a reference that writes it moved from
+// or unbound, or its own object through a member with no && qualifier, is a
+// finding of the kind hidden-move: a move of the parameter, a move on one path, a
+// move of the own object, a constructor and an assignment operator that move
+// from their argument, and a callee that closes a handle.
+#include <foundation/Linear.h>
+#include <foundation/PlantedBinding.h>
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+struct Chan {
+    int count = 0;
+};
+
+class Handle {
+public:
+    explicit Handle(Chan& chan) noexcept : binding_{chan} {}
+
+    void close() && noexcept { binding_.unbind(); }
+
+private:
+    fc::PlantedBinding<Chan> binding_;
+};
+
+struct Keeper {
+    Items items;
+    void hand_over() noexcept;
+};
+
+struct Taker {
+    Items items;
+    explicit Taker(Items& source) noexcept;
+    Taker& operator=(Items& source) noexcept;
+};
+
+Items take_out(Items& items) noexcept { return Items{std::move(items)}; }
+
+void take_on_one_path(Items& items, Items& kept, int flag) noexcept {
+    if (flag > 0) {
+        kept = std::move(items);
+    }
+}
+
+void Keeper::hand_over() noexcept { [[maybe_unused]] Keeper const kept{std::move(*this)}; }
+
+Taker::Taker(Items& source) noexcept : items{std::move(source)} {}
+
+Taker& Taker::operator=(Items& source) noexcept {
+    items = std::move(source);
+    return *this;
+}
+
+void close_out(Handle& handle) noexcept { std::move(handle).close(); }
+
+}  // namespace planted

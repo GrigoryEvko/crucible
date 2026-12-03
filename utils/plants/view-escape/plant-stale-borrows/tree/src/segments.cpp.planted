@@ -27,7 +27,7 @@ unsigned long element_after_a_drain(Items const& items) noexcept {
     return element->size();
 }
 
-unsigned long element_after_an_assignment(Items const& items, Views& other) noexcept {
+static unsigned long element_after_an_assignment(Items const& items, Views& other) noexcept {
     Views list{};
     list.append(alloc(), items.view());
     auto const element = list.get(0).expect("the list holds one element");

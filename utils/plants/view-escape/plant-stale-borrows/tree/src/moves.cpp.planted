@@ -16,19 +16,19 @@ namespace fc = ::foundation::core;
 
 using Items = fc::HeapArray<int>;
 
-Items take(Items& items) noexcept { return Items{std::move(items)}; }
+static Items take(Items& items) noexcept { return Items{std::move(items)}; }
 
-void take_on_one_path(Items& items, int flag) noexcept {
+static void take_on_one_path(Items& items, int flag) noexcept {
     if (flag > 0) {
         [[maybe_unused]] Items const kept{std::move(items)};
     }
 }
 
-void take_through_a_callee(Items& items) noexcept { [[maybe_unused]] Items const taken = take(items); }
+static void take_through_a_callee(Items& items) noexcept { [[maybe_unused]] Items const taken = take(items); }
 
 void sink(Items items) noexcept;
 
-void give_away(Items& items) noexcept { sink(std::move(items)); }
+static void give_away(Items& items) noexcept { sink(std::move(items)); }
 
 bool try_keep(Items items) noexcept;
 

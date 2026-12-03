@@ -16,7 +16,7 @@ namespace fc = ::foundation::core;
 
 using Items = fc::HeapArray<int>;
 
-Items take(Items& items) noexcept { return Items{std::move(items)}; }
+static Items take(Items& items) noexcept { return Items{std::move(items)}; }
 
 unsigned long peek(Items const& items) noexcept { return items.size(); }
 

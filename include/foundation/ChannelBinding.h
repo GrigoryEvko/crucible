@@ -43,12 +43,16 @@
 //   - a consuming member that unbinds the handle and moves no whole object,
 //     such as release() && or close() &&, then a use through a second name,
 //     after a callee that makes the call, or after a closure that makes it
+//   - a move or an unbind through a callee with no body in the unit that takes
+//     the handle by lvalue reference: the kind hidden-move refuses such a body
+//     in its own unit, so the caller reads the call as no move with reason
 //
 // A use through a reference that a call gives back is refused only for the
 // Ref of foundation::core::to(handle), taken before the move.  These routes
 // to a moved-from or unbound handle compile:
 //
-//   - a callee with no body in the unit
+//   - a consuming call of a callee with no body in the unit, then a use
+//     through a second name
 //   - a callee that takes the handle by a raw pointer
 //   - a callee that takes a holder by lvalue reference and moves or closes one
 //     handle that the holder has as a member

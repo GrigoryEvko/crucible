@@ -1,0 +1,73 @@
+// A body gives no finding of the kind hidden-move when each caller sees its body,
+// or when its signature states the move, or when it leaves no whole object of a
+// parameter moved from.  The shapes are an inline function, an instance of a
+// template, a function of an anonymous namespace and a static function, each of
+// which moves a parameter by a reference.  Then a body that reads, one that
+// assigns, and one that moves and builds again.  Then a parameter by a const
+// reference, by an rvalue reference and by value, a member with the && qualifier
+// that moves its own object, and a move constructor.
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+inline Items take_inline(Items& items) noexcept { return Items{std::move(items)}; }
+
+template <class Owner>
+Owner take_template(Owner& owner) noexcept {
+    return Owner{std::move(owner)};
+}
+
+namespace {
+Items take_in_this_unit(Items& items) noexcept { return Items{std::move(items)}; }
+}  // namespace
+
+static Items take_static(Items& items) noexcept { return Items{std::move(items)}; }
+
+unsigned long read_only(Items& items) noexcept { return items.size(); }
+
+void assign_new(Items& items) noexcept { items = Items{}; }
+
+void move_and_build_again(Items& items) noexcept {
+    [[maybe_unused]] Items const old{std::move(items)};
+    items = Items{};
+}
+
+unsigned long peek(Items const& items) noexcept { return items.size(); }
+
+Items take_rvalue(Items&& items) noexcept { return Items{std::move(items)}; }
+
+Items take_value(Items items) noexcept { return Items{std::move(items)}; }
+
+struct Keeper {
+    Items items;
+    Keeper hand_over() && noexcept;
+};
+
+Keeper Keeper::hand_over() && noexcept { return Keeper{std::move(*this)}; }
+
+struct Taker {
+    Items items;
+    Taker(Taker&& other) noexcept;
+};
+
+Taker::Taker(Taker&& other) noexcept : items{std::move(other.items)} {}
+
+unsigned long callers() noexcept {
+    Items first{};
+    Items second{};
+    Items third{};
+    Items fourth{};
+    [[maybe_unused]] Items const taken_inline = take_inline(first);
+    [[maybe_unused]] Items const taken_template = take_template(second);
+    [[maybe_unused]] Items const taken_here = take_in_this_unit(third);
+    [[maybe_unused]] Items const taken_static = take_static(fourth);
+    return 0;
+}
+
+}  // namespace planted

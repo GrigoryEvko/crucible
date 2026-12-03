@@ -62,9 +62,9 @@ struct Probe {
     [[= ::foundation::linear::tests_full{}]] bool is_open() const noexcept { return binding->count >= 0; }
 };
 
-void close_through_a_reference(Handle& handle) noexcept { std::move(handle).close(); }
+static void close_through_a_reference(Handle& handle) noexcept { std::move(handle).close(); }
 
-void close_a_holder(Holder& holder) noexcept { std::move(holder).close(); }
+static void close_a_holder(Holder& holder) noexcept { std::move(holder).close(); }
 
 bool through_a_ref() noexcept {
     Chan chan{};

@@ -96,6 +96,14 @@
 # in a base file, and the headers of the repository are outside the root of the
 # control.  The kind reads the annotations through the family linear, which each
 # build of the tree turns on with must-consume=on.
+# In the unit hidden no body gives the kind hidden-move: each caller sees the body
+# of an inline function, of an instance of a template, of a function of an
+# anonymous namespace and of a static function, each of which moves a parameter by
+# a reference.  A body that reads, one that assigns, and one that moves and builds
+# again leave no whole object moved from.  A parameter by a const reference, by an
+# rvalue reference and by value, a member with the && qualifier that moves its own
+# object, and a move constructor state the move in the signature.  The callee take
+# of the unit moves is static for the same reason.
 
 compile live src/live.cpp
 flag live -freflection
@@ -213,3 +221,7 @@ finding placement quarantine raw-new-delete src/placement.cpp:83:66 | placement 
 compile unbinds src/unbinds.cpp must-consume=on
 flag unbinds -freflection
 exit unbinds pass
+
+compile hidden src/hidden.cpp
+flag hidden -freflection
+exit hidden pass

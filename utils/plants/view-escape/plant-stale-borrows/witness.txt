@@ -202,7 +202,18 @@
 # trusts the annotations unbinds_holder and tests_full only in a base file, and
 # the headers of the repository are outside the root of the plant.  The kind
 # reads the annotations through the family linear, which each build of the tree
-# turns on with must-consume=on.
+# turns on with must-consume=on.  The callees of the units moves and unbinds that
+# take the object by a reference and move or close it are static, and so is the
+# function of the unit segments that moves its second parameter: the kind
+# hidden-move refuses such a body in a function that a different unit can call.
+#
+# In the unit hidden a function of external linkage leaves the whole object of a
+# parameter by a reference that writes it moved from or unbound, and a caller in a
+# different unit reads its call as no move, so its body is the kind hidden-move: a
+# move of the parameter (45), a move on one path (47), a move of the own object by
+# a member with no && qualifier, at the function (53), a constructor (55) and an
+# assignment operator (57) that move from their argument, and a callee that closes
+# a handle (62).
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -751,3 +762,19 @@ error unbinds src/unbinds.cpp:97 | this use reads producer after a call of a clo
 error unbinds src/unbinds.cpp:104 | this use reads holder after a call of planted::close_a_holder with holder, which can move it
 error unbinds src/unbinds.cpp:111 | this use reads binding after a call of foundation::core::PlantedBinding::unbind that empties a binding of binding
 error unbinds src/unbinds.cpp:118 | this use reads probe after a call of foundation::core::PlantedBinding::unbind that empties a binding of probe
+
+compile hidden src/hidden.cpp must-consume=on
+flag hidden -freflection
+exit hidden fail
+finding hidden view-escape hidden-move src/hidden.cpp:45:23 | planted::take_out() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:47:30 | planted::take_on_one_path() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:53:6 | planted::Keeper::hand_over() moves this
+finding hidden view-escape hidden-move src/hidden.cpp:55:21 | planted::Taker::Taker() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:57:32 | planted::Taker::operator=() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:62:24 | planted::close_out() unbinds parameter 1
+error hidden src/hidden.cpp:45 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::take_out() moves parameter 1
+error hidden src/hidden.cpp:47 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::take_on_one_path() moves parameter 1
+error hidden src/hidden.cpp:53 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::Keeper::hand_over() moves this
+error hidden src/hidden.cpp:55 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::Taker::Taker() moves parameter 1
+error hidden src/hidden.cpp:57 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::Taker::operator=() moves parameter 1
+error hidden src/hidden.cpp:62 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::close_out() unbinds parameter 1

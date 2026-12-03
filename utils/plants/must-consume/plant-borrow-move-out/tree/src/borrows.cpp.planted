@@ -90,6 +90,6 @@ void forwards_a_lent_token(Token& held) noexcept { forward_on(held); }
 
 // The alias through two names that the self-move rule cannot see is a move
 // out of a lent parameter into another one.
-void two_names(Token& target, Token& source) noexcept { target = std::move(source); }
+static void two_names(Token& target, Token& source) noexcept { target = std::move(source); }
 
 }  // namespace planted

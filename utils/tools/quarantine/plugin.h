@@ -2408,6 +2408,8 @@ void finish_live_borrows();
 void report_stale_borrow(const Finding& finding);
 // live.cpp: the error of one finding of the kind moved-use of the rule view-escape.
 void report_moved_use(const Finding& finding);
+// live.cpp: the error of one finding of the kind hidden-move of the rule view-escape.
+void report_hidden_move(const Finding& finding);
 // live.cpp: the error of one finding of the kind two-names of the rule view-escape.
 void report_two_names(const Finding& finding);
 

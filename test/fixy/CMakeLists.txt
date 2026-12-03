@@ -7951,6 +7951,16 @@ fixy_neg_compile_test(neg_view_escape_merge_producer_ref_after_its_close
 fixy_neg_compile_test(neg_view_escape_merge_producer_closed_through_a_callee
   "neg_view_escape_merge_producer_closed_through_a_callee\\.cpp:37:[0-9]+: error: this use reads producer after a call of .anonymous namespace.::close_through_a_reference with producer"
   "which can move it")
+# A caller in a different unit reads a call of a function with no body in its
+# unit as no move.  The kind hidden-move refuses the body of such a function
+# that moves the object of a parameter by an lvalue reference, or its own object
+# through a member with no && qualifier.
+fixy_neg_compile_test(neg_view_escape_hidden_move_through_a_reference
+  "neg_view_escape_hidden_move_through_a_reference\\.cpp:18:[0-9]+: error: this body moves or unbinds the whole object of a parameter"
+  "hidden_move::take_out\\(\\) moves parameter 1")
+fixy_neg_compile_test(neg_view_escape_hidden_move_of_its_own_object
+  "neg_view_escape_hidden_move_of_its_own_object\\.cpp:21:[0-9]+: error: this body moves or unbinds the whole object of a parameter"
+  "hidden_move::Keeper::hand_over\\(\\) moves this")
 
 # A closure captures a HeapArray by reference and gives a View of it: a call at
 # once, and a helper that takes the closure by value.  The result of the call

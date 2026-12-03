@@ -7,7 +7,9 @@
 # forwarding reference that the call deduces as a lent reference, and the
 # alias through two names of the self-move rule, which also drops the live
 # value of its lent target (assign-over-live).  The rule is in report mode,
-# so the module judges each line against the empty ledger of the plant.
+# so the module judges each line against the empty ledger of the plant.  The
+# function of the two names is static: the kind hidden-move of the rule
+# view-escape refuses its body in a function that a different unit can call.
 
 compile borrows src/borrows.cpp must-consume=on
 flag borrows -freflection
@@ -23,5 +25,5 @@ finding borrows must-consume borrow-move-out src/borrows.cpp:66:77 | planted::pa
 finding borrows must-consume borrow-move-out src/borrows.cpp:71:58 | planted::open_with_a_lent_key: key (foundation::core::LoanKey<planted::KeyBrand>)
 finding borrows must-consume borrow-move-out src/borrows.cpp:80:75 | planted::element_moved_out::(lambda)::operator(): lent (planted::Token)
 finding borrows must-consume borrow-move-out src/borrows.cpp:86:9 | planted::forward_on: value (planted::Token)
-finding borrows must-consume borrow-move-out src/borrows.cpp:93:82 | planted::two_names: source (planted::Token)
-finding borrows must-consume assign-over-live src/borrows.cpp:93:82 | planted::two_names: target (planted::Token)
+finding borrows must-consume borrow-move-out src/borrows.cpp:93:89 | planted::two_names: source (planted::Token)
+finding borrows must-consume assign-over-live src/borrows.cpp:93:89 | planted::two_names: target (planted::Token)
