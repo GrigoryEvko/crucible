@@ -112,7 +112,7 @@ void test_try_row_bounds_the_rows() {
 void test_set_row_writes_each_column() {
     auto columns = mint_heap_columns(::foundation::effects::testing::test().alloc, 10,
                                      [](std::size_t position) noexcept { return model_row(position); });
-    columns.set_row(4, Row{std::uint64_t{7000}, std::uint32_t{77}, std::uint8_t{7}});
+    columns.set_row(4, std::uint64_t{7000}, std::uint32_t{77}, std::uint8_t{7});
     auto const moved = std::move(columns);
     bool const is_written = with_rows(moved.view(), [](auto rows) noexcept {
         bool is_equal = true;
@@ -289,7 +289,7 @@ void test_refusals_abort(::fixy::TestRunnerCtx const& test) {
         [] noexcept {
             auto columns = mint_heap_columns(::foundation::effects::testing::test().alloc, 3,
                                              [](std::size_t position) noexcept { return model_row(position); });
-            columns.set_row(3, model_row(0));
+            columns.set_row(3, std::uint64_t{0}, std::uint32_t{0}, std::uint8_t{0});
         },
         ::fixy::TextView{"foundation: fatal: a row write at the position 3 of columns of 3 rows"});
     ::fixy::check::expect_dies(

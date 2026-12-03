@@ -22,7 +22,13 @@
 //                       part starts in its place in its column, so each
 //                       element takes one write.  The types of the columns
 //                       are the parts of the Record.  A count of zero
-//                       allocates nothing
+//                       allocates nothing.  An inlined fill keeps each part
+//                       in registers.  A part that fill builds from smaller
+//                       words, such as a View from its address and its
+//                       count, can go through memory and come back with a
+//                       wider load, whose store forward fails: such a fill
+//                       gives a constant row, and the caller writes each row
+//                       after the mint with set_row, as parts
 //
 // Rows
 //   with_rows(view, body, args...)
@@ -60,11 +66,15 @@
 // HeapColumns
 //   size(), view()      the count, and the ColumnsView of the rows.  A
 //                       ColumnsView of a temporary owner is refused
-//   set_row(position, row)
-//                       each element of the row at position becomes the part
-//                       of row: one compare for the row.  No type holds the
-//                       count, so a position at or past it ends the process,
-//                       as set of a HeapArray does
+//   set_row(position, parts...)
+//                       each element of the row at position becomes its part:
+//                       one compare for the row.  No type holds the count, so
+//                       a position at or past it ends the process, as set of a
+//                       HeapArray does
+//   A row goes into the columns as parts, not as a Record by value: a Record
+//   goes through memory, and the wide load that reads it back stalls after
+//   the narrow stores that built it (the store forward fails).  A new write
+//   door of the columns takes parts too.
 //   The default HeapColumns holds no row and no storage.  A move takes the
 //   storage of each column, and the end gives it back.
 //
@@ -77,7 +87,9 @@
 //                       each column, each of N - size() elements, with one
 //                       fresh brand, and gives back the filled prefix of the
 //                       tail of the first column.  The count grows by the
-//                       count of that prefix, and the door gives that count
+//                       count of that prefix, and the door gives that count.
+//                       The body writes each element in its tail in place,
+//                       so no Record of a row goes through memory
 //   Each element of a FixedColumns holds a value from the start: the default
 //   constructor value-initializes each column.  The columns lend their tails
 //   in place, so a FixedColumns holds the one key of its frames (HolderKey of
@@ -542,22 +554,21 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
             Record<HeapArray<Ts>...>{ColumnsFrameKeyDoor::take_storage_<Ts>(firsts.at(index<Is>()), count)...}};
     }
 
-    // Moves each part of row into the element of its column at position,
-    // below the count.  The assignment of each element runs no code of a
-    // caller (AssignRunsCode of foundation/core/Owner.h), so no code reaches
-    // the columns while a row is half written.
+    // Moves each part into the element of its column at position, below the
+    // count.  The assignment of each element runs no code of a caller
+    // (AssignRunsCode of foundation/core/Owner.h), so no code reaches the
+    // columns while a row is half written.
     template <std::size_t... Is>
-    CRUCIBLE_INLINE constexpr void write_row_(std::size_t position, Record<Ts...>& row,
-                                              std::index_sequence<Is...> /*positions*/) noexcept {
+    CRUCIBLE_INLINE constexpr void write_row_(std::size_t position, std::index_sequence<Is...> /*positions*/,
+                                              Ts&&... parts) noexcept {
         detail::FrameKey const key = ColumnsFrameKeyDoor::key_();
         ((first_of_(detail::BaseLayerRead{}, frame_run_(key, columns_.at(index<Is>())))[position] =
-              static_cast<Ts&&>(row.at(index<Is>()))),
+              static_cast<Ts&&>(parts)),
          ...);
     }
 
 public:
-    // The row of the columns, as fill of the mint gives it and set_row takes
-    // it.
+    // The row of the columns, as fill of the mint gives it.
     using row_type = Record<Ts...>;
 
     // The columns of no row: no storage.
@@ -584,23 +595,25 @@ public:
     void view() const&& = delete("a ColumnsView of a temporary HeapColumns dangles at the end of the full expression: "
                                  "name the columns first");
 
-    // Each element of the row at position becomes the part of row, after one
-    // compare of position with the count.  No type holds the count, so a
-    // position at or past it ends the process, as set of a HeapArray does.
-    // A row from outside goes through try_row of a scope first.  Complexity:
-    // O(1).
-    CRUCIBLE_INLINE constexpr void set_row(std::size_t position, Record<Ts...> row) & noexcept
+    // Each element of the row at position becomes its part, after one compare
+    // of position with the count.  No type holds the count, so a position at
+    // or past it ends the process, as set of a HeapArray does.  A row from
+    // outside goes through try_row of a scope first.  The door takes the
+    // parts one by one and not a Record of the row: each part then comes in
+    // registers and is stored one time, where a Record in memory is read back
+    // with loads wider than the stores that built it, and the store forward
+    // of each such load fails.  Complexity: O(1).
+    CRUCIBLE_INLINE constexpr void set_row(std::size_t position, Ts... parts) & noexcept
         requires(std::is_nothrow_move_assignable_v<Ts> && ...) && ((!AssignRunsCode<Ts>) && ...)
     {
         if (position >= size()) [[unlikely]] {
             detail::refuse_row_past_count_(position, size());
         }
-        write_row_(position, row, std::index_sequence_for<Ts...>{});
+        write_row_(position, std::index_sequence_for<Ts...>{}, static_cast<Ts&&>(parts)...);
     }
-    void set_row(std::size_t position, Record<Ts...> row) && =
+    void set_row(std::size_t position, Ts... parts) && =
         delete("a row write into a temporary HeapColumns writes storage that the full expression frees");
-    void set_row(std::size_t position,
-                 Record<Ts...> row) const& = delete("a const HeapColumns has no writer of its rows");
+    void set_row(std::size_t position, Ts... parts) const& = delete("a const HeapColumns has no writer of its rows");
 
 private:
     template <std::size_t... Is>
