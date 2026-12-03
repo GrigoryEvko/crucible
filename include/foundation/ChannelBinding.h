@@ -34,19 +34,26 @@
 //
 // The check stays at run time because the compile-time rules do not refuse
 // each route to a moved-from handle.  The rule use-after-move refuses a use
-// of a moved local and of a plain reference to it.  It does not see these
-// shapes, and each one compiles:
+// of a moved local and of a plain reference to it.  The kind moved-use of
+// the rule view-escape also refuses a use after these routes:
 //
 //   - a move through a callee that takes the handle by lvalue reference
-//   - a use through a pointer to the handle
-//   - a use through a reference that a call gives back, such as the Ref of
-//     foundation::core::to(handle), taken before the move
-//   - a try_ call that moves the handle also when it does not succeed
+//   - a read through a pointer local of the handle
+//   - a try_ call that takes the handle by value and does not succeed
 //
-// The check can go when a place-based borrow checker refuses a borrow of a
-// handle that lives across a move of that handle, and the move of a binding
-// holder through a borrow is an error.  Until then no rule stands for it, so
-// the check runs in each build, Release too.
+// A use through a reference that a call gives back is refused only for the
+// Ref of foundation::core::to(handle), taken before the move.  These routes
+// to a moved-from or unbound handle compile:
+//
+//   - a consuming member that unbinds the handle and moves no whole object,
+//     such as release() && or close() &&, then a use through a second name
+//   - a callee with no body in the unit
+//   - a callee that takes the handle by a raw pointer
+//   - an element at an index that the unit does not know, or a handle behind
+//     a pointer member or in an arena
+//
+// So the check runs in each build, Release too.  It can go when the rules
+// refuse each of these routes for each holder of a binding.
 //
 // A handle that declares its own move operations defaulted gets this
 // behaviour with no further code.  A handle that turns into a handle of
