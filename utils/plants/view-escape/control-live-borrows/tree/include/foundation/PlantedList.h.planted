@@ -1,0 +1,30 @@
+// A list class of the base, as the FixedList of the repository: a run of
+// elements in its own bytes and a count.  put() writes an element of the run,
+// and clear() ends each element and carries the annotation empties_holder.
+// The headers of the repository are outside the root of the plant, and the
+// rule view-escape trusts the annotation only in a base file, so the plant
+// holds a list class of its own.
+#pragma once
+
+#include <foundation/Linear.h>
+
+namespace foundation::core {
+
+template <class T>
+class PlantedList final {
+public:
+    constexpr void put(T const& value) noexcept {
+        elements_[count_ % 2] = value;
+        ++count_;
+    }
+
+    [[= ::foundation::linear::empties_holder{}]] constexpr void clear() noexcept { count_ = 0; }
+
+    [[nodiscard]] constexpr unsigned long size() const noexcept { return count_; }
+
+private:
+    T elements_[2]{};
+    unsigned long count_ = 0;
+};
+
+}  // namespace foundation::core

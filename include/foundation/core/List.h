@@ -954,9 +954,10 @@ public:
     }
 
     // Ends each element.  Only an element that a holder can drop has clear():
-    // the end of a linear element would lose what it proves.  Complexity:
-    // O(size()).
-    constexpr void clear() & noexcept
+    // the end of a linear element would lose what it proves.  The annotation
+    // empties_holder says that no element stays, so a holder of a borrow keeps
+    // no loan past it.  Complexity: O(size()).
+    [[= ::foundation::linear::empties_holder{}]] constexpr void clear() & noexcept
         requires DroppablePayload<T>
     {
         end_each_();

@@ -129,6 +129,17 @@ struct two_names_door final {};
 // only in a base file.
 struct unbinds_holder final {};
 
+// The annotation of a member of a container that ends each element of its
+// object, such as clear() of a FixedList.  After the call the container holds
+// no element, so it holds no borrow that an element held.  The kind
+// stale-borrow of the rule view-escape reads a call of such a member as the end
+// of each loan that the local of its object holds, as a store of an empty value
+// gives.  The annotation is true only for a member that ends each element: a
+// member that keeps an element, or a container that holds a borrow outside its
+// elements, does not carry it.  The rule trusts the annotation only in a base
+// file.
+struct empties_holder final {};
+
 // The annotation of the hook get<I> of a structured binding.  A direct call
 // on an rvalue moves one part out and drops the other parts.
 struct binding_hook final {};

@@ -318,8 +318,9 @@ public:
 
     // The list then holds no element, and it keeps its storage.  The heap
     // storage is then poisoned (the spare storage of Heap.h).  A lent list
-    // ends the process (the lend count).
-    constexpr void clear() & noexcept {
+    // ends the process (the lend count).  The annotation empties_holder says
+    // that no element stays, so a holder of a borrow keeps no loan past it.
+    [[= ::foundation::linear::empties_holder{}]] constexpr void clear() & noexcept {
         detail::refuse_lent_list_change_(this->state_.lends);
         this->state_.count = 0;
         if (this->state_.heap != nullptr) {

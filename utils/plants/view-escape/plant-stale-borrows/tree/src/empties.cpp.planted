@@ -1,0 +1,52 @@
+// The annotation empties_holder drops the loans of a list only after a call
+// that reads them, and only in a base file.  A clear() of a list of the base
+// after the end of the source of a View reads the list.  A class outside the
+// base with an annotated clear() keeps the loans of its holder, so its use
+// after that end is stale.
+#include <foundation/Linear.h>
+#include <foundation/PlantedList.h>
+#include <foundation/core/List.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<int, 4>;
+using View = fc::View<int const>;
+using Views = fc::PlantedList<View>;
+
+class Shelf {
+public:
+    void put(View view) noexcept { held_ = view; }
+    [[= ::foundation::linear::empties_holder{}]] void clear() noexcept { held_ = View{}; }
+    [[nodiscard]] unsigned long size() const noexcept { return held_.size(); }
+
+private:
+    View held_{};
+};
+
+unsigned long clear_after_the_end() noexcept {
+    Views views{};
+    {
+        Items items{};
+        static_cast<void>(items.append(1));
+        Items const& source = items;
+        views.put(source.view());
+    }
+    views.clear();
+    return views.size();
+}
+
+unsigned long clear_outside_the_base() noexcept {
+    Shelf shelf{};
+    {
+        Items items{};
+        static_cast<void>(items.append(2));
+        Items const& source = items;
+        shelf.put(source.view());
+        shelf.clear();
+    }
+    return shelf.size();
+}
+
+}  // namespace planted

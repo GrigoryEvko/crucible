@@ -135,6 +135,24 @@ static_assert(!HasSubscript<FixedList<int, 2>> && !HasIndices<FixedList<int, 2>>
 }
 static_assert(append_take_get() == 1 + 2 + 3 + 2 + (1 + 2));
 
+// clear() ends each element, also an element with an end and a View, so the
+// size is zero after it and no element stays to take.  The annotation
+// empties_holder of clear() states that, and the kind stale-borrow of the
+// rule view-escape trusts it.
+[[nodiscard]] consteval bool clear_ends_each_element() noexcept {
+    FixedList<Owner, 2> owners;
+    static_cast<void>(owners.append(Owner{1}).expect("the list has room"));
+    static_cast<void>(owners.append(Owner{2}).expect("the list has room"));
+    owners.clear();
+    FixedList<int, 2> source;
+    static_cast<void>(source.append(3).expect("the list has room"));
+    FixedList<View<int const>, 2> views;
+    views.insert(index<0>(), std::as_const(source).view()).expect("the list has room");
+    views.clear();
+    return owners.size() == 0 && owners.take_last().is_none() && views.size() == 0 && views.take_last().is_none();
+}
+static_assert(clear_ends_each_element());
+
 // The value doors in a constant evaluation, for an element with a
 // user-provided end.  Each digit of the result is one element.
 [[nodiscard]] consteval int insert_set_exchange_update_remove() noexcept {

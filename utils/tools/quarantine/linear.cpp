@@ -812,6 +812,9 @@ struct LinearNames {
     // The annotation of a member of a binding class that empties the binding (the
     // kind moved-use of live.cpp).
     tree unbinds_holder = NULL_TREE;
+    // The annotation of a member of a container that ends each element of its
+    // object (the kind stale-borrow of live.cpp).
+    tree empties_holder = NULL_TREE;
 };
 
 LinearNames linear_names;
@@ -7852,6 +7855,17 @@ bool is_unbind_door(tree function) {
     return place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine).file_class == FileClass::base;
 }
 
+// True when FUNCTION carries the annotation empties_holder and a base file
+// declares it, as is_two_names_door(): a member that ends each element of its
+// object, as clear() of a FixedList.
+bool is_empties_holder_door(tree function) {
+    if (function == NULL_TREE || linear_names.empties_holder == NULL_TREE
+        || !carries_linear_annotation(function, linear_names.empties_holder)) {
+        return false;
+    }
+    return place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine).file_class == FileClass::base;
+}
+
 // True when FUNCTION carries the annotation tests_full or tests_empty and a base
 // file declares it: a const member that only reads the state of its object, as
 // is_some() of an Option or is_bound() of a ChannelBinding.
@@ -8113,6 +8127,7 @@ void register_linear(const char* plugin_name, bool checks_must_consume, bool che
     linear_names.moves_own_storage = get_identifier("moves_own_storage");
     linear_names.two_names_door = get_identifier("two_names_door");
     linear_names.unbinds_holder = get_identifier("unbinds_holder");
+    linear_names.empties_holder = get_identifier("empties_holder");
     if (checks_must_consume) {
         register_callback(plugin_name, PLUGIN_FOLDED_INITIALIZER, on_folded_initializer, nullptr);
         register_callback(plugin_name, PLUGIN_EMPTY_CLASS_ASSIGNMENT, on_empty_class_assignment, nullptr);

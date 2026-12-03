@@ -108,6 +108,13 @@
 # a try_ door that fails, when the use comes before the call, or when a placement
 # new builds the object again at its storage after the call.  The pointer local and
 # the placement new are quarantine lines.
+# In the unit empties a list of the base ends each element at clear(), and the
+# annotation empties_holder of its clear() says so.  A clear before the end of the
+# source of a View drops the loans of the list, so a use of the list after that end
+# reads no element: a clear in a scope, a clear in each round of a loop, and a
+# clear through a reference local.  The list class is a planted header of the base,
+# include/foundation/PlantedList.h, as in the plant, and the kind reads the
+# annotation with must-consume=on.
 
 compile live src/live.cpp
 flag live -freflection
@@ -231,3 +238,7 @@ flag hidden -freflection
 exit hidden pass
 finding hidden quarantine raw-pointer-object src/hidden.cpp:99:18 | storage
 finding hidden quarantine raw-new-delete src/hidden.cpp:101:47 | placement new
+
+compile empties src/empties.cpp must-consume=on
+flag empties -freflection
+exit empties pass

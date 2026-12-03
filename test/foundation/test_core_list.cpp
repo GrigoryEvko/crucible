@@ -100,6 +100,23 @@ void test_take_last_and_clear() {
     CRUCIBLE_TEST_ASSERT(kTest, *list.get(0).expect("0 is below the count") == 7);
 }
 
+// clear() carries the annotation empties_holder: it ends each element, so a
+// list that held a View of a source holds no borrow of it after the call.
+// The kind stale-borrow of the rule view-escape trusts the annotation, so a
+// use of the list after the end of the source compiles when a clear comes
+// before that end.
+void test_clear_ends_the_borrows_of_the_list() {
+    FixedList<View<int const>, 2> views;
+    {
+        FixedList<int, 2> source;
+        static_cast<void>(source.append(4).expect("the list has room"));
+        views.insert(Index<2>::check(0).expect("0 is below the capacity"), std::as_const(source).view())
+            .expect("the list has room");
+        views.clear();
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, views.size() == 0 && views.take_last().is_none());
+}
+
 // expect_empty ends an empty list, and a list that still holds an element
 // ends the process with the reason.
 void test_expect_empty() {
@@ -958,6 +975,7 @@ void test_view_of_a_static_list_is_constant() {
 int main() {
     test_append_until_full();
     test_take_last_and_clear();
+    test_clear_ends_the_borrows_of_the_list();
     test_expect_empty();
     test_each_element_ends_once();
     test_full_gives_a_linear_value_back();

@@ -216,6 +216,16 @@
 # a handle (62).  A consuming call of a callee with no body in the unit counts as
 # a move for a use through a second name, the kind moved-use: a reference local
 # (73) and a pointer local (80).  The pointer local is a quarantine line.
+#
+# In the unit empties the annotation empties_holder drops the loans of a list
+# only after a call that reads them, and only in a base file: a clear() of a list
+# of the base after the end of the source of a View reads the list (36), and a
+# class outside the base whose clear() carries the annotation keeps the loans of
+# its holder, so its use after that end is stale (49).  The list class is a
+# planted header of the base, include/foundation/PlantedList.h, because the rule
+# trusts the annotation only in a base file, and the headers of the repository
+# are outside the root of the plant.  The kind reads the annotation through the
+# family linear, which each build of the tree turns on with must-consume=on.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -785,3 +795,11 @@ error hidden src/hidden.cpp:57 | this body moves or unbinds the whole object of 
 error hidden src/hidden.cpp:62 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::close_out() unbinds parameter 1
 error hidden src/hidden.cpp:73 | this use reads alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
 error hidden src/hidden.cpp:80 | this use reads alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
+
+compile empties src/empties.cpp must-consume=on
+flag empties -freflection
+exit empties fail
+finding empties view-escape stale-borrow src/empties.cpp:36:5 | borrow of items in views after the end of the scope of items
+finding empties view-escape stale-borrow src/empties.cpp:49:12 | borrow of items in shelf after the end of the scope of items
+error empties src/empties.cpp:36 | this use reads a borrow of items in views after the end of the scope of items
+error empties src/empties.cpp:49 | this use reads a borrow of items in shelf after the end of the scope of items

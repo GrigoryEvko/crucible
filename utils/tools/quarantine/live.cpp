@@ -189,6 +189,14 @@
 //     as the condition of the loan, and no loan of itself.  The end of the unit
 //     joins the steps to their least fixed point, with no bound, and it keeps a
 //     use of such a loan only when the callee stores that argument there.
+//     A member with the annotation empties_holder of foundation/Linear.h, as
+//     clear() of a FixedList, ends each element of its object.  So its call
+//     leaves the local of its object with no loan, as a store of an empty value
+//     does, after the call reads the loans as a use.  The rule trusts the
+//     annotation only in a base file, so a class outside the base with its own
+//     clear() keeps its loans, and so does a local whose part the call takes
+//     (fail closed).  The units empties of the plant plant-stale-borrows and of
+//     the control control-live-borrows pin these forms.
 //
 // Verified mark
 //     A callee with no body in the unit stores a borrow only of a parameter that
@@ -3095,6 +3103,20 @@ private:
         }
     }
 
+    // A member that ends each element of its object (empties_holder) leaves a
+    // whole local that it takes with no element, so the local keeps no loan, as a
+    // store of an empty value gives (the stores of a borrow).  The call reads the
+    // loans before it drops them, so a call after the end of a borrowed object is
+    // a use.  A part of a local keeps the loans of the local, because a loan names
+    // no part of its holder (fail closed).
+    void drop_held_loans(const Argument& object) {
+        for (int place : object.places) {
+            if (places_.depth(place) == 0) {
+                state_.loans.erase(root_id(place));
+            }
+        }
+    }
+
     // A call of CALLEE takes the object at PLACE by a reference that writes it, or
     // as the object of a member function, at the parameter INDEX of the type HELD.
     // Its body can move the whole object, or store it whole again.  With
@@ -4066,6 +4088,9 @@ private:
         }
         if (!arguments.empty() && is_unbind_door(callee)) {
             note_unbind(callee, arguments[0]);
+        }
+        if (!arguments.empty() && is_empties_holder_door(callee)) {
+            drop_held_loans(arguments[0]);
         }
         // An argument that keeps a moved object gets its loans after the call takes
         // the argument itself, so a change of its old value ends none of them.
@@ -6224,7 +6249,8 @@ void report_stale_borrow(const Finding& finding) {
         inform(end->second, "the borrowed object can end here, so the use reads dead storage");
     }
     inform(finding.spelling, "take the borrow again after the change, or change the owner after the last use of the "
-                             "borrow");
+                             "borrow, or assign an empty value to the holder of the borrow before the end of its "
+                             "object");
     inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
     inform(finding.spelling, "a run-time test of a stale borrow takes a route that the plugin does not see by design, "
                              "such as a number word");

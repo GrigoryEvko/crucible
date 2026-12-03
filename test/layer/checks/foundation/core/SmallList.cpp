@@ -139,6 +139,21 @@ template <class T, std::size_t Inline>
 }
 static_assert(inline_appends_allocate_nothing());
 
+// clear() ends each element, inline and after a move, so the size is zero
+// after it and no element stays to take.  The annotation empties_holder of
+// clear() states that, and the kind stale-borrow of the rule view-escape
+// trusts it.
+[[nodiscard]] consteval bool clear_ends_each_element() noexcept {
+    Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    using Op = Id<OpTag, std::uint32_t>;
+    SmallList<Op, 4> list = mint_small_list<Op, 4>(Maximum{8});
+    list.append(alloc, Op{1}).expect("the list is below its maximum");
+    list.append(alloc, Op{2}).expect("the list is below its maximum");
+    list.clear();
+    return list.size() == 0 && list.is_empty() && list.take_last().is_none();
+}
+static_assert(clear_ends_each_element());
+
 }  // namespace detail::small_list_checks
 
 }  // namespace foundation::core

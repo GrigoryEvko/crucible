@@ -2561,6 +2561,9 @@ bool is_two_names_door(tree function);
 // True for a member of a binding class of the base that empties the binding, such
 // as unbind() of ChannelBinding (the kind moved-use of live.cpp).
 bool is_unbind_door(tree function);
+// True for a member of a container of the base that ends each element of its
+// object, such as clear() of a FixedList (the kind stale-borrow of live.cpp).
+bool is_empties_holder_door(tree function);
 // True for a state test of the base, a member with the annotation tests_full or
 // tests_empty, as is_bound() of ChannelBinding (the kind moved-use of live.cpp).
 bool is_state_test(tree function);

@@ -68,7 +68,8 @@ MESSAGES = {
     ),
     "stale-borrow": (
         "a use reads a borrow of an object that ended ({entity}), so it reads dead storage.  Take the borrow again "
-        "after the change, or change the owner after the last use of the borrow"
+        "after the change, or change the owner after the last use of the borrow, or assign an empty value to the "
+        "holder of the borrow before the end of its object"
     ),
     "two-names": (
         "a call gives one linear object or one unique borrow to two parameters ({entity}), so the callee can write "
