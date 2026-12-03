@@ -1,0 +1,6 @@
+# The registry names the mark in the tag of its lock, at a site of the owner
+# row, and a unit that includes the registry gives no line of the rule.
+
+compile registry src/registry.cpp stage=c
+exit registry pass
+judge registry

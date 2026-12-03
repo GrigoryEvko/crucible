@@ -1,0 +1,12 @@
+# The rule table of this plant.  The headers of include/fixy/ are base files,
+# and each other file is quarantined.  The owner row names the mark of a tag
+# whose lock has the door with no context, and the one product header that
+# spells it.
+
+layer floor 0 include/fixy/
+
+quarantine include/crucible/
+quarantine src/
+quarantine test/
+
+owner owners door-use fixy::spin::StartOrEndOwner include/fixy/os/SpinLock.h include/crucible/warden/Registry.h | the mark of the plant

@@ -1,0 +1,15 @@
+// A second class of production code names itself in the mark of the tag of
+// its own lock, and so gets a door of the lock with no context.
+#include <fixy/os/SpinLock.h>
+
+namespace planted {
+
+class Second;
+
+struct SecondTag final {
+    using start_or_end_owner = ::fixy::spin::StartOrEndOwner<Second>;
+};
+
+class Second final {};
+
+}  // namespace planted

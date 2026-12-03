@@ -1,0 +1,8 @@
+# A second class of production code names itself in the mark of the tag of
+# its own lock.  The alias of the tag names the mark at namespace scope, so it
+# is a use at no site of the owner row.
+
+compile second src/second.cpp stage=c
+exit second pass
+judge second
+finding second owners door-use src/second.cpp:10:46 | namespace-scope: fixy::spin::StartOrEndOwner

@@ -1,0 +1,9 @@
+// A quarantined unit that includes the registry.  The mark stands at a site of
+// the owner row, so the unit gives no line.
+#include <crucible/warden/Registry.h>
+
+namespace planted {
+
+int registry_size() { return static_cast<int>(sizeof(Registry)); }
+
+}  // namespace planted

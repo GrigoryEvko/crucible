@@ -1,0 +1,12 @@
+// A base header with the mark of a tag whose lock has the door with no
+// context.
+#pragma once
+
+namespace fixy::spin {
+
+template <class Owner>
+struct StartOrEndOwner final {
+    using owner_type = Owner;
+};
+
+}  // namespace fixy::spin
