@@ -356,6 +356,13 @@ STEPS = (
         ("loop", "evidence", "run"),
         "adds evidence to the sampled checks in a time budget, against the targets of each class",
     ),
+    Step(
+        "output-levels",
+        tiers.Tier.NIGHTLY,
+        ("loop", "evidence", "levels"),
+        "runs each test with output digests in the builds of release-v3 and of the preset bench, at the level of the "
+        "host, and compares the digest of each output",
+    ),
 )
 SUITE = Holding(is_suite=True)
 HOLDERS = {

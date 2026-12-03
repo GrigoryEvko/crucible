@@ -27,10 +27,14 @@ Subcommands
             (assay.loop.evidence.coverage).  The builds of the kind share
             the budget, in their sequence.  After the runs, the store goes
             back to its row of LIMITS of assay.core.cache.
+    levels  Run each test with output digests in two builds of two x86
+            levels, and compare the digests of each output
+            (assay.loop.evidence.levels).
 
 Usage
     loop evidence status [--build-dir DIR]... [--json]
     loop evidence run KIND --budget-s SECONDS [--build-dir DIR]... [--item NAME]... [--release] [-j N]
+    loop evidence levels [--build-dir DIR --build-dir DIR]
 
     KIND         repetition, search, measurement or coverage
 
@@ -109,6 +113,17 @@ def run_main(kind: str, directories: list[Path], budget_s: float, is_release: bo
     return status
 
 
+def levels_main(directories: list[Path]) -> int:
+    """Compare the output digests of two builds at two x86 levels (the subcommands, levels)."""
+    from assay.loop.evidence import levels
+
+    builds = directories or [paths.REPO_ROOT / name for name in levels.BUILDS]
+    if len(builds) != 2:
+        check_report.write_line(f"{PROGRAM} levels: give two --build-dir or none", is_error=True)
+        return ExitCode.USAGE
+    return levels.run((builds[0], builds[1]), builds[0] / "evidence")
+
+
 def main(argv: list[str]) -> int:
     """Parse the arguments and run one subcommand (Usage)."""
     parser = cli.parser(PROGRAM, "Give the evidence of the sampled checks, or add to it in a time budget.")
@@ -123,10 +138,14 @@ def main(argv: list[str]) -> int:
     runner.add_argument("--item", action="append", default=[], dest="items")
     runner.add_argument("--release", action="store_true")
     runner.add_argument("-j", "--jobs", type=int, default=0)
+    level = commands.add_parser("levels")
+    level.add_argument("--build-dir", type=Path, action="append", default=[], dest="build_dirs")
     options = parser.parse_args(argv)
     directories = [directory.resolve() for directory in options.build_dirs]
     if options.command == "status":
         return status_main(directories, options.json)
+    if options.command == "levels":
+        return levels_main(directories)
     from assay.core import proc
 
     if options.budget_s <= 0 or options.jobs < 0:

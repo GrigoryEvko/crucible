@@ -8730,6 +8730,9 @@ fixy_neg_compile_test(neg_spawn_parallel_for_unstated_rows
 # subject has its own unit.
 fixy_test(test_concurrent_parallel_tree)
 fixy_test(test_concurrent_parallel_tree_scan)
+# The scan test prints one digest line for the shard counts of each list of
+# counts (the label output_digest of `loop evidence levels`).
+set_property(TEST test_concurrent_parallel_tree_scan APPEND PROPERTY LABELS output_digest)
 fixy_test(test_concurrent_parallel_tree_segments)
 fixy_test(test_concurrent_parallel_tree_reduce)
 # An input of a parallel tree form that shares a byte with what the ranges or

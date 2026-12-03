@@ -5298,8 +5298,11 @@ foundation_test(test_core_sort)
 
 # The golden bits: a digest of the bits of each output of each form, against
 # a digest that the test holds.  One digest holds for each target and each
-# count of SIMD lanes.
+# count of SIMD lanes.  It prints the digest line of each form, which the
+# level leg of `loop evidence levels` compares across x86 levels (the label
+# output_digest).
 foundation_test(test_core_golden_bits)
+set_property(TEST test_core_golden_bits APPEND PROPERTY LABELS output_digest)
 
 # Two units of one program, built for x86-64 and for x86-64-v4, keep their
 # own body of each function whose source reads the vector width (the target
