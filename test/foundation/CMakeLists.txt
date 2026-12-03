@@ -3481,8 +3481,10 @@ foundation_test(test_core_protocol)
 foundation_test(test_core_protocol_heap)
 # keyed_hash against the vectors of the official BLAKE3, at run time and in a
 # constant evaluation.  It prints the digest line of the hashes of Philox
-# inputs (the label output_digest of `loop evidence levels`).
+# inputs (the label output_digest of `loop evidence levels`).  The write of a
+# digest line and the heap pad are in the library fixy.
 foundation_test(test_core_keyed_hash)
+target_link_libraries(test_core_keyed_hash PRIVATE fixy)
 set_property(TEST test_core_keyed_hash APPEND PROPERTY LABELS output_digest)
 # The stable identity image: the stable names of a function and of a list of
 # types, each after its count of bytes.
@@ -5298,15 +5300,19 @@ foundation_test(test_core_reduce)
 foundation_test(test_core_scan)
 # The sort test prints the digest line of the sorted runs of each sort form
 # with a Philox input (the label output_digest of `loop evidence levels`).
+# The write of a digest line and the heap pad are in the library fixy.
 foundation_test(test_core_sort)
+target_link_libraries(test_core_sort PRIVATE fixy)
 set_property(TEST test_core_sort APPEND PROPERTY LABELS output_digest)
 
 # The golden bits: a digest of the bits of each output of each form, against
 # a digest that the test holds.  One digest holds for each target and each
 # count of SIMD lanes.  It prints the digest line of each form, which the
 # level leg of `loop evidence levels` compares across x86 levels (the label
-# output_digest).
+# output_digest).  The write of a digest line and the heap pad are in the
+# library fixy.
 foundation_test(test_core_golden_bits)
+target_link_libraries(test_core_golden_bits PRIVATE fixy)
 set_property(TEST test_core_golden_bits APPEND PROPERTY LABELS output_digest)
 
 # Two units of one program, built for x86-64 and for x86-64-v4, keep their

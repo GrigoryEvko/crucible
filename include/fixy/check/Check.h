@@ -67,7 +67,8 @@
 //
 // The header is in the layer X7_check of utils/rule-table.txt, above the
 // process door of the layer X3_os.  src/fixy/check/Check.cpp holds the cold
-// reports.
+// reports.  src/fixy/check/Digest.cpp holds the write of a digest line and
+// the start-up hook of the heap pad (output_digest).
 
 #include <fixy/os/Process.h>
 #include <fixy/os/Signal.h>
@@ -153,6 +154,15 @@ struct OutputDigestTag final {};
 // such as the fold of test/foundation/golden_digest.h.
 using OutputDigest = ::foundation::core::Id<OutputDigestTag, std::uint64_t>;
 
+namespace detail {
+
+// Writes the line of output_digest to standard output.  The body is in
+// src/fixy/check/Digest.cpp, so each test with a digest line links that unit
+// and its start-up hook, the heap pad.
+[[gnu::cold]] void write_output_digest_(::foundation::core::TextView name, OutputDigest digest) noexcept;
+
+}  // namespace detail
+
 // Writes the digest of one output of a test to standard output, as the line
 // "crucible-digest VALUE NAME".  NAME is the rest of the line, and holds no
 // line break.  The runner of repetitions
@@ -160,9 +170,15 @@ using OutputDigest = ::foundation::core::Id<OutputDigestTag, std::uint64_t>;
 // one key, and each run has other bases of its maps.  The nightly entry
 // compares the lines of the builds of two x86 levels.  The thread counts of
 // one run give one NAME, so they must give one value.
+//
+// A test that calls it links the library fixy, whose unit
+// src/fixy/check/Digest.cpp holds the heap pad: with the switch
+// CRUCIBLE_TEST_HEAP_PAD of fixy/os/Environment.h, the process takes one
+// block of that size at its start, so each round of the runner gives the
+// later blocks of the heap other low bits of their addresses.
 template <TestContext Ctx>
-void output_digest(Ctx const& test, ::foundation::core::TextView name, OutputDigest digest) noexcept {
-    pass(test, "crucible-digest {} {}\n", digest.raw(), name);
+void output_digest(Ctx const& /*test*/, ::foundation::core::TextView name, OutputDigest digest) noexcept {
+    detail::write_output_digest_(name, digest);
 }
 
 // The failure arm of CRUCIBLE_TEST_ASSERT: writes "assert: CONDITION" and the
