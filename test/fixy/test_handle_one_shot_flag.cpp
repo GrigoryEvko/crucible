@@ -67,7 +67,9 @@ static_assert(std::is_same_v<decltype(std::declval<h::OneShotFlag&>().peek()), b
         std::atomic<int> runs{0};
         std::atomic<bool> go{false};
         const auto consumer = [&] {
-            while (!go.load(std::memory_order_acquire)) {}
+            while (!go.load(std::memory_order_acquire)) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
             (void)flag.check_and_run([&]() noexcept { runs.fetch_add(1, std::memory_order_relaxed); });
         };
         std::thread first(consumer);
@@ -86,7 +88,9 @@ static_assert(std::is_same_v<decltype(std::declval<h::OneShotFlag&>().peek()), b
     int payload = 0;
     int seen = 0;
     std::thread consumer([&] {
-        while (!flag.peek()) {}
+        while (!flag.peek()) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
         seen = payload;
     });
     payload = 42;
