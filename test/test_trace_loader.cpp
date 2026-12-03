@@ -1219,6 +1219,42 @@ static void test_op_that_the_ladder_refuses_is_refused() {
     ::fixy::check::pass(kTest, "  test_op_the_ladder_refuses:     PASSED\n");
 }
 
+// A trace of three ops whose last op record breaks a claim of an entry.  The
+// decode writes the rows of the first two ops before it meets the third, and
+// it then refuses the image.  The columns of the rows live in a local of the
+// decode, so the trace that the decode fills keeps its columns of no row: no
+// owner outside the decode holds a part of the rows.  The load of the same
+// image gives the refusal, and the storage of the local goes back (the test
+// runs under the leak check).
+static void test_refused_decode_leaves_no_row_in_the_trace() {
+    constexpr std::size_t kOps = 3;
+    constexpr std::size_t kBytes = 16 + kOps * sizeof(TraceOpRecord) + kEmptyNameTable;
+    ::fixy::FixedArray<std::byte, kBytes> image = make_image<kBytes>(
+        HeaderImage{.magic = kMagic, .version = crucible::TRACE_FORMAT_VERSION, .n_ops = kOps, .n_metas = 0});
+    put_field<16>(image, kCaseSchemaHash);
+    put_field<16 + sizeof(TraceOpRecord)>(image, kCaseSchemaHash);
+
+    LoadedTrace trace{};
+    const auto checked_image = CheckedTraceImage::check(image.view(), kTest.cap().alloc);
+    const bool is_decode_refused = checked_image.match(
+        [&trace](CheckedTraceImage const& checked) noexcept {
+            return crucible::detail::decode_trace_records_<sizeof(TraceOpRecord), TRACE_META_BYTES>(kTest.cap().alloc,
+                                                                                                    checked, trace)
+                       .err()
+                == ::fixy::some(TraceLoadError::OpCorrupt);
+        },
+        [](TraceLoadError) noexcept { return false; });
+    CRUCIBLE_TEST_ASSERT(kTest, is_decode_refused && trace.ops.size() == 0);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_refused_as(load_image(image.view(), "crtrace-last-op-corrupt.bin"), TraceLoadError::OpCorrupt));
+
+    // The same image with a third op that the decode admits gives each row.
+    put_field<16 + 2 * sizeof(TraceOpRecord)>(image, kCaseSchemaHash);
+    const LoadedTrace loaded = load_image(image.view(), "crtrace-three-ops.bin").expect("three admitted ops load");
+    CRUCIBLE_TEST_ASSERT(kTest, loaded.ops.size() == kOps);
+    ::fixy::check::pass(kTest, "  test_refused_decode_no_row:     PASSED\n");
+}
+
 // The peak resident size of this process, in kilobytes: the field VmHWM of
 // its status file, such as 4096 in "VmHWM:\t    4096 kB".  It only grows,
 // so the case that reads it runs first.  A status file that does not read,
@@ -1389,8 +1425,9 @@ int main() {
     test_meta_exact_count_loads();
     test_meta_count_uint16_overflow_rejected();
     test_op_that_the_ladder_refuses_is_refused();
+    test_refused_decode_leaves_no_row_in_the_trace();
     test_meta_bytes_break_no_claim_of_the_type();
     test_names_on_a_sealed_table_refuse_the_load();
-    ::fixy::check::pass(kTest, "test_trace_loader: 27 groups, all passed\n");
+    ::fixy::check::pass(kTest, "test_trace_loader: 31 groups, all passed\n");
     return 0;
 }

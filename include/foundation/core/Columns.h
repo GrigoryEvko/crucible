@@ -16,19 +16,21 @@
 // outside takes one compare.
 //
 // Mint
-//   mint_heap_columns(alloc, count, fill)
-//                       count rows, the row at each position from one call of
-//                       fill(position), which gives a Record<Ts...>.  Each
-//                       part starts in its place in its column, so each
-//                       element takes one write.  The types of the columns
-//                       are the parts of the Record.  A count of zero
-//                       allocates nothing.  An inlined fill keeps each part
-//                       in registers.  A part that fill builds from smaller
-//                       words, such as a View from its address and its
-//                       count, can go through memory and come back with a
-//                       wider load, whose store forward fails: such a fill
-//                       gives a constant row, and the caller writes each row
-//                       after the mint with set_row, as parts
+//   mint_heap_columns(alloc, count, inits...)
+//                       count rows, with one init for each column.  The
+//                       element of column I at each position starts in its
+//                       place from one call of init I at that position, so
+//                       each element takes one write and no object of a row
+//                       exists outside the columns.  The type of a column is
+//                       the type that its init gives.  A count of zero
+//                       allocates nothing.
+//   Order of the calls: the mint builds the columns one after the other.  It
+//   calls the first init for each position in order, then the second init for
+//   each position, and so on.  So an init only reads: the mint calls it as a
+//   const object, and the gate refuses an init that reaches a place that it
+//   could write (Shareable of foundation/Transfer.h).  A producer that
+//   computes the parts of a row together, such as a decoder with a cursor,
+//   mints constant columns and writes each row with set_row in one pass.
 //
 // Rows
 //   with_rows(view, body, args...)
@@ -73,16 +75,17 @@
 //                       HeapArray does
 //   A row goes into the columns as parts, not as a Record by value: a Record
 //   goes through memory, and the wide load that reads it back stalls after
-//   the narrow stores that built it (the store forward fails).  A new write
-//   door of the columns takes parts too.
+//   the narrow stores that built it (the store forward fails).  No door of
+//   the columns takes or gives a Record of a row, and a new write door of
+//   the columns takes parts too.
 //   The default HeapColumns holds no row and no storage.  A move takes the
 //   storage of each column, and the end gives it back.
 //
 // FixedColumns
 //   size(), view()      the count of the filled rows, and their ColumnsView
-//   append(row)         puts row after the last filled row, and gives the
-//                       Index<N> of the row, or Full when the count is N: one
-//                       compare
+//   append(parts...)    puts the parts of a row after the last filled row, and
+//                       gives the Index<N> of the row, or Full when the count
+//                       is N: one compare
 //   fill_tail(body)     the fill door: body gets a ViewMut of the free tail of
 //                       each column, each of N - size() elements, with one
 //                       fresh brand, and gives back the filled prefix of the
@@ -115,10 +118,11 @@
 //   foundation/core/Frame.h to HeapColumns and FixedColumns alone.  A
 //   FixedColumns takes the run of each of its columns through it, to lend a
 //   tail, and a HeapColumns takes the run of each column to write a row
-//   after one compare.  HeapArray names the door as a friend, and the door
-//   gives an array the storage of the allocation door whose elements
-//   mint_heap_columns built.  A home owner row of utils/rule-table.txt keeps
-//   the one definition of the door in this header.
+//   after one compare.  HeapArray and FreshHeapElements name the door as a
+//   friend: the door takes the fresh storage of a column from its token, and
+//   it gives an array that storage after mint_heap_columns built each
+//   element.  A home owner row of utils/rule-table.txt keeps the one
+//   definition of the door in this header.
 
 #include <foundation/Brand.h>
 #include <foundation/NoObject.h>
@@ -184,19 +188,15 @@ class FixedColumns;
 
 namespace detail {
 
-// True for a Record whose parts are the columns of a HeapColumns.
-template <class Row>
-inline constexpr bool is_heap_column_row_ = false;
-template <class... Ts>
-inline constexpr bool is_heap_column_row_<Record<Ts...>> = HeapColumnSet<Ts...>;
-
-// The HeapColumns of a Record of its parts.
-template <class Row>
-struct heap_columns_of_;
-template <class... Ts>
-struct heap_columns_of_<Record<Ts...>> {
-    using type = HeapColumns<Ts...>;
-};
+// True when each init, called as a const object with a position, gives the
+// element of a column of a HeapColumns with no throw.  The result is the
+// element and not a type that converts to it, so the mint builds each element
+// from it in place, with no copy and no move.
+template <class... Inits>
+inline constexpr bool gives_heap_columns_ = false;
+template <class... Inits>
+    requires(std::is_nothrow_invocable_v<Inits const&, std::size_t> && ...)
+inline constexpr bool gives_heap_columns_<Inits...> = HeapColumnSet<std::invoke_result_t<Inits const&, std::size_t>...>;
 
 // The fatal exit of a row write at a position at or past the count of the
 // columns.  The text is built here, out of the line of the door.
@@ -213,37 +213,50 @@ struct heap_columns_of_<Record<Ts...>> {
 
 }  // namespace detail
 
-// The HeapColumns that mint_heap_columns gives for fill: the columns of the
-// parts of the Record that fill gives.
-template <class Fill>
-using heap_columns_t = typename detail::heap_columns_of_<std::invoke_result_t<Fill&, std::size_t>>::type;
+// The HeapColumns that mint_heap_columns gives for its inits: one column for
+// each init, of the element that the init gives.
+template <class... Inits>
+using heap_columns_t = HeapColumns<std::invoke_result_t<Inits const&, std::size_t>...>;
 
-// The arguments of mint_heap_columns: the allocation capability, and a fill
-// that gives the Record of the row at each position with no throw.  Each part
-// of the Record is a HeapColumnElement.  fill holds no linear value by value
+// An init of a column that only reads: two threads could call it through a
+// reference to const at the same time (Shareable of foundation/Transfer.h).
+// So it reaches no place that it could write: a capture by a reference to an
+// object that is not const, a pointer, or a mutable member refuses it, unless
+// two threads can write the object, as they can write an atomic cell.  The
+// mint builds column after column, so an init that wrote state that a
+// different init reads would give rows in the order of the columns, wrong
+// and in silence.
+template <class Init>
+concept InitOnlyReads = ::foundation::transfer::Shareable<Init>;
+
+// The arguments of mint_heap_columns: the allocation capability, and one init
+// for each column, which gives the element of its column at a position with
+// no throw when the mint calls it as a const object.  Each element is a
+// HeapColumnElement.  An init holds no linear value by value
 // (ArmsHoldNoLinearValue of foundation/core/DoorGates.h): the mint calls it
-// for each row and ends it, and a call is no consume.  The mint lends fill no
-// borrow, so fill has no store gate.
-template <class Marker, class Fill>
-concept CanMintHeapColumns =
-    AllocationCapability<Marker> && std::is_nothrow_invocable_v<Fill&, std::size_t>
-    && detail::is_heap_column_row_<std::invoke_result_t<Fill&, std::size_t>> && ArmsHoldNoLinearValue<Fill>;
+// for each position and ends it, and a call is no consume.  Each init only
+// reads (InitOnlyReads).  The mint lends an init no borrow, so an init has no
+// store gate.
+template <class Marker, class... Inits>
+concept CanMintHeapColumns = AllocationCapability<Marker> && detail::gives_heap_columns_<Inits...>
+                          && ArmsHoldNoLinearValue<Inits...> && (InitOnlyReads<Inits> && ...);
 
 // The mint of a HeapColumns.  HeapColumns names it as a friend, and this
 // header defines it after HeapColumns.
-template <class... Refused, class Marker, class Fill>
-    requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Fill>
-[[nodiscard]] heap_columns_t<Fill> mint_heap_columns(Marker allocation, std::size_t count, Fill fill) noexcept;
+template <class... Refused, class Marker, class... Inits>
+    requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
+[[nodiscard]] heap_columns_t<Inits...> mint_heap_columns(Marker allocation, std::size_t count, Inits... inits) noexcept;
 
 // The door of the columns to the key of the frame doors (the doors of the
 // owners above foundation/core/Frame.h).  Its members are private, and
 // HeapColumns and FixedColumns are its friends.  The invariants: a column
 // owner reads the run of an array of its own only to lend the tail of a
 // FixedColumns to a fill body, or to write a row of a HeapColumns at a
-// position that one compare proved.  HeapArray names the door as a friend,
-// and the door gives an array only the storage of the allocation door whose
-// elements mint_heap_columns built.  A home owner row of utils/rule-table.txt
-// keeps this definition in this header.
+// position that one compare proved.  HeapArray and FreshHeapElements name the
+// door as a friend.  The door takes the fresh storage of a column from its
+// token, and it gives an array only that storage, after mint_heap_columns
+// built each element in it.  A home owner row of utils/rule-table.txt keeps
+// this definition in this header.
 class ColumnsFrameKeyDoor final : ::foundation::NoObject<ColumnsFrameKeyDoor> {
     template <class... Ts>
         requires HeapColumnSet<Ts...>
@@ -255,8 +268,16 @@ class ColumnsFrameKeyDoor final : ::foundation::NoObject<ColumnsFrameKeyDoor> {
     // The key of the frame doors, for the runs of the columns of an owner.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
 
+    // The first element of the fresh storage of a column.  The token gives
+    // the storage up, so its end gives nothing back, and the mint builds each
+    // element of the column in it.  Complexity: O(1).
+    template <class T>
+    [[nodiscard]] CRUCIBLE_INLINE static T* take_fresh_(FreshHeapElements<T, alignof(T)>& fresh) noexcept {
+        return fresh.take_storage();
+    }
+
     // The array of the storage at first, whose count elements the mint built.
-    // The storage came from allocate_heap_elements_ with the count and the
+    // The storage came from the fresh storage of count elements at the
     // alignment of the element, so the array gives it back with the layout of
     // that count.  count is above zero, and first is not null.
     template <class T>
@@ -507,51 +528,61 @@ template <class... Ts>
 class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns final {
     Record<HeapArray<Ts>...> columns_{};
 
-    template <class... Refused, class Marker, class Fill>
-        requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Fill>
-    friend heap_columns_t<Fill> mint_heap_columns(Marker allocation, std::size_t count, Fill fill) noexcept;
+    template <class... Refused, class Marker, class... Inits>
+        requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
+    friend heap_columns_t<Inits...> mint_heap_columns(Marker allocation, std::size_t count, Inits... inits) noexcept;
 
     constexpr explicit HeapColumns(Record<HeapArray<Ts>...>&& columns) noexcept
         : columns_{static_cast<Record<HeapArray<Ts>...>&&>(columns)} {}
 
-    // The bytes of the storage of the column of T.
+    // The fresh storage of the column of T, at the alignment of T.
     template <class T>
-    using StorageBytes = std::byte*;
+    using FreshColumn = FreshHeapElements<T, alignof(T)>;
 
-    // Starts the row at position from one call of fill: each part starts in
-    // the bytes of its column at the offset of the position, and the door
-    // gives the address of each part.  The allocation door bounds the count,
-    // so the offset does not wrap.  Complexity: O(1), and the cost of fill.
-    template <class Fill, std::size_t... Is>
-    CRUCIBLE_INLINE static Record<Ts*...> start_row_(Record<StorageBytes<Ts>...> const& storage, std::size_t position,
-                                                     Fill& fill, std::index_sequence<Is...> /*positions*/) noexcept {
-        Record<Ts...> row = fill(position);
-        return {::new(static_cast<void*>(storage.at(index<Is>()) + position * sizeof(Ts)))
-                    Ts(static_cast<Ts&&>(row.at(index<Is>())))...};
+    // The array of one column: each of its count elements starts in its place
+    // in the fresh storage, from one call of init at its position, in the
+    // order of the positions.  The call of init gives the element itself, so
+    // the element is built one time, with no copy and no move, and no object
+    // of it exists outside the column.  The first element gives the address
+    // of the column, and the array takes the storage after the last element,
+    // so no array names a column with a part of its elements.  count is above
+    // zero, and it is the count of the token.  The allocation door bounds the
+    // count, so each position stays in the storage.  Complexity: O(count)
+    // calls of init.
+    template <class T, class Init>
+    [[nodiscard]] CRUCIBLE_INLINE static HeapArray<T> build_column_(FreshColumn<T>& fresh, std::size_t count,
+                                                                    Init const& init) noexcept {
+        T* const storage = ColumnsFrameKeyDoor::take_fresh_<T>(fresh);
+        T* const first = ::new(static_cast<void*>(storage)) T(init(std::size_t{0}));
+        for (std::size_t position = 1; position != count; ++position) {
+            static_cast<void>(::new(static_cast<void*>(storage + position)) T(init(position)));
+        }
+        return ColumnsFrameKeyDoor::take_storage_<T>(first, count);
     }
 
-    // count rows from one call of fill for each row, in the order of the
-    // positions.  Each column takes its storage from the allocation door
-    // first, and each part of a row starts in its place with no move after
-    // it.  The first row gives the address of the first element of each
-    // column, and the storage of each column then goes to its HeapArray.  No
-    // array names the storage before the last row, so no code of an element
-    // finds a column with a part of its rows.  Complexity: one allocation for
-    // each column, and O(count) calls of fill.
-    template <class Fill, std::size_t... Is>
-    [[nodiscard]] static HeapColumns build_(std::size_t count, Fill& fill,
-                                            std::index_sequence<Is...> positions) noexcept {
+    // The columns of count rows in the fresh storage of each column.  The
+    // list builds the columns one after the other, in the order of the
+    // columns: each call of the first init, then each call of the second
+    // init, and so on.  count is above zero.  Complexity: O(count) calls of
+    // each init.
+    template <std::size_t... Is, class... Inits>
+    [[nodiscard]] static HeapColumns fill_columns_(Record<FreshColumn<Ts>...>& fresh, std::size_t count,
+                                                   std::index_sequence<Is...> /*positions*/,
+                                                   Inits const&... inits) noexcept {
+        return HeapColumns{Record<HeapArray<Ts>...>{build_column_<Ts>(fresh.at(index<Is>()), count, inits)...}};
+    }
+
+    // count rows of the plain mint.  Each column takes its storage from the
+    // allocation door that does not fail, in the order of the columns, before
+    // the first call of an init.  Complexity: one allocation for each column,
+    // and O(count) calls of each init.
+    template <class... Inits>
+    [[nodiscard]] static HeapColumns build_(std::size_t count, Inits const&... inits) noexcept {
         if (count == 0) {
             return HeapColumns{};
         }
-        Record<StorageBytes<Ts>...> const storage{
-            static_cast<std::byte*>(detail::allocate_heap_elements_<Ts, alignof(Ts)>(count))...};
-        Record<Ts*...> const firsts = start_row_(storage, 0, fill, positions);
-        for (std::size_t position = 1; position != count; ++position) {
-            static_cast<void>(start_row_(storage, position, fill, positions));
-        }
-        return HeapColumns{
-            Record<HeapArray<Ts>...>{ColumnsFrameKeyDoor::take_storage_<Ts>(firsts.at(index<Is>()), count)...}};
+        Record<FreshColumn<Ts>...> fresh{detail::fresh_heap_elements_<Ts, alignof(Ts)>(count)...};
+        return fill_columns_(fresh, count, std::index_sequence_for<Ts...>{}, inits...);
     }
 
     // Moves each part into the element of its column at position, below the
@@ -568,9 +599,6 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     }
 
 public:
-    // The row of the columns, as fill of the mint gives it.
-    using row_type = Record<Ts...>;
-
     // The columns of no row: no storage.
     constexpr HeapColumns() noexcept = default;
 
@@ -622,23 +650,59 @@ private:
     }
 };
 
-// count rows, the row at each position from one call of fill(position).  The
-// allocation capability comes first, so each allocation shows at its call.
-// The types of the columns are the parts of the Record that fill gives.
-// Complexity: one allocation for each column, and O(count) calls of fill.
-template <class... Refused, class Marker, class Fill>
-    requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Fill>
-heap_columns_t<Fill> mint_heap_columns(Marker /*allocation*/, std::size_t count, Fill fill) noexcept {
-    using Columns = heap_columns_t<Fill>;
-    return Columns::build_(count, fill, std::make_index_sequence<std::invoke_result_t<Fill&, std::size_t>::size()>{});
+// count rows, with one init for each column: the element of a column at each
+// position starts in its place from one call of the init of the column at
+// that position.  The allocation capability comes first, so each allocation
+// shows at its call.  The type of a column is the type that its init gives.
+// The mint builds the columns one after the other, so it calls the first
+// init for each position in order, then the second init, and so on.
+// Complexity: one allocation for each column, and O(count) calls of each
+// init.
+template <class... Refused, class Marker, class... Inits>
+    requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
+heap_columns_t<Inits...> mint_heap_columns(Marker /*allocation*/, std::size_t count, Inits... inits) noexcept {
+    return heap_columns_t<Inits...>::build_(count, inits...);
 }
 
-// A fill that holds a linear value by value binds to this overload, so the
+// An init that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-template <class... Refused, class Marker, class Fill>
+template <class... Refused, class Marker, class... Inits>
+    requires(sizeof...(Refused) == 0) && AllocationCapability<Marker>
+             && (std::is_invocable_v<Inits&, std::size_t> && ...) && (LinearBody<Inits> || ...)
+void mint_heap_columns(Marker allocation, std::size_t count, Inits... inits) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// The reason of the twin of an init that the mint cannot call as a const
+// object, such as a closure that is mutable.
+#define CRUCIBLE_MUTABLE_COLUMN_INIT_REFUSAL                                                                           \
+    "the mint of a HeapColumns calls each init as a const object, and this init has no const call: a mutable closure " \
+    "keeps state from call to call, and the mint builds the columns one after the other, so the state would follow "   \
+    "the order of the columns and not of the rows.  Compute the element from the position alone, or mint constant "    \
+    "columns and write each row with set_row in one pass"
+
+// The reason of the twin of an init that reaches a place that it could
+// write (InitOnlyReads).
+#define CRUCIBLE_WRITING_COLUMN_INIT_REFUSAL                                                                           \
+    "an init of the mint of a HeapColumns reaches a place that it could write, such as a counter that it captures by " \
+    "a reference that is not const, or a pointer.  The mint builds the columns one after the other, so state that "    \
+    "one init writes and a different init reads would follow the order of the columns and not of the rows.  Capture "  \
+    "each object by value or by a reference to const, or mint constant columns and write each row with set_row in "    \
+    "one pass"
+
+// An init with a call that is not const binds to this overload.
+template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0)
-             && AllocationCapability<Marker> && std::is_nothrow_invocable_v<Fill&, std::size_t> && LinearBody<Fill>
-void mint_heap_columns(Marker allocation, std::size_t count, Fill fill) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+             && AllocationCapability<Marker> && (std::is_invocable_v<Inits&, std::size_t> && ...)
+             && ArmsHoldNoLinearValue<Inits...> && (!(std::is_invocable_v<Inits const&, std::size_t> && ...))
+void mint_heap_columns(Marker allocation, std::size_t count,
+                       Inits... inits) = delete(CRUCIBLE_MUTABLE_COLUMN_INIT_REFUSAL);
+
+// An init that reaches a place that it could write binds to this overload.
+template <class... Refused, class Marker, class... Inits>
+    requires(sizeof...(Refused) == 0)
+             && AllocationCapability<Marker> && (std::is_invocable_v<Inits const&, std::size_t> && ...)
+             && ArmsHoldNoLinearValue<Inits...> && (!(InitOnlyReads<Inits> && ...))
+void mint_heap_columns(Marker allocation, std::size_t count,
+                       Inits... inits) = delete(CRUCIBLE_WRITING_COLUMN_INIT_REFUSAL);
 
 // The columns of at most N rows in the object itself: one FixedArray<T, N>
 // for each column, and the count of the filled rows in one word.  Each
@@ -693,10 +757,11 @@ class [[nodiscard]][[= loan_key_mark{}]] FixedColumns final {
         return static_cast<Body&&>(body)(ViewMut<Ts, Fresh>{key, tail_run_<Is>(key, count)}...);
     }
 
-    // Moves each part of row into the element of its column at a free row.
+    // Moves each part into the element of its column at a free row.
     template <std::size_t... Is>
-    constexpr void put_row_(Index<N> at, Record<Ts...>& row, std::index_sequence<Is...> /*positions*/) noexcept {
-        (columns_.at(index<Is>()).set(at, static_cast<Ts&&>(row.at(index<Is>()))), ...);
+    CRUCIBLE_INLINE constexpr void put_row_(Index<N> at, std::index_sequence<Is...> /*positions*/,
+                                            Ts&&... parts) noexcept {
+        (columns_.at(index<Is>()).set(at, static_cast<Ts&&>(parts)), ...);
     }
 
     template <std::size_t... Is>
@@ -706,9 +771,6 @@ class [[nodiscard]][[= loan_key_mark{}]] FixedColumns final {
     }
 
 public:
-    // The row of the columns, as append takes it.
-    using row_type = Record<Ts...>;
-
     // The count of rows that the columns hold at most.
     static constexpr std::size_t capacity = N;
 
@@ -731,21 +793,26 @@ public:
     void view() const&& = delete("a ColumnsView of a temporary FixedColumns dangles at the end of the full "
                                  "expression: name the columns first");
 
-    // Puts row after the last filled row, and gives the index of the row, or
-    // Full when the columns hold N rows.  One compare.  Complexity: O(1).
-    [[nodiscard]] constexpr Result<Index<N>, Full<Record<Ts...>>> append(Record<Ts...> row) & noexcept {
+    // Puts the parts of a row after the last filled row, and gives the index
+    // of the row, or Full when the columns hold N rows.  The door takes the
+    // parts one by one and not a Record of the row, as set_row of a
+    // HeapColumns does: each part is then stored one time, with no Record in
+    // memory.  The Full names the Record of the parts as the type of the row
+    // that got no place, and it holds no value.  One compare.  Complexity:
+    // O(1).
+    [[nodiscard]] constexpr Result<Index<N>, Full<Record<Ts...>>> append(Ts... parts) & noexcept {
         if (count_ == N) [[unlikely]] {
             return err(Full<Record<Ts...>>{});
         }
         // The compare above bounds the count, so the check of the index
         // costs no instruction.
         Index<N> const at = Index<N>::check(count_).expect("a count below N is an index below N");
-        put_row_(at, row, std::index_sequence_for<Ts...>{});
+        put_row_(at, std::index_sequence_for<Ts...>{}, static_cast<Ts&&>(parts)...);
         count_ = static_cast<Word>(count_ + Word{1});
         return at;
     }
-    void append(Record<Ts...> row) && = delete("an append into temporary columns puts a row into an object that the "
-                                               "full expression ends");
+    void append(Ts... parts) && = delete("an append into temporary columns puts a row into an object that the full "
+                                         "expression ends");
 
     // The fill door: body gets the ViewMut of the free tail of each column,
     // with the fresh brand of the instance of the door, and gives back the

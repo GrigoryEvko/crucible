@@ -109,7 +109,7 @@ struct Work {
     // most CAPACITY ops.
     void push_row(TraceRing::Entry const& entry, MetaIndex meta_start, crucible::OpDepth depth) {
         CRUCIBLE_TEST_ASSERT(
-            kTest, ops.append({entry, meta_start, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth}).is_ok());
+            kTest, ops.append(entry, meta_start, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth).is_ok());
     }
 
     // The entry of an op with one output tensor.

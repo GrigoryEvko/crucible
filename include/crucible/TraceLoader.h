@@ -904,31 +904,34 @@ namespace detail {
 // Decodes the op records and then the metadata records of a checked image of
 // the format of OpBytes and MetaBytes into trace, whose metadata array holds
 // the count of the image.  The first refusal of a record ends the decode.
-// The op records come from the file, so the first pass checks each one at
-// this boundary, in each build.  The second pass mints the columns of the ops
-// once, from one decode of each record that the first pass admitted, so no
-// column holds a row of a refused record.  Complexity: linear in the records,
-// with two decodes of each op record.
+// The op records come from the file, so the decode checks each one at this
+// boundary, in each build, one time.  The columns of the ops start in a local
+// as constant rows, one row for each record of the image.  One pass decodes
+// each record and writes its row as parts (set_row), because the decode
+// computes the parts of a row together, with one cursor over the metadata.
+// trace takes the columns after the last record of the two kinds, so a
+// refused image leaves the columns of trace with no row: the local ends with
+// the refusal, and no owner outside it holds a part of the rows.
+// Complexity: linear in the records, with one decode of each op record.
 template <std::size_t OpBytes, std::size_t MetaBytes>
 [[nodiscard]] inline ::fixy::Result<::fixy::Unit, TraceLoadError>
 decode_trace_records_(::foundation::effects::Alloc allocation, CheckedTraceImage const& image,
                       LoadedTrace& trace) noexcept {
+    auto columns = ::fixy::mint_heap_columns(
+        allocation, image.op_records().size() / OpBytes,
+        [](std::size_t /*position*/) noexcept { return TraceRing::Entry{}; },
+        [](std::size_t /*position*/) noexcept { return MetaIndex::none(); },
+        [](std::size_t /*position*/) noexcept { return ScopeHash{}; },
+        [](std::size_t /*position*/) noexcept { return CallsiteHash{}; },
+        [](std::size_t /*position*/) noexcept { return OpDepth{}; });
     uint32_t meta_cursor = 0;
-    std::size_t op_count = 0;
+    std::size_t position = 0;
     for (const ::fixy::View<std::byte const, OpBytes> op_record : image.op_records().template chunks<OpBytes>()) {
-        CRUCIBLE_TRY(_, decode_trace_op_<OpBytes>(op_record, op_count, trace.num_metas, meta_cursor));
-        ++op_count;
+        CRUCIBLE_TRY(row, decode_trace_op_<OpBytes>(op_record, position, trace.num_metas, meta_cursor));
+        columns.set_row(position, row.at(::fixy::index<0>()), row.at(::fixy::index<1>()), row.at(::fixy::index<2>()),
+                        row.at(::fixy::index<3>()), row.at(::fixy::index<4>()));
+        ++position;
     }
-    uint32_t row_cursor = 0;
-    trace.ops = ::fixy::mint_heap_columns(
-        allocation, op_count, [&image, &row_cursor, num_metas = trace.num_metas](std::size_t position) noexcept {
-            const ::fixy::View<std::byte const, OpBytes> op_record =
-                image.op_records()
-                    .template window<OpBytes>(position * OpBytes)
-                    .expect("the first pass read a record at each position below the count of the ops");
-            return decode_trace_op_<OpBytes>(op_record, position, num_metas, row_cursor)
-                .expect("the first pass admitted each op record of the image");
-        });
     // Each record goes through the checked door of TensorMeta, so no byte of
     // the file reaches a TensorMeta unchecked.
     uint32_t index = 0;
@@ -945,6 +948,7 @@ decode_trace_records_(::foundation::effects::Alloc allocation, CheckedTraceImage
         }
         ++index;
     }
+    trace.ops = std::move(columns);
     return ::fixy::Unit{};
 }
 

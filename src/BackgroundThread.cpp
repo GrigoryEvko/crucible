@@ -583,18 +583,21 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
     ::fixy::Option<::fixy::Box<BgBuildWork>> built{::fixy::none};
     if (completed_len > 0) {
         // The columns take the oldest completed_len held ops, in order, one
-        // row for each op.  The object starts in the storage of the Box.
+        // row for each op.  Each column is one copy loop from its column of
+        // the held ops.  The object starts in the storage of the Box.
         PendingOps const& held = pending_ops;
         FoldableNumericsHash const numerics = stream_numerics;
         built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(alloc, [&held, alloc, completed_len, reset_point,
                                                                          numerics]() noexcept {
             return BgBuildWork{.reset_point = reset_point,
                                .numerics = numerics,
-                               .ops = ::fixy::mint_heap_columns(alloc, completed_len, [&held](size_t index) noexcept {
-                                   return ::fixy::Record<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>{
-                                       held.entry(index), held.meta_start(index), held.scope_hash(index),
-                                       held.callsite_hash(index), held.depth(index)};
-                               })};
+                               .ops = ::fixy::mint_heap_columns(
+                                   alloc, completed_len,
+                                   [&held](size_t index) noexcept -> TraceRing::Entry { return held.entry(index); },
+                                   [&held](size_t index) noexcept -> MetaIndex { return held.meta_start(index); },
+                                   [&held](size_t index) noexcept -> ScopeHash { return held.scope_hash(index); },
+                                   [&held](size_t index) noexcept -> CallsiteHash { return held.callsite_hash(index); },
+                                   [&held](size_t index) noexcept -> OpDepth { return held.depth(index); })};
         }));
     }
 

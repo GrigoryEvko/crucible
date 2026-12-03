@@ -1,6 +1,7 @@
-// The fill of mint_heap_columns captures a linear end by move.  The mint
-// calls fill for each row, and a call is no consume, so the end would end
-// with fill.  The mint refuses a fill that holds a linear value.
+// An init of mint_heap_columns captures a linear end by move.  The mint
+// calls the init for each position, and a call is no consume, so the end
+// would end with the init.  The mint refuses an init that holds a linear
+// value.
 
 #include <foundation/Linear.h>
 #include <foundation/core/Columns.h>
@@ -28,7 +29,7 @@ int main() {
     End end{1};
     auto columns = ::foundation::core::mint_heap_columns(
         ::foundation::effects::testing::test().alloc, 4, [held = std::move(end)](std::size_t position) noexcept {
-            return ::foundation::core::Record<std::uint64_t>{position + static_cast<std::size_t>(held.handle)};
+            return std::uint64_t{position + static_cast<std::size_t>(held.handle)};
         });
     return static_cast<int>(columns.size());
 }

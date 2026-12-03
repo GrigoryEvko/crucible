@@ -252,11 +252,12 @@ template <class Stopped>
         entry.scalar_values.set(::fixy::index<0>(), value);
         entry.scalar_values.set(::fixy::index<1>(), int64_t{7});
         const crucible::TraceOpColumns ops = ::fixy::mint_heap_columns(
-            ::foundation::effects::testing::test().alloc, 1, [&entry](std::size_t /*position*/) noexcept {
-                return ::fixy::Record<crucible::TraceRing::Entry, MetaIndex, crucible::ScopeHash,
-                                      crucible::CallsiteHash, crucible::OpDepth>{
-                    entry, MetaIndex::none(), crucible::ScopeHash{}, crucible::CallsiteHash{}, crucible::OpDepth{}};
-            });
+            ::foundation::effects::testing::test().alloc, 1,
+            [entry](std::size_t /*position*/) noexcept { return entry; },
+            [](std::size_t /*position*/) noexcept { return MetaIndex::none(); },
+            [](std::size_t /*position*/) noexcept { return crucible::ScopeHash{}; },
+            [](std::size_t /*position*/) noexcept { return crucible::CallsiteHash{}; },
+            [](std::size_t /*position*/) noexcept { return crucible::OpDepth{}; });
         crucible::TraceScratch scratch{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 16}};
         ::fixy::Option<BuiltRegion> built{};
         scratch.arena.with_epoch(

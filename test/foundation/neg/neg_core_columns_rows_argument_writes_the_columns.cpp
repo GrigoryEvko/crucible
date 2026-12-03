@@ -10,9 +10,9 @@
 #include <cstdint>
 
 int main() {
-    auto columns = ::foundation::core::mint_heap_columns(
-        ::foundation::effects::testing::test().alloc, 4,
-        [](std::size_t position) noexcept { return ::foundation::core::Record<std::uint64_t>{position}; });
+    auto columns =
+        ::foundation::core::mint_heap_columns(::foundation::effects::testing::test().alloc, 4,
+                                              [](std::size_t position) noexcept { return std::uint64_t{position}; });
     std::size_t const count = ::foundation::core::with_rows(
         columns.view(),
         [](auto rows, ::foundation::core::HeapColumns<std::uint64_t>& held) noexcept {

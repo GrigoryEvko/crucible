@@ -110,8 +110,8 @@ struct Work {
         entry.num_inputs = static_cast<uint16_t>(inputs.size());
         entry.num_outputs = static_cast<uint16_t>(outputs.size());
         // A work of the test holds at most CAPACITY ops.
-        CRUCIBLE_TEST_ASSERT(
-            kTest, ops.append({entry, index, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth}).is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             ops.append(entry, index, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth).is_ok());
     }
 
     // An op that writes the tensor output and reads no tensor.

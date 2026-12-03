@@ -1828,7 +1828,10 @@ template <class T, std::size_t Align>
 // Storage that no array took goes back to the allocation door at the end of
 // the token, so a token that a path drops leaks nothing.  A keyed constructor
 // takes the storage with the private take_storage(), which empties the token,
-// so no public member hands out the address.
+// so no public member hands out the address.  The door of the columns of
+// foundation/core/Columns.h takes the storage of each column of a
+// HeapColumns the same way, and it gives the storage to the array of the
+// column after the mint built each element of the column.
 template <class T, std::size_t Align>
 class [[nodiscard]] FreshHeapElements final {
     T* first_ = nullptr;
@@ -1842,7 +1845,7 @@ class [[nodiscard]] FreshHeapElements final {
     // Gives the first element of the storage to the array that takes it, and
     // empties this token, so its end gives nothing back.  Null for a count of
     // zero.  Only the keyed constructors of the HeapArray of the same shape
-    // call it.  Complexity: O(1).
+    // and the door of the columns call it.  Complexity: O(1).
     [[nodiscard]] CRUCIBLE_INLINE constexpr T* take_storage() & noexcept {
         T* const taken = first_;
         first_ = nullptr;
@@ -1850,6 +1853,7 @@ class [[nodiscard]] FreshHeapElements final {
     }
 
     friend class HeapArray<T, Align>;
+    friend class ColumnsFrameKeyDoor;
 
 public:
     CRUCIBLE_INLINE constexpr FreshHeapElements(FreshHeapElements&& other) noexcept

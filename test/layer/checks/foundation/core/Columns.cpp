@@ -3,6 +3,7 @@
 #include <foundation/core/Columns.h>
 
 #include <foundation/core/AllocTag.h>
+#include <foundation/core/Atomic.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -24,7 +25,17 @@ using Rows = ColumnRows<CheckBrand, std::uint64_t, std::uint32_t>;
 static_assert(sizeof(Heap) == 2 * sizeof(HeapArray<std::uint64_t>));
 static_assert(std::is_nothrow_move_constructible_v<Heap> && std::is_nothrow_move_assignable_v<Heap>);
 static_assert(!std::is_copy_constructible_v<Heap> && !std::is_copy_assignable_v<Heap>);
-static_assert(std::is_same_v<Heap::row_type, Record<std::uint64_t, std::uint32_t>>);
+
+// No door of the columns takes a Record of a row: a row goes in as parts.
+template <class Owner, class... Parts>
+concept SetsRow =
+    requires(Owner& owner, Parts... parts) { owner.set_row(std::size_t{0}, static_cast<Parts&&>(parts)...); };
+template <class Owner, class... Parts>
+concept AppendsRow = requires(Owner& owner, Parts... parts) { owner.append(static_cast<Parts&&>(parts)...); };
+static_assert(SetsRow<Heap, std::uint64_t, std::uint32_t>);
+static_assert(!SetsRow<Heap, Record<std::uint64_t, std::uint32_t>>);
+static_assert(AppendsRow<Fixed, std::uint64_t, std::uint32_t>);
+static_assert(!AppendsRow<Fixed, Record<std::uint64_t, std::uint32_t>>);
 
 // The fixed columns hold their elements and one word of the count.  The key
 // of the frames takes no byte, and it does not copy or move, so the columns do
@@ -133,24 +144,55 @@ static_assert(!ReadsCheckRows<TakesArgument, Heap&>);
 static_assert(!ReadsCheckRows<TakesArgument, HolderOfColumns&>);
 static_assert(!ReadsCheckRows<TakesArgument, Heap>);
 
-// The fill of the mint gives the Record of a row with no throw.  The parts
-// of the Record are the columns.
-struct FillsRow final {
-    constexpr Record<std::uint64_t, std::uint32_t> operator()(std::size_t position) const noexcept {
-        return {position, static_cast<std::uint32_t>(position)};
-    }
-};
-struct FillsValue final {
+// Each init of the mint gives the element of its column with no throw, as a
+// const object.  The elements that the inits give are the columns.
+struct GivesWord final {
     constexpr std::uint64_t operator()(std::size_t position) const noexcept { return position; }
 };
-struct FillsWithThrow final {
-    Record<std::uint64_t> operator()(std::size_t position) const { return {position}; }
+struct GivesHalfWord final {
+    constexpr std::uint32_t operator()(std::size_t position) const noexcept {
+        return static_cast<std::uint32_t>(position);
+    }
 };
-static_assert(CanMintHeapColumns<Alloc, FillsRow>);
-static_assert(std::is_same_v<heap_columns_t<FillsRow>, Heap>);
-static_assert(!CanMintHeapColumns<Alloc, FillsValue>);
-static_assert(!CanMintHeapColumns<Alloc, FillsWithThrow>);
-static_assert(!CanMintHeapColumns<int, FillsRow>);
+struct GivesWithThrow final {
+    std::uint64_t operator()(std::size_t position) const { return position; }
+};
+struct GivesReference final {
+    std::uint64_t const& operator()(std::size_t) const noexcept;
+};
+struct GivesNoElement final {
+    constexpr void operator()(std::size_t) const noexcept {}
+};
+static_assert(CanMintHeapColumns<Alloc, GivesWord, GivesHalfWord>);
+static_assert(std::is_same_v<heap_columns_t<GivesWord, GivesHalfWord>, Heap>);
+static_assert(!CanMintHeapColumns<Alloc>);
+static_assert(!CanMintHeapColumns<Alloc, GivesWord, GivesWithThrow>);
+static_assert(!CanMintHeapColumns<Alloc, GivesWord, GivesReference>);
+static_assert(!CanMintHeapColumns<Alloc, GivesWord, GivesNoElement>);
+static_assert(!CanMintHeapColumns<int, GivesWord, GivesHalfWord>);
+
+// The mint calls an init as a const object, so an init whose call is not
+// const is refused.  An init only reads: a counter that it holds by a
+// reference that is not const, or by a pointer, refuses it.  An object that
+// it holds by value or by a reference to const passes, and so does an atomic
+// cell that it holds by a reference, because two threads can write the cell.
+struct GivesFromOwnState final {
+    std::uint64_t next = 0;
+    constexpr std::uint64_t operator()(std::size_t) noexcept { return next++; }
+};
+template <class Held>
+struct GivesThrough final {
+    Held held;
+    std::uint64_t operator()(std::size_t position) const noexcept;
+};
+static_assert(!CanMintHeapColumns<Alloc, GivesFromOwnState>);
+static_assert(CanMintHeapColumns<Alloc, GivesThrough<std::uint64_t>>);
+static_assert(CanMintHeapColumns<Alloc, GivesThrough<std::uint64_t const&>>);
+static_assert(!CanMintHeapColumns<Alloc, GivesThrough<std::uint64_t&>>);
+static_assert(!CanMintHeapColumns<Alloc, GivesThrough<std::uint64_t*>>);
+static_assert(!CanMintHeapColumns<Alloc, GivesWord, GivesThrough<std::uint64_t&>>);
+static_assert(CanMintHeapColumns<Alloc, GivesThrough<Atomic<std::uint64_t>&>>);
+static_assert(InitOnlyReads<GivesWord> && !InitOnlyReads<GivesThrough<std::uint64_t&>>);
 
 // The columns of a FixedColumns in a constant evaluation: append, the Full of
 // a full set, and the rows of a scope.
@@ -158,7 +200,7 @@ static_assert(!CanMintHeapColumns<int, FillsRow>);
     FixedColumns<3, std::uint64_t, std::uint32_t> columns{};
     std::uint64_t total = 0;
     for (std::uint32_t turn = 1; turn <= 4; ++turn) {
-        columns.append({std::uint64_t{turn} * 10, turn})
+        columns.append(std::uint64_t{turn} * 10, turn)
             .match([&total](Index<3> at) noexcept { total += at.raw(); },
                    [&total](Full<Record<std::uint64_t, std::uint32_t>>) noexcept { total += 1000; });
     }

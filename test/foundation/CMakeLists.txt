@@ -6356,19 +6356,28 @@ foundation_neg_compile_test(neg_core_c_text_mint_from_pointer
 # index reads the element of the model, and a cursor never leaves its loop.
 foundation_test(test_core_branded)
 
-# The columns of one count: the mint builds each row from one call of its
-# fill, one row of a scope reads each column, and the fill door of the fixed
-# columns counts only the prefix of the tail that its body gives back.
+# The columns of one count: the mint builds each element from one call of the
+# init of its column, one row of a scope reads each column, and the fill door
+# of the fixed columns counts only the prefix of the tail that its body gives
+# back.
 foundation_test(test_core_columns)
 
-# mint_heap_columns takes a fill that gives the Record of a row, and a fill
-# that holds a linear value by value binds to the deleted twin.
-foundation_neg_compile_test(neg_core_heap_columns_fill_of_a_value
+# mint_heap_columns takes one init for each column, which gives the element of
+# its column by value.  An init that holds a linear value by value, an init
+# with no const call and an init that reaches a place that it could write
+# each bind to a deleted twin.
+foundation_neg_compile_test(neg_core_heap_columns_init_of_no_element
   "no matching function for call to .mint_heap_columns\\(foundation::core::Alloc, int, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
-  "is_heap_column_row_<")
+  "gives_heap_columns_<")
 foundation_neg_compile_test(neg_core_heap_columns_linear_capture
-  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, std::size_t, Fill\\)"
+  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, std::size_t, Inits ...\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_heap_columns_mutable_init
+  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, std::size_t, Inits ...\\)"
+  "the mint of a HeapColumns calls each init as a const object, and this init has no const call")
+foundation_neg_compile_test(neg_core_heap_columns_init_bumps_a_counter
+  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, std::size_t, Inits ...\\)"
+  "an init of the mint of a HeapColumns reaches a place that it could write")
 
 # A body or an argument of the rows of heap columns that reaches a writer of
 # the columns could give them new storage under the rows, so with_rows

@@ -470,13 +470,28 @@ int run_bench(::fixy::os::Args const& arguments) {
 
         // The first n rows of the five batches as columns of one count, which
         // the build reads.  The copy runs one time, before the measure.
-        const TraceOpColumns drained = ::fixy::mint_heap_columns(test.alloc, n, [&](std::size_t position) noexcept {
-            const ::fixy::Index<4096> slot =
-                ::fixy::Index<4096>::check(position).expect("the drain fills at most the batch");
-            return ::fixy::Record<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>{
-                batch.read(slot), meta_batch.read(slot), scope_batch.read(slot), callsite_batch.read(slot),
-                depth_batch.read(slot)};
-        });
+        // Each init reads its batch through a reference to const: an init of
+        // the mint only reads.
+        const auto slot_at = [](std::size_t position) noexcept {
+            return ::fixy::Index<4096>::check(position).expect("the drain fills at most the batch");
+        };
+        const TraceOpColumns drained = ::fixy::mint_heap_columns(
+            test.alloc, n,
+            [&entries = std::as_const(batch), slot_at](std::size_t position) noexcept -> TraceRing::Entry {
+                return entries.read(slot_at(position));
+            },
+            [&starts = std::as_const(meta_batch), slot_at](std::size_t position) noexcept -> MetaIndex {
+                return starts.read(slot_at(position));
+            },
+            [&scopes = std::as_const(scope_batch), slot_at](std::size_t position) noexcept -> ScopeHash {
+                return scopes.read(slot_at(position));
+            },
+            [&callsites = std::as_const(callsite_batch), slot_at](std::size_t position) noexcept -> CallsiteHash {
+                return callsites.read(slot_at(position));
+            },
+            [&depths = std::as_const(depth_batch), slot_at](std::size_t position) noexcept -> OpDepth {
+                return depths.read(slot_at(position));
+            });
         const auto build_drained = [&drained, &log](BackgroundThread::TraceBuildState& state, auto alloc,
                                                     TraceScratch::Epoch& epoch,
                                                     FoldableNumericsHash numerics) noexcept {
