@@ -560,6 +560,16 @@ foundation_neg_compile_test(neg_extract_bare_from_ctx_atom_outside_the_row
   "no matching function for call to .extract_bare_from_ctx<foundation::effects::Effect::IO>\\(const ObserveCtx&\\)."
   "required for the satisfaction of .CtxOwnsCapability<Ctx, E>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Nondet> >; E = foundation::effects::Effect::IO\\]")
 
+# The mint of a held context takes a level above the level that the context
+# holds, and a level of the enum of a layer.  The second regex of each names
+# the concept that refuses.
+foundation_neg_compile_test(neg_held_context_below_its_level
+  "no matching function for call to .mint_held_context<\\(foundation::GateLevel\\)1>\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(foundation::GateLevel\\)2>, "
+  "required for the satisfaction of .CtxHoldsBelow<Ctx, Level>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(foundation::GateLevel\\)2>, .*; Level = \\(foundation::GateLevel\\)1\\]")
+foundation_neg_compile_test(neg_held_context_level_of_no_layer
+  "no matching function for call to .mint_held_context<probe_layer::GateLevel::first>\\(const .anonymous.::BlockCtx&\\)."
+  "required for the satisfaction of .IsGateLevel<decltype \\(Level\\)>. \\[with Level = probe_layer::GateLevel::first\\]")
+
 # A context lends its source only when its row covers the source, and it
 # narrows its row but never widens it.  The second regex of each names the
 # row check and the two rows it compared.

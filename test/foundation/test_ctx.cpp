@@ -126,6 +126,26 @@ void every_operation_runs_at_run_time() {
     [[maybe_unused]] BgWitness drain = bg.in_row<Row<Effect::Bg, Effect::Alloc>>();
 }
 
+// A context that holds gates of two levels, one after the other.  The held
+// context keeps the row and the value atoms of its context, and a narrowed
+// held context keeps its level.
+inline constexpr ::foundation::GateLevel kOuterLevel{1};
+inline constexpr ::foundation::GateLevel kInnerLevel{2};
+
+[[nodiscard]] bool holds_levels_in_order() {
+    fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> const
+        load{fe::testing::bg()};
+    auto const outer = fe::mint_held_context<kOuterLevel>(load);
+    auto const inner = fe::mint_held_context<kInnerLevel>(outer);
+    static_assert(decltype(inner)::cap_type::level == kInnerLevel);
+    static_assert(!fe::CtxHoldsBelow<decltype(inner), kOuterLevel> && !fe::CtxHoldsBelow<decltype(inner), kInnerLevel>);
+    [[maybe_unused]] fe::cap::Block const block = fe::extract_bare_from_ctx<Effect::Block>(inner);
+    [[maybe_unused]] fe::cap::Alloc const alloc = inner.cap().alloc;
+    auto const narrowed = inner.in_row<Row<Effect::Bg, Effect::Div>>();
+    static_assert(decltype(narrowed)::cap_type::level == kInnerLevel);
+    return sizeof(outer) == 1 && sizeof(inner) == 1 && sizeof(narrowed) == 1;
+}
+
 }  // namespace
 
 int main() {
@@ -143,5 +163,6 @@ int main() {
         fe::testing::bg()};
     fe::Bg const& held = load.cap();
     [[maybe_unused]] fe::cap::Block block = held.block;
+    if (!holds_levels_in_order()) return 4;
     return 0;
 }

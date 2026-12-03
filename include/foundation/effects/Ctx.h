@@ -14,6 +14,10 @@
 // which allocator it reaches for grades the value with the band wrapper
 // for that axis.  A channel or a fork that wants a budget takes it as its
 // own parameter.  A context describes the surrounding scope, not a value.
+//
+// A context that holds a gate keeps the level of that gate in its source (the
+// held source), so the gates that a scope holds are a fact of the source
+// axis.
 
 #include <foundation/reflect/Members.h>
 #include <foundation/ByteSeal.h>
@@ -37,6 +41,16 @@
 #include <string_view>
 #include <type_traits>
 #include <vector>
+
+namespace foundation {
+
+// The levels of the gates of the foundation layer (the level of a gate
+// below).  No gate of foundation exists: a gate waits through the futex door
+// of fixy, so each gate of the tree is in fixy or in the product.
+enum class GateLevel : std::uint8_t {
+};
+
+}  // namespace foundation
 
 namespace foundation::effects {
 
@@ -75,6 +89,105 @@ public:
 };
 
 }  // namespace detail::ctx_mint
+
+// The level of a gate (fixy/os/SpinLock.h) in the order of the locks.
+//
+// Each layer has one enum of the levels of its gates: enum class GateLevel :
+// std::uint8_t in the namespace crucible, fixy or foundation, directly under
+// the global namespace.  The order of the levels is the direction of the
+// calls.  Code of a higher layer holds its gate and calls down into the base,
+// so each level of crucible is below each level of fixy, and each level of
+// fixy is below each level of foundation.  Inside a layer, the value of the
+// enum gives the order.  A gate gets its level from the gates that its holder
+// can take while it holds it: a gate whose holder takes no other gate has the
+// top of the range of its layer.
+//
+// A context that holds a gate (the held source below) takes a gate only of a
+// level above the level that it holds.  So each thread takes its gates in one
+// order, and no two threads wait on each other in a cycle.  Two gates of one
+// level do not nest.  Two objects of one gate type have one level, so they do
+// not nest either: such a pair, such as the two accounts of a transfer, needs
+// one gate of its own over the data of the two.
+//
+// The test reads the enum by reflection, in a function at namespace scope
+// that is not a template, so no unit can specialize what it admits.  A file
+// outside the base declares nothing in the namespace fixy or foundation (the
+// rule base-namespace), so no enum of the product poses as a level of the
+// base.
+namespace detail {
+
+// The count of the layers of the gates.
+inline constexpr std::size_t gate_layer_count = 3;
+
+}  // namespace detail
+
+// The rank of the layer of the type of a gate level, from the outer layer,
+// which has the lower levels: crucible 0, fixy 1, foundation 2.  The count of
+// the layers for a type that is no gate level.  The base type is
+// std::uint8_t, which is unsigned char on each platform of the tree.
+[[nodiscard]] consteval std::size_t gate_layer_rank(std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    std::meta::info const bare = std::meta::dealias(std::meta::remove_cv(type));
+    if (!std::meta::is_scoped_enum_type(bare) || !refl::has_identifier_named(bare, "GateLevel")
+        || std::meta::dealias(std::meta::underlying_type(bare)) != ^^unsigned char) {
+        return detail::gate_layer_count;
+    }
+    std::meta::info const layer = std::meta::parent_of(bare);
+    if (!std::meta::is_namespace(layer) || std::meta::parent_of(layer) != ^^::) return detail::gate_layer_count;
+    if (refl::has_identifier_named(layer, "crucible")) return 0;
+    if (refl::has_identifier_named(layer, "fixy")) return 1;
+    if (refl::has_identifier_named(layer, "foundation")) return 2;
+    return detail::gate_layer_count;
+}
+
+// A value of the enum of the gate levels of a layer.
+template <class Level>
+concept IsGateLevel = gate_layer_rank(^^Level) < detail::gate_layer_count;
+
+// The level Low is below the level High in the order of the gates: the rank
+// of its layer is lower, or the rank is the same and its value is lower.  The
+// key of a level is the rank of its layer times 256, plus its value.  It is a
+// concept, so no unit can specialize what it admits.
+template <auto Low, auto High>
+concept GateLevelBelow =
+    IsGateLevel<decltype(Low)> && IsGateLevel<decltype(High)>
+    && (gate_layer_rank(^^decltype(Low)) * std::size_t{256} + std::size_t{static_cast<std::uint8_t>(Low)}
+        < gate_layer_rank(^^decltype(High)) * std::size_t{256} + std::size_t{static_cast<std::uint8_t>(High)});
+
+namespace ctx_cap {
+
+// Declared here so that the value atoms of a held source can name the one
+// source that builds them.  The definition is below.
+template <class Source, auto Level>
+    requires IsContext<Source> && IsGateLevel<decltype(Level)>
+class Held;
+
+// The value atoms of a held source: a copy of each field of the source
+// (AtomField of Effect.h).  A door that copies an atom from a context
+// (extract_bare_from_ctx below) reads a held source as it reads its source.
+// The constructor is private, and the held source is its one friend.
+template <class PermittedRow>
+struct HeldAtoms;
+
+template <Effect Own, Effect... Holds>
+struct HeldAtoms<Row<Own, Holds...>> : ::foundation::effects::detail::AtomField<Holds>... {
+private:
+    template <class Fields>
+    constexpr explicit HeldAtoms(Fields const& fields) noexcept
+        : ::foundation::effects::detail::AtomField<Holds>(
+              static_cast<::foundation::effects::detail::AtomField<Holds> const&>(fields))... {}
+
+    template <class Source, auto Level>
+        requires IsContext<Source> && IsGateLevel<decltype(Level)>
+    friend class Held;
+};
+
+// The tag of the constructors that build a held source in place: the one of
+// the held source and the one of its context.  Both are private, so the tag
+// opens no door.
+struct HeldBuild final {};
+
+}  // namespace ctx_cap
 
 namespace ctx_cap {
 // The foreground thread holds no value atom.  A reach for one fails to
@@ -199,6 +312,52 @@ private:
     std::uintptr_t thread_ = 0;
 };
 
+// The source of a context that holds a gate (the level of a gate): the
+// rostered source Source of the context that took the gate, and the level
+// Level of the deepest gate that the context holds.  A gate admits such a
+// context only for a level above Level.  The source permits the row of Source
+// and holds its value atoms, so each door that reads a row or copies an atom
+// reads the context as it reads a context of Source.
+//
+// A gate asks Block or Div, so only a context of a rostered source takes one,
+// and a held source holds a rostered one.  The source has no copy and no
+// move, and it goes to no other thread (foundation/Transfer.h): a copy that
+// outlives the body of its gate, or a copy on another thread, would name a
+// level that no thread holds.  Only a context builds one, from the fields of
+// the source of the context that takes the gate (mint_held_context below).
+// The destructor is user-provided, so the type is not trivially copyable and
+// std::bit_cast refuses it.
+template <class Source, auto Level>
+    requires IsContext<Source> && IsGateLevel<decltype(Level)>
+class[[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::not_sendable{}]]
+     [[= ::foundation::transfer::not_shareable{}]] Held
+    : public HeldAtoms<typename Source::template permitted_as<Row>> {
+public:
+    using source_type = Source;
+    static constexpr auto level = Level;
+
+    template <template <Effect...> class R>
+    using permitted_as = typename Source::template permitted_as<R>;
+
+    Held(const Held&) = delete("a held source names a gate that one thread holds for one body: a copy can outlive "
+                               "the body or go to another thread");
+    Held(Held&&) = delete("a held source names a gate that one thread holds for one body: a moved source can "
+                          "outlive the body or go to another thread");
+    Held& operator=(const Held&) = delete("a held source names one gate of one body");
+    Held& operator=(Held&&) = delete("a held source names one gate of one body");
+    constexpr ~Held() noexcept {}
+
+private:
+    // The tag keeps the copy constructor out of a build from a held source of
+    // the same type.
+    template <class Fields>
+    constexpr Held(HeldBuild /*tag*/, Fields const& fields) noexcept
+        : HeldAtoms<typename Source::template permitted_as<Row>>(fields) {}
+
+    template <class, class>
+    friend class ::foundation::effects::ExecCtx;
+};
+
 // These name the same three types the enclosing namespace declares.
 // Either spelling works; the aliases only give the axis a uniform look.
 using Bg = ::foundation::effects::Bg;
@@ -231,8 +390,18 @@ concept IsBrandedForeground = is_branded_foreground(^^T);
 template <class T>
 concept IsKernelSource = is_kernel_source(^^T);
 
+// A held source is recognized the same way.
+[[nodiscard]] consteval bool is_held_source(std::meta::info type) {
+    const std::meta::info dealiased = std::meta::dealias(type);
+    return std::meta::has_template_arguments(dealiased) && std::meta::template_of(dealiased) == ^^ctx_cap::Held;
+}
+
 template <class T>
-concept IsCapType = std::same_as<T, ctx_cap::Fg> || IsBrandedForeground<T> || IsKernelSource<T> || IsContext<T>;
+concept IsHeldSource = is_held_source(^^T);
+
+template <class T>
+concept IsCapType =
+    std::same_as<T, ctx_cap::Fg> || IsBrandedForeground<T> || IsKernelSource<T> || IsHeldSource<T> || IsContext<T>;
 
 // The one door of a kernel context, declared here so that the context can
 // name it as a friend.  The definition is below.
@@ -391,6 +560,45 @@ template <Effect E, IsExecCtx Ctx>
     requires CtxOwnsCapability<Ctx, E> && HasBareTag<E>
 [[nodiscard]] constexpr bare_tag_t<E> extract_bare_from_ctx(Ctx const& ctx) noexcept;
 
+// The rostered source of a source: the source itself, or the source that a
+// held source holds.  The function is no template, so no unit can specialize
+// its answer.
+[[nodiscard]] consteval std::meta::info rostered_source_of(std::meta::info cap) {
+    std::meta::info const bare = std::meta::dealias(cap);
+    if (!is_held_source(bare)) return bare;
+    return std::meta::dealias(
+        ::foundation::reflect::member_named_in(bare, std::meta::access_context::current(), "source_type"));
+}
+
+// The context that holds a gate of the level Level, from the context Ctx that
+// takes the gate: the rostered source of Ctx under that level, and the row of
+// Ctx.  A context that held a gate before holds the new level, which is above
+// the level that it held.
+template <IsExecCtx Ctx, auto Level>
+using held_context_t =
+    ExecCtx<ctx_cap::Held<typename[:rostered_source_of(^^cap_type_of_t<Ctx>):], Level>, row_type_of_t<Ctx>>;
+
+// The context holds no gate, or only gates of levels below Level (the level
+// of a gate).
+template <class Ctx, auto Level>
+concept CtxHoldsBelow = IsExecCtx<Ctx> && IsGateLevel<decltype(Level)>
+                     && (!IsHeldSource<cap_type_of_t<Ctx>> || GateLevelBelow<cap_type_of_t<Ctx>::level, Level>);
+
+// A context that may hold a gate of the level Level: a context of a rostered
+// source or of a held source, which holds no gate or only gates below Level.
+template <class Ctx, auto Level>
+concept CtxMayHoldLevel =
+    IsExecCtx<Ctx> && (IsContext<cap_type_of_t<Ctx>> || IsHeldSource<cap_type_of_t<Ctx>>) && CtxHoldsBelow<Ctx, Level>;
+
+// The context that holds a gate of the level Level, from the context that
+// takes it.  A gate door calls it, and gives the held context to its body.  A
+// held context admits fewer gates than its context, and the same row, so the
+// mint gives no caller a right that its context did not give.  The
+// definition is below the class.
+template <auto Level, class Ctx>
+    requires CtxMayHoldLevel<Ctx, Level>
+[[nodiscard]] constexpr auto mint_held_context(Ctx const& ctx) noexcept -> held_context_t<Ctx, Level>;
+
 template <class Cap = ctx_cap::Fg, class Row = ::foundation::effects::Row<>>
 class [[nodiscard]] ExecCtx {
 public:
@@ -426,10 +634,27 @@ public:
     // specialization, and `ExecCtx<Init, Row<Init, Alloc, IO>>{}` then
     // built an init context without the init key.
     constexpr explicit ExecCtx(Cap cap) noexcept
-        requires(!IsBrandedForeground<Cap> && !IsKernelSource<Cap>)
+        requires(!IsBrandedForeground<Cap> && !IsKernelSource<Cap> && !IsHeldSource<Cap>)
         : cap_{cap} {}
 
 private:
+    // A held source has no copy, so the context builds it in place from the
+    // fields of the source of the context that took the gate.  This
+    // constructor is private, so only mint_held_context and in_row build a
+    // held context.
+    template <class Fields>
+    constexpr ExecCtx(ctx_cap::HeldBuild tag, Fields const& fields) noexcept
+        requires IsHeldSource<Cap>
+        : cap_{tag, fields} {}
+
+    // in_row of one context builds a context of another row.
+    template <class, class>
+    friend class ExecCtx;
+
+    template <auto Level, class Ctx>
+        requires CtxMayHoldLevel<Ctx, Level>
+    friend constexpr auto mint_held_context(Ctx const& ctx) noexcept -> held_context_t<Ctx, Level>;
+
     // A branded source has no copy, so the context builds it in place from
     // the key.  This constructor is private, so only a producer claim and
     // the test witness build a branded context.
@@ -498,11 +723,17 @@ public:
     //
     // A narrowed row tells what the body does, and not who the caller is.
     // The narrowed context keeps the source, so a gate that promises a pure
-    // caller reads the source (CtxHasPureSource) and refuses it.
+    // caller reads the source (CtxHasPureSource) and refuses it.  A narrowed
+    // held context keeps its level, so a body that holds a blocking gate can
+    // narrow its row and take a spin gate of a deeper level.
     template <class NewRow>
         requires IsEffectRow<NewRow> && Subrow<NewRow, Row>
     [[nodiscard]] constexpr auto in_row() const noexcept -> ExecCtx<Cap, NewRow> {
-        return ExecCtx<Cap, NewRow>{cap_};
+        if constexpr (IsHeldSource<Cap>) {
+            return ExecCtx<Cap, NewRow>{ctx_cap::HeldBuild{}, cap_};
+        } else {
+            return ExecCtx<Cap, NewRow>{cap_};
+        }
     }
 
     [[nodiscard]] static consteval std::string_view kind_name() noexcept { return "ExecCtx"; }
@@ -513,6 +744,15 @@ public:
 [[nodiscard]] constexpr auto mint_foreground_context(detail::ctx_mint::fg_key key) noexcept
     -> ExecCtx<ctx_cap::Fg, Row<>> {
     return ExecCtx<ctx_cap::Fg, Row<>>{ctx_cap::Fg{key}};
+}
+
+// The held source copies the value atoms of the source of ctx, so the held
+// context lends each atom that ctx lends.  The copy of an atom is an empty
+// body, so the mint costs no instruction in each build.
+template <auto Level, class Ctx>
+    requires CtxMayHoldLevel<Ctx, Level>
+[[nodiscard]] constexpr auto mint_held_context(Ctx const& ctx) noexcept -> held_context_t<Ctx, Level> {
+    return held_context_t<Ctx, Level>{ctx_cap::HeldBuild{}, ctx.cap_};
 }
 
 namespace detail::producer_claim {

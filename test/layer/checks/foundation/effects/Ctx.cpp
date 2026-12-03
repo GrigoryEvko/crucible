@@ -357,6 +357,61 @@ static_assert(KernelArgument<::foundation::core::View<float const>>);
 static_assert(KernelArgument<::foundation::core::Box<int>*>);
 static_assert(KernelArgument<float>);
 
+// The levels of the gates (the level of a gate).  The enum GateLevel of a
+// layer namespace is a level.  An enum of that name in another namespace, an
+// enum of another name and a number are no level.
+namespace not_a_layer {
+enum class GateLevel : std::uint8_t {
+};
+}  // namespace not_a_layer
+enum class OtherLevel : std::uint8_t {
+};
+static_assert(IsGateLevel<::foundation::GateLevel>);
+static_assert(!IsGateLevel<not_a_layer::GateLevel> && !IsGateLevel<OtherLevel> && !IsGateLevel<std::uint8_t>);
+static_assert(GateLevelBelow<::foundation::GateLevel{2}, ::foundation::GateLevel{3}>
+              && !GateLevelBelow<::foundation::GateLevel{3}, ::foundation::GateLevel{3}>
+              && !GateLevelBelow<::foundation::GateLevel{3}, ::foundation::GateLevel{2}>);
+static_assert(!GateLevelBelow<::foundation::GateLevel{1}, not_a_layer::GateLevel{2}>);
+
+// A held source: the source of a context that holds a gate.  A nested hold
+// keeps the rostered source and the deeper level.
+inline constexpr ::foundation::GateLevel kLowLevel{1};
+inline constexpr ::foundation::GateLevel kHighLevel{2};
+using HeldLow = held_context_t<BgBlockWitness, kLowLevel>;
+using HeldHigh = held_context_t<HeldLow, kHighLevel>;
+static_assert(std::is_same_v<HeldLow, ExecCtx<ctx_cap::Held<Bg, kLowLevel>, BgBlockWitness::row_type>>);
+static_assert(std::is_same_v<HeldHigh, ExecCtx<ctx_cap::Held<Bg, kHighLevel>, BgBlockWitness::row_type>>);
+static_assert(IsExecCtx<HeldLow> && IsHeldSource<cap_type_of_t<HeldLow>> && IsCapType<ctx_cap::Held<Bg, kLowLevel>>);
+static_assert(!IsHeldSource<Bg> && !IsHeldSource<cap_type_of_t<BgBlockWitness>>);
+static_assert(std::is_same_v<cap_permitted_row_t<ctx_cap::Held<Bg, kLowLevel>>, cap_permitted_row_t<Bg>>);
+static_assert(sizeof(HeldLow) == 1);
+
+// A held context goes nowhere: no copy, no move, no bit copy, no start over
+// bytes, and the public constructor of a context refuses a held source.
+static_assert(!std::is_copy_constructible_v<HeldLow> && !std::is_move_constructible_v<HeldLow>
+              && !std::is_copy_assignable_v<HeldLow> && !std::is_move_assignable_v<HeldLow>);
+static_assert(!std::is_trivially_copyable_v<HeldLow> && !std::is_trivially_copyable_v<ctx_cap::Held<Bg, kLowLevel>>);
+static_assert(!::foundation::lifetime::ImplicitLifetimeThroughout<HeldLow>);
+static_assert(!std::is_constructible_v<HeldLow, ctx_cap::Held<Bg, kLowLevel> const&>
+              && !std::is_constructible_v<ctx_cap::Held<Bg, kLowLevel>, Bg const&>);
+
+// The row concepts read a held context as they read its context.
+static_assert(CtxOwnsAllOf<HeldLow, Effect::Bg, Effect::Alloc, Effect::Block, Effect::Div>);
+static_assert(!CtxHasPureSource<HeldLow> && LendsItsSource<HeldLow>);
+
+// The order: a context holds a level below each gate that it may take.  A
+// second hold of one level and a hold of a lower level after a higher one do
+// not pass.  A context of a source that permits no atom holds no gate.
+static_assert(CtxHoldsBelow<BgBlockWitness, kLowLevel> && CtxHoldsBelow<HeldLow, kHighLevel>);
+static_assert(!CtxHoldsBelow<HeldLow, kLowLevel>, "a second hold of one level does not nest");
+static_assert(!CtxHoldsBelow<HeldHigh, kLowLevel>, "a hold of a lower level after a higher one inverts the order");
+static_assert(CtxMayHoldLevel<BgBlockWitness, kLowLevel> && CtxMayHoldLevel<HeldLow, kHighLevel>);
+static_assert(!CtxMayHoldLevel<FgWitness, kLowLevel> && !CtxMayHoldLevel<int, kLowLevel>);
+
+// A narrowed held context keeps its level.
+static_assert(std::is_same_v<decltype(std::declval<HeldLow const&>().in_row<Row<Effect::Bg, Effect::Div>>()),
+                             ExecCtx<ctx_cap::Held<Bg, kLowLevel>, Row<Effect::Bg, Effect::Div>>>);
+
 }  // namespace detail::ctx_witnesses
 
 }  // namespace foundation::effects

@@ -712,6 +712,10 @@ witness <foundation/effects/Ctx.h> private | foundation::effects::host::Producer
 # The source of a kernel context is built only by the context, and only the
 # mint of a kernel context builds the context, from a live FP scope.
 witness <foundation/effects/Ctx.h> private | foundation::effects::ctx_cap::KernelSource<forge::brand, foundation::core::kFpModeIeee> | foundation::effects::ctx_cap::KernelSource<forge::brand, foundation::core::kFpModeIeee>{std::uint64_t{1}, std::uintptr_t{1}}
+# The source of a held context is built only by its context, from the
+# source of the context that takes a gate (mint_held_context).
+witness <foundation/effects/Ctx.h> private | foundation::effects::ctx_cap::Held<foundation::effects::Bg, foundation::GateLevel{1}> | foundation::effects::ctx_cap::Held<foundation::effects::Bg, foundation::GateLevel{1}>{foundation::effects::ctx_cap::HeldBuild{}, forge::lvalue<foundation::effects::Bg const>()}
+witness <foundation/effects/Ctx.h> private | foundation::effects::ctx_cap::HeldAtoms<foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc>> | foundation::effects::ctx_cap::HeldAtoms<foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc>>{forge::lvalue<foundation::effects::Bg const>()}
 # The token of a kernel call comes only from run_kernel, after the check of
 # the context.
 witness <foundation/effects/Ctx.h> private | foundation::effects::KernelCall<forge::brand, foundation::core::kFpModeIeee> | foundation::effects::KernelCall<forge::brand, foundation::core::kFpModeIeee>{forge::lvalue<foundation::effects::KernelCtx<forge::brand, foundation::core::kFpModeIeee> const>()}
