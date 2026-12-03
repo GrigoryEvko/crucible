@@ -70,6 +70,48 @@ def round_cases(expect: testing.Expect) -> None:
         )
 
 
+def digest_cases(expect: testing.Expect) -> None:
+    """Hold the digests of a run and the two legs that compare them (the digests)."""
+    first = repetition.digests_of("start\ncrucible-digest 17 sum_by_tree of float\ncrucible-digest 4 order\nend\n")
+    reordered = repetition.digests_of("crucible-digest 4 order\ncrucible-digest 17 sum_by_tree of float\n")
+    changed = repetition.digests_of("crucible-digest 17 sum_by_tree of float\ncrucible-digest 5 order\n")
+    expect("a run with no digest line gives no fact", repetition.digests_of("passed\n") == repetition.Digests())
+    expect(
+        "the fact reads the lines alone, in no order of the output",
+        first.fact is not None and first.fact == reordered.fact and first.split == (),
+    )
+    expect("a changed value changes the fact", changed.fact is not None and changed.fact != first.fact)
+    expect(
+        "a line that is not a digest line counts nothing",
+        repetition.digests_of("crucible-digest x order\ncrucible-digest 4\n") == repetition.Digests(),
+    )
+    split = repetition.digests_of("crucible-digest 3 scan\ncrucible-digest 3 scan\ncrucible-digest 9 scan\n")
+    expect("one name with two values in one run is the thread leg", split.split == ("scan",))
+    expect(
+        "the thread leg fails with no earlier run",
+        (repetition.digest_problem(split, None) or "").startswith("the test gave two values"),
+    )
+
+    def record(*facts: str | None) -> evidence_store.Record:
+        samples = tuple(
+            evidence_store.Sample("at", 1.0, 0.1, (("round", "1"),) + (() if fact is None else (("digest", fact),)))
+            for fact in facts
+        )
+        return evidence_store.Record(RULE, "planted", "key", float(len(samples)), samples)
+
+    expect(
+        "the oldest kept sample with a digest gives the first digest",
+        repetition.first_digest(record(None, "aa", "bb")) == "aa" and repetition.first_digest(record(None)) is None,
+    )
+    expect("the same digest at the key passes", repetition.digest_problem(first, first.fact) is None)
+    expect("a first run passes", repetition.digest_problem(first, None) is None)
+    expect(
+        "a digest that changed at the key is the address leg",
+        "changed between two runs" in (repetition.digest_problem(changed, first.fact) or ""),
+    )
+    expect("a run with no digest line passes", repetition.digest_problem(repetition.Digests(), first.fact) is None)
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    return testing.run(__name__.removeprefix("assay."), argv, (round_cases,))
+    return testing.run(__name__.removeprefix("assay."), argv, (round_cases, digest_cases))

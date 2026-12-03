@@ -28,14 +28,36 @@ Budget
     selected items.  An item with no record gives no estimate.  A first round
     can then use more time than the budget, by its own time.
 
+Digests
+    A test prints the digest of each output that it computes through
+    output_digest of fixy/check/Check.h: one line "crucible-digest VALUE
+    NAME" (DIGEST_LINE).  ctest gets OUTPUT_LIMIT_BYTES as the limit of the
+    output of a passed test, so the JUnit report of a round keeps each line.
+    The runner reads the lines of each pass, and its sample holds the SHA-256
+    of the sorted lines as the fact DIGEST_FACT.  Two legs compare them:
+      * The address leg.  Each round is a new process, and the kernel gives
+        it new bases of its stack, its heap and its maps.  A pass whose digest
+        differs from the digest of the oldest kept sample at its key keeps a
+        failure with the two digests.  The bases move by whole pages, so an
+        order that reads only the bits of an address below 12 stays the same
+        in each round, and this leg does not see it.  AddressSanitizer moves
+        the base of its heap too, but in fewer rounds than the allocator of
+        the C library, so the leg runs in default and in release-v3.
+      * The thread leg.  A test that runs one form at some thread counts
+        prints one NAME for each count.  Two values of one NAME in one run
+        keep a failure at once.
+    A test with no digest line gives its passes alone, as before.
+
 Complexity: one run of ctest for each round, and the planner of assay.loop.affected for each selected test after
-each round.
+each round.  The read of the digest lines is linear in the bytes of the output of each test.
 
 `guard selftest tests.loop.evidence.test_repetition` does a test of the module.
 """
 
+import hashlib
+import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,6 +72,61 @@ from assay.readers import ctest as ctest_reader
 
 # The directory of the selection file and of the JUnit report of a round, in the build directory.
 STATE_DIRECTORY = "evidence"
+# The line of one output digest that a test prints through output_digest of fixy/check/Check.h: the value of the
+# digest, and the name of the output in the rest of the line (the digests).
+DIGEST_LINE = re.compile(r"^crucible-digest ([0-9]+) (\S.*)$", re.MULTILINE)
+# The fact of a pass sample that holds the digest of the digest lines of the run (the digests).
+DIGEST_FACT = "digest"
+# The bytes of the output of a passed test that ctest keeps in the JUnit report.  ctest keeps 1024 bytes by
+# default and removes the rest, so a digest line after them would be lost (the digests).
+OUTPUT_LIMIT_BYTES = 1 << 20
+# The ctest arguments of a round.
+ROUND_ARGUMENTS = ("--test-output-size-passed", str(OUTPUT_LIMIT_BYTES))
+
+
+@dataclass(frozen=True, slots=True)
+class Digests:
+    """The output digests of one run of a test (the digests).
+
+    `fact` is the SHA-256 of the sorted lines "NAME VALUE" of the run, or None when the run printed no digest line.
+    `split` gives each name with two values or more in the run.
+    """
+
+    fact: str | None = None
+    split: tuple[str, ...] = ()
+
+
+def digests_of(output: str) -> Digests:
+    """Return the output digests of the output of one run (the digests).
+
+    Complexity: linear in the bytes of the output.
+    """
+    values: dict[str, set[str]] = {}
+    for value, name in DIGEST_LINE.findall(output):
+        values.setdefault(name, set()).add(value)
+    if not values:
+        return Digests()
+    split = tuple(sorted(name for name, found in values.items() if len(found) > 1))
+    lines = sorted(f"{name} {value}" for name, found in values.items() for value in found)
+    return Digests(hashlib.sha256("\n".join(lines).encode()).hexdigest(), split)
+
+
+def first_digest(record: evidence_store.Record) -> str | None:
+    """Return the digest fact of the oldest kept sample of a record that holds one, or None."""
+    for sample in record.samples:
+        for fact, value in sample.facts:
+            if fact == DIGEST_FACT:
+                return value
+    return None
+
+
+def digest_problem(digests: Digests, first: str | None) -> str | None:
+    """Return the summary of a failure of the digests of one run against the first digest of its key, or None."""
+    if digests.split:
+        return f"the test gave two values of the output digest {', '.join(digests.split)} in one run"
+    if digests.fact is not None and first is not None and digests.fact != first:
+        return f"the output digests of the test changed between two runs at its key: {first}, then {digests.fact}"
+    return None
 
 
 class Selected:
@@ -136,8 +213,11 @@ def record_round(
     chosen: Sequence[Selected],
     statuses: dict[str, ctest_reader.TestStatus],
     number: int,
+    outputs: Mapping[str, str] | None = None,
 ) -> tuple[int, list[str]]:
     """Add the pass or keep the failure of each test of one round (the rounds), and return the passes and the failures.
+
+    A pass holds the digest of its digest lines (the digests).  A pass whose digests fail keeps a failure too.
 
     Complexity: the planner of assay.loop.affected for each test of the round.
     """
@@ -152,11 +232,26 @@ def record_round(
         after, is_current = keys.key_after_run(selected.test)
         if status == ctest_reader.TestStatus.RUN and is_current:
             selected.key = after
-            sample = evidence_store.Sample(
-                evidence_store.now(), 1.0, record_wall_s(keys.build_dir, name), (("round", str(number)),)
-            )
-            selected.value = store.add(rule, name, selected.key, sample).value
+            digests = digests_of((outputs or {}).get(name, ""))
+            facts: tuple[tuple[str, str], ...] = (("round", str(number)),)
+            if digests.fact is not None:
+                facts += ((DIGEST_FACT, digests.fact),)
+            sample = evidence_store.Sample(evidence_store.now(), 1.0, record_wall_s(keys.build_dir, name), facts)
+            record = store.add(rule, name, selected.key, sample)
+            selected.value = record.value
             passes += 1
+            problem = digest_problem(digests, first_digest(record))
+            if problem is not None:
+                failure = evidence_store.Failure(
+                    evidence_store.now(),
+                    problem,
+                    rerun_words(keys.build_dir, name, int(selected.value) + 1),
+                    (("round", str(number)),),
+                )
+                store.keep_failure(rule, name, selected.key, failure)
+                selected.has_failure = True
+                selected.has_failed_now = True
+                failures.append(name)
         elif status == ctest_reader.TestStatus.FAIL:
             key = after or selected.key
             repetition = int(selected.value) + 1
@@ -199,12 +294,16 @@ def run_rounds(
         round_start = time.monotonic()
         entries = tuple(item.test for item in pending)
         layers = affected.serial_last(entries, affected.test_layers(entries, [entry.name for entry in entries], jobs))
-        status, statuses = affected.run_tests(keys.build_dir, layers, state_dir, jobs, [], entries)
+        status, statuses = affected.run_tests(keys.build_dir, layers, state_dir, jobs, list(ROUND_ARGUMENTS), entries)
         round_s.append(time.monotonic() - round_start)
         if not statuses:
             reason = f"ctest gave no JUnit report (exit code {status})"
             break
-        added, failed = record_round(keys, store, pending, statuses, len(round_s))
+        try:
+            outputs = ctest_reader.outputs(state_dir / "junit.xml")
+        except ctest_reader.CtestError:
+            outputs = {}
+        added, failed = record_round(keys, store, pending, statuses, len(round_s), outputs)
         passes += added
         failures += failed
         estimate = time.monotonic() - round_start
