@@ -175,6 +175,11 @@ enum class Syscall : std::uint8_t {
     // of fixy/os/Socket.h makes before its close, so the peer sees the end of
     // the stream while the read half lives.
     shutdown,
+    // The read and the set of the limit of the address space of the process,
+    // which the limit door of the child door (foundation/os/ChildProcess.h)
+    // makes in a child of a test.
+    getrlimit,
+    setrlimit,
 };
 
 // True when the call can wait for a long time: for another thread or process

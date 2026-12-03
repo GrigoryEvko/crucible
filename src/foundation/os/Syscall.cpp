@@ -170,6 +170,12 @@ static_assert(kSchedBatch == SCHED_BATCH, "kSchedBatch is not SCHED_BATCH of <li
 static_assert(kSchedIdle == SCHED_IDLE, "kSchedIdle is not SCHED_IDLE of <linux/sched.h>");
 static_assert(kSchedDeadline == SCHED_DEADLINE, "kSchedDeadline is not SCHED_DEADLINE of <linux/sched.h>");
 static_assert(kPriorityOfThread == PRIO_PROCESS, "kPriorityOfThread is not PRIO_PROCESS of <linux/resource.h>");
+static_assert(kLimitOfAddressSpace == RLIMIT_AS, "kLimitOfAddressSpace is not RLIMIT_AS of <linux/resource.h>");
+static_assert(sizeof(KernelLimit) == sizeof(::rlimit), "KernelLimit is not the size of struct rlimit");
+static_assert(offsetof(KernelLimit, soft) == offsetof(::rlimit, rlim_cur),
+              "KernelLimit::soft is not at the place of rlim_cur of struct rlimit");
+static_assert(offsetof(KernelLimit, hard) == offsetof(::rlimit, rlim_max),
+              "KernelLimit::hard is not at the place of rlim_max of struct rlimit");
 static_assert(kSchedAttrSize == SCHED_ATTR_SIZE_VER0,
               "kSchedAttrSize is not SCHED_ATTR_SIZE_VER0 of <linux/sched/types.h>");
 static_assert(sizeof(KernelSchedAttr) == SCHED_ATTR_SIZE_VER0,
@@ -332,6 +338,10 @@ constexpr long kNoCall = -1;
             return __NR_socketpair;
         case Syscall::shutdown:
             return __NR_shutdown;
+        case Syscall::getrlimit:
+            return __NR_getrlimit;
+        case Syscall::setrlimit:
+            return __NR_setrlimit;
         default:
             return kNoCall;
     }
@@ -620,6 +630,8 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::sched_setaffinity:
         case Syscall::sched_setscheduler:
         case Syscall::setpriority:
+        case Syscall::getrlimit:
+        case Syscall::setrlimit:
         case Syscall::getpid:
         case Syscall::setsockopt:
         case Syscall::getsockopt:

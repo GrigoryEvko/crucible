@@ -2,7 +2,9 @@
 
 // The argument words of the scheduling doors of fixy/os/Sched.h and
 // fixy/os/CpuPinned.h: the numbers of the scheduler policies, the target of
-// setpriority and the layout of struct sched_attr.
+// setpriority and the layout of struct sched_attr.  It also holds the words of
+// the limit door of the child door (foundation/os/ChildProcess.h): the
+// resource of the address space and the layout of struct rlimit.
 //
 // The values are the values of <linux/sched.h> and <linux/resource.h>, and
 // the layout of KernelSchedAttr is the layout of the first published struct
@@ -45,6 +47,20 @@ struct KernelSchedAttr {
     std::uint64_t runtime_ns = 0;
     std::uint64_t deadline_ns = 0;
     std::uint64_t period_ns = 0;
+};
+
+// The resource of getrlimit and setrlimit that bounds the address space of
+// the process (RLIMIT_AS).  A map that takes the address space past the soft
+// limit fails with ENOMEM.
+inline constexpr unsigned kLimitOfAddressSpace = 9;
+
+// The argument of getrlimit and setrlimit, in the layout of struct rlimit:
+// the soft limit, which the kernel applies, and the hard limit, the largest
+// soft limit that the process can set.  Each bit set is no limit
+// (RLIM_INFINITY).
+struct KernelLimit {
+    std::uint64_t soft = 0;
+    std::uint64_t hard = 0;
 };
 
 }  // namespace foundation::os

@@ -1,7 +1,8 @@
 // The child door of fixy/os/Process.h: a child that exits with a code, a
 // child whose body returns, a child that aborts, a child that is not
 // dumpable, a child whose output is larger than the report and than a pipe,
-// a Child that no wait takes, the decode of a wait, and the empty Child.
+// a child that limits its address space, a Child that no wait takes, the
+// decode of a wait, and the empty Child.
 // The report holds the end of the child and the last bytes of its standard
 // error.
 //
@@ -34,6 +35,7 @@
 #include <foundation/os/Abort.h>
 #include <foundation/os/ChildProcess.h>
 #include <foundation/os/File.h>
+#include <foundation/os/PageSource.h>
 #include <foundation/Quarantine.h>
 
 #include <cstdint>
@@ -291,6 +293,29 @@ void child_writes_more_than_the_report(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, report.output().size() == fp::kChildOutputCapacity);
     CRUCIBLE_TEST_ASSERT(test, report.dropped_bytes() == total - fp::kChildOutputCapacity);
     CRUCIBLE_TEST_ASSERT(test, ::fixy::ends_with(report.output(), ::fixy::TextView{"x\nEND\n"}));
+}
+
+// The address-space limit of fixy/os/Process.h.  A child limits its address
+// space to its size and kLimitMargin more.  Then a reserve of four times the
+// margin fails with enomem and maps nothing, and a reserve of a small range
+// still succeeds.  The parent keeps its own limit, so its reserve of the same
+// size succeeds after the child.  Each reserve maps no page with access, and
+// each range that the test ends is small.
+constexpr std::size_t kLimitMargin = std::size_t{64} << 20;
+constexpr std::size_t kSmallReserve = std::size_t{4} << 20;
+
+void child_limits_its_address_space(::fixy::TestRunnerCtx const& test) {
+    namespace os = ::foundation::os;
+    fp::ChildReport const report = run_child(test, [&test](fp::ForkedChild const& child) noexcept {
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, child, ::fixy::ByteCount{kLimitMargin}).is_ok());
+        auto const refused = os::reserve(::fixy::ByteCount{4 * kLimitMargin}, os::ReserveAlignment::page);
+        CRUCIBLE_TEST_ASSERT(
+            test, refused.err().is_some_and([](os::Errno error) noexcept { return error == os::Errno::enomem; }));
+        CRUCIBLE_TEST_ASSERT(test, os::reserve(::fixy::ByteCount{kSmallReserve}, os::ReserveAlignment::page).is_ok());
+    });
+    CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
+    CRUCIBLE_TEST_ASSERT(test, report.output().size() == 0);
+    CRUCIBLE_TEST_ASSERT(test, os::reserve(::fixy::ByteCount{4 * kLimitMargin}, os::ReserveAlignment::page).is_ok());
 }
 
 // The destructor of a Child that no wait took reads its output and waits for
@@ -600,6 +625,7 @@ int main() {
     child_aborts(test);
     child_is_not_dumpable(test);
     child_writes_more_than_the_report(test);
+    child_limits_its_address_space(test);
     child_with_no_wait(test);
     decode_tells_the_core_dump(test);
     empty_child_names_no_process(test);

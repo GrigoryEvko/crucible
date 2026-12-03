@@ -81,6 +81,16 @@
 //   runs gives its own child a copy, and a wait then also waits for the end
 //   of that second child.
 //
+// Address-space limit
+//   limit_address_space(test, child, margin) sets the soft limit of the
+//   address space (RLIMIT_AS) of the child that runs the call to its size at
+//   the call and margin bytes more.  A process of a sanitizer maps terabytes
+//   of shadow, so the limit starts at the size of the process, and not at
+//   zero.  A request to an allocator past the limit then fails with no touch
+//   of a page, so a test of a refused allocation runs on each host with no
+//   risk to its memory.  The call takes the ForkedChild proof, so only the
+//   body of a child sets a limit, and the limit ends with the child.
+//
 // Wait with a limit
 //   wait_within(std::move(child), limit) waits for the end of the child for
 //   at most limit, and it reads no byte of the standard error of the child
@@ -737,6 +747,20 @@ template <eff::IsExecCtx Ctx, typename Body>
             return detail::ChildDoor::make(start.child, start.error_output);
         },
         [](os::Errno error) noexcept -> Spawned { return ::foundation::core::err(error); });
+}
+
+// Limits the address space of the child that runs the call to its size at the
+// call and margin bytes more (the address-space limit).  A map past the limit
+// fails, so the allocator of the C library gives a null pointer, and a test of
+// a refused allocation takes no memory of the host.  The door gives the error
+// of the read of the size or of the system call.  Only a test calls it, and
+// only in the body of a child, which holds the proof.  Complexity: one read of
+// /proc/self/status and two system calls.
+template <class Ctx>
+    requires CtxFitsChildProcess<Ctx>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+limit_address_space(Ctx const& /*test*/, ForkedChild const& /*child*/, ::foundation::core::ByteCount margin) noexcept {
+    return ::foundation::os::detail::limit_address_space_(margin);
 }
 
 // Reads the standard error of the child to its end, and waits for the end

@@ -1,14 +1,20 @@
 // The child door of the base (foundation/os/ChildProcess.h).  pipe2, dup3,
-// read and close go through the raw primitive of foundation/os/Syscall.h, and
-// fork, waitpid and _exit go through the floor of
+// read, close, getrlimit and setrlimit go through the raw primitive of
+// foundation/os/Syscall.h, and fork, waitpid and _exit go through the floor of
 // src/foundation/os/Intercepted.cpp.  So this file includes no system header.
 
 #include <foundation/os/ChildProcess.h>
 
+#include <foundation/core/Algorithms.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Parse.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/File.h>
 #include <foundation/os/OpenFlags.h>
+#include <foundation/os/SchedWords.h>
 #include <foundation/os/Syscall.h>
 
 #include "Intercepted.h"
@@ -45,6 +51,68 @@ void close_descriptor(std::int32_t descriptor) noexcept { static_cast<void>(raw_
 [[nodiscard]] ChildEnd child_end_of(ProcessStatus const& status) noexcept {
     ChildEndKind const kind = status.end == ProcessEnd::signaled ? ChildEndKind::signaled : ChildEndKind::exited;
     return ChildEnd{kind, status.number, status.has_core_dump};
+}
+
+// The status of a process holds about 1.5 KB, and the masks of the CPUs grow
+// with the count of the CPUs that the kernel can have.  16 KB hold the status
+// of a kernel of 8192 CPUs.
+constexpr std::size_t kStatusBytes = 16384;
+
+// The bytes of one unit of the lines of /proc/self/status: the kernel writes
+// each size in KiB.
+constexpr std::uint64_t kStatusUnitBytes = 1024;
+
+// The digits of the line VmSize of the text of /proc/self/status, in KiB:
+// the digits after the blanks that follow the key.  Complexity: linear in the
+// size of the line.
+[[nodiscard]] core::TextView address_space_digits_of(core::TextView line) noexcept {
+    std::size_t blanks = 0;
+    std::size_t digits = 0;
+    for (char const character : line) {
+        bool const is_blank = character == ' ' || character == '\t';
+        if (digits == 0 && is_blank) {
+            ++blanks;
+            continue;
+        }
+        if (character < '0' || character > '9') break;
+        ++digits;
+    }
+    return line.window(blanks, digits).expect("the digits are inside the line");
+}
+
+// The size of the address space in the text of /proc/self/status, in bytes.
+// A status with no line VmSize, with no digit in it, or with a value that does
+// not fit gives none.  Complexity: linear in the size of the status.
+[[nodiscard]] core::Option<core::ByteCount> address_space_bytes_of(core::TextView status) noexcept {
+    constexpr core::TextView key{"\nVmSize:"};
+    return core::find(status, key).and_then([status, key](std::size_t at) noexcept -> core::Option<core::ByteCount> {
+        core::TextView const line =
+            status.window(at + key.size(), status.size() - at - key.size()).expect("the key is inside the status");
+        return core::parse<std::uint64_t>(address_space_digits_of(line))
+            .match(
+                [](std::uint64_t units) noexcept -> core::Option<core::ByteCount> {
+                    return core::checked_mul(units, kStatusUnitBytes).map([](std::uint64_t bytes) noexcept {
+                        return core::ByteCount{bytes};
+                    });
+                },
+                [](core::ParseError) noexcept -> core::Option<core::ByteCount> { return core::none; });
+    });
+}
+
+// Sets the soft limit of the address space to wanted, and at most to the hard
+// limit, which the read of the limit gives.
+[[nodiscard]] core::Result<core::Unit, Errno> set_soft_limit(core::ByteCount wanted) noexcept {
+    KernelLimit limit{};
+    long const read_limit = raw_syscall(Syscall::getrlimit, kLimitOfAddressSpace, static_cast<void const*>(&limit));
+    if (read_limit < 0) {
+        return core::err(static_cast<Errno>(-read_limit));
+    }
+    limit.soft = wanted.raw() < limit.hard ? wanted.raw() : limit.hard;
+    long const set_limit = raw_syscall(Syscall::setrlimit, kLimitOfAddressSpace, static_cast<void const*>(&limit));
+    if (set_limit < 0) {
+        return core::err(static_cast<Errno>(-set_limit));
+    }
+    return core::Unit{};
 }
 
 }  // namespace
@@ -132,6 +200,19 @@ core::Result<ChildEvent, Errno> wait_child_event_(std::int32_t child, ChildWait 
 }
 
 void exit_child_(std::uint8_t code) noexcept { exit_process(code); }
+
+core::Result<core::Unit, Errno> limit_address_space_(core::ByteCount margin) noexcept {
+    using Limited = core::Result<core::Unit, Errno>;
+    core::FixedText<kStatusBytes> status{};
+    return read_file("/proc/self/status", status).and_then([&status, margin](core::Unit) noexcept -> Limited {
+        return address_space_bytes_of(status.view())
+            .match(
+                [margin](core::ByteCount size) noexcept -> Limited {
+                    return set_soft_limit(core::ByteCount{core::saturating_add(size.raw(), margin.raw())});
+                },
+                []() noexcept -> Limited { return core::err(Errno::einval); });
+    });
+}
 
 }  // namespace foundation::os::detail
 

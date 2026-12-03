@@ -2,10 +2,12 @@
 
 // The child door of the base: the steps that start a child process with its
 // standard error on a pipe, read that pipe, wait for the end of the child,
-// and end a child.
+// end a child, and limit the address space of a child.
 //
-// The door file src/foundation/os/ChildProcess.cpp issues pipe2, dup3, read
-// and close through the raw primitive of foundation/os/Syscall.h.  It calls
+// The door file src/foundation/os/ChildProcess.cpp issues pipe2, dup3, read,
+// close, getrlimit and setrlimit through the raw primitive of
+// foundation/os/Syscall.h, and it reads /proc/self/status through the file
+// door of foundation/os/File.h.  It calls
 // fork, waitpid and _exit of the C library through the floor of
 // src/foundation/os/Intercepted.cpp (decision D12 of
 // misc/01_10_2026_quarantine.md).  So this header includes no system header.
@@ -17,6 +19,7 @@
 // This header is in the layer F0_doors of utils/rule-table.txt.
 
 #include <foundation/core/Choice.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/os/Errno.h>
 
@@ -135,6 +138,17 @@ struct ChildEvent {
 // Ends the calling process with code, and runs no exit hook and no static
 // destructor.  The child of a start ends here when its body returns.
 [[noreturn]] void exit_child_(std::uint8_t code) noexcept;
+
+// Sets the soft limit of the address space of the calling process
+// (RLIMIT_AS) to the size of its address space at the call and margin more,
+// and at most to its hard limit (the address-space limit).  The size is the
+// line VmSize of /proc/self/status.  A process of a sanitizer maps terabytes
+// of shadow, so the limit starts at the size of the process and not at zero.
+// A map past the limit then fails with ENOMEM, and the allocator of the C
+// library gives a null pointer.  The door gives the error of the read, einval
+// for a status with no VmSize line, or the error of the system call.  The
+// limit stays until the end of the process.
+[[nodiscard]] core::Result<core::Unit, Errno> limit_address_space_(core::ByteCount margin) noexcept;
 
 }  // namespace detail
 
