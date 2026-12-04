@@ -288,10 +288,11 @@ class ColumnsFrameKeyDoor final : ::foundation::NoObject<ColumnsFrameKeyDoor> {
 
     // The first element of the fresh storage of a column.  The token gives
     // the storage up, so its end gives nothing back, and the mint builds each
-    // element of the column in it.  Complexity: O(1).
+    // element of the column in it.  The door consumes the token, so it takes
+    // it as an rvalue.  Complexity: O(1).
     template <class T>
-    [[nodiscard]] CRUCIBLE_INLINE static T* take_fresh_(FreshHeapElements<T, alignof(T)>& fresh) noexcept {
-        return fresh.take_storage();
+    [[nodiscard]] CRUCIBLE_INLINE static T* take_fresh_(FreshHeapElements<T, alignof(T)>&& fresh) noexcept {
+        return std::move(fresh).take_storage();
     }
 
     // The array of the storage at first, whose count elements the mint built.
@@ -576,9 +577,9 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // count, so each position stays in the storage.  Complexity: O(count)
     // calls of init.
     template <class T, class Init>
-    [[nodiscard]] CRUCIBLE_INLINE static HeapArray<T> build_column_(FreshColumn<T>& fresh, std::size_t count,
+    [[nodiscard]] CRUCIBLE_INLINE static HeapArray<T> build_column_(FreshColumn<T>&& fresh, std::size_t count,
                                                                     Init const& init) noexcept {
-        T* const storage = ColumnsFrameKeyDoor::take_fresh_<T>(fresh);
+        T* const storage = ColumnsFrameKeyDoor::take_fresh_<T>(std::move(fresh));
         T* const first = ::new(static_cast<void*>(storage)) T(init(std::size_t{0}));
         for (std::size_t position = 1; position != count; ++position) {
             static_cast<void>(::new(static_cast<void*>(storage + position)) T(init(position)));
@@ -589,13 +590,15 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // The columns of count rows in the fresh storage of each column.  The
     // list builds the columns one after the other, in the order of the
     // columns: each call of the first init, then each call of the second
-    // init, and so on.  count is above zero.  Complexity: O(count) calls of
-    // each init.
+    // init, and so on.  count is above zero.  The list consumes the tokens:
+    // each token goes to the builder of its column as an rvalue.  Complexity:
+    // O(count) calls of each init.
     template <std::size_t... Is, class... Inits>
-    [[nodiscard]] static HeapColumns fill_columns_(Record<FreshColumn<Ts>...>& fresh, std::size_t count,
+    [[nodiscard]] static HeapColumns fill_columns_(Record<FreshColumn<Ts>...>&& fresh, std::size_t count,
                                                    std::index_sequence<Is...> /*positions*/,
                                                    Inits const&... inits) noexcept {
-        return HeapColumns{Record<HeapArray<Ts>...>{build_column_<Ts>(fresh.at(index<Is>()), count, inits)...}};
+        return HeapColumns{
+            Record<HeapArray<Ts>...>{build_column_<Ts>(std::move(fresh.at(index<Is>())), count, inits)...}};
     }
 
     // count rows of the plain mint.  Each column takes its storage from the
@@ -608,7 +611,7 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
             return HeapColumns{};
         }
         Record<FreshColumn<Ts>...> fresh{detail::fresh_heap_elements_<Ts, alignof(Ts)>(count)...};
-        return fill_columns_(fresh, count, std::index_sequence_for<Ts...>{}, inits...);
+        return fill_columns_(std::move(fresh), count, std::index_sequence_for<Ts...>{}, inits...);
     }
 
     // The fresh storage of count elements of each column, taken in the order
@@ -651,7 +654,7 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
             return Built{err(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
         }
         Record<FreshColumn<Ts>...> fresh = std::move(taken).expect("a take with no error holds the storage");
-        return Built{fill_columns_(fresh, count.raw(), std::index_sequence_for<Ts...>{}, inits...)};
+        return Built{fill_columns_(std::move(fresh), count.raw(), std::index_sequence_for<Ts...>{}, inits...)};
     }
 
     // Moves each part into the element of its column at position, below the

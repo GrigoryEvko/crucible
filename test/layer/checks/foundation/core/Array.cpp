@@ -8,6 +8,7 @@
 #include <foundation/core/List.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/reflect/Annotation.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -962,5 +963,14 @@ static_assert(!std::is_copy_assignable_v<Fresh> && !std::is_move_assignable_v<Fr
 static_assert(!std::is_trivially_destructible_v<Fresh> && std::is_nothrow_destructible_v<Fresh>);
 static_assert(!GivesStorage<Fresh>);
 static_assert(!std::is_constructible_v<Fresh, int*, std::size_t> && !std::is_default_constructible_v<Fresh>);
+
+// The token owns the storage that its pointer names (owns_its_storage), so it
+// holds a borrow only through its element type.
+static_assert(::foundation::reflect::carries_annotation(^^::foundation::core::FreshHeapElements<int, 4>,
+                                                        ^^::foundation::core::owns_its_storage));
+static_assert(::foundation::core::HoldsNoBorrow<Fresh>);
+static_assert(::foundation::core::HoldsNoBorrow<::foundation::core::FreshHeapElements<std::byte, 1>>);
+static_assert(
+    !::foundation::core::HoldsNoBorrow<::foundation::core::FreshHeapElements<::foundation::core::View<int const>, 8>>);
 
 }  // namespace fresh_heap_elements_checks

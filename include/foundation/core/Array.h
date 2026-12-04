@@ -1952,8 +1952,14 @@ template <class T, std::size_t Align>
 // foundation/core/Columns.h takes the storage of each column of a
 // HeapColumns the same way, and it gives the storage to the array of the
 // column after the mint built each element of the column.
+//
+// The token states owns_its_storage{} of foundation/core/Owner.h: its pointer
+// names the storage that it took from the allocation door, and the token gives
+// that storage back at its end or to the one array that takes it.  So the
+// token holds no borrow of a caller, and it holds a borrow only through its
+// element type (HoldsNoBorrow and the walk of the borrow of view-escape).
 template <class T, std::size_t Align>
-class [[nodiscard]] FreshHeapElements final {
+class [[nodiscard]][[= owns_its_storage{}]] FreshHeapElements final {
     T* first_ = nullptr;
     std::size_t count_ = 0;
 
@@ -1965,8 +1971,11 @@ class [[nodiscard]] FreshHeapElements final {
     // Gives the first element of the storage to the array that takes it, and
     // empties this token, so its end gives nothing back.  Null for a count of
     // zero.  Only the keyed constructors of the HeapArray of the same shape
-    // and the door of the columns call it.  Complexity: O(1).
-    [[nodiscard]] CRUCIBLE_INLINE constexpr T* take_storage() & noexcept {
+    // and the door of the columns call it.  The member takes the token as an
+    // rvalue, because the call consumes it: the storage then belongs to the
+    // array, and the rule view-escape reads the token as moved, and not as an
+    // owner that the pointer names.  Complexity: O(1).
+    [[nodiscard]] CRUCIBLE_INLINE constexpr T* take_storage() && noexcept {
         T* const taken = first_;
         first_ = nullptr;
         return taken;
@@ -2411,7 +2420,7 @@ public:
         if (count == 0) {
             return;
         }
-        T* const first = fresh.take_storage();
+        T* const first = std::move(fresh).take_storage();
         T* const end = first + count;
         for (T* slot = first; slot != end; ++slot) {
             ::new(static_cast<void*>(slot)) T(fill);
@@ -2435,7 +2444,7 @@ public:
         if (count == 0) {
             return;
         }
-        T* const first = fresh.take_storage();
+        T* const first = std::move(fresh).take_storage();
         T* const end = first + count;
         std::size_t position = 0;
         for (T* slot = first; slot != end; ++slot) {
@@ -2476,7 +2485,7 @@ public:
         if (count == 0) {
             return;
         }
-        T* const first = fresh.take_storage();
+        T* const first = std::move(fresh).take_storage();
         __builtin_memset(static_cast<void*>(first), 0, count * sizeof(T));
         this->state_ = State{first, count};
     }
@@ -2497,7 +2506,7 @@ public:
     explicit HeapArray(detail::HeapArrayKey const& key, detail::WriteTag /*tag*/, FreshHeapElements<T, Align> fresh,
                        Writer& writer) noexcept {
         std::size_t const count = fresh.count();
-        T* const first = fresh.take_storage();
+        T* const first = std::move(fresh).take_storage();
         WriteLease<T> lease{key, first, count};
         writer(lease);
         if (lease.remaining() != 0 || lease.refused() != 0) [[unlikely]] {
