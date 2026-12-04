@@ -1,0 +1,20 @@
+// Two elements of a C array at two constant indices are two objects, so a move
+// of list[0] leaves list[1] usable, and no line names the kind moved-use.  The C
+// array is a quarantine line.
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+using Items = ::foundation::core::HeapArray<int>;
+
+static Items take(Items& items) noexcept { return Items{std::move(items)}; }
+
+unsigned long two_constant_indices() noexcept {
+    Items list[2]{};
+    [[maybe_unused]] Items const taken = take(list[0]);
+    return list[1].size();
+}
+
+}  // namespace planted

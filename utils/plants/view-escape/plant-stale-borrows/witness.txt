@@ -294,6 +294,12 @@
 # Ref of the part after the move of the wrapper (86), and a reference local of a
 # part of a Record after the move of the Record (93).  The pointer locals are
 # quarantine lines.
+#
+# In the unit array_moves an element of a C array at a constant index is the part
+# at that index, and an element at an index that the unit does not know matches
+# each element, so a use after a move of an element that can be the same one is
+# the kind moved-use: a move of list[at] and a use of list[1] (19), and a move of
+# list[0] and a use of list[at] (25).  The C arrays are quarantine lines.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -1003,3 +1009,13 @@ error getters src/getters.cpp:79 | this use reads a borrow of wrapped in keeper 
 error getters src/getters.cpp:86 | this use reads a borrow of wrapped in items after a move of wrapped
 error getters src/getters.cpp:93 | this use reads a borrow of pair in first after a move of pair
 error getters src/getters.cpp:100 | this use reads a borrow of wrapped in keeper after a move of wrapped
+
+compile array_moves src/array_moves.cpp
+flag array_moves -freflection
+exit array_moves fail
+finding array_moves quarantine c-array-object src/array_moves.cpp:17:11 | list
+finding array_moves view-escape moved-use src/array_moves.cpp:19:18 | list[1] after a call of planted::take with list[], which can move it
+finding array_moves quarantine c-array-object src/array_moves.cpp:23:11 | list
+finding array_moves view-escape moved-use src/array_moves.cpp:25:19 | list[] after a call of planted::take with list[0], which can move it
+error array_moves src/array_moves.cpp:19 | this use reads list[1] after a call of planted::take with list[], which can move it
+error array_moves src/array_moves.cpp:25 | this use reads list[] after a call of planted::take with list[0], which can move it

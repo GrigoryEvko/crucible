@@ -1,0 +1,28 @@
+// An element of a C array at a constant index is the part at that index, and an
+// element at an index that the unit does not know matches each element.  So a
+// use after a move of an element that can be the same one is the kind
+// moved-use: a move of list[at] and a use of list[1], and a move of list[0] and
+// a use of list[at].  The C arrays are quarantine lines.
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+using Items = ::foundation::core::HeapArray<int>;
+
+static Items take(Items& items) noexcept { return Items{std::move(items)}; }
+
+unsigned long unknown_index_moved(int at) noexcept {
+    Items list[2]{};
+    [[maybe_unused]] Items const taken = take(list[at]);
+    return list[1].size();
+}
+
+unsigned long unknown_index_read(int at) noexcept {
+    Items list[2]{};
+    [[maybe_unused]] Items const taken = take(list[0]);
+    return list[at].size();
+}
+
+}  // namespace planted

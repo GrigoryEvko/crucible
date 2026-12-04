@@ -68,7 +68,10 @@
 //     one of them gives the loans of the other one to the new owner too, and the
 //     loans also stay on their place (fail closed).  A sum type, such
 //     as a std::variant or a OneOf, has no row: its alternatives share storage.  A
-//     door with no row gives a loan of its whole object.
+//     door with no row gives a loan of its whole object.  An element of an array at
+//     a constant index that is not negative is the part at that index too, so two
+//     constant indices name two objects, and an index that the unit does not know
+//     matches each of them (fail closed).
 //
 // Ends
 //     These events end a loan:
@@ -674,9 +677,17 @@ public:
                 tree pointer = type(node.parent);
                 return pointer != NULL_TREE && TREE_CODE(pointer) == REFERENCE_TYPE ? base : "*" + base;
             }
-            case StepKind::element:
-                // A part has the spelling of its object, as the door names it.
-                return node.index >= 0 ? text(node.parent) : text(node.parent) + "[]";
+            case StepKind::element: {
+                // A part has the spelling of its object, as the door names it, and
+                // an element of an array at a constant index has its index.
+                if (node.index < 0) {
+                    return text(node.parent) + "[]";
+                }
+                tree const array = type(node.parent);
+                return array != NULL_TREE && TREE_CODE(array) == ARRAY_TYPE
+                         ? text(node.parent) + "[" + std::to_string(node.index) + "]"
+                         : text(node.parent);
+            }
         }
         return "an object";
     }
@@ -1510,8 +1521,17 @@ private:
                 return TREE_CODE(field) == FIELD_DECL ? places_.field(place_of_lvalue(TREE_OPERAND(node, 0)), field)
                                                       : kNoPlace;
             }
-            case ARRAY_REF:
-                return places_.element(place_of_lvalue(TREE_OPERAND(node, 0)));
+            case ARRAY_REF: {
+                // An element at a constant index is the part at that index, so two
+                // constant indices name two objects, and an index that the unit
+                // does not know matches each of them (the parts).
+                int const array = place_of_lvalue(TREE_OPERAND(node, 0));
+                tree const index = TREE_OPERAND(node, 1);
+                bool const is_constant = index != NULL_TREE && TREE_CODE(index) == INTEGER_CST
+                                      && tree_fits_shwi_p(index) && tree_to_shwi(index) >= 0;
+                return is_constant ? places_.part(array, static_cast<long>(tree_to_shwi(index)), TREE_TYPE(node))
+                                   : places_.element(array);
+            }
             case INDIRECT_REF:
                 return place_of_pointee(TREE_OPERAND(node, 0));
             case TARGET_EXPR:
