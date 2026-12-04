@@ -6115,6 +6115,25 @@ fixy_neg_compile_test(neg_event_count_commit_wait_of_a_temporary_entry
   "use of deleted function .void fixy::concurrent::EventWait::commit_wait\\("
   "the sleep of a temporary entry skips the test of the condition between the entry and the sleep")
 
+# ── The wait door of one posted link ──────────────────────────────────
+#
+# test_posted_link posts a request to a reader thread that answers through the
+# link, clears the slot and signals the end.  A refused compare calls no wait,
+# and a wait that returns while the slot still names the request ends the
+# process.  The door refuses a posted temporary, a wait body that stores a
+# borrow outside its frame, and a link of a class that states no brand.
+fixy_test(test_posted_link)
+set_tests_properties(test_posted_link PROPERTIES PROCESSORS 2)
+fixy_neg_compile_test(neg_post_and_wait_temporary
+  "use of deleted function .void fixy::concurrent::post_and_wait\\("
+  "a posted link of a temporary names an object that ends at the end of the full expression")
+fixy_neg_compile_test(neg_post_and_wait_storing_wait
+  "no matching function for call to .post_and_wait"
+  "required for the satisfaction of .PostWait<")
+fixy_neg_compile_test(neg_posted_link_unbranded
+  "template constraint failure for .template<class T>  requires  IsBranded<T>"
+  "PostedLink")
+
 # ── The snapshot and the single-writer many-reader channel ────────────
 #
 # A seqlock snapshot publishes one value to many readers, and the channel

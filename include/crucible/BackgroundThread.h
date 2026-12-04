@@ -26,6 +26,7 @@
 #include <fixy/Tags.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
+#include <fixy/concurrent/PostedLink.h>
 #include <fixy/handle/OneShotFlag.h>
 #include <fixy/handle/Published.h>
 #include <fixy/handle/PublishCommit.h>
@@ -995,8 +996,12 @@ public:
     // borrows the job of the caller, which lives in the same frame.  The
     // mailbox holds a const borrow of the job, and the thread that runs the
     // job writes done through it, so done is mutable.  Each write of done is
-    // atomic.
+    // atomic.  A job states the brand of each job of the mailbox, so a link of
+    // a job names an object of this class (PostedLink of
+    // fixy/concurrent/PostedLink.h).
+    struct OwnerJobBrand {};
     struct OwnerJob {
+        using brand_type = OwnerJobBrand;
         OwnerJobCall call = OwnerJobCall::of<&run_sentinel_job_>();
         mutable ::fixy::Atomic<bool> done{};
     };
@@ -1120,15 +1125,21 @@ private:
     void post_owner_job_(Call& call) noexcept {
         CRUCIBLE_FATAL_INVARIANT(!holds_stage_on_this_thread_());
         OwnerJob request{.call = OwnerJobCall{call}};
-        OwnerJob const& posted_request = request;
-        const JobLink posted = ::fixy::some(::fixy::erase_brand(::fixy::to(posted_request)));
+        // The stage takes the link and clears the mailbox before it sets done
+        // (serve_owner_mailbox_), or it swaps the mailbox for the closed mark
+        // first (close_owner_mailbox_).  So the door of the posted link finds
+        // no link of request in the mailbox after the wait.  The wait reads
+        // only the cell done, so it reaches no borrow of the request.
+        ::fixy::Atomic<bool> const& done = request.done;
+        auto const wait_for_done = [&done] noexcept {
+            while (!done.load_acquire()) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+        };
         while (true) {
             const JobLink seen = owner_mailbox_.load_acquire();
             if (seen.is_none()) {
-                if (owner_mailbox_.cas_acq_rel(seen, posted).is_ok()) {
-                    while (!request.done.load_acquire()) {
-                        CRUCIBLE_SPIN_PAUSE;
-                    }
+                if (::fixy::concurrent::post_and_wait(owner_mailbox_, seen, request, wait_for_done).is_ok()) {
                     return;
                 }
                 continue;
@@ -1599,8 +1610,8 @@ private:
     //
     // A job of the mailbox, or no job.  A job lives in the frame of its
     // caller, and the sentinels live as long as the process, so the mailbox
-    // holds each one on the erased brand.
-    using JobLink = ::fixy::Option<::fixy::Ref<OwnerJob const>>;
+    // holds each one on the brand of a job (OwnerJobBrand).
+    using JobLink = ::fixy::concurrent::PostedLink<OwnerJob>;
 
     // The references of the two sentinels.  Only the address of a sentinel
     // matters, so each is one object for the process: a job of one shared
@@ -1612,11 +1623,11 @@ private:
     // view-escape).
     CRUCIBLE_PROCESS_WIDE [[nodiscard]] static JobLink closed_mark_() noexcept {
         static constinit OwnerJob const closed{};
-        return ::fixy::some(::fixy::erase_brand(::fixy::to(closed)));
+        return ::fixy::some(::fixy::to(closed));
     }
     CRUCIBLE_PROCESS_WIDE [[nodiscard]] static JobLink inline_mark_() noexcept {
         static constinit OwnerJob const opened_inline{};
-        return ::fixy::some(::fixy::erase_brand(::fixy::to(opened_inline)));
+        return ::fixy::some(::fixy::to(opened_inline));
     }
 
     alignas(64)::fixy::Atomic<JobLink> owner_mailbox_{closed_mark_()};
@@ -1640,7 +1651,7 @@ private:
 
     void close_owner_mailbox_(PublishStage const&) noexcept {
         const JobLink last = owner_mailbox_.exchange_acq_rel(closed_mark_());
-        for (const ::fixy::Ref<OwnerJob const>& served : last) {
+        for (const ::fixy::Ref<OwnerJob const, OwnerJobBrand>& served : last) {
             served->call(PublishStage{});
             served->done.store_release(true);
         }
