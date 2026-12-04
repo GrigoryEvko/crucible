@@ -56,6 +56,12 @@
 # or the end of the array ends them: a copy (31 and 32), a copy kept past the scope of
 # the array (43 and 44), and a list that the door takes by a move (53 and 54).
 #
+# In the unit number_owners an owner of the base states by_arguments and keeps the
+# address of its element as a number, so no member names the element by its type.  A
+# door gives a View of the element, and the end of the owner ends it (45).  Its twin
+# keeps the address in a pointer of the type of its element (54).  The pointer member
+# is a quarantine line.
+#
 # In the unit inner_owners an owner leaves its wrapper and then ends: with a local (68),
 # with a temporary (75), out of two wrappers (82), in an Option (90), out of an Option
 # (98), in a member (108), an aggregate (115), a closure (125) and a new wrapper (132),
@@ -953,3 +959,12 @@ error owner_copies src/owner_copies.cpp:43 | this use reads a borrow of items in
 error owner_copies src/owner_copies.cpp:44 | this use reads a borrow of items in element after the end of the scope of items
 error owner_copies src/owner_copies.cpp:53 | this use reads a borrow of items in taken after an assignment of items
 error owner_copies src/owner_copies.cpp:54 | this use reads a borrow of items in element after an assignment of items
+
+compile number_owners src/number_owners.cpp
+flag number_owners -freflection
+exit number_owners fail
+finding number_owners view-escape stale-borrow src/number_owners.cpp:45:12 | borrow of owner in run after the end of the scope of owner
+finding number_owners view-escape stale-borrow src/number_owners.cpp:54:12 | borrow of owner in run after the end of the scope of owner
+finding number_owners quarantine raw-pointer-object src/number_owners.cpp:19:8 | place
+error number_owners src/number_owners.cpp:45 | this use reads a borrow of owner in run after the end of the scope of owner
+error number_owners src/number_owners.cpp:54 | this use reads a borrow of owner in run after the end of the scope of owner

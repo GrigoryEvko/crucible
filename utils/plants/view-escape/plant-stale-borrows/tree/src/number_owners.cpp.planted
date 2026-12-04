@@ -1,0 +1,57 @@
+// An owner of the base states by_arguments and keeps the address of its element
+// as a number, so no member names the element by its type.  A door gives a View
+// of the element, and the end of the owner ends it (45).  Its twin keeps the
+// address in a pointer of the type of its element (54).
+#include <foundation/Transfer.h>
+#include <foundation/core/Region.h>
+
+// Two owners of their first argument.  They are classes of the base, because the
+// rule trusts by_arguments only there.  The plant runs without the rule
+// base-namespace.
+namespace fixy::planted {
+template <class T>
+struct [[= ::foundation::transfer::by_arguments{}]] NumberOwn {
+    long address = 0;
+    ~NumberOwn() {}
+};
+template <class T>
+struct [[= ::foundation::transfer::by_arguments{}]] PointerOwn {
+    T* place = nullptr;
+    ~PointerOwn() {}
+};
+}  // namespace fixy::planted
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using ::fixy::planted::NumberOwn;
+using ::fixy::planted::PointerOwn;
+using Run = fc::View<int const>;
+
+struct Leaf {
+    int word = 0;
+};
+
+Run words_of(NumberOwn<Leaf> const& owner) noexcept;
+Run pointer_words_of(PointerOwn<Leaf> const& owner) noexcept;
+
+unsigned long words_after_the_end() noexcept {
+    Run run{};
+    {
+        NumberOwn<Leaf> const owner{};
+        run = words_of(owner);
+    }
+    return run.size();
+}
+
+unsigned long pointer_words_after_the_end() noexcept {
+    Run run{};
+    {
+        PointerOwn<Leaf> const owner{};
+        run = pointer_words_of(owner);
+    }
+    return run.size();
+}
+
+}  // namespace planted

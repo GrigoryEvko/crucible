@@ -11,8 +11,9 @@
 //     keeps_its_blocks{} of foundation/core/Owner.h keeps each block until its own
 //     end, so it is one owner with no owner behind it.  When no code can move or assign such a class, a call through a reference
 //     to it ends nothing.  Behind a pointer it ends with the owner of the pointer.  An
-//     owner of the base that keeps its elements behind a pointer to void owns the types
-//     of its arguments (escape.cpp, the borrow).
+//     owner of the base owns the types of the arguments that its mark names, also when
+//     it keeps its elements behind a pointer to void or their address as a number
+//     (escape.cpp, the borrow).
 //
 // Targets
 //     The targets of a result are the types that its pointers name, also in the
@@ -569,6 +570,10 @@ void add_contents(tree type, TypeSet& set, Visits& visits, bool is_owned, bool i
     bool const is_owner = is_in_owner || is_owner_class(type) || is_handle;
     visit_fields(type,
                  [&](tree field) { add_contents(without_array(TREE_TYPE(field)), set, visits, is_owned, is_owner); });
+    // An owner of the base holds an object of each type argument that its mark
+    // names, also when no member names the object by its type, as an owner that
+    // keeps the address of its element as a number does (escape.cpp, the borrow).
+    visit_owner_arguments(type, [&](tree argument) { add_contents(argument, set, visits, is_owned, true); });
 }
 
 const TypeSet& owned_contents_of(tree type) {
