@@ -1,0 +1,19 @@
+# A base file can specialize a class template of the library, such as
+# std::hash, in the namespace that a library file opens.  A public function of
+# such a specialization that returns a raw pointer is a door, as the same
+# function of a class of the plant is.  In the mode error each finding is an
+# error.
+compile report doors.cpp
+flag report -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Hashed.h
+exit report pass
+finding report escape-doors bare-door include/fixy/Hashed.h:10:10 | plant::Door::raw()
+finding report escape-doors bare-door include/fixy/Hashed.h:18:10 | std::hash::raw()
+finding report quarantine layer-header include/fixy/Hashed.h:3:0 | <functional> in the layer low
+finding report quarantine base-std-entity include/fixy/Hashed.h:17:13 | std::hash
+compile error doors.cpp mode=error findings=report
+flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Hashed.h
+exit error fail
+error error include/fixy/Hashed.h:10 | quarantine: bare-door plant::Door::raw();
+error error include/fixy/Hashed.h:18 | quarantine: bare-door std::hash::raw();
+error error include/fixy/Hashed.h:3 | quarantine: layer-header <functional> in the layer low;
+error error include/fixy/Hashed.h:17 | quarantine: base-std-entity std::hash;

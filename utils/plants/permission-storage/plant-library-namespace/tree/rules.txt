@@ -1,0 +1,3 @@
+# The rule table of the plant of a library namespace of the rule
+# permission-storage: held.cpp is quarantined.
+quarantine held.cpp

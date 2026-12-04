@@ -1,0 +1,20 @@
+# A namespace that a library file opens, such as std, holds the declarations
+# of a quarantined file that opens it again, and a quarantined file can
+# specialize a class template of the library in it.  An object of such a
+# declaration with no CRUCIBLE_PROCESS_WIDE is a finding of the rule
+# process-wide-state, as the same object of a class of the plant is.  In the
+# mode error each finding is an error.
+compile report src/hash.cpp
+exit report pass
+finding report process-wide-state unmarked-static src/hash.cpp:11:23 | std::hash::calls
+finding report process-wide-state unmarked-static src/hash.cpp:17:12 | std::plant_counter
+finding report process-wide-state unmarked-static src/hash.cpp:23:23 | plant::Hasher::calls
+finding report quarantine std-entity src/hash.cpp:10:13 | std::hash
+finding report quarantine std-entity src/hash.cpp:12:17 | std::size_t
+compile error src/hash.cpp mode=error findings=report
+exit error fail
+error error src/hash.cpp:11 | quarantine: unmarked-static std::hash::calls;
+error error src/hash.cpp:17 | quarantine: unmarked-static std::plant_counter;
+error error src/hash.cpp:23 | quarantine: unmarked-static plant::Hasher::calls;
+error error src/hash.cpp:10 | quarantine: std-entity std::hash;
+error error src/hash.cpp:12 | quarantine: std-entity std::size_t;

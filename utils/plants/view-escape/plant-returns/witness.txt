@@ -15,7 +15,10 @@
 # pointer (26).  A door gives a class with one View (48) and a class with an
 # array of Views (54) of a local array.  The walk of the borrowed parameters
 # reads the same targets, so each door is a missing-mark of the rule
-# lifetime-twin.  The unit carriers gives back a borrow of a local through a
+# lifetime-twin.  The two functions that give a pointer are doors of the rule
+# escape-doors (17, 23): a header of the repository, outside the root of the
+# plant, opens their namespace first, and the family reads the declarations
+# of the root there too.  The unit carriers gives back a borrow of a local through a
 # carrier: a name of a binding of a Record of a View (39), a View read through a
 # local reference (46) and through a door of a part (53), a named holder that a
 # constructor builds (59), a named Option of a holder with an end (65), a Ref of a
@@ -96,6 +99,8 @@ finding bases view-escape escaped-borrow include/foundation/PlantedReturns.h:48:
 finding bases view-escape escaped-borrow include/foundation/PlantedReturns.h:54:30 | borrow of the local local
 finding bases lifetime-twin missing-mark include/foundation/PlantedReturns.h:38:68 | foundation::core::one_view_of() parameter 1
 finding bases lifetime-twin missing-mark include/foundation/PlantedReturns.h:41:70 | foundation::core::two_views_of() parameter 1
+finding bases escape-doors bare-door include/foundation/PlantedReturns.h:17:33 | foundation::core::past_first_of_local()
+finding bases escape-doors bare-door include/foundation/PlantedReturns.h:23:33 | foundation::core::past_first_through_pointer()
 error bases include/foundation/PlantedReturns.h:13 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error bases include/foundation/PlantedReturns.h:19 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error bases include/foundation/PlantedReturns.h:26 | this function gives back a borrow of the local local, and that object ends with the frame of the function

@@ -1,0 +1,15 @@
+# A quarantined file can specialize a class template of the library, such as
+# std::hash, in the namespace that a library file opens.  A member of such a
+# specialization whose type names a Permission is a finding of the rule
+# permission-storage, as the same member of a class of the plant is.  In the
+# mode error each finding is an error.
+compile report held.cpp
+exit report pass
+finding report permission-storage permission-member held.cpp:14:46 | plant::Holder::token
+finding report permission-storage permission-member held.cpp:22:53 | std::hash::token
+finding report quarantine std-entity held.cpp:21:13 | std::hash
+compile error held.cpp mode=error findings=report
+exit error fail
+error error held.cpp:14 | quarantine: permission-member plant::Holder::token;
+error error held.cpp:22 | quarantine: permission-member std::hash::token;
+error error held.cpp:21 | quarantine: std-entity std::hash;

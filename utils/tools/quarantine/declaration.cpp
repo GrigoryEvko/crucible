@@ -26,9 +26,11 @@
 //     of its row of utils/registry.txt.
 //
 // Walk
-//     PropertyWalk reads each namespace that no library file opens, at the end
-//     of the parse: each class, the pattern of each template and each
-//     explicit specialization.  At that point the body of a function that is
+//     PropertyWalk reads each namespace at the end of the parse: each class,
+//     the pattern of each template and each explicit specialization.  In a
+//     namespace that a library file opens, such as std, it reads only the
+//     declarations of the files under the root and the specializations of
+//     each class template.  At that point the body of a function that is
 //     not a template is GENERIC, so PLUGIN_PRE_GENERICIZE keeps the facts of
 //     each body that a rule reads, by DECL_UID.  A template pattern keeps its
 //     body.
@@ -4758,6 +4760,13 @@ struct PropertyWalk {
             return;
         }
         class_type(TREE_TYPE(result), true);
+        specializations(template_decl);
+    }
+
+    // The partial and the explicit specializations of the class template
+    // TEMPLATE_DECL.  The template records them, and they are no members of
+    // their namespace.
+    void specializations(tree template_decl) {
         for (tree entry = DECL_TEMPLATE_SPECIALIZATIONS(template_decl); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
             tree partial = TREE_VALUE(entry);
             if (partial != NULL_TREE && TREE_CODE(partial) == TEMPLATE_DECL) {
@@ -4835,7 +4844,15 @@ struct PropertyWalk {
         }
     }
 
-    void member(tree decl) {
+    // The file that opens a namespace: a file under the root, or a library
+    // file.
+    enum class Opener : std::uint8_t {
+        root,
+        library,
+    };
+
+    // A member DECL of a namespace that a file of OPENER opens.
+    void member(tree decl, Opener opener) {
         switch (TREE_CODE(decl)) {
             case NAMESPACE_DECL:
                 if (DECL_NAMESPACE_ALIAS(decl) == NULL_TREE) {
@@ -4844,13 +4861,13 @@ struct PropertyWalk {
                 return;
             case TREE_LIST:
                 if (TREE_VALUE(decl) != NULL_TREE && TREE_CODE(TREE_VALUE(decl)) != TREE_LIST) {
-                    member(TREE_VALUE(decl));
+                    member(TREE_VALUE(decl), opener);
                 }
                 return;
             case OVERLOAD:
                 for (ovl_iterator candidate(decl, true); candidate; ++candidate) {
                     if (TREE_CODE(*candidate) != OVERLOAD) {
-                        member(*candidate);
+                        member(*candidate, opener);
                     }
                 }
                 return;
@@ -4862,6 +4879,20 @@ struct PropertyWalk {
         // place admits it.  The walk then reads no place for each declaration
         // of a file that the family does not read.
         if (!DECL_P(decl) || DECL_IS_UNDECLARED_BUILTIN(decl) || is_erroneous_decl(decl)) {
+            return;
+        }
+        // A namespace that a library file opens, such as std, holds the
+        // declarations of the files under the root that open it again.  A file
+        // under the root can also specialize a class template of the library,
+        // such as std::hash, and the specialization is no member of its
+        // namespace.  The walk reads these, as the walk of the quarantine rule
+        // does, and no other declaration of a library file there.
+        if (opener == Opener::library && in_library_file_at(DECL_SOURCE_LOCATION(decl))) {
+            tree result = TREE_CODE(decl) == TEMPLATE_DECL ? DECL_TEMPLATE_RESULT(decl) : NULL_TREE;
+            if (result != NULL_TREE && TREE_CODE(result) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P(result)
+                && CLASS_TYPE_P(TREE_TYPE(result))) {
+                specializations(decl);
+            }
             return;
         }
         switch (TREE_CODE(decl)) {
@@ -4890,14 +4921,15 @@ struct PropertyWalk {
         }
     }
 
-    // A namespace that a library file opens, such as std, holds no
-    // declaration that a rule of the family reads.
+    // Each namespace, also one that a library file opens (member).
     void namespace_decl(tree ns) {
-        if (!visited.insert(ns).second || (ns != global_namespace && in_library_file_at(DECL_SOURCE_LOCATION(ns)))) {
+        if (!visited.insert(ns).second) {
             return;
         }
+        Opener opener =
+            ns != global_namespace && in_library_file_at(DECL_SOURCE_LOCATION(ns)) ? Opener::library : Opener::root;
         for (tree decl = NAMESPACE_LEVEL(ns)->names; decl != NULL_TREE; decl = TREE_CHAIN(decl)) {
-            member(decl);
+            member(decl, opener);
         }
     }
 };

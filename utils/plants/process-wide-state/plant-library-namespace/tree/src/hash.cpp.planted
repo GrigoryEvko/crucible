@@ -1,0 +1,25 @@
+#include <cstddef>
+#include <functional>
+
+namespace plant {
+struct Key {};
+}  // namespace plant
+
+// A specialization of a class template of the library in a quarantined file.
+template <>
+struct std::hash<plant::Key> {
+    static inline int calls = 0;
+    std::size_t operator()(plant::Key) const noexcept { return 0; }
+};
+
+// A variable of a quarantined file in a namespace that a library file opens.
+namespace std {
+inline int plant_counter = 0;
+}  // namespace std
+
+// The same static member in a class of the plant.
+namespace plant {
+struct Hasher {
+    static inline int calls = 0;
+};
+}  // namespace plant

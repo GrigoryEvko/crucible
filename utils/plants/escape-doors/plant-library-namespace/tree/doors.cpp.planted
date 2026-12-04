@@ -1,0 +1,3 @@
+#include <fixy/Hashed.h>
+
+int use_doors() noexcept { return 0; }
