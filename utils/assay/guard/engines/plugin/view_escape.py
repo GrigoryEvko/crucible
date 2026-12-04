@@ -25,7 +25,12 @@ Rule
     two_names_door gives no line of this kind.  The kind number-borrow is a
     borrow class that names no object: it holds no pointer and states no
     refers_by_number{} of foundation/Transfer.h, so no end can reach its loans
-    (route.cpp, the numbers).  The rule reads those
+    (route.cpp, the numbers).  The kind moved-use is a use of an object after
+    an event that can move it or unbind it, on a route that the rule
+    use-after-move does not see (live.cpp, the moves and the unbinds).  The
+    kind hidden-move is a body that moves or unbinds the whole object of a
+    parameter by a reference that writes it, which a caller in a different
+    unit cannot see (live.cpp, the hidden moves).  The rule reads those
     finding lines in the sections of the objects of the target all of one build
     (assay.guard.engines.plugin.runner, the sections).  The same line from two
     objects counts one time.
@@ -77,8 +82,18 @@ MESSAGES = {
     ),
     "number-borrow": (
         "a borrow class names no object by a pointer ({entity}), so no end of an owner can reach its loans.  A class "
-        "that refers to a resource of the kernel by its number states refers_by_number{}, and its first type "
+        "that refers to a resource of the kernel by its number states refers_by_number{{}}, and its first type "
         "argument names the resource"
+    ),
+    "moved-use": (
+        "a use reads an object after an event that can move it or unbind it ({entity}), so it reads a moved-from "
+        "object or an empty binding.  Use the object before the event, or give it a new value after the event and "
+        "before the use"
+    ),
+    "hidden-move": (
+        "a body moves or unbinds the whole object of a parameter by a reference that writes it ({entity}), and a "
+        "caller in a different unit cannot see the move.  Take the object by an rvalue reference or by value, or "
+        "give the member the qualifier &&, so the signature states the move"
     ),
 }
 
