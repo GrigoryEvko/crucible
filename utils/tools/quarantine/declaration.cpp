@@ -1499,8 +1499,10 @@ void check_mint(tree function, bool is_pattern) {
 
 // The class that the alias or the typedef DECL names, when a member function
 // of the class is a mint, or NULL (the rulemint).  The class of a
-// specialization of a class template is the class of the template, which
-// holds the member declarations.  MINT_CLASSES keeps the answer of each class.
+// specialization of a class template is the class of the most general
+// template, which holds the member declarations.  A member class template of
+// an instance of a class template holds no member of its own.  MINT_CLASSES
+// keeps the answer of each class.
 tree aliased_mint_class(tree decl, std::unordered_map<tree, bool>& mint_classes) {
     tree type = TREE_TYPE(decl);
     if (type == NULL_TREE || !CLASS_TYPE_P(type)) {
@@ -1509,7 +1511,7 @@ tree aliased_mint_class(tree decl, std::unordered_map<tree, bool>& mint_classes)
     tree main_type = TYPE_MAIN_VARIANT(type);
     tree info = CLASSTYPE_TEMPLATE_INFO(main_type);
     if (info != NULL_TREE && TI_TEMPLATE(info) != NULL_TREE && TREE_CODE(TI_TEMPLATE(info)) == TEMPLATE_DECL) {
-        tree pattern = TREE_TYPE(DECL_TEMPLATE_RESULT(TI_TEMPLATE(info)));
+        tree pattern = TREE_TYPE(DECL_TEMPLATE_RESULT(most_general_template(TI_TEMPLATE(info))));
         if (pattern != NULL_TREE && CLASS_TYPE_P(pattern)) {
             main_type = TYPE_MAIN_VARIANT(pattern);
         }

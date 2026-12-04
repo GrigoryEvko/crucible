@@ -1,0 +1,8 @@
+# An alias of a specialization of a member class template of an instance of
+# a class template names the class of the most general template, which holds
+# the member mint, so the alias has a record of the kind mint-alias.
+compile sentinel src/mints.cpp sentinel=include/fixy/Mints.h stage=c
+exit sentinel pass
+judge sentinel
+finding sentinel mint mint include/fixy/Mints.h:10:46 | plant::Outer::Inner::mint_inner() \| name=mint_inner static=1 shape=token template=0 nodiscard=1 constexpr=1 noexcept=1 constrained=0 gated=0 projection=0 defined=1 class=Inner owner=plant::Outer::Inner
+finding sentinel mint mint-alias include/fixy/Mints.h:16:7 | plant::MemberAlias \| alias=MemberAlias owner=plant::Outer::Inner

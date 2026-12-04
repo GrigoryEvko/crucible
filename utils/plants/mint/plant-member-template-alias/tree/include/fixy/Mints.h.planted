@@ -1,0 +1,18 @@
+#pragma once
+
+namespace plant {
+
+template <class T>
+struct Outer {
+    // A member class template with a member mint.
+    template <class U>
+    struct Inner {
+        [[nodiscard]] static constexpr Inner mint_inner() noexcept { return Inner{}; }
+    };
+};
+
+// An alias of a specialization of the member class template of an instance.
+// A fixture can name the mint through the alias.
+using MemberAlias = Outer<int>::Inner<char>;
+
+}  // namespace plant

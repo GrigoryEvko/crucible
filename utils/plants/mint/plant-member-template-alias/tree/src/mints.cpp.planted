@@ -1,0 +1,3 @@
+#include <fixy/Mints.h>
+
+int make_inner() noexcept { return sizeof(plant::MemberAlias::mint_inner()); }
