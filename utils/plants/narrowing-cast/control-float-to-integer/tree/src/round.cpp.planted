@@ -1,0 +1,24 @@
+// A double into a float and an integer into a double, which IEEE 754 defines
+// for each value, and float constants that are whole numbers in the range of
+// the target: a const local, a literal, the largest int and the smallest
+// int.  None gives a line.
+namespace planted {
+
+using Wide = unsigned long;
+
+float narrow_float(double value) { return static_cast<float>(value); }
+
+double from_integer(Wide value) { return static_cast<double>(value); }
+
+int whole_constant() {
+    double const two = 2.0;
+    return static_cast<int>(two);
+}
+
+int whole_literal() { return static_cast<int>(2.0); }
+
+int largest() { return static_cast<int>(2147483647.0); }
+
+int smallest() { return static_cast<int>(-2147483648.0); }
+
+}  // namespace planted

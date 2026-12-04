@@ -1,0 +1,15 @@
+# Casts whose value fits the target, and the conversions of the offset of a
+# pointer sum, give no line of the rule, also with the checks of
+# -fsanitize=undefined and -fsanitize=bounds-strict, which hold a shift, a
+# remainder and an index in a check.
+
+compile fits src/fits.cpp narrowing-cast=on
+exit fits pass
+compile fits-checked src/fits.cpp narrowing-cast=on
+flag fits-checked -fsanitize=undefined
+exit fits-checked pass
+compile offsets base/offsets.cpp narrowing-cast=on
+exit offsets pass
+compile offsets-checked base/offsets.cpp narrowing-cast=on
+flag offsets-checked -fsanitize=undefined,bounds-strict
+exit offsets-checked pass

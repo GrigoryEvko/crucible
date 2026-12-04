@@ -1,0 +1,15 @@
+// The conversions that the front end makes for an offset of a pointer sum: a
+// signed index into the type of sizetype, and a pointer difference as an
+// offset, which a fold gives the place of the sum.  The source spells no cast,
+// so none gives a line.
+namespace planted {
+
+int at_signed(int const* values, int at) { return values[at]; }
+
+int past_signed(int const* values, int at) { return *(values + at); }
+
+int at_difference(int const* values, int const* first, int const* last) { return *(values + (last - first)); }
+
+int at_difference_index(int const* values, int const* first, int const* last) { return values[last - first]; }
+
+}  // namespace planted

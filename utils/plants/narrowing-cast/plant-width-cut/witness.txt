@@ -1,0 +1,74 @@
+# Casts of an integer or an enumeration into an integer type with fewer bits:
+# a static_cast, a functional cast, two casts in the initializer of a local,
+# which the front end folds (the fold of the auto local keeps the cast in the
+# variables of the block with no place on its operand, and the walk reads it
+# only in the tree before the fold), a cast of an instance of a template, a
+# cast of a macro of the tree, which counts at its definition, a cast of an
+# enumeration, a right shift and a remainder whose bound does not fit, a
+# remainder of a signed value, a cast in the count of a shift, a cast of a
+# quotient, and two nested casts of a shift.  The instance of shift_through
+# gives two changes of sign: the int value into unsigned, and the unsigned
+# shift back into int.  Each line counts at its cast.  The compile trapped has
+# the checks of the release presets in the trap form, and the compile checked
+# has the checks of -fsanitize=undefined.  The checks hold the shifts and the
+# quotient in a COMPOUND_EXPR, and the two compiles give the same lines at the
+# same places: the walk skips each check, reads the operand of the user inside
+# it, and takes the place of an inner cast from the text.  With no ledger row,
+# the module judges each line an error.
+
+compile width src/width.cpp narrowing-cast=on
+exit width pass
+judge width
+finding width narrowing-cast width-cut src/width.cpp:12:31 | unsigned int from long unsigned int
+finding width narrowing-cast width-cut src/width.cpp:16:12 | unsigned int from long unsigned int
+finding width narrowing-cast width-cut src/width.cpp:19:32 | unsigned int from long unsigned int
+finding width narrowing-cast width-cut src/width.cpp:21:43 | unsigned int from long unsigned int
+finding width narrowing-cast width-cut src/width.cpp:24:26 | unsigned int from long unsigned int
+finding width narrowing-cast width-cut src/width.cpp:25:24 | unsigned int from long unsigned int
+finding width narrowing-cast width-cut src/width.cpp:33:44 | unsigned char from the enumeration planted::Large
+finding width narrowing-cast width-cut src/width.cpp:35:42 | unsigned char from long unsigned int
+finding width narrowing-cast width-cut src/width.cpp:37:46 | unsigned char from long unsigned int
+finding width narrowing-cast width-cut src/width.cpp:39:47 | unsigned char from int
+finding width narrowing-cast width-cut src/width.cpp:41:65 | unsigned char from long unsigned int
+finding width narrowing-cast width-cut src/width.cpp:43:55 | unsigned int from long unsigned int
+finding width narrowing-cast width-cut src/width.cpp:47:68 | unsigned char from long unsigned int
+finding width narrowing-cast sign-change src/width.cpp:51:23 | int from unsigned int
+finding width narrowing-cast sign-change src/width.cpp:51:56 | unsigned int from int
+compile trapped src/width.cpp narrowing-cast=on
+flag trapped -fsanitize=integer-divide-by-zero,shift,float-cast-overflow,signed-integer-overflow -fsanitize-trap=all
+exit trapped pass
+judge trapped
+finding trapped narrowing-cast width-cut src/width.cpp:12:31 | unsigned int from long unsigned int
+finding trapped narrowing-cast width-cut src/width.cpp:16:12 | unsigned int from long unsigned int
+finding trapped narrowing-cast width-cut src/width.cpp:19:32 | unsigned int from long unsigned int
+finding trapped narrowing-cast width-cut src/width.cpp:21:43 | unsigned int from long unsigned int
+finding trapped narrowing-cast width-cut src/width.cpp:24:26 | unsigned int from long unsigned int
+finding trapped narrowing-cast width-cut src/width.cpp:25:24 | unsigned int from long unsigned int
+finding trapped narrowing-cast width-cut src/width.cpp:33:44 | unsigned char from the enumeration planted::Large
+finding trapped narrowing-cast width-cut src/width.cpp:35:42 | unsigned char from long unsigned int
+finding trapped narrowing-cast width-cut src/width.cpp:37:46 | unsigned char from long unsigned int
+finding trapped narrowing-cast width-cut src/width.cpp:39:47 | unsigned char from int
+finding trapped narrowing-cast width-cut src/width.cpp:41:65 | unsigned char from long unsigned int
+finding trapped narrowing-cast width-cut src/width.cpp:43:55 | unsigned int from long unsigned int
+finding trapped narrowing-cast width-cut src/width.cpp:47:68 | unsigned char from long unsigned int
+finding trapped narrowing-cast sign-change src/width.cpp:51:23 | int from unsigned int
+finding trapped narrowing-cast sign-change src/width.cpp:51:56 | unsigned int from int
+compile checked src/width.cpp narrowing-cast=on
+flag checked -fsanitize=undefined
+exit checked pass
+judge checked
+finding checked narrowing-cast width-cut src/width.cpp:12:31 | unsigned int from long unsigned int
+finding checked narrowing-cast width-cut src/width.cpp:16:12 | unsigned int from long unsigned int
+finding checked narrowing-cast width-cut src/width.cpp:19:32 | unsigned int from long unsigned int
+finding checked narrowing-cast width-cut src/width.cpp:21:43 | unsigned int from long unsigned int
+finding checked narrowing-cast width-cut src/width.cpp:24:26 | unsigned int from long unsigned int
+finding checked narrowing-cast width-cut src/width.cpp:25:24 | unsigned int from long unsigned int
+finding checked narrowing-cast width-cut src/width.cpp:33:44 | unsigned char from the enumeration planted::Large
+finding checked narrowing-cast width-cut src/width.cpp:35:42 | unsigned char from long unsigned int
+finding checked narrowing-cast width-cut src/width.cpp:37:46 | unsigned char from long unsigned int
+finding checked narrowing-cast width-cut src/width.cpp:39:47 | unsigned char from int
+finding checked narrowing-cast width-cut src/width.cpp:41:65 | unsigned char from long unsigned int
+finding checked narrowing-cast width-cut src/width.cpp:43:55 | unsigned int from long unsigned int
+finding checked narrowing-cast width-cut src/width.cpp:47:68 | unsigned char from long unsigned int
+finding checked narrowing-cast sign-change src/width.cpp:51:23 | int from unsigned int
+finding checked narrowing-cast sign-change src/width.cpp:51:56 | unsigned int from int

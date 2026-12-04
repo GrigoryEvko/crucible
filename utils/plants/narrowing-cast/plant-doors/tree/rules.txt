@@ -1,0 +1,9 @@
+# The rule table of this plant.  The unit of base/ is a base file, which
+# counts in its own unit, and the unit of src/ is quarantined.  Each can
+# include the byte seal of the repository and name the mark of a narrowing
+# door.
+
+layer floor 0 base/
+allow floor <foundation/ByteSeal.h>
+admit foundation::core | the mark of a narrowing door, which the planted code names
+quarantine src/

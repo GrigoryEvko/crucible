@@ -1,0 +1,31 @@
+// Casts of a float into an integer type: a static_cast of a double and of a
+// float, and a functional cast.  The behavior is undefined when the
+// truncated value is out of the range of the target, so each one is the kind
+// float-to-integer.  A float constant out of the range of the target counts
+// too: a literal, a const local, and the first value past the largest int.
+namespace planted {
+
+using Wide = unsigned long;
+
+int truncate(double value) { return static_cast<int>(value); }
+
+Wide truncate_float(float value) { return static_cast<Wide>(value); }
+
+int truncate_functional(double value) { return int(value); }
+
+double round_trip(double value) { return static_cast<double>(static_cast<long>(value)); }
+
+Wide quotient(bool is_timed, double left, double right) {
+    return is_timed ? static_cast<Wide>(left / right / 2.0) : 0;
+}
+
+int out_of_range() { return static_cast<int>(3.0e10); }
+
+int out_of_range_local() {
+    double const large = 3.0e10;
+    return static_cast<int>(large);
+}
+
+int past_largest() { return static_cast<int>(2147483648.0); }
+
+}  // namespace planted

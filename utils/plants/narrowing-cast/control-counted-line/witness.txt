@@ -1,0 +1,10 @@
+# A counted line in a file of the enforce mode error stays a line of the
+# report when the ledger of its rule counts a line of its directory and kind
+# (the counted lines of utils/tools/quarantine/plugin.cpp): the cut of src/,
+# whose row in the ledger of this tree counts one line.  The module of the rule
+# judges the count, which holds.
+
+compile cut src/cut.cpp narrowing-cast=on
+exit cut pass
+judge cut
+finding cut narrowing-cast width-cut src/cut.cpp:8:32 | unsigned int from long unsigned int

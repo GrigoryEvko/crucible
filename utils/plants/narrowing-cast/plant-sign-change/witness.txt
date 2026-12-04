@@ -1,0 +1,18 @@
+# Casts that change the sign of a value: a signed value into an unsigned type
+# of the same and of more bits, an unsigned value into a signed type of the
+# same bits, a pointer difference into an unsigned type, the same cast as the
+# offset of a pointer sum, which the fold makes a conversion to sizetype at
+# the place of the sum, and an enumeration of a signed type into an unsigned
+# type.  Each line counts at its cast: a cast of a pointer difference at the
+# cast that the text spells before the difference.  With no ledger row, the
+# module judges each line an error.
+
+compile sign base/sign.cpp narrowing-cast=on
+exit sign pass
+judge sign
+finding sign narrowing-cast sign-change base/sign.cpp:16:40 | unsigned int from int
+finding sign narrowing-cast sign-change base/sign.cpp:18:44 | long unsigned int from int
+finding sign narrowing-cast sign-change base/sign.cpp:20:38 | int from unsigned int
+finding sign narrowing-cast sign-change base/sign.cpp:22:65 | long unsigned int from a pointer difference of type long int
+finding sign narrowing-cast sign-change base/sign.cpp:25:21 | sizetype from a pointer difference of type long int
+finding sign narrowing-cast sign-change base/sign.cpp:28:46 | unsigned int from the enumeration planted::Signed

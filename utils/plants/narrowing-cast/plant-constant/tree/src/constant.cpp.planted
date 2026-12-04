@@ -1,0 +1,37 @@
+// Casts of integer constants out of the range of the target.  The front end
+// folds such a cast while it parses, and the rule reads the literal from the
+// text at the place of the cast: a literal, a negative literal, a literal in
+// a functional cast, in an argument, in a const local and in a variable of
+// namespace scope, a cast whose result a return widens, and the inner cast
+// of a chain, which counts at its own place.
+namespace planted {
+
+using Byte = unsigned char;
+using Small = signed char;
+using Word = unsigned int;
+using Half = unsigned short;
+
+Byte cut() { return static_cast<Byte>(300); }
+
+Small cut_negative() { return static_cast<Small>(-129); }
+
+Word all_ones() { return static_cast<Word>(-1); }
+
+Byte cut_functional() { return Byte(0x1ff); }
+
+Byte pass(Byte value) { return value; }
+
+Byte cut_argument() { return pass(static_cast<Byte>(1'000)); }
+
+Byte cut_local() {
+    Byte const value = static_cast<Byte>(0b1'0000'0000);
+    return value;
+}
+
+constexpr Byte kCut = static_cast<Byte>(511u);
+
+int cut_widened() { return static_cast<Byte>(300); }
+
+Half cut_inner() { return static_cast<Half>(static_cast<Byte>(300)); }
+
+}  // namespace planted

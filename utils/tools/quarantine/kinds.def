@@ -632,6 +632,24 @@ CRUCIBLE_KIND(definition_header, "header", definition_home, join_record, entity)
 CRUCIBLE_KIND(definition_homed, "homed", definition_home, join_record, entity)
 CRUCIBLE_KIND(definition_body, "body", definition_home, join_record, entity)
 
+// ── The family narrowing cast (narrowing.cpp) ───────────────────────────
+//
+// The rule narrowing-cast: an explicit cast, a static_cast or a functional
+// cast, of a number into an integer type, when the same conversion written
+// implicit is an error of the conversion warnings of the tree (narrowing.cpp,
+// the predicate).  Each kind is a counted line: the ledger of the rule counts
+// the lines of each directory and kind, and a count can only fall.  The
+// entity is the target type and the source type.
+
+// A cast of an integer or an enumeration into an integer type with fewer bits.
+CRUCIBLE_KIND(narrowing_width_cut, "width-cut", narrowing_cast, by_rule, entity)
+// A cast of a signed value into an unsigned type, or of an unsigned value
+// into a signed type with the same number of bits.
+CRUCIBLE_KIND(narrowing_sign_change, "sign-change", narrowing_cast, by_rule, entity)
+// A cast of a float into an integer type.  The behavior is undefined when the
+// truncated value is out of the range of the target.
+CRUCIBLE_KIND(narrowing_float_to_integer, "float-to-integer", narrowing_cast, by_rule, entity)
+
 // ── The family library code (body.cpp) ──────────────────────────────────
 //
 // The records of the library code (body.cpp, the records) come from the

@@ -1,0 +1,20 @@
+// The doors of a narrowing: a function and a function template of a base file
+// with the mark narrowing_door.  A cast in the body of a door, also in an
+// instance of a door template, gives no line.
+#include <foundation/ByteSeal.h>
+
+namespace planted {
+
+using Wide = unsigned long;
+using Narrow = unsigned int;
+
+[[= ::foundation::core::narrowing_door{}]] Narrow wrap(Wide wide) { return static_cast<Narrow>(wide); }
+
+template <class To, class From>
+[[= ::foundation::core::narrowing_door{}]] To wrap_any(From value) {
+    return static_cast<To>(value);
+}
+
+Narrow wrap_through_template(Wide wide) { return wrap_any<Narrow>(wide); }
+
+}  // namespace planted

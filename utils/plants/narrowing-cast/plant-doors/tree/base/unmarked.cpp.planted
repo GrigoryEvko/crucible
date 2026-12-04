@@ -1,0 +1,12 @@
+// A function of a base file with no mark: its cast counts, in the unit whose
+// main file the base file is.
+#include <foundation/ByteSeal.h>
+
+namespace planted {
+
+using Wide = unsigned long;
+using Narrow = unsigned int;
+
+Narrow wrap(Wide wide) { return static_cast<Narrow>(wide); }
+
+}  // namespace planted

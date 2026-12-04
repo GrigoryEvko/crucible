@@ -870,7 +870,7 @@ VESSEL_TARGETS = ("crucible_vessel", "crucible_dispatch")
 # counts.  The counted rules definition-home, home, must-consume and syscalls are not here: each one judges the whole
 # target all (a header that no unit read, a row of the rule table with no site, a grant set that no unit compared),
 # so a build of two targets gives errors that are no findings of the vessel.
-VESSEL_COUNTED_RULES = ("process-wide-state", "proof-routes", "quarantine")
+VESSEL_COUNTED_RULES = ("narrowing-cast", "process-wide-state", "proof-routes", "quarantine")
 VESSEL_LABEL = "vessel"
 VESSEL_PREFIX = "vessel/"
 TORCH_VENV = ".venv-torch"

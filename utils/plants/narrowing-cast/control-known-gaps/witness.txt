@@ -1,0 +1,6 @@
+# The limits of the rule give no line: a cast of a constant whose value the
+# text does not spell as an integer literal, which the front end folds while
+# it parses, and a cast in a template that no unit instantiates.
+
+compile gaps src/gaps.cpp narrowing-cast=on
+exit gaps pass

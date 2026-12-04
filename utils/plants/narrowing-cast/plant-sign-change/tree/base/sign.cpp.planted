@@ -1,0 +1,30 @@
+// Casts that change the sign of a value: a signed value into an unsigned type
+// of the same and of more bits, an unsigned value into a signed type of the
+// same bits, a pointer difference into an unsigned type, also as the offset
+// of a pointer sum, and an enumeration of a signed type into an unsigned
+// type.  A negative value, or a value above the range of the signed target,
+// changes in silence, so each one is the kind sign-change.
+namespace planted {
+
+using Wide = unsigned long;
+using Narrow = unsigned int;
+using Size = decltype(sizeof(0));
+using Count = Size;
+
+enum class Signed : int { low = -1, high = 1 };
+
+Narrow to_unsigned(int value) { return static_cast<Narrow>(value); }
+
+Wide to_wider_unsigned(int value) { return static_cast<Wide>(value); }
+
+int to_signed(Narrow value) { return static_cast<int>(value); }
+
+Count of_difference(int const* first, int const* last) { return static_cast<Count>(last - first); }
+
+int at_difference(int const* values, int const* first, int const* last) {
+    return *(values + static_cast<Count>(last - first));
+}
+
+Narrow of_enumeration(Signed value) { return static_cast<Narrow>(value); }
+
+}  // namespace planted

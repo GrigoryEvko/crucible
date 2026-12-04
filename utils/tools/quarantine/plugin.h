@@ -55,6 +55,9 @@
 //         live.cpp         the family live borrow: each use of a borrow after
 //                          an event that can end its object, for the kind
 //                          stale-borrow of the rule view-escape
+//         narrowing.cpp    the family narrowing cast: each explicit cast of a
+//                          number whose implicit form the conversion
+//                          warnings refuse, for the rule narrowing-cast
 //
 // Rule table
 //     utils/rule-table.txt gives the layers of the base, the headers that
@@ -684,6 +687,7 @@ enum class Rule : std::uint8_t {
     base_namespace,
     fresh_brand,
     definition_home,
+    narrowing_cast,
     // No rule of the registry: the tag of the records of the library code
     // (the rules and the kinds).
     library_records,
@@ -908,6 +912,8 @@ inline const char* rule_name(Rule rule) {
             return "fresh-brand";
         case Rule::definition_home:
             return "definition-home";
+        case Rule::narrowing_cast:
+            return "narrowing-cast";
         case Rule::library_records:
             return "library-records";
     }
@@ -918,14 +924,14 @@ inline const char* rule_name(Rule rule) {
 inline constexpr Rule kOwnerRules[] = {Rule::syscalls, Rule::owners};
 
 // The rules whose lines are counted lines (the counted lines of plugin.cpp):
-// the rules of the family linear.  A line of such a rule in a file of the
-// enforce mode error is an error when the count ledger of the rule has no row
-// of its directory and kind.  A rule with a count ledger joins with one row.
-// COUNTED_LINE_RULES of utils/assay/loop/stamps.py names the same rules, and
-// its self-test compares the two lists.
-inline constexpr Rule kCountedLineRules[] = {Rule::must_consume, Rule::linear_containment, Rule::linear_capture,
-                                             Rule::drop_door,    Rule::linear_forge,       Rule::brand_escape,
-                                             Rule::brand_reentry};
+// the rules of the family linear and the rule narrowing-cast.  A line of such
+// a rule in a file of the enforce mode error is an error when the count ledger
+// of the rule has no row of its directory and kind.  A rule with a count
+// ledger joins with one row.  COUNTED_LINE_RULES of utils/assay/loop/stamps.py
+// names the same rules, and its self-test compares the two lists.
+inline constexpr Rule kCountedLineRules[] = {Rule::must_consume,  Rule::linear_containment, Rule::linear_capture,
+                                             Rule::drop_door,     Rule::linear_forge,       Rule::brand_escape,
+                                             Rule::brand_reentry, Rule::narrowing_cast};
 
 // True when RULE is a rule of kCountedLineRules.
 inline bool is_counted_line_rule(Rule rule) {
@@ -967,8 +973,9 @@ constexpr bool is_each_mode_kind(Kind kind) { return kind_row(kind).mode == Kind
 // True when RULE is a family rule: a rule of the families declaration
 // property (declaration.cpp), expression shape (expression.cpp), owner
 // (owner.cpp), home (home.cpp), specialization home (specialization.cpp),
-// definition home (definition.cpp), linear (linear.cpp) and library code
-// (body.cpp), or the rule door-unit (include.cpp).  The module of such a rule
+// definition home (definition.cpp), linear (linear.cpp), narrowing cast
+// (narrowing.cpp) and library code (body.cpp), or the rule door-unit
+// (include.cpp).  The module of such a rule
 // judges each line of it against the ledger of the rule.  The switch has one
 // arm for each rule and no default arm, so the compiler asks a new rule for
 // its arm.
@@ -997,6 +1004,7 @@ constexpr bool is_family_rule(Rule rule) {
         case Rule::brand_reentry:
         case Rule::specialization_home:
         case Rule::definition_home:
+        case Rule::narrowing_cast:
         case Rule::library_records:
             return true;
         case Rule::quarantine:
@@ -2564,6 +2572,9 @@ tree enclosing_namespace_of(tree decl, tree& class_scope);
 // definition.cpp).
 void register_definition_home(const char* plugin_name);
 void finish_definition_home();
+
+// narrowing.cpp: the family narrowing cast, the rule narrowing-cast.
+void register_narrowing_cast(const char* plugin_name);
 
 // body.cpp: the family library code, the pass that reads the instructions of
 // each function.

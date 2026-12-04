@@ -1,0 +1,4 @@
+# The rule table of this plant.  The unit of base/ is a base file, which
+# counts in its own unit and can hold a raw pointer.
+
+layer floor 0 base/

@@ -65,6 +65,7 @@ REGISTRY = (
     "rule plan-check engine=meta scope=builddir ledger=none doc=XIII | a planted rule of the build | change nothing\n"
     "rule quarantine engine=plugin scope=tracked ledger=count kinds=std-object doc=XXII | a finding | remove it\n"
     "rule heavy-include engine=plugin scope=include/ ledger=count kinds=heavy-include doc=XV | a header | remove it\n"
+    "rule narrowing-cast engine=plugin scope=tracked ledger=count kinds=width-cut doc=VI | a cast | use a door\n"
     "rule syscalls engine=plugin scope=tracked ledger=count kinds=claim doc=XXII | a call | remove it\n"
     "rule home engine=plugin scope=tracked ledger=count kinds=open-read doc=XVI | a read | close the gate\n"
 )
@@ -2827,14 +2828,14 @@ def vessel_check_cases(expect: testing.Expect) -> None:
         build = tree / vessel.build
         expect(
             "the vessel step checks each plugin rule with no ledger, and no counted rule out of VESSEL_COUNTED_RULES",
-            gate.vessel_rules(root) == ("lifetime-twin", "quarantine"),
+            gate.vessel_rules(root) == ("lifetime-twin", "narrowing-cast", "quarantine"),
         )
         counted_root = work / "counted"
         planted_repository(counted_root, {rule_registry.REGISTRY_PATH: VESSEL_COUNTED_REGISTRY})
         expect(
             "the vessel step also checks a counted rule of VESSEL_COUNTED_RULES, and not a counted rule that needs "
             f"the target all: {gate.vessel_rules(counted_root)}",
-            gate.vessel_rules(counted_root) == ("lifetime-twin", "process-wide-state", "quarantine"),
+            gate.vessel_rules(counted_root) == ("lifetime-twin", "narrowing-cast", "process-wide-state", "quarantine"),
         )
 
         def checked(mode: str) -> tuple[gate.Verdict, str]:
@@ -2850,10 +2851,14 @@ def vessel_check_cases(expect: testing.Expect) -> None:
         read = (build / "targets.txt").read_text(encoding="utf-8") if (build / "targets.txt").is_file() else ""
         targets = " ".join(gate.VESSEL_TARGETS)
         checked_lines = sorted(read.splitlines())
-        holds = clean.is_accepted and checked_lines == [f"lifetime-twin {targets}", f"quarantine {targets}"]
+        holds = clean.is_accepted and checked_lines == [
+            f"lifetime-twin {targets}",
+            f"narrowing-cast {targets}",
+            f"quarantine {targets}",
+        ]
         label = (
-            f"a clean vessel build passes the check of lifetime-twin and of the counted rule quarantine over the "
-            f"vessel targets: {read!r}, {clean.problems}"
+            f"a clean vessel build passes the check of lifetime-twin and of the counted rules narrowing-cast and "
+            f"quarantine over the vessel targets: {read!r}, {clean.problems}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         found, printed = checked("vessel-finding")

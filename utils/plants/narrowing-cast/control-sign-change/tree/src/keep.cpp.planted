@@ -1,0 +1,24 @@
+// Casts that keep the sign of each value: an unsigned value into a signed
+// type of more bits, an unsigned value into an unsigned type of more bits, a
+// constant that is not negative into an unsigned type, and an enumeration of
+// an unsigned type into an unsigned type of the same bits.  None gives a line.
+namespace planted {
+
+using Wide = unsigned long;
+using Narrow = unsigned int;
+using Byte = unsigned char;
+
+enum class Small : unsigned char { low, high };
+
+long widen_signed(Narrow value) { return static_cast<long>(value); }
+
+Wide widen_unsigned(Narrow value) { return static_cast<Wide>(value); }
+
+Narrow constant() {
+    int const three = 3;
+    return static_cast<Narrow>(three);
+}
+
+Byte of_unsigned_enumeration(Small value) { return static_cast<Byte>(value); }
+
+}  // namespace planted

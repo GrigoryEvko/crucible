@@ -1,0 +1,5 @@
+# A conversion between float types, an integer into a float, and a whole float
+# constant give no line of the rule.
+
+compile round src/round.cpp narrowing-cast=on
+exit round pass

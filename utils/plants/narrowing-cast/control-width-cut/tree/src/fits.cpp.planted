@@ -1,0 +1,51 @@
+// Casts into an integer type with fewer bits whose value fits the target: a
+// mask with a constant that fits, a mask after a shift, a right shift and a
+// remainder of an unsigned value whose bound fits, also of a value that the
+// integer promotion widened, a constant that fits, a conditional whose arms
+// fit, a widening, and an enumeration of the same width.  The warnings accept
+// each one written implicit, or the bound of the rule holds, so none gives a
+// line.  The shift of constants of top_half fits, also when a check of
+// -fsanitize=undefined saves its operand.  The fold of the chain of compares
+// of is_middle makes an unsigned range test with a conversion of its own, and
+// that conversion gives no line.
+namespace planted {
+
+using Wide = unsigned long;
+using Narrow = unsigned int;
+using Half = unsigned short;
+using Byte = unsigned char;
+
+enum class Small : unsigned char { low, high };
+enum class Order : signed char { first, second, third, fourth };
+
+Narrow mask(Wide wide) { return static_cast<Narrow>(wide & 0xffffu); }
+
+Byte mask_after_shift(Wide wide) { return static_cast<Byte>((wide >> 40) & 0xffu); }
+
+Narrow high_half(Wide wide) { return static_cast<Narrow>(wide >> 32); }
+
+Byte small_remainder(Wide wide) { return static_cast<Byte>(wide % 200); }
+
+Byte promoted_shift(Half half) { return static_cast<Byte>(half >> 8); }
+
+Byte promoted_remainder(Half half) { return static_cast<Byte>(half % 200); }
+
+Narrow constant() {
+    Wide const seven = 7;
+    return static_cast<Narrow>(seven);
+}
+
+Byte choice(bool is_low) { return static_cast<Byte>(is_low ? 1 : 2); }
+
+Wide widen(Narrow narrow) { return static_cast<Wide>(narrow); }
+
+Byte same_width(Small small) { return static_cast<Byte>(small); }
+
+Half top_half() { return static_cast<Half>(static_cast<Half>(0xffffu) >> 1); }
+
+bool is_middle(Order order) {
+    bool const is_inside = order == Order::second || order == Order::third || order == Order::fourth;
+    return is_inside;
+}
+
+}  // namespace planted

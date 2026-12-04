@@ -1,0 +1,10 @@
+// A new cut of width in a directory of the enforce mode error whose ledger
+// row counts no such line.
+namespace planted {
+
+using Wide = unsigned long;
+using Narrow = unsigned int;
+
+Narrow cut(Wide wide) { return static_cast<Narrow>(wide); }
+
+}  // namespace planted

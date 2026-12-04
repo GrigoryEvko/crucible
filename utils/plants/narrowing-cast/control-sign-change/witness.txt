@@ -1,0 +1,4 @@
+# Casts that keep the sign of each value give no line of the rule.
+
+compile keep src/keep.cpp narrowing-cast=on
+exit keep pass

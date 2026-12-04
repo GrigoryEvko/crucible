@@ -142,6 +142,12 @@
 //                    (definition.cpp).  Quarantine.cmake gives it to each
 //                    compile of the tree, and a compile of a plant of a
 //                    different rule has no such argument
+//     narrowing-cast=on
+//                    run the rule narrowing-cast of the family narrowing cast
+//                    on each body and each folded initializer
+//                    (narrowing.cpp).  Quarantine.cmake gives it to each
+//                    compile of the tree, and a compile of a plant of a
+//                    different rule has no such argument
 //     route-check=on
 //                    walk each kept answer of the family borrow route again
 //                    at each use, and give an error when the new answer
@@ -1242,6 +1248,7 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
     bool checks_base_namespace = false;
     bool checks_fresh_brand = false;
     bool checks_definition_home = false;
+    bool checks_narrowing_cast = false;
     bool checks_route_answers = false;
     for (int index = 0; index < plugin_info->argc; ++index) {
         std::string key = plugin_info->argv[index].key;
@@ -1335,6 +1342,14 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
                 return 1;
             }
             checks_definition_home = true;
+        } else if (key == "narrowing-cast") {
+            if (value != "on") {
+                error("quarantine: narrowing-cast is %qs; give narrowing-cast=on to run the rule narrowing-cast, or "
+                      "no such argument",
+                      value.c_str());
+                return 1;
+            }
+            checks_narrowing_cast = true;
         } else if (key == "route-check") {
             if (value != "on") {
                 error("quarantine: route-check is %qs; give route-check=on to walk each kept answer of the borrow "
@@ -1346,7 +1361,8 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
         } else {
             error("quarantine: unknown argument %qs; the arguments are root, build, rules, mode, out, stamps, stamp, "
                   "kinds, sentinel, not-standalone, padded-list-limit, library-records, must-consume, "
-                  "linear-shapes, specialization-home, base-namespace, fresh-brand, definition-home and route-check",
+                  "linear-shapes, specialization-home, base-namespace, fresh-brand, definition-home, narrowing-cast "
+                  "and route-check",
                   key.c_str());
             return 1;
         }
@@ -1423,6 +1439,9 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
     }
     if (checks_definition_home) {
         register_definition_home(plugin_info->base_name);
+    }
+    if (checks_narrowing_cast) {
+        register_narrowing_cast(plugin_info->base_name);
     }
     if (checks_route_answers) {
         check_route_answers();

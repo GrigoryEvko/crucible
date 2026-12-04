@@ -1,0 +1,6 @@
+# Casts of integer constants that fit the target give no line of the rule:
+# the front end folds each one while it parses, and the value of the literal
+# stays.
+
+compile fits src/fits.cpp narrowing-cast=on
+exit fits pass

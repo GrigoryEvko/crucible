@@ -1,0 +1,45 @@
+# Casts of a float into an integer type: a static_cast of a double and of a
+# float, a functional cast, a cast inside a cast back to double, a cast of a
+# quotient in an arm of a conditional, and three float constants out of the
+# range of the target.  Each line counts at its cast.  The compile trapped has
+# the check of -fsanitize=float-cast-overflow in the trap form, and the
+# compile strict has the checks of the full UBSan of the preset ubsan-strict,
+# which hold the conversion and each division in a COMPOUND_EXPR of its own.
+# The three compiles give the same lines at the same places.  With no ledger
+# row, the module judges each line an error.
+
+compile truncate src/truncate.cpp narrowing-cast=on
+exit truncate pass
+judge truncate
+finding truncate narrowing-cast float-to-integer src/truncate.cpp:10:37 | int from double
+finding truncate narrowing-cast float-to-integer src/truncate.cpp:12:43 | long unsigned int from float
+finding truncate narrowing-cast float-to-integer src/truncate.cpp:14:48 | int from double
+finding truncate narrowing-cast float-to-integer src/truncate.cpp:16:62 | long int from double
+finding truncate narrowing-cast float-to-integer src/truncate.cpp:19:23 | long unsigned int from double
+finding truncate narrowing-cast float-to-integer src/truncate.cpp:22:29 | int from double
+finding truncate narrowing-cast float-to-integer src/truncate.cpp:26:12 | int from double
+finding truncate narrowing-cast float-to-integer src/truncate.cpp:29:29 | int from double
+compile trapped src/truncate.cpp narrowing-cast=on
+flag trapped -fsanitize=float-cast-overflow -fsanitize-trap=all
+exit trapped pass
+judge trapped
+finding trapped narrowing-cast float-to-integer src/truncate.cpp:10:37 | int from double
+finding trapped narrowing-cast float-to-integer src/truncate.cpp:12:43 | long unsigned int from float
+finding trapped narrowing-cast float-to-integer src/truncate.cpp:14:48 | int from double
+finding trapped narrowing-cast float-to-integer src/truncate.cpp:16:62 | long int from double
+finding trapped narrowing-cast float-to-integer src/truncate.cpp:19:23 | long unsigned int from double
+finding trapped narrowing-cast float-to-integer src/truncate.cpp:22:29 | int from double
+finding trapped narrowing-cast float-to-integer src/truncate.cpp:26:12 | int from double
+finding trapped narrowing-cast float-to-integer src/truncate.cpp:29:29 | int from double
+compile strict src/truncate.cpp narrowing-cast=on
+flag strict -fsanitize=undefined,float-cast-overflow,float-divide-by-zero,bounds-strict
+exit strict pass
+judge strict
+finding strict narrowing-cast float-to-integer src/truncate.cpp:10:37 | int from double
+finding strict narrowing-cast float-to-integer src/truncate.cpp:12:43 | long unsigned int from float
+finding strict narrowing-cast float-to-integer src/truncate.cpp:14:48 | int from double
+finding strict narrowing-cast float-to-integer src/truncate.cpp:16:62 | long int from double
+finding strict narrowing-cast float-to-integer src/truncate.cpp:19:23 | long unsigned int from double
+finding strict narrowing-cast float-to-integer src/truncate.cpp:22:29 | int from double
+finding strict narrowing-cast float-to-integer src/truncate.cpp:26:12 | int from double
+finding strict narrowing-cast float-to-integer src/truncate.cpp:29:29 | int from double

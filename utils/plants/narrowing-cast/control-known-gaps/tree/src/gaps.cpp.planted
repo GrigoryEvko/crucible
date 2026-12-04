@@ -1,0 +1,30 @@
+// The limits of the rule (narrowing.cpp, the limits).  The front end folds a
+// cast of a constant while it parses, and the rule reads the value only from
+// an integer literal of the text.  A template argument, a macro of a
+// constant and a character literal are no such literal, so a cast of each
+// one gives no line.  A cast in a template that no unit instantiates runs in
+// no program.  None gives a line.
+namespace planted {
+
+using Wide = unsigned long;
+using Byte = unsigned char;
+
+template <int Count>
+Byte cut_argument() {
+    return static_cast<Byte>(Count);
+}
+
+Byte cut_instance() { return cut_argument<300>(); }
+
+#define PLANTED_LARGE 300
+
+Byte cut_macro() { return static_cast<Byte>(PLANTED_LARGE); }
+
+Byte cut_character() { return static_cast<Byte>('\xff'); }
+
+template <class T>
+Byte cut_uninstantiated(T value) {
+    return static_cast<Byte>(value + Wide{1});
+}
+
+}  // namespace planted

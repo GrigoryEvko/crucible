@@ -1,0 +1,6 @@
+# The rule table of this control.  The unit of src/ is quarantined, and the
+# unit of base/ is a base file, which counts in its own unit and can hold a
+# raw pointer.
+
+layer floor 0 base/
+quarantine src/

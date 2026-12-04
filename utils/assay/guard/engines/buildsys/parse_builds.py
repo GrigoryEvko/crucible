@@ -52,7 +52,7 @@ from assay.loop import syntax
 
 RULE = "parse-builds"
 # The rules that judge a parse build (the rule, step 4).
-COUNTED_RULES = ("quarantine", "heavy-include", "syscalls", "door-unit")
+COUNTED_RULES = ("quarantine", "heavy-include", "syscalls", "door-unit", "narrowing-cast")
 # The units with no current report that the message of the error stale names (the rule, step 3).
 SHOWN_STALE_UNITS = 3
 # The directory of the scripts of the programs of a plant, and the suffix of a script (the plants).

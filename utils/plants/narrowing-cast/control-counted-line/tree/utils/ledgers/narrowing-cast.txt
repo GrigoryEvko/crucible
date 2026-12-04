@@ -1,0 +1,4 @@
+# The ledger of the control.  It counts the cut of src/cut.cpp.
+format 1
+rule narrowing-cast
+src/ | width-cut | 1 | - | the planted cut of the control

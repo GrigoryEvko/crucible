@@ -1,0 +1,46 @@
+# Casts of integer constants out of the range of the target.  The front end
+# folds each one while it parses, and only a location wrapper with the place
+# of the cast holds the value.  The rule reads the literal from the text and
+# counts the cast when the value changed.  The compile trapped has the checks
+# of the release presets in the trap form, and the compile checked has the
+# checks of -fsanitize=undefined.  The three compiles give the same lines at
+# the same places.  With no ledger row, the module judges each line an error.
+
+compile constant src/constant.cpp narrowing-cast=on
+exit constant pass
+judge constant
+finding constant narrowing-cast width-cut src/constant.cpp:14:21 | unsigned char from int
+finding constant narrowing-cast width-cut src/constant.cpp:16:31 | signed char from int
+finding constant narrowing-cast sign-change src/constant.cpp:18:26 | unsigned int from int
+finding constant narrowing-cast width-cut src/constant.cpp:20:32 | unsigned char from int
+finding constant narrowing-cast width-cut src/constant.cpp:24:35 | unsigned char from int
+finding constant narrowing-cast width-cut src/constant.cpp:27:24 | unsigned char from int
+finding constant narrowing-cast width-cut src/constant.cpp:31:23 | unsigned char from unsigned int
+finding constant narrowing-cast width-cut src/constant.cpp:33:28 | unsigned char from int
+finding constant narrowing-cast width-cut src/constant.cpp:35:45 | unsigned char from int
+compile trapped src/constant.cpp narrowing-cast=on
+flag trapped -fsanitize=integer-divide-by-zero,shift,float-cast-overflow,signed-integer-overflow -fsanitize-trap=all
+exit trapped pass
+judge trapped
+finding trapped narrowing-cast width-cut src/constant.cpp:14:21 | unsigned char from int
+finding trapped narrowing-cast width-cut src/constant.cpp:16:31 | signed char from int
+finding trapped narrowing-cast sign-change src/constant.cpp:18:26 | unsigned int from int
+finding trapped narrowing-cast width-cut src/constant.cpp:20:32 | unsigned char from int
+finding trapped narrowing-cast width-cut src/constant.cpp:24:35 | unsigned char from int
+finding trapped narrowing-cast width-cut src/constant.cpp:27:24 | unsigned char from int
+finding trapped narrowing-cast width-cut src/constant.cpp:31:23 | unsigned char from unsigned int
+finding trapped narrowing-cast width-cut src/constant.cpp:33:28 | unsigned char from int
+finding trapped narrowing-cast width-cut src/constant.cpp:35:45 | unsigned char from int
+compile checked src/constant.cpp narrowing-cast=on
+flag checked -fsanitize=undefined
+exit checked pass
+judge checked
+finding checked narrowing-cast width-cut src/constant.cpp:14:21 | unsigned char from int
+finding checked narrowing-cast width-cut src/constant.cpp:16:31 | signed char from int
+finding checked narrowing-cast sign-change src/constant.cpp:18:26 | unsigned int from int
+finding checked narrowing-cast width-cut src/constant.cpp:20:32 | unsigned char from int
+finding checked narrowing-cast width-cut src/constant.cpp:24:35 | unsigned char from int
+finding checked narrowing-cast width-cut src/constant.cpp:27:24 | unsigned char from int
+finding checked narrowing-cast width-cut src/constant.cpp:31:23 | unsigned char from unsigned int
+finding checked narrowing-cast width-cut src/constant.cpp:33:28 | unsigned char from int
+finding checked narrowing-cast width-cut src/constant.cpp:35:45 | unsigned char from int

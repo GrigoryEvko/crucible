@@ -70,8 +70,8 @@ from assay.core import rows as rows_grammar
 from assay.core import ruletable as layer_rules
 
 # The rules whose lines are counted lines (the counted lines of utils/tools/quarantine/plugin.cpp): the rules of the
-# family linear.  kCountedLineRules of utils/tools/quarantine/plugin.h names the same rules, and the self-test compares
-# the two lists.  A rule with a count ledger joins with one row in each list.
+# family linear and the rule narrowing-cast.  kCountedLineRules of utils/tools/quarantine/plugin.h names the same
+# rules, and the self-test compares the two lists.  A rule with a count ledger joins with one row in each list.
 COUNTED_LINE_RULES = (
     "must-consume",
     "linear-containment",
@@ -80,6 +80,7 @@ COUNTED_LINE_RULES = (
     "linear-forge",
     "brand-escape",
     "brand-reentry",
+    "narrowing-cast",
 )
 COUNTED_FILE = "counted.txt"
 LEDGERS = Path("utils") / "ledgers"

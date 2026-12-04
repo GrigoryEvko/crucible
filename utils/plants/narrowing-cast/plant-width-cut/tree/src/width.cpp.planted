@@ -1,0 +1,57 @@
+// Casts of an integer or an enumeration into an integer type with fewer bits.
+// Each cast can drop the high bits of its value, and the warnings refuse each
+// one written implicit, so each one is the kind width-cut.
+namespace planted {
+
+using Wide = unsigned long;
+using Narrow = unsigned int;
+using Byte = unsigned char;
+
+enum class Large : unsigned long { low = 1, high = 2 };
+
+#define PLANTED_NARROW(value) static_cast<Narrow>(value)
+
+template <class T>
+Narrow narrow_any(T value) {
+    return static_cast<Narrow>(value);
+}
+
+Narrow cut(Wide wide) { return static_cast<Narrow>(wide); }
+
+Narrow cut_functional(Wide wide) { return Narrow(wide); }
+
+Narrow cut_in_initializer(Wide wide) {
+    Narrow const value = static_cast<Narrow>(wide);
+    auto const other = static_cast<Narrow>(wide);
+    return value + other;
+}
+
+Narrow cut_in_instance(Wide wide) { return narrow_any(wide); }
+
+Narrow cut_in_macro(Wide wide) { return PLANTED_NARROW(wide); }
+
+Byte cut_enumeration(Large large) { return static_cast<Byte>(large); }
+
+Byte cut_short_shift(Wide wide) { return static_cast<Byte>(wide >> 8); }
+
+Byte cut_large_remainder(Wide wide) { return static_cast<Byte>(wide % 300); }
+
+Byte cut_signed_remainder(int value) { return static_cast<Byte>(value % 10); }
+
+Wide cut_in_shift_count(Wide wide, Wide count) { return wide << static_cast<Byte>(count); }
+
+Narrow cut_quotient(Wide wide, Wide divisor) { return static_cast<Narrow>(wide / divisor); }
+
+enum class Octet : unsigned char {};
+
+Octet cut_nested(Wide wide, int shift) { return static_cast<Octet>(static_cast<Byte>(wide >> shift)); }
+
+template <class T, class Bits>
+T shift_through(T value, int count) {
+    T const shifted = static_cast<T>(static_cast<Bits>(static_cast<Bits>(value) << count));
+    return shifted;
+}
+
+int cut_through_instance(int value, int count) { return shift_through<int, Narrow>(value, count); }
+
+}  // namespace planted

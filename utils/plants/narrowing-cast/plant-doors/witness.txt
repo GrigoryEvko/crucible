@@ -1,0 +1,16 @@
+# A cast in a function of a base file with no mark counts, in the unit whose
+# main file the base file is, and so does a cast in a function of a
+# quarantined file with the mark narrowing_door: the rule reads the mark only
+# on a function of a base file.  With no ledger row, the module judges each
+# line an error.
+
+compile unmarked base/unmarked.cpp narrowing-cast=on
+flag unmarked -freflection
+exit unmarked pass
+judge unmarked
+finding unmarked narrowing-cast width-cut base/unmarked.cpp:10:33 | unsigned int from long unsigned int
+compile marked src/marked.cpp narrowing-cast=on
+flag marked -freflection
+exit marked pass
+judge marked
+finding marked narrowing-cast width-cut src/marked.cpp:10:76 | unsigned int from long unsigned int

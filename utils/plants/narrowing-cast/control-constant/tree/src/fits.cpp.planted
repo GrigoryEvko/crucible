@@ -1,0 +1,25 @@
+// Casts of integer constants that fit the target: the largest value, the
+// smallest negative value, a negative unsigned literal, which is a large
+// unsigned value, a literal into a wider type, and a chain of casts that
+// keeps the value.  The front end folds each one while it parses, and the
+// value stays, so none gives a line.
+namespace planted {
+
+using Byte = unsigned char;
+using Small = signed char;
+using Wide = unsigned long;
+using Half = unsigned short;
+
+Byte largest() { return static_cast<Byte>(255); }
+
+Small smallest() { return static_cast<Small>(-128); }
+
+Wide unsigned_negative() { return static_cast<Wide>(-1u); }
+
+long widened() { return static_cast<long>(300); }
+
+Half chain() { return static_cast<Half>(static_cast<Byte>(200)); }
+
+Byte functional() { return Byte(0xff); }
+
+}  // namespace planted

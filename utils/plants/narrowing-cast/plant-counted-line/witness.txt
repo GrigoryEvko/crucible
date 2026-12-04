@@ -1,0 +1,10 @@
+# A counted line in a file of the enforce mode error is a compile error when
+# the ledger of its rule counts no line of its directory and kind (the counted
+# lines of utils/tools/quarantine/plugin.cpp): a new cut of width in src/,
+# where the tree holds no ledger of narrowing-cast.  The line stays in the
+# report.
+
+compile cut src/cut.cpp narrowing-cast=on
+exit cut fail
+finding cut narrowing-cast width-cut src/cut.cpp:8:32 | unsigned int from long unsigned int
+error cut src/cut.cpp:8 | quarantine: width-cut unsigned int from long unsigned int; the ledger of the rule narrowing-cast counts no line of this kind in src/, whose enforce mode is error

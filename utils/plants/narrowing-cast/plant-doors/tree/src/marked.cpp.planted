@@ -1,0 +1,12 @@
+// A function of a quarantined file with the mark narrowing_door: the rule
+// reads the mark only on a function of a base file, so the cast counts.
+#include <foundation/ByteSeal.h>
+
+namespace planted {
+
+using Wide = unsigned long;
+using Narrow = unsigned int;
+
+[[= ::foundation::core::narrowing_door{}]] Narrow wrap(Wide wide) { return static_cast<Narrow>(wide); }
+
+}  // namespace planted
