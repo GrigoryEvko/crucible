@@ -1,9 +1,35 @@
-// The kinds of a finding of the quarantine plugin: one row for each kind.
-// plugin.h includes this file for the enumeration Kind and for the table
-// kKindRows, so a kind stands only here.  The comment above a row says what
-// the kind is.
+// The rules and the kinds of a finding of the quarantine plugin: one row for
+// each rule, and one row for each kind.  plugin.h includes this file for the
+// enumerations Rule and Kind and for the tables kRuleRows, kRules and
+// kKindRows, so a rule and a kind stand only here.  The comment above a kind
+// row says what the kind is.  An includer defines the two macros, and one of
+// them can be empty.
 //
-// Row
+// Rule row
+//     CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES)
+//     ENUMERATOR  the name of the rule in enum class Rule.  The order of the
+//                 rule rows is the order of the enumeration
+//     TEXT        the rule as a line of the report, the registry and a ledger
+//                 spell it
+//     WAY         family     the module of the rule judges each line of it
+//                            against the ledger of the rule
+//                            (is_family_rule of plugin.h): the rules of the
+//                            families declaration property, expression shape,
+//                            owner, home, specialization home, definition
+//                            home, linear, narrowing cast and library code,
+//                            and the rule door-unit
+//                 plain      a finding of the mode by_rule is an error in a
+//                            file of the enforce mode error, and an opt-out
+//                            region covers a finding of the rule
+//     LINES       counted    a line of the rule is a counted line: its count
+//                            ledger counts the lines of each key and kind, and
+//                            in a file of the enforce mode error a line with no
+//                            count row is an error at the compile (the counted
+//                            lines of plugin.cpp)
+//                 uncounted  no count ledger judges a line of the rule at the
+//                            compile
+//
+// Kind row
 //     CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY)
 //     ENUMERATOR  the name of the kind in enum class Kind.  The order of the
 //                 rows is the order of the enumeration
@@ -39,9 +65,53 @@
 //     (kOptedOutKind and kRegionKind of plugin.h).
 //
 // Checks
-//     A row with a missing column does not compile.  plugin.h refuses, at
-//     compile time, a record of a rule that is no family rule, a line of a
-//     family rule with the key place, and two rows of one rule with one text.
+//     A row with a missing column does not compile, and a kind row of a rule
+//     with no rule row does not compile.  plugin.h refuses, at compile time,
+//     a record of a rule that is no family rule, a line of a family rule with
+//     the key place, two rows of one rule with one text, a counted rule that is
+//     no family rule, and two rule rows with one text.
+
+// ── Rules ───────────────────────────────────────────────────────────────
+
+CRUCIBLE_RULE(quarantine, "quarantine", plain, uncounted)
+CRUCIBLE_RULE(contract_specifier, "contract-specifier", plain, uncounted)
+CRUCIBLE_RULE(binding_hook, "binding-hook", plain, uncounted)
+CRUCIBLE_RULE(borrow_match, "borrow-match", plain, uncounted)
+CRUCIBLE_RULE(detsafe_ledger, "detsafe-ledger", plain, uncounted)
+CRUCIBLE_RULE(heavy_include, "heavy-include", plain, uncounted)
+CRUCIBLE_RULE(layer_boundary, "layer-boundary", plain, uncounted)
+CRUCIBLE_RULE(door_unit, "door-unit", family, uncounted)
+CRUCIBLE_RULE(contract_semantic, "contract-semantic", plain, uncounted)
+CRUCIBLE_RULE(fast_math_override, "fast-math-override", plain, uncounted)
+CRUCIBLE_RULE(mint, "mint", family, uncounted)
+CRUCIBLE_RULE(permission_storage, "permission-storage", family, uncounted)
+CRUCIBLE_RULE(escape_doors, "escape-doors", family, uncounted)
+CRUCIBLE_RULE(stub_discipline, "stub-discipline", family, uncounted)
+CRUCIBLE_RULE(process_wide_state, "process-wide-state", family, uncounted)
+CRUCIBLE_RULE(lifetime_twin, "lifetime-twin", family, uncounted)
+CRUCIBLE_RULE(view_escape, "view-escape", plain, uncounted)
+CRUCIBLE_RULE(witness_roster, "witness-roster", family, uncounted)
+CRUCIBLE_RULE(proof_routes, "proof-routes", family, uncounted)
+CRUCIBLE_RULE(padded_list, "padded-list", family, uncounted)
+CRUCIBLE_RULE(refined_pre_subsumption, "refined-pre-subsumption", family, uncounted)
+CRUCIBLE_RULE(syscalls, "syscalls", family, uncounted)
+CRUCIBLE_RULE(home, "home", family, uncounted)
+CRUCIBLE_RULE(owners, "owners", family, uncounted)
+CRUCIBLE_RULE(must_consume, "must-consume", family, counted)
+CRUCIBLE_RULE(linear_containment, "linear-containment", family, counted)
+CRUCIBLE_RULE(linear_capture, "linear-capture", family, counted)
+CRUCIBLE_RULE(drop_door, "drop-door", family, counted)
+CRUCIBLE_RULE(linear_forge, "linear-forge", family, counted)
+CRUCIBLE_RULE(brand_escape, "brand-escape", family, counted)
+CRUCIBLE_RULE(brand_reentry, "brand-reentry", family, counted)
+CRUCIBLE_RULE(specialization_home, "specialization-home", family, uncounted)
+CRUCIBLE_RULE(base_namespace, "base-namespace", plain, uncounted)
+CRUCIBLE_RULE(fresh_brand, "fresh-brand", plain, uncounted)
+CRUCIBLE_RULE(definition_home, "definition-home", family, uncounted)
+CRUCIBLE_RULE(narrowing_cast, "narrowing-cast", family, counted)
+// No rule of the registry: the tag of the records of the library code (the
+// family library code of body.cpp).
+CRUCIBLE_RULE(library_records, "library-records", family, uncounted)
 
 // ── The rule quarantine ─────────────────────────────────────────────────
 

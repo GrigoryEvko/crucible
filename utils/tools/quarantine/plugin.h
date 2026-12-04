@@ -103,9 +103,11 @@
 //
 // Rules and kinds
 //     Each finding has a rule and a kind.  kinds.def holds one row for each
-//     kind: its enumerator, its text, its rule, its mode and its key, with a
-//     comment that says what the kind is.  The enumeration Kind and the table
-//     kKindRows below come from those rows, so a kind stands in one place.
+//     rule: its enumerator, its text, its way and its lines.  It holds one row
+//     for each kind: its enumerator, its text, its rule, its mode and its key,
+//     with a comment that says what the kind is.  The enumerations Rule and
+//     Kind and the tables kRuleRows, kRules and kKindRows below come from
+//     those rows, so a rule and a kind stand in one place.
 //     The registry utils/registry.txt gives each rule of the engine plugin
 //     with its kinds, and the part kinds of the rule registry compares those
 //     kinds with the rows that the plugin writes for its argument kinds
@@ -649,49 +651,73 @@ struct WitnessRow {
     std::string name;  // the full name of the class, with no template arguments
 };
 
-// ── The rules and the kinds ─────────────────────────────────────────────
+// ── Rules and kinds ─────────────────────────────────────────────────────
 
+// The rules of a finding (the rules and the kinds above): one enumerator for
+// each rule row of kinds.def, in the order of the rows.
 enum class Rule : std::uint8_t {
-    quarantine,
-    contract_specifier,
-    binding_hook,
-    borrow_match,
-    detsafe_ledger,
-    heavy_include,
-    layer_boundary,
-    door_unit,
-    contract_semantic,
-    fast_math_override,
-    mint,
-    permission_storage,
-    escape_doors,
-    stub_discipline,
-    process_wide_state,
-    lifetime_twin,
-    view_escape,
-    witness_roster,
-    proof_routes,
-    padded_list,
-    refined_pre_subsumption,
-    syscalls,
-    home,
-    owners,
-    must_consume,
-    linear_containment,
-    linear_capture,
-    drop_door,
-    linear_forge,
-    brand_escape,
-    brand_reentry,
-    specialization_home,
-    base_namespace,
-    fresh_brand,
-    definition_home,
-    narrowing_cast,
-    // No rule of the registry: the tag of the records of the library code
-    // (the rules and the kinds).
-    library_records,
+#define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES) ENUMERATOR,
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY)
+#include "kinds.def"
+#undef CRUCIBLE_KIND
+#undef CRUCIBLE_RULE
 };
+
+// The way of a rule: how the plugin judges a line of the rule (the head
+// comment of kinds.def).
+enum class RuleWay : std::uint8_t {
+    family,
+    plain,
+};
+
+// The lines of a rule: whether a count ledger judges a line of the rule at the
+// compile (the head comment of kinds.def).
+enum class RuleLines : std::uint8_t {
+    counted,
+    uncounted,
+};
+
+// The columns of one rule row of kinds.def, after the enumerator.
+struct RuleRow {
+    const char* text;
+    RuleWay way;
+    RuleLines lines;
+};
+
+// The row of each rule.  The value of the enumerator is the index of its row.
+inline constexpr RuleRow kRuleRows[] = {
+#define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES) {TEXT, RuleWay::WAY, RuleLines::LINES},
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY)
+#include "kinds.def"
+#undef CRUCIBLE_KIND
+#undef CRUCIBLE_RULE
+};
+
+// Each rule, in the order of the rows.
+inline constexpr Rule kRules[] = {
+#define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES) Rule::ENUMERATOR,
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY)
+#include "kinds.def"
+#undef CRUCIBLE_KIND
+#undef CRUCIBLE_RULE
+};
+
+// The row of RULE.
+constexpr const RuleRow& rule_row(Rule rule) { return kRuleRows[static_cast<std::size_t>(rule)]; }
+
+// The text of a rule, as a line of the report, the registry and a ledger spell
+// it (kinds.def).
+constexpr const char* rule_name(Rule rule) { return rule_row(rule).text; }
+
+// True when RULE is a family rule (the way family of kinds.def): the module of
+// such a rule judges each line of it against the ledger of the rule.
+constexpr bool is_family_rule(Rule rule) { return rule_row(rule).way == RuleWay::family; }
+
+// True when a line of RULE is a counted line (the lines counted of kinds.def,
+// the counted lines of plugin.cpp).  COUNTED_LINE_RULES of
+// utils/assay/loop/stamps.py names the same rules, and its self-test compares
+// the two.
+constexpr bool is_counted_line_rule(Rule rule) { return rule_row(rule).lines == RuleLines::counted; }
 
 // The class of a home row, which selects the sites and the kinds of its entity
 // in the rule home (home.cpp, the classes).
@@ -798,12 +824,14 @@ struct RuleTable {
 };
 
 // The kinds of a finding (the rules and the kinds above): one enumerator for
-// each row of kinds.def, in the order of the rows.  opted-out and region are
-// kinds of the report of a unit, and plugin.cpp writes them.
+// each kind row of kinds.def, in the order of the rows.  opted-out and region
+// are kinds of the report of a unit, and plugin.cpp writes them.
 enum class Kind : std::uint8_t {
+#define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES)
 #define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY) ENUMERATOR,
 #include "kinds.def"
 #undef CRUCIBLE_KIND
+#undef CRUCIBLE_RULE
 };
 
 // The mode of a kind: how the plugin judges a line of the kind (the head
@@ -822,7 +850,7 @@ enum class KindKey : std::uint8_t {
     entity,
 };
 
-// The columns of one row of kinds.def, after the enumerator.
+// The columns of one kind row of kinds.def, after the enumerator.
 struct KindRow {
     const char* text;
     Rule rule;
@@ -832,116 +860,18 @@ struct KindRow {
 
 // The row of each kind.  The value of the enumerator is the index of its row.
 inline constexpr KindRow kKindRows[] = {
+#define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES)
 #define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY) {TEXT, Rule::RULE, KindMode::MODE, KindKey::KEY},
 #include "kinds.def"
 #undef CRUCIBLE_KIND
+#undef CRUCIBLE_RULE
 };
 
 // The row of KIND.
 constexpr const KindRow& kind_row(Kind kind) { return kKindRows[static_cast<std::size_t>(kind)]; }
 
-inline const char* rule_name(Rule rule) {
-    switch (rule) {
-        case Rule::quarantine:
-            return "quarantine";
-        case Rule::contract_specifier:
-            return "contract-specifier";
-        case Rule::binding_hook:
-            return "binding-hook";
-        case Rule::borrow_match:
-            return "borrow-match";
-        case Rule::detsafe_ledger:
-            return "detsafe-ledger";
-        case Rule::heavy_include:
-            return "heavy-include";
-        case Rule::layer_boundary:
-            return "layer-boundary";
-        case Rule::door_unit:
-            return "door-unit";
-        case Rule::contract_semantic:
-            return "contract-semantic";
-        case Rule::fast_math_override:
-            return "fast-math-override";
-        case Rule::mint:
-            return "mint";
-        case Rule::permission_storage:
-            return "permission-storage";
-        case Rule::escape_doors:
-            return "escape-doors";
-        case Rule::stub_discipline:
-            return "stub-discipline";
-        case Rule::process_wide_state:
-            return "process-wide-state";
-        case Rule::lifetime_twin:
-            return "lifetime-twin";
-        case Rule::view_escape:
-            return "view-escape";
-        case Rule::witness_roster:
-            return "witness-roster";
-        case Rule::proof_routes:
-            return "proof-routes";
-        case Rule::padded_list:
-            return "padded-list";
-        case Rule::refined_pre_subsumption:
-            return "refined-pre-subsumption";
-        case Rule::syscalls:
-            return "syscalls";
-        case Rule::home:
-            return "home";
-        case Rule::owners:
-            return "owners";
-        case Rule::must_consume:
-            return "must-consume";
-        case Rule::linear_containment:
-            return "linear-containment";
-        case Rule::linear_capture:
-            return "linear-capture";
-        case Rule::drop_door:
-            return "drop-door";
-        case Rule::linear_forge:
-            return "linear-forge";
-        case Rule::brand_escape:
-            return "brand-escape";
-        case Rule::brand_reentry:
-            return "brand-reentry";
-        case Rule::specialization_home:
-            return "specialization-home";
-        case Rule::base_namespace:
-            return "base-namespace";
-        case Rule::fresh_brand:
-            return "fresh-brand";
-        case Rule::definition_home:
-            return "definition-home";
-        case Rule::narrowing_cast:
-            return "narrowing-cast";
-        case Rule::library_records:
-            return "library-records";
-    }
-    return "unknown";
-}
-
 // The rules of the family owner, in the order of the enumeration.
 inline constexpr Rule kOwnerRules[] = {Rule::syscalls, Rule::owners};
-
-// The rules whose lines are counted lines (the counted lines of plugin.cpp):
-// the rules of the family linear and the rule narrowing-cast.  A line of such
-// a rule in a file of the enforce mode error is an error when the count ledger
-// of the rule has no row of its directory and kind.  A rule with a count
-// ledger joins with one row.  COUNTED_LINE_RULES of utils/assay/loop/stamps.py
-// names the same rules, and its self-test compares the two lists.
-inline constexpr Rule kCountedLineRules[] = {Rule::must_consume,  Rule::linear_containment, Rule::linear_capture,
-                                             Rule::drop_door,     Rule::linear_forge,       Rule::brand_escape,
-                                             Rule::brand_reentry, Rule::narrowing_cast};
-
-// True when RULE is a rule of kCountedLineRules.
-inline bool is_counted_line_rule(Rule rule) {
-    for (Rule counted : kCountedLineRules) {
-        if (counted == rule) {
-            return true;
-        }
-    }
-    return false;
-}
 
 // True when the count ledger keys a counted line of KIND on its file, and not
 // on its directory: the kind ungated-body (gate.cpp), whose ledger counts the
@@ -969,60 +899,6 @@ constexpr Rule rule_of(Kind kind) { return kind_row(kind).rule; }
 // of kinds.def).  No enforce mode changes such a finding, and an opt-out
 // region covers it.
 constexpr bool is_each_mode_kind(Kind kind) { return kind_row(kind).mode == KindMode::each_mode; }
-
-// True when RULE is a family rule: a rule of the families declaration
-// property (declaration.cpp), expression shape (expression.cpp), owner
-// (owner.cpp), home (home.cpp), specialization home (specialization.cpp),
-// definition home (definition.cpp), linear (linear.cpp), narrowing cast
-// (narrowing.cpp) and library code (body.cpp), or the rule door-unit
-// (include.cpp).  The module of such a rule
-// judges each line of it against the ledger of the rule.  The switch has one
-// arm for each rule and no default arm, so the compiler asks a new rule for
-// its arm.
-constexpr bool is_family_rule(Rule rule) {
-    switch (rule) {
-        case Rule::door_unit:
-        case Rule::mint:
-        case Rule::permission_storage:
-        case Rule::escape_doors:
-        case Rule::stub_discipline:
-        case Rule::process_wide_state:
-        case Rule::lifetime_twin:
-        case Rule::witness_roster:
-        case Rule::proof_routes:
-        case Rule::padded_list:
-        case Rule::refined_pre_subsumption:
-        case Rule::syscalls:
-        case Rule::home:
-        case Rule::owners:
-        case Rule::must_consume:
-        case Rule::linear_containment:
-        case Rule::linear_capture:
-        case Rule::drop_door:
-        case Rule::linear_forge:
-        case Rule::brand_escape:
-        case Rule::brand_reentry:
-        case Rule::specialization_home:
-        case Rule::definition_home:
-        case Rule::narrowing_cast:
-        case Rule::library_records:
-            return true;
-        case Rule::quarantine:
-        case Rule::contract_specifier:
-        case Rule::binding_hook:
-        case Rule::borrow_match:
-        case Rule::detsafe_ledger:
-        case Rule::heavy_include:
-        case Rule::layer_boundary:
-        case Rule::contract_semantic:
-        case Rule::fast_math_override:
-        case Rule::view_escape:
-        case Rule::base_namespace:
-        case Rule::fresh_brand:
-            return false;
-    }
-    return false;
-}
 
 // True when a family rule gives the kind (is_family_rule), and a finding of
 // the kind is no error in each mode.  Such a finding is an error only in the
@@ -1098,15 +974,48 @@ constexpr bool has_one_row_for_each_text_of_a_rule() {
     return true;
 }
 
+// True when each rule row of kinds.def with the lines counted has the way
+// family.  Only report_family of plugin.cpp refuses a counted line at the
+// compile, and it gets only the lines of the family kinds.  Complexity: O(n)
+// for n rules.
+constexpr bool has_family_way_for_each_counted_rule() {
+    for (const RuleRow& row : kRuleRows) {
+        if (row.lines == RuleLines::counted && row.way != RuleWay::family) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when no two rule rows of kinds.def have one text.  A line of the
+// report, the registry and a ledger name a rule by its text.  Complexity:
+// O(n * n) for n rules, in the compiler only.
+constexpr bool has_one_rule_row_for_each_text() {
+    for (const RuleRow& row : kRuleRows) {
+        for (const RuleRow& other : kRuleRows) {
+            if (&row != &other && is_same_text(row.text, other.text)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static_assert(has_family_rule_for_each_record(),
               "a row of kinds.def has the mode record or join_record and a rule that is no family rule: give the "
-              "kind a family rule, or add the rule to is_family_rule");
+              "kind a family rule, or give its rule row the way family");
 static_assert(has_entity_key_for_each_family_kind(),
               "a row of kinds.def of a family rule has the key place: the ledger of a family rule keys each line on "
               "its entity, so give the row the key entity");
 static_assert(has_one_row_for_each_text_of_a_rule(),
               "two rows of kinds.def have one rule and one text: a line of the report names its kind by the two, so "
               "give one of the rows a different text");
+static_assert(has_family_way_for_each_counted_rule(),
+              "a rule row of kinds.def has the lines counted and the way plain: only the module of a family rule "
+              "judges a counted line, so give the rule the way family or the lines uncounted");
+static_assert(has_one_rule_row_for_each_text(),
+              "two rule rows of kinds.def have one text: a line of the report names its rule by the text, so give "
+              "one of the rules a different text");
 
 inline bool is_include_kind(Kind kind) {
     return kind == Kind::layer_header || kind == Kind::door_header || kind == Kind::upward_include;
@@ -1274,9 +1183,9 @@ struct State {
     // names, relative to the root, such as include/crucible/ledger/ProbeSupport.h
     // (the sentinel).
     std::unordered_set<std::string> not_standalone_headers;
-    // Each count row above zero of the ledger of each rule of
-    // kCountedLineRules under the root, as "RULE KIND DIRECTORY" (the counted
-    // lines of plugin.cpp).
+    // Each count row above zero of the ledger of each counted rule
+    // (is_counted_line_rule) under the root, as "RULE KIND DIRECTORY" (the
+    // counted lines of plugin.cpp).
     std::unordered_set<std::string> counted_rows;
     bool was_reported = false;
     RuleTable table;
@@ -2007,8 +1916,8 @@ bool load_rule_table(const std::string& path);
 // PATH into state.not_standalone_headers (the sentinel).  Returns false after
 // an error.
 bool load_not_standalone(const std::string& path);
-// rule_table.cpp: reads the count rows of the ledger of each rule of
-// kCountedLineRules under the source root into state.counted_rows (the
+// rule_table.cpp: reads the count rows of the ledger of each counted rule
+// (is_counted_line_rule) under the source root into state.counted_rows (the
 // counted lines of plugin.cpp).  A tree with no such ledger has no row.
 // Returns false after an error.
 bool load_counted_rows();

@@ -1039,15 +1039,19 @@ bool load_not_standalone(const std::string& path) {
     return true;
 }
 
-// Reads the count rows of the ledger utils/ledgers/RULE.txt of each rule of
-// kCountedLineRules under the source root (the counted lines in plugin.cpp).
+// Reads the count rows of the ledger utils/ledgers/RULE.txt of each counted
+// rule (is_counted_line_rule) under the source root, in the order of the rule
+// rows of kinds.def (the counted lines in plugin.cpp).
 // A row `PATH | KIND | COUNT | ENTITY | REASON` above zero gives the key
 // "RULE KIND PATH".  The rows `format`, `rule` and `reason` have more than one
 // word before their cells, so the reader skips them.  A tree with no such
 // ledger, such as the tree of a plant, has no row.  Returns false after an
 // error.  Complexity: linear in the bytes of the ledgers.
 bool load_counted_rows() {
-    for (Rule rule : kCountedLineRules) {
+    for (Rule rule : kRules) {
+        if (!is_counted_line_rule(rule)) {
+            continue;
+        }
         std::string path = state.root + "/utils/ledgers/" + rule_name(rule) + ".txt";
         struct stat status;
         if (::stat(path.c_str(), &status) != 0) {

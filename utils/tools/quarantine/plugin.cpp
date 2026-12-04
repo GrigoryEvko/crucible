@@ -166,8 +166,8 @@
 //     counted line adds its stamp, also in a region (the counted lines).
 //
 // Counted lines
-//     A line of a rule of kCountedLineRules of plugin.h, the rules of the
-//     family linear, is a counted line.  The count ledger of its rule counts
+//     A line of a counted rule (the lines counted of kinds.def), the rules of
+//     the family linear and the rule narrowing-cast, is a counted line.  The count ledger of its rule counts
 //     the lines of each directory and kind, and a line is no error in the mode
 //     report.  But in a file of the enforce mode error, a counted line whose
 //     directory and kind have no count row in the ledger utils/ledgers/RULE.txt
@@ -333,8 +333,8 @@ void write_section(const std::vector<ReportLine>& lines) {
     fwrite(text.data(), 1, text.size(), asm_out_file);
 }
 
-// True when FINDING is a counted line: a line of a rule of kCountedLineRules
-// that is no record (the counted lines).
+// True when FINDING is a counted line: a line of a counted rule
+// (is_counted_line_rule) that is no record (the counted lines).
 bool is_counted_line(const Finding& finding) {
     return is_family_kind(finding.kind) && !is_record_kind(finding.kind) && is_counted_line_rule(rule_of(finding.kind));
 }

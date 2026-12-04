@@ -70,8 +70,8 @@ from assay.core import rows as rows_grammar
 from assay.core import ruletable as layer_rules
 
 # The rules whose lines are counted lines (the counted lines of utils/tools/quarantine/plugin.cpp): the rules of the
-# family linear and the rule narrowing-cast.  kCountedLineRules of utils/tools/quarantine/plugin.h names the same
-# rules, and the self-test compares the two lists.  A rule with a count ledger joins with one row in each list.
+# family linear and the rule narrowing-cast.  The rule rows of utils/tools/quarantine/kinds.def with the lines counted
+# name the same rules, and the self-test compares the two lists.
 COUNTED_LINE_RULES = (
     "must-consume",
     "linear-containment",
@@ -84,7 +84,9 @@ COUNTED_LINE_RULES = (
 )
 COUNTED_FILE = "counted.txt"
 LEDGERS = Path("utils") / "ledgers"
-PLUGIN_HEADER = Path(__file__).resolve().parents[2] / "tools" / "quarantine" / "plugin.h"
+KINDS_TABLE = Path(__file__).resolve().parents[2] / "tools" / "quarantine" / "kinds.def"
+# A rule row of kinds.def with the lines counted, and its text.
+COUNTED_RULE_ROW = re.compile(r'^CRUCIBLE_RULE\(\w+, "([a-z-]+)", \w+, counted\)$', re.MULTILINE)
 
 # The suffixes of a file that a C++ unit can read.  A finding in a file with a
 # different suffix gets enforce.txt as its dependency.
@@ -297,11 +299,8 @@ def write_stamps(root: Path, rules: Path, out: Path, build: Path | None) -> tupl
 
 
 def plugin_counted_rules() -> tuple[str, ...]:
-    """Return the rules of kCountedLineRules of plugin.h, each enumerator with '-' in place of each '_'."""
-    text = PLUGIN_HEADER.read_text(encoding="utf-8")
-    start = text.index("kCountedLineRules[] = {")
-    body = text[start : text.index("};", start)]
-    return tuple(name.replace("_", "-") for name in re.findall(r"Rule::(\w+)", body))
+    """Return the text of each rule row of kinds.def with the lines counted, in the order of the rows."""
+    return tuple(COUNTED_RULE_ROW.findall(KINDS_TABLE.read_text(encoding="utf-8")))
 
 
 def self_test() -> int:
@@ -386,7 +385,7 @@ def self_test() -> int:
         expect("a language row is a fact",
                "language low include/low/Low.h\n" in (out / "facts.txt").read_text(encoding="utf-8"))
 
-        expect("the rules of counted lines are the rules of kCountedLineRules of plugin.h",
+        expect("the rules of counted lines are the rule rows of kinds.def with the lines counted",
                plugin_counted_rules() == COUNTED_LINE_RULES)
         ledger = root / LEDGERS / "must-consume.txt"
         ledger.parent.mkdir(parents=True, exist_ok=True)
