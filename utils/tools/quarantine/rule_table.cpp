@@ -14,6 +14,12 @@
 //     only at a space and a tab, and a word or a cell that holds a different
 //     white-space character is an error, because a reader that divides at each
 //     white-space character would read different words.
+//
+// Checks of kinds.def
+//     The static_assert lines of this file check the rows of kinds.def at
+//     compile time.  They stand in this unit and not in plugin.h, so one
+//     build of the plugin checks the rows one time and not in each unit: the
+//     check of the kind texts compares each pair of rows.
 
 #include "plugin.h"
 
@@ -22,6 +28,148 @@
 namespace crucible_plugin {
 
 namespace {
+
+// True when the two texts are the same.  Complexity: O(n) for n characters.
+constexpr bool is_same_text(const char* left, const char* right) {
+    while (*left != '\0' && *left == *right) {
+        ++left;
+        ++right;
+    }
+    return *left == *right;
+}
+
+// True when each record of kinds.def has a family rule.  Only report_family
+// of plugin.cpp writes a line with no finding, and it gets only the lines of
+// the family kinds.  Complexity: O(n) for n rows.
+constexpr bool has_family_rule_for_each_record() {
+    for (const KindRow& row : kKindRows) {
+        bool is_record = row.mode == KindMode::record || row.mode == KindMode::join_record;
+        if (is_record && !is_family_rule(row.rule)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when each row of kinds.def of a family rule that is no error in each
+// mode has the key entity.  The ledger of a family rule keys each line on its
+// entity.  Complexity: O(n) for n rows.
+constexpr bool has_entity_key_for_each_family_kind() {
+    for (const KindRow& row : kKindRows) {
+        if (row.mode != KindMode::each_mode && is_family_rule(row.rule) && row.key != KindKey::entity) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when no two kind rows of kinds.def have one text.  A line of the report
+// names its kind by the rule and the text, and the census of a fixture names
+// it by the text alone (assay.loop.fixture.store, the census), so a text of
+// two rules counts as a line of one of them.  Complexity: O(n * n) for n
+// rows, in the compiler only.
+constexpr bool has_one_row_for_each_kind_text() {
+    for (const KindRow& row : kKindRows) {
+        for (const KindRow& other : kKindRows) {
+            if (&row != &other && is_same_text(row.text, other.text)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// True when each kind row of kinds.def with the mode by_include has a rule
+// that is no family rule.  The module of a family rule judges each line
+// against its ledger, so no enforce row changes it.  Complexity: O(n) for n
+// rows.
+constexpr bool has_plain_rule_for_each_include_kind() {
+    for (const KindRow& row : kKindRows) {
+        if (row.mode == KindMode::by_include && is_family_rule(row.rule)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when each kind row of kinds.def with the ledger file has the mode
+// by_rule and a counted rule.  Only a counted line reads the count row of its
+// key at the compile (counted_key_of of plugin.cpp).  Complexity: O(n) for n
+// rows.
+constexpr bool has_counted_rule_for_each_file_ledger() {
+    for (const KindRow& row : kKindRows) {
+        if (row.ledger == KindLedger::file && (row.mode != KindMode::by_rule || !is_counted_line_rule(row.rule))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when each kind row of kinds.def with an owner value has the mode
+// by_rule and a family rule.  The module of the rule judges each use outside
+// the sites of an owner row against the ledger of the rule.  Complexity: O(n)
+// for n rows.
+constexpr bool has_family_rule_for_each_owner_kind() {
+    for (const KindRow& row : kKindRows) {
+        if (row.owner != KindOwner::no_owner && (row.mode != KindMode::by_rule || !is_family_rule(row.rule))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when each rule row of kinds.def with the lines counted has the way
+// family.  Only report_family of plugin.cpp refuses a counted line at the
+// compile, and it gets only the lines of the family kinds.  Complexity: O(n)
+// for n rules.
+constexpr bool has_family_way_for_each_counted_rule() {
+    for (const RuleRow& row : kRuleRows) {
+        if (row.lines == RuleLines::counted && row.way != RuleWay::family) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when no two rule rows of kinds.def have one text.  A line of the
+// report, the registry and a ledger name a rule by its text.  Complexity:
+// O(n * n) for n rules, in the compiler only.
+constexpr bool has_one_rule_row_for_each_text() {
+    for (const RuleRow& row : kRuleRows) {
+        for (const RuleRow& other : kRuleRows) {
+            if (&row != &other && is_same_text(row.text, other.text)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static_assert(has_family_rule_for_each_record(),
+              "a row of kinds.def has the mode record or join_record and a rule that is no family rule: give the "
+              "kind a family rule, or give its rule row the way family");
+static_assert(has_entity_key_for_each_family_kind(),
+              "a row of kinds.def of a family rule has the key place: the ledger of a family rule keys each line on "
+              "its entity, so give the row the key entity");
+static_assert(has_one_row_for_each_kind_text(),
+              "two kind rows of kinds.def have one text: the census of a fixture names a kind by its text alone, so "
+              "give one of the rows a different text");
+static_assert(has_family_way_for_each_counted_rule(),
+              "a rule row of kinds.def has the lines counted and the way plain: only the module of a family rule "
+              "judges a counted line, so give the rule the way family or the lines uncounted");
+static_assert(has_one_rule_row_for_each_text(),
+              "two rule rows of kinds.def have one text: a line of the report names its rule by the text, so give "
+              "one of the rules a different text");
+static_assert(has_plain_rule_for_each_include_kind(),
+              "a kind row of kinds.def has the mode by_include and a family rule: no enforce row changes a line of "
+              "a family rule, so give the kind the mode by_rule or a plain rule");
+static_assert(has_counted_rule_for_each_file_ledger(),
+              "a kind row of kinds.def has the ledger file, and it is no kind of the mode by_rule of a counted rule: "
+              "only a counted line reads the count row of its file, so give the kind the ledger directory");
+static_assert(has_family_rule_for_each_owner_kind(),
+              "a kind row of kinds.def has an owner value, and it is no kind of the mode by_rule of a family rule: "
+              "the ledger of the rule judges each use outside the sites of an owner row, so give the kind the owner "
+              "value no_owner");
 
 // The code point of the first white-space character of text that is not a
 // space or a tab, or -1 when text holds no such character.  The characters are
@@ -396,16 +544,12 @@ constexpr const char* kSizeDoorFormat =
     "index argument in digits, and a reason";
 
 // The kind of a use outside the sites of an owner row of rule, as the row
-// spells it, or false when rule has no such kind.  The list names each kind
-// that an owner row can admit, a fact that no column of kinds.def holds.  The
-// rule and the text of each kind come from its row of kinds.def.
+// spells it, or false when rule has no such kind.  An owner row can name each
+// kind with an owner value of kinds.def (is_owner_kind of plugin.h).
+// Complexity: O(n) for n kinds.
 bool owner_kind_of(Rule rule, const std::string& text, Kind& kind) {
-    constexpr Kind kOwnerKinds[] = {
-        Kind::lifetime_start, Kind::door_use,      Kind::testing_use,
-        Kind::detail_use,     Kind::unchecked_use, Kind::outside_door,
-    };
-    for (Kind known : kOwnerKinds) {
-        if (rule_of(known) == rule && text == kind_name(known)) {
+    for (Kind known : kKinds) {
+        if (is_owner_kind(known) && rule_of(known) == rule && text == kind_name(known)) {
             kind = known;
             return true;
         }
@@ -421,8 +565,8 @@ std::string parse_owner(const std::vector<std::string>& args, OwnerRow& row) {
         return kOwnerFormat;
     }
     bool is_rule = false;
-    for (Rule rule : kOwnerRules) {
-        if (args[0] == rule_name(rule)) {
+    for (Rule rule : kRules) {
+        if (is_owner_rule(rule) && args[0] == rule_name(rule)) {
             row.rule = rule;
             is_rule = true;
         }

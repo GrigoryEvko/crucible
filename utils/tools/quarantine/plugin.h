@@ -657,7 +657,7 @@ struct WitnessRow {
 // each rule row of kinds.def, in the order of the rows.
 enum class Rule : std::uint8_t {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES) ENUMERATOR,
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY)
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER)
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -687,7 +687,7 @@ struct RuleRow {
 // The row of each rule.  The value of the enumerator is the index of its row.
 inline constexpr RuleRow kRuleRows[] = {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES) {TEXT, RuleWay::WAY, RuleLines::LINES},
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY)
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER)
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -696,7 +696,7 @@ inline constexpr RuleRow kRuleRows[] = {
 // Each rule, in the order of the rows.
 inline constexpr Rule kRules[] = {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES) Rule::ENUMERATOR,
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY)
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER)
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -828,7 +828,7 @@ struct RuleTable {
 // are kinds of the report of a unit, and plugin.cpp writes them.
 enum class Kind : std::uint8_t {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES)
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY) ENUMERATOR,
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER) ENUMERATOR,
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -838,6 +838,7 @@ enum class Kind : std::uint8_t {
 // comment of kinds.def).
 enum class KindMode : std::uint8_t {
     by_rule,
+    by_include,
     each_mode,
     record,
     join_record,
@@ -850,18 +851,45 @@ enum class KindKey : std::uint8_t {
     entity,
 };
 
+// The key of a count row of the ledger of the rule of a kind: the directory
+// of the file of a line, or the file (the head comment of kinds.def).
+enum class KindLedger : std::uint8_t {
+    directory,
+    file,
+};
+
+// Whether an owner row of the rule table names the kind, and what such a row
+// reads (the head comment of kinds.def).
+enum class KindOwner : std::uint8_t {
+    no_owner,
+    owner_calls,
+    owner_names,
+};
+
 // The columns of one kind row of kinds.def, after the enumerator.
 struct KindRow {
     const char* text;
     Rule rule;
     KindMode mode;
     KindKey key;
+    KindLedger ledger;
+    KindOwner owner;
 };
 
 // The row of each kind.  The value of the enumerator is the index of its row.
 inline constexpr KindRow kKindRows[] = {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES)
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY) {TEXT, Rule::RULE, KindMode::MODE, KindKey::KEY},
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER) \
+    {TEXT, Rule::RULE, KindMode::MODE, KindKey::KEY, KindLedger::LEDGER, KindOwner::OWNER},
+#include "kinds.def"
+#undef CRUCIBLE_KIND
+#undef CRUCIBLE_RULE
+};
+
+// Each kind, in the order of the rows.
+inline constexpr Kind kKinds[] = {
+#define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES)
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER) Kind::ENUMERATOR,
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -870,23 +898,33 @@ inline constexpr KindRow kKindRows[] = {
 // The row of KIND.
 constexpr const KindRow& kind_row(Kind kind) { return kKindRows[static_cast<std::size_t>(kind)]; }
 
-// The rules of the family owner, in the order of the enumeration.
-inline constexpr Rule kOwnerRules[] = {Rule::syscalls, Rule::owners};
-
 // True when the count ledger keys a counted line of KIND on its file, and not
-// on its directory: the kind ungated-body (gate.cpp), whose ledger counts the
-// doors of each header.  So a header whose count is zero refuses a new line
-// at the compile.  FILE_KEYED_KINDS of utils/assay/loop/stamps.py and of
+// on its directory (the ledger file of kinds.def): the kind ungated-body
+// (gate.cpp), whose ledger counts the doors of each header.  So a header whose
+// count is zero refuses a new line at the compile.  FILE_KEYED_KINDS of
 // assay.guard.engines.plugin.linear_family names the same kinds.
-inline bool is_file_keyed_kind(Kind kind) { return kind == Kind::linear_ungated_body; }
+constexpr bool is_file_keyed_kind(Kind kind) { return kind_row(kind).ledger == KindLedger::file; }
+
+// True when an owner row of the rule table can name KIND (the owner values
+// owner_calls and owner_names of kinds.def).
+constexpr bool is_owner_kind(Kind kind) { return kind_row(kind).owner != KindOwner::no_owner; }
 
 // True when an owner row of the kind KIND reads the names that the source
-// spells, from the events of the parser (owner.cpp, the names of the source).
-// A row of each other kind reads the calls of the walk of a body (the owner
-// rows).
-inline bool reads_spelled_names(Kind kind) {
-    return kind == Kind::door_use || kind == Kind::testing_use || kind == Kind::detail_use
-        || kind == Kind::unchecked_use;
+// spells, from the events of the parser (owner.cpp, the names of the source):
+// the owner value owner_names of kinds.def.  A row of the owner value
+// owner_calls reads the calls of the walk of a body (the owner rows).
+constexpr bool reads_spelled_names(Kind kind) { return kind_row(kind).owner == KindOwner::owner_names; }
+
+// True when RULE gives an owner kind (is_owner_kind), so an owner row of the
+// rule table can name the rule: a rule of the family owner.  Complexity: O(n)
+// for n kinds.
+constexpr bool is_owner_rule(Rule rule) {
+    for (const KindRow& row : kKindRows) {
+        if (row.rule == rule && row.owner != KindOwner::no_owner) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // The text of a kind, as a line of the report spells it (kinds.def).
@@ -926,100 +964,9 @@ inline constexpr const char* kRegionKind = "region";
 // kind has one finding for each place (the key of kinds.def).
 constexpr bool is_name_kind(Kind kind) { return kind_row(kind).key == KindKey::entity; }
 
-// True when the two texts are the same.  Complexity: O(n) for n characters.
-constexpr bool is_same_text(const char* left, const char* right) {
-    while (*left != '\0' && *left == *right) {
-        ++left;
-        ++right;
-    }
-    return *left == *right;
-}
-
-// True when each record of kinds.def has a family rule.  Only report_family
-// of plugin.cpp writes a line with no finding, and it gets only the lines of
-// the family kinds.  Complexity: O(n) for n rows.
-constexpr bool has_family_rule_for_each_record() {
-    for (const KindRow& row : kKindRows) {
-        bool is_record = row.mode == KindMode::record || row.mode == KindMode::join_record;
-        if (is_record && !is_family_rule(row.rule)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// True when each row of kinds.def of a family rule that is no error in each
-// mode has the key entity.  The ledger of a family rule keys each line on its
-// entity.  Complexity: O(n) for n rows.
-constexpr bool has_entity_key_for_each_family_kind() {
-    for (const KindRow& row : kKindRows) {
-        if (row.mode != KindMode::each_mode && is_family_rule(row.rule) && row.key != KindKey::entity) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// True when no two rows of kinds.def have one rule and one text.  A line of
-// the report names its kind by the rule and the text.  Complexity: O(n * n)
-// for n rows, in the compiler only.
-constexpr bool has_one_row_for_each_text_of_a_rule() {
-    for (const KindRow& row : kKindRows) {
-        for (const KindRow& other : kKindRows) {
-            if (&row != &other && row.rule == other.rule && is_same_text(row.text, other.text)) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-// True when each rule row of kinds.def with the lines counted has the way
-// family.  Only report_family of plugin.cpp refuses a counted line at the
-// compile, and it gets only the lines of the family kinds.  Complexity: O(n)
-// for n rules.
-constexpr bool has_family_way_for_each_counted_rule() {
-    for (const RuleRow& row : kRuleRows) {
-        if (row.lines == RuleLines::counted && row.way != RuleWay::family) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// True when no two rule rows of kinds.def have one text.  A line of the
-// report, the registry and a ledger name a rule by its text.  Complexity:
-// O(n * n) for n rules, in the compiler only.
-constexpr bool has_one_rule_row_for_each_text() {
-    for (const RuleRow& row : kRuleRows) {
-        for (const RuleRow& other : kRuleRows) {
-            if (&row != &other && is_same_text(row.text, other.text)) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-static_assert(has_family_rule_for_each_record(),
-              "a row of kinds.def has the mode record or join_record and a rule that is no family rule: give the "
-              "kind a family rule, or give its rule row the way family");
-static_assert(has_entity_key_for_each_family_kind(),
-              "a row of kinds.def of a family rule has the key place: the ledger of a family rule keys each line on "
-              "its entity, so give the row the key entity");
-static_assert(has_one_row_for_each_text_of_a_rule(),
-              "two rows of kinds.def have one rule and one text: a line of the report names its kind by the two, so "
-              "give one of the rows a different text");
-static_assert(has_family_way_for_each_counted_rule(),
-              "a rule row of kinds.def has the lines counted and the way plain: only the module of a family rule "
-              "judges a counted line, so give the rule the way family or the lines uncounted");
-static_assert(has_one_rule_row_for_each_text(),
-              "two rule rows of kinds.def have one text: a line of the report names its rule by the text, so give "
-              "one of the rules a different text");
-
-inline bool is_include_kind(Kind kind) {
-    return kind == Kind::layer_header || kind == Kind::door_header || kind == Kind::upward_include;
-}
+// True when an enforce row of the scope include gives the mode of a finding of
+// KIND (the mode by_include of kinds.def).
+constexpr bool is_include_kind(Kind kind) { return kind_row(kind).mode == KindMode::by_include; }
 
 struct Place {
     FileClass file_class = FileClass::outside;
