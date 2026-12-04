@@ -49,4 +49,12 @@ static_assert(!BuildableWithNoName<Tally, ::fixy::TestRunnerCtx>);
 // name, the count of the checks, the count of the failures and the state.
 static_assert(sizeof(Tally) == sizeof(::fixy::TextView) + 3 * sizeof(unsigned long long));
 
+// The family names the domain proofs of foundation/core/Domain.h.
+inline constexpr auto each_byte_holds = [](unsigned char value) noexcept {
+    return static_cast<unsigned>(value) + 1U <= 256U;
+};
+inline constexpr auto each_pair_holds = [](signed char, unsigned char) noexcept { return true; };
+static_assert(::fixy::check::for_each_value<unsigned char, each_byte_holds, 2>().holds());
+static_assert(requires { ::fixy::check::for_each_pair<signed char, unsigned char, each_pair_holds>(); });
+
 }  // namespace check_family_checks

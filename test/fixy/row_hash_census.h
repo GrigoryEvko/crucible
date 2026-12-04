@@ -158,6 +158,7 @@
 #include <foundation/core/ArenaFrame.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/CyclicCursor.h>
+#include <foundation/core/Domain.h>
 #include <foundation/core/Immortal.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/Seat.h>
@@ -1621,6 +1622,16 @@ inline constexpr StatedZero kZeros[] = {
      "the 32 bytes of the key of a keyed hash: a value, which makes no claim that a grade carries"},
     {^^::foundation::core::StorageFloatOf,
      "the bits of a value of a storage format of a float: a number, which makes no claim that a grade carries"},
+    // The domain proofs.
+    {^^::foundation::core::ValueProof,
+     "the result of a proof over each value of a small integer type at compile time: a constant of a check file, "
+     "never a value in a kernel signature"},
+    {^^::foundation::core::PairProof,
+     "the result of a proof over each pair of two 8-bit types at compile time: a constant of a check file, never a "
+     "value in a kernel signature"},
+    {^^::foundation::core::DomainReport,
+     "the text of the report of a domain proof, the message of a static_assert: never a value in a kernel "
+     "signature"},
     {^^::foundation::core::Philox4x32,
      "the counter-based generator: a holder of static functions and constants, never a value in a kernel signature"},
     {^^::foundation::core::SurfaceVerdict,

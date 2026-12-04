@@ -2641,6 +2641,18 @@ foundation_neg_compile_test(neg_core_parse_floating_type
   "no matching function for call to .parse<double>\\(const char \\[2\\]\\)."
   "required for the satisfaction of .Integer<T>. \\[with T = double\\]")
 
+# A proof over a small integer domain names the first input where its
+# predicate is false or gives no constant, and a pair holds at most 16 bits.
+foundation_neg_compile_test(neg_core_domain_value_names_the_failing_value
+  "static assertion failed"
+  "for_each_value: the predicate gives false at the value 4242")
+foundation_neg_compile_test(neg_core_domain_value_names_the_value_of_no_constant
+  "static assertion failed"
+  "for_each_value: the predicate gives no constant at the value 200: an undefined operation")
+foundation_neg_compile_test(neg_core_domain_pair_wider_than_sixteen_bits
+  "no matching function for call to .for_each_pair<uint8_t, uint16_t, each_pair_holds>\\(\\)."
+  "the expression .sizeof \\(T\\) \\+ sizeof \\(U\\) <= 2 \\[with T = unsigned char; U = short unsigned int\\]. evaluated to .false.")
+
 foundation_neg_compile_test(neg_core_fmt_more_placeholders_than_arguments
   "call to consteval function .foundation::core::Fmt<>\\(\"the queue holds \\{\\} items\", __builtin_FILE\\(\\), __builtin_LINE\\(\\), __builtin_FUNCTION\\(\\)\\). is not a constant expression"
   "call to non-.constexpr. function .void foundation::core::detail::fmt_text_has_more_placeholders_than_arguments\\(\\).")

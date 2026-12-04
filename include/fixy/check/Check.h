@@ -23,7 +23,9 @@
 //                                      check of the Tally failed
 //
 // fixy/check/Property.h gives the property tests and the oracle of the
-// family.
+// family.  for_each_value and for_each_pair, the proofs of a property over
+// each input of a small integer domain at compile time, come from
+// foundation/core/Domain.h, and this header names them in fixy::check.
 //
 // Test context
 //   Each operation takes a context that owns the Test capability
@@ -76,6 +78,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Domain.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Report.h>
@@ -92,6 +95,10 @@
 namespace fixy::check {
 
 namespace eff = ::foundation::effects;
+
+// The proofs over a small integer domain (foundation/core/Domain.h).
+using ::foundation::core::for_each_pair;
+using ::foundation::core::for_each_value;
 
 // A context of a test: an execution context that owns the Test capability.
 template <typename Ctx>
