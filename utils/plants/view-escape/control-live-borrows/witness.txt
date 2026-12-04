@@ -163,6 +163,14 @@
 # one place of the walk, so a move of one element gives no event.  The borrow
 # classes are the planted header include/foundation/PlantedRef.h, as in the
 # plant.
+# In the unit pointer_moves a function of the base that takes an object by a raw
+# pointer leaves no object moved from at a use, so no line names the kind
+# moved-use: a callee that only reads, a callee that moves the object and builds
+# it again, the other member after a move of one member through the pointer of
+# its holder, and the address of one element of a C array moved, with a use of
+# the other element.  The functions are the planted header
+# include/foundation/PlantedTake.h, as in the plant, and the C array is a
+# quarantine line.
 
 compile live src/live.cpp
 flag live -freflection
@@ -328,3 +336,8 @@ finding array_moves quarantine c-array-object src/array_moves.cpp:15:11 | list
 compile ref_moves src/ref_moves.cpp
 flag ref_moves -freflection
 exit ref_moves pass
+
+compile pointer_moves src/pointer_moves.cpp
+flag pointer_moves -freflection
+exit pointer_moves pass
+finding pointer_moves quarantine c-array-object src/pointer_moves.cpp:41:11 | list

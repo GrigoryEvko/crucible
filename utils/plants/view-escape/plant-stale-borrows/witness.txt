@@ -239,14 +239,16 @@
 # hidden-move refuses such a body in a function that a different unit can call.
 #
 # In the unit hidden a function of external linkage leaves the whole object of a
-# parameter by a reference that writes it moved from or unbound, and a caller in a
-# different unit reads its call as no move, so its body is the kind hidden-move: a
-# move of the parameter (45), a move on one path (47), a move of the own object by
-# a member with no && qualifier, at the function (53), a constructor (55) and an
-# assignment operator (57) that move from their argument, and a callee that closes
-# a handle (62).  A consuming call of a callee with no body in the unit counts as
-# a move for a use through a second name, the kind moved-use: a reference local
-# (73) and a pointer local (80).  The pointer local is a quarantine line.
+# parameter by a reference or by a pointer moved from or unbound, and a caller in
+# a different unit reads its call as no move, so its body is the kind
+# hidden-move: a move of the parameter (45), a move on one path (47), a move of
+# the own object by a member with no && qualifier, at the function (53), a
+# constructor (55) and an assignment operator (57) that move from their argument,
+# a callee that closes a handle (62), and a move through a pointer parameter
+# (86).  A consuming call of a callee with no body in the unit counts as a move
+# for a use through a second name, the kind moved-use: a reference local (73) and
+# a pointer local (80).  The pointer parameter and the pointer local are
+# quarantine lines.
 #
 # In the unit empties the annotation empties_holder drops the loans of a list
 # only after a call that reads them, and only in a base file: a clear() of a list
@@ -310,6 +312,16 @@
 # planted header include/foundation/PlantedRef.h, because the rule trusts the
 # mark only in a base file, and the headers of the repository are outside the
 # root of the plant.
+#
+# In the unit pointer_moves a function of the base that takes an object by a raw
+# pointer and moves *target leaves the object at the place of its argument moved
+# from, as a call by a reference does, and a use after the call is the kind
+# moved-use: the address of a local (27), a Ref taken before the call (34), a
+# pointer local (41), a move on one path of the callee (47), a move through a
+# second callee (53), and a member through the pointer of its holder (59).  The
+# functions are the planted header include/foundation/PlantedTake.h, because a raw
+# pointer parameter outside the base is a quarantine line.  The pointer local is
+# a quarantine line.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -871,14 +883,17 @@ finding hidden view-escape hidden-move src/hidden.cpp:62:24 | planted::close_out
 finding hidden view-escape moved-use src/hidden.cpp:73:22 | alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
 finding hidden quarantine raw-pointer-object src/hidden.cpp:78:18 | alias
 finding hidden view-escape moved-use src/hidden.cpp:80:12 | alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
-error hidden src/hidden.cpp:45 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::take_out() moves parameter 1
-error hidden src/hidden.cpp:47 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::take_on_one_path() moves parameter 1
-error hidden src/hidden.cpp:53 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::Keeper::hand_over() moves this
-error hidden src/hidden.cpp:55 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::Taker::Taker() moves parameter 1
-error hidden src/hidden.cpp:57 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::Taker::operator=() moves parameter 1
-error hidden src/hidden.cpp:62 | this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a different unit cannot see the move: planted::close_out() unbinds parameter 1
+finding hidden quarantine raw-pointer-object src/hidden.cpp:86:36 | items
+finding hidden view-escape hidden-move src/hidden.cpp:86:36 | planted::take_through_a_pointer() moves parameter 1
+error hidden src/hidden.cpp:45 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::take_out() moves parameter 1
+error hidden src/hidden.cpp:47 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::take_on_one_path() moves parameter 1
+error hidden src/hidden.cpp:53 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::Keeper::hand_over() moves this
+error hidden src/hidden.cpp:55 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::Taker::Taker() moves parameter 1
+error hidden src/hidden.cpp:57 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::Taker::operator=() moves parameter 1
+error hidden src/hidden.cpp:62 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::close_out() unbinds parameter 1
 error hidden src/hidden.cpp:73 | this use reads alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
 error hidden src/hidden.cpp:80 | this use reads alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
+error hidden src/hidden.cpp:86 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::take_through_a_pointer() moves parameter 1
 
 compile empties src/empties.cpp must-consume=on
 flag empties -freflection
@@ -1039,3 +1054,20 @@ finding ref_moves view-escape moved-use src/ref_moves.cpp:48:24 | *token after a
 error ref_moves src/ref_moves.cpp:38 | this use reads token->value after a call of planted::take_token with *token, which can move it
 error ref_moves src/ref_moves.cpp:43 | this use reads token->value after a move of *token
 error ref_moves src/ref_moves.cpp:48 | this use reads *token after a call of planted::take_token with *token, which can move it
+
+compile pointer_moves src/pointer_moves.cpp
+flag pointer_moves -freflection
+exit pointer_moves fail
+finding pointer_moves view-escape moved-use src/pointer_moves.cpp:27:12 | items after a call of foundation::core::take_through with items, which can move it
+finding pointer_moves view-escape moved-use src/pointer_moves.cpp:34:12 | alias after a call of foundation::core::take_through with items, which can move it
+finding pointer_moves quarantine raw-pointer-object src/pointer_moves.cpp:39:18 | pointer
+finding pointer_moves view-escape moved-use src/pointer_moves.cpp:41:12 | pointer after a call of foundation::core::take_through with items, which can move it
+finding pointer_moves view-escape moved-use src/pointer_moves.cpp:47:12 | items after a call of foundation::core::take_on_one_path with items, which can move it
+finding pointer_moves view-escape moved-use src/pointer_moves.cpp:53:12 | items after a call of foundation::core::take_through_a_second with items, which can move it
+finding pointer_moves view-escape moved-use src/pointer_moves.cpp:59:17 | pair.first after a call of foundation::core::take_first_through with pair, which can move it
+error pointer_moves src/pointer_moves.cpp:27 | this use reads items after a call of foundation::core::take_through with items, which can move it
+error pointer_moves src/pointer_moves.cpp:34 | this use reads alias after a call of foundation::core::take_through with items, which can move it
+error pointer_moves src/pointer_moves.cpp:41 | this use reads pointer after a call of foundation::core::take_through with items, which can move it
+error pointer_moves src/pointer_moves.cpp:47 | this use reads items after a call of foundation::core::take_on_one_path with items, which can move it
+error pointer_moves src/pointer_moves.cpp:53 | this use reads items after a call of foundation::core::take_through_a_second with items, which can move it
+error pointer_moves src/pointer_moves.cpp:59 | this use reads pair.first after a call of foundation::core::take_first_through with pair, which can move it

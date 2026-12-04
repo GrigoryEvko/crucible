@@ -1,0 +1,31 @@
+// Functions of the base that take an object by a raw pointer, as a door of the
+// repository can: one reads the object, one moves it and builds it again, one
+// moves a member of it, and one moves *target.  A raw pointer parameter outside
+// the base is a quarantine line, and the headers of the repository are outside
+// the root of the control, so the control holds functions of its own.
+#pragma once
+
+namespace foundation::core {
+
+template <class Target>
+constexpr Target take_through(Target* target) noexcept {
+    return Target{static_cast<Target&&>(*target)};
+}
+
+template <class Target>
+constexpr unsigned long read_through(Target const* target) noexcept {
+    return target->size();
+}
+
+template <class Target>
+constexpr void take_and_build_again(Target* target) noexcept {
+    [[maybe_unused]] Target const kept{static_cast<Target&&>(*target)};
+    *target = Target{};
+}
+
+template <class Holder>
+constexpr void take_first_through(Holder* holder) noexcept {
+    [[maybe_unused]] auto const kept{static_cast<decltype(holder->first)&&>(holder->first)};
+}
+
+}  // namespace foundation::core

@@ -15,8 +15,13 @@
 # read_pair() gives no line.  A known limit of the same kind: two Refs of get(0)
 # of a View are two borrows of one place, the run, and the walk keeps no alias
 # between two loans, so a read through the second after a move through the first
-# gives no line.
+# gives no line.  A known limit of the same kind: a raw pointer plus an offset
+# names an element of a run, and the walk names no object there, so the use of
+# list[1] after take_element(list, 1), a base function that moves first[at],
+# gives no line.  The function is the planted header
+# include/foundation/PlantedTake.h, and the C array is a quarantine line.
 
 compile limits src/limits.cpp
 flag limits -freflection
 exit limits pass
+finding limits quarantine c-array-object src/limits.cpp:163:11 | list

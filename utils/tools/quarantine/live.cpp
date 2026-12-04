@@ -307,9 +307,13 @@
 //     use-after-move.  A move into a parameter by value of a try_ door stays with
 //     this kind, because that rule reads such a door as one that keeps its
 //     argument.  At each exit of a body, the head of the history of the whole object
-//     of a parameter by a reference, of this and of a capture by a reference goes
-//     into the effect (moving), and so does the head of each part of that object,
-//     by the path of its fields from the whole object (moving_parts).
+//     of a parameter by a reference or by a pointer, of this and of a capture by a
+//     reference goes into the effect (moving), and so does the head of each part of
+//     that object, by the path of its fields from the whole object (moving_parts).
+//     A pointer parameter names the object at the place that the argument of the
+//     caller names, as a reference does, so *p is that whole object, and p plus an
+//     offset names an element of a run at it, which is no such object
+//     (pointer_parameter_plus).
 //     A call that takes the object by a reference that writes it, or a call of a
 //     closure that captures it so, builds it again when each exit of the body that
 //     the call reaches follows a store of the whole object (has_built_exit and no
@@ -338,17 +342,19 @@
 //     either.  A use of the whole object after a move of one part of it, local or
 //     through a callee, is no use, because each part stays a valid object (fail
 //     open).  A move of a base moves only that part of the object, the
-//     walk does not track an object behind a raw pointer or behind a borrow of a
-//     run, because a run of the walk is one place, two Refs of one object are two
-//     places, and a move of the object of a member function counts only for
+//     walk does not track an object behind a pointer local, behind a pointer
+//     parameter plus an offset or behind a borrow of a run, because a run of the
+//     walk is one place, two Refs of one object are two places, and a move of the
+//     object of a member function counts only for
 //     the effect, because such a body builds its own object again through its
 //     members (fail open).  A body that
 //     stores the object through a second callee builds nothing, and a move of an
 //     object into itself through two names, as move_into(held, held), leaves it
 //     moved from (fail closed).  The plant plant-stale-borrows and the control
 //     control-live-borrows of utils/plants/view-escape/ pin these forms (the units
-//     moves, member_moves and ref_moves), and the control control-live-limits pins
-//     the two Refs of one object.
+//     moves, member_moves, ref_moves and pointer_moves), and the control
+//     control-live-limits pins the two Refs of one object and the pointer plus an
+//     offset.
 //
 // Unbinds
 //     A consuming member that empties the binding of a handle, as close() && of the
@@ -392,15 +398,17 @@
 //     different unit can lack (external linkage, no inline body, no instance of a
 //     template, no destructor and no closure, and a constructor or an assignment
 //     operator too) gives the kind hidden-move when its body can leave the whole
-//     object of a parameter by a reference to an object that is not const moved
-//     from or unbound, or its own object through a member with no && qualifier
+//     object of a parameter by a reference or by a pointer to an object that is
+//     not const moved from or unbound, or its own object through a member with no
+//     && qualifier
 //     (moves_whole and unbinds_whole of the effect).  The finding of this has the
 //     place of the function.  The fix states the move in the signature: a
 //     parameter by an rvalue reference or by value, or a member with the &&
 //     qualifier.  Then C++ carries the fact: the rule use-after-move reads the
 //     name, and this kind reads each consuming call.  A move of one part of the
-//     object, a store of the whole object again on each path, and a parameter by a
-//     pointer give no finding.  So a consuming call of a callee with no body in the
+//     object, a store of the whole object again on each path, and a move through a
+//     pointer parameter plus an offset give no finding.  So a consuming call of a
+//     callee with no body in the
 //     unit, or of a function pointer, by an rvalue reference and of a callee that is
 //     no try_ door, counts as a move for each use through a second name (fail
 //     closed, is_unseen_consuming), and its finding names the call with no body.  A
@@ -1580,8 +1588,41 @@ private:
         }
     }
 
+    // The pointer parameter of the pointer value NODE when NODE adds an offset to
+    // it, as p + at and the address of p[at] do, or null.  The object parameter
+    // is no such parameter.
+    tree pointer_parameter_plus(tree node) const {
+        for (int depth = 0; node != NULL_TREE && depth < kTypeDepth; ++depth) {
+            node = tree_strip_any_location_wrapper(node);
+            switch (TREE_CODE(node)) {
+                case NOP_EXPR:
+                case CONVERT_EXPR:
+                case NON_LVALUE_EXPR:
+                    node = TREE_OPERAND(node, 0);
+                    continue;
+                case POINTER_PLUS_EXPR: {
+                    tree const base = strip_value(TREE_OPERAND(node, 0));
+                    bool const is_pointer_parameter = base != NULL_TREE && TREE_CODE(base) == PARM_DECL
+                                                   && TREE_CODE(TREE_TYPE(base)) == POINTER_TYPE
+                                                   && !is_object_parameter(base);
+                    return is_pointer_parameter ? base : NULL_TREE;
+                }
+                default:
+                    return NULL_TREE;
+            }
+        }
+        return NULL_TREE;
+    }
+
     // The place that the pointer or the reference value NODE names, or kNoPlace.
+    // A pointer parameter plus an offset names an element of the run at its
+    // pointee, and not that pointee, so a move through it is no move of the object
+    // of the caller (the pointer parameters).
     int place_of_pointee(tree node) {
+        tree const offset_parameter = pointer_parameter_plus(node);
+        if (offset_parameter != NULL_TREE) {
+            return places_.element(places_.dereference(places_.root(offset_parameter)));
+        }
         node = strip_value(node);
         if (node == NULL_TREE) {
             return kNoPlace;
@@ -3224,9 +3265,12 @@ private:
 
     // True when the walk can name the object at PLACE as one object: each
     // dereference on its path goes through a reference, through the object
-    // parameter, or through a borrow class that names one object (names_one_object).
-    // A raw pointer can name an element of a run, and so can a View, and a run of
-    // the walk is one place.
+    // parameter, through a pointer parameter itself, or through a borrow class
+    // that names one object (names_one_object).  A pointer parameter names the
+    // object at the place that the argument of the caller names, as a reference
+    // does (the pointer parameters).  A pointer local and pointer arithmetic can
+    // name an element of a run, and so can a View, and a run of the walk is one
+    // place.
     bool is_named_object(int place) const {
         for (; place != kNoPlace && places_.depth(place) > 0; place = places_.parent(place)) {
             if (places_.kind(place) != StepKind::dereference) {
@@ -3234,7 +3278,10 @@ private:
             }
             int const pointer = places_.parent(place);
             tree const type = places_.type(pointer);
-            bool const is_object = places_.depth(pointer) == 0 && is_object_parameter(places_.root_decl(pointer));
+            tree const root = places_.depth(pointer) == 0 ? places_.root_decl(pointer) : NULL_TREE;
+            bool const is_object = root != NULL_TREE
+                                && (is_object_parameter(root)
+                                    || (TREE_CODE(root) == PARM_DECL && TREE_CODE(TREE_TYPE(root)) == POINTER_TYPE));
             bool const is_one_object =
                 type != NULL_TREE && (TREE_CODE(type) == REFERENCE_TYPE || names_one_object(type));
             if (!is_object && !is_one_object) {
@@ -6546,8 +6593,8 @@ std::string spelled_function_name(tree function) {
 }
 
 // The hidden moves: each function that a caller in a different unit can lack, and
-// whose body can leave the whole object of a parameter by a reference to an
-// object that is not const, or its own object through a member with no &&
+// whose body can leave the whole object of a parameter by a reference or by a
+// pointer to an object that is not const, or its own object through a member with no &&
 // qualifier, moved from or unbound, gives the kind hidden-move.  Such a caller
 // reads the call as no move, so the signature must state the move: a parameter
 // by an rvalue reference or by value, or a member with the && qualifier.  The
@@ -6564,7 +6611,8 @@ void check_hidden_moves() {
             tree const type = TREE_TYPE(parameter);
             bool const is_object = has_object && index == 0;
             bool const is_lvalue_reference =
-                TREE_CODE(type) == REFERENCE_TYPE && !TYPE_REF_IS_RVALUE(type) && !is_const_target(type);
+                ((TREE_CODE(type) == REFERENCE_TYPE && !TYPE_REF_IS_RVALUE(type)) || TREE_CODE(type) == POINTER_TYPE)
+                && !is_const_target(type);
             bool const is_moving_object =
                 is_object && !is_special && !FUNCTION_RVALUE_QUALIFIED(TREE_TYPE(function)) && !is_const_target(type);
             if (!(is_object ? is_moving_object : is_lvalue_reference)) {
@@ -6737,8 +6785,8 @@ void report_moved_use(const Finding& finding) {
 
 void report_hidden_move(const Finding& finding) {
     error_at(finding.spelling,
-             "this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller "
-             "in a different unit cannot see the move: %s",
+             "this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, "
+             "and a caller in a different unit cannot see the move: %s",
              finding.entity.c_str());
     inform(finding.spelling, "such a caller reads the call as no move, so its use after the call reads a moved-from "
                              "object or an empty binding");

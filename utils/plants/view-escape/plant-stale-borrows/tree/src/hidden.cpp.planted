@@ -1,10 +1,10 @@
 // A caller in a different unit sees only the declaration of a function of
 // external linkage, and it reads a call of it as no move.  So a body that can
-// leave the whole object of a parameter by a reference that writes it moved from
-// or unbound, or its own object through a member with no && qualifier, is a
-// finding of the kind hidden-move: a move of the parameter, a move on one path, a
-// move of the own object, a constructor and an assignment operator that move
-// from their argument, and a callee that closes a handle.
+// leave the whole object of a parameter by a reference or by a pointer moved
+// from or unbound, or its own object through a member with no && qualifier, is
+// a finding of the kind hidden-move: a move of the parameter, a move on one
+// path, a move of the own object, a constructor and an assignment operator that
+// move from their argument, a callee that closes a handle, and a move of *items.
 #include <foundation/Linear.h>
 #include <foundation/PlantedBinding.h>
 #include <foundation/core/Array.h>
@@ -79,5 +79,10 @@ unsigned long through_a_pointer_local() noexcept {
     sink_elsewhere(std::move(items));
     return alias->size();
 }
+
+// A move through a pointer parameter leaves the object of the caller moved from,
+// as a move of a parameter by a reference does.  The raw pointer parameter is a
+// quarantine line.
+void take_through_a_pointer(Items* items) noexcept { [[maybe_unused]] Items const kept{std::move(*items)}; }
 
 }  // namespace planted

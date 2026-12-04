@@ -405,9 +405,9 @@ CRUCIBLE_KIND(number_borrow, "number-borrow", view_escape, each_mode, place, dir
 // moves, the unbinds and the hidden moves).
 CRUCIBLE_KIND(moved_use, "moved-use", view_escape, each_mode, place, directory, no_owner)
 // A body that a caller in a different unit can lack moves or unbinds the whole
-// object of a parameter by a reference to an object that is not const, or of
-// its own object through a member with no && qualifier.  The caller then reads
-// the call as no move (live.cpp, the hidden moves).
+// object of a parameter by a reference or by a pointer to an object that is not
+// const, or of its own object through a member with no && qualifier.  The caller
+// then reads the call as no move (live.cpp, the hidden moves).
 CRUCIBLE_KIND(hidden_move, "hidden-move", view_escape, each_mode, place, directory, no_owner)
 // The rule witness-roster: a class of a base file with a door shape and no
 // witness row of the rule table.

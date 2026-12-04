@@ -1,0 +1,31 @@
+// Functions of the base that take an object by a raw pointer and move it, as a
+// door of the repository can.  A raw pointer parameter outside the base is a
+// quarantine line, and the headers of the repository are outside the root of the
+// plant, so the plant holds functions of its own.
+#pragma once
+
+namespace foundation::core {
+
+template <class Target>
+constexpr Target take_through(Target* target) noexcept {
+    return Target{static_cast<Target&&>(*target)};
+}
+
+template <class Target>
+constexpr void take_on_one_path(Target* target, int flag) noexcept {
+    if (flag > 0) {
+        [[maybe_unused]] Target const kept{static_cast<Target&&>(*target)};
+    }
+}
+
+template <class Target>
+constexpr void take_through_a_second(Target* target) noexcept {
+    [[maybe_unused]] Target const kept = take_through(target);
+}
+
+template <class Holder>
+constexpr void take_first_through(Holder* holder) noexcept {
+    [[maybe_unused]] auto const kept{static_cast<decltype(holder->first)&&>(holder->first)};
+}
+
+}  // namespace foundation::core

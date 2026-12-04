@@ -48,16 +48,17 @@ void two_indices(Handle (&row)[2], int first, int second) noexcept { row[first] 
 // A move from the object of a pointer that the function does not know can
 // name the target or a different object, so it is no self-move.  The old
 // value of the lent target goes to a consumer first, so the assignment drops
-// nothing.
-void through_an_unknown_pointer(Handle& target, Handle* source) noexcept {
+// nothing.  The body is inline, so each caller has its move of *source.
+inline void through_an_unknown_pointer(Handle& target, Handle* source) noexcept {
     take(static_cast<Handle&&>(target));
     target = static_cast<Handle&&>(*source);
 }
 
 // A reference that a dereference or an index initializes names the object of
 // that time.  The pointer and the index change before the move, so the target
-// and the reference can name two objects.
-void a_reference_before_the_pointer_moves(Handle* first, Handle* second) noexcept {
+// and the reference can name two objects.  The body with the pointers is
+// inline, so each caller has its move of *first.
+inline void a_reference_before_the_pointer_moves(Handle* first, Handle* second) noexcept {
     Handle& kept = *first;
     first = second;
     *first = static_cast<Handle&&>(kept);

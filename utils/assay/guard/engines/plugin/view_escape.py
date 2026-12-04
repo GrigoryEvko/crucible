@@ -29,8 +29,8 @@ Rule
     an event that can move it or unbind it, on a route that the rule
     use-after-move does not see (live.cpp, the moves and the unbinds).  The
     kind hidden-move is a body that moves or unbinds the whole object of a
-    parameter by a reference that writes it, which a caller in a different
-    unit cannot see (live.cpp, the hidden moves).  The rule reads those
+    parameter by a reference or a pointer that writes it, which a caller in a
+    different unit cannot see (live.cpp, the hidden moves).  The rule reads those
     finding lines in the sections of the objects of the target all of one build
     (assay.guard.engines.plugin.runner, the sections).  The same line from two
     objects counts one time.
@@ -91,9 +91,9 @@ MESSAGES = {
         "before the use"
     ),
     "hidden-move": (
-        "a body moves or unbinds the whole object of a parameter by a reference that writes it ({entity}), and a "
-        "caller in a different unit cannot see the move.  Take the object by an rvalue reference or by value, or "
-        "give the member the qualifier &&, so the signature states the move"
+        "a body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it "
+        "({entity}), and a caller in a different unit cannot see the move.  Take the object by an rvalue reference "
+        "or by value, or give the member the qualifier &&, so the signature states the move"
     ),
 }
 

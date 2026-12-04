@@ -1,0 +1,62 @@
+// A function of the base that takes an object by a raw pointer and moves *target
+// leaves the object at the place of its argument moved from, as a call by a
+// reference does.  A use of the object after the call, on a route that the rule
+// use-after-move does not see, is the kind moved-use: the address of a local, a
+// Ref taken before the call, a pointer local, a move on one path of the callee,
+// a move through a second callee, and a member through the pointer of its
+// holder.  The functions are the planted header include/foundation/PlantedTake.h.
+// The pointer local is a quarantine line.
+#include <foundation/PlantedTake.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+struct Pair {
+    Items first;
+    Items second;
+};
+
+unsigned long address_of_a_local() noexcept {
+    Items items{};
+    [[maybe_unused]] Items const taken = fc::take_through(&items);
+    return items.size();
+}
+
+unsigned long ref_taken_before() noexcept {
+    Items items{};
+    auto const alias = fc::to(items);
+    [[maybe_unused]] Items const taken = fc::take_through(&items);
+    return alias->size();
+}
+
+unsigned long pointer_local() noexcept {
+    Items items{};
+    Items* const pointer = &items;
+    [[maybe_unused]] Items const taken = fc::take_through(pointer);
+    return pointer->size();
+}
+
+unsigned long on_one_path(int flag) noexcept {
+    Items items{};
+    fc::take_on_one_path(&items, flag);
+    return items.size();
+}
+
+unsigned long through_a_second_callee() noexcept {
+    Items items{};
+    fc::take_through_a_second(&items);
+    return items.size();
+}
+
+unsigned long member_through_its_holder() noexcept {
+    Pair pair{};
+    fc::take_first_through(&pair);
+    return pair.first.size();
+}
+
+}  // namespace planted

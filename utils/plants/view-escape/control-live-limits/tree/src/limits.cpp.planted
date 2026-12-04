@@ -10,8 +10,10 @@
 // each member stays a valid object.  Two Refs of one element of a run are two
 // borrows of one place, and the walk keeps no alias between two loans, so a read
 // through the second after a move through the first is no use of the kind
-// moved-use either.
+// moved-use either.  A raw pointer plus an offset names an element of a run, so
+// a move through it in a callee is no event.  The C array is a quarantine line.
 #include <foundation/Platform.h>
+#include <foundation/PlantedTake.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Quantity.h>
@@ -152,6 +154,15 @@ int two_refs_of_one_element() noexcept {
     auto const again = view.get(0).expect("the run holds two tokens");
     [[maybe_unused]] Token const taken = take_token(*first);
     return again->value;
+}
+
+// A known limit: a raw pointer plus an offset names an element of a run, and the
+// walk names no object there, so the move of first[at] in take_element() gives
+// no event, and the use of list[1] after take_element(list, 1) gives no line.
+unsigned long element_at_an_offset() noexcept {
+    Items list[2]{};
+    fc::take_element(list, 1);
+    return list[1].size();
 }
 
 }  // namespace planted

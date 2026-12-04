@@ -334,8 +334,8 @@ def mode_cases(expect: testing.Expect) -> None:
             (
                 "unit.cpp:22",
                 (
-                    "this body moves or unbinds the whole object of a parameter by a reference that writes it, and a "
-                    "caller in a different unit cannot see the move: planted::take: token"
+                    "this body moves or unbinds the whole object of a parameter by a reference or a pointer that "
+                    "writes it, and a caller in a different unit cannot see the move: planted::take: token"
                 ),
             ),
             (

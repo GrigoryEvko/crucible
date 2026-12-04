@@ -1,0 +1,46 @@
+// A function of the base that takes an object by a raw pointer leaves no object
+// moved from at a use here, so no line names the kind moved-use: a callee that
+// only reads, a callee that moves the object and builds it again, the other
+// member after a move of one member through the pointer of its holder, and the
+// address of one element of a C array moved, with a use of the other element.
+// The functions are the planted header include/foundation/PlantedTake.h.  The C
+// array is a quarantine line.
+#include <foundation/PlantedTake.h>
+#include <foundation/core/Array.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+struct Pair {
+    Items first;
+    Items second;
+};
+
+unsigned long callee_reads() noexcept {
+    Items items{};
+    unsigned long const size = fc::read_through(&items);
+    return size + items.size();
+}
+
+unsigned long callee_builds_again() noexcept {
+    Items items{};
+    fc::take_and_build_again(&items);
+    return items.size();
+}
+
+unsigned long other_member() noexcept {
+    Pair pair{};
+    fc::take_first_through(&pair);
+    return pair.second.size();
+}
+
+unsigned long other_element() noexcept {
+    Items list[2]{};
+    [[maybe_unused]] Items const taken = fc::take_through(&list[0]);
+    return list[1].size();
+}
+
+}  // namespace planted

@@ -1,0 +1,15 @@
+// A function of the base that takes the first element of a run by a raw pointer
+// and moves the element at an offset from it, as a door of the repository can.
+// A raw pointer parameter outside the base is a quarantine line, and the headers
+// of the repository are outside the root of the control, so the control holds a
+// function of its own.
+#pragma once
+
+namespace foundation::core {
+
+template <class Target>
+constexpr void take_element(Target* first, int at) noexcept {
+    [[maybe_unused]] Target const kept{static_cast<Target&&>(first[at])};
+}
+
+}  // namespace foundation::core
