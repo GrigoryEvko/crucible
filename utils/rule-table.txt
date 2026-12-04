@@ -1366,7 +1366,7 @@ witness <fixy/os/ThreadName.h> private | fixy::ThreadNamed<"forged"> | fixy::Thr
 # An owned thread claims that the thread door started its thread, and that
 # its frame is the frame that the thread reads.  Its value constructor is
 # private, and the door of mint_owned_thread is the sole friend.
-witness <fixy/os/OwnedThread.h> private | fixy::thread::OwnedThread | fixy::thread::OwnedThread{forge::rvalue<std::uint64_t>(), forge::rvalue<void*>(), forge::rvalue<void (*)(void*) noexcept>()}
+witness <fixy/os/OwnedThread.h> private | fixy::thread::OwnedThread | fixy::thread::OwnedThread{forge::rvalue<std::uint64_t>(), forge::rvalue<fixy::thread::detail::thread_task*>(), forge::rvalue<void (*)(fixy::thread::detail::thread_task&) noexcept>()}
 # A library claims that dlopen gave its handle, and its end closes the
 # library.  Its value constructor is private, and the door of with_library is
 # the sole friend.
