@@ -392,7 +392,9 @@ public:
     }
 };
 
-template <::foundation::effects::IsExecCtx Ctx, std::size_t MaxPeers>
+// The caller names MaxPeers, and the mint deduces Ctx from its argument, so
+// the clause reads the context that the caller holds.
+template <std::size_t MaxPeers, ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsSyntheticProbeMint<Ctx>
 [[nodiscard]] constexpr SyntheticProbeRunner<MaxPeers> mint_synthetic_probes(Ctx const&,
                                                                              ProbeConfig config = {}) noexcept {

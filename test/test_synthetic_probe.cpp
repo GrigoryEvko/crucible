@@ -40,8 +40,7 @@ static void test_name_accessors() {
 static void test_register_and_record_success() {
     observe::ProbeConfig config{};
     config.metric_id_base = 700;
-    auto runner = observe::mint_synthetic_probes<eff::ColdInitCtx, 4>(
-        eff::ColdInitCtx{::foundation::effects::testing::init()}, config);
+    auto runner = observe::mint_synthetic_probes<4>(eff::ColdInitCtx{::foundation::effects::testing::init()}, config);
 
     ::fixy::Bits<observe::TransportProbeKind> kinds{
         observe::TransportProbeKind::FederationMtls,
@@ -83,8 +82,7 @@ static void test_register_and_record_success() {
 }
 
 static void test_failure_accounting() {
-    auto runner =
-        observe::mint_synthetic_probes<eff::ColdInitCtx, 2>(eff::ColdInitCtx{::foundation::effects::testing::init()});
+    auto runner = observe::mint_synthetic_probes<2>(eff::ColdInitCtx{::foundation::effects::testing::init()});
     auto const p = peer(2);
     ::fixy::Bits<observe::TransportProbeKind> kinds{observe::TransportProbeKind::RdmaRead};
     CRUCIBLE_TEST_ASSERT(kTest, runner.register_peer(p, kinds));
@@ -113,8 +111,7 @@ static void test_failure_accounting() {
 }
 
 static void test_rejects_unregistered_or_disabled() {
-    auto runner =
-        observe::mint_synthetic_probes<eff::ColdInitCtx, 1>(eff::ColdInitCtx{::foundation::effects::testing::init()});
+    auto runner = observe::mint_synthetic_probes<1>(eff::ColdInitCtx{::foundation::effects::testing::init()});
     auto const p = peer(3);
     auto const missing = peer(4);
     ::fixy::Bits<observe::TransportProbeKind> kinds{observe::TransportProbeKind::TcpCubic};
@@ -137,8 +134,7 @@ static void test_rejects_unregistered_or_disabled() {
 // leaves the dispatch count untouched, dispatching alone opens a non-zero gap,
 // and a dispatch paired with an outcome closes it again.
 static void test_schedule_record_separation() {
-    auto runner =
-        observe::mint_synthetic_probes<eff::ColdInitCtx, 4>(eff::ColdInitCtx{::foundation::effects::testing::init()});
+    auto runner = observe::mint_synthetic_probes<4>(eff::ColdInitCtx{::foundation::effects::testing::init()});
     auto const p = peer(5);
     ::fixy::Bits<observe::TransportProbeKind> kinds{observe::TransportProbeKind::FederationMtls};
     CRUCIBLE_TEST_ASSERT(kTest, runner.register_peer(p, kinds));
@@ -169,8 +165,7 @@ static void test_schedule_record_separation() {
     CRUCIBLE_TEST_ASSERT(kTest, inflight_b == 1);
 
     // Every dispatch resolved by exactly one outcome, so the gap closes.
-    auto runner2 =
-        observe::mint_synthetic_probes<eff::ColdInitCtx, 4>(eff::ColdInitCtx{::foundation::effects::testing::init()});
+    auto runner2 = observe::mint_synthetic_probes<4>(eff::ColdInitCtx{::foundation::effects::testing::init()});
     auto const q = peer(6);
     CRUCIBLE_TEST_ASSERT(kTest, runner2.register_peer(q, kinds));
     for (std::uint64_t i = 0; i < 5; ++i) {
