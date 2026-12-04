@@ -3166,6 +3166,7 @@ crucible_neg_compile_test(neg_sriov_vf_handle_forged
 
 # cntp/Pacing.h fq/qdisc verification + SO_MAX_PACING_RATE.
 #   * neg_pacing_bbr_pfifo_config: BBR pacing config admits only fq/fq_codel.
+#   * neg_pacing_bbr_noqueue_config: an interface with no queue cannot pace.
 #   * neg_pacing_raw_rate: socket pacing requires admitted positive rate.
 #   * neg_pacing_raw_config_ensure: fq verification requires tagged qdisc config.
 #   * neg_pacing_foreign_tag: a config under the public source tag is no
@@ -3181,6 +3182,9 @@ crucible_neg_compile_test(neg_pacing_key_outside_mint
 crucible_neg_compile_test(neg_pacing_bbr_pfifo_config
   "no matching function for call to .mint_bbr_qdisc_config<crucible::cntp::Qdisc::Pfifo>\\(crucible::cntp::NicInterfaceName&\\)."
   "required for the satisfaction of .BbrCompatibleQdisc<Required>. .with Required = crucible::cntp::Qdisc::Pfifo.")
+crucible_neg_compile_test(neg_pacing_bbr_noqueue_config
+  "no matching function for call to .mint_bbr_qdisc_config<crucible::cntp::Qdisc::Noqueue>\\(crucible::cntp::NicInterfaceName&\\)."
+  "required for the satisfaction of .BbrCompatibleQdisc<Required>. .with Required = crucible::cntp::Qdisc::Noqueue.")
 crucible_neg_compile_test(neg_pacing_raw_rate
   "no matching function for call to .set_socket_pacing_rate\\(fixy::TestRunnerCtx&, crucible::cntp::SocketFd&, long long unsigned int\\)."
   "cannot convert .1000000. \\(type .long long unsigned int.\\) to type .crucible::cntp::PositivePacingRate.")
