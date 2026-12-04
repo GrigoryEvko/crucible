@@ -1,0 +1,53 @@
+// A call consumes a linear handle by an rvalue reference and gives a successor
+// that holds the pointer of the handle.  The consumed handle ends in the call,
+// so the successor borrows no object at its place, and a door that takes the
+// successor beside the whole object that held the handle gives one object no
+// second name.
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+
+#include <utility>
+
+namespace planted {
+
+struct Ring {
+    int first = 0;
+    int second = 0;
+};
+
+struct Endpoint {
+    Ring* ring = nullptr;
+};
+
+template <int Step>
+struct [[= ::foundation::linear::linear{}]] Handle {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal{};
+    Endpoint resource{};
+    constexpr Handle() noexcept = default;
+    constexpr Handle(Handle&& other) noexcept : resource{other.resource} { other.resource = Endpoint{}; }
+    constexpr Handle& operator=(Handle&&) noexcept = default;
+    Handle(const Handle&) = delete;
+};
+
+template <typename Next>
+struct Sent {
+    Next next;
+    int kept = 0;
+};
+
+template <typename Inner>
+struct Watched {
+    Inner inner;
+    int count = 0;
+};
+
+Sent<Handle<1>> send(Handle<0>&& handle) noexcept;
+Watched<Handle<1>> wrap(Watched<Handle<0>> const& from, Handle<1> next) noexcept;
+Watched<Handle<1>> step(Watched<Handle<0>>&& watched) noexcept;
+
+Watched<Handle<1>> step(Watched<Handle<0>>&& watched) noexcept {
+    auto sent = send(std::move(watched.inner));
+    return wrap(watched, std::move(sent.next));
+}
+
+}  // namespace planted

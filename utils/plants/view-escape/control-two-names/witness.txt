@@ -6,8 +6,17 @@
 # two loans are no second name.  A door of a part names its part, so two parts of a
 # Record, a std::pair and a std::array are two objects.  A closure that captures a
 # different object is no second name, and an assignment of a unique view takes the
-# loan that a move of its own target gives.
+# loan that a move of its own target gives.  In the unit consumed a call consumes a
+# linear handle by an rvalue reference and gives a successor that holds the pointer
+# of the handle.  The consumed handle ends in the call, so the successor borrows no
+# object at its place, and a door that takes the successor beside the whole object
+# that held the handle gives it no second name (50).
 
 compile names src/names.cpp must-consume=on
 flag names -freflection
 exit names pass
+
+compile consumed src/consumed.cpp must-consume=on
+flag consumed -freflection
+exit consumed pass
+finding consumed quarantine raw-pointer-object src/consumed.cpp:19:11 | ring
