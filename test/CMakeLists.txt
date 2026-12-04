@@ -6014,6 +6014,13 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
     COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.${_assay_test})
   set_tests_properties(${_assay_test_name} PROPERTIES LABELS "ci_guard;meta")
 endforeach()
+# The test of the reader of utils/tools/quarantine/kinds.def
+# (utils/assay/core/kinds.py) compares its rows with the kinds.txt that the
+# plugin of this build writes, so the two readings of the file cannot differ.
+crucible_script_test(NAME assay_core_test_kinds
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.core.test_kinds)
+set_tests_properties(assay_core_test_kinds PROPERTIES LABELS "ci_guard;meta"
+  ENVIRONMENT "ASSAY_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
 # The test of the tracer traces planted tests, so the launcher does not trace it.
 crucible_script_test(NAME assay_loop_test_tracer TRACE never
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.loop.test_tracer)

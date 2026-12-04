@@ -28,8 +28,8 @@ files under the directory OUT:
                   file, and the enforce mode of its include kinds.  The stamp
                   of a file of the mode error then gives the word RULE:KIND of
                   each count row above zero of its directory in the ledger of
-                  each rule of COUNTED_LINE_RULES, sorted (the counted lines
-                  of utils/tools/quarantine/plugin.cpp), and then the word of
+                  each counted rule, sorted (the counted lines of
+                  utils/tools/quarantine/plugin.cpp), and then the word of
                   each count row above zero of the file itself, which a kind
                   that the ledger keys on its file writes, such as
                   ungated-body (is_file_keyed_kind of plugin.h).  The plugin
@@ -40,10 +40,13 @@ files under the directory OUT:
                   that file.  For a file with no mode stamp, such as
                   a file that the tree got after the last configure, the plugin
                   names enforce.txt.
-    counted.txt   The path of the ledger of each rule of COUNTED_LINE_RULES
-                  that the tree holds, one for each line.  Quarantine.cmake
-                  makes the configure depend on each one, so a change of a
-                  ledger writes the stamps again.
+    counted.txt   The path of the ledger of each counted rule that the tree
+                  holds, one for each line.  Quarantine.cmake makes the
+                  configure depend on each one, so a change of a ledger
+                  writes the stamps again.
+
+A counted rule is a rule row of utils/tools/quarantine/kinds.def with the
+lines counted, which assay.core.kinds reads, as plugin.h does.
 
 The command writes a file only when its content changes, so a configure run
 with no change of a fact or a mode makes no unit dirty.  It removes the mode
@@ -61,32 +64,16 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import sys
 import tempfile
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import rows as rows_grammar
 from assay.core import ruletable as layer_rules
 
-# The rules whose lines are counted lines (the counted lines of utils/tools/quarantine/plugin.cpp): the rules of the
-# family linear and the rule narrowing-cast.  The rule rows of utils/tools/quarantine/kinds.def with the lines counted
-# name the same rules, and the self-test compares the two lists.
-COUNTED_LINE_RULES = (
-    "must-consume",
-    "linear-containment",
-    "linear-capture",
-    "drop-door",
-    "linear-forge",
-    "brand-escape",
-    "brand-reentry",
-    "narrowing-cast",
-)
 COUNTED_FILE = "counted.txt"
 LEDGERS = Path("utils") / "ledgers"
-KINDS_TABLE = Path(__file__).resolve().parents[2] / "tools" / "quarantine" / "kinds.def"
-# A rule row of kinds.def with the lines counted, and its text.
-COUNTED_RULE_ROW = re.compile(r'^CRUCIBLE_RULE\(\w+, "([a-z-]+)", \w+, counted\)$', re.MULTILINE)
 
 # The suffixes of a file that a C++ unit can read.  A finding in a file with a
 # different suffix gets enforce.txt as its dependency.
@@ -172,17 +159,18 @@ def directory_of(relative: str) -> str:
 def counted_rows(root: Path) -> tuple[dict[str, tuple[str, ...]], list[str]]:
     """Return the words RULE:KIND of the count rows above zero of each directory, and the path of each ledger.
 
-    The ledgers are those of COUNTED_LINE_RULES under ROOT.  A count row is
-    `PATH | KIND | COUNT | ENTITY | REASON`, with one word before its cells, so
-    the rows `format`, `rule` and `reason` are no count rows.  Complexity:
-    linear in the rows of the ledgers.
+    The ledgers are those of the counted rules under ROOT, in the order of
+    their rule rows.  A count row is `PATH | KIND | COUNT | ENTITY | REASON`,
+    with one word before its cells, so the rows `format`, `rule` and `reason`
+    are no count rows.  Complexity: linear in the rows of the ledgers.
 
     Raises:
         rows_grammar.RowsError: When a ledger does not obey the rows grammar, or a count is no number
+        plugin_kinds.KindsError: When kinds.def does not obey its grammar
     """
     kinds: dict[str, set[str]] = {}
     ledgers: list[str] = []
-    for rule in COUNTED_LINE_RULES:
+    for rule in plugin_kinds.tree_table().counted_line_rules():
         path = root / LEDGERS / f"{rule}.txt"
         if not path.is_file():
             continue
@@ -284,7 +272,8 @@ def write_stamps(root: Path, rules: Path, out: Path, build: Path | None) -> tupl
 
     Raises:
         layer_rules.TableError: When the table does not obey its format
-        rows_grammar.RowsError: When a ledger of COUNTED_LINE_RULES does not obey its format
+        rows_grammar.RowsError: When a ledger of a counted rule does not obey its format
+        plugin_kinds.KindsError: When kinds.def does not obey its grammar
     """
     table = layer_rules.load(rules)
     counted, ledgers = counted_rows(root)
@@ -296,11 +285,6 @@ def write_stamps(root: Path, rules: Path, out: Path, build: Path | None) -> tupl
     for relative, mode in modes.items():
         written += int(write_if_changed(modes_root / relative, f"{mode}\n"))
     return written, remove_stale(modes_root, modes)
-
-
-def plugin_counted_rules() -> tuple[str, ...]:
-    """Return the text of each rule row of kinds.def with the lines counted, in the order of the rows."""
-    return tuple(COUNTED_RULE_ROW.findall(KINDS_TABLE.read_text(encoding="utf-8")))
 
 
 def self_test() -> int:
@@ -385,20 +369,23 @@ def self_test() -> int:
         expect("a language row is a fact",
                "language low include/low/Low.h\n" in (out / "facts.txt").read_text(encoding="utf-8"))
 
-        expect("the rules of counted lines are the rule rows of kinds.def with the lines counted",
-               plugin_counted_rules() == COUNTED_LINE_RULES)
         ledger = root / LEDGERS / "must-consume.txt"
         ledger.parent.mkdir(parents=True, exist_ok=True)
         ledger.write_text("format 1\nrule must-consume\nreason app/ | planted\napp/ | unconsumed | 2 | - | -\n"
                           "app/ | double-consume | 0 | - | -\ninclude/low/ | unconsumed | 1 | - | -\n",
                           encoding="utf-8")
+        uncounted = root / LEDGERS / "owners.txt"
+        uncounted.write_text("format 1\nrule owners\nreason app/ | planted\napp/ | door-use | 2 | - | -\n",
+                             encoding="utf-8")
         app_error = reordered.replace("enforce app/ report", "enforce app/ error")
         run(app_error)
         counted = stamps()
         expect("a file of the mode error gets each counted kind above zero of its directory, and a report file none",
                counted["app/main.cpp"][0] == "error error must-consume:unconsumed\n"
-               and counted["include/low/Low.h"][0] == "report report\n"
-               and (out / COUNTED_FILE).read_text(encoding="utf-8") == f"{ledger.as_posix()}\n")
+               and counted["include/low/Low.h"][0] == "report report\n")
+        expect("counted.txt names the ledger of a counted rule of kinds.def, and not the ledger of a rule with no "
+               "counted lines", (out / COUNTED_FILE).read_text(encoding="utf-8") == f"{ledger.as_posix()}\n")
+        uncounted.unlink()
         ledger.write_text("format 1\nrule must-consume\nreason app/ | planted\napp/ | unconsumed | 0 | - | -\n"
                           "include/low/ | unconsumed | 2 | - | -\n", encoding="utf-8")
         run(app_error)
@@ -455,7 +442,7 @@ def main(argv: list[str]) -> int:
     build = args.build.resolve() if args.build is not None else None
     try:
         write_stamps(args.root.resolve(), args.rules, args.out, build)
-    except (layer_rules.TableError, rows_grammar.RowsError) as failure:
+    except (layer_rules.TableError, rows_grammar.RowsError, plugin_kinds.KindsError) as failure:
         print(f"quarantine_stamps: {failure}", file=sys.stderr)
         return 1
     except OSError as failure:

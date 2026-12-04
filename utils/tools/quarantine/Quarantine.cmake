@@ -318,7 +318,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   ${CRUCIBLE_QUARANTINE_SOURCES} "${CRUCIBLE_RULE_TABLE}"
   "${CRUCIBLE_LOOP}" "${_crucible_quarantine_utils}/assay/loop/stamps.py"
   "${_crucible_quarantine_utils}/assay/core/ruletable.py" "${_crucible_quarantine_utils}/assay/core/rows.py"
-  "${_crucible_quarantine_utils}/assay/core/paths.py")
+  "${_crucible_quarantine_utils}/assay/core/paths.py" "${_crucible_quarantine_utils}/assay/core/kinds.py")
 # The ledgers of the rules with counted lines, which counted.txt names (the
 # counted lines of plugin.cpp).  A change of one writes the mode stamps again.
 file(STRINGS "${_crucible_quarantine_out}/counted.txt" _crucible_quarantine_counted_ledgers)

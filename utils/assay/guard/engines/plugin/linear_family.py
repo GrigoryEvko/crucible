@@ -18,7 +18,9 @@ Ledger
     fall.  `guard list --build-dir DIR --path DIRECTORY/` prints the lines of a
     directory.  A kind of FILE_KEYED_KINDS counts the lines of each file in
     place of each directory, such as ungated-body, which counts the doors of
-    each header (is_file_keyed_kind of utils/tools/quarantine/plugin.h).
+    each header.  These are the kinds with the ledger file of
+    utils/tools/quarantine/kinds.def (assay.core.kinds), as the plugin reads
+    them (is_file_keyed_kind of utils/tools/quarantine/plugin.h).
 
 Write
     A write counts the lines of the rule in each build.  A count row with no
@@ -32,6 +34,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -43,8 +46,8 @@ from assay.guard.engines.plugin.quarantine import directory_of
 NO_REASON_KIND = "no-reason"
 REFUSED_KINDS = frozenset({NO_REASON_KIND})
 
-# The kinds whose count rows name a file and not a directory.
-FILE_KEYED_KINDS = frozenset({"ungated-body"})
+# The kinds whose count rows name a file and not a directory (the ledger file of kinds.def).
+FILE_KEYED_KINDS = plugin_kinds.tree_table().file_keyed_kinds()
 
 
 def key_path(file: str, kind: str) -> str:

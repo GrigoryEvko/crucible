@@ -78,7 +78,9 @@
 //                              mode by_rule of a family rule has one of the
 //                              two owner values
 //     Each row stands on one line, and only comments and blank lines stand
-//     between two rows.
+//     between two rows.  utils/assay/core/kinds.py reads the rows for the
+//     readers of Python, and it refuses each other line, so the two readings
+//     give the same rows.
 //
 // Registry
 //     The registry utils/registry.txt names the kinds of each rule of the

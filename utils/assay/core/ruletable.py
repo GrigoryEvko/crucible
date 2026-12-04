@@ -35,6 +35,7 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import rows as rows_grammar
 from assay.core.paths import REPO_ROOT
 
@@ -123,12 +124,6 @@ CELLS_MESSAGE = (
     "a row has at most one cell: the reason of an admit row, a home row, an owner row or a syscall row, or the measure "
     "of a heavy or a light row.  Only a witness row has two cells"
 )
-# The rules of the family owner of the plugin (utils/tools/quarantine/owner.cpp) that the owner rows name, and the
-# kinds of each rule that an owner row can give to a use that is not at a site of the row.
-OWNER_KINDS = {
-    "owners": ("lifetime-start", "door-use", "testing-use", "detail-use", "unchecked-use"),
-    "syscalls": ("outside-door",),
-}
 # The errors of an owner row and of a syscall row that do not obey the format of their words.  rule_table.cpp gives
 # the same texts.
 OWNER_FORMAT = (
@@ -525,16 +520,26 @@ def parse_home(args: list[str], is_args: bool, reason: str, number: int, where: 
 def parse_owner(args: list[str], reason: str, number: int, where: str) -> Owner:
     """Parse the words of one owner row after the row kind: RULE, KIND, ENTITY, the paths and the field by=FUNCTION.
 
+    The rules of the family owner, and the kinds that an owner row of each one
+    can give to a use that is not at a site of the row, are the kinds with an
+    owner value of utils/tools/quarantine/kinds.def (assay.core.kinds), as the
+    plugin reads them.
+
     Raises:
-        TableError: When the row does not obey its format.  rule_table.cpp gives the same texts
+        TableError: When the row does not obey its format, or kinds.def does not obey its grammar.  rule_table.cpp
+            gives the same texts
     """
     if len(args) < 3 or not reason:
         raise TableError(f"{where}: {OWNER_FORMAT}")
     rule, kind, entity = args[0], args[1], args[2]
-    if rule not in OWNER_KINDS:
+    try:
+        owner_kinds = plugin_kinds.tree_table().owner_kinds()
+    except (plugin_kinds.KindsError, OSError) as failure:
+        raise TableError(f"{where}: the kinds of the owner rows cannot be read: {failure}") from failure
+    if rule not in owner_kinds:
         raise TableError(f"{where}: the rule {rule} is no rule of the family owner; the rules are owners and "
                          f"syscalls")
-    if kind not in OWNER_KINDS[rule]:
+    if kind not in owner_kinds[rule]:
         raise TableError(f"{where}: the kind {kind} is no kind of a use outside the sites of an owner row of the rule "
                          f"{rule}")
     if not is_qualified_name(entity):

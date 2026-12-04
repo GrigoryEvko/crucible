@@ -714,9 +714,8 @@ constexpr const char* rule_name(Rule rule) { return rule_row(rule).text; }
 constexpr bool is_family_rule(Rule rule) { return rule_row(rule).way == RuleWay::family; }
 
 // True when a line of RULE is a counted line (the lines counted of kinds.def,
-// the counted lines of plugin.cpp).  COUNTED_LINE_RULES of
-// utils/assay/loop/stamps.py names the same rules, and its self-test compares
-// the two.
+// the counted lines of plugin.cpp).  utils/assay/loop/stamps.py reads the same
+// rows through assay.core.kinds.
 constexpr bool is_counted_line_rule(Rule rule) { return rule_row(rule).lines == RuleLines::counted; }
 
 // The class of a home row, which selects the sites and the kinds of its entity
@@ -902,7 +901,7 @@ constexpr const KindRow& kind_row(Kind kind) { return kKindRows[static_cast<std:
 // on its directory (the ledger file of kinds.def): the kind ungated-body
 // (gate.cpp), whose ledger counts the doors of each header.  So a header whose
 // count is zero refuses a new line at the compile.  FILE_KEYED_KINDS of
-// assay.guard.engines.plugin.linear_family names the same kinds.
+// assay.guard.engines.plugin.linear_family reads the same rows.
 constexpr bool is_file_keyed_kind(Kind kind) { return kind_row(kind).ledger == KindLedger::file; }
 
 // True when an owner row of the rule table can name KIND (the owner values
