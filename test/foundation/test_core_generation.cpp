@@ -118,6 +118,31 @@ void test_check_of_a_word_from_outside() {
     CRUCIBLE_FATAL_INVARIANT(LiveGeneration<std::uint32_t>::check(std::uint64_t{0xFFFFFFFF00000001u}).is_none());
 }
 
+// Each word of 16 bits below the largest word has the state of its parity or
+// the retired state, and the check of each claim of 17 bits gives a live
+// generation of 8 and of 16 bits exactly for an odd claim below the largest
+// word of the Word.  The twin of the proof of the check file of Generation.h
+// (test/layer/checks/foundation/core/Generation.cpp), which reads each word
+// of 8 bits at compile time.
+void test_each_word_of_sixteen_bits() {
+    for (std::uint32_t word = 0; word < 65535; ++word) {
+        SlotGeneration<std::uint16_t> const state =
+            SlotGeneration<std::uint16_t>::of_own_word(static_cast<std::uint16_t>(word));
+        bool const is_odd = (word & 1u) == 1u;
+        bool const is_retired = word == 65534;
+        CRUCIBLE_FATAL_INVARIANT(state.is_live() == is_odd && state.is_retired() == is_retired);
+        CRUCIBLE_FATAL_INVARIANT(state.is_free() == (!is_odd && !is_retired));
+        CRUCIBLE_FATAL_INVARIANT(state.try_free().is_some() == state.is_free());
+        CRUCIBLE_FATAL_INVARIANT(state.try_live().is_some() == state.is_live());
+    }
+    for (std::uint64_t claimed = 0; claimed < 131072; ++claimed) {
+        bool const is_odd = (claimed & 1u) == 1u;
+        CRUCIBLE_FATAL_INVARIANT(LiveGeneration<std::uint8_t>::check(claimed).is_some() == (is_odd && claimed < 255));
+        CRUCIBLE_FATAL_INVARIANT(LiveGeneration<std::uint16_t>::check(claimed).is_some()
+                                 == (is_odd && claimed < 65535));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -126,5 +151,6 @@ int main() {
     test_last_steps_of_a_wide_word();
     test_each_word_has_one_state();
     test_check_of_a_word_from_outside();
+    test_each_word_of_sixteen_bits();
     return 0;
 }

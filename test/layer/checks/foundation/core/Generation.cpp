@@ -2,6 +2,7 @@
 
 #include <foundation/core/Generation.h>
 
+#include <foundation/core/Domain.h>
 #include <foundation/core/Verbs.h>
 
 #include <concepts>
@@ -149,5 +150,36 @@ inline constexpr TextView generation_names{"of_own_word raw is_live is_retired i
 CRUCIBLE_CLOSED_SURFACE(generation_names, Slot32);
 CRUCIBLE_CLOSED_SURFACE(generation_names, Free32);
 CRUCIBLE_CLOSED_SURFACE(generation_names, Live8);
+
+// The proof over each word of 8 bits (foundation/core/Domain.h): the check of
+// a word from outside gives a live generation exactly for an odd word below
+// the largest word, each word below the largest word has the state of its
+// parity or the retired state, and each step adds one.  The oracle is the
+// parity and the retired word, by hand.  test/foundation/test_core_generation.cpp
+// reads each word and each claim of 16 bits at run time with its twin.
+template <class Word>
+[[nodiscard]] consteval bool holds_at_word(Word word) noexcept {
+    bool const is_odd = (word & 1U) != 0;
+    bool const is_highest = word == max_of<Word>;
+    bool const is_retired = word == retired_generation_word<Word>;
+    bool const holds_check = LiveGeneration<Word>::check(word).is_some() == (is_odd && !is_highest);
+    if (is_highest) return holds_check;
+    SlotGeneration<Word> const state = SlotGeneration<Word>::of_own_word(word);
+    bool const holds_state =
+        state.is_live() == is_odd && state.is_retired() == is_retired && state.is_free() == (!is_odd && !is_retired)
+        && state.try_free().is_some() == state.is_free() && state.try_live().is_some() == state.is_live();
+    auto const next = static_cast<Word>(word + 1U);
+    if (is_odd) {
+        LiveGeneration<Word> const live = state.live_of_own_slot();
+        bool const is_last = next == retired_generation_word<Word>;
+        return holds_check && holds_state && live.ended().raw() == next && live.freed().is_some() == !is_last;
+    }
+    if (is_retired) return holds_check && holds_state;
+    return holds_check && holds_state && state.free_of_own_slot().started().raw() == next;
+}
+
+inline constexpr auto holds_at_each_byte_word = [](std::uint8_t word) noexcept { return holds_at_word(word); };
+constexpr auto each_byte_word = for_each_value<std::uint8_t, holds_at_each_byte_word>();
+static_assert(each_byte_word.holds(), each_byte_word.report());
 
 }  // namespace foundation::core::detail::generation_checks

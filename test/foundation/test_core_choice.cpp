@@ -1558,9 +1558,38 @@ void test_owed_alternative_end_aborts() {
     end_droppable_active_value();
     CRUCIBLE_FATAL_INVARIANT(live_tokens == 0);
 }
+
+// An Option of the plain form holds each value of 16 bits of each sign,
+// gives it back through the loop and value_or, and compares equal to an
+// Option of the same value only.  The twin of the proof of the check file of
+// Choice.h (test/layer/checks/foundation/core/Choice.cpp), which reads each
+// byte at compile time.
+template <class T>
+void expect_each_short_value() {
+    for (std::int64_t raw = ::foundation::core::min_of<T>; raw <= ::foundation::core::max_of<T>; ++raw) {
+        auto const value = static_cast<T>(raw);
+        auto const other = static_cast<T>(raw + 1);
+        Option<T> const held = Option<T>::some(value);
+        int turns = 0;
+        for (T const payload : held) {
+            CRUCIBLE_FATAL_INVARIANT(payload == value);
+            ++turns;
+        }
+        CRUCIBLE_FATAL_INVARIANT(held.is_some() && turns == 1);
+        CRUCIBLE_FATAL_INVARIANT(Option<T>::some(value).value_or(other) == value);
+        CRUCIBLE_FATAL_INVARIANT(held == Option<T>::some(value) && !(held == Option<T>{none}));
+        CRUCIBLE_FATAL_INVARIANT(!(held == Option<T>::some(other)));
+    }
+}
+
+void test_each_short_value() {
+    expect_each_short_value<std::uint16_t>();
+    expect_each_short_value<std::int16_t>();
+}
 }  // namespace
 
 int main() {
+    test_each_short_value();
     test_empty_states();
     test_some();
     test_expect_empties_the_source();

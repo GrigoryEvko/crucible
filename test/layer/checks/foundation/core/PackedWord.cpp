@@ -2,6 +2,8 @@
 
 #include <foundation/core/PackedWord.h>
 
+#include <foundation/core/Domain.h>
+
 #include <cstdint>
 #include <type_traits>
 
@@ -106,6 +108,29 @@ static_assert(sizeof(Option<Wide>) > sizeof(Wide));
         && is_niche_kept && is_fitted;
 }
 static_assert(operates());
+
+// The proof over each word of 8 bits (foundation/core/Domain.h): from_bits
+// gives a packed word exactly when no bit is above the last field, get gives
+// each field by the shift and the mask, with of each field and its own value
+// gives the same word, and bits gives the word back.
+// test/foundation/test_core_packed_word.cpp reads each word of Kinds, of 16
+// bits, at run time with the twin of this oracle.
+using Nibbles = PackedWord<std::uint8_t, BitField<Tags, 3>, BitField<Data, 4>>;
+
+inline constexpr auto packs_each_byte = [](std::uint8_t word) noexcept {
+    bool const is_packed = word < 0x80U;
+    return Nibbles::from_bits(word).is_some() == is_packed
+        && Nibbles::from_bits(word).is_none_or([word](Nibbles packed) noexcept {
+               unsigned const tags = packed.get<Tags>();
+               unsigned const data = packed.get<Data>();
+               bool const is_same = packed.with<Tags>(packed.get<Tags>()).is_some_and([word](Nibbles again) noexcept {
+                   return again.bits() == word;
+               });
+               return packed.bits() == word && tags == (word & 7U) && data == ((word >> 3U) & 15U) && is_same;
+           });
+};
+constexpr auto each_packed_byte = for_each_value<std::uint8_t, packs_each_byte>();
+static_assert(each_packed_byte.holds(), each_packed_byte.report());
 
 }  // namespace detail::packed_word_checks
 

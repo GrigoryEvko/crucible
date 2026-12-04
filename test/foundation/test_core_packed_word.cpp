@@ -115,6 +115,29 @@ void test_against_the_hand_written_word() {
     }
 }
 
+// Each word of 16 bits: from_bits gives a packed word exactly when bit 15 is
+// clear, get gives each field by the hand-written shift and mask, with of
+// each field and its own value gives the same word, and bits gives the word
+// back.  The twin of the proof of the check file of PackedWord.h
+// (test/layer/checks/foundation/core/PackedWord.cpp), which reads each word
+// of 8 bits at compile time.
+void test_each_word_of_sixteen_bits() {
+    for (std::uint32_t raw = 0; raw < 0x10000u; ++raw) {
+        auto const bits = static_cast<std::uint16_t>(raw);
+        bool is_parsed = false;
+        for (Kinds const word : Kinds::from_bits(bits)) {
+            is_parsed = true;
+            CRUCIBLE_FATAL_INVARIANT(word.bits() == bits && word.get<Tags>() == (raw & 0x3FFu));
+            CRUCIBLE_FATAL_INVARIANT(word.get<Data>() == ((raw >> 10) & 0x1Fu));
+            bool is_same = false;
+            for (Kinds const again : word.with<Tags>(word.get<Tags>()))
+                is_same = again.bits() == bits;
+            CRUCIBLE_FATAL_INVARIANT(is_same);
+        }
+        CRUCIBLE_FATAL_INVARIANT(is_parsed == ((raw & 0x8000u) == 0));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -123,5 +146,6 @@ int main() {
     test_low_bit_writes();
     test_refusals();
     test_against_the_hand_written_word();
+    test_each_word_of_sixteen_bits();
     return 0;
 }

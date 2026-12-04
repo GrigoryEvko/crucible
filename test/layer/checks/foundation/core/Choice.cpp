@@ -5,6 +5,7 @@
 #include <foundation/Lifetime.h>
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Domain.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Scalar.h>
@@ -2692,6 +2693,32 @@ CRUCIBLE_CLOSED_SURFACE(choice_names, niche_key<MemberSlot>);
 CRUCIBLE_CLOSED_SURFACE(choice_names, OptionCursor<int>, CursorProtocol);
 CRUCIBLE_CLOSED_SURFACE(choice_names, OptionCursor<int const>, CursorProtocol);
 static_assert(!closed_surface<OptionCursor<int>>(choice_names).is_closed());
+
+// The proof over each byte of each sign (foundation/core/Domain.h): an Option
+// of the plain form holds each value, gives it back through the loop and
+// value_or, and compares equal to an Option of the same value only.
+// test/foundation/test_core_choice.cpp reads each value of 16 bits at run
+// time with the twin of this oracle.
+template <class T>
+[[nodiscard]] consteval bool holds_each_value(T value) noexcept {
+    Option<T> const held = Option<T>::some(value);
+    T read{};
+    int turns = 0;
+    for (T const payload : held) {
+        read = payload;
+        ++turns;
+    }
+    return held.is_some() && turns == 1 && read == value
+        && Option<T>::some(value).value_or(static_cast<T>(value + 1)) == value && held == Option<T>::some(value)
+        && !(held == Option<T>{none}) && !(held == Option<T>::some(static_cast<T>(value + 1)));
+}
+
+template <class T>
+inline constexpr auto holds_each_byte = [](T value) noexcept { return holds_each_value(value); };
+constexpr auto each_unsigned_byte = for_each_value<std::uint8_t, holds_each_byte<std::uint8_t>>();
+static_assert(each_unsigned_byte.holds(), each_unsigned_byte.report());
+constexpr auto each_signed_byte = for_each_value<std::int8_t, holds_each_byte<std::int8_t>>();
+static_assert(each_signed_byte.holds(), each_signed_byte.report());
 
 }  // namespace detail::choice_checks
 
