@@ -452,8 +452,8 @@ void to(T&& object) = delete("a Ref of a temporary dangles at the end of the ful
 // foundation/core/TypeWalk.h), so the niche statement keeps one verdict for
 // the Ref of each brand of a target.
 template <RefTarget T, ::foundation::brand::IsBrand Brand>
-class[[= ::foundation::transfer::refers{^^T}]][[= detail::names_owner_second{}]]
-     [[= detail::second_brand_changes_no_part{}]] Ref {
+class[[= ::foundation::transfer::refers{^^T}]][[= ::foundation::transfer::names_one_object{}]]
+     [[= detail::names_owner_second{}]][[= detail::second_brand_changes_no_part{}]] Ref {
     static_assert(!detail::is_loan_key_type_(^^T),
                   "a Ref of a LoanKey would keep a borrow of the key past the frame that lent it: borrow the key "
                   "with LoanKey<B>& for the call (the dispatch brand of foundation/core/Frame.h)");

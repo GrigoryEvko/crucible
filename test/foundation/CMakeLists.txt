@@ -4646,6 +4646,18 @@ foundation_neg_compile_test(neg_core_view_past_a_change_through_a_ref_by_value
 foundation_neg_compile_test(neg_core_view_past_a_change_through_a_forwarded_ref
   "neg_core_view_past_a_change_through_a_forwarded_ref\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of items in view"
   "after a call of .*reset_through")
+# A Ref names one object, so a move of the object of an arena through its Ref
+# leaves that object moved from, and moved-use refuses a later read through the
+# Ref.
+foundation_neg_compile_test(neg_view_escape_arena_object_moved_through_its_ref
+  "neg_view_escape_arena_object_moved_through_its_ref\\.cpp:[0-9]+:[0-9]+: error: this use reads token->value"
+  "after a call of .*take_token with \\*token, which can move it")
+foundation_neg_compile_test(neg_view_escape_arena_object_moved_out_of_its_ref
+  "neg_view_escape_arena_object_moved_out_of_its_ref\\.cpp:[0-9]+:[0-9]+: error: this use reads token->value"
+  "after a move of \\*token")
+foundation_neg_compile_test(neg_view_escape_arena_object_read_whole_after_a_move
+  "neg_view_escape_arena_object_read_whole_after_a_move\\.cpp:[0-9]+:[0-9]+: error: this use reads \\*token"
+  "after a call of .*take_token with \\*token, which can move it")
 foundation_neg_compile_test(neg_core_box_borrow_of_temporary
   "use of deleted function .T& foundation::core::Box<T>::operator\\*\\(\\) && \\[with T = int\\]."
   "a borrow of a temporary Box dangles at the end of the full expression")

@@ -300,6 +300,16 @@
 # each element, so a use after a move of an element that can be the same one is
 # the kind moved-use: a move of list[at] and a use of list[1] (19), and a move of
 # list[0] and a use of list[at] (25).  The C arrays are quarantine lines.
+#
+# In the unit ref_moves a borrow class that names one object (names_one_object of
+# foundation/Transfer.h) gives that object through its doors, so a move through
+# *ref is a move of that object, and a use after it is the kind moved-use: a
+# callee that moves the object behind a parameter by a Ref, then a member through
+# the arrow (38), a local move of *ref, then a member through the arrow (43), and
+# a callee that moves *ref, then *ref as a whole (48).  The borrow class is the
+# planted header include/foundation/PlantedRef.h, because the rule trusts the
+# mark only in a base file, and the headers of the repository are outside the
+# root of the plant.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -1019,3 +1029,13 @@ finding array_moves quarantine c-array-object src/array_moves.cpp:23:11 | list
 finding array_moves view-escape moved-use src/array_moves.cpp:25:19 | list[] after a call of planted::take with list[0], which can move it
 error array_moves src/array_moves.cpp:19 | this use reads list[1] after a call of planted::take with list[], which can move it
 error array_moves src/array_moves.cpp:25 | this use reads list[] after a call of planted::take with list[0], which can move it
+
+compile ref_moves src/ref_moves.cpp
+flag ref_moves -freflection
+exit ref_moves fail
+finding ref_moves view-escape moved-use src/ref_moves.cpp:38:19 | token->value after a call of planted::take_token with *token, which can move it
+finding ref_moves view-escape moved-use src/ref_moves.cpp:43:19 | token->value after a move of *token
+finding ref_moves view-escape moved-use src/ref_moves.cpp:48:24 | *token after a call of planted::take_token with *token, which can move it
+error ref_moves src/ref_moves.cpp:38 | this use reads token->value after a call of planted::take_token with *token, which can move it
+error ref_moves src/ref_moves.cpp:43 | this use reads token->value after a move of *token
+error ref_moves src/ref_moves.cpp:48 | this use reads *token after a call of planted::take_token with *token, which can move it

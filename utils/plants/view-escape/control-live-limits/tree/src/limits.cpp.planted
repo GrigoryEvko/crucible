@@ -7,9 +7,15 @@
 // member of its object, for a caller whose object outlives the source.  The mark
 // on the View of keep() states the store of its body.  A use of the whole object
 // after a callee moves one member of it is no use of the kind moved-use, because
-// each member stays a valid object.
+// each member stays a valid object.  Two Refs of one element of a run are two
+// borrows of one place, and the walk keeps no alias between two loans, so a read
+// through the second after a move through the first is no use of the kind
+// moved-use either.
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/BumpArena.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/SegmentList.h>
 #include <foundation/effects/Effect.h>
@@ -111,6 +117,41 @@ unsigned long whole_after_a_moved_member() noexcept {
     Pair pair{};
     take_first(pair);
     return read_pair(pair);
+}
+
+// A known limit: two Refs of get(0) are two borrows of one place, the run, and
+// the walk keeps no alias between two loans, so it does not know that the two
+// Refs name one element.
+struct[[= ::foundation::brand::arena_family_brand{}]] LimitFamily final {};
+
+struct Token {
+    int value = 1;
+
+    Token() noexcept = default;
+    Token(Token&& other) noexcept : value{other.value} { other.value = 0; }
+    Token& operator=(Token&& other) noexcept {
+        value = other.value;
+        other.value = 0;
+        return *this;
+    }
+    Token(Token const&) = delete("a token moves");
+    Token& operator=(Token const&) = delete("a token moves");
+    ~Token() = default;
+};
+
+static Token take_token(Token& token) noexcept { return Token{std::move(token)}; }
+
+int two_refs_of_one_element() noexcept {
+    using Bytes = fc::Quantity<fc::unit::Byte, unsigned long>;
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    fc::BumpArena<LimitFamily> arena = fc::mint_bump_arena<LimitFamily>(Bytes{4096});
+    fc::ArenaRun<Token, LimitFamily> tokens =
+        arena.build_array<Token>(alloc, fc::ElementCount{2}, [](fc::RunStart) noexcept { return Token{}; });
+    fc::View<Token> const view = tokens.view();
+    auto const first = view.get(0).expect("the run holds two tokens");
+    auto const again = view.get(0).expect("the run holds two tokens");
+    [[maybe_unused]] Token const taken = take_token(*first);
+    return again->value;
 }
 
 }  // namespace planted

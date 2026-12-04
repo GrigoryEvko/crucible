@@ -1,0 +1,51 @@
+// A borrow class of the base that names one object, as a Ref, gives that object
+// through its doors, so a move through *ref is a move of the object, and a use
+// after it, on a route that the rule use-after-move does not see, is the kind
+// moved-use: a callee that moves the object behind a parameter by a Ref, then a
+// member through the arrow; a local move of *ref, then a member through the
+// arrow; and a callee that moves *ref, then *ref as a whole.  The borrow class is
+// the planted header include/foundation/PlantedRef.h.
+#include <foundation/PlantedRef.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+// A value whose move clears its source.
+struct Token {
+    int value = 1;
+
+    Token() noexcept = default;
+    Token(Token&& other) noexcept : value{other.value} { other.value = 0; }
+    Token& operator=(Token&& other) noexcept {
+        value = other.value;
+        other.value = 0;
+        return *this;
+    }
+    Token(Token const&) = delete("a token moves");
+    Token& operator=(Token const&) = delete("a token moves");
+    ~Token() = default;
+};
+
+static Token take_token(Token& token) noexcept { return Token{std::move(token)}; }
+
+static int read_token(Token const& token) noexcept { return token.value; }
+
+int moved_by_a_callee(fc::PlantedRef<Token> token) noexcept {
+    [[maybe_unused]] Token const taken = take_token(*token);
+    return token->value;
+}
+
+int moved_into_a_local(fc::PlantedRef<Token> token) noexcept {
+    [[maybe_unused]] Token const taken{std::move(*token)};
+    return token->value;
+}
+
+int read_as_a_whole(fc::PlantedRef<Token> token) noexcept {
+    [[maybe_unused]] Token const taken = take_token(*token);
+    return read_token(*token);
+}
+
+}  // namespace planted

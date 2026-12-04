@@ -1,0 +1,38 @@
+// Two borrow classes of the base, as the Ref and the View of the repository: a
+// PlantedRef names one object behind operator* and operator->, and states
+// names_one_object{} of foundation/Transfer.h, and a PlantedRun names a run of
+// objects behind at(), and states no such mark.  The headers of the repository
+// are outside the root of the plant, and the rule view-escape trusts the mark
+// only in a base file, so the plant holds borrow classes of its own.
+#pragma once
+
+#include <foundation/Transfer.h>
+
+namespace foundation::core {
+
+template <class Target>
+class[[= ::foundation::transfer::refers{^^Target}]][[= ::foundation::transfer::names_one_object{}]] PlantedRef final {
+public:
+    explicit constexpr PlantedRef(Target& target) noexcept : target_{&target} {}
+
+    [[nodiscard]] constexpr Target& operator*() const noexcept { return *target_; }
+    [[nodiscard]] constexpr Target* operator->() const noexcept { return target_; }
+
+private:
+    Target* target_;
+};
+
+template <class Target>
+class[[= ::foundation::transfer::refers{^^Target}]] PlantedRun final {
+public:
+    constexpr PlantedRun(Target* first, unsigned long count) noexcept : first_{first}, count_{count} {}
+
+    [[nodiscard]] constexpr Target& at(unsigned long position) const noexcept { return first_[position]; }
+    [[nodiscard]] constexpr unsigned long size() const noexcept { return count_; }
+
+private:
+    Target* first_;
+    unsigned long count_;
+};
+
+}  // namespace foundation::core

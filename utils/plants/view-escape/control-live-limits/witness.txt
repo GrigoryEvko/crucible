@@ -12,7 +12,10 @@
 # loan of it.  A known limit of the kind moved-use: a use of the whole object
 # after a callee moves one member of it is no use, because each member stays a
 # valid object, so the read of the moved-from member through the whole pair in
-# read_pair() gives no line.
+# read_pair() gives no line.  A known limit of the same kind: two Refs of get(0)
+# of a View are two borrows of one place, the run, and the walk keeps no alias
+# between two loans, so a read through the second after a move through the first
+# gives no line.
 
 compile limits src/limits.cpp
 flag limits -freflection

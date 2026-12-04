@@ -135,7 +135,7 @@ class BindingKey final {
 // The constructor takes the key of the channel, BindingKey<Channel>, which
 // only the channel builds.
 template <typename Channel>
-class[[= ::foundation::transfer::refers{^^Channel}]] ChannelBinding {
+class[[= ::foundation::transfer::refers{^^Channel}]][[= ::foundation::transfer::names_one_object{}]] ChannelBinding {
 public:
     using channel_type = Channel;
 

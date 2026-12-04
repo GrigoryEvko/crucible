@@ -155,6 +155,14 @@
 # In the unit array_moves two elements of a C array at two constant indices are
 # two objects, so a move of list[0] leaves list[1] usable, and no line names the
 # kind moved-use.  The C array is a quarantine line.
+# In the unit ref_moves a borrow class that names one object gives that object
+# through its doors, and no use reads a moved-from object, so no line names the
+# kind moved-use: a different object behind a second Ref after a move through
+# the first one, and a store through the Ref after the move, which builds the
+# object again.  A borrow class with no such mark names a run, and the run stays
+# one place of the walk, so a move of one element gives no event.  The borrow
+# classes are the planted header include/foundation/PlantedRef.h, as in the
+# plant.
 
 compile live src/live.cpp
 flag live -freflection
@@ -316,3 +324,7 @@ compile array_moves src/array_moves.cpp
 flag array_moves -freflection
 exit array_moves pass
 finding array_moves quarantine c-array-object src/array_moves.cpp:15:11 | list
+
+compile ref_moves src/ref_moves.cpp
+flag ref_moves -freflection
+exit ref_moves pass

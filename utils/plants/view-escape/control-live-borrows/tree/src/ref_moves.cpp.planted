@@ -1,0 +1,51 @@
+// A borrow class of the base that names one object, as a Ref, gives that object
+// through its doors, and no use reads a moved-from object here, so no line names
+// the kind moved-use: a different object behind a second Ref after a move through
+// the first one, and a store through the Ref after the move, which builds the
+// object again.  A borrow class that states no such mark names a run, as a View
+// does, and the run stays one place of the walk, so a move of one element gives
+// no event.  The borrow classes are the planted header
+// include/foundation/PlantedRef.h.
+#include <foundation/PlantedRef.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+// A value whose move clears its source.
+struct Token {
+    int value = 1;
+
+    Token() noexcept = default;
+    Token(Token&& other) noexcept : value{other.value} { other.value = 0; }
+    Token& operator=(Token&& other) noexcept {
+        value = other.value;
+        other.value = 0;
+        return *this;
+    }
+    Token(Token const&) = delete("a token moves");
+    Token& operator=(Token const&) = delete("a token moves");
+    ~Token() = default;
+};
+
+static Token take_token(Token& token) noexcept { return Token{std::move(token)}; }
+
+int other_object(fc::PlantedRef<Token> one, fc::PlantedRef<Token> other) noexcept {
+    [[maybe_unused]] Token const taken = take_token(*one);
+    return other->value;
+}
+
+int store_after_the_move(fc::PlantedRef<Token> token) noexcept {
+    [[maybe_unused]] Token const taken = take_token(*token);
+    *token = Token{};
+    return token->value;
+}
+
+int two_elements_of_a_run(fc::PlantedRun<Token> run) noexcept {
+    [[maybe_unused]] Token const taken = take_token(run.at(0));
+    return run.at(1).value;
+}
+
+}  // namespace planted

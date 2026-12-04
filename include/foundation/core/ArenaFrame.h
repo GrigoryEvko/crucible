@@ -314,7 +314,7 @@ template <class Base, class Derived, class Family>
 // One object that a frame made, with the brand of the frame.  It gives the
 // object, and weaken() gives the family Ref (the scope brand).
 template <RefTarget T, ::foundation::brand::IsBrand Family, ::foundation::brand::IsBrand Fresh>
-class[[= ::foundation::transfer::refers{^^T}]] FrameRef final {
+class[[= ::foundation::transfer::refers{^^T}]][[= ::foundation::transfer::names_one_object{}]] FrameRef final {
 public:
     // The FrameRef of a public base of the object, of the same frame
     // (detail::FrameUpcast).  The object and the frame stay the same, so the
@@ -347,7 +347,7 @@ class BrandedFrameRun;
 // a holder of a store, as a FrameRef is.  It has no family Ref, because the
 // run gives no Ref of one element, so the element is no value of a store.
 template <class T, ::foundation::brand::IsBrand Family, ::foundation::brand::IsBrand Fresh>
-class[[= ::foundation::transfer::refers{^^T}]] FrameElement final {
+class[[= ::foundation::transfer::refers{^^T}]][[= ::foundation::transfer::names_one_object{}]] FrameElement final {
 public:
     [[nodiscard]] constexpr T& operator*() const noexcept { return *object_; }
     [[nodiscard]] constexpr T* operator->() const noexcept { return object_; }

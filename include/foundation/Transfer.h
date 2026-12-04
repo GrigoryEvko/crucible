@@ -437,6 +437,10 @@ struct refers_unique final {
 struct refers_deep final {
     std::meta::info target{};
 };
+// A borrow class whose doors name one object, as a Ref does, and no run of
+// objects, as a View does.  Only the quarantine plugin reads the mark, and only
+// on a class of the base: a move through such a door is a move of that object.
+struct names_one_object final {};
 struct refers_static final {};
 struct thread_bound final {};
 struct payload_cell final {};

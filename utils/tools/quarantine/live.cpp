@@ -54,6 +54,10 @@
 //     A door of a borrow class that gives a reference or a pointer to its target,
 //     as operator* and operator-> of a Ref, names the dereference of the place of
 //     the borrow, so a body that writes through a Ref parameter ends its target.
+//     A borrow class that a base file declares with the mark names_one_object of
+//     foundation/Transfer.h, as a Ref, names one object, so that dereference is
+//     one object with the type of the target (names_one_object).  A View has no
+//     such mark, because its doors give the elements of a run.
 //
 // Parts
 //     A door of a part gives a reference to one part of a product type at the
@@ -291,7 +295,11 @@
 //     the rule use-after-move reads) build the object again, and the history of the
 //     place ends.  A use is a read of the name of the object, of a reference or a
 //     pointer local that names it, of a part of it, and of a borrow of its own bytes
-//     after a call (ends_own_borrow), as the Ref that to() gives.  A capture by a
+//     after a call (ends_own_borrow), as the Ref that to() gives.  The object behind
+//     the door of a borrow that names one object is a named object too: a move
+//     through *ref moves it, and *ref as a whole and ref->member read it
+//     (read_door_object).  The object that a store writes through such a door is
+//     the target of the store and no use.  A capture by a
 //     reference reads nothing, and the object of a refill door is no use.  The
 //     address of a placement new is no use either, and the clobber before its
 //     constructor builds nothing: the constructor builds the object.  A use by
@@ -330,15 +338,17 @@
 //     either.  A use of the whole object after a move of one part of it, local or
 //     through a callee, is no use, because each part stays a valid object (fail
 //     open).  A move of a base moves only that part of the object, the
-//     walk does not track an object behind a raw pointer, because a run of the walk
-//     is one place, and a move of the object of a member function counts only for
+//     walk does not track an object behind a raw pointer or behind a borrow of a
+//     run, because a run of the walk is one place, two Refs of one object are two
+//     places, and a move of the object of a member function counts only for
 //     the effect, because such a body builds its own object again through its
 //     members (fail open).  A body that
 //     stores the object through a second callee builds nothing, and a move of an
 //     object into itself through two names, as move_into(held, held), leaves it
 //     moved from (fail closed).  The plant plant-stale-borrows and the control
 //     control-live-borrows of utils/plants/view-escape/ pin these forms (the units
-//     moves and member_moves).
+//     moves, member_moves and ref_moves), and the control control-live-limits pins
+//     the two Refs of one object.
 //
 // Unbinds
 //     A consuming member that empties the binding of a handle, as close() && of the
@@ -513,6 +523,21 @@ namespace crucible_plugin {
 
 namespace {
 
+// True when TYPE is a class that a base file declares with the mark
+// names_one_object of foundation/Transfer.h: a borrow class whose doors name one
+// object, as a Ref does, and no run of objects, as a View does.  The rule trusts
+// the mark only in a base file.
+bool names_one_object(tree type) {
+    static tree const transfer = get_identifier("transfer");
+    static tree const mark = get_identifier("names_one_object");
+    type = type != NULL_TREE && TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
+    if (type == NULL_TREE || !CLASS_TYPE_P(type) || !carries_base_annotation(TYPE_ATTRIBUTES(type), mark, transfer)) {
+        return false;
+    }
+    tree const name = TYPE_NAME(type);
+    return name != NULL_TREE && place_of(DECL_SOURCE_LOCATION(name), Scope::quarantine).file_class == FileClass::base;
+}
+
 // ── The places ──────────────────────────────────────────────────────────
 
 constexpr int kNoPlace = -1;
@@ -646,6 +671,11 @@ public:
         }
         if (is_indirect_type(held)) {
             return TREE_TYPE(held);
+        }
+        // The object behind a borrow class that names one object has the type of
+        // its target.
+        if (node.kind == StepKind::dereference && names_one_object(held)) {
+            return borrow_target(held);
         }
         return node.kind == StepKind::element && TREE_CODE(held) == ARRAY_TYPE ? TREE_TYPE(held) : NULL_TREE;
     }
@@ -3193,9 +3223,10 @@ private:
     }
 
     // True when the walk can name the object at PLACE as one object: each
-    // dereference on its path goes through a reference or through the object
-    // parameter.  A raw pointer can name an element of a run, and a run of the walk
-    // is one place.
+    // dereference on its path goes through a reference, through the object
+    // parameter, or through a borrow class that names one object (names_one_object).
+    // A raw pointer can name an element of a run, and so can a View, and a run of
+    // the walk is one place.
     bool is_named_object(int place) const {
         for (; place != kNoPlace && places_.depth(place) > 0; place = places_.parent(place)) {
             if (places_.kind(place) != StepKind::dereference) {
@@ -3204,7 +3235,9 @@ private:
             int const pointer = places_.parent(place);
             tree const type = places_.type(pointer);
             bool const is_object = places_.depth(pointer) == 0 && is_object_parameter(places_.root_decl(pointer));
-            if (!is_object && (type == NULL_TREE || TREE_CODE(type) != REFERENCE_TYPE)) {
+            bool const is_one_object =
+                type != NULL_TREE && (TREE_CODE(type) == REFERENCE_TYPE || names_one_object(type));
+            if (!is_object && !is_one_object) {
                 return false;
             }
         }
@@ -3429,8 +3462,36 @@ private:
         tree const borrower = place != kNoPlace ? places_.root_decl(place) : NULL_TREE;
         if (borrower != NULL_TREE && (VAR_P(borrower) || TREE_CODE(borrower) == PARM_DECL)
             && DECL_NAME(borrower) != NULL_TREE) {
-            read_moved(borrower, place, true);
+            read_moved(borrower, place, door_depth(place));
         }
+    }
+
+    // A use of the object that the door CALL of a borrow gives, as *ref, reads the
+    // place of that object.  The walk of the call reads the name of the borrow and
+    // its loans, so this read reads no loan (the parts of the moves).
+    void read_door_object(tree call) {
+        if (!reads_uses_ || !state_.is_reachable || state_.moved_from.empty()) {
+            return;
+        }
+        int const place = place_of_pointee(call);
+        tree const borrower = place != kNoPlace ? places_.root_decl(place) : NULL_TREE;
+        if (borrower != NULL_TREE && (VAR_P(borrower) || TREE_CODE(borrower) == PARM_DECL)
+            && DECL_NAME(borrower) != NULL_TREE) {
+            read_moved(borrower, place, door_depth(place), false);
+        }
+    }
+
+    // The depth of the dereference that the door of a borrow adds below the
+    // borrow on the way to PLACE, or kNoDoor when no dereference ends the fields
+    // and the elements of PLACE.
+    static constexpr int kNoDoor = 1 << 30;
+    int door_depth(int place) const {
+        for (; place != kNoPlace && places_.depth(place) > 0; place = places_.parent(place)) {
+            if (places_.kind(place) == StepKind::dereference) {
+                return places_.depth(place);
+            }
+        }
+        return kNoDoor;
     }
 
     // A use of the name DECL, after an event that can leave its object moved from.
@@ -3440,10 +3501,12 @@ private:
     // borrow after a move that the body makes itself, so only a call event counts
     // for it.  A use of a part reads the path of its fields from the moved place,
     // and a use through a borrow reads the part that the borrow names and the
-    // fields below its dereference (the parts of the moves).  IS_LOANS_ONLY reads
-    // only the loans of the name.  Complexity: the moved places times the loans of
-    // the name.
-    void read_moved(tree decl, int part = kNoPlace, bool is_loans_only = false) {
+    // fields below its dereference (the parts of the moves).  A use through the
+    // door of a borrow reads the history of a moved place only at LEAST_DEPTH or
+    // below, the object behind the door, because the walk of the call of the door
+    // reads the name itself, and with no READS_LOANS it reads no loan of the name.
+    // Complexity: the moved places times the loans of the name.
+    void read_moved(tree decl, int part = kNoPlace, int least_depth = 0, bool reads_loans = true) {
         if (!reads_uses_ || !state_.is_reachable || state_.moved_from.empty() || is_unread_object_
             || (!VAR_P(decl) && TREE_CODE(decl) != PARM_DECL)
             || (part == kNoPlace && is_access_base_ && decl == access_base_decl_)) {
@@ -3452,7 +3515,8 @@ private:
         int const read = part != kNoPlace ? part : read_place(decl);
         auto const found_loans = state_.loans.find(static_cast<int>(DECL_UID(decl)));
         std::vector<int> const no_loans;
-        const std::vector<int>& loans = found_loans != state_.loans.end() ? found_loans->second : no_loans;
+        const std::vector<int>& loans =
+            reads_loans && found_loans != state_.loans.end() ? found_loans->second : no_loans;
         std::vector<unsigned> below;
         bool const has_below = part != kNoPlace && fields_below_dereference(part, below);
         // The rule use-after-move judges a use by the name that a move into a named
@@ -3460,7 +3524,7 @@ private:
         // after a move that the body makes itself.
         std::set<HistoryRead> reads;
         for (const auto& [moved, head] : state_.moved_from) {
-            if (!is_loans_only && places_.holds(moved, read)) {
+            if (places_.depth(moved) >= least_depth && places_.holds(moved, read)) {
                 HistoryRead history{head, DECL_UID(decl), false, false};
                 if (moved != read) {
                     history.part = field_path(moved, read);
@@ -3944,6 +4008,11 @@ private:
                 return;
             case CALL_EXPR:
             case AGGR_INIT_EXPR:
+                // The object behind the door of a borrow, as *ref, is a use of
+                // that object when no access reads a part of it.
+                if (TREE_CODE(node) == CALL_EXPR && !mark.outer_base && is_target_door(node)) {
+                    read_door_object(node);
+                }
                 result_slot_ = slot;
                 walk_call(node);
                 return;
@@ -4087,17 +4156,26 @@ private:
                     target = TREE_OPERAND(target, 0);
                     continue;
                 case INDIRECT_REF:
-                    walk_expression(TREE_OPERAND(target, 0));
+                    walk_stored_pointer(TREE_OPERAND(target, 0));
                     return;
                 case VAR_DECL:
                 case PARM_DECL:
                 case RESULT_DECL:
                     return;
                 default:
-                    walk_expression(target);
+                    walk_stored_pointer(target);
                     return;
             }
         }
+    }
+
+    // The pointer of the object that a store writes.  The object that the door of
+    // a borrow gives there, as *ref, is the target of the store and no use of it
+    // (the parts of the moves).
+    void walk_stored_pointer(tree pointer) {
+        bool const outer = std::exchange(is_access_base_, true);
+        walk_expression(pointer);
+        is_access_base_ = outer;
     }
 
     void walk_store(tree node) {
