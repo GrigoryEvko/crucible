@@ -1,0 +1,48 @@
+# The two engines of the proof shape give one answer for each class of the
+# table of fixy/Proofs.h: is_closed_class of foundation/Transfer.h, which the
+# static_asserts state, and the proof types of the plugin, which give a line of
+# the kind pointer-cast for a cast of a raw pointer to a pointer of each class
+# that holds one.  A class that the base reads as closed gives a line, and a
+# class that the base reads as open gives none, apart from the known
+# differences that the unit names:
+#   58-67  closed, a line: the key, the two tokens, the channel, the two
+#          classes with a lazy default constructor, the protected constructor,
+#          the aggregates that hold the key (65) and a token (66), and the gate
+#          of the key (67)
+#   68-70  open, no line: a public constructor, a constructor that takes a
+#          pointer to a token, and the gate of an int
+#   71-72  the base reads open, a line: a public constructor template that the
+#          key gates, and a deleted one
+#   73-74  the base reads open, a line: a handle that takes a reference to the
+#          channel, and a class that copies a token from a pointer into its
+#          member (74)
+#   75-77  the base reads closed, no line: a key outside foundation and fixy,
+#          the gate of it, and a class that it gates
+#   81-82  closed, a line: the ring and the link of a cycle.  The walk of the
+#          ring reads the ring again through the link, so the line of the link
+#          shows that the cache kept no answer of the link from that walk
+# The plugin of main gave no line at 65, 66, 74, 81 and 82: its walk read no
+# base and no data member.  The parameter of the raw pointer is a line of the
+# kind raw-pointer-object, because the unit is quarantined.
+
+compile table src/table.cpp
+flag table -freflection
+exit table pass
+judge table
+finding table quarantine raw-pointer-object src/table.cpp:57:18 | raw
+finding table proof-routes pointer-cast src/table.cpp:58:18 | pointer-cast: fixy::planted::Key
+finding table proof-routes pointer-cast src/table.cpp:59:29 | pointer-cast: fixy::planted::TokenByValue
+finding table proof-routes pointer-cast src/table.cpp:60:33 | pointer-cast: fixy::planted::TokenByReference
+finding table proof-routes pointer-cast src/table.cpp:61:22 | pointer-cast: fixy::planted::Channel
+finding table proof-routes pointer-cast src/table.cpp:62:23 | pointer-cast: fixy::planted::LazyKey
+finding table proof-routes pointer-cast src/table.cpp:63:29 | pointer-cast: fixy::planted::LazyReference
+finding table proof-routes pointer-cast src/table.cpp:64:30 | pointer-cast: fixy::planted::Protected
+finding table proof-routes pointer-cast src/table.cpp:65:24 | pointer-cast: fixy::planted::Key
+finding table proof-routes pointer-cast src/table.cpp:66:26 | pointer-cast: fixy::planted::TokenByValue
+finding table proof-routes pointer-cast src/table.cpp:67:23 | pointer-cast: fixy::planted::Gate
+finding table proof-routes pointer-cast src/table.cpp:71:29 | pointer-cast: fixy::planted::GatedTemplate
+finding table proof-routes pointer-cast src/table.cpp:72:31 | pointer-cast: fixy::planted::DeletedTemplate
+finding table proof-routes pointer-cast src/table.cpp:73:21 | pointer-cast: fixy::planted::Handle
+finding table proof-routes pointer-cast src/table.cpp:74:27 | pointer-cast: fixy::planted::TokenByValue
+finding table proof-routes pointer-cast src/table.cpp:81:19 | pointer-cast: fixy::planted::Key
+finding table proof-routes pointer-cast src/table.cpp:82:19 | pointer-cast: fixy::planted::Key

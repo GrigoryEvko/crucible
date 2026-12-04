@@ -1,0 +1,107 @@
+// The two engines of the proof shape give one answer for each class of the
+// table of fixy/Proofs.h: is_closed_class of foundation/Transfer.h (the build
+// of a token), which the static_asserts state, and the proof types of the
+// plugin, which give a line of the kind pointer-cast for a cast of a raw
+// pointer to a pointer of a class that holds one.  A class gives a line exactly
+// when the base reads it as closed, with the kinds of difference that the
+// comments name.  A class whose two answers differ in another way adds or drops
+// a line, or fails its static_assert.
+#include <fixy/Proofs.h>
+
+#include <foundation/Transfer.h>
+
+namespace plant {
+
+namespace fp = ::fixy::planted;
+
+// True when no code outside the friends and the members of T builds a T.
+template <class T>
+consteval bool is_closed() {
+    return ::foundation::transfer::detail::is_closed_class(^^T, ::foundation::transfer::detail::closed_walk_depth);
+}
+
+// Closed, and a line: a key, the tokens that it gates, a channel, the classes
+// whose implicit default constructor a key or a reference deletes, a protected
+// constructor, the aggregates that hold a key or a token, a gate of the key,
+// and the ring and the link of a cycle.
+static_assert(is_closed<fp::Key>() && is_closed<fp::TokenByValue>() && is_closed<fp::TokenByReference>());
+static_assert(is_closed<fp::Channel>() && is_closed<fp::LazyKey>() && is_closed<fp::LazyReference>());
+static_assert(is_closed<fp::Protected>() && is_closed<fp::HoldsKey>() && is_closed<fp::HoldsToken>());
+static_assert(is_closed<fp::Gate<fp::Key>>() && is_closed<fp::Ring>() && is_closed<fp::Link>());
+
+// Open, and no line.
+static_assert(!is_closed<fp::Open>() && !is_closed<fp::TakesTokenPointer>() && !is_closed<fp::Gate<int>>());
+
+// Known difference: a public constructor template.  The plugin reads the
+// parameters of its pattern, and a deleted template is closed.  GCC 16 shows
+// reflection no parameter of a constructor template and no deletion of a
+// template, so the base reads each one as open.
+static_assert(!is_closed<fp::GatedTemplate>() && !is_closed<fp::DeletedTemplate>());
+
+// Known difference: two questions.  A handle that takes a reference to a
+// channel is a proof type, because only a holder of a channel builds it, but
+// each thread can hold such a reference, so it is no token of one thread.  A
+// class whose public constructor copies a token from a pointer is open, but a
+// cast to it makes the token that it holds.
+static_assert(!is_closed<fp::Handle>() && !is_closed<fp::CopiesToken>());
+
+// Known difference: a key outside foundation and fixy.  The plugin reads the
+// proof shape only in the two base namespaces and in the witness rows, and the
+// base reads it in each namespace.  The rule banned refuses a static_cast from
+// a pointer to void to such a key in each file of the tree (cast-from-void),
+// and only a deliberate author makes one from a word through a bit cast.
+static_assert(is_closed<::outside::Passkey>() && is_closed<fp::Gate<::outside::Passkey>>());
+static_assert(is_closed<fp::GatedByOutside>());
+
+// A cast of a raw pointer to a pointer of each class.
+void forge(void* raw) noexcept {
+    auto& key = *static_cast<fp::Key*>(raw);
+    auto& token_by_value = *static_cast<fp::TokenByValue*>(raw);
+    auto& token_by_reference = *static_cast<fp::TokenByReference*>(raw);
+    auto& channel = *static_cast<fp::Channel*>(raw);
+    auto& lazy_key = *static_cast<fp::LazyKey*>(raw);
+    auto& lazy_reference = *static_cast<fp::LazyReference*>(raw);
+    auto& protected_class = *static_cast<fp::Protected*>(raw);
+    auto& holds_key = *static_cast<fp::HoldsKey*>(raw);
+    auto& holds_token = *static_cast<fp::HoldsToken*>(raw);
+    auto& gate_key = *static_cast<fp::Gate<fp::Key>*>(raw);
+    auto& open = *static_cast<fp::Open*>(raw);
+    auto& takes_token_pointer = *static_cast<fp::TakesTokenPointer*>(raw);
+    auto& gate_int = *static_cast<fp::Gate<int>*>(raw);
+    auto& gated_template = *static_cast<fp::GatedTemplate*>(raw);
+    auto& deleted_template = *static_cast<fp::DeletedTemplate*>(raw);
+    auto& handle = *static_cast<fp::Handle*>(raw);
+    auto& copies_token = *static_cast<fp::CopiesToken*>(raw);
+    auto& passkey = *static_cast<::outside::Passkey*>(raw);
+    auto& gate_passkey = *static_cast<fp::Gate<::outside::Passkey>*>(raw);
+    auto& gated_by_outside = *static_cast<fp::GatedByOutside*>(raw);
+    // The walk of the ring reads the link while the ring is open, so the cast
+    // to the link comes second: its line shows that the cache kept no answer
+    // of the link from the walk of the ring.
+    auto& ring = *static_cast<fp::Ring*>(raw);
+    auto& link = *static_cast<fp::Link*>(raw);
+    static_cast<void>(key);
+    static_cast<void>(token_by_value);
+    static_cast<void>(token_by_reference);
+    static_cast<void>(channel);
+    static_cast<void>(lazy_key);
+    static_cast<void>(lazy_reference);
+    static_cast<void>(protected_class);
+    static_cast<void>(holds_key);
+    static_cast<void>(holds_token);
+    static_cast<void>(gate_key);
+    static_cast<void>(open);
+    static_cast<void>(takes_token_pointer);
+    static_cast<void>(gate_int);
+    static_cast<void>(gated_template);
+    static_cast<void>(deleted_template);
+    static_cast<void>(handle);
+    static_cast<void>(copies_token);
+    static_cast<void>(passkey);
+    static_cast<void>(gate_passkey);
+    static_cast<void>(gated_by_outside);
+    static_cast<void>(ring);
+    static_cast<void>(link);
+}
+
+}  // namespace plant

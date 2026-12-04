@@ -53,7 +53,8 @@
 //     template takes a proof type when a parameter of its pattern names one.
 //     A specialization that is not complete has the shape of its pattern.  A
 //     type holds a proof type when it is one, or through a pointer, a
-//     reference, an array or a template argument.
+//     reference, an array, a template argument, or a base or a data member by
+//     value of a complete class, at each depth.
 //     A route builds a proof with no call to its door.  Each route is a kind:
 //       union           each union definition (PLUGIN_FINISH_TYPE), also an
 //                       anonymous one and the pattern of a union template
@@ -410,6 +411,9 @@ struct Names {
 
 Names names;
 
+// The depth of no class that the walk of held_proof_of reads at this time.
+constexpr std::size_t kNoOpenRead = ~std::size_t{0};
+
 // The answers of the type walks of the proof routes, keyed by tree.  Each
 // collection clears them, because a collection can free a tree and reuse its
 // address.
@@ -417,6 +421,13 @@ struct Caches {
     std::unordered_map<tree, bool> proof_class;
     std::unordered_map<tree, tree> held_proof;
     std::unordered_map<tree, tree> allocator_proof;
+    // The classes whose parts the walk of held_proof_of reads at this time,
+    // each with its depth in that walk, and the lowest depth of such a class
+    // that the walk of the current class read again.  A null answer that read
+    // a class of a lower depth is no answer of its own class, so the cache
+    // does not keep it.
+    std::unordered_map<tree, std::size_t> held_proof_open;
+    std::size_t held_proof_low = kNoOpenRead;
 };
 
 Caches caches;
@@ -646,10 +657,47 @@ tree held_proof_of_argument(tree argument, int depth) {
     return TYPE_P(argument) ? held_proof_of(argument, depth + 1) : NULL_TREE;
 }
 
+// The proof type that a base or a data member by value of the complete class
+// TYPE holds, or null.  A member that is a pointer or a reference names an
+// object that the class does not hold, so a cast to the class makes no such
+// object.  Complexity: linear in the bases and the fields of the class.
+tree held_proof_of_part(tree type, int depth) {
+    if (tree binfo = TYPE_BINFO(type)) {
+        for (unsigned index = 0; index < BINFO_N_BASE_BINFOS(binfo); ++index) {
+            if (tree found = held_proof_of(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), depth + 1)) {
+                return found;
+            }
+        }
+    }
+    for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) != FIELD_DECL || DECL_FIELD_IS_BASE(field)) {
+            continue;
+        }
+        tree field_type = strip_array_types(TREE_TYPE(field));
+        if (TYPE_PTR_P(field_type) || TYPE_REF_P(field_type)) {
+            continue;
+        }
+        if (tree found = held_proof_of(field_type, depth + 1)) {
+            return found;
+        }
+    }
+    return NULL_TREE;
+}
+
 // The proof type that TYPE holds: the type itself, or through a pointer, a
-// reference, an array, a template argument or the pattern of a pack
-// expansion.  Returns null when it holds none.  The cache keeps the answer of
-// each class.  Complexity: O(distinct types in the type tree).
+// reference, an array, a template argument, the pattern of a pack expansion,
+// or a base or a data member by value of a complete class.  A cast to a
+// pointer of a class that holds a key as a member makes that key with no call
+// of its door, as a cast to a pointer of the key does.  Returns null when it
+// holds none.  A class that reaches itself through a template argument, as a
+// class with a Box of itself does, reads null at the second visit, so the walk
+// ends.  The cache keeps a found proof type.  It keeps a null answer only for
+// a complete class whose walk read again no open class of a lower depth: the
+// parts of a class that is not complete can come later in the unit, and the
+// answer of a cycle to an outer class depends on the class where the walk
+// started.  A cycle back to the class itself adds no type, so that answer
+// stays in the cache.  Complexity: O(distinct types in the type tree), apart
+// from a class in a cycle through an outer class, which each walk reads again.
 tree held_proof_of(tree type, int depth) {
     for (; type != NULL_TREE && depth < kTypeDepth; ++depth) {
         if (TREE_CODE(type) == TYPE_PACK_EXPANSION) {
@@ -669,7 +717,17 @@ tree held_proof_of(tree type, int depth) {
     if (cached != caches.held_proof.end()) {
         return cached->second;
     }
+    if (auto open = caches.held_proof_open.find(main_type); open != caches.held_proof_open.end()) {
+        caches.held_proof_low = std::min(caches.held_proof_low, open->second);
+        return NULL_TREE;
+    }
     tree found = is_proof_class(main_type, 0) ? main_type : NULL_TREE;
+    // The open classes form a stack, so the count of them is the depth of
+    // this class in the walk.
+    std::size_t const open_depth = caches.held_proof_open.size();
+    std::size_t const outer_low = caches.held_proof_low;
+    caches.held_proof_low = kNoOpenRead;
+    caches.held_proof_open.emplace(main_type, open_depth);
     if (found == NULL_TREE && CLASSTYPE_TEMPLATE_INFO(main_type) != NULL_TREE) {
         tree arguments = INNERMOST_TEMPLATE_ARGS(CLASSTYPE_TI_ARGS(main_type));
         for (int index = 0; arguments != NULL_TREE && index < TREE_VEC_LENGTH(arguments) && found == NULL_TREE;
@@ -677,7 +735,15 @@ tree held_proof_of(tree type, int depth) {
             found = held_proof_of_argument(TREE_VEC_ELT(arguments, index), depth);
         }
     }
-    caches.held_proof.emplace(main_type, found);
+    if (found == NULL_TREE && COMPLETE_TYPE_P(main_type)) {
+        found = held_proof_of_part(main_type, depth);
+    }
+    caches.held_proof_open.erase(main_type);
+    bool const reads_outer_class = caches.held_proof_low < open_depth;
+    caches.held_proof_low = std::min(outer_low, caches.held_proof_low);
+    if (found != NULL_TREE || (COMPLETE_TYPE_P(main_type) && !reads_outer_class)) {
+        caches.held_proof.emplace(main_type, found);
+    }
     return found;
 }
 
@@ -3495,6 +3561,8 @@ void on_route_collection(void*, void*) {
     caches.proof_class.clear();
     caches.held_proof.clear();
     caches.allocator_proof.clear();
+    caches.held_proof_open.clear();
+    caches.held_proof_low = kNoOpenRead;
 }
 
 // The key of an explicit instantiation: the instantiated class, or the

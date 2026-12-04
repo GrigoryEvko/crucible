@@ -1,0 +1,136 @@
+// The table of the proof shape: classes of the namespace fixy, each with one
+// shape of its constructors, and a key outside the base.  The unit
+// src/table.cpp states the answer of the base for each class and casts a raw
+// pointer to a pointer of each.
+#pragma once
+
+namespace fixy::planted {
+
+// A key: only its friends build it.
+class Key {
+    Key() = default;
+    friend class Mint;
+};
+
+// A token whose one public constructor takes the key by value, and one that
+// takes it by a reference to const.
+class TokenByValue {
+public:
+    explicit TokenByValue(Key /*key*/) noexcept {}
+};
+class TokenByReference {
+public:
+    explicit TokenByReference(Key const& /*key*/) noexcept {}
+};
+
+// A channel that the key gates, and a handle that takes a reference to the
+// channel, which each thread can hold.
+class Channel {
+public:
+    explicit Channel(Key /*key*/) noexcept {}
+};
+class Handle {
+public:
+    explicit Handle(Channel& /*channel*/) noexcept {}
+};
+
+// A public constructor template whose parameter is the key, and a deleted
+// public constructor template beside a private constructor.
+class GatedTemplate {
+public:
+    template <class T>
+    GatedTemplate(Key /*key*/, T /*value*/) noexcept {}
+};
+class DeletedTemplate {
+    DeletedTemplate() = default;
+    friend class Mint;
+
+public:
+    template <class T>
+    DeletedTemplate(T) = delete;
+};
+
+// An aggregate that holds the key, an aggregate that holds a token, and a
+// class whose public constructor copies a token from a pointer: each holds a
+// proof type by value.
+struct HoldsKey {
+    Key key;
+};
+struct HoldsToken {
+    int value;
+    TokenByValue token;
+};
+class CopiesToken {
+public:
+    explicit CopiesToken(TokenByValue const* source) noexcept : token_{*source} {}
+
+private:
+    TokenByValue token_;
+};
+
+// A class whose implicit default constructor a key member or a reference
+// member deletes, and a class with a protected constructor.
+class LazyKey {
+    Key key_;
+
+public:
+    [[nodiscard]] int touch() const noexcept { return 1; }
+};
+class LazyReference {
+    int& target_;
+
+public:
+    [[nodiscard]] int read() const noexcept { return target_; }
+};
+class Protected {
+protected:
+    Protected() = default;
+};
+
+// Classes that each code builds: a public constructor, and a constructor that
+// takes a pointer to a token.
+class Open {
+public:
+    Open() = default;
+    explicit Open(int /*value*/) noexcept {}
+};
+class TakesTokenPointer {
+public:
+    explicit TakesTokenPointer(TokenByValue const* /*token*/) noexcept {}
+};
+
+// A class template whose constructor takes its argument.
+template <class K>
+class Gate {
+public:
+    explicit Gate(K /*key*/) noexcept {}
+};
+
+// A cycle: a link holds a gate of the ring, and the ring holds the link and
+// the key.  The walk of the ring reads the ring again through the gate of the
+// link, before it reads the key.
+struct Ring;
+struct Link {
+    Gate<Ring> ring;
+};
+struct Ring {
+    Link link;
+    Key key;
+};
+
+}  // namespace fixy::planted
+
+// A key outside the base namespaces, with the proof shape.
+namespace outside {
+class Passkey {
+    Passkey() = default;
+    friend class Maker;
+};
+}  // namespace outside
+
+namespace fixy::planted {
+class GatedByOutside {
+public:
+    explicit GatedByOutside(::outside::Passkey /*key*/) noexcept {}
+};
+}  // namespace fixy::planted

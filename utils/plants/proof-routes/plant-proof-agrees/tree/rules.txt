@@ -1,0 +1,7 @@
+# The rule table of the plant plant-proof-agrees of the rule proof-routes.
+# The planted header of include/fixy/ is a base file, and the unit of src/ is
+# quarantined.  The unit names the walk of a closed class of
+# foundation/Transfer.h, so the table admits its namespace.
+layer low 0 include/fixy/
+admit foundation::transfer | the walk of a closed class that the table names
+quarantine src/

@@ -12,6 +12,10 @@
 #   root    a class with a reference to the object with the holder as a plain
 #           member, behind a reference to its base class (52), and a joined
 #           body in the body of the door that casts the reference (66)
+# A cast to a class that holds the holder in a data member (38, 48, 72 and 66)
+# also gives a line of the kind pointer-cast: the holder holds the owner core
+# of foundation/core/Owner.h, a proof type, by value.  The class with a
+# reference member (52) holds no owner core, so it gives no such line.
 # Each compile turns the family linear on, as each build of the tree does.
 # Each line is an error of the compile in each mode.  The rule quarantine gives
 # its line for the function that the invariant macro of the base calls.
@@ -23,6 +27,9 @@ judge holder
 finding holder proof-routes downcast src/holder.cpp:38:25 | downcast: planted::Counted -> planted::HeldTables
 finding holder proof-routes downcast src/holder.cpp:48:25 | downcast: planted::Counted -> planted::HeldTables
 finding holder proof-routes downcast src/holder.cpp:72:28 | downcast: planted::Counted -> planted::ShiftedTables
+finding holder proof-routes pointer-cast src/holder.cpp:38:25 | pointer-cast: foundation::core::OwnerCore
+finding holder proof-routes pointer-cast src/holder.cpp:48:25 | pointer-cast: foundation::core::OwnerCore
+finding holder proof-routes pointer-cast src/holder.cpp:72:28 | pointer-cast: foundation::core::OwnerCore
 error holder src/holder.cpp:38 | quarantine: downcast downcast: planted::Counted -> planted::HeldTables;
 error holder src/holder.cpp:48 | quarantine: downcast downcast: planted::Counted -> planted::HeldTables;
 error holder src/holder.cpp:72 | quarantine: downcast downcast: planted::Counted -> planted::ShiftedTables;
@@ -33,6 +40,7 @@ exit root fail
 judge root
 finding root proof-routes downcast src/root.cpp:52:20 | downcast: planted::Counted -> planted::TableRing
 finding root proof-routes downcast src/root.cpp:66:21 | downcast: planted::Counted -> planted::Tables
+finding root proof-routes pointer-cast src/root.cpp:66:21 | pointer-cast: foundation::core::OwnerCore
 finding root quarantine std-entity src/root.cpp:69:9 | foundation::detail::fail_invariant
 error root src/root.cpp:52 | quarantine: downcast downcast: planted::Counted -> planted::TableRing;
 error root src/root.cpp:66 | quarantine: downcast downcast: planted::Counted -> planted::Tables;
