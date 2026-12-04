@@ -2117,6 +2117,17 @@ bool function_carries_base_annotation(tree function, tree name, tree space);
 bool is_std_move_cast(tree function);
 bool is_std_as_const(tree function);
 
+// The most general template of the class TYPE, or null for a class that no
+// class template gives.  A member class template of an instance of a class
+// template gives the template of its pattern.
+inline tree general_template_of(tree type) {
+    tree info = type != NULL_TREE && CLASS_TYPE_P(type) ? CLASSTYPE_TEMPLATE_INFO(TYPE_MAIN_VARIANT(type)) : NULL_TREE;
+    tree template_decl = info != NULL_TREE ? TI_TEMPLATE(info) : NULL_TREE;
+    return template_decl != NULL_TREE && TREE_CODE(template_decl) == TEMPLATE_DECL
+             ? most_general_template(template_decl)
+             : NULL_TREE;
+}
+
 // True when DECL stands at the scope of the namespace std or of a namespace
 // inside it, such as an inline namespace of a version (the names of the
 // standard library).  A member of a class stands at no namespace scope.

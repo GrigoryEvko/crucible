@@ -258,17 +258,6 @@ const AdmitRow* find_admitting_row(tree decl, Use use, tree result, const FileEn
     return is_replaced_name ? nullptr : found;
 }
 
-// The most general template of a class template specialization, or null.
-tree general_template_of(tree class_type) {
-    if (!CLASS_TYPE_P(class_type) || CLASSTYPE_TEMPLATE_INFO(class_type) == NULL_TREE) {
-        return NULL_TREE;
-    }
-    tree template_decl = CLASSTYPE_TI_TEMPLATE(class_type);
-    return template_decl != NULL_TREE && TREE_CODE(template_decl) == TEMPLATE_DECL
-             ? most_general_template(template_decl)
-             : NULL_TREE;
-}
-
 // A default that depends on an earlier parameter, such as std::allocator<T>,
 // matches each specialization of the same template.
 bool matches_default(tree argument, tree default_argument) {

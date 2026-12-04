@@ -3098,18 +3098,6 @@ Held detail_class_head(tree type) {
     return held.row != nullptr && held.row->kind == Kind::detail_use ? held : Held{};
 }
 
-// The most general template of the class TYPE, or null for a class that no
-// template gives.
-tree class_template_of(tree type) {
-    if (!CLASS_TYPE_P(type) || CLASSTYPE_TEMPLATE_INFO(type) == NULL_TREE) {
-        return NULL_TREE;
-    }
-    tree template_decl = CLASSTYPE_TI_TEMPLATE(type);
-    return template_decl != NULL_TREE && TREE_CODE(template_decl) == TEMPLATE_DECL
-             ? most_general_template(template_decl)
-             : NULL_TREE;
-}
-
 // True when a public alias of the base names the class TYPE or its class
 // template (the deduced uses).
 bool is_published(tree type) {
@@ -3117,7 +3105,7 @@ bool is_published(tree type) {
     if (published_classes.classes.count(TYPE_UID(main)) != 0) {
         return true;
     }
-    tree template_decl = class_template_of(main);
+    tree template_decl = general_template_of(main);
     return template_decl != NULL_TREE && published_classes.templates.count(DECL_UID(template_decl)) != 0;
 }
 
@@ -3148,7 +3136,7 @@ void note_published_alias(tree type, location_t location) {
     }
     if (!uses_template_parms(target)) {
         published_classes.classes.insert(TYPE_UID(target));
-    } else if (tree template_decl = class_template_of(target)) {
+    } else if (tree template_decl = general_template_of(target)) {
         published_classes.templates.insert(DECL_UID(template_decl));
     }
 }

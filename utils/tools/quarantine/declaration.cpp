@@ -1497,9 +1497,8 @@ tree aliased_mint_class(tree decl, std::unordered_map<tree, bool>& mint_classes)
         return NULL_TREE;
     }
     tree main_type = TYPE_MAIN_VARIANT(type);
-    tree info = CLASSTYPE_TEMPLATE_INFO(main_type);
-    if (info != NULL_TREE && TI_TEMPLATE(info) != NULL_TREE && TREE_CODE(TI_TEMPLATE(info)) == TEMPLATE_DECL) {
-        tree pattern = TREE_TYPE(DECL_TEMPLATE_RESULT(most_general_template(TI_TEMPLATE(info))));
+    if (tree general = general_template_of(main_type)) {
+        tree pattern = TREE_TYPE(DECL_TEMPLATE_RESULT(general));
         if (pattern != NULL_TREE && CLASS_TYPE_P(pattern)) {
             main_type = TYPE_MAIN_VARIANT(pattern);
         }
@@ -1653,10 +1652,7 @@ std::vector<tree> member_classes(tree type, int depth) {
         return classes;
     }
     type = TYPE_MAIN_VARIANT(type);
-    tree info = CLASSTYPE_TEMPLATE_INFO(type);
-    tree general = info != NULL_TREE && TI_TEMPLATE(info) != NULL_TREE && TREE_CODE(TI_TEMPLATE(info)) == TEMPLATE_DECL
-                     ? most_general_template(TI_TEMPLATE(info))
-                     : NULL_TREE;
+    tree general = general_template_of(type);
     if (!uses_template_parms(type) || general == NULL_TREE || TREE_CODE(general) != TEMPLATE_DECL) {
         if (COMPLETE_TYPE_P(type)) {
             classes.push_back(type);
@@ -1847,18 +1843,6 @@ void collect_self_and_bases(tree class_type, std::vector<tree>& found, int depth
             collect_self_and_bases(holder, found, depth + 1);
         }
     }
-}
-
-// The most general template of the class TYPE, or null.
-tree general_template_of(tree type) {
-    if (type == NULL_TREE || !CLASS_TYPE_P(type)) {
-        return NULL_TREE;
-    }
-    tree info = CLASSTYPE_TEMPLATE_INFO(TYPE_MAIN_VARIANT(type));
-    if (info == NULL_TREE || TI_TEMPLATE(info) == NULL_TREE || TREE_CODE(TI_TEMPLATE(info)) != TEMPLATE_DECL) {
-        return NULL_TREE;
-    }
-    return most_general_template(TI_TEMPLATE(info));
 }
 
 // True when a cast of *this to a reference or a pointer to TARGET reaches a
@@ -3933,16 +3917,6 @@ struct BorrowClaim {
 
 std::unordered_map<location_t, BorrowClaim> borrow_claims;
 
-// The class template of TYPE, as its most general template, or null.
-tree class_template_of(tree type) {
-    type = TYPE_MAIN_VARIANT(type);
-    if (!CLASS_TYPE_P(type) || CLASSTYPE_TEMPLATE_INFO(type) == NULL_TREE) {
-        return NULL_TREE;
-    }
-    tree pattern = CLASSTYPE_TI_TEMPLATE(type);
-    return pattern != NULL_TREE && TREE_CODE(pattern) == TEMPLATE_DECL ? most_general_template(pattern) : pattern;
-}
-
 // True when CANDIDATE takes an rvalue at the index of CLAIM, so a temporary
 // argument there selects CANDIDATE and not the function of the claim: an
 // rvalue reference to the type of the parameter, to a specialization of its
@@ -3975,8 +3949,8 @@ bool takes_temporary(tree candidate, const BorrowClaim& claim) {
             || same_type_ignoring_top_level_qualifiers_p(referred, claim.core_type)) {
             return true;
         }
-        tree pattern = class_template_of(claim.core_type);
-        return pattern != NULL_TREE && class_template_of(referred) == pattern;
+        tree pattern = general_template_of(claim.core_type);
+        return pattern != NULL_TREE && general_template_of(referred) == pattern;
     }
     return false;
 }

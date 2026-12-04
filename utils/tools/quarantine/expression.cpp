@@ -492,14 +492,10 @@ bool is_proof_class(tree type, int depth);
 // The class whose constructors decide the shape of TYPE: the class itself
 // when it is complete, else the pattern of its template.
 tree shape_source(tree type) {
-    if (COMPLETE_TYPE_P(type) || CLASSTYPE_TEMPLATE_INFO(type) == NULL_TREE) {
+    if (COMPLETE_TYPE_P(type)) {
         return type;
     }
-    tree template_decl = CLASSTYPE_TI_TEMPLATE(type);
-    if (template_decl == NULL_TREE || TREE_CODE(template_decl) != TEMPLATE_DECL) {
-        return type;
-    }
-    tree general = most_general_template(template_decl);
+    tree general = general_template_of(type);
     tree result = general != NULL_TREE ? DECL_TEMPLATE_RESULT(general) : NULL_TREE;
     return result != NULL_TREE && TREE_CODE(result) == TYPE_DECL ? TREE_TYPE(result) : type;
 }
