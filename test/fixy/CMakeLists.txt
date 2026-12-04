@@ -9477,6 +9477,21 @@ fixy_neg_compile_test(neg_qtt_affine_over_permission
   "Affine<Token> over a consume-disciplined token is unsound"
   "QttGrade::AtMostOne, foundation::permissions::Permission")
 
+# The clause of each mint of a wrapper refuses the payload at the call, so the
+# error names the call and the concept, not the assertion of the class body.
+# The third fixture gives mint_affine an lvalue of a payload that cannot copy.
+fixy_neg_compile_test(neg_qtt_mint_affine_over_linear
+  "no matching function for call to .mint_affine<fixy::Linear<int> >\\(fixy::Linear<int>\\)."
+  "required for the satisfaction of .AffineMintable<T, Args ...>. \\[with T = fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>")
+
+fixy_neg_compile_test(neg_qtt_mint_linear_over_linear
+  "no matching function for call to .mint_linear<fixy::Linear<int> >\\(fixy::Linear<int>\\)."
+  "required for the satisfaction of .LinearMintable<T, Args ...>. \\[with T = fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>")
+
+fixy_neg_compile_test(neg_qtt_mint_affine_copies_a_move_only_value
+  "no matching function for call to .mint_affine<.anonymous.::SoleHandle>\\(.anonymous.::SoleHandle&\\)."
+  "required for the satisfaction of .AffineMintable<T, Args ...>. \\[with T = <unnamed>::SoleHandle. Args = .<unnamed>::SoleHandle&.\\]")
+
 # The erased grade names a value that no run time reads, so no wrapper
 # holds a value at it.  A value moved to grade 0 does not compile.
 fixy_neg_compile_test(neg_qtt_value_at_erased_grade
