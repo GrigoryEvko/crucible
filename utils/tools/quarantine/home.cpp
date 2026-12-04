@@ -415,12 +415,6 @@ void record_site(const Home& home, location_t location, bool is_beside = false) 
 // defining_location() stands after this namespace, with the helpers of THE
 // PLACE.
 
-bool is_class_template(tree template_decl) {
-    tree result = DECL_TEMPLATE_RESULT(template_decl);
-    return result != NULL_TREE && TREE_CODE(result) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P(result)
-        && CLASS_TYPE_P(TREE_TYPE(result));
-}
-
 bool is_variable_template(tree template_decl) {
     tree result = DECL_TEMPLATE_RESULT(template_decl);
     return result != NULL_TREE && VAR_P(result);

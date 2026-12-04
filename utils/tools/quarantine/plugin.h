@@ -2128,6 +2128,13 @@ inline tree general_template_of(tree type) {
              : NULL_TREE;
 }
 
+// True when TEMPLATE_DECL is a class template.
+inline bool is_class_template(tree template_decl) {
+    tree result = TREE_CODE(template_decl) == TEMPLATE_DECL ? DECL_TEMPLATE_RESULT(template_decl) : NULL_TREE;
+    return result != NULL_TREE && TREE_CODE(result) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P(result)
+        && CLASS_TYPE_P(TREE_TYPE(result));
+}
+
 // True when DECL stands at the scope of the namespace std or of a namespace
 // inside it, such as an inline namespace of a version (the names of the
 // standard library).  A member of a class stands at no namespace scope.

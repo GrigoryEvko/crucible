@@ -4606,13 +4606,6 @@ enum class Opener : std::uint8_t {
     library,
 };
 
-// True when TEMPLATE_DECL is a class template.
-bool is_class_template(tree template_decl) {
-    tree result = TREE_CODE(template_decl) == TEMPLATE_DECL ? DECL_TEMPLATE_RESULT(template_decl) : NULL_TREE;
-    return result != NULL_TREE && TREE_CODE(result) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P(result)
-        && CLASS_TYPE_P(TREE_TYPE(result));
-}
-
 // The walk of the declarations: each namespace, each class, and the pattern
 // and the specializations of each template, at the end of the parse, for the
 // reader of the quarantine rule and the reader of the family.  Each reader
