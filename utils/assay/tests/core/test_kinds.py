@@ -12,6 +12,10 @@ Cases
     the enumerator or the text of a row of its sort.  A kind of two rules
     with one text is refused too, because the census of a fixture names a
     kind by its text alone.
+    The rules of the family owner come from the rows: a planted file with
+    three rules with an owner kind gives the three, in the order of their
+    first owner kind, and the rule table names the rules of the tree with
+    the same text when an owner row names no such rule.
     The cross-check compares the rows of the reader with kinds.txt, which
     the argument kinds of the plugin of the build that ASSAY_TEST_BUILD_DIR
     names writes.  The registration of the test in test/CMakeLists.txt gives
@@ -23,7 +27,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from assay.core import kinds, testing
+from assay.core import kinds, ruletable, testing
 
 BUILD_VARIABLE = "ASSAY_TEST_BUILD_DIR"
 KINDS_FILE = Path("quarantine") / "kinds.txt"
@@ -37,6 +41,17 @@ PLANTED = (
     'CRUCIBLE_KIND(counted_kind, "counted-kind", second_rule, by_rule, entity, file, owner_names)\n'
     'CRUCIBLE_KIND(other_kind, "other-kind", second_rule, by_rule, entity, directory, owner_calls)\n'
     'CRUCIBLE_KIND(joined_kind, "joined-kind", second_rule, join_record, entity, directory, no_owner)\n'
+)
+# A planted file with three rules with an owner kind.  The first owner kind of the third rule stands first.
+OWNERS = (
+    'CRUCIBLE_RULE(alpha, "alpha", family, uncounted)\n'
+    'CRUCIBLE_RULE(beta, "beta", family, uncounted)\n'
+    'CRUCIBLE_RULE(gamma, "gamma", family, uncounted)\n'
+    'CRUCIBLE_KIND(gamma_use, "gamma-use", gamma, by_rule, entity, directory, owner_names)\n'
+    'CRUCIBLE_KIND(alpha_plain, "alpha-plain", alpha, by_rule, entity, directory, no_owner)\n'
+    'CRUCIBLE_KIND(alpha_use, "alpha-use", alpha, by_rule, entity, directory, owner_calls)\n'
+    'CRUCIBLE_KIND(beta_use, "beta-use", beta, by_rule, entity, directory, owner_calls)\n'
+    'CRUCIBLE_KIND(gamma_call, "gamma-call", gamma, by_rule, entity, directory, owner_calls)\n'
 )
 # Each planted change of one line of PLANTED, the line of its problem, and a part of the text of the problem.
 REFUSED = (
@@ -117,6 +132,32 @@ def read_cases(expect: testing.Expect) -> None:
     expect("a second read of the file of the tree reads no file", kinds.tree_table() is tree)
 
 
+def owner_cases(expect: testing.Expect) -> None:
+    """Check the text of the rules of the family owner, from planted rows and from the rows of the tree."""
+    expect(
+        "three rules with an owner kind give a text of the three, in the order of their first owner kind",
+        kinds.parse(OWNERS, "owners.def").owner_rules_text() == "gamma, alpha and beta",
+    )
+    expect("one rule with an owner kind gives its text alone", planted_table().owner_rules_text() == "second-rule")
+    two_owners = OWNERS.replace(
+        "gamma, by_rule, entity, directory, owner_names", "gamma, by_rule, entity, directory, no_owner"
+    ).replace("gamma, by_rule, entity, directory, owner_calls", "gamma, by_rule, entity, directory, no_owner")
+    expect(
+        "two rules with an owner kind give the two, joined with and",
+        kinds.parse(two_owners, "owners.def").owner_rules_text() == "alpha and beta",
+    )
+    try:
+        ruletable.parse_owner(["quarantine", "door-use", "planted::name"], "a reason", 1, "planted.txt:1")
+        problem = ""
+    except ruletable.TableError as failure:
+        problem = str(failure)
+    expect(
+        "an owner row of a rule with no owner kind names the owner rules of the tree in the text of the reader",
+        problem.endswith(f"the rules are {kinds.tree_table().owner_rules_text()}")
+        and "the rule quarantine is no rule of the family owner" in problem,
+    )
+
+
 def refused_cases(expect: testing.Expect) -> None:
     """Check that each planted change of the grammar or of a column is refused at the line of its problem."""
     for name, text, line, part in REFUSED:
@@ -164,4 +205,4 @@ def plugin_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (read_cases, refused_cases, plugin_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (read_cases, owner_cases, refused_cases, plugin_cases))

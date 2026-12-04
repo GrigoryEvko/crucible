@@ -557,6 +557,32 @@ bool owner_kind_of(Rule rule, const std::string& text, Kind& kind) {
     return false;
 }
 
+// The rules of the family owner as one text, such as "owners and syscalls":
+// each rule with an owner kind (is_owner_rule), in the order of its first owner
+// kind in the kind rows of kinds.def.  KindTable.owner_rules_text of
+// utils/assay/core/kinds.py gives the same text.  Complexity: O(n * r) for n
+// kinds and r owner rules.
+std::string owner_rules_text() {
+    std::vector<Rule> rules;
+    for (Kind kind : kKinds) {
+        bool is_first = is_owner_kind(kind);
+        for (Rule rule : rules) {
+            is_first = is_first && rule != rule_of(kind);
+        }
+        if (is_first) {
+            rules.push_back(rule_of(kind));
+        }
+    }
+    std::string text;
+    for (std::size_t index = 0; index < rules.size(); ++index) {
+        if (index > 0) {
+            text += index + 1 == rules.size() ? " and " : ", ";
+        }
+        text += rule_name(rules[index]);
+    }
+    return text;
+}
+
 // The words of one owner row after the row kind: rule, kind, entity, the paths
 // and the field by=function.  Returns the error of the row, or an empty text
 // when the row obeys the format.
@@ -572,7 +598,7 @@ std::string parse_owner(const std::vector<std::string>& args, OwnerRow& row) {
         }
     }
     if (!is_rule) {
-        return "the rule " + args[0] + " is no rule of the family owner; the rules are owners and syscalls";
+        return "the rule " + args[0] + " is no rule of the family owner; the rules are " + owner_rules_text();
     }
     if (!owner_kind_of(row.rule, args[1], row.kind)) {
         return "the kind " + args[1] + " is no kind of a use outside the sites of an owner row of the rule " + args[0];

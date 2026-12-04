@@ -533,12 +533,13 @@ def parse_owner(args: list[str], reason: str, number: int, where: str) -> Owner:
         raise TableError(f"{where}: {OWNER_FORMAT}")
     rule, kind, entity = args[0], args[1], args[2]
     try:
-        owner_kinds = plugin_kinds.tree_table().owner_kinds()
+        kind_table = plugin_kinds.tree_table()
     except (plugin_kinds.KindsError, OSError) as failure:
         raise TableError(f"{where}: the kinds of the owner rows cannot be read: {failure}") from failure
+    owner_kinds = kind_table.owner_kinds()
     if rule not in owner_kinds:
-        raise TableError(f"{where}: the rule {rule} is no rule of the family owner; the rules are owners and "
-                         f"syscalls")
+        raise TableError(f"{where}: the rule {rule} is no rule of the family owner; the rules are "
+                         f"{kind_table.owner_rules_text()}")
     if kind not in owner_kinds[rule]:
         raise TableError(f"{where}: the kind {kind} is no kind of a use outside the sites of an owner row of the rule "
                          f"{rule}")

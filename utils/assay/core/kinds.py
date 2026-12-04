@@ -195,6 +195,16 @@ class KindTable:
                 owners[row.rule] = (*owners.get(row.rule, ()), row.text)
         return owners
 
+    def owner_rules_text(self) -> str:
+        """Return the rules with an owner kind as one text, such as "owners and syscalls" or "a, b and c".
+
+        The rules come in the order of the first owner kind of each one in the kind rows.  owner_rules_text of
+        utils/tools/quarantine/rule_table.cpp gives the same text, and the two readers of the rule table name the
+        owner rules with it.
+        """
+        rules = tuple(self.owner_kinds())
+        return f"{', '.join(rules[:-1])} and {rules[-1]}" if len(rules) > 1 else "".join(rules)
+
     def plugin_rows(self) -> tuple[tuple[str, str], ...]:
         """Return the rows (RULE, KIND) that the argument kinds of the plugin writes, in the order of its file."""
         rows = tuple((row.rule, row.text) for row in self.kinds if row.mode != JOIN_RECORD)
