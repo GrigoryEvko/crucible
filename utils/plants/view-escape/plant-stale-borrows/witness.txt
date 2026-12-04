@@ -44,10 +44,12 @@
 # ends the View, so each use of the result is stale.
 #
 # In the unit consumed a call consumes a linear token by an rvalue reference and gives
-# a value that points at the token.  The class of the token is a target of the result,
-# so the result borrows the consumed token at its place, and a read of the value after
-# the end of the scope of the token is stale (33).  The unit runs with must-consume=on,
-# as each build of the tree does, so the rule reads the token as linear.
+# a value that points at the token (38), a View of the token (49) or a Ref of the token
+# in an Option (61).  The class of the token is a target of the result, and a View or a
+# Ref owns no token, so the result borrows the consumed token at its place.  A read of
+# the result after the end of the scope of the token is stale.  The unit runs with
+# must-consume=on, as each build of the tree does, so the rule reads the token as
+# linear.
 #
 # In the unit inner_owners an owner leaves its wrapper and then ends: with a local (68),
 # with a temporary (75), out of two wrappers (82), in an Option (90), out of an Option
@@ -923,6 +925,10 @@ error late_bodies src/late_bodies.cpp:61 | this use reads a borrow of items in h
 compile consumed src/consumed.cpp must-consume=on
 flag consumed -freflection
 exit consumed fail
-finding consumed quarantine raw-pointer-object src/consumed.cpp:22:18 | token
-finding consumed view-escape stale-borrow src/consumed.cpp:33:12 | borrow of token in pointing after the end of the scope of token
-error consumed src/consumed.cpp:33 | this use reads a borrow of token in pointing after the end of the scope of token
+finding consumed quarantine raw-pointer-object src/consumed.cpp:27:18 | token
+finding consumed view-escape stale-borrow src/consumed.cpp:38:12 | borrow of token in pointing after the end of the scope of token
+finding consumed view-escape stale-borrow src/consumed.cpp:49:12 | borrow of token in view after the end of the scope of token
+finding consumed view-escape stale-borrow src/consumed.cpp:61:22 | borrow of token in kept after the end of the scope of token
+error consumed src/consumed.cpp:38 | this use reads a borrow of token in pointing after the end of the scope of token
+error consumed src/consumed.cpp:49 | this use reads a borrow of token in view after the end of the scope of token
+error consumed src/consumed.cpp:61 | this use reads a borrow of token in kept after the end of the scope of token

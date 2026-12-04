@@ -1,0 +1,37 @@
+// A call takes a linear token by an rvalue reference and gives a View of the
+// elements of a different object.  The View names no token, so the end of the
+// consumed token ends no element of the View.
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal{};
+    int value = 1;
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept = default;
+    Token(const Token&) = delete;
+};
+
+using Items = fc::FixedArray<int, 2>;
+
+fc::View<int const> view_beside(Token&& token, Items const& items) noexcept;
+
+unsigned long read_a_view_after_the_end_of_a_consumed_token(Items const& items) noexcept {
+    fc::View<int const> view{};
+    {
+        Token token{};
+        view = view_beside(std::move(token), items);
+    }
+    return view.size();
+}
+
+}  // namespace planted

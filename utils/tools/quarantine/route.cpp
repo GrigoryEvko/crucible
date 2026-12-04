@@ -350,6 +350,7 @@ RouteAnswers<TypeSet> part_answers{"ended parts"};
 RouteAnswers<TypeSet> cell_answers{"ended cells"};
 RouteAnswers<TypeSet> inline_answers{"inline types"};
 RouteAnswers<TypeSet> held_answers{"held types"};
+RouteAnswers<TypeSet> owned_held_answers{"held types with no target of a borrow"};
 RouteAnswers<std::vector<OwnerClass>> owner_answers{"owners"};
 RouteAnswers<BorrowRoute> route_answers{"borrow route"};
 RouteAnswers<bool> keeps_answers{"keeps its blocks"};
@@ -916,9 +917,17 @@ void add_inline(tree type, TypeSet& set, Visits& visits) {
     });
 }
 
+// Whether a walk of the held types reads the type arguments of a borrow class.  A
+// borrow class names its target and owns no object of it.
+enum class BorrowArguments : std::uint8_t {
+    read,
+    skip,
+};
+
 // Adds each type that a value of TYPE can hold to SET: its parts by value and its
-// type arguments, at each depth.
-void add_held(tree type, TypeSet& set) {
+// type arguments, at each depth.  With BorrowArguments::skip, the walk reads no
+// type argument of a borrow class.
+void add_held(tree type, TypeSet& set, BorrowArguments borrows) {
     std::vector<tree> pending{type};
     auto add = [&](tree held) {
         held = element_class(held);
@@ -930,7 +939,7 @@ void add_held(tree type, TypeSet& set) {
     while (!pending.empty()) {
         tree held = pending.back();
         pending.pop_back();
-        if (!CLASS_TYPE_P(held)) {
+        if (!CLASS_TYPE_P(held) || (borrows == BorrowArguments::skip && is_borrow_class(held))) {
             continue;
         }
         visit_type_arguments(held, add);
@@ -1142,7 +1151,17 @@ const TypeSet& inline_types(tree type) {
 static const TypeSet& held_types(tree type) {
     return held_answers.get(TYPE_UID(type), [type] {
         TypeSet set{static_cast<unsigned>(TYPE_UID(type))};
-        add_held(type, set);
+        add_held(type, set, BorrowArguments::read);
+        return set;
+    });
+}
+
+// Each class that a value of the class TYPE is or can own, with no target of a
+// borrow class.
+static const TypeSet& owned_held_types(tree type) {
+    return owned_held_answers.get(TYPE_UID(type), [type] {
+        TypeSet set{static_cast<unsigned>(TYPE_UID(type))};
+        add_held(type, set, BorrowArguments::skip);
         return set;
     });
 }
@@ -1152,6 +1171,13 @@ bool can_hold_object(tree type, tree held) {
     held = element_class(held);
     return type != NULL_TREE && held != NULL_TREE
         && (type == held || (CLASS_TYPE_P(type) && has_id(held_types(type), TYPE_UID(held))));
+}
+
+bool can_own_object(tree type, tree held) {
+    type = element_class(type);
+    held = element_class(held);
+    return type != NULL_TREE && held != NULL_TREE
+        && (type == held || (CLASS_TYPE_P(type) && has_id(owned_held_types(type), TYPE_UID(held))));
 }
 
 bool can_hold_owner(tree type, const TypeSet& owners) {

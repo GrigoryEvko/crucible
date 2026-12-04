@@ -82,6 +82,9 @@
 # the array through a class that the unit completes after the first body (36) and
 # before the second (47), so a View of the array stays valid.  The control holds
 # a class that is complete from the start (60).
+# In the unit consumed a call takes a linear token by an rvalue reference and gives a
+# View of the elements of a different object, so the end of the scope of the consumed
+# token ends no element of the View (34).
 # In the unit placement a payload whose move runs code goes into storage through a
 # placement new, and no read is stale: an Option and a holder that the channel
 # outlives, a cell that a member function or a placement new in the body fills
@@ -285,3 +288,7 @@ exit member_moves pass
 compile late_holders src/late_holders.cpp
 flag late_holders -freflection
 exit late_holders pass
+
+compile consumed src/consumed.cpp must-consume=on
+flag consumed -freflection
+exit consumed pass

@@ -2221,17 +2221,19 @@ private:
             return {};
         }
         // An object that the call moves into its result lends nothing, and the
-        // borrows that it holds go on.  A linear object that a consuming call takes
-        // by an rvalue reference ends in the call, so its place holds no object
-        // that the result can borrow.  But a result whose target can be the linear
-        // class itself, as a Ref of the argument, reads the consumed object, so it
-        // keeps the loan of the place.
+        // borrows that it holds go on.  A View or a Ref of the object owns no
+        // object of it (can_own_object), so such a result keeps the loan.  A
+        // linear object that a consuming call takes by an rvalue reference ends
+        // in the call, so its place holds no object that the result can borrow.
+        // But a result whose target can be the linear class itself, as a Ref of
+        // the argument, reads the consumed object, so it keeps the loan of the
+        // place.
         tree const linear = is_consuming_call && is_linear_class(held) ? element_class(held) : NULL_TREE;
         bool const is_linear_consumed =
             linear != NULL_TREE
             && !can_name_one_object(types_named_by(result), TypeSet{static_cast<unsigned>(TYPE_UID(linear))});
         if ((is_consumed && !is_indirect_type(result))
-            || (is_rvalue_reference(parameter) && (can_hold_object(result, held) || is_linear_consumed))) {
+            || (is_rvalue_reference(parameter) && (can_own_object(result, held) || is_linear_consumed))) {
             return loans_in(argument);
         }
         bool const is_into = route.reach == Reach::into;

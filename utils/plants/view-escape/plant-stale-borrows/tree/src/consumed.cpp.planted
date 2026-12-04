@@ -1,13 +1,18 @@
 // A call consumes a linear token by an rvalue reference and gives a value that
-// points at the token.  The class of the token is a target of the result, so
-// the result borrows the consumed token at its place, and a read of the value
-// after the end of the scope of the token reads a dead object.
+// points at the token, a View of the token or a Ref of the token.  The class of
+// the token is a target of the result, and a View or a Ref owns no token, so the
+// result borrows the consumed token at its place.  A read of the result after
+// the end of the scope of the token reads a dead object.
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
 
 #include <utility>
 
 namespace planted {
+
+namespace fc = ::foundation::core;
 
 struct [[= ::foundation::linear::linear{}]] Token {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal{};
@@ -31,6 +36,29 @@ int read_a_pointing_value_after_the_end_of_a_consumed_token() noexcept {
         pointing = point_at(std::move(token));
     }
     return pointing.token->value;
+}
+
+fc::View<Token const> view_of(Token&& token) noexcept;
+
+unsigned long read_a_view_after_the_end_of_a_consumed_token() noexcept {
+    fc::View<Token const> view{};
+    {
+        Token token{};
+        view = view_of(std::move(token));
+    }
+    return view.size();
+}
+
+fc::Ref<Token const> ref_of(Token&& token) noexcept;
+int read_kept(fc::Option<fc::Ref<Token const>> const& kept) noexcept;
+
+int read_a_ref_after_the_end_of_a_consumed_token() noexcept {
+    fc::Option<fc::Ref<Token const>> kept{};
+    {
+        Token token{};
+        kept = fc::some(ref_of(std::move(token)));
+    }
+    return read_kept(kept);
 }
 
 }  // namespace planted

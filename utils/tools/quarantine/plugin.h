@@ -2433,6 +2433,10 @@ const TypeSet& inline_types(tree type);
 // True when a value of TYPE can hold an object of HELD: TYPE itself, a part by
 // value or a type argument, at each depth.
 bool can_hold_object(tree type, tree held);
+// True when a value of TYPE can own an object of HELD, as can_hold_object reads it,
+// but with no target of a borrow class: a View or a Ref names its target and owns
+// no object of it.
+bool can_own_object(tree type, tree held);
 // True when a value of TYPE is or can hold an object of one class of OWNERS, and of
 // each class of OWNERS.
 bool can_hold_owner(tree type, const TypeSet& owners);
