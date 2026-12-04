@@ -2,6 +2,8 @@
 
 #include <foundation/core/Protocol.h>
 
+#include <foundation/core/Domain.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -274,6 +276,114 @@ static_assert(!HeapEncodable<HoldsPart<HeapArray<Unmarked>>> && !HeapEncodable<H
 static_assert(HeapEncodable<HoldsPart<HeapArray<NoDefault>>> && !HeapDecodable<HoldsPart<HeapArray<NoDefault>>>);
 static_assert(!HeapEncodable<HoldsPart<Option<HeapArray<std::uint8_t>>>>
               && !Encodable<HoldsPart<Option<HeapArray<std::uint8_t>>>>);
+
+// The proofs over the images of two bytes (foundation/core/Domain.h).  An
+// image of two bytes comes from outside, so decode must give a value exactly
+// for each image that the rules of the header comment admit, and the fault
+// of the first part that holds no value for each other image.  A decode
+// costs about 0.7 M instructions and an encode about 12 M in a constant
+// evaluation, so test/foundation/test_core_protocol.cpp walks each of the
+// 65536 images of each type at run time, with the twins of these oracles.
+// The check file reads each image with one byte of each value and a fixed
+// second byte, and encodes the edges.
+using MaybeByte = HoldsPart<Option<std::uint8_t>>;
+
+struct[[= derive_protocol{}]] FlagAndByte {
+    bool flag = false;
+    std::uint8_t value = 0;
+};
+
+// A closed enumeration with a sparse set of values, so decode reads it
+// with the binary search of names_enumerator.
+enum class Wide : std::uint16_t {
+    zero = 0,
+    one = 1,
+    low_top = 0x00FF,
+    high_low = 0x0100,
+    middle = 0x7FFF,
+    top = 0xFFFF,
+};
+
+static_assert(encoded_size_v<MaybeByte> == 2 && encoded_size_v<FlagAndByte> == 2
+              && encoded_size_v<HoldsPart<Wide>> == 2);
+
+[[nodiscard]] consteval FixedArray<std::byte, 2> image_of(std::uint8_t low, std::uint8_t high) noexcept {
+    FixedArray<std::byte, 2> image{};
+    image.set(index<0>(), static_cast<std::byte>(low));
+    image.set(index<1>(), static_cast<std::byte>(high));
+    return image;
+}
+
+// A tag of 0 gives none and needs a zero payload byte, a tag of 1 gives
+// the payload, and each other tag names no alternative.
+[[nodiscard]] consteval bool reads_maybe_byte(std::uint8_t tag, std::uint8_t payload) noexcept {
+    FixedArray<std::byte, 2> const image = image_of(tag, payload);
+    return decode<MaybeByte>(image.view())
+        .match(
+            [tag, payload](MaybeByte value) noexcept {
+                if (tag == 0) return payload == 0 && value.part.is_none();
+                return tag == 1 && value.part == Option<std::uint8_t>::some(payload);
+            },
+            [tag, payload](DecodeFault fault) noexcept {
+                if (tag > 1) return fault == DecodeFault{DecodeRefusal::sum_tag, 0};
+                return tag == 0 && payload != 0 && fault == DecodeFault{DecodeRefusal::tail_byte, 1};
+            });
+}
+
+// The bool byte is 0 or 1, and each value byte is a value.
+[[nodiscard]] consteval bool reads_flag_and_byte(std::uint8_t flag, std::uint8_t byte) noexcept {
+    FixedArray<std::byte, 2> const image = image_of(flag, byte);
+    return decode<FlagAndByte>(image.view())
+        .match(
+            [flag, byte](FlagAndByte value) noexcept {
+                return flag <= 1 && value.flag == (flag == 1) && value.value == byte;
+            },
+            [flag](DecodeFault fault) noexcept {
+                return flag > 1 && fault == DecodeFault{DecodeRefusal::bool_byte, 0};
+            });
+}
+
+// The word of the image, low byte first, names an enumerator or is refused.
+[[nodiscard]] consteval bool names_wide(std::uint16_t word) noexcept {
+    return word == 0 || word == 1 || word == 0x00FF || word == 0x0100 || word == 0x7FFF || word == 0xFFFF;
+}
+
+[[nodiscard]] consteval bool reads_wide(std::uint8_t low, std::uint8_t high) noexcept {
+    FixedArray<std::byte, 2> const image = image_of(low, high);
+    auto const word = static_cast<std::uint16_t>(low | (high << 8));
+    return decode<HoldsPart<Wide>>(image.view())
+        .match(
+            [word](HoldsPart<Wide> value) noexcept {
+                return names_wide(word) && static_cast<std::uint16_t>(value.part) == word;
+            },
+            [word](DecodeFault fault) noexcept {
+                return !names_wide(word) && fault == DecodeFault{DecodeRefusal::enumerator, 0};
+            });
+}
+
+inline constexpr auto reads_each_byte_image = [](std::uint8_t byte) noexcept {
+    return reads_maybe_byte(byte, 0) && reads_maybe_byte(0, byte) && reads_maybe_byte(1, byte)
+        && reads_maybe_byte(2, byte) && reads_flag_and_byte(byte, 0x5A) && reads_flag_and_byte(0, byte)
+        && reads_flag_and_byte(1, byte) && reads_wide(byte, 0) && reads_wide(0, byte) && reads_wide(byte, 0xFF)
+        && reads_wide(0xFF, byte) && reads_wide(byte, 0x7F);
+};
+constexpr auto each_byte_image = for_each_value<std::uint8_t, reads_each_byte_image>();
+static_assert(each_byte_image.holds(), each_byte_image.report());
+
+// encode of a value gives the one image that decode reads to it.
+template <class T>
+[[nodiscard]] consteval bool encodes_to(T const& value, std::uint8_t low, std::uint8_t high) noexcept {
+    FixedArray<std::byte, 2> const image =
+        build_fixed_array<std::byte, 2>([&value](auto run) noexcept { encode(value, std::move(run)); });
+    return image == image_of(low, high);
+}
+static_assert(encodes_to(MaybeByte{}, 0, 0)
+              && encodes_to(MaybeByte{Option<std::uint8_t>::some(std::uint8_t{0})}, 1, 0));
+static_assert(encodes_to(MaybeByte{Option<std::uint8_t>::some(std::uint8_t{0xFF})}, 1, 0xFF));
+static_assert(encodes_to(FlagAndByte{}, 0, 0) && encodes_to(FlagAndByte{true, 0xFF}, 1, 0xFF));
+static_assert(encodes_to(HoldsPart<Wide>{Wide::low_top}, 0xFF, 0) && encodes_to(HoldsPart<Wide>{Wide::high_low}, 0, 1));
+static_assert(encodes_to(HoldsPart<Wide>{Wide::middle}, 0xFF, 0x7F)
+              && encodes_to(HoldsPart<Wide>{Wide::top}, 0xFF, 0xFF));
 
 }  // namespace detail::protocol_checks
 

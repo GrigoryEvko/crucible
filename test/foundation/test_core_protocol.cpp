@@ -1357,6 +1357,98 @@ void test_open_enumeration_part() {
                                         TextView{"{code = 4000, phase = forward}"}));
 }
 
+// ── Each image of two bytes ───────────────────────────────────────────
+
+// The three types of an image of two bytes, the twins of the types of the
+// check file of Protocol.h (test/layer/checks/foundation/core/Protocol.cpp).
+// A constant evaluation of decode costs about 0.7 M instructions, so the
+// check file reads only the images with one byte fixed, and this test reads
+// each of the 65536 images of each type, with the twins of its oracles.
+struct[[= derive_protocol{}]] MaybeByteRecord {
+    ::foundation::core::Option<std::uint8_t> part{};
+};
+
+struct[[= derive_protocol{}]] FlagAndByte {
+    bool flag = false;
+    std::uint8_t value = 0;
+};
+
+// A sparse set of values, so decode reads it with the binary search of
+// names_enumerator.
+enum class Wide : std::uint16_t {
+    zero = 0,
+    one = 1,
+    low_top = 0x00FF,
+    high_low = 0x0100,
+    middle = 0x7FFF,
+    top = 0xFFFF,
+};
+
+struct[[= derive_protocol{}]] HoldsWide {
+    Wide part = Wide::zero;
+};
+
+using TwoBytes = FixedArray<std::byte, 2>;
+
+[[nodiscard]] TwoBytes two_bytes(unsigned low, unsigned high) noexcept {
+    TwoBytes image{};
+    image.set(index<0>(), static_cast<std::byte>(low));
+    image.set(index<1>(), static_cast<std::byte>(high));
+    return image;
+}
+
+// decode of the image gives a value that accepts takes, and encode of that
+// value gives the image back, or decode gives a fault that refuses takes.
+template <class T, class Accepts, class Refuses>
+[[nodiscard]] bool reads_as(TwoBytes const& image, Accepts const& accepts, Refuses const& refuses) noexcept {
+    return decode<T>(image.view())
+        .match([&image, &accepts](T value) noexcept { return accepts(value) && encoded(value) == image; },
+               [&refuses](DecodeFault fault) noexcept { return refuses(fault); });
+}
+
+// The oracles of the three types for the image (low, high).  The tag of the
+// Option is 0 with a zero payload byte or 1, the bool byte is 0 or 1, and
+// the word of the enumeration names an enumerator.  Each other image gives
+// the fault of its first byte that holds no value.
+void test_each_image_of_two_bytes() {
+    for (unsigned low = 0; low < 256; ++low) {
+        for (unsigned high = 0; high < 256; ++high) {
+            TwoBytes const image = two_bytes(low, high);
+            auto const payload = static_cast<std::uint8_t>(high);
+            bool const reads_maybe = reads_as<MaybeByteRecord>(
+                image,
+                [low, high, payload](MaybeByteRecord value) noexcept {
+                    if (low == 0) return high == 0 && value.part.is_none();
+                    return low == 1 && value.part == ::foundation::core::Option<std::uint8_t>::some(payload);
+                },
+                [low, high](DecodeFault fault) noexcept {
+                    if (low > 1) return fault == DecodeFault{DecodeRefusal::sum_tag, 0};
+                    return low == 0 && high != 0 && fault == DecodeFault{DecodeRefusal::tail_byte, 1};
+                });
+            bool const reads_flag = reads_as<FlagAndByte>(
+                image,
+                [low, payload](FlagAndByte value) noexcept {
+                    return low <= 1 && value.flag == (low == 1) && value.value == payload;
+                },
+                [low](DecodeFault fault) noexcept {
+                    return low > 1 && fault == DecodeFault{DecodeRefusal::bool_byte, 0};
+                });
+            auto const word = static_cast<std::uint16_t>(low | (high << 8));
+            bool const names_wide =
+                word == 0 || word == 1 || word == 0x00FF || word == 0x0100 || word == 0x7FFF || word == 0xFFFF;
+            bool const reads_wide = reads_as<HoldsWide>(
+                image,
+                [names_wide, word](HoldsWide value) noexcept {
+                    return names_wide && static_cast<std::uint16_t>(value.part) == word;
+                },
+                [names_wide](DecodeFault fault) noexcept {
+                    return !names_wide && fault == DecodeFault{DecodeRefusal::enumerator, 0};
+                });
+            CRUCIBLE_FATAL_INVARIANT(reads_maybe && reads_flag && reads_wide);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1385,5 +1477,6 @@ int main() {
     test_lists_format_their_elements();
     test_decode_of_sums_and_lists_agrees_with_an_oracle();
     test_open_enumeration_part();
+    test_each_image_of_two_bytes();
     return 0;
 }
