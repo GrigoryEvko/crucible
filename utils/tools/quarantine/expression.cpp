@@ -65,8 +65,10 @@
 //                       function pointer give no pointer to storage.  The front
 //                       end removes a cast with no side effect whose value the
 //                       code discards, and a cast to the type of its operand.
-//                       Neither gives a pointer that the code keeps
-//       allocator       a type that holds std::allocator, allocator_traits or
+//                       Neither gives a pointer that the code keeps.  A cast
+//                       to a base of the class of its source views a
+//                       subobject, also at an offset, so it builds no object
+//       allocator      a type that holds std::allocator, allocator_traits or
 //                       polymorphic_allocator of a type that holds a proof
 //                       type, through a written template argument: in a
 //                       declaration, a base, an alias of a namespace or of a
@@ -804,27 +806,31 @@ bool spells_cast_at(location_t location) {
         || spelled == IDENTIFIER_POINTER(names.reinterpret_cast_keyword);
 }
 
-// True when the cast CONVERSION to a pointer or a reference views an object
-// of its target class: only the cv-qualifiers or the value category change,
-// as std::move does.  Such a cast builds no object, so it is no proof route.
-// The source object decides, after each conversion that keeps the bits.  In
-// a template body, the source is the expression of the cast: a pointer to
-// the class for a target pointer, and an object of the class for a target
-// reference.  Outside a template, the front end converts addresses: the
-// source is a pointer or a reference, and the object that it names decides.
-// So a reinterpret_cast<Door&> of a pointer object, also through a reference
-// to that pointer, names the pointer, which is no class.
-bool is_same_class_view(tree conversion, bool is_pattern) {
-    tree target = TREE_TYPE(TREE_TYPE(conversion));
-    tree source = TREE_OPERAND(conversion, 0);
-    if (target == NULL_TREE || source == NULL_TREE) {
-        return false;
+// The class of the object that the source of the cast CONVERSION to a pointer
+// or a reference names, or null.  The source object decides, after each
+// conversion that keeps the bits.  In a template body, the source is the
+// expression of the cast: a pointer to the class for a target pointer, and an
+// object of the class for a target reference.  Outside a template, the front
+// end converts addresses: the source is a pointer or a reference, and the
+// object that it names decides.  So a reinterpret_cast<Door&> of a pointer
+// object, also through a reference to that pointer, names the pointer, which
+// is no class.  A cast to a base at an offset is the sum of the source and
+// the offset, and the null test of a pointer holds that sum, so the source
+// is the first operand of the sum.
+tree cast_source_class(tree conversion, bool is_pattern) {
+    tree source = TREE_OPERAND(conversion, !is_pattern && TREE_CODE(conversion) == COND_EXPR ? 1 : 0);
+    if (source == NULL_TREE) {
+        return NULL_TREE;
     }
     source = tree_strip_any_location_wrapper(source);
     STRIP_NOPS(source);
+    if (!is_pattern && TREE_CODE(source) == POINTER_PLUS_EXPR) {
+        source = TREE_OPERAND(source, 0);
+        STRIP_NOPS(source);
+    }
     tree type = TREE_TYPE(source);
     if (type == NULL_TREE) {
-        return false;
+        return NULL_TREE;
     }
     if (!is_pattern) {
         type = TYPE_PTR_P(type) || TYPE_REF_P(type) ? TREE_TYPE(type) : NULL_TREE;
@@ -834,7 +840,31 @@ bool is_same_class_view(tree conversion, bool is_pattern) {
             type = TYPE_PTR_P(type) ? TREE_TYPE(type) : NULL_TREE;
         }
     }
-    return type != NULL_TREE && CLASS_TYPE_P(type) && TYPE_MAIN_VARIANT(type) == TYPE_MAIN_VARIANT(target);
+    return type != NULL_TREE && CLASS_TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
+}
+
+// True when the cast CONVERSION to a pointer or a reference views an object
+// of its target class: only the cv-qualifiers or the value category change,
+// as std::move does.  Such a cast builds no object, so it is no proof route.
+bool is_same_class_view(tree conversion, bool is_pattern) {
+    tree target = TREE_TYPE(TREE_TYPE(conversion));
+    tree source = cast_source_class(conversion, is_pattern);
+    return target != NULL_TREE && source != NULL_TREE && source == TYPE_MAIN_VARIANT(target);
+}
+
+// True when the cast CONVERSION to a pointer or a reference views a base
+// subobject of its source object: the source class derives from the target
+// class.  Such a cast builds no object, as the implicit conversion to the
+// base builds none, so it is no proof route.  A cast to a derived class, and
+// a source class that is not complete, such as a dependent one, keep the line.
+bool is_base_view(tree conversion, bool is_pattern) {
+    tree target = TREE_TYPE(TREE_TYPE(conversion));
+    tree source = cast_source_class(conversion, is_pattern);
+    if (target == NULL_TREE || source == NULL_TREE || !CLASS_TYPE_P(target) || !COMPLETE_TYPE_P(source)) {
+        return false;
+    }
+    tree base = TYPE_MAIN_VARIANT(target);
+    return source != base && DERIVED_FROM_P(base, source);
 }
 
 // A cast of a body to a pointer or a reference whose target holds a proof
@@ -845,7 +875,8 @@ bool is_same_class_view(tree conversion, bool is_pattern) {
 // end also gives that location to the bind of a reference to the result of a
 // call whose object is a cast, as in static_cast<Region&&>(region).release().
 // That bind views the object of the call, as each view of an object of the
-// target class does, so it is no route.
+// target class does, so it is no route.  A cast to a base of the source class
+// views a subobject, also at an offset, so it is no route either.
 void check_cast(tree conversion, location_t location, bool is_pattern) {
     tree proof = cast_target_proof(TREE_TYPE(conversion));
     if (proof == NULL_TREE) {
@@ -856,6 +887,9 @@ void check_cast(tree conversion, location_t location, bool is_pattern) {
         return;
     }
     if ((is_nop || is_pattern) && is_same_class_view(conversion, is_pattern)) {
+        return;
+    }
+    if (is_base_view(conversion, is_pattern)) {
         return;
     }
     if (!is_pattern && !spells_cast_at(location)) {

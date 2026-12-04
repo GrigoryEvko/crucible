@@ -34,4 +34,23 @@ int sum_of(Tagged<Door> (&tags)[2]) {
     return sum;
 }
 
+// The casts of a derived class to its base in the body of a template, which
+// the walk reads as a pattern: a reference, and a pointer and a reference to
+// a class whose base is at an offset.  Each one views a subobject.
+struct First {
+    int first = 0;
+};
+
+struct Second : First, Tagged<Door> {
+    int extra = 0;
+};
+
+template <class T> Tagged<Door>& upcast_in_template(Child& child, T) { return static_cast<Tagged<Door>&>(child); }
+
+template <class T> Tagged<Door>* upcast_at_offset(Second* second, T) { return static_cast<Tagged<Door>*>(second); }
+
+template <class T> Tagged<Door>& upcast_reference_at_offset(Second& second, T) {
+    return static_cast<Tagged<Door>&>(second);
+}
+
 }  // namespace forge

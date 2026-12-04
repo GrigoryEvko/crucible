@@ -3,11 +3,17 @@
 # base, a cast that adds const, a cast to an rvalue reference of the class of
 # its object, a placement new into storage of no class, and the decay of an
 # array of a range loop.  The front end gives the conversion of each one no
-# location, as it gives a cast to a reference.  The rule quarantine gives its
-# lines for the two arrays and for the placement new.
+# location, as it gives a cast to a reference.  The three casts of a derived
+# class to its base in the body of a template (48, 50 and 53) are patterns of
+# the walk, also at an offset, and each one views a subobject: the plugin of
+# main gave a pointer-cast line for each.  The rule quarantine gives its lines
+# for the two arrays, for the placement new, and for the pointer of a derived
+# class and its parameter.
 
 compile casts src/casts.cpp stage=c
 exit casts pass
 finding casts quarantine c-array-object src/casts.cpp:27:30 | storage
 finding casts quarantine c-array-object src/casts.cpp:29:27 | tags
 finding casts quarantine raw-new-delete src/casts.cpp:27:101 | placement new
+finding casts quarantine raw-pointer-object src/casts.cpp:50:34 | upcast_at_offset
+finding casts quarantine raw-pointer-object src/casts.cpp:50:59 | second
