@@ -790,6 +790,54 @@ tree check_deduced_local(tree* node_pointer, int*, void* data) {
     return NULL_TREE;
 }
 
+// The test of a function or a variable on the chain of the scopes of a
+// declaration (is_held_by_instance).
+enum class InstanceTest : std::uint8_t {
+    // DECL_TEMPLOID_INSTANTIATION of a function: an instance, and also each
+    // function whose template information names a template, such as a
+    // pattern, a member of a class template and a friend that a class
+    // template defines.
+    temploid_function,
+    // DECL_TEMPLATE_INSTANTIATION of a function or a variable: an implicit
+    // or an explicit instance only.
+    instance,
+};
+
+// True when DECL, or a function or a class that holds it, comes from a
+// template instantiation: a class of an implicit or an explicit
+// instantiation, or a function or a variable that TEST names.  The walk goes
+// up the scopes to the first namespace.  Complexity: O(depth of the scopes),
+// at most kTypeDepth.
+bool is_held_by_instance(tree decl, InstanceTest test) {
+    tree current = decl;
+    for (int depth = 0; current != NULL_TREE && current != global_namespace && depth < kTypeDepth; ++depth) {
+        if (TREE_CODE(current) == NAMESPACE_DECL) {
+            return false;
+        }
+        if (TYPE_P(current)) {
+            tree main_type = TYPE_MAIN_VARIANT(current);
+            if (CLASS_TYPE_P(main_type) && CLASSTYPE_TEMPLATE_INSTANTIATION(main_type)) {
+                return true;
+            }
+            current = CP_TYPE_CONTEXT(main_type);
+            continue;
+        }
+        if (!DECL_P(current)) {
+            return false;
+        }
+        bool const has_information = DECL_LANG_SPECIFIC(current) != nullptr;
+        bool const is_instance =
+            test == InstanceTest::temploid_function
+                ? TREE_CODE(current) == FUNCTION_DECL && has_information && DECL_TEMPLOID_INSTANTIATION(current)
+                : VAR_OR_FUNCTION_DECL_P(current) && has_information && DECL_TEMPLATE_INSTANTIATION(current);
+        if (is_instance) {
+            return true;
+        }
+        current = CP_DECL_CONTEXT(current);
+    }
+    return false;
+}
+
 }  // namespace
 
 // The expression of a decltype that TYPE spells at its outer level, through
@@ -855,32 +903,9 @@ void check_alias(tree decl) {
 }
 
 // True when DECL, or a function or class that holds it, comes from a template
-// instantiation.
-bool is_in_instantiation(tree decl) {
-    tree current = decl;
-    for (int depth = 0; current != NULL_TREE && current != global_namespace && depth < kTypeDepth; ++depth) {
-        if (TREE_CODE(current) == NAMESPACE_DECL) {
-            return false;
-        }
-        if (TYPE_P(current)) {
-            tree main_type = TYPE_MAIN_VARIANT(current);
-            if (CLASS_TYPE_P(main_type) && CLASSTYPE_TEMPLATE_INSTANTIATION(main_type)) {
-                return true;
-            }
-            current = CP_TYPE_CONTEXT(main_type);
-            continue;
-        }
-        if (!DECL_P(current)) {
-            return false;
-        }
-        if (TREE_CODE(current) == FUNCTION_DECL && DECL_LANG_SPECIFIC(current) != nullptr
-            && DECL_TEMPLOID_INSTANTIATION(current)) {
-            return true;
-        }
-        current = CP_DECL_CONTEXT(current);
-    }
-    return false;
-}
+// instantiation, or is a function whose template information names a
+// template (InstanceTest::temploid_function).
+bool is_in_instantiation(tree decl) { return is_held_by_instance(decl, InstanceTest::temploid_function); }
 
 // The declaration DECL of a foreign symbol in a quarantined file: an asm
 // label, the attribute weakref, or C language linkage with no definition in
@@ -3002,32 +3027,8 @@ constexpr int kBlockDepth = 256;
 // True when DECL, or a function or a class that holds it, is an implicit or
 // an explicit instantiation.  A pattern, a member of a class template and a
 // lambda in a template are no instantiation, although their template
-// information makes is_in_instantiation say so.
-bool is_from_instantiation(tree decl) {
-    tree current = decl;
-    for (int depth = 0; current != NULL_TREE && current != global_namespace && depth < kTypeDepth; ++depth) {
-        if (TREE_CODE(current) == NAMESPACE_DECL) {
-            return false;
-        }
-        if (TYPE_P(current)) {
-            tree main_type = TYPE_MAIN_VARIANT(current);
-            if (CLASS_TYPE_P(main_type) && CLASSTYPE_TEMPLATE_INSTANTIATION(main_type)) {
-                return true;
-            }
-            current = CP_TYPE_CONTEXT(main_type);
-            continue;
-        }
-        if (!DECL_P(current)) {
-            return false;
-        }
-        if (VAR_OR_FUNCTION_DECL_P(current) && DECL_LANG_SPECIFIC(current) != nullptr
-            && DECL_TEMPLATE_INSTANTIATION(current)) {
-            return true;
-        }
-        current = CP_DECL_CONTEXT(current);
-    }
-    return false;
-}
+// information makes is_in_instantiation say so (InstanceTest::instance).
+bool is_from_instantiation(tree decl) { return is_held_by_instance(decl, InstanceTest::instance); }
 
 bool has_process_wide_marker(tree decl) {
     return lookup_attribute("quarantine", "process_wide", DECL_ATTRIBUTES(decl)) != NULL_TREE;
