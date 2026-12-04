@@ -1,0 +1,42 @@
+// Each call stores a borrow of a local into a holder outside the frame: a
+// FixedList of Views of a parameter by reference, and a FixedList of Views
+// that the object of a member function holds.
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+void fill_parameter(fc::FixedList<fc::View<int const>, 4>& out) {
+    fc::FixedList<int, 4> list{};
+    static_cast<void>(out.append(std::as_const(list).view()));
+}
+
+struct Keeper {
+    fc::FixedList<fc::View<int const>, 4> views{};
+
+    void keep_local() {
+        fc::FixedList<int, 4> list{};
+        static_cast<void>(views.append(std::as_const(list).view()));
+    }
+};
+
+// A FixedList of values that hold a Ref, which the object of a member function
+// holds, takes a Ref of a local number.
+struct Slot {
+    fc::Option<fc::Ref<int const>> target{};
+};
+
+struct Pool {
+    fc::FixedList<Slot, 4> slots{};
+
+    void keep_number() {
+        int const number = 4;
+        static_cast<void>(slots.append(Slot{fc::some(fc::erase_brand(fc::to(number)))}));
+    }
+};
+
+}  // namespace planted

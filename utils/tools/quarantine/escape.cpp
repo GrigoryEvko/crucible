@@ -42,8 +42,9 @@
 //   A function of the namespace std that gives a reference, such as
 //   std::move or std::as_const, gives the object of its first argument.  A
 //   local that holds a borrow has the origins of its initializer, of each
-//   assignment of it or of its members, and of each constructor that builds it
-//   in place.  A local reference keeps two sets: the objects that it names, and
+//   assignment of it or of its members, of each constructor that builds it in
+//   place, and of each call that can store into it (the stores into a holder).
+//   A local reference keeps two sets: the objects that it names, and
 //   the origins of the borrows that those objects hold.  A read of its value
 //   has the second set, and the reference as a value has the first.  A call
 //   that gives a reference to a value that holds a borrow, as the hook of a
@@ -119,8 +120,8 @@
 //   The rule reads one body.  A call reads the signature of its callee and not
 //   its body, so a function that gives back a borrow of a second argument by
 //   reference, or of an object that no argument names, hides that origin.  A
-//   borrow that passes through a field of a closure that the function keeps,
-//   or through a container of borrows, gives no origin.  The two exceptions of
+//   borrow that passes through a field of a closure that the function keeps
+//   gives no origin.  The two exceptions of
 //   the linear design hold: a function returns
 //   a borrow of a parameter that it marks, and a class that cannot move or
 //   copy holds a view of a member that it declares first.  Neither of the two
@@ -142,9 +143,9 @@
 //   member function or of a constructor, or an object of static or thread
 //   storage, through its members and its elements.  The rule reads each
 //   assignment and initialization of such an object, each call of its
-//   assignment operator, and each constructor that builds it in place, when
-//   its type holds a borrow.  The stored value has the origins of a returned
-//   value.  A store through a capture by reference of a closure, through a
+//   assignment operator, each constructor that builds it in place, and each
+//   call that can store into it (the stores into a holder), when its type
+//   holds a borrow.  The stored value has the origins of a returned value.  A store through a capture by reference of a closure, through a
 //   local pointer or through a local reference names no such object, so the
 //   rule does not read it.
 //   An object of static or thread storage also outlives each caller.  So for a
@@ -157,6 +158,30 @@
 //   first call binds the static, and a later call reads the object of an
 //   earlier caller after its end.  A store whose value has no origin, such as
 //   the reference of a call with no argument, gives no finding.
+//
+// Stores into a holder
+//   A call can store a borrow of one argument into the object of another
+//   argument, a holder, as append of a list of Views stores its View.  The rule
+//   does not read the body of the callee, so it reads each such call as a
+//   store (fail closed).  A holder is an argument by a reference or a pointer
+//   that is not const, also the object of a member function, of a type that
+//   can hold a borrow (holder_class).  A const one is a holder only when its
+//   class has a mutable member that holds a borrow.  The call can store
+//   another argument when the type of its parameter, with no reference and no
+//   const, holds a borrow and the class of the holder keeps a value of that
+//   type: as a type argument, as the type of a member, or as the type of a
+//   member of a base (carries_type).  Then the store copies the borrows of
+//   that argument.  An argument at a parameter that CRUCIBLE_LIFETIMEBOUND
+//   marks is stored itself, also when the holder keeps it only through a Ref:
+//   the mark states the store, and the kind unmarked-store of the rule
+//   lifetime-twin asks a body that stores a parameter for the mark.  A local
+//   holder takes those origins, and a holder outside
+//   the frame is a store (the stores).  The holder itself is no origin of its
+//   own store, because the call writes that storage.  The cost: a callee that
+//   keeps the address of an argument by a reference in a raw pointer member
+//   gives no origin.  Outside the base, such a member is a finding of the
+//   rule quarantine.  A door that keeps no argument of such a type gives a
+//   false origin, which a return of the holder shows.
 //
 // Statics
 //   An object of static or thread storage duration lives past each frame, so
@@ -648,10 +673,23 @@ enum class OutsideRuns : std::uint8_t {
     read,
 };
 
+// How a walk of the parts reads a borrow class (the parts of a borrow).  The
+// filter of the stores into a holder stops at a borrow class, as
+// reaches_own_part does: a value that holds a Ref names the target of the Ref,
+// and a list of such values holds the Ref, and not its target.  That filter
+// keeps the rest of the reading of reaches_part, and not holds_own_part,
+// because holds_own_part reads a number member as no part: a store of a View
+// of an int member of a local would pass.  Each other walk enters the type
+// arguments of a borrow class.
+enum class PartsOfBorrow : std::uint8_t {
+    enter,
+    stop,
+};
+
 // True when WHOLE holds a part of the type PART, in the walk of holds_part.  A
 // class that the walk read gives no second answer, and the walk at the bound
 // of its stack fails closed.
-bool reaches_part(tree whole, tree part, ReadClasses& read, int depth, OutsideRuns runs) {
+bool reaches_part(tree whole, tree part, ReadClasses& read, int depth, OutsideRuns runs, PartsOfBorrow borrows) {
     if (whole == NULL_TREE || whole == error_mark_node) {
         return false;
     }
@@ -663,7 +701,7 @@ bool reaches_part(tree whole, tree part, ReadClasses& read, int depth, OutsideRu
         return true;
     }
     if (TREE_CODE(whole) == ARRAY_TYPE) {
-        return reaches_part(TREE_TYPE(whole), part, read, depth + 1, runs);
+        return reaches_part(TREE_TYPE(whole), part, read, depth + 1, runs, borrows);
     }
     if (!CLASS_TYPE_P(whole)) {
         return false;
@@ -672,14 +710,16 @@ bool reaches_part(tree whole, tree part, ReadClasses& read, int depth, OutsideRu
         ++unread_parts;
         return false;
     }
-    if (!read.insert(whole).second) {
+    bool const is_stopped = borrows == PartsOfBorrow::stop && is_borrow_class(whole);
+    if (is_stopped || !read.insert(whole).second) {
         return false;
     }
     tree const outside_core = runs == OutsideRuns::read ? outside_run_core(whole) : NULL_TREE;
     bool is_held = false;
     if (outside_core == NULL_TREE) {
-        visit_type_arguments(
-            whole, [&](tree argument) { is_held = is_held || reaches_part(argument, part, read, depth + 1, runs); });
+        visit_type_arguments(whole, [&](tree argument) {
+            is_held = is_held || reaches_part(argument, part, read, depth + 1, runs, borrows);
+        });
     }
     if (is_held) {
         return true;
@@ -689,41 +729,45 @@ bool reaches_part(tree whole, tree part, ReadClasses& read, int depth, OutsideRu
         if (BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)) == outside_core) {
             continue;
         }
-        if (reaches_part(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), part, read, depth + 1, runs)) {
+        if (reaches_part(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), part, read, depth + 1, runs, borrows)) {
             return true;
         }
     }
     for (tree field = TYPE_FIELDS(whole); field != NULL_TREE; field = DECL_CHAIN(field)) {
         if (TREE_CODE(field) == FIELD_DECL && !DECL_ARTIFICIAL(field)
-            && reaches_part(TREE_TYPE(field), part, read, depth + 1, runs)) {
+            && reaches_part(TREE_TYPE(field), part, read, depth + 1, runs, borrows)) {
             return true;
         }
     }
     return false;
 }
 
-// The answers of holds_part for each reading of the runs, by the TYPE_UID of the
-// whole and of the part, which no collection reuses: the final answers, and the
-// open "no" answers of the body in progress, where no class becomes complete.
-std::unordered_map<std::uint64_t, bool> part_answers[2];
-std::unordered_set<std::uint64_t> open_parts[2];
+// The answers of holds_part for each reading of the runs and of the parts of a
+// borrow, by the TYPE_UID of the whole and of the part, which no collection
+// reuses: the final answers, and the open "no" answers of the body in
+// progress, where no class becomes complete.
+constexpr std::size_t kPartReadings = 4;
+std::unordered_map<std::uint64_t, bool> part_answers[kPartReadings];
+std::unordered_set<std::uint64_t> open_parts[kPartReadings];
 
 // True when WHOLE holds a part of the type PART: the type itself, the element
 // of an array, a base, a member, or a type argument of a class template, which
 // an owner holds in its bytes or on the heap.  With RUNS read, an owner whose
 // run lives outside it (outside_run_core) holds no part through its type
-// arguments or its core, which name the elements of the run.  A "no" is final
+// arguments or its core, which name the elements of the run.  With BORROWS
+// stop, a borrow class holds no part (the parts of a borrow).  A "no" is final
 // when the walk read each part, and at the end of the unit.  Complexity: linear
 // in the classes and the parts that the type reaches, one time for each pair
 // with a final answer, and one time in each body for each other pair.
-bool holds_part(tree whole, tree part, OutsideRuns runs) {
+bool holds_part(tree whole, tree part, OutsideRuns runs, PartsOfBorrow borrows = PartsOfBorrow::enter) {
     if (whole == NULL_TREE || whole == error_mark_node || part == NULL_TREE) {
         return false;
     }
     std::uint64_t const key =
         (static_cast<std::uint64_t>(TYPE_UID(TYPE_MAIN_VARIANT(whole))) << 32) | TYPE_UID(TYPE_MAIN_VARIANT(part));
-    std::unordered_map<std::uint64_t, bool>& answers = part_answers[static_cast<std::size_t>(runs)];
-    std::unordered_set<std::uint64_t>& open = open_parts[static_cast<std::size_t>(runs)];
+    std::size_t const reading = static_cast<std::size_t>(runs) * 2 + static_cast<std::size_t>(borrows);
+    std::unordered_map<std::uint64_t, bool>& answers = part_answers[reading];
+    std::unordered_set<std::uint64_t>& open = open_parts[reading];
     auto const found = answers.find(key);
     if (found != answers.end()) {
         return found->second;
@@ -733,7 +777,7 @@ bool holds_part(tree whole, tree part, OutsideRuns runs) {
     }
     unsigned const first_unread = unread_parts;
     ReadClasses read;
-    bool const is_held = reaches_part(whole, part, read, 0, runs);
+    bool const is_held = reaches_part(whole, part, read, 0, runs, borrows);
     if (is_held || unread_parts == first_unread || state.is_unit_parsed) {
         answers.emplace(key, is_held);
         return is_held;
@@ -947,14 +991,16 @@ enum class Lend : std::uint8_t {
 // that gives the bytes of its object, names no object.  A function with a body
 // in the unit names its parameter at bytes(T const&), so the kind missing-mark
 // of the rule lifetime-twin asks for the mark, and the marked owners then name
-// the argument.
-bool could_name(tree result, tree object, Lend lend, OutsideRuns runs, ByteReading reading = ByteReading::held_bytes) {
+// the argument.  BORROWS is the reading of the parts of a borrow of the object
+// (holds_part).
+bool could_name(tree result, tree object, Lend lend, OutsideRuns runs, ByteReading reading = ByteReading::held_bytes,
+                PartsOfBorrow borrows = PartsOfBorrow::enter) {
     std::vector<BorrowTarget> scratch;
     const std::vector<BorrowTarget>& targets = targets_of(result, scratch);
     tree const bare = object != NULL_TREE ? TYPE_MAIN_VARIANT(object) : NULL_TREE;
     for (const BorrowTarget& target : targets) {
         if (names_each_object(target, object, reading)
-            || (lend == Lend::exact ? bare == target.type : holds_part(object, target.type, runs))) {
+            || (lend == Lend::exact ? bare == target.type : holds_part(object, target.type, runs, borrows))) {
             return true;
         }
     }
@@ -1024,10 +1070,41 @@ tree strip_conversions(tree node) {
     return node;
 }
 
+// The source of a copy: the object that the argument of an assignment operator
+// names.  The argument is a reference to the source, so an address gives its
+// operand, and each other reference stays a reference (add_held_origins).  A
+// copy copies the borrows that its source holds, and never a borrow of the
+// source itself.  A reference that binds a member, as the initialization of a
+// reference member does, is no copy: it names its object.
+tree copy_source(tree argument) {
+    tree const stripped = strip_conversions(argument);
+    return stripped != NULL_TREE && TREE_CODE(stripped) == ADDR_EXPR ? TREE_OPERAND(stripped, 0) : argument;
+}
+
+bool holds_mutable_borrow(tree type, ReadClasses& visited, int depth);
+
+// The type of the parameter of CALLEE at INDEX, which states whether the
+// callee can write the object, as the object parameter of a const member
+// cannot.  An argument of a pack of C varargs, or of a call with no known
+// callee, has no parameter, so the type of the argument of CALL stands for it.
+tree parameter_type_at(tree call, tree callee, int index) {
+    bool const is_function = callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL;
+    tree parameters = is_function ? TYPE_ARG_TYPES(TREE_TYPE(callee)) : NULL_TREE;
+    for (int position = 0; parameters != NULL_TREE && position < index; ++position) {
+        parameters = TREE_CHAIN(parameters);
+    }
+    if (parameters != NULL_TREE && parameters != void_list_node) {
+        return TREE_VALUE(parameters);
+    }
+    tree const argument = argument_at(call, index);
+    return argument != NULL_TREE ? TREE_TYPE(argument) : NULL_TREE;
+}
+
 // True when the class HOLDER can keep a value of the type KEPT: KEPT is a type
 // argument of HOLDER, the type of a member or the element of a member of an
-// array type, or such a type of a base (the byte reading).  Complexity:
-// linear in the members and the bases that the walk reads.
+// array type, or such a type of a base (the byte reading, and the stores into
+// a holder).  Complexity: linear in the members and the bases that the walk
+// reads.
 bool carries_type(tree holder, tree kept, int depth) {
     holder = holder != NULL_TREE ? TYPE_MAIN_VARIANT(holder) : NULL_TREE;
     if (holder == NULL_TREE || !CLASS_TYPE_P(holder) || depth > kTypeDepth) {
@@ -1048,6 +1125,57 @@ bool carries_type(tree holder, tree kept, int depth) {
         is_carried = carries_type(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), kept, depth + 1);
     }
     return is_carried;
+}
+
+// True when CALLEE has a parameter at INDEX that CRUCIBLE_LIFETIMEBOUND marks.
+// The index counts the object parameter of a member first, as the arguments
+// of a call do.
+bool is_marked_parameter_at(tree callee, int index) {
+    if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL) {
+        return false;
+    }
+    tree parameter = DECL_ARGUMENTS(callee);
+    for (int position = 0; parameter != NULL_TREE && position < index; ++position) {
+        parameter = DECL_CHAIN(parameter);
+    }
+    return parameter != NULL_TREE && TREE_CODE(parameter) == PARM_DECL && is_lifetime_bound_parameter(parameter);
+}
+
+// The class of the object that the argument at INDEX of CALL names, when the
+// call can store a borrow into that object (the stores into a holder): a
+// reference or a pointer that is not const, or a const one to a class with a
+// mutable member that holds a borrow, of a type that can hold a borrow.  The
+// class is the class of the object at the call, because a mixin can cast its
+// object to the derived class.  Null for each other argument, and for the
+// object that a constructor builds or that an assignment operator writes,
+// which their own arms read.
+tree holder_class(tree call, tree callee, int index) {
+    bool const is_function = callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL;
+    bool const is_written_object =
+        index == 0 && is_function && (DECL_CONSTRUCTOR_P(callee) || DECL_ASSIGNMENT_OPERATOR_P(callee));
+    if (is_written_object) {
+        return NULL_TREE;
+    }
+    // The class of the object comes first, from the argument, so an argument
+    // of a class that can hold no borrow, the usual case, reads no parameter.
+    tree const argument = argument_at(call, index);
+    tree const stripped = strip_conversions(argument);
+    bool const is_object_pointer =
+        stripped != NULL_TREE && TREE_TYPE(stripped) != NULL_TREE && POINTER_TYPE_P(TREE_TYPE(stripped));
+    if (is_object_pointer && !can_hold_borrow(TYPE_MAIN_VARIANT(TREE_TYPE(TREE_TYPE(stripped))))) {
+        return NULL_TREE;
+    }
+    tree const type = parameter_type_at(call, callee, index);
+    if (type == NULL_TREE || !POINTER_TYPE_P(type)) {
+        return NULL_TREE;
+    }
+    tree const holder = TYPE_MAIN_VARIANT(is_object_pointer ? TREE_TYPE(TREE_TYPE(stripped)) : TREE_TYPE(type));
+    if (!can_hold_borrow(holder)) {
+        return NULL_TREE;
+    }
+    ReadClasses visited;
+    bool const is_const = TYPE_READONLY(TREE_TYPE(type));
+    return !is_const || holds_mutable_borrow(holder, visited, 0) ? holder : NULL_TREE;
 }
 
 // The origins of the expressions of one function (the origins).
@@ -1505,8 +1633,10 @@ public:
     // names only an object that holds a target of its borrow.  A byte borrow,
     // such as the View that bytes(local) gives, names the bytes of each of its
     // origins, so a result that carries it on names them too (the byte
-    // reading).
-    void add_named_origins(tree expression, tree result, std::vector<tree>& out, int depth) {
+    // reading).  BORROWS is the reading of the parts of a borrow of an origin
+    // (holds_part).
+    void add_named_origins(tree expression, tree result, std::vector<tree>& out, int depth,
+                           PartsOfBorrow borrows = PartsOfBorrow::enter) {
         tree carrier = expression != NULL_TREE ? TREE_TYPE(expression) : NULL_TREE;
         if (carrier != NULL_TREE && TREE_CODE(carrier) == REFERENCE_TYPE) {
             carrier = TREE_TYPE(carrier);
@@ -1525,7 +1655,7 @@ public:
                 carrier_bytes = is_bytes ? CarrierBytes::byte_borrow : CarrierBytes::other;
             }
             return carrier_bytes == CarrierBytes::byte_borrow
-                && could_name(result, type, Lend::part, runs_, ByteReading::each_object);
+                && could_name(result, type, Lend::part, runs_, ByteReading::each_object, borrows);
         };
         std::vector<tree> found;
         add_held_origins(expression, found, depth);
@@ -1542,8 +1672,10 @@ public:
             // type, so it can hold each target of the result (the marked
             // owners).
             bool const holds_each_type = type != NULL_TREE && owns_its_storage(type);
-            if (origin != NULL_TREE
-                && (holds_each_type || could_name(result, type, Lend::part, runs_) || names_by_bytes(type))) {
+            bool const is_named = holds_each_type
+                               || could_name(result, type, Lend::part, runs_, ByteReading::held_bytes, borrows)
+                               || names_by_bytes(type);
+            if (origin != NULL_TREE && is_named) {
                 out.push_back(origin);
             }
         }
@@ -1558,10 +1690,12 @@ public:
     // value.  An object of an empty class, such as a key or a tag, holds
     // nothing that a borrow can name, so it is an origin only when the result
     // can name its class.  READING is the byte reading of the parameter
-    // (takes_object_of_each_class).  Returns true when the argument names an
-    // object that holds a value.
+    // (takes_object_of_each_class), and BORROWS the reading of the parts of a
+    // borrow of an origin that the object holds (holds_part).  Returns true
+    // when the argument names an object that holds a value.
     bool add_reference_argument(tree argument, Lend lend, tree result, std::vector<tree>& out, int depth,
-                                ByteReading reading = ByteReading::held_bytes) {
+                                ByteReading reading = ByteReading::held_bytes,
+                                PartsOfBorrow borrows = PartsOfBorrow::enter) {
         tree stripped = strip_conversions(argument);
         if (stripped == NULL_TREE || TREE_TYPE(stripped) == NULL_TREE || !POINTER_TYPE_P(TREE_TYPE(stripped))) {
             return false;
@@ -1584,7 +1718,7 @@ public:
         tree object = is_address ? TREE_OPERAND(stripped, 0) : stripped;
         BorrowAnswer const answer = borrow_answer(object_type);
         if (answer.can_hold && could_forward(result, object_type, runs_)) {
-            add_named_origins(object, result, out, depth + 1);
+            add_named_origins(object, result, out, depth + 1, borrows);
         }
         // A class that holds a borrow, such as a class with a pointer member, is
         // also an object that a result can name by its own class, as a Ref of it
@@ -1602,6 +1736,58 @@ public:
         // An incomplete class can be empty, so a wide reading also lends the next
         // argument.
         return open_answer == OpenAnswer::no || !CLASS_TYPE_P(object_type) || COMPLETE_TYPE_P(object_type);
+    }
+
+    // The origins of the borrows that CALL can store into the object of the
+    // argument at HOLDER_INDEX, of the class HOLDER (the stores into a holder).
+    // Another argument is stored when the type of its parameter, with no
+    // reference and no const, holds a borrow and HOLDER keeps a value of that
+    // type (carries_type).  Then the store copies the borrows of the argument,
+    // also through a const reference, as set(View const&) does into a member.
+    // An argument by a reference to a value that holds no borrow is no origin.
+    // The walk does not read the body of the callee, so it reads each such
+    // argument as stored (fail closed).  An argument at a parameter that
+    // CRUCIBLE_LIFETIMEBOUND marks is stored itself, also when HOLDER keeps it
+    // only through a Ref, as put(holder, local) with h.ref = some(to(p)) does:
+    // the mark states that the callee keeps a borrow of it.  The unit of the
+    // body of such a callee gives the kind unmarked-store of the rule
+    // lifetime-twin when the body stores a borrow of a parameter with no mark.
+    void add_store_origins(tree call, int holder_index, tree holder, std::vector<tree>& out, int depth) {
+        tree const callee = cp_get_callee_fndecl_nofold(call);
+        int const count = argument_count(call);
+        for (int index = 0; index < count; ++index) {
+            tree const argument = argument_at(call, index);
+            tree const type = argument != NULL_TREE ? TREE_TYPE(argument) : NULL_TREE;
+            tree const parameter = index != holder_index ? parameter_type_at(call, callee, index) : NULL_TREE;
+            bool const is_reference = parameter != NULL_TREE && TREE_CODE(parameter) == REFERENCE_TYPE;
+            tree const value = is_reference ? TREE_TYPE(parameter) : parameter;
+            tree const kept = value != NULL_TREE ? TYPE_MAIN_VARIANT(value) : NULL_TREE;
+            bool const is_marked = parameter != NULL_TREE && is_marked_parameter_at(callee, index);
+            bool const is_carried = kept != NULL_TREE && can_hold_borrow(kept) && carries_type(holder, kept, 0);
+            if (type == NULL_TREE || kept == NULL_TREE || (!is_marked && !is_carried)) {
+                continue;
+            }
+            if (is_marked && is_reference && POINTER_TYPE_P(type)) {
+                add_object(argument_object(argument), out, depth + 1);
+            }
+            if (!is_carried) {
+                continue;
+            }
+            // A value by a reference gives the borrows that it holds, and a
+            // value, also a pointer, gives its own origins.  The store copies a
+            // value of the kept type, so the borrows that it copies are the
+            // ones that the kept type can name, and not the storage of the
+            // holder, whose own pointers name its elements.  An origin holds a
+            // target of the kept type only outside a borrow class (the parts
+            // of a borrow): an element of a local list of values that hold a
+            // Ref names the target of the Ref, and not the list.
+            if (is_reference && POINTER_TYPE_P(type)) {
+                add_reference_argument(argument, Lend::forward_only, kept, out, depth + 1, ByteReading::held_bytes,
+                                       PartsOfBorrow::stop);
+            } else {
+                add_named_origins(argument, kept, out, depth + 1, PartsOfBorrow::stop);
+            }
+        }
     }
 
 private:
@@ -1634,16 +1820,27 @@ private:
                 walk.note_value(slot, current);
             }
             tree callee = cp_get_callee_fndecl_nofold(current);
+            // An assignment operator writes its object, also a member or an
+            // element of a local, as a store into a member does.  Only the
+            // address of a member or an element names the local.  A pointer
+            // value, such as the slot of a pointer member plus an offset,
+            // names the storage of the pointer, and not the local that holds
+            // the pointer.
             if (callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL && DECL_ASSIGNMENT_OPERATOR_P(callee)
                 && argument_count(current) == 2) {
                 tree target = strip_conversions(argument_at(current, 0));
                 if (target != NULL_TREE && TREE_CODE(target) == ADDR_EXPR) {
                     target = strip_conversions(TREE_OPERAND(target, 0));
+                    while (target != NULL_TREE
+                           && (TREE_CODE(target) == COMPONENT_REF || TREE_CODE(target) == ARRAY_REF)) {
+                        target = strip_conversions(TREE_OPERAND(target, 0));
+                    }
                 }
-                if (target != NULL_TREE && VAR_P(target)) {
-                    walk.note_value(target, argument_at(current, 1));
+                if (target != NULL_TREE && (VAR_P(target) || TREE_CODE(target) == RESULT_DECL)) {
+                    walk.note_value(target, copy_source(argument_at(current, 1)));
                 }
             }
+            walk.note_holder_stores(current, callee);
             // A constructor that a declaration with a parenthesized or braced
             // initializer calls builds the local in place through its object
             // argument, also a member or a base of the local.  So the local
@@ -1683,8 +1880,10 @@ private:
         if (!can_hold_borrow(TREE_TYPE(decl))) {
             return;
         }
-        // The argument of an assignment operator is a reference to the object
-        // whose borrows the assignment copies.
+        // A reference value gives the borrows of the object that it names
+        // (add_held_origins), and an address also names its object, as the
+        // initialization of a reference member binds it.  The arm of an
+        // assignment operator gives the source of its copy (copy_source).
         std::vector<tree> found;
         bool const is_reference_value = TREE_TYPE(value) != NULL_TREE && TREE_CODE(TREE_TYPE(value)) == REFERENCE_TYPE;
         if (is_reference_value) {
@@ -1693,6 +1892,71 @@ private:
             add_origins(value, found, 0);
         }
         add_new(local_origins_[DECL_UID(decl)], found);
+    }
+
+    // The stores into a holder: a call that takes a local, through its members
+    // and its elements, by a reference or a pointer that holder_class accepts
+    // gives the local the origins that the call can store into it
+    // (add_store_origins), as append of a list of Views stores its View.  The
+    // local itself is no origin of its own store: the call writes that storage.
+    // Complexity: the square of the arguments of the call, times the walk of
+    // one argument.
+    void note_holder_stores(tree call, tree callee) {
+        int const count = argument_count(call);
+        for (int index = 0; count >= 2 && index < count; ++index) {
+            tree const holder = holder_class(call, callee, index);
+            std::vector<tree> holders;
+            if (holder != NULL_TREE) {
+                add_holder_objects(argument_at(call, index), holders);
+            }
+            if (holders.empty()) {
+                continue;
+            }
+            std::vector<tree> found;
+            add_store_origins(call, index, holder, found, 0);
+            for (tree decl : holders) {
+                std::vector<tree> stored;
+                for (tree origin : found) {
+                    if (origin != decl) {
+                        stored.push_back(origin);
+                    }
+                }
+                if (decl_function_context(decl) == function_ && !TREE_STATIC(decl)
+                    && can_hold_borrow(TREE_TYPE(decl))) {
+                    add_new(local_origins_[DECL_UID(decl)], stored);
+                }
+            }
+        }
+    }
+
+    // The locals and the result of this frame that the argument ARGUMENT by a
+    // reference or a pointer names (the stores into a holder): the object of
+    // an address, through its members and its elements, the object of a local
+    // reference, and the objects that a pointer value names.
+    void add_holder_objects(tree argument, std::vector<tree>& out) {
+        tree const stripped = strip_conversions(argument);
+        if (stripped == NULL_TREE || TREE_TYPE(stripped) == NULL_TREE) {
+            return;
+        }
+        std::vector<tree> named;
+        if (TREE_CODE(stripped) != ADDR_EXPR && TREE_CODE(TREE_TYPE(stripped)) == POINTER_TYPE) {
+            add_origins(stripped, named, 0);
+        } else {
+            tree root = argument_object(argument);
+            while (root != NULL_TREE && (TREE_CODE(root) == COMPONENT_REF || TREE_CODE(root) == ARRAY_REF)) {
+                root = strip_conversions(TREE_OPERAND(root, 0));
+            }
+            if (root != NULL_TREE && TREE_CODE(root) == RESULT_DECL) {
+                named.push_back(root);
+            } else {
+                add_object(argument_object(argument), named, 0);
+            }
+        }
+        for (tree object : named) {
+            if (object != NULL_TREE && (VAR_P(object) || TREE_CODE(object) == RESULT_DECL)) {
+                out.push_back(object);
+            }
+        }
     }
 
     // The objects that the initializer VALUE of a local reference names, and
@@ -1820,6 +2084,10 @@ struct Store {
     // VALUE is the argument of an assignment operator: a reference to the
     // object whose borrows the store copies.
     bool is_assignment = false;
+    // VALUE is a call that can store into the object of its argument at
+    // HOLDER_INDEX, of the class HOLDER (the stores into a holder), or -1.
+    int holder_index = -1;
+    tree holder = NULL_TREE;
 };
 
 // The object outside the frame that the lvalue TARGET names, through its
@@ -1865,8 +2133,9 @@ tree outer_place_of(tree target, bool is_address) {
 
 // The callback of cp_walk_tree that collects the stores of a body into an
 // object outside the frame, whose type holds a borrow (the stores): an
-// assignment or an initialization, a call of an assignment operator, and a
-// call that builds such an object in place.  A call that gives a class by value
+// assignment or an initialization, a call of an assignment operator, a call
+// that builds such an object in place, and a call that can store into it (the
+// stores into a holder).  A call that gives a class by value
 // is an AGGR_INIT_EXPR, also the call of an assignment operator.
 tree collect_store(tree* node, int*, void* data) {
     auto& stores = *static_cast<std::vector<Store>*>(data);
@@ -1889,6 +2158,16 @@ tree collect_store(tree* node, int*, void* data) {
         return NULL_TREE;
     }
     tree callee = cp_get_callee_fndecl_nofold(current);
+    // A call that takes an object outside the frame by a reference or a
+    // pointer that holder_class accepts can store into it a borrow of each
+    // other argument (the stores into a holder).
+    for (int index = 0; argument_count(current) >= 2 && index < argument_count(current); ++index) {
+        tree const holder = holder_class(current, callee, index);
+        tree const place = holder != NULL_TREE ? outer_place_of(argument_at(current, index), true) : NULL_TREE;
+        if (place != NULL_TREE) {
+            stores.push_back(Store{place, current, false, location, false, index, holder});
+        }
+    }
     if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL || argument_count(current) < 1) {
         return NULL_TREE;
     }
@@ -1942,10 +2221,12 @@ bool outlives_static_place(tree origin, tree place) {
 void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree function) {
     for (const Store& store : stores) {
         std::vector<tree> found;
-        if (store.is_construction) {
+        if (store.holder_index >= 0) {
+            origins.add_store_origins(store.value, store.holder_index, store.holder, found, 0);
+        } else if (store.is_construction) {
             origins.add_call_origins(store.value, found, 0);
         } else if (store.is_assignment) {
-            origins.add_held_origins(store.value, found, 0);
+            origins.add_held_origins(copy_source(store.value), found, 0);
         } else {
             origins.add_origins(store.value, found, 0);
         }
@@ -2063,8 +2344,9 @@ void note_borrowed_parameters(tree function, tree body) {
 // parameters.
 void read_body(tree function) {
     TargetCacheScope const cache_scope{};
-    open_parts[0].clear();
-    open_parts[1].clear();
+    for (std::unordered_set<std::uint64_t>& open : open_parts) {
+        open.clear();
+    }
     tree body = DECL_SAVED_TREE(function);
     bool const returns_borrow = can_hold_borrow(TREE_TYPE(DECL_RESULT(function)));
     std::vector<Store> stores;

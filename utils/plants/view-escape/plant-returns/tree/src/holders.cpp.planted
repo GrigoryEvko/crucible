@@ -1,10 +1,10 @@
-// Each return names a local through a view of its bytes: the bytes of a
-// local class with members and of a local int, and a class with a pointer to
-// bytes and no statement of its storage, which a door of each class fills.
-// A generic door with a body that gives a copy and the bytes of its argument
-// keeps the class of the argument in its result, so its caller reads a copy.
-// The body of that door gives the bytes of its parameter with no lifetime
-// mark.
+// Each return names a local through a view of its bytes or through a holder
+// that a call stores a borrow into.  The views of bytes: the bytes of a local
+// class with members and of a local int, and a class with a pointer to bytes
+// and no statement of its storage, which a door of each class fills.  The
+// holders: a SegmentList and a FixedList of Views that append fills, a class
+// that a member stores into, an assignment of a member, a class that a free
+// function stores into, and a class that keeps a Ref of a marked parameter.
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/List.h>
@@ -43,6 +43,69 @@ ByteCursor cursor_of_local_pair() {
     return cursor_of(local);
 }
 
+fc::SegmentList<fc::View<int const>> segments_of_local_list(fc::Alloc alloc) {
+    fc::FixedList<int, 4> list{};
+    fc::SegmentList<fc::View<int const>> views{};
+    views.append(alloc, std::as_const(list).view());
+    return views;
+}
+
+fc::FixedList<fc::View<int const>, 4> list_of_local_list() {
+    fc::FixedList<int, 4> list{};
+    fc::FixedList<fc::View<int const>, 4> views{};
+    static_cast<void>(views.append(std::as_const(list).view()));
+    return views;
+}
+
+struct Holder {
+    fc::View<int const> view{};
+    void set(fc::View<int const> given) noexcept { view = given; }
+};
+
+Holder holder_set_by_member() {
+    fc::FixedList<int, 4> list{};
+    Holder holder{};
+    holder.set(std::as_const(list).view());
+    return holder;
+}
+
+Holder holder_set_by_assignment() {
+    fc::FixedList<int, 4> list{};
+    Holder holder{};
+    holder.view = std::as_const(list).view();
+    return holder;
+}
+
+void put_view(Holder& holder, fc::View<int const> given) noexcept { holder.view = given; }
+
+Holder holder_set_by_function() {
+    fc::FixedList<int, 4> list{};
+    Holder holder{};
+    put_view(holder, std::as_const(list).view());
+    return holder;
+}
+
+struct RefHolder {
+    fc::Option<fc::Ref<Pair const>> ref{};
+};
+
+void put_ref(RefHolder& holder, Pair const& pair CRUCIBLE_LIFETIMEBOUND) noexcept {
+    holder.ref = fc::some(fc::erase_brand(fc::to(pair)));
+}
+
+void put_ref(RefHolder& holder, Pair const&& pair) = delete("a Ref of a temporary pair dangles");
+
+RefHolder ref_holder_of_local_pair() {
+    Pair const local{6, 7};
+    RefHolder holder{};
+    put_ref(holder, local);
+    return holder;
+}
+
+void put_ref_with_no_mark(RefHolder& holder, Pair const& pair) noexcept {
+    holder.ref = fc::some(fc::erase_brand(fc::to(pair)));
+}
+
 template <class T>
 auto copy_and_bytes(T const& object) noexcept {
     return fc::Record<T, decltype(fc::bytes(object))>{object, fc::bytes(object)};
@@ -52,5 +115,20 @@ void use_copy_and_bytes() noexcept {
     Pair const local{8, 9};
     static_cast<void>(copy_and_bytes(local));
 }
+
+// A Ref member of a local holder that operator= takes from a Ref of a local
+// names that local, as a View member does.
+struct RefMember {
+    fc::Ref<int const> ref;
+};
+
+RefMember ref_member_of_local(int const& outside CRUCIBLE_LIFETIMEBOUND) {
+    int const local = 10;
+    RefMember holder{fc::erase_brand(fc::to(outside))};
+    holder.ref = fc::erase_brand(fc::to(local));
+    return holder;
+}
+
+RefMember ref_member_of_local(int const&& outside) = delete("a Ref of a temporary dangles");
 
 }  // namespace planted

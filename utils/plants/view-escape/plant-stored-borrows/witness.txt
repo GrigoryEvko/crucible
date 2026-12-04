@@ -7,7 +7,13 @@
 # that moves into a member after the store (68).  The plugin of main gave no
 # line.  The static local that holds the View is also the kind static-borrow
 # at its declaration (59).  The second compile shows that a parse with no
-# object gives the same errors.
+# object gives the same errors.  In the unit holders, a call stores a borrow
+# of a local into a holder outside the frame: append of a FixedList of Views
+# of a parameter by reference (15) and of the object of a member function
+# (23).  The plugin of main gave no line there.  Append of a value that holds
+# a Ref of a local number into a FixedList of the object of a member function
+# is a store of a borrow of that number (38): the number is a part of no list,
+# but the Ref names it.
 
 compile stores src/stores.cpp
 flag stores -freflection
@@ -85,3 +91,13 @@ finding statics view-escape stored-borrow src/statics.cpp:42:17 | borrow of the 
 finding statics process-wide-state unmarked-static src/statics.cpp:49:19 | planted::read_holder()::holder
 finding statics view-escape stored-borrow src/statics.cpp:49:33 | borrow of the parameter counter into the static holder
 finding statics view-escape stored-borrow src/statics.cpp:55:47 | borrow of the parameter counter into the static alias
+
+compile holders src/holders.cpp
+flag holders -freflection
+exit holders fail
+finding holders view-escape stored-borrow src/holders.cpp:15:33 | borrow of the local list into the parameter out
+finding holders view-escape stored-borrow src/holders.cpp:23:39 | borrow of the local list into the object of the member function
+finding holders view-escape stored-borrow src/holders.cpp:38:39 | borrow of the local number into the object of the member function
+error holders src/holders.cpp:15 | this function stores a borrow of the local list into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error holders src/holders.cpp:23 | this function stores a borrow of the local list into the object of the member function, and the borrowed object can end before the object that keeps the borrow
+error holders src/holders.cpp:38 | this function stores a borrow of the local number into the object of the member function, and the borrowed object can end before the object that keeps the borrow

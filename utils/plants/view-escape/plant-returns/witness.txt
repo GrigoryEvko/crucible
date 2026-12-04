@@ -22,13 +22,21 @@
 # local that holds a View (70), a Ref of a local View (76), a Ref of a part of a
 # local through a local reference (82), and a View of the elements of a local
 # owner whose elements hold a View (95).
-# The unit holders gives back a local through a view of its bytes: the bytes
-# of a local class with members (27) and of a local int (32), and a class with
-# a pointer to bytes and no statement of its storage that a door of each class
-# fills (43).  The plugin of main gave no line of view-escape there.  A
-# generic door with a body that gives a copy and the bytes of its argument
-# keeps the class of the argument, so its caller reads a copy, and the body
-# gives the kind missing-mark of the rule lifetime-twin (47).
+# The unit holders gives back a local through a view of its bytes or through a
+# holder that a call stores a borrow into: the bytes of a local class with
+# members (27) and of a local int (32), a class with a pointer to bytes and no
+# statement of its storage that a door of each class fills (43), a SegmentList
+# (50) and a FixedList (57) of Views that append fills, a class that a member
+# stores into (69), an assignment of a member (76), a class that a free
+# function stores into (85), and a class that keeps a Ref of a parameter that
+# the lifetime mark names (102).  The plugin of main gave no line of
+# view-escape there.  The two free functions with no mark store a borrow of a
+# parameter, so each is the kind unmarked-store of the rule lifetime-twin (79,
+# 105).  A generic door with a body that gives a copy and the bytes of its
+# argument keeps the class of the argument, so its caller reads a copy, and the
+# body gives the kind missing-mark of the rule lifetime-twin (110).  A Ref
+# member of a local holder that operator= takes from a Ref of a local names
+# that local (129): an assignment copies the borrows that its source holds.
 
 compile returns src/returns.cpp
 flag returns -freflection
@@ -125,8 +133,24 @@ finding holders quarantine std-object src/holders.cpp:30:6 | std::byte
 finding holders view-escape escaped-borrow src/holders.cpp:32:27 | borrow of the local local
 finding holders quarantine raw-pointer-object src/holders.cpp:36:26 | at
 finding holders view-escape escaped-borrow src/holders.cpp:43:27 | borrow of the local local
-finding holders quarantine std-object src/holders.cpp:47:6 | std::byte
-finding holders lifetime-twin missing-mark src/holders.cpp:47:30 | planted::copy_and_bytes() parameter 1
+finding holders view-escape escaped-borrow src/holders.cpp:50:12 | borrow of the local list
+finding holders view-escape escaped-borrow src/holders.cpp:57:12 | borrow of the local list
+finding holders view-escape escaped-borrow src/holders.cpp:69:12 | borrow of the local list
+finding holders view-escape escaped-borrow src/holders.cpp:76:12 | borrow of the local list
+finding holders lifetime-twin unmarked-store src/holders.cpp:79:51 | planted::put_view() parameter 2 into parameter 1
+finding holders view-escape escaped-borrow src/holders.cpp:85:12 | borrow of the local list
+finding holders view-escape escaped-borrow src/holders.cpp:102:12 | borrow of the local local
+finding holders lifetime-twin unmarked-store src/holders.cpp:105:58 | planted::put_ref_with_no_mark() parameter 2 into parameter 1
+finding holders quarantine std-object src/holders.cpp:110:6 | std::byte
+finding holders lifetime-twin missing-mark src/holders.cpp:110:30 | planted::copy_and_bytes() parameter 1
+finding holders view-escape escaped-borrow src/holders.cpp:129:12 | borrow of the local local
 error holders src/holders.cpp:27 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error holders src/holders.cpp:32 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error holders src/holders.cpp:43 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error holders src/holders.cpp:50 | this function gives back a borrow of the local list, and that object ends with the frame of the function
+error holders src/holders.cpp:57 | this function gives back a borrow of the local list, and that object ends with the frame of the function
+error holders src/holders.cpp:69 | this function gives back a borrow of the local list, and that object ends with the frame of the function
+error holders src/holders.cpp:76 | this function gives back a borrow of the local list, and that object ends with the frame of the function
+error holders src/holders.cpp:85 | this function gives back a borrow of the local list, and that object ends with the frame of the function
+error holders src/holders.cpp:102 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error holders src/holders.cpp:129 | this function gives back a borrow of the local local, and that object ends with the frame of the function

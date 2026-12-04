@@ -1,9 +1,9 @@
 // No return names an object that ends with the frame.  A pointer to bytes
 // that a call gives beside a temporary tag names no tag, because an empty
 // class holds no byte.  A state of the base that states its storage names its
-// own block, and not the state that a door takes.  A match of a local Option
-// names the bytes of a parameter, and some() of a local that holds a byte
-// View of a parameter gives a copy.
+// own block, and not the state that a door takes.  The holders: a FixedList of
+// Views of a list of the caller, a const member that takes a View, and a
+// member whose argument holds no target of the holder.
 #include <foundation/PlantedState.h>
 #include <foundation/Platform.h>
 #include <foundation/core/List.h>
@@ -26,6 +26,32 @@ unsigned char const* first_byte_of_caller(fc::View<unsigned char const> bytes) n
 fc::PlantedState fresh_state() noexcept {
     fc::PlantedState const local{};
     return fc::PlantedState::emptied(local);
+}
+
+fc::FixedList<fc::View<int const>, 4> views_of(fc::FixedList<int, 4> const& list CRUCIBLE_LIFETIMEBOUND) {
+    fc::FixedList<fc::View<int const>, 4> views{};
+    static_cast<void>(views.append(list.view()));
+    return views;
+}
+
+struct Holder {
+    fc::View<int const> view{};
+    [[nodiscard]] bool is_same(fc::View<int const> other) const noexcept;
+    void count(fc::FixedList<double, 4> const& numbers) noexcept;
+};
+
+Holder holder_after_compare() {
+    fc::FixedList<int, 4> list{};
+    Holder holder{};
+    static_cast<void>(holder.is_same(std::as_const(list).view()));
+    return holder;
+}
+
+Holder holder_after_count() {
+    fc::FixedList<double, 4> numbers{};
+    Holder holder{};
+    holder.count(numbers);
+    return holder;
 }
 
 // A match of a local Option of a Ref that gives the bytes of the parameter
@@ -55,5 +81,55 @@ fc::Option<Chunk> chunk_of(Pages const& pages CRUCIBLE_LIFETIMEBOUND) noexcept {
 }
 
 fc::Option<Chunk> chunk_of(Pages const&& pages) = delete("the chunk of temporary pages dangles");
+
+// A store into a holder of a value that holds a Ref names the object of the
+// Ref, and not the local list that holds the value: a list holds the Ref, and
+// not its target, as a grow of a pool moves its slots.
+struct Slot {
+    fc::Option<fc::Ref<int const>> target{};
+};
+
+struct Pool {
+    fc::FixedList<Slot, 4> slots{};
+
+    void move_slots() {
+        fc::FixedList<Slot, 4> old{};
+        for (Slot const& slot : std::as_const(old).view()) {
+            static_cast<void>(slots.append(slot));
+        }
+    }
+};
+
+// An assignment to a member of a local copies the borrows of its source, and
+// the source is no origin: a temporary and a local of a class with no borrow.
+struct Count {
+    int value = 0;
+    Count& operator=(Count const& other) noexcept {
+        value = other.value;
+        return *this;
+    }
+};
+
+Count count_of(int value) noexcept;
+
+struct Counted {
+    fc::View<int const> view{};
+    Count count{};
+};
+
+Counted counted_of(fc::View<int const> view) {
+    Counted counted{};
+    counted.view = view;
+    counted.count = count_of(4);
+    return counted;
+}
+
+Counted counted_of_local(fc::View<int const> view) {
+    Counted counted{};
+    Count const local = count_of(4);
+    counted.view = view;
+    counted.count = local;
+    return counted;
+}
 
 }  // namespace planted

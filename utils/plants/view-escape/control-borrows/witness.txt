@@ -8,12 +8,19 @@
 # holder, a named Option of a holder and a copy of a part through a door.
 # The unit holders gives back a pointer to bytes from a call beside a
 # temporary tag, which holds no byte, and a state of the base that states its
-# storage, so its pointer names its own block and not the local state.  A
-# match of a local Option that gives the bytes of a parameter names no local
-# (40): the match knows the class of its object, so a View of bytes names an
-# object that holds bytes.  some() of a local that holds a byte View of a
-# parameter names no local: some() keeps the class of its argument, so it
-# gives a copy.
+# storage, so its pointer names its own block and not the local state.  Its
+# holders keep no borrow of a local: a FixedList of Views of a list of the
+# caller, a holder after a const member that takes a View, and a holder after
+# a member whose argument holds no target of the holder.  A match of a local
+# Option that gives the bytes of a parameter names no local (66): the match
+# knows the class of its object, so a View of bytes names an object that holds
+# bytes.  some() of a local that holds a byte View of a parameter names no
+# local: some() keeps the class of its argument, so it gives a copy.  A store
+# into a member list of an element of a local list of values that hold a Ref
+# names the target of the Ref, and not the local list: a list holds the Ref,
+# and not its target.  An assignment to a member of a local copies the borrows
+# of its source, so a temporary and a local of a class with no borrow are no
+# origin of the returned local.
 
 compile borrows src/borrows.cpp
 flag borrows -freflection
@@ -32,3 +39,4 @@ flag holders -freflection
 exit holders pass
 finding holders quarantine raw-pointer-object src/holders.cpp:20:22 | first_byte
 finding holders quarantine raw-pointer-object src/holders.cpp:22:22 | first_byte_of_caller
+finding holders lifetime-twin missing-twin src/holders.cpp:31:77 | planted::views_of(const foundation::core::FixedList<int, 4>&) parameter 1
