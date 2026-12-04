@@ -402,9 +402,6 @@ bool is_erased_type(tree type) {
         || is_byte_enumeration(type);
 }
 
-// True for std::uint8_t and std::byte, whose runs hold objects and no text.
-bool is_raw_byte(tree type) { return type == unsigned_char_type_node || is_byte_enumeration(type); }
-
 // True for a class whose values own the storage that its pointers name.
 bool is_owner_class(tree type) { return CLASS_TYPE_P(type) && TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type); }
 
@@ -1009,6 +1006,9 @@ BorrowRoute make_route(tree result, tree held) {
 }
 
 }  // namespace
+
+// True for std::uint8_t and std::byte, whose runs hold objects and no text.
+bool is_raw_byte(tree type) { return type == unsigned_char_type_node || is_byte_enumeration(type); }
 
 void begin_route_reading(bool is_wide) {
     is_wide_reading = is_wide;

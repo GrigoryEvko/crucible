@@ -1,0 +1,56 @@
+// Each return names a local through a view of its bytes: the bytes of a
+// local class with members and of a local int, and a class with a pointer to
+// bytes and no statement of its storage, which a door of each class fills.
+// A generic door with a body that gives a copy and the bytes of its argument
+// keeps the class of the argument in its result, so its caller reads a copy.
+// The body of that door gives the bytes of its parameter with no lifetime
+// mark.
+#include <foundation/core/Algorithms.h>
+#include <foundation/core/AllocTag.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/SegmentList.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Pair {
+    int first{};
+    int second{};
+};
+
+auto bytes_of_local_pair() {
+    Pair const local{1, 2};
+    return fc::bytes(local);
+}
+
+auto bytes_of_local_number() {
+    int const local = 3;
+    return fc::bytes(local);
+}
+
+struct ByteCursor {
+    unsigned char const* at = nullptr;
+};
+
+template <class T> ByteCursor cursor_of(T const& object);
+
+ByteCursor cursor_of_local_pair() {
+    Pair const local{4, 5};
+    return cursor_of(local);
+}
+
+template <class T>
+auto copy_and_bytes(T const& object) noexcept {
+    return fc::Record<T, decltype(fc::bytes(object))>{object, fc::bytes(object)};
+}
+
+void use_copy_and_bytes() noexcept {
+    Pair const local{8, 9};
+    static_cast<void>(copy_and_bytes(local));
+}
+
+}  // namespace planted

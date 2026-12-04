@@ -6,6 +6,14 @@
 # in the function.  The unit carriers gives back a borrow of an object of the caller
 # through a carrier: a local reference, a copy, a binding of a Record, a named
 # holder, a named Option of a holder and a copy of a part through a door.
+# The unit holders gives back a pointer to bytes from a call beside a
+# temporary tag, which holds no byte, and a state of the base that states its
+# storage, so its pointer names its own block and not the local state.  A
+# match of a local Option that gives the bytes of a parameter names no local
+# (40): the match knows the class of its object, so a View of bytes names an
+# object that holds bytes.  some() of a local that holds a byte View of a
+# parameter names no local: some() keeps the class of its argument, so it
+# gives a copy.
 
 compile borrows src/borrows.cpp
 flag borrows -freflection
@@ -18,3 +26,9 @@ exit names pass
 compile carriers src/carriers.cpp
 flag carriers -freflection
 exit carriers pass
+
+compile holders src/holders.cpp
+flag holders -freflection
+exit holders pass
+finding holders quarantine raw-pointer-object src/holders.cpp:20:22 | first_byte
+finding holders quarantine raw-pointer-object src/holders.cpp:22:22 | first_byte_of_caller

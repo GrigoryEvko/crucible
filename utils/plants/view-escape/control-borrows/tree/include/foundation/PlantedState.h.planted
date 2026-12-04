@@ -1,0 +1,18 @@
+// A state of an owner of the base.  It states its storage with the member type
+// owner_state_mark, so its pointer to bytes names its own block.
+#pragma once
+
+#include <foundation/core/Owner.h>
+
+namespace foundation::core {
+
+struct PlantedState {
+    using owner_state_mark = OwnerStateMark;
+    unsigned char* storage = nullptr;
+
+    [[nodiscard]] static constexpr PlantedState emptied(PlantedState const& /*state*/) noexcept {
+        return PlantedState{};
+    }
+};
+
+}  // namespace foundation::core

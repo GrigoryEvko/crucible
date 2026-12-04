@@ -52,7 +52,11 @@
 //   that holds a borrow, such as a class with a pointer member, is also an
 //   object that a result names when a target of the result is its own class,
 //   as a Ref of it is, or a part that it holds in its bytes or its storage, as
-//   a View of its elements is.  An owner of the namespace std with an end owns the
+//   a View of its elements is.  A borrow of raw bytes names the bytes of each
+//   object only at a parameter that takes an object of each class, as
+//   bytes(T const&) does, and through a byte borrow that a call carries on
+//   (the byte reading of could_name).  At each other call it names an object
+//   that holds bytes.  An owner of the namespace std with an end owns the
 //   storage of its pointers, as route.cpp reads it, so it holds a borrow only
 //   through its type arguments.  A member of an object has the origins of the
 //   object.  A conversion, a conditional, a comma and a temporary pass their
@@ -454,9 +458,61 @@ bool is_standard_reference(tree function) {
         && TREE_CODE(type) == REFERENCE_TYPE;
 }
 
+// True for std::bit_cast, a bit copy: its result holds the bits of its
+// argument, so it names the objects that the argument names, and not the
+// argument object, which it takes by a const reference.  A function of std
+// takes no mark, so the rule holds this name as text.
+bool is_bit_copy(tree function) {
+    static tree const name = get_identifier("bit_cast");
+    tree const top = top_namespace(function);
+    return DECL_NAME(function) == name && top != global_namespace && DECL_NAME(top) == escape_names.std_name;
+}
+
 // The classes that one walk of the parts of a type read.  The walk reads each
 // class one time, so it stays linear at each depth.
 using ReadClasses = std::unordered_set<tree>;
+
+// A type that a borrow can name (add_borrow_targets).  The type null stands
+// for each type.  A target of raw bytes that names the bytes of each object
+// has is_each_object (the rule of could_name).
+struct BorrowTarget {
+    tree type = NULL_TREE;
+    bool is_each_object = false;
+};
+
+// How a raw pointer or a raw reference to raw bytes reads its target: as the
+// bytes of each object, or as the storage of the owner whose class holds the
+// pointer (states_its_storage).
+enum class ByteTarget : std::uint8_t {
+    each_object,
+    own_storage,
+};
+
+// True for a class of the namespace foundation or fixy that states that it
+// owns the storage of its pointer members: owns_its_storage{} of
+// include/foundation/core/Owner.h, or the member type owner_state_mark of a
+// state of an OwnerCore (MarksOwnerState of the same header).  The rule trusts
+// the two statements only in the base, as it trusts the mark.  Complexity:
+// linear in the members of the class.
+bool states_its_storage(tree type) {
+    static tree const state_mark = get_identifier("owner_state_mark");
+    static tree const mark_class = get_identifier("OwnerStateMark");
+    if (!CLASS_TYPE_P(type) || !is_of_base_namespace(type)) {
+        return false;
+    }
+    if (owns_its_storage(type)) {
+        return true;
+    }
+    for (tree member = TYPE_FIELDS(type); member != NULL_TREE; member = DECL_CHAIN(member)) {
+        bool const is_state_mark = TREE_CODE(member) == TYPE_DECL && DECL_NAME(member) == state_mark;
+        tree const named = is_state_mark ? TREE_TYPE(member) : NULL_TREE;
+        tree const marked = named != NULL_TREE && CLASS_TYPE_P(named) ? TYPE_MAIN_VARIANT(named) : NULL_TREE;
+        if (marked != NULL_TREE && TYPE_IDENTIFIER(marked) == mark_class && is_of_base_namespace(marked)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // Adds the types that a borrow of TYPE names: the element of a reference or a
 // pointer, the target of a class with a refers mark (borrow_target of
@@ -465,27 +521,38 @@ using ReadClasses = std::unordered_set<tree>;
 // member of an array type.  A class with an
 // open answer can name each type in a wide reading, which the target null
 // stands for.  A walk at the bound of its stack fails closed with the same
-// target.  Complexity: linear in the classes and the parts that the type
-// reaches.
-void add_borrow_targets(tree type, std::vector<tree>& out, ReadClasses& read, int depth) {
+// target.  A raw-byte target names the bytes of each object, but a raw
+// pointer member of a class that states its storage (states_its_storage)
+// names that storage, as the state of an owner names its block.  Complexity:
+// linear in the classes and the parts that the type reaches.
+void add_borrow_targets(tree type, std::vector<BorrowTarget>& out, ReadClasses& read, int depth,
+                        ByteTarget bytes = ByteTarget::each_object) {
     if (type == NULL_TREE || type == error_mark_node) {
         return;
     }
     if (depth > kTypeDepth) {
-        out.push_back(NULL_TREE);
+        out.push_back(BorrowTarget{});
         return;
     }
     if (TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == POINTER_TYPE) {
-        out.push_back(TYPE_MAIN_VARIANT(TREE_TYPE(type)));
+        tree const target = TYPE_MAIN_VARIANT(TREE_TYPE(type));
+        out.push_back(BorrowTarget{target, is_raw_byte(target) && bytes == ByteTarget::each_object});
         return;
     }
     // A member of an array type holds each borrow of its element type.
     if (TREE_CODE(type) == ARRAY_TYPE) {
-        add_borrow_targets(TREE_TYPE(type), out, read, depth + 1);
+        add_borrow_targets(TREE_TYPE(type), out, read, depth + 1, bytes);
         return;
     }
     type = TYPE_MAIN_VARIANT(type);
-    if (!CLASS_TYPE_P(type) || !read.insert(type).second) {
+    if (!CLASS_TYPE_P(type)) {
+        return;
+    }
+    bool const is_borrow = carries_mark(type, escape_names.refers) || carries_mark(type, escape_names.refers_unique)
+                        || carries_mark(type, escape_names.refers_deep);
+    // A borrow class ends the walk, so the walk reads it again at each reach,
+    // with the reading of the bytes of the class that holds it.
+    if (!is_borrow && !read.insert(type).second) {
         return;
     }
     BorrowAnswer const answer = borrow_answer(type);
@@ -493,15 +560,16 @@ void add_borrow_targets(tree type, std::vector<tree>& out, ReadClasses& read, in
         return;
     }
     if (answer.is_open) {
-        out.push_back(NULL_TREE);
+        out.push_back(BorrowTarget{});
         return;
     }
-    bool const is_borrow = carries_mark(type, escape_names.refers) || carries_mark(type, escape_names.refers_unique)
-                        || carries_mark(type, escape_names.refers_deep);
+    // A borrow member of a class that states its storage names that storage,
+    // as a raw pointer member of it does.
     if (is_borrow) {
         tree const target = borrow_target(type);
         if (target != NULL_TREE) {
-            out.push_back(TYPE_MAIN_VARIANT(target));
+            tree const bare = TYPE_MAIN_VARIANT(target);
+            out.push_back(BorrowTarget{bare, is_raw_byte(bare) && bytes == ByteTarget::each_object});
         }
         return;
     }
@@ -512,17 +580,65 @@ void add_borrow_targets(tree type, std::vector<tree>& out, ReadClasses& read, in
     for (unsigned index = 0; binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
         add_borrow_targets(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), out, read, depth + 1);
     }
+    ByteTarget const member_bytes = states_its_storage(type) ? ByteTarget::own_storage : ByteTarget::each_object;
     for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
         if (TREE_CODE(field) == FIELD_DECL && !DECL_ARTIFICIAL(field)) {
-            add_borrow_targets(TREE_TYPE(field), out, read, depth + 1);
+            add_borrow_targets(TREE_TYPE(field), out, read, depth + 1, member_bytes);
         }
     }
 }
 
-void add_borrow_targets(tree type, std::vector<tree>& out) {
+void add_borrow_targets(tree type, std::vector<BorrowTarget>& out) {
     ReadClasses read;
     add_borrow_targets(type, out, read, 0);
 }
+
+// The targets of each type that one reading of a body asked for (the target
+// cache).  The answers of a class can change before the end of the unit (the
+// open bodies), so the cache lives for one reading of one body: read_body
+// opens it and closes it, and a walk outside a body reading takes no cache.  A
+// later store of type answers kept across a collection can replace it in this
+// one place.  The rule reads the cache by its key only and never walks it, so
+// the order of its pointers gives no order.
+struct TargetCache {
+    bool is_open = false;
+    std::unordered_map<tree, std::vector<BorrowTarget>> targets;
+};
+TargetCache target_cache;
+
+// The targets of TYPE (add_borrow_targets): from the target cache while a body
+// reading holds it open, and else a walk into SCRATCH.  A reference into the
+// cache stays valid while the cache grows.  Complexity: one walk of each type
+// for each body.
+const std::vector<BorrowTarget>& targets_of(tree type, std::vector<BorrowTarget>& scratch) {
+    if (!target_cache.is_open) {
+        scratch.clear();
+        add_borrow_targets(type, scratch);
+        return scratch;
+    }
+    auto found = target_cache.targets.find(type);
+    if (found == target_cache.targets.end()) {
+        std::vector<BorrowTarget> targets;
+        add_borrow_targets(type, targets);
+        found = target_cache.targets.emplace(type, std::move(targets)).first;
+    }
+    return found->second;
+}
+
+// The scope of the target cache for one reading of one body.
+class TargetCacheScope {
+public:
+    TargetCacheScope() noexcept {
+        target_cache.targets.clear();
+        target_cache.is_open = true;
+    }
+    ~TargetCacheScope() {
+        target_cache.is_open = false;
+        target_cache.targets.clear();
+    }
+    TargetCacheScope(const TargetCacheScope&) = delete;
+    TargetCacheScope& operator=(const TargetCacheScope&) = delete;
+};
 
 // How a walk of the origins reads an owner whose run lives outside it (the
 // runs outside): the walk of the stores reads that property, and the walk of
@@ -704,16 +820,89 @@ bool holds_own_part(tree whole, tree part) {
     return reaches_own_part(whole, part, read, 0, PartPlace::member);
 }
 
+// How a reading takes a target of the bytes of each object (the byte
+// reading).  A function that takes an object of each class, as bytes(T const&)
+// does, can give a View of the bytes of that object, so there such a target
+// names each object.  A function that knows the class of its object gives the
+// bytes that the object holds, so there such a target names an object that
+// holds bytes, as each other target does.
+enum class ByteReading : std::uint8_t {
+    held_bytes,
+    each_object,
+};
+
+// True when a borrow with the target TARGET (add_borrow_targets) can name an
+// object of the type OBJECT, whatever that type is (the rule of could_name):
+// the target null, and under the byte reading each_object a target of the
+// bytes of each object with an object of no empty class, of no borrow class
+// and of no closure type.  A door calls a closure, and no door gives the bytes
+// of one, so a generic door that takes a body names no body by its bytes.
+bool names_each_object(const BorrowTarget& target, tree object, ByteReading reading) {
+    if (target.type == NULL_TREE) {
+        return true;
+    }
+    if (reading != ByteReading::each_object || !target.is_each_object) {
+        return false;
+    }
+    tree const bare = object != NULL_TREE ? TYPE_MAIN_VARIANT(object) : NULL_TREE;
+    bool const is_class = bare != NULL_TREE && CLASS_TYPE_P(bare);
+    bool const is_empty = is_class && is_empty_class(bare);
+    bool const is_borrow = bare != NULL_TREE && is_borrow_class(bare);
+    bool const is_closure = is_class && LAMBDA_TYPE_P(bare);
+    return !is_empty && !is_borrow && !is_closure;
+}
+
+// True when a borrow of the type TYPE has a target of the bytes of each object,
+// as a View of std::byte, or a class with such a View or a raw pointer to bytes
+// (the byte reading).  Complexity: one walk of the targets of the type.
+bool is_byte_borrow(tree type) {
+    std::vector<BorrowTarget> scratch;
+    const std::vector<BorrowTarget>& targets = targets_of(type, scratch);
+    return std::any_of(targets.begin(), targets.end(),
+                       [](const BorrowTarget& target) { return target.is_each_object; });
+}
+
+// True when the parameter at INDEX of the instance FUNCTION is a reference to a
+// template type parameter that the call deduces, as T const& of
+// bytes(T const&): the body knows no class of its argument (the byte reading).
+// A parameter of the class of a member, as State const& of a constructor of
+// OwnerCore<State, Owner>, names a class that the body knows.  The index
+// counts the object parameter of a member first, as the arguments of a call
+// do.  False for a function that is no function template.
+bool takes_object_of_each_class(tree function, int index) {
+    if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || DECL_LANG_SPECIFIC(function) == nullptr
+        || !DECL_TEMPLATE_INFO(function) || !DECL_TEMPLATE_INSTANTIATION(function)) {
+        return false;
+    }
+    tree const general = most_general_template(DECL_TI_TEMPLATE(function));
+    if (general == NULL_TREE || TREE_CODE(general) != TEMPLATE_DECL || !PRIMARY_TEMPLATE_P(general)) {
+        return false;
+    }
+    tree const pattern = DECL_TEMPLATE_RESULT(general);
+    if (pattern == NULL_TREE || TREE_CODE(pattern) != FUNCTION_DECL) {
+        return false;
+    }
+    tree parameter = DECL_ARGUMENTS(pattern);
+    for (int position = 0; parameter != NULL_TREE && position < index; ++position) {
+        parameter = DECL_CHAIN(parameter);
+    }
+    tree const type = parameter != NULL_TREE ? TREE_TYPE(parameter) : NULL_TREE;
+    tree const referred = type != NULL_TREE && TREE_CODE(type) == REFERENCE_TYPE ? TREE_TYPE(type) : NULL_TREE;
+    return referred != NULL_TREE && TREE_CODE(referred) == TEMPLATE_TYPE_PARM
+        && TEMPLATE_TYPE_LEVEL(referred) == TMPL_PARMS_DEPTH(DECL_TEMPLATE_PARMS(general));
+}
+
 // True when a borrow of the type RESULT can name the object of the type OBJECT
 // or a part that it holds in its own bytes or in its storage (holds_own_part),
 // as a View of the elements of an owner names the owner.  A target that a
-// reading cannot name stands for each type.
-bool could_name_own_part(tree result, tree object) {
-    std::vector<tree> targets;
-    add_borrow_targets(result, targets);
+// reading cannot name stands for each type, and under the byte reading
+// each_object a raw-byte target names each object (names_each_object).
+bool could_name_own_part(tree result, tree object, ByteReading reading) {
+    std::vector<BorrowTarget> scratch;
+    const std::vector<BorrowTarget>& targets = targets_of(result, scratch);
     tree const bare = object != NULL_TREE ? TYPE_MAIN_VARIANT(object) : NULL_TREE;
-    for (tree target : targets) {
-        if (target == NULL_TREE || target == bare || holds_own_part(object, target)) {
+    for (const BorrowTarget& target : targets) {
+        if (names_each_object(target, object, reading) || target.type == bare || holds_own_part(object, target.type)) {
             return true;
         }
     }
@@ -738,12 +927,34 @@ enum class Lend : std::uint8_t {
 // OBJECT: an object of a target of the result for Lend::exact, or an object
 // that holds a target for Lend::part.  A door that gives a View of ints
 // borrows an owner of ints, and not a key, a flag or an Option of an index.
-bool could_name(tree result, tree object, Lend lend, OutsideRuns runs) {
-    std::vector<tree> targets;
-    add_borrow_targets(result, targets);
+// The target null stands for each type.  A target of std::uint8_t or of
+// std::byte (is_raw_byte of route.cpp) names the bytes of an object.  Under
+// the byte reading each_object, at a parameter that takes an object of each
+// class (takes_object_of_each_class), it names the bytes of each object, as
+// bytes(local) does.  But it names no object of an empty class: no member of
+// such an object holds a byte that a View can read, as a tag such as
+// BaseLayerRead{} holds none.  It names no object of a borrow class either,
+// such as a View or a Ref: a door of such an object, as a window of a
+// temporary byte View, gives a borrow of its target, which the borrows that it
+// carries on name.  The cost: a byte View of the bytes of a View object
+// itself, bytes(local_view), is no finding.  A struct with a View member stays
+// an object that a byte View names.  A raw pointer member of a class that
+// states its storage names that storage and no object (states_its_storage).
+// At each other parameter, a function knows the class of its object, so the
+// target names an object that holds bytes (held_bytes), as a View of ints
+// names an object that holds ints.  The cost: a function that knows the class
+// and gives the bytes of its argument, with no body in the unit, or a member
+// that gives the bytes of its object, names no object.  A function with a body
+// in the unit names its parameter at bytes(T const&), so the kind missing-mark
+// of the rule lifetime-twin asks for the mark, and the marked owners then name
+// the argument.
+bool could_name(tree result, tree object, Lend lend, OutsideRuns runs, ByteReading reading = ByteReading::held_bytes) {
+    std::vector<BorrowTarget> scratch;
+    const std::vector<BorrowTarget>& targets = targets_of(result, scratch);
     tree const bare = object != NULL_TREE ? TYPE_MAIN_VARIANT(object) : NULL_TREE;
-    for (tree target : targets) {
-        if (target == NULL_TREE || (lend == Lend::exact ? bare == target : holds_part(object, target, runs))) {
+    for (const BorrowTarget& target : targets) {
+        if (names_each_object(target, object, reading)
+            || (lend == Lend::exact ? bare == target.type : holds_part(object, target.type, runs))) {
             return true;
         }
     }
@@ -753,15 +964,18 @@ bool could_name(tree result, tree object, Lend lend, OutsideRuns runs) {
 // True when a borrow of the type RESULT can carry on a borrow that the type
 // HELD holds: the result names a part of a target of HELD, as a window of a
 // View names a part of its run, or erase_brand gives the target of its Ref.
+// A target of the bytes of each object meets each target of the other side,
+// because a View of bytes can view the run that the other borrow names.
 bool could_forward(tree result, tree held, OutsideRuns runs) {
-    std::vector<tree> results;
-    std::vector<tree> helds;
-    add_borrow_targets(result, results);
-    add_borrow_targets(held, helds);
-    for (tree result_target : results) {
-        for (tree held_target : helds) {
-            if (held_target == NULL_TREE || result_target == NULL_TREE
-                || holds_part(held_target, result_target, runs)) {
+    std::vector<BorrowTarget> result_scratch;
+    std::vector<BorrowTarget> held_scratch;
+    const std::vector<BorrowTarget>& results = targets_of(result, result_scratch);
+    const std::vector<BorrowTarget>& helds = targets_of(held, held_scratch);
+    for (const BorrowTarget& result_target : results) {
+        for (const BorrowTarget& held_target : helds) {
+            if (names_each_object(held_target, result_target.type, ByteReading::each_object)
+                || names_each_object(result_target, held_target.type, ByteReading::each_object)
+                || holds_part(held_target.type, result_target.type, runs)) {
                 return true;
             }
         }
@@ -808,6 +1022,32 @@ tree strip_conversions(tree node) {
         }
     }
     return node;
+}
+
+// True when the class HOLDER can keep a value of the type KEPT: KEPT is a type
+// argument of HOLDER, the type of a member or the element of a member of an
+// array type, or such a type of a base (the byte reading).  Complexity:
+// linear in the members and the bases that the walk reads.
+bool carries_type(tree holder, tree kept, int depth) {
+    holder = holder != NULL_TREE ? TYPE_MAIN_VARIANT(holder) : NULL_TREE;
+    if (holder == NULL_TREE || !CLASS_TYPE_P(holder) || depth > kTypeDepth) {
+        return false;
+    }
+    bool is_carried = false;
+    visit_type_arguments(holder,
+                         [&](tree argument) { is_carried = is_carried || TYPE_MAIN_VARIANT(argument) == kept; });
+    for (tree field = TYPE_FIELDS(holder); !is_carried && field != NULL_TREE; field = DECL_CHAIN(field)) {
+        tree type = TREE_CODE(field) == FIELD_DECL ? TREE_TYPE(field) : NULL_TREE;
+        while (type != NULL_TREE && TREE_CODE(type) == ARRAY_TYPE) {
+            type = TREE_TYPE(type);
+        }
+        is_carried = type != NULL_TREE && TYPE_MAIN_VARIANT(type) == kept;
+    }
+    tree binfo = TYPE_BINFO(holder);
+    for (unsigned index = 0; !is_carried && binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
+        is_carried = carries_type(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), kept, depth + 1);
+    }
+    return is_carried;
 }
 
 // The origins of the expressions of one function (the origins).
@@ -1161,7 +1401,9 @@ public:
         // argument by reference that holds a value, as to(object) does.  An
         // object that the call takes by an rvalue reference goes into the
         // result together with each borrow of it, as a Box and a Ref of its
-        // object do, so it is no origin of this call.
+        // object do, so it is no origin of this call.  A bit copy lends no
+        // object (is_bit_copy).
+        bool const lends_no_object = is_bit_copy(callee);
         bool is_lend_taken = false;
         std::size_t const first_found = out.size();
         std::vector<tree> moved;
@@ -1182,9 +1424,20 @@ public:
             }
             bool const is_moved =
                 (index == 0 && is_rvalue_object) || (TREE_CODE(type) == REFERENCE_TYPE && TYPE_REF_IS_RVALUE(type));
-            bool const may_lend = !is_moved && (is_member ? index == 0 : !is_lend_taken);
+            bool const may_lend = !is_moved && !lends_no_object && (is_member ? index == 0 : !is_lend_taken);
             Lend const lend = !may_lend ? Lend::forward_only : (is_constructor ? Lend::exact : Lend::part);
-            bool const is_value = add_reference_argument(argument, lend, result, out, depth + 1);
+            // A door that keeps the class of its argument in its result, as
+            // some(V&&) gives an Option<V>, copies the argument, so its byte
+            // targets are the borrows of the copy, and not the bytes of the
+            // argument (the byte reading).
+            bool const is_any_class = takes_object_of_each_class(callee, index);
+            tree const argument_class = TYPE_MAIN_VARIANT(TREE_TYPE(type));
+            bool const keeps_argument_class =
+                is_any_class
+                && (TYPE_MAIN_VARIANT(result) == argument_class || carries_type(result, argument_class, 0));
+            ByteReading const reading =
+                is_any_class && !keeps_argument_class ? ByteReading::each_object : ByteReading::held_bytes;
+            bool const is_value = add_reference_argument(argument, lend, result, out, depth + 1, reading);
             is_lend_taken = is_lend_taken || is_value;
             if (is_moved) {
                 add_object(argument_object(argument), moved, depth + 1);
@@ -1249,8 +1502,31 @@ public:
 
     // The origins of EXPRESSION that a borrow of RESULT can name: an argument
     // such as a closure carries on the borrows of many objects, and the result
-    // names only an object that holds a target of its borrow.
+    // names only an object that holds a target of its borrow.  A byte borrow,
+    // such as the View that bytes(local) gives, names the bytes of each of its
+    // origins, so a result that carries it on names them too (the byte
+    // reading).
     void add_named_origins(tree expression, tree result, std::vector<tree>& out, int depth) {
+        tree carrier = expression != NULL_TREE ? TREE_TYPE(expression) : NULL_TREE;
+        if (carrier != NULL_TREE && TREE_CODE(carrier) == REFERENCE_TYPE) {
+            carrier = TREE_TYPE(carrier);
+        }
+        // The walk of the targets of the carrier runs only for an origin that
+        // the held reading does not name, and at most one time.
+        enum class CarrierBytes : std::uint8_t {
+            unread,
+            byte_borrow,
+            other
+        };
+        CarrierBytes carrier_bytes = CarrierBytes::unread;
+        auto const names_by_bytes = [&](tree type) {
+            if (carrier_bytes == CarrierBytes::unread) {
+                bool const is_bytes = carrier != NULL_TREE && is_byte_borrow(carrier);
+                carrier_bytes = is_bytes ? CarrierBytes::byte_borrow : CarrierBytes::other;
+            }
+            return carrier_bytes == CarrierBytes::byte_borrow
+                && could_name(result, type, Lend::part, runs_, ByteReading::each_object);
+        };
         std::vector<tree> found;
         add_held_origins(expression, found, depth);
         for (tree origin : found) {
@@ -1266,7 +1542,8 @@ public:
             // type, so it can hold each target of the result (the marked
             // owners).
             bool const holds_each_type = type != NULL_TREE && owns_its_storage(type);
-            if (origin != NULL_TREE && (holds_each_type || could_name(result, type, Lend::part, runs_))) {
+            if (origin != NULL_TREE
+                && (holds_each_type || could_name(result, type, Lend::part, runs_) || names_by_bytes(type))) {
                 out.push_back(origin);
             }
         }
@@ -1280,9 +1557,11 @@ public:
     // value is what the pointer names, whose origins are the origins of the
     // value.  An object of an empty class, such as a key or a tag, holds
     // nothing that a borrow can name, so it is an origin only when the result
-    // can name its class.  Returns true when the argument names an object that
-    // holds a value.
-    bool add_reference_argument(tree argument, Lend lend, tree result, std::vector<tree>& out, int depth) {
+    // can name its class.  READING is the byte reading of the parameter
+    // (takes_object_of_each_class).  Returns true when the argument names an
+    // object that holds a value.
+    bool add_reference_argument(tree argument, Lend lend, tree result, std::vector<tree>& out, int depth,
+                                ByteReading reading = ByteReading::held_bytes) {
         tree stripped = strip_conversions(argument);
         if (stripped == NULL_TREE || TREE_TYPE(stripped) == NULL_TREE || !POINTER_TYPE_P(TREE_TYPE(stripped))) {
             return false;
@@ -1314,9 +1593,10 @@ public:
         bool const is_lent = lend != Lend::forward_only;
         bool const is_door_borrow = lend == Lend::part && result != NULL_TREE && is_borrow_class(result);
         bool const is_named_itself = answer.can_hold && is_lent
-                                  && (could_name(result, object_type, Lend::exact, runs_)
-                                      || (is_door_borrow && could_name_own_part(result, object_type)));
-        if (is_named_itself || (answer.can_hold_none && is_lent && could_name(result, object_type, lend, runs_))) {
+                                  && (could_name(result, object_type, Lend::exact, runs_, reading)
+                                      || (is_door_borrow && could_name_own_part(result, object_type, reading)));
+        if (is_named_itself
+            || (answer.can_hold_none && is_lent && could_name(result, object_type, lend, runs_, reading))) {
             add_object(object, out, depth + 1);
         }
         // An incomplete class can be empty, so a wide reading also lends the next
@@ -1782,6 +2062,7 @@ void note_borrowed_parameters(tree function, tree body) {
 // The rule on the body of FUNCTION: the stores, the returns and the borrowed
 // parameters.
 void read_body(tree function) {
+    TargetCacheScope const cache_scope{};
     open_parts[0].clear();
     open_parts[1].clear();
     tree body = DECL_SAVED_TREE(function);

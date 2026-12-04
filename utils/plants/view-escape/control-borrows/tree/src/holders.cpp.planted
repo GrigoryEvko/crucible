@@ -1,0 +1,59 @@
+// No return names an object that ends with the frame.  A pointer to bytes
+// that a call gives beside a temporary tag names no tag, because an empty
+// class holds no byte.  A state of the base that states its storage names its
+// own block, and not the state that a door takes.  A match of a local Option
+// names the bytes of a parameter, and some() of a local that holds a byte
+// View of a parameter gives a copy.
+#include <foundation/PlantedState.h>
+#include <foundation/Platform.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Tag {};
+
+unsigned char const* first_byte(Tag const& tag, fc::View<unsigned char const> bytes) noexcept;
+
+unsigned char const* first_byte_of_caller(fc::View<unsigned char const> bytes) noexcept {
+    return first_byte(Tag{}, bytes);
+}
+
+fc::PlantedState fresh_state() noexcept {
+    fc::PlantedState const local{};
+    return fc::PlantedState::emptied(local);
+}
+
+// A match of a local Option of a Ref that gives the bytes of the parameter
+// that the Ref names names no local: the match knows the class of its object,
+// and that Option holds no byte, so a View of bytes names the parameter.
+struct Pages {
+    fc::FixedList<unsigned char, 4> bytes{};
+};
+
+fc::View<unsigned char const> page_bytes(Pages const& pages CRUCIBLE_LIFETIMEBOUND) noexcept {
+    fc::Option<fc::Ref<Pages const>> const local = fc::some(fc::erase_brand(fc::to(pages)));
+    return local.match([](fc::Ref<Pages const> const& found) noexcept { return found->bytes.view(); },
+                       [] noexcept { return fc::View<unsigned char const>{}; });
+}
+
+fc::View<unsigned char const> page_bytes(Pages const&& pages) = delete("the bytes of temporary pages dangle");
+
+// some() keeps the class of its argument in its result, so it copies the
+// local, and the copy holds the View of the parameter and no byte of the local.
+struct Chunk {
+    fc::View<unsigned char const> bytes{};
+};
+
+fc::Option<Chunk> chunk_of(Pages const& pages CRUCIBLE_LIFETIMEBOUND) noexcept {
+    Chunk const found{pages.bytes.view()};
+    return fc::some(found);
+}
+
+fc::Option<Chunk> chunk_of(Pages const&& pages) = delete("the chunk of temporary pages dangles");
+
+}  // namespace planted

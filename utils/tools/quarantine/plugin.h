@@ -2345,6 +2345,10 @@ struct BorrowRoute {
     TypeSet targets;
 };
 
+// True for std::uint8_t and std::byte, whose runs hold objects and no text: a
+// run of such bytes can hold an object of each type (the targets).
+bool is_raw_byte(tree type);
+
 // An owner, the types behind its pointers, and the types behind the pointers that no
 // owner inside it has.  For an owner that keeps each block until its own end: the parts
 // that hold its pointers, whether a block can hold an object of each type, and whether
