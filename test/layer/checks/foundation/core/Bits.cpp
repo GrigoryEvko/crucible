@@ -2,6 +2,8 @@
 
 #include <foundation/core/Bits.h>
 
+#include <foundation/core/Domain.h>
+
 #include <cstdint>
 #include <type_traits>
 
@@ -104,5 +106,58 @@ static_assert(byteswap(std::uint8_t{0xAB}) == 0xAB && byteswap(std::int8_t{-2}) 
 static_assert(byteswap(std::uint16_t{0x1234}) == 0x3412 && byteswap(std::uint32_t{0x12345678u}) == 0x78563412u);
 static_assert(byteswap(std::uint64_t{0x0102030405060708u}) == std::uint64_t{0x0807060504030201u});
 static_assert(byteswap(std::int16_t{0x0080}) == min_of<std::int16_t> && byteswap(-1) == -1);
+
+// The proof over each byte (foundation/core/Domain.h): each bit form against
+// a model that reads one bit at a time.  test/foundation/test_core_scalar_bits.cpp
+// reads each 8-bit and each 16-bit value at run time against the same model,
+// so this file keeps the bytes and the edge counts of a rotation.
+
+// The bit at position of value.
+[[nodiscard]] consteval bool has_bit(unsigned value, int position) noexcept { return ((value >> position) & 1U) != 0; }
+
+// The counts of the model: the one bits, the zero bits above the highest one
+// bit, and the zero bits below the lowest one bit.
+[[nodiscard]] consteval bool counts_bits(std::uint8_t value) noexcept {
+    int ones = 0;
+    int leading = 0;
+    int trailing = 0;
+    for (int position = 0; position < 8; ++position)
+        ones += has_bit(value, position) ? 1 : 0;
+    for (int position = 7; position >= 0 && !has_bit(value, position); --position)
+        ++leading;
+    for (int position = 0; position < 8 && !has_bit(value, position); ++position)
+        ++trailing;
+    int const width = 8 - leading;
+    unsigned const floor = width == 0 ? 0U : 1U << (width - 1);
+    unsigned const ceiling = value <= 1 ? 1U : (floor == value ? floor : floor << 1);
+    bool const holds_ceiling =
+        ceiling > 0xFFU ? bit_ceil(value).is_none() : holds(bit_ceil(value), static_cast<std::uint8_t>(ceiling));
+    bool const holds_log = value == 0 ? ilog2(value).is_none() : holds(ilog2(value), width - 1);
+    return popcount(value) == ones && countl_zero(value) == leading && countr_zero(value) == trailing
+        && countl_one(static_cast<std::uint8_t>(~value)) == leading
+        && countr_one(static_cast<std::uint8_t>(~value)) == trailing && bit_width(value) == width
+        && has_single_bit(value) == (ones == 1) && unsigned{bit_floor(value)} == floor && holds_ceiling && holds_log;
+}
+
+// A rotation by count puts the bit at position i at position (i + count)
+// modulo 8, for a negative count too.
+[[nodiscard]] consteval bool rotates(std::uint8_t value, int count) noexcept {
+    unsigned left = 0;
+    unsigned right = 0;
+    int const step = ((count % 8) + 8) % 8;
+    for (int position = 0; position < 8; ++position) {
+        if (!has_bit(value, position)) continue;
+        left |= 1U << ((position + step) % 8);
+        right |= 1U << ((position + 8 - step) % 8);
+    }
+    return unsigned{rotl(value, count)} == left && unsigned{rotr(value, count)} == right;
+}
+
+inline constexpr auto holds_at_each_byte = [](std::uint8_t value) noexcept {
+    return counts_bits(value) && rotates(value, 0) && rotates(value, 1) && rotates(value, -1) && rotates(value, 7)
+        && rotates(value, 8) && rotates(value, 9) && rotates(value, min_of<int>) && rotates(value, max_of<int>);
+};
+constexpr auto each_byte = for_each_value<std::uint8_t, holds_at_each_byte>();
+static_assert(each_byte.holds(), each_byte.report());
 
 }  // namespace foundation::core::detail::bits_checks

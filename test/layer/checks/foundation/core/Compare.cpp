@@ -2,6 +2,8 @@
 
 #include <foundation/core/Compare.h>
 
+#include <foundation/core/Domain.h>
+
 #include <compare>
 #include <cstdint>
 #include <type_traits>
@@ -63,5 +65,45 @@ static_assert(unsigned_abs(-5) == 5u && unsigned_abs(min_of<std::int64_t>) == st
 static_assert(std::is_same_v<decltype(unsigned_abs(std::int8_t{-1})), std::uint8_t>);
 static_assert(abs_diff(min_of<std::int8_t>, max_of<std::int8_t>) == 255 && abs_diff(3u, 7u) == 4u);
 static_assert(abs_diff(7, 3) == 4u && abs_diff(min_of<std::int64_t>, std::int64_t{0}) == std::uint64_t{1} << 63);
+
+// The proof over each byte of each sign (foundation/core/Domain.h): compare
+// against each edge of each sign, by the order in 64 bits, and the magnitude
+// forms.  test/foundation/test_core_scalar_convert.cpp reads compare and fits
+// over each value of 8 and 16 bits at run time.
+template <class Left, class Right>
+[[nodiscard]] consteval bool orders(Left left, Right right) noexcept {
+    std::int64_t const first = left;
+    std::int64_t const second = right;
+    std::strong_ordering const expected = first <=> second;
+    return compare(left, right) == expected && compare(right, left) == second <=> first;
+}
+
+template <class T>
+[[nodiscard]] consteval bool orders_with_edges(T value) noexcept {
+    return orders(value, std::int8_t{-128}) && orders(value, std::int8_t{-1}) && orders(value, std::int8_t{0})
+        && orders(value, std::int8_t{127}) && orders(value, std::uint8_t{0}) && orders(value, std::uint8_t{127})
+        && orders(value, std::uint8_t{128}) && orders(value, std::uint8_t{255}) && orders(value, value);
+}
+
+template <class T>
+[[nodiscard]] consteval bool measures(T value) noexcept {
+    std::int64_t const exact = value;
+    std::int64_t const magnitude = exact < 0 ? -exact : exact;
+    bool const holds_distance = std::int64_t{abs_diff(value, min_of<T>)} == exact - std::int64_t{min_of<T>}
+                             && std::int64_t{abs_diff(value, max_of<T>)} == std::int64_t{max_of<T>} - exact
+                             && std::int64_t{abs_diff(value, T{0})} == magnitude;
+    if constexpr (SignedInteger<T>) {
+        return holds_distance && std::int64_t{unsigned_abs(value)} == magnitude;
+    } else {
+        return holds_distance;
+    }
+}
+
+template <class T>
+inline constexpr auto compares_each_byte = [](T value) noexcept { return orders_with_edges(value) && measures(value); };
+constexpr auto each_unsigned_byte = for_each_value<std::uint8_t, compares_each_byte<std::uint8_t>>();
+static_assert(each_unsigned_byte.holds(), each_unsigned_byte.report());
+constexpr auto each_signed_byte = for_each_value<std::int8_t, compares_each_byte<std::int8_t>>();
+static_assert(each_signed_byte.holds(), each_signed_byte.report());
 
 }  // namespace foundation::core::detail::compare_checks

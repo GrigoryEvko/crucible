@@ -2,6 +2,8 @@
 
 #include <foundation/core/Arithmetic.h>
 
+#include <foundation/core/Domain.h>
+
 #include <cstdint>
 #include <meta>
 #include <type_traits>
@@ -221,5 +223,144 @@ static_assert(sizeof(WideProduct<std::uint64_t>) == 16);
 static_assert(std::meta::offset_of(^^WideProduct<std::uint64_t>::low).bytes == 0);
 static_assert(std::meta::offset_of(^^WideProduct<std::uint64_t>::high).bytes == 8);
 static_assert(std::is_trivially_copyable_v<WideProduct<std::uint64_t>>);
+
+// The proofs over the inputs of a domain (foundation/core/Domain.h), against
+// the exact result in a wider integer.  test/foundation/test_core_scalar_arith.cpp
+// reads each form over each pair of bytes at run time against a model in 128
+// bits, so this file keeps the cheap domains: each byte of each sign against
+// its edge operands, in the two orders.  Each call of a form costs some
+// thousands of operations in a constant evaluation, and a strict form more
+// for its Site, so each pair of bytes would cost more than 3 s of compile,
+// and the strict forms stay at run time.
+
+// The checked result: the exact value when T holds it, and no value else.
+template <class T>
+[[nodiscard]] consteval bool checks_to(Option<T> result, std::int64_t exact) noexcept {
+    bool const fits = exact >= std::int64_t{min_of<T>} && exact <= std::int64_t{max_of<T>};
+    if (!fits) return result.is_none();
+    return result.is_some_and([exact](T value) noexcept { return std::int64_t{value} == exact; });
+}
+
+// The exact result clamped to the range of T.
+template <class T>
+[[nodiscard]] consteval T clamped(std::int64_t exact) noexcept {
+    if (exact < std::int64_t{min_of<T>}) return min_of<T>;
+    if (exact > std::int64_t{max_of<T>}) return max_of<T>;
+    return static_cast<T>(exact);
+}
+
+// The wrapping and the saturating sum, difference and product, and the floor
+// of the mean against the relation 2m <= a + b < 2m + 2.
+template <class T>
+[[nodiscard]] consteval bool wraps_and_saturates(T left, T right) noexcept {
+    std::int64_t const sum = std::int64_t{left} + right;
+    std::int64_t const difference = std::int64_t{left} - right;
+    std::int64_t const product = std::int64_t{left} * right;
+    std::int64_t const mean = midpoint(left, right);
+    return wrapping_add(left, right) == static_cast<T>(sum) && wrapping_sub(left, right) == static_cast<T>(difference)
+        && wrapping_mul(left, right) == static_cast<T>(product) && saturating_add(left, right) == clamped<T>(sum)
+        && saturating_sub(left, right) == clamped<T>(difference) && saturating_mul(left, right) == clamped<T>(product)
+        && 2 * mean <= sum && sum < 2 * mean + 2;
+}
+
+// The checked sum, difference and product.
+template <class T>
+[[nodiscard]] consteval bool checks(T left, T right) noexcept {
+    return checks_to(checked_add(left, right), std::int64_t{left} + right)
+        && checks_to(checked_sub(left, right), std::int64_t{left} - right)
+        && checks_to(checked_mul(left, right), std::int64_t{left} * right);
+}
+
+// The quotient, the remainder and the ceiling of the quotient.  The ceiling
+// q of a / b is the least q with q * b >= a for b > 0, and the least q with
+// q * b <= a for b < 0.
+template <class T>
+[[nodiscard]] consteval bool divides(T left, T right) noexcept {
+    std::int64_t const a = left;
+    std::int64_t const b = right;
+    if (b == 0) return checked_div(left, right).is_none() && checked_rem(left, right).is_none();
+    bool const holds_division = checks_to(checked_div(left, right), a / b) && checks_to(checked_rem(left, right), a % b)
+                             && saturating_div(left, right) == clamped<T>(a / b);
+    if (a / b > std::int64_t{max_of<T>}) return holds_division;
+    std::int64_t const ceiling = div_ceil(left, right);
+    bool const is_least = b > 0 ? ceiling * b >= a && (ceiling - 1) * b < a : ceiling * b <= a && (ceiling - 1) * b > a;
+    return holds_division && is_least;
+}
+
+// gcd against the loop of Euclid on the magnitudes.
+template <class T>
+[[nodiscard]] consteval bool divides_commonly(T left, T right) noexcept {
+    std::int64_t const a = left;
+    std::int64_t const b = right;
+    std::int64_t first = a < 0 ? -a : a;
+    std::int64_t second = b < 0 ? -b : b;
+    while (second != 0) {
+        std::int64_t const rest = first % second;
+        first = second;
+        second = rest;
+    }
+    return std::int64_t{gcd(left, right)} == first;
+}
+
+// The shifts by a count: no value outside [0, bits), the product by 2^n when
+// T holds it, the floor of the quotient by 2^n, and the count modulo bits for
+// the wrapping forms.
+template <class T>
+[[nodiscard]] consteval bool shifts(T value, int count) noexcept {
+    std::int64_t const a = value;
+    int const bits = bits_of<T>;
+    bool const is_in_range = count >= 0 && count < bits;
+    int const step = count & (bits - 1);
+    bool const holds_checked = is_in_range ? checks_to(checked_shl(value, count), a * (std::int64_t{1} << count))
+                                                 && checks_to(checked_shr(value, count), a >> count)
+                                           : checked_shl(value, count).is_none() && checked_shr(value, count).is_none();
+    return holds_checked && wrapping_shl(value, count) == static_cast<T>(a * (std::int64_t{1} << step))
+        && wrapping_shr(value, count) == static_cast<T>(a >> step);
+}
+
+// The negation and the magnitude of each value.
+template <class T>
+[[nodiscard]] consteval bool negates(T value) noexcept {
+    std::int64_t const a = value;
+    bool const holds_negation = checks_to(checked_neg(value), -a) && wrapping_neg(value) == static_cast<T>(-a);
+    if constexpr (SignedInteger<T>) {
+        return holds_negation && checks_to(checked_abs(value), a < 0 ? -a : a);
+    } else {
+        return holds_negation;
+    }
+}
+
+// Each form of a byte and an edge operand, in the two orders, and each shift
+// of the byte by the edge counts.
+template <class T>
+[[nodiscard]] consteval bool holds_with(T value, T edge) noexcept {
+    return wraps_and_saturates(value, edge) && checks(value, edge) && checks(edge, value) && divides(value, edge)
+        && divides(edge, value) && divides_commonly(value, edge);
+}
+template <class T>
+inline constexpr auto holds_at_edges = [](T value) noexcept {
+    constexpr int bits = bits_of<T>;
+    bool const holds_edges = holds_with(value, T{0}) && holds_with(value, T{1}) && holds_with(value, max_of<T>)
+                          && holds_with(value, min_of<T>) && holds_with(value, static_cast<T>(-1));
+    bool const holds_shifts = shifts(value, -1) && shifts(value, 0) && shifts(value, 1) && shifts(value, bits - 1)
+                           && shifts(value, bits) && shifts(value, 2 * bits);
+    return holds_edges && holds_shifts && negates(value);
+};
+constexpr auto each_unsigned_byte = for_each_value<std::uint8_t, holds_at_edges<std::uint8_t>>();
+static_assert(each_unsigned_byte.holds(), each_unsigned_byte.report());
+constexpr auto each_signed_byte = for_each_value<std::int8_t, holds_at_edges<std::int8_t>>();
+static_assert(each_signed_byte.holds(), each_signed_byte.report());
+
+// widening_mul of each byte and the edges: the low half and the high half of
+// the product.
+[[nodiscard]] consteval bool widens(std::uint8_t left, std::uint8_t right) noexcept {
+    WideProduct<std::uint8_t> const product = widening_mul(left, right);
+    return unsigned{product.low} + 256U * unsigned{product.high} == unsigned{left} * unsigned{right};
+}
+inline constexpr auto widens_each_byte = [](std::uint8_t value) noexcept {
+    return widens(value, 0) && widens(value, 1) && widens(value, 0xFF) && widens(value, value);
+};
+constexpr auto each_wide_product = for_each_value<std::uint8_t, widens_each_byte>();
+static_assert(each_wide_product.holds(), each_wide_product.report());
 
 }  // namespace foundation::core::detail::arithmetic_checks

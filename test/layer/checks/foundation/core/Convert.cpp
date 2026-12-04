@@ -2,6 +2,8 @@
 
 #include <foundation/core/Convert.h>
 
+#include <foundation/core/Domain.h>
+
 #include <cstdint>
 #include <type_traits>
 
@@ -43,5 +45,40 @@ static_assert(saturating_narrow<int>(quiet_nan_of<double>) == 0 && saturating_na
 static_assert(saturating_narrow<int>(-infinity_of<float>) == min_of<int> && saturating_narrow<int>(-2.5) == -2);
 static_assert(widen<std::uint64_t>(std::uint32_t{7}) == 7u && widen<std::int64_t>(std::uint32_t{7}) == 7);
 static_assert(widen<double>(std::int32_t{-7}) < -6.5 && widen<double>(1.5f) > 1.25);
+
+// The proof over each byte of each sign (foundation/core/Domain.h): each
+// conversion to each integer type of 8 and 16 bits against the range compare
+// and the modulo in 64 bits.  test/foundation/test_core_scalar_convert.cpp
+// reads each value of 8 and 16 bits at run time against the same model.
+template <class To, class From>
+[[nodiscard]] consteval bool converts(From value) noexcept {
+    std::int64_t const exact = value;
+    bool const fits_to = exact >= std::int64_t{min_of<To>} && exact <= std::int64_t{max_of<To>};
+    std::int64_t const modulus = std::int64_t{1} << bits_of<To>;
+    std::int64_t low_bits = exact % modulus;
+    if (low_bits < 0) low_bits += modulus;
+    if (low_bits > std::int64_t{max_of<To>}) low_bits -= modulus;
+    std::int64_t const clamped = exact < std::int64_t{min_of<To>} ? std::int64_t{min_of<To>}
+                               : exact > std::int64_t{max_of<To>} ? std::int64_t{max_of<To>}
+                                                                  : exact;
+    bool const holds_narrow = fits_to ? holds(narrow<To>(value), static_cast<To>(exact)) : narrow<To>(value).is_none();
+    return holds_narrow && fits<To>(value) == fits_to && std::int64_t{wrapping_narrow<To>(value)} == low_bits
+        && std::int64_t{saturating_narrow<To>(value)} == clamped;
+}
+
+template <class From>
+inline constexpr auto converts_each_byte = [](From value) noexcept {
+    return converts<std::int8_t>(value) && converts<std::uint8_t>(value) && converts<std::int16_t>(value)
+        && converts<std::uint16_t>(value) && std::int64_t{widen<std::int32_t>(value)} == std::int64_t{value};
+};
+constexpr auto each_unsigned_byte = for_each_value<std::uint8_t, converts_each_byte<std::uint8_t>>();
+static_assert(each_unsigned_byte.holds(), each_unsigned_byte.report());
+constexpr auto each_signed_byte = for_each_value<std::int8_t, converts_each_byte<std::int8_t>>();
+static_assert(each_signed_byte.holds(), each_signed_byte.report());
+
+// The edges of the 16-bit types.
+static_assert(converts<std::int8_t>(std::int16_t{-129}) && converts<std::uint8_t>(std::int16_t{-1}));
+static_assert(converts<std::int8_t>(std::uint16_t{0xFFFF}) && converts<std::int16_t>(std::uint16_t{0x8000}));
+static_assert(converts<std::uint16_t>(std::int16_t{-32768}) && converts<std::uint8_t>(std::uint16_t{256}));
 
 }  // namespace foundation::core::detail::convert_checks
