@@ -5,6 +5,7 @@
 
 #include <foundation/core/StorageFloat.h>
 
+#include <foundation/core/Domain.h>
 #include <foundation/core/Scalar.h>
 
 #include <concepts>
@@ -146,5 +147,132 @@ static_assert(nonsaturating<fp8_e5m2>(0xFF800000u) == 0xFC && saturating<fp8_e5m
 static_assert(nonsaturating<fp8_e5m2>(0x37000000u) == 0x00 && nonsaturating<fp8_e5m2>(0x37000001u) == 0x01);
 static_assert(nonsaturating<fp8_e5m2>(0x7FC00000u) == 0x7E && nonsaturating<fp8_e5m2>(0x7FE00000u) == 0x7F);
 static_assert(nonsaturating<fp8_e5m2>(0xFF800001u) == 0xFE && saturating<fp8_e5m2>(0x7FFFFFFFu) == 0x7F);
+
+// The proofs over each code (foundation/core/Domain.h).
+//
+// reference_widen reads the sign, the exponent field and the trailing field
+// of a code, and computes the value in float by products of powers of two,
+// each exact.  A NaN of bf16 is the upper half of a binary32, and a NaN of
+// each other format is the quiet NaN with its trailing field at the top of
+// the significand, by the rule of the header comment.  Its twin is
+// reference_widen of test/fixy/test_core_storage_float.cpp, which reads each
+// code of f16 and bf16 at run time: those domains cost more than 3 s of
+// compile here, so this file reads the 8-bit formats and some rows of f16
+// and bf16.
+template <class Format>
+[[nodiscard]] consteval std::uint32_t reference_widen(std::uint32_t code) noexcept {
+    constexpr int trailing_bits = Format::trailing_bits;
+    constexpr int exponent_bits = Format::exponent_bits;
+    constexpr int bias = (1 << (exponent_bits - 1)) - 1;
+    constexpr std::uint32_t top_field = (std::uint32_t{1} << exponent_bits) - 1;
+    constexpr std::uint32_t trailing_mask = (std::uint32_t{1} << trailing_bits) - 1;
+    std::uint32_t const sign = ((code >> (exponent_bits + trailing_bits)) & 1U) << 31;
+    std::uint32_t const field = (code >> trailing_bits) & top_field;
+    std::uint32_t const trailing = code & trailing_mask;
+    bool const is_nan =
+        Format::has_infinity ? field == top_field && trailing != 0 : field == top_field && trailing == trailing_mask;
+    if (is_nan && Format::is_upper_half_of_binary32) return code << 16;
+    if (is_nan) return sign | 0x7FC00000U | (trailing << (23 - trailing_bits));
+    if (Format::has_infinity && field == top_field) return sign | 0x7F800000U;
+    std::uint32_t const significand = field == 0 ? trailing : trailing | (trailing_mask + 1);
+    int const exponent = (field == 0 ? 1 : static_cast<int>(field)) - bias - trailing_bits;
+    auto value = static_cast<float>(significand);
+    for (int step = 0; step < exponent; ++step)
+        value *= 2.0F;
+    for (int step = exponent; step < 0; ++step)
+        value *= 0.5F;
+    return sign | bit_cast<std::uint32_t>(value);
+}
+
+// The code that a round of each mode gives back for the widen of a code: the
+// code itself, the quiet form of a NaN with the same payload, and for the
+// saturating mode the highest code with its sign for an infinity.
+template <class T, Saturation Mode>
+[[nodiscard]] consteval std::uint32_t back_of(typename T::Word word) noexcept {
+    using Format = typename T::FormatType;
+    using Facts = StorageFacts<Format>;
+    std::uint32_t const magnitude = word & Facts::magnitude_mask;
+    std::uint32_t const sign = std::uint32_t{word} & ~Facts::magnitude_mask;
+    if (Format::has_infinity && is_nan_code<Format>(magnitude)) return word | Facts::quiet_bit;
+    if (Format::has_infinity && magnitude == Facts::overflow && Mode == Saturation::saturating) {
+        return sign | Facts::highest;
+    }
+    return word;
+}
+
+// The round of the midpoint of the code and the next code of its sign,
+// below it and above it: the code of the two with an even last bit, the
+// code, and the next code.  The midpoint needs two bits more than the
+// format, so float holds it, and the two floats next to it have its bits
+// less one and plus one.  The midpoint is the low value plus half the
+// distance: the sum of two values of the top binade of bf16 passes the
+// highest float.
+template <class T>
+[[nodiscard]] consteval bool rounds_at_midpoint(typename T::Word word) noexcept {
+    using Word = typename T::Word;
+    using Facts = StorageFacts<typename T::FormatType>;
+    std::uint32_t const magnitude = word & Facts::magnitude_mask;
+    std::uint32_t const word_sign = std::uint32_t{word} & ~Facts::magnitude_mask;
+    std::uint32_t const float_sign = word_sign == 0 ? 0U : 0x80000000U;
+    float const low = widen<float>(T::from_bits(static_cast<Word>(magnitude)));
+    float const high = widen<float>(T::from_bits(static_cast<Word>(magnitude + 1)));
+    std::uint32_t const middle = bit_cast<std::uint32_t>(low + (high - low) * 0.5F);
+    auto const round_of = [float_sign](std::uint32_t bits) noexcept {
+        return std::uint32_t{nonsaturating<T>(bits | float_sign)};
+    };
+    std::uint32_t const even = (magnitude & 1U) == 0 ? magnitude : magnitude + 1;
+    return round_of(middle) == (even | word_sign) && round_of(middle - 1) == (magnitude | word_sign)
+        && round_of(middle + 1) == ((magnitude + 1) | word_sign);
+}
+
+// Each property of one code: the widen to float against the reference, the
+// widen to double against the widen to float, the round of each mode back
+// to the code, and the rounds at the midpoint to the next code.
+template <class T>
+[[nodiscard]] consteval bool holds_at_code(typename T::Word word) noexcept {
+    using Facts = StorageFacts<typename T::FormatType>;
+    T const value = T::from_bits(word);
+    std::uint32_t const bits = bit_cast<std::uint32_t>(widen<float>(value));
+    bool const is_nan = (bits & 0x7FFFFFFFU) > 0x7F800000U;
+    std::uint64_t const expected_wide =
+        is_nan ? (std::uint64_t{bits >> 31} << 63) | 0x7FF0000000000000U | (std::uint64_t{bits & 0x007FFFFFU} << 29)
+               : bit_cast<std::uint64_t>(static_cast<double>(bit_cast<float>(bits)));
+    bool const has_next = (word & Facts::magnitude_mask) < Facts::highest;
+    return bits == reference_widen<typename T::FormatType>(word) && widen_wide<T>(word) == expected_wide
+        && std::uint32_t{nonsaturating<T>(bits)} == back_of<T, Saturation::nonsaturating>(word)
+        && std::uint32_t{saturating<T>(bits)} == back_of<T, Saturation::saturating>(word)
+        && (!has_next || rounds_at_midpoint<T>(word));
+}
+
+template <class T>
+inline constexpr auto holds_at_each_byte_code = [](std::uint8_t word) noexcept { return holds_at_code<T>(word); };
+
+constexpr auto each_e4m3_code = for_each_value<std::uint8_t, holds_at_each_byte_code<fp8_e4m3>>();
+static_assert(each_e4m3_code.holds(), each_e4m3_code.report());
+constexpr auto each_e5m2_code = for_each_value<std::uint8_t, holds_at_each_byte_code<fp8_e5m2>>();
+static_assert(each_e5m2_code.holds(), each_e5m2_code.report());
+
+// The codes of f16 and bf16 with a high byte of High and of High with the
+// sign, and each low byte: the zero and the subnormals, the binade of 1, the
+// top binade, and for f16 the infinity and the NaNs.
+template <class T, unsigned High>
+inline constexpr auto holds_at_each_low_byte = [](std::uint8_t low) noexcept {
+    return holds_at_code<T>(static_cast<std::uint16_t>((High << 8) | low))
+        && holds_at_code<T>(static_cast<std::uint16_t>(((High | 0x80U) << 8) | low));
+};
+constexpr auto f16_subnormals = for_each_value<std::uint8_t, holds_at_each_low_byte<f16, 0x00>>();
+static_assert(f16_subnormals.holds(), f16_subnormals.report());
+constexpr auto f16_near_one = for_each_value<std::uint8_t, holds_at_each_low_byte<f16, 0x3C>>();
+static_assert(f16_near_one.holds(), f16_near_one.report());
+constexpr auto f16_top = for_each_value<std::uint8_t, holds_at_each_low_byte<f16, 0x7B>>();
+static_assert(f16_top.holds(), f16_top.report());
+constexpr auto f16_specials = for_each_value<std::uint8_t, holds_at_each_low_byte<f16, 0x7C>>();
+static_assert(f16_specials.holds(), f16_specials.report());
+constexpr auto bf16_subnormals = for_each_value<std::uint8_t, holds_at_each_low_byte<bf16, 0x00>>();
+static_assert(bf16_subnormals.holds(), bf16_subnormals.report());
+constexpr auto bf16_near_one = for_each_value<std::uint8_t, holds_at_each_low_byte<bf16, 0x3F>>();
+static_assert(bf16_near_one.holds(), bf16_near_one.report());
+constexpr auto bf16_top = for_each_value<std::uint8_t, holds_at_each_low_byte<bf16, 0x7F>>();
+static_assert(bf16_top.holds(), bf16_top.report());
 
 }  // namespace foundation::core::detail::storage_float_checks

@@ -282,6 +282,71 @@ void check_round_trip(Test const& test) {
     }
 }
 
+// The value of a code by its fields, in float by products of powers of two,
+// each exact.  A NaN of bf16 is the upper half of a binary32, and a NaN of
+// each other format is the quiet NaN with its trailing field at the top of
+// the significand.  Its twin is reference_widen of the check file of
+// StorageFloat.h (test/layer/checks/foundation/core/StorageFloat.cpp), which
+// reads each code of the 8-bit formats and some rows of f16 and bf16 at
+// compile time.  This oracle shares no code with the widen and no table of
+// PyTorch.
+template <class T>
+[[nodiscard]] std::uint32_t reference_widen(std::uint32_t code) noexcept {
+    using Format = typename T::FormatType;
+    constexpr int trailing_bits = Format::trailing_bits;
+    constexpr int exponent_bits = Format::exponent_bits;
+    constexpr int bias = (1 << (exponent_bits - 1)) - 1;
+    constexpr std::uint32_t top_field = (std::uint32_t{1} << exponent_bits) - 1;
+    constexpr std::uint32_t trailing_mask = (std::uint32_t{1} << trailing_bits) - 1;
+    std::uint32_t const sign = ((code >> (exponent_bits + trailing_bits)) & 1U) << 31;
+    std::uint32_t const field = (code >> trailing_bits) & top_field;
+    std::uint32_t const trailing = code & trailing_mask;
+    bool const is_nan =
+        Format::has_infinity ? field == top_field && trailing != 0 : field == top_field && trailing == trailing_mask;
+    if (is_nan && Format::is_upper_half_of_binary32) return code << 16;
+    if (is_nan) return sign | 0x7FC00000U | (trailing << (23 - trailing_bits));
+    if (Format::has_infinity && field == top_field) return sign | 0x7F800000U;
+    std::uint32_t const significand = field == 0 ? trailing : trailing | (trailing_mask + 1);
+    int const exponent = (field == 0 ? 1 : static_cast<int>(field)) - bias - trailing_bits;
+    auto value = static_cast<float>(significand);
+    for (int step = 0; step < exponent; ++step)
+        value *= 2.0F;
+    for (int step = exponent; step < 0; ++step)
+        value *= 0.5F;
+    return sign | ::fixy::bit_cast<std::uint32_t>(value);
+}
+
+// The widen of each code gives the value of its fields.  The round of the
+// midpoint of each code and the next code of its sign, below it and above
+// it, gives the code of the two with an even last bit, the code and the next
+// code.  The midpoint needs two bits more than the format, so float holds
+// it, and it is the low value plus half the distance, because the sum of two
+// values of the top binade of bf16 passes the highest float.
+template <class T>
+void check_reference_and_midpoints(Test const& test) {
+    using Word = typename T::Word;
+    using Facts = FactsOf<T>;
+    for (std::uint32_t word = 0; word < pattern_count<T>; ++word) {
+        T const value = T::from_bits(opaque(static_cast<Word>(word)));
+        CRUCIBLE_TEST_ASSERT(test,
+                             ::fixy::bit_cast<std::uint32_t>(core::widen<float>(value)) == reference_widen<T>(word));
+        std::uint32_t const magnitude = word & Facts::magnitude_mask;
+        if (magnitude >= Facts::highest) continue;
+        std::uint32_t const word_sign = word & ~Facts::magnitude_mask;
+        std::uint32_t const float_sign = word_sign == 0 ? 0U : 0x80000000U;
+        float const low = core::widen<float>(T::from_bits(static_cast<Word>(magnitude)));
+        float const high = core::widen<float>(T::from_bits(static_cast<Word>(magnitude + 1)));
+        std::uint32_t const middle = ::fixy::bit_cast<std::uint32_t>(low + (high - low) * 0.5F);
+        auto const round_of = [float_sign](std::uint32_t bits) noexcept {
+            return std::uint32_t{core::round_nonsaturating<T>(::fixy::bit_cast<float>(bits | float_sign)).raw()};
+        };
+        std::uint32_t const even = (magnitude & 1U) == 0 ? magnitude : magnitude + 1;
+        CRUCIBLE_TEST_ASSERT(test, round_of(middle) == (even | word_sign));
+        CRUCIBLE_TEST_ASSERT(test, round_of(middle - 1) == (magnitude | word_sign));
+        CRUCIBLE_TEST_ASSERT(test, round_of(middle + 1) == ((magnitude + 1) | word_sign));
+    }
+}
+
 // The counts of the named differences from PyTorch on the round table.
 struct TorchDifferences final {
     std::uint32_t bf16_nan = 0;
@@ -386,7 +451,13 @@ int main() {
     check_round_trip<core::bf16>(test);
     check_round_trip<core::fp8_e4m3>(test);
     check_round_trip<core::fp8_e5m2>(test);
+    check_reference_and_midpoints<core::f16>(test);
+    check_reference_and_midpoints<core::bf16>(test);
+    check_reference_and_midpoints<core::fp8_e4m3>(test);
+    check_reference_and_midpoints<core::fp8_e5m2>(test);
     ::fixy::check::pass(test, "each widen gives the bits of PyTorch, and each pattern comes back from a round\n");
+    ::fixy::check::pass(test, "each widen gives the value of the fields of its code, and each midpoint of two codes "
+                              "rounds to the even code\n");
     test_round_against_torch(test);
     test_f16c_under_each_mxcsr_state(test);
     return 0;
