@@ -26,14 +26,15 @@
 //     of its row of utils/registry.txt.
 //
 // Walk
-//     PropertyWalk reads each namespace at the end of the parse: each class,
-//     the pattern of each template and each explicit specialization.  In a
-//     namespace that a library file opens, such as std, it reads only the
-//     declarations of the files under the root and the specializations of
-//     each class template.  At that point the body of a function that is
-//     not a template is GENERIC, so PLUGIN_PRE_GENERICIZE keeps the facts of
-//     each body that a rule reads, by DECL_UID.  A template pattern keeps its
-//     body.
+//     DeclarationWalk reads each namespace at the end of the parse, for the
+//     reader of the quarantine rule and the reader of the family
+//     (FamilyReader): each class, the pattern of each template and each
+//     explicit specialization.  In a namespace that a library file opens,
+//     such as std, the family reads only the declarations of the files under
+//     the root and the specializations of each class template.  At that
+//     point the body of a function that is not a template is GENERIC, so
+//     PLUGIN_PRE_GENERICIZE keeps the facts of each body that a rule reads,
+//     by DECL_UID.  A template pattern keeps its body.
 //
 // Entity of an object
 //     The rule quarantine counts the same finding line from two objects one
@@ -411,9 +412,6 @@ namespace crucible_plugin {
 
 namespace {
 
-void walk_template(tree template_decl);
-void walk_namespace(tree ns);
-
 // The finding of the declaration DECL, whose type is a raw pointer, a member
 // pointer or a C array.  Its entity is the name of the declaration (the entity
 // of an object).
@@ -604,53 +602,33 @@ void check_template_defaults(tree template_decl) {
     }
 }
 
-// An explicit or partial specialization is not a member of its namespace:
-// the template records it.  A quarantined file can specialize a template of
-// fixy, so the walk reads the specializations of every template it meets.
-void walk_specializations(tree template_decl) {
-    for (tree entry = DECL_TEMPLATE_SPECIALIZATIONS(template_decl); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
-        tree partial = TREE_VALUE(entry);
-        if (partial != NULL_TREE && TREE_CODE(partial) == TEMPLATE_DECL) {
-            walk_template(partial);
-        }
-    }
-    for (tree entry = DECL_TEMPLATE_INSTANTIATIONS(template_decl); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
-        tree specialization = TREE_VALUE(entry);
-        if (specialization != NULL_TREE && CLASS_TYPE_P(specialization)
-            && CLASSTYPE_TEMPLATE_SPECIALIZATION(specialization) && !uses_template_parms(specialization)) {
-            walk_class(specialization, false);
-        }
+// ── The reader of the quarantine rule ───────────────────────────────────
+
+// The reader of the quarantine rule reads the declared types, the
+// initializers, the bodies of the templates and the foreign symbols of the
+// declarations that the walk of the declarations meets (DeclarationWalk).
+
+// A namespace alias that names a namespace of the standard library.
+void read_namespace_alias(tree decl) {
+    tree target = ORIGINAL_NAMESPACE(decl);
+    if (target != NULL_TREE && top_namespace(target) == std_node) {
+        record(Kind::std_entity, DECL_SOURCE_LOCATION(decl), qualified_name(target));
     }
 }
 
-void walk_template(tree template_decl) {
-    if (state.walked.count(template_decl) != 0) {
-        return;
-    }
-    state.walked.insert(template_decl);
-    tree result = DECL_TEMPLATE_RESULT(template_decl);
-    if (result == NULL_TREE) {
-        return;
-    }
-    bool is_class_template =
-        TREE_CODE(result) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P(result) && CLASS_TYPE_P(TREE_TYPE(result));
-    if (is_class_template) {
-        walk_specializations(template_decl);
-    }
-    if (!is_worth_a_walk(DECL_SOURCE_LOCATION(template_decl))) {
-        return;
-    }
+// The template TEMPLATE_DECL whose result RESULT is no class: its default
+// template arguments and its constraints, and the body of a function, the
+// type and the initializer of a variable, the aliased type of an alias
+// template, or the definition of a concept.  walk_body reads the constraints
+// of a function.  The definition of a concept is a constraint, an
+// unevaluated operand.
+void read_template(tree template_decl, tree result) {
     check_template_defaults(template_decl);
     switch (TREE_CODE(result)) {
         case TYPE_DECL:
             walk_constraints(result);
-            if (is_class_template) {
-                walk_class(TREE_TYPE(result), true);
-            } else {
-                check_alias(result);
-            }
+            check_alias(result);
             break;
-        // walk_body reads the constraints of a function.
         case FUNCTION_DECL:
             walk_body(result, true);
             break;
@@ -659,7 +637,6 @@ void walk_template(tree template_decl) {
             check_object(result, Role::variable);
             walk_initializer(result, true);
             break;
-        // The definition of a concept is a constraint, an unevaluated operand.
         case CONCEPT_DECL:
             walk_root(&DECL_INITIAL(result), DECL_SOURCE_LOCATION(result), true);
             break;
@@ -668,86 +645,68 @@ void walk_template(tree template_decl) {
     }
 }
 
-void walk_namespace_member(tree decl) {
-    switch (TREE_CODE(decl)) {
-        // A library namespace too: a file under the root can open std again.
-        case NAMESPACE_DECL:
-            if (DECL_NAMESPACE_ALIAS(decl) != NULL_TREE) {
-                tree target = ORIGINAL_NAMESPACE(decl);
-                if (target != NULL_TREE && top_namespace(target) == std_node) {
-                    record(Kind::std_entity, DECL_SOURCE_LOCATION(decl), qualified_name(target));
-                }
-            } else {
-                walk_namespace(decl);
-            }
-            return;
-        case TREE_LIST:
-            if (TREE_VALUE(decl) != NULL_TREE && TREE_CODE(TREE_VALUE(decl)) != TREE_LIST) {
-                walk_namespace_member(TREE_VALUE(decl));
-            }
-            return;
-        case OVERLOAD:
-            for (ovl_iterator candidate(decl, true); candidate; ++candidate) {
-                if (TREE_CODE(*candidate) != OVERLOAD) {
-                    walk_namespace_member(*candidate);
-                }
-            }
-            return;
-        default:
-            break;
-    }
-    if (!DECL_P(decl) || DECL_IS_UNDECLARED_BUILTIN(decl) || is_erroneous_decl(decl)) {
-        return;
-    }
-    if (in_library_file_at(DECL_SOURCE_LOCATION(decl))) {
-        // A file under the root can specialize a class template of the
-        // library, such as std::hash, and the specialization is no member of
-        // its namespace.
-        tree result = TREE_CODE(decl) == TEMPLATE_DECL ? DECL_TEMPLATE_RESULT(decl) : NULL_TREE;
-        if (result != NULL_TREE && TREE_CODE(result) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P(result)
-            && CLASS_TYPE_P(TREE_TYPE(result))) {
-            walk_specializations(decl);
+// The head of the class template TEMPLATE_DECL, before the walk reads its
+// pattern RESULT: its default template arguments and its constraints.
+void read_class_template(tree template_decl, tree result) {
+    check_template_defaults(template_decl);
+    walk_constraints(result);
+}
+
+// A function of a namespace or of a class.  IS_PATTERN is true in the pattern
+// of a template.
+void read_function(tree function, bool is_pattern) {
+    check_member_function(function, is_pattern);
+    check_foreign_declaration(function);
+    check_allocation_function(function);
+}
+
+// A variable of a namespace or a static data member.
+void read_variable(tree decl, bool is_pattern) {
+    check_object(decl, Role::variable);
+    check_foreign_declaration(decl);
+    walk_initializer(decl, is_pattern);
+}
+
+// A data member that is no anonymous member.
+void read_field(tree decl, bool is_pattern) {
+    check_object(decl, Role::member);
+    walk_initializer(decl, is_pattern);
+}
+
+// Each base of the class MAIN_TYPE, at the location of the class.
+void read_bases(tree main_type, location_t class_location) {
+    const FileEntry* language = language_file_of(class_location);
+    tree binfo = TYPE_BINFO(main_type);
+    for (unsigned index = 0; binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
+        tree base = BINFO_TYPE(BINFO_BASE_BINFO(binfo, index));
+        note_walked_type(base, class_location, false);
+        LibraryClasses classes = library_class_in(base, 0, Use::other, language);
+        if (is_standard_class(classes.refused)) {
+            record_declared(Kind::std_entity, class_location, qualified_name(classes.refused), language);
         }
-        return;
-    }
-    switch (TREE_CODE(decl)) {
-        case TEMPLATE_DECL:
-            walk_template(decl);
-            break;
-        case TYPE_DECL:
-            if (DECL_IMPLICIT_TYPEDEF_P(decl) && CLASS_TYPE_P(TREE_TYPE(decl))) {
-                walk_class(TREE_TYPE(decl), false);
-            } else if (!DECL_ARTIFICIAL(decl)) {
-                check_alias(decl);
-            }
-            break;
-        case FUNCTION_DECL:
-            // A friend that a class template injects is an instantiation.
-            if (!has_lang_template_info(decl) || DECL_TEMPLATE_SPECIALIZATION(decl)) {
-                check_member_function(decl, false);
-                check_foreign_declaration(decl);
-                check_allocation_function(decl);
-            }
-            break;
-        case VAR_DECL:
-            if (!has_lang_template_info(decl) && !DECL_ARTIFICIAL(decl)) {
-                check_object(decl, Role::variable);
-                check_foreign_declaration(decl);
-                walk_initializer(decl, false);
-            }
-            break;
-        default:
-            break;
+        record_pending_class(classes, class_location);
     }
 }
 
-void walk_namespace(tree ns) {
-    if (state.walked.count(ns) != 0) {
-        return;
-    }
-    state.walked.insert(ns);
-    for (tree decl = NAMESPACE_LEVEL(ns)->names; decl != NULL_TREE; decl = TREE_CHAIN(decl)) {
-        walk_namespace_member(decl);
+// The list of the declarations of the class template pattern MAIN_TYPE: the
+// body of each friend function that the class template defines, which is no
+// member, and the condition of each static_assert, an unevaluated operand.
+void read_class_list(tree main_type) {
+    for (tree entry = CLASSTYPE_DECL_LIST(main_type); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
+        tree befriended = TREE_VALUE(entry);
+        if (befriended != NULL_TREE && TREE_CODE(befriended) == STATIC_ASSERT) {
+            walk_root(&STATIC_ASSERT_CONDITION(befriended), STATIC_ASSERT_SOURCE_LOCATION(befriended), true);
+            continue;
+        }
+        if (TREE_PURPOSE(entry) != NULL_TREE || befriended == NULL_TREE) {
+            continue;
+        }
+        if (TREE_CODE(befriended) == TEMPLATE_DECL) {
+            befriended = DECL_TEMPLATE_RESULT(befriended);
+        }
+        if (befriended != NULL_TREE && TREE_CODE(befriended) == FUNCTION_DECL) {
+            walk_body(befriended, true);
+        }
     }
 }
 
@@ -965,92 +924,6 @@ void walk_constraints(tree decl) {
     }
     walk_root(&CI_TEMPLATE_REQS(info), DECL_SOURCE_LOCATION(decl), true);
     walk_root(&CI_DECLARATOR_REQS(info), DECL_SOURCE_LOCATION(decl), true);
-}
-
-void walk_class(tree type, bool is_pattern) {
-    tree main_type = TYPE_MAIN_VARIANT(type);
-    if (!CLASS_TYPE_P(main_type) || state.walked.count(main_type) != 0) {
-        return;
-    }
-    state.walked.insert(main_type);
-    tree decl = TYPE_MAIN_DECL(main_type);
-    if (decl == NULL_TREE || LAMBDA_TYPE_P(main_type) || !is_worth_a_walk(DECL_SOURCE_LOCATION(decl))) {
-        return;
-    }
-    location_t class_location = DECL_SOURCE_LOCATION(decl);
-    const FileEntry* language = language_file_of(class_location);
-    if (tree binfo = TYPE_BINFO(main_type)) {
-        for (unsigned index = 0; index < BINFO_N_BASE_BINFOS(binfo); ++index) {
-            tree base = BINFO_TYPE(BINFO_BASE_BINFO(binfo, index));
-            note_walked_type(base, class_location, false);
-            LibraryClasses classes = library_class_in(base, 0, Use::other, language);
-            if (is_standard_class(classes.refused)) {
-                record_declared(Kind::std_entity, class_location, qualified_name(classes.refused), language);
-            }
-            record_pending_class(classes, class_location);
-        }
-    }
-    for (tree member = TYPE_FIELDS(main_type); member != NULL_TREE; member = DECL_CHAIN(member)) {
-        switch (TREE_CODE(member)) {
-            case FIELD_DECL:
-                if (DECL_NAME(member) == NULL_TREE && ANON_AGGR_TYPE_P(TREE_TYPE(member))) {
-                    walk_class(TREE_TYPE(member), is_pattern);
-                } else if (!DECL_ARTIFICIAL(member)) {
-                    check_object(member, Role::member);
-                    walk_initializer(member, is_pattern);
-                }
-                break;
-            case VAR_DECL:
-                check_object(member, Role::variable);
-                check_foreign_declaration(member);
-                walk_initializer(member, is_pattern);
-                break;
-            case FUNCTION_DECL:
-                check_member_function(member, is_pattern);
-                check_foreign_declaration(member);
-                check_allocation_function(member);
-                break;
-            case TYPE_DECL:
-                if (DECL_SELF_REFERENCE_P(member)) {
-                    break;
-                }
-                if (DECL_IMPLICIT_TYPEDEF_P(member) && CLASS_TYPE_P(TREE_TYPE(member))) {
-                    walk_class(TREE_TYPE(member), is_pattern);
-                } else if (!DECL_ARTIFICIAL(member)) {
-                    check_alias(member);
-                }
-                break;
-            case TEMPLATE_DECL:
-                walk_template(member);
-                break;
-            case USING_DECL:
-                check_using(member);
-                break;
-            default:
-                break;
-        }
-    }
-    // A friend that a class template defines is not a member, and the list of
-    // a class template also holds each of its static_asserts.  The condition
-    // of a static_assert is an unevaluated operand.
-    if (is_pattern) {
-        for (tree entry = CLASSTYPE_DECL_LIST(main_type); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
-            tree befriended = TREE_VALUE(entry);
-            if (befriended != NULL_TREE && TREE_CODE(befriended) == STATIC_ASSERT) {
-                walk_root(&STATIC_ASSERT_CONDITION(befriended), STATIC_ASSERT_SOURCE_LOCATION(befriended), true);
-                continue;
-            }
-            if (TREE_PURPOSE(entry) != NULL_TREE || befriended == NULL_TREE) {
-                continue;
-            }
-            if (TREE_CODE(befriended) == TEMPLATE_DECL) {
-                befriended = DECL_TEMPLATE_RESULT(befriended);
-            }
-            if (befriended != NULL_TREE && TREE_CODE(befriended) == FUNCTION_DECL) {
-                walk_body(befriended, true);
-            }
-        }
-    }
 }
 
 // The instantiation FUNCTION of a template of a quarantined file: its return
@@ -4590,9 +4463,13 @@ void check_padded_signature(tree function, PaddingFacts& facts) {
     }
 }
 
-// ── The walk of the family ──────────────────────────────────────────────
+// ── The reader of the family ────────────────────────────────────────────
 
-struct PropertyWalk {
+// The reader of the family reads the rules of the family declaration
+// property in the declarations that the walk of the declarations meets
+// (DeclarationWalk).  VISITED holds each namespace, template, class and
+// function that it read.
+struct FamilyReader {
     std::unordered_set<tree> visited;
     StubFiles& stubs = stub_files;
     PaddingFacts padding;
@@ -4669,200 +4546,377 @@ struct PropertyWalk {
         }
     }
 
-    void template_decl(tree template_decl) {
-        if (!visited.insert(template_decl).second) {
+    // A class of a file that the family reads (the scope): the rules of the
+    // class itself.
+    void class_type(tree main_type) {
+        check_witness(main_type);
+        check_named_class(main_type);
+        check_surface(main_type);
+    }
+
+    // A data member that is no anonymous member.  IS_PATTERN is true in the
+    // pattern of a class template.
+    void field(tree decl, bool is_pattern) {
+        check_permission_member(decl);
+        if (!is_pattern) {
+            check_padded_declaration(decl, Kind::padded_member, padding);
+        }
+    }
+};
+
+// ── The walk of the declarations ────────────────────────────────────────
+
+// A reader of the walk of the declarations (DeclarationWalk).
+enum class Reader : std::uint8_t {
+    quarantine = 1U << 0U,  // the rule quarantine (read_function and the others)
+    family = 1U << 1U,  // the family declaration property (FamilyReader)
+};
+
+// A set of readers of the walk of the declarations.
+class Readers {
+public:
+    constexpr Readers() = default;
+    constexpr explicit Readers(Reader reader) : bits_(static_cast<std::uint8_t>(reader)) {}
+
+    // Each reader.
+    [[nodiscard]] static constexpr Readers each() { return Readers(Reader::quarantine).with(Reader::family); }
+
+    [[nodiscard]] constexpr bool has(Reader reader) const { return (bits_ & static_cast<std::uint8_t>(reader)) != 0; }
+    [[nodiscard]] constexpr bool is_empty() const { return bits_ == 0; }
+
+    [[nodiscard]] constexpr Readers with(Reader reader) const {
+        return Readers(static_cast<std::uint8_t>(bits_ | static_cast<std::uint8_t>(reader)));
+    }
+    [[nodiscard]] constexpr Readers without(Reader reader) const {
+        return Readers(static_cast<std::uint8_t>(bits_ & ~static_cast<std::uint8_t>(reader)));
+    }
+    [[nodiscard]] constexpr Readers without(Readers readers) const {
+        return Readers(static_cast<std::uint8_t>(bits_ & ~readers.bits_));
+    }
+
+private:
+    constexpr explicit Readers(std::uint8_t bits) : bits_(bits) {}
+
+    std::uint8_t bits_ = 0;
+};
+
+// The file that opens a namespace: a file under the root, or a library file.
+enum class Opener : std::uint8_t {
+    root,
+    library,
+};
+
+// True when TEMPLATE_DECL is a class template.
+bool is_class_template(tree template_decl) {
+    tree result = TREE_CODE(template_decl) == TEMPLATE_DECL ? DECL_TEMPLATE_RESULT(template_decl) : NULL_TREE;
+    return result != NULL_TREE && TREE_CODE(result) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P(result)
+        && CLASS_TYPE_P(TREE_TYPE(result));
+}
+
+// The walk of the declarations: each namespace, each class, and the pattern
+// and the specializations of each template, at the end of the parse, for the
+// reader of the quarantine rule and the reader of the family.  Each reader
+// keeps the nodes that it read in a set of its own: the quarantine rule in
+// state.walked, which the walk of a body shares, and the family in
+// FamilyReader::visited.  A node that the walk meets again is read only by
+// the readers that did not read it, and each reader reads the members of a
+// class or the pattern of a template only in a file that it reads.  Each
+// reader then reads the nodes that a walk of its own reads.
+struct DeclarationWalk {
+    // The reader of the family, or null for a walk of the quarantine rule
+    // alone, as for a class of a body (walk_class).
+    FamilyReader* family = nullptr;
+
+    // The readers of READERS that did not read NODE.  They read it from now on.
+    Readers enter(tree node, Readers readers) {
+        Readers fresh;
+        if (readers.has(Reader::quarantine) && state.walked.insert(node).second) {
+            fresh = fresh.with(Reader::quarantine);
+        }
+        if (readers.has(Reader::family) && family->visited.insert(node).second) {
+            fresh = fresh.with(Reader::family);
+        }
+        return fresh;
+    }
+
+    // Each namespace, also one that a library file opens (member).
+    void namespace_decl(tree ns, Readers readers) {
+        readers = enter(ns, readers);
+        if (readers.is_empty()) {
             return;
         }
+        Opener opener =
+            ns != global_namespace && in_library_file_at(DECL_SOURCE_LOCATION(ns)) ? Opener::library : Opener::root;
+        for (tree decl = NAMESPACE_LEVEL(ns)->names; decl != NULL_TREE; decl = TREE_CHAIN(decl)) {
+            member(decl, readers, opener);
+        }
+    }
+
+    // A member DECL of a namespace that a file of OPENER opens.  A namespace
+    // that a library file opens, such as std, holds the declarations of the
+    // files under the root that open it again.  A file under the root can
+    // also specialize a class template of the library there, such as
+    // std::hash, and the specialization is no member of its namespace.  The
+    // quarantine rule reads only the specializations of a declaration of a
+    // library file in each namespace, and the family does so in a namespace
+    // that a library file opens.  A function or a variable asks for its place
+    // only when a test that reads no place admits it, so the walk reads no
+    // place for each declaration of a file that no reader reads.
+    void member(tree decl, Readers readers, Opener opener) {
+        switch (TREE_CODE(decl)) {
+            case NAMESPACE_DECL:
+                if (DECL_NAMESPACE_ALIAS(decl) == NULL_TREE) {
+                    namespace_decl(decl, readers);
+                } else if (readers.has(Reader::quarantine)) {
+                    read_namespace_alias(decl);
+                }
+                return;
+            case TREE_LIST:
+                if (TREE_VALUE(decl) != NULL_TREE && TREE_CODE(TREE_VALUE(decl)) != TREE_LIST) {
+                    member(TREE_VALUE(decl), readers, opener);
+                }
+                return;
+            case OVERLOAD:
+                for (ovl_iterator candidate(decl, true); candidate; ++candidate) {
+                    if (TREE_CODE(*candidate) != OVERLOAD) {
+                        member(*candidate, readers, opener);
+                    }
+                }
+                return;
+            default:
+                break;
+        }
+        if (!DECL_P(decl) || DECL_IS_UNDECLARED_BUILTIN(decl) || is_erroneous_decl(decl)) {
+            return;
+        }
+        if (in_library_file_at(DECL_SOURCE_LOCATION(decl))) {
+            Readers specialized = opener == Opener::library ? readers : readers.without(Reader::family);
+            if (!specialized.is_empty() && is_class_template(decl)) {
+                specializations(decl, specialized);
+            }
+            readers = readers.without(specialized);
+            if (readers.is_empty()) {
+                return;
+            }
+        }
+        bool const is_quarantine_read = readers.has(Reader::quarantine);
+        bool const is_family_read = readers.has(Reader::family);
+        switch (TREE_CODE(decl)) {
+            case TEMPLATE_DECL:
+                template_decl(decl, readers);
+                break;
+            case TYPE_DECL:
+                if (DECL_IMPLICIT_TYPEDEF_P(decl) && CLASS_TYPE_P(TREE_TYPE(decl))) {
+                    class_type(TREE_TYPE(decl), false, readers);
+                    break;
+                }
+                if (is_quarantine_read && !DECL_ARTIFICIAL(decl)) {
+                    check_alias(decl);
+                }
+                if (is_family_read) {
+                    family->alias(decl, false);
+                }
+                break;
+            // A friend that a class template injects is an instantiation.
+            case FUNCTION_DECL:
+                if (has_lang_template_info(decl) && !DECL_TEMPLATE_SPECIALIZATION(decl)) {
+                    break;
+                }
+                if (is_quarantine_read) {
+                    read_function(decl, false);
+                }
+                if (is_family_read) {
+                    family->function(decl, false);
+                }
+                break;
+            // A variable that the front end declares, such as the object of a
+            // template argument of a class type, is no declaration of the code.
+            case VAR_DECL:
+                if (has_lang_template_info(decl) || DECL_ARTIFICIAL(decl)) {
+                    break;
+                }
+                if (is_quarantine_read) {
+                    read_variable(decl, false);
+                }
+                if (is_family_read) {
+                    family->variable(decl, false);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    // The template TEMPLATE_DECL: its pattern, and each specialization of a
+    // class template.  The quarantine rule reads the pattern only in a file
+    // that it walks (is_worth_a_walk), and each reader reads the
+    // specializations of a class template of each file.
+    void template_decl(tree template_decl, Readers readers) {
+        readers = enter(template_decl, readers);
         tree result = DECL_TEMPLATE_RESULT(template_decl);
-        if (result == NULL_TREE) {
+        if (readers.is_empty() || result == NULL_TREE) {
+            return;
+        }
+        bool const is_quarantine_read =
+            readers.has(Reader::quarantine) && is_worth_a_walk(DECL_SOURCE_LOCATION(template_decl));
+        bool const is_family_read = readers.has(Reader::family);
+        if (is_class_template(template_decl)) {
+            if (is_quarantine_read) {
+                read_class_template(template_decl, result);
+            }
+            Readers pattern_readers = is_quarantine_read ? readers : readers.without(Reader::quarantine);
+            class_type(TREE_TYPE(result), true, pattern_readers);
+            specializations(template_decl, readers);
+            return;
+        }
+        if (is_quarantine_read) {
+            read_template(template_decl, result);
+        }
+        if (!is_family_read) {
             return;
         }
         if (TREE_CODE(result) == FUNCTION_DECL) {
-            function(result, true);
-            return;
+            family->function(result, true);
+        } else if (VAR_P(result)) {
+            family->variable(result, true);
+        } else if (TREE_CODE(result) == TYPE_DECL && !DECL_IMPLICIT_TYPEDEF_P(result)) {
+            family->alias(result, true);
         }
-        if (VAR_P(result)) {
-            variable(result, true);
-            return;
-        }
-        if (TREE_CODE(result) == TYPE_DECL && !DECL_IMPLICIT_TYPEDEF_P(result)) {
-            alias(result, true);
-            return;
-        }
-        if (TREE_CODE(result) != TYPE_DECL || !CLASS_TYPE_P(TREE_TYPE(result))) {
-            return;
-        }
-        class_type(TREE_TYPE(result), true);
-        specializations(template_decl);
     }
 
     // The partial and the explicit specializations of the class template
     // TEMPLATE_DECL.  The template records them, and they are no members of
-    // their namespace.
-    void specializations(tree template_decl) {
+    // their namespace.  A quarantined file can specialize a template of fixy,
+    // so the walk reads the specializations of each class template that it
+    // meets.
+    void specializations(tree template_decl, Readers readers) {
         for (tree entry = DECL_TEMPLATE_SPECIALIZATIONS(template_decl); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
             tree partial = TREE_VALUE(entry);
             if (partial != NULL_TREE && TREE_CODE(partial) == TEMPLATE_DECL) {
-                this->template_decl(partial);
+                this->template_decl(partial, readers);
             }
         }
         for (tree entry = DECL_TEMPLATE_INSTANTIATIONS(template_decl); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
             tree specialization = TREE_VALUE(entry);
             if (specialization != NULL_TREE && CLASS_TYPE_P(specialization)
                 && CLASSTYPE_TEMPLATE_SPECIALIZATION(specialization) && !uses_template_parms(specialization)) {
-                class_type(specialization, false);
+                class_type(specialization, false, readers);
             }
         }
     }
 
-    void class_type(tree type, bool is_pattern) {
+    // The class TYPE and its members.  The quarantine rule reads the members
+    // of a class of a file that it walks (is_worth_a_walk), and the family of
+    // a file that it reads (property_place).  IS_PATTERN is true for the
+    // pattern of a class template and for each class inside it.  A friend that
+    // a class template defines is no member of a namespace, and the list of
+    // the class template holds it.
+    void class_type(tree type, bool is_pattern, Readers readers) {
         tree main_type = TYPE_MAIN_VARIANT(type);
-        if (!CLASS_TYPE_P(main_type) || LAMBDA_TYPE_P(main_type) || !visited.insert(main_type).second) {
+        if (!CLASS_TYPE_P(main_type) || LAMBDA_TYPE_P(main_type)) {
             return;
         }
-        // The walk reads the members of a class only when the family reads the
-        // file of the class (the scope).
+        readers = enter(main_type, readers);
         tree decl = TYPE_MAIN_DECL(main_type);
-        if (decl == NULL_TREE || property_place(DECL_SOURCE_LOCATION(decl)).file == nullptr) {
+        if (readers.is_empty() || decl == NULL_TREE) {
             return;
         }
-        check_witness(main_type);
-        check_named_class(main_type);
-        check_surface(main_type);
-        for (tree member = TYPE_FIELDS(main_type); member != NULL_TREE; member = DECL_CHAIN(member)) {
-            switch (TREE_CODE(member)) {
-                case FIELD_DECL:
-                    if (DECL_NAME(member) == NULL_TREE && ANON_AGGR_TYPE_P(TREE_TYPE(member))) {
-                        class_type(TREE_TYPE(member), is_pattern);
-                    } else if (!DECL_ARTIFICIAL(member)) {
-                        check_permission_member(member);
-                        if (!is_pattern) {
-                            check_padded_declaration(member, Kind::padded_member, padding);
-                        }
-                    }
-                    break;
-                case VAR_DECL:
-                    variable(member, is_pattern);
-                    break;
-                case FUNCTION_DECL:
-                    function(member, is_pattern);
-                    break;
-                case TYPE_DECL:
-                    if (DECL_SELF_REFERENCE_P(member)) {
-                        break;
-                    }
-                    if (DECL_IMPLICIT_TYPEDEF_P(member) && CLASS_TYPE_P(TREE_TYPE(member))) {
-                        class_type(TREE_TYPE(member), is_pattern);
-                    } else {
-                        alias(member, is_pattern);
-                    }
-                    break;
-                case TEMPLATE_DECL:
-                    template_decl(member);
-                    break;
-                default:
-                    break;
-            }
+        location_t location = DECL_SOURCE_LOCATION(decl);
+        if (readers.has(Reader::quarantine) && !is_worth_a_walk(location)) {
+            readers = readers.without(Reader::quarantine);
         }
-        // A friend that a class template defines is no member of a namespace.
-        if (is_pattern) {
-            for (tree entry = CLASSTYPE_DECL_LIST(main_type); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
-                tree befriended = TREE_PURPOSE(entry) == NULL_TREE ? TREE_VALUE(entry) : NULL_TREE;
-                if (befriended != NULL_TREE && TREE_CODE(befriended) == TEMPLATE_DECL) {
-                    template_decl(befriended);
-                } else if (befriended != NULL_TREE && TREE_CODE(befriended) == FUNCTION_DECL) {
-                    function(befriended, true);
-                }
+        if (readers.has(Reader::family) && property_place(location).file == nullptr) {
+            readers = readers.without(Reader::family);
+        }
+        if (readers.is_empty()) {
+            return;
+        }
+        bool const is_quarantine_read = readers.has(Reader::quarantine);
+        bool const is_family_read = readers.has(Reader::family);
+        if (is_quarantine_read) {
+            read_bases(main_type, location);
+        }
+        if (is_family_read) {
+            family->class_type(main_type);
+        }
+        for (tree member = TYPE_FIELDS(main_type); member != NULL_TREE; member = DECL_CHAIN(member)) {
+            class_member(member, is_pattern, readers);
+        }
+        if (!is_pattern) {
+            return;
+        }
+        if (is_quarantine_read) {
+            read_class_list(main_type);
+        }
+        for (tree entry = CLASSTYPE_DECL_LIST(main_type); is_family_read && entry != NULL_TREE;
+             entry = TREE_CHAIN(entry)) {
+            tree befriended = TREE_PURPOSE(entry) == NULL_TREE ? TREE_VALUE(entry) : NULL_TREE;
+            if (befriended != NULL_TREE && TREE_CODE(befriended) == TEMPLATE_DECL) {
+                template_decl(befriended, Readers(Reader::family));
+            } else if (befriended != NULL_TREE && TREE_CODE(befriended) == FUNCTION_DECL) {
+                family->function(befriended, true);
             }
         }
     }
 
-    // The file that opens a namespace: a file under the root, or a library
-    // file.
-    enum class Opener : std::uint8_t {
-        root,
-        library,
-    };
-
-    // A member DECL of a namespace that a file of OPENER opens.
-    void member(tree decl, Opener opener) {
-        switch (TREE_CODE(decl)) {
-            case NAMESPACE_DECL:
-                if (DECL_NAMESPACE_ALIAS(decl) == NULL_TREE) {
-                    namespace_decl(decl);
-                }
-                return;
-            case TREE_LIST:
-                if (TREE_VALUE(decl) != NULL_TREE && TREE_CODE(TREE_VALUE(decl)) != TREE_LIST) {
-                    member(TREE_VALUE(decl), opener);
-                }
-                return;
-            case OVERLOAD:
-                for (ovl_iterator candidate(decl, true); candidate; ++candidate) {
-                    if (TREE_CODE(*candidate) != OVERLOAD) {
-                        member(*candidate, opener);
+    // One member MEMBER of a class, for READERS (class_type).
+    void class_member(tree member, bool is_pattern, Readers readers) {
+        bool const is_quarantine_read = readers.has(Reader::quarantine);
+        bool const is_family_read = readers.has(Reader::family);
+        switch (TREE_CODE(member)) {
+            case FIELD_DECL:
+                if (DECL_NAME(member) == NULL_TREE && ANON_AGGR_TYPE_P(TREE_TYPE(member))) {
+                    class_type(TREE_TYPE(member), is_pattern, readers);
+                } else if (!DECL_ARTIFICIAL(member)) {
+                    if (is_quarantine_read) {
+                        read_field(member, is_pattern);
                     }
-                }
-                return;
-            default:
-                break;
-        }
-        // A class asks for the place of its file one time (class_type), and a
-        // function, a variable or an alias asks only when a test that reads no
-        // place admits it.  The walk then reads no place for each declaration
-        // of a file that the family does not read.
-        if (!DECL_P(decl) || DECL_IS_UNDECLARED_BUILTIN(decl) || is_erroneous_decl(decl)) {
-            return;
-        }
-        // A namespace that a library file opens, such as std, holds the
-        // declarations of the files under the root that open it again.  A file
-        // under the root can also specialize a class template of the library,
-        // such as std::hash, and the specialization is no member of its
-        // namespace.  The walk reads these, as the walk of the quarantine rule
-        // does, and no other declaration of a library file there.
-        if (opener == Opener::library && in_library_file_at(DECL_SOURCE_LOCATION(decl))) {
-            tree result = TREE_CODE(decl) == TEMPLATE_DECL ? DECL_TEMPLATE_RESULT(decl) : NULL_TREE;
-            if (result != NULL_TREE && TREE_CODE(result) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P(result)
-                && CLASS_TYPE_P(TREE_TYPE(result))) {
-                specializations(decl);
-            }
-            return;
-        }
-        switch (TREE_CODE(decl)) {
-            case TEMPLATE_DECL:
-                template_decl(decl);
-                break;
-            case TYPE_DECL:
-                if (DECL_IMPLICIT_TYPEDEF_P(decl) && CLASS_TYPE_P(TREE_TYPE(decl))) {
-                    class_type(TREE_TYPE(decl), false);
-                } else {
-                    alias(decl, false);
+                    if (is_family_read) {
+                        family->field(member, is_pattern);
+                    }
                 }
                 break;
             case VAR_DECL:
-                if (!has_lang_template_info(decl)) {
-                    variable(decl, false);
+                if (is_quarantine_read) {
+                    read_variable(member, is_pattern);
+                }
+                if (is_family_read) {
+                    family->variable(member, is_pattern);
                 }
                 break;
             case FUNCTION_DECL:
-                if (!has_lang_template_info(decl) || DECL_TEMPLATE_SPECIALIZATION(decl)) {
-                    function(decl, false);
+                if (is_quarantine_read) {
+                    read_function(member, is_pattern);
+                }
+                if (is_family_read) {
+                    family->function(member, is_pattern);
+                }
+                break;
+            case TYPE_DECL:
+                if (DECL_SELF_REFERENCE_P(member)) {
+                    break;
+                }
+                if (DECL_IMPLICIT_TYPEDEF_P(member) && CLASS_TYPE_P(TREE_TYPE(member))) {
+                    class_type(TREE_TYPE(member), is_pattern, readers);
+                    break;
+                }
+                if (is_quarantine_read && !DECL_ARTIFICIAL(member)) {
+                    check_alias(member);
+                }
+                if (is_family_read) {
+                    family->alias(member, is_pattern);
+                }
+                break;
+            case TEMPLATE_DECL:
+                template_decl(member, readers);
+                break;
+            case USING_DECL:
+                if (is_quarantine_read) {
+                    check_using(member);
                 }
                 break;
             default:
                 break;
-        }
-    }
-
-    // Each namespace, also one that a library file opens (member).
-    void namespace_decl(tree ns) {
-        if (!visited.insert(ns).second) {
-            return;
-        }
-        Opener opener =
-            ns != global_namespace && in_library_file_at(DECL_SOURCE_LOCATION(ns)) ? Opener::library : Opener::root;
-        for (tree decl = NAMESPACE_LEVEL(ns)->names; decl != NULL_TREE; decl = TREE_CHAIN(decl)) {
-            member(decl, opener);
         }
     }
 };
@@ -4911,15 +4965,22 @@ void note_borrowed_parameter(tree function, tree parameter, int index) {
 
 bool is_lifetime_bound_parameter(tree parameter) { return is_marked_parameter(parameter); }
 
-// One walk of every namespace that a system header does not own, for the
-// contract rule and for the quarantine rule, and one walk for the family
-// declaration property (the walk).
+// The walk of the quarantine rule alone for the class TYPE of a body and for
+// its members (DeclarationWalk).  IS_PATTERN is true in a template.
+void walk_class(tree type, bool is_pattern) {
+    DeclarationWalk walk;
+    walk.class_type(type, is_pattern, Readers(Reader::quarantine));
+}
+
+// One walk of each namespace for the contract rule, and one walk of each
+// namespace for the quarantine rule and the family declaration property
+// (DeclarationWalk), at the end of the parse.
 void walk_declarations() {
     walk_contract_namespace(global_namespace);
-    walk_namespace(global_namespace);
-    PropertyWalk properties;
-    properties.namespace_decl(global_namespace);
-    report_stubs(properties.stubs);
+    FamilyReader family;
+    DeclarationWalk walk{&family};
+    walk.namespace_decl(global_namespace, Readers::each());
+    report_stubs(family.stubs);
     report_lifetime_claims();
     report_borrow_claims();
 }
