@@ -3324,6 +3324,14 @@ crucible_neg_compile_test(neg_congestion_telemetry_worker_direct_construct
 #     declared config.
 #   * neg_incast_key_outside_mint: only the door of the mints of a config
 #     writes the key of its tag.
+#   * neg_incast_dctcp_cross_datacenter: the DCTCP preset refuses a link
+#     across datacenters.
+#   * neg_incast_dctcp_public_internet: the DCTCP preset refuses a public
+#     link.
+#   * neg_incast_config_raw_cc_selection: a config takes a checked choice of
+#     congestion control, not a selection built by hand.
+#   * neg_incast_config_raw_zero_rto: a config takes a refined timeout, not a
+#     raw zero.
 crucible_neg_compile_test(neg_incast_foreign_tag
   "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::IncastConfig>. to non-scalar type"
   "Tagged<\\[\\.\\.\\.\\],crucible::cntp::declared::Incast>. requested")
@@ -3339,6 +3347,18 @@ crucible_neg_compile_test(neg_incast_raw_config_configure
 crucible_neg_compile_test(neg_incast_credit_fg_ctx
   "constraints.*not satisfied"
     "CtxFitsIncastCredit|Bg")
+crucible_neg_compile_test(neg_incast_dctcp_cross_datacenter
+  "no matching function for call to .mint_dctcp_incast_config<crucible::cntp::LinkClass::CrossDatacenter>\\(\\)."
+  "required for the satisfaction of .CcCompatible<crucible::cntp::CcAlgorithm::Dctcp, Link>. \\[with Link = crucible::cntp::LinkClass::CrossDatacenter\\]")
+crucible_neg_compile_test(neg_incast_dctcp_public_internet
+  "no matching function for call to .mint_dctcp_incast_config<crucible::cntp::LinkClass::PublicInternet>\\(\\)."
+  "required for the satisfaction of .CcCompatible<crucible::cntp::CcAlgorithm::Dctcp, Link>. \\[with Link = crucible::cntp::LinkClass::PublicInternet\\]")
+crucible_neg_compile_test(neg_incast_config_raw_cc_selection
+  "could not convert .foundation::core::some<const crucible::cntp::CcSelection&>\\(selection\\). from .Option<crucible::cntp::CcSelection>."
+  "to .Option<fixy::Tagged<crucible::cntp::CcSelection, crucible::cntp::declared::CcChoice>>.")
+crucible_neg_compile_test(neg_incast_config_raw_zero_rto
+  "could not convert .0. from .unsigned int. to .crucible::cntp::PositiveRtoMinUsec."
+  "fixy::Refinement<fixy::IsPositive\\(\\), unsigned int, false>")
 
 # cntp/RoceConfig.h.  Each fixture names the call that fails and the
 # reason, so a fixture that fails for another reason does not pass.
