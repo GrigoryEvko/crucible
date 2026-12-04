@@ -3529,32 +3529,16 @@ void check_instance_static(tree decl) {
 void on_finish_instance_static(void* gcc_data, void*) { check_instance_static(static_cast<tree>(gcc_data)); }
 
 // Each static and thread_local local of the blocks from BLOCK on, and of
-// their subblocks, for the static kinds (check_static_reach).  A local whose
-// type reaches an incomplete class waits for the end of the unit (the waiting
-// checks).  Complexity: O(blocks and declarations of the body).
-void check_static_reach_locals(tree block, const std::string& prefix, int depth) {
+// their subblocks, in the sequence of the blocks.  An extern declaration of a
+// block names no local.  Complexity: O(blocks and declarations of the body).
+void collect_static_locals(tree block, std::vector<tree>& statics, int depth) {
     for (; block != NULL_TREE && depth < kBlockDepth; block = BLOCK_CHAIN(block)) {
         for (tree decl = BLOCK_VARS(block); decl != NULL_TREE; decl = DECL_CHAIN(decl)) {
             if (VAR_P(decl) && !DECL_THIS_EXTERN(decl) && decl_storage_duration(decl) != dk_auto) {
-                check_or_wait({decl}, [decl, entity = prefix + "::" + simple_name(decl)] {
-                    check_static_reach(decl, property_place(DECL_SOURCE_LOCATION(decl)), entity);
-                });
+                statics.push_back(decl);
             }
         }
-        check_static_reach_locals(BLOCK_SUBBLOCKS(block), prefix, depth + 1);
-    }
-}
-
-// Each static local of the blocks from BLOCK on, and of their subblocks.
-// Complexity: O(blocks and declarations of the body).
-void collect_static_locals(tree block, std::vector<tree>& objects, int depth) {
-    for (; block != NULL_TREE && depth < kBlockDepth; block = BLOCK_CHAIN(block)) {
-        for (tree decl = BLOCK_VARS(block); decl != NULL_TREE; decl = DECL_CHAIN(decl)) {
-            if (is_changeable_static(decl) && !DECL_THIS_EXTERN(decl)) {
-                objects.push_back(decl);
-            }
-        }
-        collect_static_locals(BLOCK_SUBBLOCKS(block), objects, depth + 1);
+        collect_static_locals(BLOCK_SUBBLOCKS(block), statics, depth + 1);
     }
 }
 
@@ -3583,8 +3567,11 @@ std::string holder_name(tree function) {
 // The functions that hold a static local in this unit, by DECL_UID.
 std::unordered_set<unsigned> holders_with_object;
 
-// The static locals of the body of FUNCTION, at the end of its parse (the
-// rule process-wide-state).  The function that holds the static locals of a
+// The static locals of the body of FUNCTION, at the end of its parse: each
+// static and thread_local local for the static kinds (check_static_reach),
+// and each such local that can change for the rule process-wide-state.  A
+// local whose type reaches an incomplete class waits for the end of the unit
+// (the waiting checks).  The function that holds the static locals of a
 // lambda gives their marker and holds them (holder_function), as it gives
 // their entity.
 void check_static_locals(tree function, bool is_processing) {
@@ -3592,9 +3579,21 @@ void check_static_locals(tree function, bool is_processing) {
     if (body == NULL_TREE || TREE_CODE(body) != BLOCK) {
         return;
     }
-    check_static_reach_locals(body, holder_name(function), 0);
+    std::vector<tree> statics;
+    collect_static_locals(body, statics, 0);
+    if (statics.empty()) {
+        return;
+    }
+    std::string const prefix = holder_name(function);
     std::vector<tree> objects;
-    collect_static_locals(body, objects, 0);
+    for (tree decl : statics) {
+        check_or_wait({decl}, [decl, entity = prefix + "::" + simple_name(decl)] {
+            check_static_reach(decl, property_place(DECL_SOURCE_LOCATION(decl)), entity);
+        });
+        if (is_changeable_static(decl)) {
+            objects.push_back(decl);
+        }
+    }
     if (objects.empty()) {
         return;
     }
@@ -3603,7 +3602,6 @@ void check_static_locals(tree function, bool is_processing) {
     holders_with_object.insert(DECL_UID(marked));
     bool is_marked = has_process_wide_marker(marked);
     bool is_templated = is_marked && is_templated_function(marked, is_processing);
-    std::string prefix = holder_name(function);
     for (tree decl : objects) {
         Place place = library_place(DECL_SOURCE_LOCATION(decl));
         if (place.file == nullptr) {
