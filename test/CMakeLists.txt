@@ -2612,10 +2612,12 @@ crucible_neg_compile_test(neg_trace_num_metas_uint32_max
   "mint_refined<BoundedAbove<16777216>\\(\\), unsigned int>\\(4294967295\\)")
 # A static of a const Ref of the consumer side of a trace ring: the const of a
 # Ref is shallow, so the static reaches the keyed side (loan-key-static), it
-# holds a borrow with no brand of static storage (static-borrow), and its
-# initializer stores a borrow of a parameter (stored-borrow).
+# holds a borrow with no brand of static storage (static-borrow), its
+# initializer stores a borrow of a parameter (stored-borrow), and the side holds
+# a class of one owner thread through a type argument (thread-bound-static).
 crucible_neg_compile_test(neg_trace_ring_side_in_static_const_ref
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .*by_const_ref"
+  "an object with static storage duration holds a value of a class that states .thread_bound., so each thread reaches it: .*by_const_ref"
   "an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const, so a body with no capture reaches it: .*by_const_ref"
   "this function stores a borrow of the parameter side into the static by_const_ref, and the borrowed object can end before the object that keeps the borrow")
 crucible_neg_compile_test(neg_trace_num_names_above_max

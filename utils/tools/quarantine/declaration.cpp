@@ -200,13 +200,21 @@
 //     class, or through a reference to it, an element of an array, a base, a
 //     data member, a type argument that a class owns (by_arguments), or the
 //     first type argument of a class that states payload_cell{}, refers{},
-//     refers_unique{} or refers_deep{}, at each depth.  Each other type
-//     argument can be a brand or a tag, which names no object, and a pointer
-//     holds nothing, so the walk reads neither.  A thread_local object
-//     belongs to one thread, so it can hold such a class.  The rule reads each
-//     file of the family (the scope), so a test can hold no such global
-//     either.  A variable of a type that depends on a template parameter is
-//     read in no instance.
+//     refers_unique{} or refers_deep{}, at each depth.  The type arguments
+//     count as rules 5, 6 and 8 of foundation/Transfer.h count them: each type
+//     argument of a specialization that states none of these marks, and of a
+//     class outside the base that states by_arguments, because such a class
+//     can keep a value of each argument in its bytes, unless the class states
+//     sendable{} or not_sendable{}, which state its move.  not_sendable{}
+//     states that the class does not move, not that a static of it is safe:
+//     a class that states it and keeps its type argument in raw bytes with
+//     no statement of an owner hides a bound object from the line.  Outside
+//     the base such storage is a finding of the rule quarantine.  A pointer
+//     holds nothing, so the walk does not read its target.  A thread_local
+//     object belongs to one thread, so it can hold such a class.  The rule
+//     reads each file of the family (the scope), so a test can hold no such
+//     global either.  A variable of a type that depends on a template
+//     parameter is read in no instance.
 //
 // Loan-key statics (the rule process-wide-state)
 //     A loan key of foundation/core/Frame.h opens the frames of the keyed
@@ -3227,6 +3235,17 @@ bool is_base_owner_with_end(tree type) { return TYPE_HAS_NONTRIVIAL_DESTRUCTOR(t
 bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth);
 bool has_shallow_const(tree type);
 
+// True when the class TYPE is a specialization of a class template, which has
+// type arguments of its own.  A closure and a class that a class template only
+// nests have none.
+bool is_primary_specialization(tree type) {
+    if (!CLASS_TYPE_P(type) || LAMBDA_TYPE_P(type)) {
+        return false;
+    }
+    tree info = CLASSTYPE_TEMPLATE_INFO(type);
+    return info != NULL_TREE && TREE_CODE(TI_TEMPLATE(info)) == TEMPLATE_DECL && PRIMARY_TEMPLATE_P(TI_TEMPLATE(info));
+}
+
 // True when a const object of TYPE reaches a class of the mark of KIND
 // through a part that the const object still writes (the loan-key statics,
 // the owner statics): a borrow of the base, a mutable data member, and the
@@ -3314,6 +3333,8 @@ bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth)
     static tree const loan_key_mark = get_identifier("loan_key_mark");
     static tree const core = get_identifier("core");
     static tree const payload_cell = get_identifier("payload_cell");
+    static tree const sendable = get_identifier("sendable");
+    static tree const not_sendable = get_identifier("not_sendable");
     // The walk of the owners reads the parts as the walk of the keys does.
     bool const is_key_walk = kind != StaticWalk::thread_bound;
     if (depth > kTypeDepth) {
@@ -3374,16 +3395,35 @@ bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth)
     // that it owns, as a Box does.  A class that refers to an object behind a
     // pointer states a refers mark, and the walk reaches the target of the mark:
     // the type that its statement names, or else its first type argument
-    // (borrow_target of plugin.cpp).  Each other type argument can be a brand or a
-    // tag, which names no object.  The walk also reads the members, so it reads the
-    // owned arguments of a class outside the base too: the mark only adds a reach.
+    // (borrow_target of plugin.cpp).  The walk of the keys and the owners reads no
+    // other type argument: it can be a brand or a tag, which names no object.  The
+    // walk also reads the members, so it reads the owned arguments of a class
+    // outside the base too: the mark only adds a reach.
     OwnedPositions owned = owned_positions(type);
+    bool const is_owner_stated = owned.is_stated;
     tree target = NULL_TREE;
     if (!owned.is_stated) {
         if (carries_base_annotation(TYPE_ATTRIBUTES(type), payload_cell, transfer)) {
             owned = OwnedPositions::first();
         } else {
             target = borrow_target(type);
+        }
+    }
+    // The thread-bound walk reads the type arguments as rules 5, 6 and 8 of
+    // foundation/Transfer.h do.  A specialization that states no mark of an
+    // owner, a cell or a borrow can keep a value of each type argument in its
+    // bytes, so each type argument counts.  The base trusts by_arguments only on
+    // a class of the base, so each type argument of a class outside the base
+    // with that mark counts too.  A class that states sendable{} or
+    // not_sendable{} states its move by itself, and the base reads no argument
+    // of it, as the brand of the branded source of a context.
+    if (kind == StaticWalk::thread_bound && is_primary_specialization(type)
+        && !carries_base_annotation(TYPE_ATTRIBUTES(type), sendable, transfer)
+        && !carries_base_annotation(TYPE_ATTRIBUTES(type), not_sendable, transfer)) {
+        bool const is_unmarked = !owned.is_stated && target == NULL_TREE;
+        bool const is_owner_outside_base = is_owner_stated && !is_base_namespace_class(type);
+        if (is_unmarked || is_owner_outside_base) {
+            owned = OwnedPositions::each();
         }
     }
     if (!is_held) {
@@ -4419,11 +4459,7 @@ bool is_list_holder(tree type) {
     if (!CLASS_TYPE_P(type) || LAMBDA_TYPE_P(type)) {
         return false;
     }
-    if (TYPE_UNNAMED_P(type)) {
-        return true;
-    }
-    tree info = CLASSTYPE_TEMPLATE_INFO(type);
-    return info != NULL_TREE && TREE_CODE(TI_TEMPLATE(info)) == TEMPLATE_DECL && PRIMARY_TEMPLATE_P(TI_TEMPLATE(info));
+    return TYPE_UNNAMED_P(type) || is_primary_specialization(type);
 }
 
 // Puts the list of COUNT elements of ELEMENT into LISTS.  LISTS keeps the

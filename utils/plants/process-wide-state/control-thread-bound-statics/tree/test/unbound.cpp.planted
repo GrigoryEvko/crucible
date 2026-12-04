@@ -3,6 +3,7 @@
 // compiles, and the rule gives no line for it.
 #include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
 
 namespace planted {
 
@@ -17,21 +18,20 @@ struct Shared {
     int value = 0;
 };
 
-// A class whose type argument is a brand: it holds no value of the argument.
-template <class Brand>
-struct Branded {
-    int value = 0;
-};
+// A class of the base that owns only its first type argument (by_arguments<0>
+// of foundation/Transfer.h): the authority of a word of a Box names no object.
+using Branded = ::foundation::core::BoxWord<int, PinnedEnd>;
 
 // A thread_local object belongs to one thread, so it can hold the class.
 thread_local PinnedEnd t_end{1};
 thread_local Option<PinnedEnd> t_slot{};
 
-// A static of a class that holds no thread_bound class, a static whose type
-// argument is a thread_bound brand, and a static pointer, which holds nothing.
+// A static of a class that holds no thread_bound class, a static whose bound
+// type argument is one that its class of the base does not own, and a static
+// pointer, which holds nothing.
 Shared g_shared{2};
 Option<Shared> g_shared_slot{};
-Branded<PinnedEnd> g_branded{};
+extern Branded const g_branded;
 PinnedEnd* g_pointer = nullptr;
 
 // A static local of a class with no thread_bound part, and a thread_local one

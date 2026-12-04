@@ -1,0 +1,144 @@
+// The table of the thread-bound reach: a class that states thread_bound{}, and
+// each way that a type can hold it.  The unit src/table.cpp states the answer of
+// the base for each type and declares one object of static storage of each.
+#pragma once
+
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/FixedHeapArray.h>
+#include <foundation/core/Keyed.h>
+#include <foundation/core/Link.h>
+#include <foundation/core/List.h>
+#include <foundation/core/OneOf.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/Seat.h>
+#include <foundation/core/SegmentList.h>
+#include <foundation/core/SlotMap.h>
+#include <foundation/core/SmallList.h>
+#include <foundation/core/UniqueValue.h>
+#include <foundation/core/WindowStack.h>
+
+#include <cstdint>
+
+namespace plant {
+
+namespace fc = ::foundation::core;
+namespace ft = ::foundation::transfer;
+
+struct [[= ft::thread_bound{}]] Bound {
+    int value = 0;
+};
+struct [[= ft::thread_bound{}]] BoundWord {
+    int value;
+};
+
+struct RowBrand final {};
+struct MapTag final {};
+struct MapBrand final {};
+struct [[= ::foundation::brand::arena_family_brand{}]] Family final {};
+struct WordAuthority final {};
+enum class Fault : std::uint8_t { broken };
+
+// The parts of a class.
+struct HoldsBound {
+    Bound member;
+};
+struct DerivesBound : Bound {};
+union UnionBound {
+    BoundWord member;
+    int other;
+};
+struct HoldsUnion {
+    UnionBound value;
+};
+using Captures = decltype([bound = Bound{}] { return bound.value; });
+
+// A pointer holds nothing, and a static data member is no part of an object.
+struct PointsToBound {
+    Bound* pointer = nullptr;
+};
+struct HoldsStatic {
+    static Bound shared;
+    int value = 0;
+};
+
+// A borrow of the class.
+struct RefersToConst {
+    Bound const& target;
+};
+struct RefersToMutable {
+    Bound& target;
+};
+
+// The type arguments: a class that keeps a value of its argument in its bytes
+// with no mark, a tag, a cell, and an owner outside the base.
+template <class T>
+struct Slot {
+    alignas(T) unsigned char bytes[sizeof(T)] = {};
+};
+template <class T>
+struct Tagged {
+    int value = 0;
+};
+template <class T>
+struct [[= ft::payload_cell{}]] Cell {
+    int raw = 0;
+};
+template <class T, class Brand>
+struct [[= ft::by_arguments<0>{}]] OwnsFirst {
+    int raw = 0;
+};
+
+// A class that states not_sendable{} states its move, so the base reads no
+// type argument of it, as the brand of the branded source of a context.
+template <class Brand>
+struct [[= ft::not_sendable{}]] Source {
+    int value = 0;
+};
+using SourceOfBound = Source<Bound>;
+
+// A statement of shareable{} over a bound part states no move.  A statement of
+// sendable{} over one stops the build (neg_transfer_sendable_over_a_bound_member).
+struct [[= ft::shareable{}]] StatedShareable {
+    Bound member;
+};
+
+using BoundPair = Bound[2];
+using SlotBound = Slot<Bound>;
+using TaggedBound = Tagged<Bound>;
+using CellBound = Cell<Bound>;
+using OwnsFirstBound = OwnsFirst<Bound, int>;
+using OwnsSecondBound = OwnsFirst<int, Bound>;
+
+// The owners, the sums and the borrows of the base.
+using OptionBound = fc::Option<Bound>;
+using BoxBound = fc::Box<Bound>;
+using ArrayBound = fc::FixedArray<Bound, 2>;
+using ListBound = fc::FixedList<Bound, 4>;
+using HeapBound = fc::HeapArray<Bound>;
+using MaskedBound = fc::MaskedArray<Bound>;
+using FixedHeapBound = fc::FixedHeapArray<Bound, 4>;
+using KeyedBound = fc::Keyed<fc::FixedArray<Bound, 2>, RowBrand>;
+using MapBound = fc::SlotMap<Bound, MapTag, MapBrand, std::uint32_t>;
+using SmallBound = fc::SmallList<Bound, 4>;
+using SeatBound = fc::Seat<Bound>;
+using SegmentsBound = fc::SegmentList<Bound>;
+using UniqueBound = fc::UniqueValue<Bound>;
+using LineBound = fc::CacheLine<Bound>;
+using ResultBound = fc::Result<Bound, Fault>;
+using ErrorBound = fc::Result<int, Bound>;
+using SumBound = fc::OneOf<Bound, long>;
+using RecordBound = fc::Record<Bound, int>;
+using WindowsBound = fc::WindowStack<Bound, 4>;
+using WordBound = fc::BoxWord<Bound, WordAuthority>;
+using WordAuthorityBound = fc::BoxWord<int, Bound>;
+using RefBound = fc::Ref<Bound>;
+using RefConstBound = fc::Ref<Bound const>;
+using ViewBound = fc::View<Bound>;
+using ViewConstBound = fc::View<Bound const>;
+using LinkBound = fc::Link<Bound, Family>;
+
+}  // namespace plant

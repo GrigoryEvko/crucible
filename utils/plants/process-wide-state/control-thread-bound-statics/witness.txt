@@ -1,9 +1,9 @@
-# The control of the kind thread-bound-static (declaration.cpp, THE
-# THREAD-BOUND STATICS): a thread_local object of a thread_bound class, a
-# static of a class that holds no thread_bound class, a static whose type
-# argument is only a thread_bound brand, a static pointer, and a static local
-# of a class with no thread_bound part.  The unit compiles, and it gives no
-# line of the kind.
+# The control of the kind thread-bound-static (declaration.cpp, the
+# thread-bound statics): a thread_local object of a thread_bound class, a
+# static of a class that holds no thread_bound class, a static whose bound
+# type argument is one that its class of the base does not own
+# (by_arguments<0>), a static pointer, and a static local of a class with no
+# thread_bound part.  The unit compiles, and it gives no line of the kind.
 compile report test/unbound.cpp
 flag report -freflection
 exit report pass

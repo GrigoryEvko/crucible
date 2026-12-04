@@ -1,0 +1,28 @@
+# The rule table of the plant plant-bound-agrees of the rule
+# process-wide-state.  The planted header of include/fixy/ is a base file, and
+# the unit of src/ is quarantined.  The headers of the repository are outside
+# the root of the plant, so the table admits the names of the base that the
+# planted code uses.
+layer low 0 include/fixy/
+allow low <foundation/Transfer.h>
+allow low <foundation/core/Array.h>
+allow low <foundation/core/Atomic.h>
+allow low <foundation/core/Choice.h>
+allow low <foundation/core/FixedHeapArray.h>
+allow low <foundation/core/Keyed.h>
+allow low <foundation/core/Link.h>
+allow low <foundation/core/List.h>
+allow low <foundation/core/OneOf.h>
+allow low <foundation/core/Ref.h>
+allow low <foundation/core/Region.h>
+allow low <foundation/core/Seat.h>
+allow low <foundation/core/SegmentList.h>
+allow low <foundation/core/SlotMap.h>
+allow low <foundation/core/SmallList.h>
+allow low <foundation/core/UniqueValue.h>
+allow low <foundation/core/WindowStack.h>
+allow low <cstdint>
+admit foundation::transfer | the marks and the concept Sendable that the table names
+admit foundation::core | the owners, the sums and the borrows that the table names
+admit foundation::brand | the annotation of the family tag of the planted arena
+quarantine src/

@@ -1,0 +1,66 @@
+# The two engines of the thread-bound reach give one answer for each type of
+# the table: Sendable of foundation/Transfer.h, which the static_asserts state,
+# and the walk of the thread-bound statics of the plugin, which gives a line of
+# the kind thread-bound-static for an object of static storage of each type that
+# holds a class that states thread_bound{}.  A type whose two answers differ
+# adds or drops a line, or fails its static_assert.  The one known difference is
+# a borrow of a const bound class: the base reads the class through a reference
+# to const, which is Shareable, so the borrow moves, and the plugin gives the
+# line.  The plugin of main read no type argument of a class with no mark of an
+# owner: it gave no line of Slot, Tagged, SlotMap, and a class outside the base
+# that states by_arguments<0> over the bound class at position 1.  The C array
+# of the table is a line of the rule quarantine, and each object of a borrow is
+# a line of the rule view-escape.
+
+compile table src/table.cpp errors=table
+flag table -freflection
+exit table fail
+judge table
+finding table process-wide-state thread-bound-static src/table.cpp:19:20 | plant::object_bound
+finding table quarantine c-array-object src/table.cpp:20:24 | object_bound_pair
+finding table process-wide-state thread-bound-static src/table.cpp:20:24 | plant::object_bound_pair
+finding table process-wide-state thread-bound-static src/table.cpp:21:15 | plant::object_bound_reference
+finding table process-wide-state thread-bound-static src/table.cpp:22:25 | plant::object_holds_bound
+finding table process-wide-state thread-bound-static src/table.cpp:23:27 | plant::object_derives_bound
+finding table process-wide-state thread-bound-static src/table.cpp:24:25 | plant::object_union_bound
+finding table process-wide-state thread-bound-static src/table.cpp:25:25 | plant::object_holds_union
+finding table process-wide-state thread-bound-static src/table.cpp:26:23 | plant::object_captures
+finding table process-wide-state thread-bound-static src/table.cpp:39:30 | plant::object_refers_to_mutable
+finding table process-wide-state thread-bound-static src/table.cpp:40:24 | plant::object_slot_bound
+finding table process-wide-state thread-bound-static src/table.cpp:41:26 | plant::object_tagged_bound
+finding table process-wide-state thread-bound-static src/table.cpp:42:24 | plant::object_cell_bound
+finding table process-wide-state thread-bound-static src/table.cpp:43:29 | plant::object_owns_first_bound
+finding table process-wide-state thread-bound-static src/table.cpp:44:30 | plant::object_owns_second_bound
+finding table process-wide-state thread-bound-static src/table.cpp:53:26 | plant::object_option_bound
+finding table process-wide-state thread-bound-static src/table.cpp:54:23 | plant::object_box_bound
+finding table process-wide-state thread-bound-static src/table.cpp:55:25 | plant::object_array_bound
+finding table process-wide-state thread-bound-static src/table.cpp:56:24 | plant::object_list_bound
+finding table process-wide-state thread-bound-static src/table.cpp:57:24 | plant::object_heap_bound
+finding table process-wide-state thread-bound-static src/table.cpp:58:26 | plant::object_masked_bound
+finding table process-wide-state thread-bound-static src/table.cpp:59:29 | plant::object_fixed_heap_bound
+finding table process-wide-state thread-bound-static src/table.cpp:60:25 | plant::object_keyed_bound
+finding table process-wide-state thread-bound-static src/table.cpp:61:23 | plant::object_map_bound
+finding table process-wide-state thread-bound-static src/table.cpp:62:25 | plant::object_small_bound
+finding table process-wide-state thread-bound-static src/table.cpp:63:24 | plant::object_seat_bound
+finding table process-wide-state thread-bound-static src/table.cpp:64:28 | plant::object_segments_bound
+finding table process-wide-state thread-bound-static src/table.cpp:65:26 | plant::object_unique_bound
+finding table process-wide-state thread-bound-static src/table.cpp:66:24 | plant::object_line_bound
+finding table process-wide-state thread-bound-static src/table.cpp:67:26 | plant::object_result_bound
+finding table process-wide-state thread-bound-static src/table.cpp:68:25 | plant::object_error_bound
+finding table process-wide-state thread-bound-static src/table.cpp:69:23 | plant::object_sum_bound
+finding table process-wide-state thread-bound-static src/table.cpp:70:26 | plant::object_record_bound
+finding table process-wide-state thread-bound-static src/table.cpp:71:27 | plant::object_windows_bound
+finding table process-wide-state thread-bound-static src/table.cpp:72:24 | plant::object_word_bound
+finding table view-escape static-borrow src/table.cpp:73:23 | plant::object_ref_bound
+finding table process-wide-state thread-bound-static src/table.cpp:73:23 | plant::object_ref_bound
+finding table view-escape static-borrow src/table.cpp:74:24 | plant::object_view_bound
+finding table process-wide-state thread-bound-static src/table.cpp:74:24 | plant::object_view_bound
+finding table view-escape static-borrow src/table.cpp:75:24 | plant::object_link_bound
+finding table process-wide-state thread-bound-static src/table.cpp:75:24 | plant::object_link_bound
+finding table process-wide-state thread-bound-static src/table.cpp:89:21 | plant::object_bound_const_reference
+finding table process-wide-state thread-bound-static src/table.cpp:90:28 | plant::object_refers_to_const
+finding table view-escape static-borrow src/table.cpp:91:28 | plant::object_ref_const_bound
+finding table process-wide-state thread-bound-static src/table.cpp:91:28 | plant::object_ref_const_bound
+finding table view-escape static-borrow src/table.cpp:92:29 | plant::object_view_const_bound
+finding table process-wide-state thread-bound-static src/table.cpp:92:29 | plant::object_view_const_bound
+finding table process-wide-state thread-bound-static src/table.cpp:97:30 | plant::object_stated_shareable

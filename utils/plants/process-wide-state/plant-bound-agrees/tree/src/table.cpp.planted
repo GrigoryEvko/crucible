@@ -1,0 +1,99 @@
+// The two engines of the thread-bound reach give one answer for each type of
+// the table of fixy/Bound.h: Sendable of foundation/Transfer.h, which the
+// static_asserts state, and the walk of the plugin, which gives a line of the
+// kind thread-bound-static for an object of static storage of the type.  A type
+// gives a line exactly when the base refuses Send at the bound class, with the
+// one kind of difference that a comment names.  A type whose two answers
+// differ in another way adds or drops a line, or fails its static_assert.
+#include <fixy/Bound.h>
+
+namespace plant {
+
+using ::foundation::transfer::Sendable;
+
+// The class, an array, a reference, a member, a base, a union member, a holder
+// of the union and a capture.
+static_assert(!Sendable<Bound> && !Sendable<BoundPair> && !Sendable<Bound&>);
+static_assert(!Sendable<HoldsBound> && !Sendable<DerivesBound> && !Sendable<UnionBound>);
+static_assert(!Sendable<HoldsUnion> && !Sendable<Captures>);
+extern Bound const object_bound;
+extern BoundPair const object_bound_pair;
+extern Bound& object_bound_reference;
+extern HoldsBound const object_holds_bound;
+extern DerivesBound const object_derives_bound;
+extern UnionBound const object_union_bound;
+extern HoldsUnion const object_holds_union;
+extern Captures const object_captures;
+
+// A pointer and a static data member reach no bound object: no line.  The base
+// refuses the pointer for itself, and the class with the static member moves.
+static_assert(!Sendable<PointsToBound> && Sendable<HoldsStatic>);
+extern PointsToBound const object_points_to_bound;
+extern HoldsStatic const object_holds_static;
+
+// A reference that can write the class, and the type arguments: a class that
+// keeps its argument in its bytes with no mark, a tag, a cell, an owner outside
+// the base at the position that it states and at the other position.
+static_assert(!Sendable<RefersToMutable> && !Sendable<SlotBound> && !Sendable<TaggedBound>);
+static_assert(!Sendable<CellBound> && !Sendable<OwnsFirstBound> && !Sendable<OwnsSecondBound>);
+extern RefersToMutable const object_refers_to_mutable;
+extern SlotBound const object_slot_bound;
+extern TaggedBound const object_tagged_bound;
+extern CellBound const object_cell_bound;
+extern OwnsFirstBound const object_owns_first_bound;
+extern OwnsSecondBound const object_owns_second_bound;
+
+// The owners, the sums and the borrows of the base that can write the class.
+static_assert(!Sendable<OptionBound> && !Sendable<BoxBound> && !Sendable<ArrayBound> && !Sendable<ListBound>);
+static_assert(!Sendable<HeapBound> && !Sendable<MaskedBound> && !Sendable<FixedHeapBound> && !Sendable<KeyedBound>);
+static_assert(!Sendable<MapBound> && !Sendable<SmallBound> && !Sendable<SeatBound> && !Sendable<SegmentsBound>);
+static_assert(!Sendable<UniqueBound> && !Sendable<LineBound> && !Sendable<ResultBound> && !Sendable<ErrorBound>);
+static_assert(!Sendable<SumBound> && !Sendable<RecordBound> && !Sendable<WindowsBound> && !Sendable<WordBound>);
+static_assert(!Sendable<RefBound> && !Sendable<ViewBound> && !Sendable<LinkBound>);
+extern OptionBound const object_option_bound;
+extern BoxBound const object_box_bound;
+extern ArrayBound const object_array_bound;
+extern ListBound const object_list_bound;
+extern HeapBound const object_heap_bound;
+extern MaskedBound const object_masked_bound;
+extern FixedHeapBound const object_fixed_heap_bound;
+extern KeyedBound const object_keyed_bound;
+extern MapBound const object_map_bound;
+extern SmallBound const object_small_bound;
+extern SeatBound const object_seat_bound;
+extern SegmentsBound const object_segments_bound;
+extern UniqueBound const object_unique_bound;
+extern LineBound const object_line_bound;
+extern ResultBound const object_result_bound;
+extern ErrorBound const object_error_bound;
+extern SumBound const object_sum_bound;
+extern RecordBound const object_record_bound;
+extern WindowsBound const object_windows_bound;
+extern WordBound const object_word_bound;
+extern RefBound const object_ref_bound;
+extern ViewBound const object_view_bound;
+extern LinkBound const object_link_bound;
+
+// The authority of a word of a Box names no object: no line.  A class that
+// states not_sendable{} over a bound brand refuses Send at itself, and no part
+// of it holds the brand: no line.
+static_assert(Sendable<WordAuthorityBound> && !Sendable<SourceOfBound>);
+extern WordAuthorityBound const object_word_authority_bound;
+extern SourceOfBound const object_source_of_bound;
+
+// Known difference: a borrow of a const bound class.  The base reads the class
+// through a reference to const, which is Shareable, so the borrow moves.  The
+// plugin gives the line, because it cannot ask Shareable of the target.
+static_assert(Sendable<Bound const&> && Sendable<RefersToConst>);
+static_assert(Sendable<RefConstBound> && Sendable<ViewConstBound>);
+extern Bound const& object_bound_const_reference;
+extern RefersToConst const object_refers_to_const;
+extern RefConstBound const object_ref_const_bound;
+extern ViewConstBound const object_view_const_bound;
+
+// A statement of shareable{} over a bound part states no move, so the base
+// refuses Send, and the plugin reads the part.
+static_assert(!Sendable<StatedShareable>);
+extern StatedShareable const object_stated_shareable;
+
+}  // namespace plant
