@@ -3645,26 +3645,55 @@ void check_marked_function(tree function) {
 
 // ── The rule lifetime-twin ──────────────────────────────────────────────
 
-// One parameter that CRUCIBLE_LIFETIMEBOUND marks, with its function.  The
-// function is no instance of a template: the bindings of its scope keep it, or
-// the body of the function that declares its class keeps it, to the end of the
-// parse, and its type keeps the type of the parameter.  The walk of the end of
-// the parse reads each claim (the collections of plugin.h).
-struct LifetimeClaim {
+// One claim of a parameter, with its function: a parameter that
+// CRUCIBLE_LIFETIMEBOUND marks (the kind missing-twin), or a parameter by a
+// const reference that a return of its function borrows, with no mark (the
+// borrowed parameters).  A root keeps each tree of a claim to the end of the
+// parse (the collections of plugin.h): the bindings of its scope keep a
+// function that is no instance and a pattern, the body of the function that
+// declares its class keeps a member of a local class, the specialization
+// tables of pt.cc keep an instance, and the type of the function keeps the
+// type of the parameter.  A function of the kind missing-twin is no instance.
+// The walk of the end of the parse reads each claim.
+struct ParameterClaim {
     tree function = NULL_TREE;
+    tree pattern = NULL_TREE;  // the pattern of an instance, or the function itself
     int index = 0;
-    int arity = 0;
+    int arity = 0;  // the parameters that the function spells
     tree core_type = NULL_TREE;  // the type of the parameter, with no reference
     Place place;
     std::string entity;
 };
+
+// The claim of each place of a parameter.  A place with no file keeps a claim
+// with no function, so the parameter makes no second claim.
+using ParameterClaims = std::unordered_map<location_t, ParameterClaim>;
+
+// The claims of CLAIMS that have a function, in the sequence of their places.
+// Complexity: O(c log c) for c claims.
+std::vector<const ParameterClaim*> claims_by_place(const ParameterClaims& claims) {
+    std::vector<const ParameterClaim*> sorted;
+    for (const auto& entry : claims) {
+        if (entry.second.function != NULL_TREE) {
+            sorted.push_back(&entry.second);
+        }
+    }
+    std::sort(sorted.begin(), sorted.end(), [](const ParameterClaim* left, const ParameterClaim* right) {
+        if (left->place.file != right->place.file) {
+            return left->place.file->relative < right->place.file->relative;
+        }
+        return left->place.line != right->place.line ? left->place.line < right->place.line
+                                                     : left->place.column < right->place.column;
+    });
+    return sorted;
+}
 
 // The places of the parameters that the attribute marks, the first and the
 // last of them, and the claim of each place.
 std::unordered_set<location_t> lifetime_bound_parameters;
 location_t first_lifetime_bound = UNKNOWN_LOCATION;
 location_t last_lifetime_bound = UNKNOWN_LOCATION;
-std::unordered_map<location_t, LifetimeClaim> lifetime_claims;
+ParameterClaims lifetime_claims;
 
 // The number of the parameters of FUNCTION that the code spells: no this
 // and no other artificial parameter.  A pack counts as one.
@@ -3713,11 +3742,12 @@ void note_lifetime_claims(tree function) {
             || !is_indirect_type(TREE_TYPE(parameter)) || is_marked_earlier(function, index)) {
             continue;
         }
-        LifetimeClaim claim;
+        ParameterClaim claim;
         claim.place = property_place(location);
         if (claim.place.file != nullptr) {
             tree type = TREE_TYPE(parameter);
             claim.function = function;
+            claim.pattern = function;
             claim.index = index;
             claim.arity = user_arity(function);
             claim.core_type = TYPE_REF_P(type) ? TREE_TYPE(type) : type;
@@ -3765,7 +3795,7 @@ tree parameter_type_at(tree function, int index) {
 
 // True when CANDIDATE is a deleted overload in the file of CLAIM that refuses
 // a temporary at the index of the claim.
-bool refuses_temporary(tree candidate, const LifetimeClaim& claim) {
+bool refuses_temporary(tree candidate, const ParameterClaim& claim) {
     tree function = STRIP_TEMPLATE(candidate);
     if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || DECL_LANG_SPECIFIC(function) == nullptr
         || !DECL_DELETED_FN(function) || expansion_place(DECL_SOURCE_LOCATION(function)).file != claim.place.file) {
@@ -3794,20 +3824,7 @@ bool refuses_temporary(tree candidate, const LifetimeClaim& claim) {
 // temporary, in the sequence of the places.  Complexity: O(claims times
 // overloads).
 void report_lifetime_claims() {
-    std::vector<const LifetimeClaim*> claims;
-    for (const auto& entry : lifetime_claims) {
-        if (entry.second.function != NULL_TREE) {
-            claims.push_back(&entry.second);
-        }
-    }
-    std::sort(claims.begin(), claims.end(), [](const LifetimeClaim* left, const LifetimeClaim* right) {
-        if (left->place.file != right->place.file) {
-            return left->place.file->relative < right->place.file->relative;
-        }
-        return left->place.line != right->place.line ? left->place.line < right->place.line
-                                                     : left->place.column < right->place.column;
-    });
-    for (const LifetimeClaim* claim : claims) {
+    for (const ParameterClaim* claim : claims_by_place(lifetime_claims)) {
         bool is_refused = false;
         for (ovl_iterator candidate(overload_set(claim->function), true); candidate && !is_refused; ++candidate) {
             is_refused = refuses_temporary(*candidate, *claim);
@@ -3898,25 +3915,11 @@ void check_mark_mismatch(tree function) {
 
 // ── The borrowed parameters ─────────────────────────────────────────────
 
-// One parameter by a const reference that a return of its function borrows,
-// with no mark (the borrowed parameters).  The function can be an instance of
-// a template, and the place is the place of the parameter in its pattern.  A
-// root keeps each tree of a claim to the end of the parse (the collections of
-// plugin.h): the bindings of its scope keep a function that is no instance and
-// a pattern, the body of the function that declares its class keeps a member
-// of a local class, the specialization tables of pt.cc keep an instance, and
-// the type of the function keeps the type of the parameter.  The walk of the
-// end of the parse reads each claim.
-struct BorrowClaim {
-    tree function = NULL_TREE;
-    tree pattern = NULL_TREE;  // the pattern of an instance, or the function itself
-    int index = 0;
-    tree core_type = NULL_TREE;  // the type of the parameter, with no reference
-    Place place;
-    std::string entity;
-};
-
-std::unordered_map<location_t, BorrowClaim> borrow_claims;
+// The claims of the parameters by a const reference that a return of their
+// function borrows, with no mark (ParameterClaim).  The function can be an
+// instance of a template, and the place is the place of the parameter in its
+// pattern.
+ParameterClaims borrow_claims;
 
 // True when CANDIDATE takes an rvalue at the index of CLAIM, so a temporary
 // argument there selects CANDIDATE and not the function of the claim: an
@@ -3924,42 +3927,29 @@ std::unordered_map<location_t, BorrowClaim> borrow_claims;
 // class template, or to a template parameter.  The overload can be deleted,
 // as the twin of a marked parameter is, or it can give a value of its own, as
 // get of an rvalue Record does.
-bool takes_temporary(tree candidate, const BorrowClaim& claim) {
+bool takes_temporary(tree candidate, const ParameterClaim& claim) {
     tree function = STRIP_TEMPLATE(candidate);
     if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || function == claim.function
         || function == claim.pattern) {
         return false;
     }
-    int index = 0;
-    for (tree type = FUNCTION_FIRST_USER_PARMTYPE(function); type != NULL_TREE && type != void_list_node;
-         type = TREE_CHAIN(type), ++index) {
-        tree parameter = TREE_VALUE(type);
-        bool const is_pack = TREE_CODE(parameter) == TYPE_PACK_EXPANSION;
-        if (is_pack) {
-            // A pack covers the index of the claim and each later index, and
-            // its pattern decides, as Rest&&... of a twin does.
-            parameter = PACK_EXPANSION_PATTERN(parameter);
-        } else if (index != claim.index) {
-            continue;
-        }
-        if (TREE_CODE(parameter) != REFERENCE_TYPE || !TYPE_REF_IS_RVALUE(parameter)) {
-            return false;
-        }
-        tree referred = TREE_TYPE(parameter);
-        if (TREE_CODE(referred) == TEMPLATE_TYPE_PARM
-            || same_type_ignoring_top_level_qualifiers_p(referred, claim.core_type)) {
-            return true;
-        }
-        tree pattern = general_template_of(claim.core_type);
-        return pattern != NULL_TREE && general_template_of(referred) == pattern;
+    tree parameter = parameter_type_at(function, claim.index);
+    if (parameter == NULL_TREE || TREE_CODE(parameter) != REFERENCE_TYPE || !TYPE_REF_IS_RVALUE(parameter)) {
+        return false;
     }
-    return false;
+    tree referred = TREE_TYPE(parameter);
+    if (TREE_CODE(referred) == TEMPLATE_TYPE_PARM
+        || same_type_ignoring_top_level_qualifiers_p(referred, claim.core_type)) {
+        return true;
+    }
+    tree pattern = general_template_of(claim.core_type);
+    return pattern != NULL_TREE && general_template_of(referred) == pattern;
 }
 
 // True when an overload of the function of CLAIM takes a temporary at its
 // index: an overload of the scope of the function, or a friend of the class
 // that declares a hidden friend.  Complexity: O(overloads).
-bool has_temporary_overload(const BorrowClaim& claim) {
+bool has_temporary_overload(const ParameterClaim& claim) {
     for (ovl_iterator candidate(overload_set(claim.function), true); candidate; ++candidate) {
         if (takes_temporary(*candidate, claim)) {
             return true;
@@ -4000,7 +3990,7 @@ void note_borrow_claim(tree function, tree parameter, int index) {
     if (is_marked_parameter(parameter) || borrow_claims.count(location) != 0) {
         return;
     }
-    BorrowClaim claim;
+    ParameterClaim claim;
     claim.place = place_of(location, Scope::quarantine);
     if (claim.place.file != nullptr) {
         claim.function = function;
@@ -4019,20 +4009,7 @@ void note_borrow_claim(tree function, tree parameter, int index) {
 // One finding for each claim with no overload that takes a temporary, in the
 // sequence of the places.  Complexity: O(claims times overloads).
 void report_borrow_claims() {
-    std::vector<const BorrowClaim*> claims;
-    for (const auto& entry : borrow_claims) {
-        if (entry.second.function != NULL_TREE) {
-            claims.push_back(&entry.second);
-        }
-    }
-    std::sort(claims.begin(), claims.end(), [](const BorrowClaim* left, const BorrowClaim* right) {
-        if (left->place.file != right->place.file) {
-            return left->place.file->relative < right->place.file->relative;
-        }
-        return left->place.line != right->place.line ? left->place.line < right->place.line
-                                                     : left->place.column < right->place.column;
-    });
-    for (const BorrowClaim* claim : claims) {
+    for (const ParameterClaim* claim : claims_by_place(borrow_claims)) {
         if (!has_temporary_overload(*claim)) {
             record_property(Kind::missing_mark, claim->place, claim->entity);
         }
