@@ -5179,6 +5179,17 @@ foundation_neg_compile_test(neg_transfer_synchronized_with_a_public_plain_member
   "static assertion failed: transfer: a class states synchronized\\{\\}, but a part of it that is not private"
   "static assertion failed: public_member::PublicCount"
   "static assertion failed: public_member::PublicCount::count")
+# A statement of sendable{} moves no object of a class that states
+# thread_bound{}: the walk names the class and the bound class, for a member
+# and for the target of a pointer.
+foundation_neg_compile_test(neg_transfer_sendable_over_a_bound_member
+  "static assertion failed: transfer: a class states sendable\\{\\}, but a part of it reaches a class that states"
+  "static assertion failed: bound_member::Parcel"
+  "static assertion failed: bound_member::Sink")
+foundation_neg_compile_test(neg_transfer_sendable_over_a_bound_pointer
+  "static assertion failed: transfer: a class states sendable\\{\\}, but a part of it reaches a class that states"
+  "static assertion failed: bound_pointer::Courier"
+  "static assertion failed: bound_pointer::Sink")
 foundation_neg_compile_test(neg_core_values_as_const_temporary
   "use of deleted function .void foundation::core::as_const\\(const T&&\\) \\[with T = int\\]."
   "as_const of a temporary gives a reference that dangles at the end of the full expression")

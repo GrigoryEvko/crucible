@@ -51,6 +51,26 @@ struct[[= not_sendable{}]] RefusedSend {
 };
 static_assert(Sendable<StatedSend> && !Shareable<StatedSend> && !Sendable<RefusedSend> && Shareable<RefusedSend>);
 
+// The check of a statement of sendable{} reads the parts and the type
+// arguments that a mark names as objects.  A log whose doors take the proof of
+// its owner thread by reference holds no proof, so a statement of sendable{}
+// over a bound proof argument stands, as for the transaction log of a Vigil.
+// The negative fixtures neg_transfer_sendable_over_a_bound_member and
+// neg_transfer_sendable_over_a_bound_pointer hold a bound member and a pointer
+// to one.
+struct[[= thread_bound{}]] OwnerThreadProof {
+    int stage = 0;
+};
+template <class Owner>
+class[[= sendable{}]] ProofGatedLog {
+public:
+    [[nodiscard]] int size(Owner const& /*owner*/) const noexcept { return count_; }
+
+private:
+    int count_ = 0;
+};
+static_assert(Sendable<ProofGatedLog<OwnerThreadProof>> && !Sendable<OwnerThreadProof>);
+
 // Rule 6: a class of the base that states by_arguments holds a property when
 // each type argument that it owns holds it, and its member is not read: the
 // member refers to a plain int, which alone refuses each property.

@@ -65,7 +65,9 @@
 //     4. An array holds a property when its element holds it.
 //     5. A class or a union that states a property holds it or not as it
 //        states (the annotations).  A class that states thread_bound{} is not
-//        Sendable.
+//        Sendable, and a statement of sendable{} cannot move it: the check of
+//        the statement stops the build when a part of the class reaches a
+//        class that states thread_bound{}.
 //     6. A class of the base that states by_arguments holds a property when
 //        each type argument that it owns holds it, and the walk reads no
 //        member of it.  The class owns an object of each such argument, so an
@@ -130,7 +132,13 @@
 //
 //         class [[= ::foundation::transfer::by_arguments{}]] Box { ... };
 //
-//     sendable{} and not_sendable{} state Sendable.  shareable{} and
+//     sendable{} and not_sendable{} state Sendable.  The walk checks a
+//     statement of sendable{} each time that it reads it for a move: no base,
+//     no member, no target of a reference or a pointer and no type argument
+//     that a mark names as an object (an owned position, the payload of a
+//     cell, the target of a borrow) reaches a class that states
+//     thread_bound{}, at each depth, with no statement of a part honored.  A part that does stops the build, and the
+//     diagnostic names the class and the bound class.  shareable{} and
 //     not_shareable{} state Shareable: two threads read an object of the
 //     class through a reference to const at the same time.  shareable{} does
 //     not state a write.  synchronized{} states that two threads can write an
@@ -1935,6 +1943,87 @@ struct ReferenceAnswer {
     return true;
 }
 
+// Puts the parts of the class that the check of a statement of sendable{}
+// reads on the list: each base and each member, and each type argument that a
+// mark names as an object of the class: an owned position of by_arguments, the
+// payload of a cell and the target of a borrow.  Each other type argument can
+// name no object, as the proof type of the doors of a transaction log does.
+consteval void push_held_parts(std::meta::info type, GoalList& pending) {
+    namespace refl = ::foundation::reflect;
+    for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{type, true})) {
+        pending.push(Goal{part.type});
+    }
+    if (!std::meta::has_template_arguments(type)) return;
+    const StatedMarks marks{type};
+    for (const refl::TypeNode& argument : owned_argument_nodes(type, marks.owned())) {
+        pending.push(Goal{argument.type});
+    }
+    if (marks.has(^^payload_cell) && payload_of_cell(type) != std::meta::info{}) {
+        pending.push(Goal{payload_of_cell(type)});
+    }
+    const BorrowTarget target = borrow_target_of(type);
+    if (target.is_found) pending.push(Goal{target.node.type});
+}
+
+// The first class that states thread_bound{} and that a part of the root
+// reaches, or a null reflection (the check of a statement of sendable{}).  The
+// walk honors no statement: it reads each base, each member, the target of a
+// reference and of a pointer, the element of an array and each type argument
+// that a mark names as an object (push_held_parts), at each depth, so a part of
+// another class that states sendable{} counts too.  A class that is only
+// declared shows no part.  Limit: a class that keeps a value of its type
+// argument in raw bytes and states no mark of an owner hides that argument from
+// the walk.  The fail-closed test of such storage (holds_raw_words_ of
+// foundation/core/TypeParts.h) is in a higher layer, which this header cannot
+// include.  Outside the base such storage is a finding of the rule quarantine.
+// Complexity: linear in the distinct types that the walk reaches, times the
+// scan of the visited list.
+[[nodiscard]] consteval std::meta::info first_bound_part(std::meta::info root) {
+    namespace refl = ::foundation::reflect;
+    GoalList pending;
+    push_held_parts(root, pending);
+    GoalList visited;
+    while (!pending.is_empty()) {
+        std::meta::info type = refl::bare_type(pending.pop().type);
+        if (std::meta::is_pointer_type(type)) type = refl::bare_type(std::meta::remove_pointer(type));
+        if (std::meta::is_array_type(type)) type = refl::bare_type(std::meta::remove_all_extents(type));
+        if (!is_class_or_union(type) || !std::meta::is_complete_type(type) || visited.holds(Goal{type})) continue;
+        visited.push(Goal{type});
+        if (states(type, ^^thread_bound)) return type;
+        push_held_parts(type, pending);
+    }
+    return std::meta::info{};
+}
+
+// The refusal of a statement of sendable{} over a part that reaches a class
+// that states thread_bound{} (check_sendable_statement).  Its three messages
+// give the rule, the class and the bound class.
+template <std::meta::info Class, std::meta::info Part>
+consteval bool refuse_sendable_statement() {
+    static_assert(Class == std::meta::info{},
+                  "transfer: a class states sendable{}, but a part of it reaches a class that states "
+                  "thread_bound{}, which belongs to one owner thread.  The statement would move that object to "
+                  "another thread with no door.  Remove the statement, or keep the bound object out of the class "
+                  "(the annotations of foundation/Transfer.h).  The next two messages name the class and the bound "
+                  "class");
+    static_assert(Class == std::meta::info{}, std::meta::display_string_of(Class));
+    static_assert(Class == std::meta::info{}, std::meta::display_string_of(Part));
+    return false;
+}
+
+template <std::meta::info Class, std::meta::info Part>
+inline constexpr bool sendable_statement_refusal = refuse_sendable_statement<Class, Part>();
+
+// Stops the build when a class that states sendable{} has a part that reaches
+// a class that states thread_bound{} (rule 5).  The diagnostic names the class
+// and the bound class.  Complexity: the walk of first_bound_part.
+consteval void check_sendable_statement(std::meta::info type) {
+    const std::meta::info bound = first_bound_part(type);
+    if (bound == std::meta::info{}) return;
+    const std::meta::info arguments[] = {std::meta::reflect_constant(type), std::meta::reflect_constant(bound)};
+    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^sendable_statement_refusal, arguments)));
+}
+
 }  // namespace detail
 
 // The first type that refuses the property, or a null reflection when the
@@ -2003,7 +2092,12 @@ struct ReferenceAnswer {
             detail::check_synchronized_statement(bare);
             continue;
         }
-        if (marks.has(detail::stating_annotation(goal.property))) continue;
+        if (marks.has(detail::stating_annotation(goal.property))) {
+            // A statement of sendable{} moves no part that belongs to one owner
+            // thread, and the check of the statement reads each part.
+            if (goal.property != Property::Share) detail::check_sendable_statement(bare);
+            continue;
+        }
         const bool is_specialization = std::meta::has_template_arguments(bare);
         // Rule 1, a class that refers to the object of its target, the type
         // that its statement names or else its first type argument
