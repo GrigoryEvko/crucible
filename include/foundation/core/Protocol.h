@@ -1350,48 +1350,52 @@ template <class T>
     }
 }
 
-// Writes the image of one part from first, and gives the first byte after
-// it.  A part with an image of fixed size writes the image.  Complexity: one
-// store for each byte of the image.
+// Writes the image of one part from first, and gives the count of the bytes
+// that it wrote.  A part with an image of fixed size writes the image.  The
+// result is a count and no address, so no borrow of the part leaves the call.
+// encode() proves the bound of the whole image one time, so each body keeps
+// one offset and checks no bound.  Complexity: one store for each byte of the
+// image.
 template <class T>
-constexpr std::byte* encode_heap_part_(T const& part, std::byte* first) noexcept;
+constexpr std::size_t encode_heap_part_(T const& part, std::byte* first) noexcept;
 
 template <class T, std::size_t... Bases, std::size_t... Members>
-constexpr std::byte* encode_heap_parts_([[maybe_unused]] T const& object, std::byte* first,
-                                        std::index_sequence<Bases...> /*bases*/,
-                                        std::index_sequence<Members...> /*members*/) noexcept {
-    ((first = detail::encode_heap_part_(detail::base_at_<Bases>(object), first)), ...);
-    ((first = detail::encode_heap_part_(detail::member_at_<Members>(object), first)), ...);
-    return first;
+constexpr std::size_t encode_heap_parts_([[maybe_unused]] T const& object, std::byte* first,
+                                         std::index_sequence<Bases...> /*bases*/,
+                                         std::index_sequence<Members...> /*members*/) noexcept {
+    std::size_t written = 0;
+    ((written += detail::encode_heap_part_(detail::base_at_<Bases>(object), first + written)), ...);
+    ((written += detail::encode_heap_part_(detail::member_at_<Members>(object), first + written)), ...);
+    return written;
 }
 
 template <class T>
-constexpr std::byte* encode_heap_part_(T const& part, std::byte* first) noexcept {
+constexpr std::size_t encode_heap_part_(T const& part, std::byte* first) noexcept {
     using Bare = std::remove_cv_t<T>;
     if constexpr (is_heap_text_at(^^Bare)) {
         detail::put_count_<heap_count_bytes>(first, part.size());
-        std::byte* at = first + heap_count_bytes;
+        std::size_t written = heap_count_bytes;
         for (char const character : part.view()) {
-            *at = static_cast<std::byte>(static_cast<unsigned char>(character));
-            ++at;
+            first[written] = static_cast<std::byte>(static_cast<unsigned char>(character));
+            ++written;
         }
-        return at;
+        return written;
     } else if constexpr (is_heap_array_at(^^Bare)) {
         constexpr std::size_t step = image_bytes_at(heap_element_at(^^Bare));
         detail::put_count_<heap_count_bytes>(first, part.size());
-        std::byte* at = first + heap_count_bytes;
+        std::size_t written = heap_count_bytes;
         for (auto const& element : part.view()) {
-            detail::encode_part_(element, at);
-            at += step;
+            detail::encode_part_(element, first + written);
+            written += step;
         }
-        return at;
+        return written;
     } else if constexpr (has_heap_image_at(^^Bare, 0)) {
         constexpr std::meta::info type = std::meta::dealias(^^Bare);
         return detail::encode_heap_parts_(part, first, std::make_index_sequence<base_count(type)>{},
                                           image_member_sequence_<Bare>{});
     } else {
         detail::encode_part_(part, first);
-        return first + image_bytes_at(^^Bare);
+        return image_bytes_at(^^Bare);
     }
 }
 
