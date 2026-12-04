@@ -1,0 +1,43 @@
+// A door gives a new list of the class of its argument, a list of Views of an
+// array.  The new list owns its own storage, so a change or the end of the
+// argument list ends no View of the new list.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/SegmentList.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedArray<int, 2>;
+using View = fc::View<int const>;
+using Views = fc::SegmentList<View>;
+
+fc::Alloc list_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
+Views copy_of(Views const& list) noexcept;
+
+unsigned long copy_after_a_change_of_the_list(Items const& items) noexcept {
+    Views list{};
+    list.append(list_alloc(), items.view());
+    Views const copy = copy_of(list);
+    list = Views{};
+    auto const element = copy.get(0).expect("the copy holds one element");
+    return element->size();
+}
+
+unsigned long copy_after_the_end_of_the_list(Items const& items) noexcept {
+    Views copy{};
+    {
+        Views list{};
+        list.append(list_alloc(), items.view());
+        copy = copy_of(list);
+    }
+    auto const element = copy.get(0).expect("the copy holds one element");
+    return element->size();
+}
+
+}  // namespace planted

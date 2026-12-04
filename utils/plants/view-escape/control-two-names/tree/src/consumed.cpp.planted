@@ -50,4 +50,27 @@ Watched<Handle<1>> step(Watched<Handle<0>>&& watched) noexcept {
     return wrap(watched, std::move(sent.next));
 }
 
+// A handle with an end is an owner, so the door takes a successor of the owner
+// class of the field of the send result, and the successor carries the loans
+// that the field holds.
+template <int Step>
+struct [[= ::foundation::linear::linear{}]] Owned {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal{};
+    Endpoint resource{};
+    constexpr Owned() noexcept = default;
+    constexpr Owned(Owned&& other) noexcept : resource{other.resource} { other.resource = Endpoint{}; }
+    constexpr Owned& operator=(Owned&&) noexcept = default;
+    Owned(const Owned&) = delete;
+    constexpr ~Owned() noexcept {}
+};
+
+Sent<Owned<1>> send_owned(Owned<0>&& handle) noexcept;
+Watched<Owned<1>> wrap_owned(Watched<Owned<0>> const& from, Owned<1> next) noexcept;
+Watched<Owned<1>> step_owned(Watched<Owned<0>>&& watched) noexcept;
+
+Watched<Owned<1>> step_owned(Watched<Owned<0>>&& watched) noexcept {
+    auto sent = send_owned(std::move(watched.inner));
+    return wrap_owned(watched, std::move(sent.next));
+}
+
 }  // namespace planted

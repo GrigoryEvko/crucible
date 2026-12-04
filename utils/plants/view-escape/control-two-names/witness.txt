@@ -10,7 +10,10 @@
 # linear handle by an rvalue reference and gives a successor that holds the pointer
 # of the handle.  The consumed handle ends in the call, so the successor borrows no
 # object at its place, and a door that takes the successor beside the whole object
-# that held the handle gives it no second name (50).
+# that held the handle gives it no second name (50).  A handle with an end is an
+# owner, so the successor that the door takes by value is of the owner class of the
+# field of the send result, and it carries the loans of that field, of which none
+# names the consumed handle (73).
 
 compile names src/names.cpp must-consume=on
 flag names -freflection

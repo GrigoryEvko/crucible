@@ -46,7 +46,8 @@
 //     A result reaches into an argument when a target is the argument, a part of
 //     it or an object that it owns.  It reaches through the argument when a target
 //     is only behind a borrow that the argument holds.  A copy of a borrow reaches
-//     through it.
+//     through it.  A result of the owner class of its argument is a new owner, so it
+//     reaches only through the argument.
 //
 // Route
 //     The route of a result into an argument holds each owner of the argument that
@@ -980,14 +981,18 @@ bool reaches_any(const TypeSet& targets, const TypeSet& contents) {
 
 BorrowRoute make_route(tree result, tree held) {
     BorrowRoute answer;
-    if (result == held && is_owner_class(result)) {
-        return answer;
-    }
     const TypeSet& targets = targets_of(result);
     if (targets.empty()) {
         return answer;
     }
     bool const is_erased = has_id(targets, kErasedType);
+    // A result of the owner class of its argument is a new owner of its own
+    // storage, so it names no part of the argument.  It can hold a copy of each
+    // borrow that the argument holds, as a copy of a list of Views does (the reach).
+    if (result == held && is_owner_class(result)) {
+        answer.reach = is_erased || reaches_any(targets, contents_of(held)) ? Reach::through : Reach::none;
+        return answer;
+    }
     if (!is_erased && !reaches_any(targets, owned_contents_of(held))) {
         answer.reach = reaches_any(targets, contents_of(held)) ? Reach::through : Reach::none;
         return answer;

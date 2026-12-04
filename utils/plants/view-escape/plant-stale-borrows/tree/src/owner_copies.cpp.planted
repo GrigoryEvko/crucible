@@ -1,0 +1,57 @@
+// A door gives a new list of the class of its argument, a list of Views of a
+// local array, so the new list holds the Views too.  An assignment or the end of
+// the array ends them: a copy (31), a copy kept past the scope of the array (43),
+// and a list that the door takes by a move (53).
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/SegmentList.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedArray<int, 2>;
+using View = fc::View<int const>;
+using Views = fc::SegmentList<View>;
+
+fc::Alloc list_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
+Views copy_of(Views const& list) noexcept;
+Views take(Views&& list) noexcept;
+
+unsigned long copy_after_an_assignment() noexcept {
+    Items items{};
+    Views list{};
+    list.append(list_alloc(), items.view());
+    Views const copy = copy_of(list);
+    items = Items{};
+    auto const element = copy.get(0).expect("the copy holds one element");
+    return element->size();
+}
+
+unsigned long copy_after_the_end() noexcept {
+    Views copy{};
+    {
+        Items items{};
+        Views list{};
+        list.append(list_alloc(), items.view());
+        copy = copy_of(list);
+    }
+    auto const element = copy.get(0).expect("the copy holds one element");
+    return element->size();
+}
+
+unsigned long taken_after_an_assignment() noexcept {
+    Items items{};
+    Views list{};
+    list.append(list_alloc(), items.view());
+    Views const taken = take(std::move(list));
+    items = Items{};
+    auto const element = taken.get(0).expect("the list holds one element");
+    return element->size();
+}
+
+}  // namespace planted

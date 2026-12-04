@@ -51,6 +51,11 @@
 # must-consume=on, as each build of the tree does, so the rule reads the token as
 # linear.
 #
+# In the unit owner_copies a door gives a new list of the class of its argument, a
+# list of Views of a local array, so the new list holds the Views too.  An assignment
+# or the end of the array ends them: a copy (31 and 32), a copy kept past the scope of
+# the array (43 and 44), and a list that the door takes by a move (53 and 54).
+#
 # In the unit inner_owners an owner leaves its wrapper and then ends: with a local (68),
 # with a temporary (75), out of two wrappers (82), in an Option (90), out of an Option
 # (98), in a member (108), an aggregate (115), a closure (125) and a new wrapper (132),
@@ -932,3 +937,19 @@ finding consumed view-escape stale-borrow src/consumed.cpp:61:22 | borrow of tok
 error consumed src/consumed.cpp:38 | this use reads a borrow of token in pointing after the end of the scope of token
 error consumed src/consumed.cpp:49 | this use reads a borrow of token in view after the end of the scope of token
 error consumed src/consumed.cpp:61 | this use reads a borrow of token in kept after the end of the scope of token
+
+compile owner_copies src/owner_copies.cpp
+flag owner_copies -freflection
+exit owner_copies fail
+finding owner_copies view-escape stale-borrow src/owner_copies.cpp:31:26 | borrow of items in copy after an assignment of items
+finding owner_copies view-escape stale-borrow src/owner_copies.cpp:32:12 | borrow of items in element after an assignment of items
+finding owner_copies view-escape stale-borrow src/owner_copies.cpp:43:26 | borrow of items in copy after the end of the scope of items
+finding owner_copies view-escape stale-borrow src/owner_copies.cpp:44:12 | borrow of items in element after the end of the scope of items
+finding owner_copies view-escape stale-borrow src/owner_copies.cpp:53:26 | borrow of items in taken after an assignment of items
+finding owner_copies view-escape stale-borrow src/owner_copies.cpp:54:12 | borrow of items in element after an assignment of items
+error owner_copies src/owner_copies.cpp:31 | this use reads a borrow of items in copy after an assignment of items
+error owner_copies src/owner_copies.cpp:32 | this use reads a borrow of items in element after an assignment of items
+error owner_copies src/owner_copies.cpp:43 | this use reads a borrow of items in copy after the end of the scope of items
+error owner_copies src/owner_copies.cpp:44 | this use reads a borrow of items in element after the end of the scope of items
+error owner_copies src/owner_copies.cpp:53 | this use reads a borrow of items in taken after an assignment of items
+error owner_copies src/owner_copies.cpp:54 | this use reads a borrow of items in element after an assignment of items

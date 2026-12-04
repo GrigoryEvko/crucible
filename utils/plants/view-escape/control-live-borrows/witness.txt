@@ -85,6 +85,9 @@
 # In the unit consumed a call takes a linear token by an rvalue reference and gives a
 # View of the elements of a different object, so the end of the scope of the consumed
 # token ends no element of the View (34).
+# In the unit owner_copies a door gives a new list of the class of its argument, a
+# list of Views of an array.  The new list owns its own storage, so a change of the
+# argument list (29) and its end (40) end no View of the new list.
 # In the unit placement a payload whose move runs code goes into storage through a
 # placement new, and no read is stale: an Option and a holder that the channel
 # outlives, a cell that a member function or a placement new in the body fills
@@ -292,3 +295,7 @@ exit late_holders pass
 compile consumed src/consumed.cpp must-consume=on
 flag consumed -freflection
 exit consumed pass
+
+compile owner_copies src/owner_copies.cpp
+flag owner_copies -freflection
+exit owner_copies pass
