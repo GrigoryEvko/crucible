@@ -76,7 +76,7 @@ finding shapes proof-routes downcast src/shapes.cpp:153:13 | downcast: planted::
 finding shapes proof-routes downcast src/shapes.cpp:159:38 | downcast: planted::Counted -> planted::Holder
 finding shapes proof-routes downcast src/shapes.cpp:166:13 | downcast: planted::Counted -> planted::Holder
 finding shapes proof-routes downcast src/shapes.cpp:172:9 | downcast: planted::Counted -> planted::Holder
-error shapes src/shapes.cpp:37 | quarantine: downcast downcast: planted::Node -> planted::Leaf;
+error shapes src/shapes.cpp:37 | quarantine: downcast downcast: planted::Node -> planted::Leaf; a capture gate of the base reads the type of each capture
 error shapes src/shapes.cpp:39 | quarantine: downcast downcast: planted::Node -> planted::Leaf;
 error shapes src/shapes.cpp:41 | quarantine: downcast downcast: planted::Counted -> planted::Holder;
 error shapes src/shapes.cpp:44 | quarantine: downcast downcast: planted::Counted -> planted::Holder;

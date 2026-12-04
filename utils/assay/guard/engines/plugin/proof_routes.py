@@ -125,8 +125,7 @@ def message_of(kind: str, entity: str) -> str:
             "of the derived class to a pointer to a member of the base class: a capture gate of the base reads the "
             "type of each capture, so a body that captures a reference to the base class and casts it reaches an "
             "object that the gate refuses by its type, such as a keyed owner or a key.  Name the "
-            "derived class where the code gets the object, so that no cast is necessary, or give the site a reviewed "
-            "row with its reason in the ledger"
+            "derived class where the code gets the object, so that no cast is necessary"
         )
     if kind == NICHE_ACCESS:
         return (

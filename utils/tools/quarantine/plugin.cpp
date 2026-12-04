@@ -485,7 +485,9 @@ bool write_kinds(const std::string& path) {
 }
 
 // The action of a finding of a rule other than the quarantine rule, after the
-// kind and the entity of its error.
+// kind and the entity of its error, or null for a kind with no action of its
+// own.  report_kind_error then names the command that explains the rule, so no
+// error ends with no action.
 const char* kind_action(Kind kind) {
     switch (kind) {
         case Kind::sealed_include:
@@ -509,17 +511,34 @@ const char* kind_action(Kind kind) {
         case Kind::fast_math_override:
             return "keep the FP floor of cmake/FpStrict.cmake: remove the option from the optimize attribute or the "
                    "GCC optimize pragma (misc/GUIDE.md section V)";
+        case Kind::route_downcast:
+            return "a capture gate of the base reads the type of each capture, so a body that captures a reference "
+                   "to the base class and casts it reaches an object that the gate refuses by its type.  Name the "
+                   "derived class where the code gets the object, so that no cast is necessary";
         default:
-            return "";
+            return nullptr;
     }
+}
+
+// The error of FINDING with the text KIND of its kind and the text ENTITY:
+// the action of its kind (kind_action), or for a kind with no action of its
+// own the command that explains its rule.
+void report_kind_error(const Finding& finding, const std::string& kind, const std::string& entity) {
+    const char* action = kind_action(finding.kind);
+    if (action != nullptr) {
+        error_at(finding.spelling, "quarantine: %s %s; %s", kind.c_str(), entity.c_str(), action);
+        return;
+    }
+    const char* rule = rule_name(rule_of(finding.kind));
+    error_at(finding.spelling,
+             "quarantine: %s %s; the rule %s refuses this code, and %<python3 utils/bin/guard explain %s%> gives the "
+             "rule and its action",
+             kind.c_str(), entity.c_str(), rule, rule);
 }
 
 // The error of a unit fact, in each mode.  A fact of the whole unit has no
 // location.
-void report_unit_fact(const Finding& finding) {
-    error_at(finding.spelling, "quarantine: %s %s; %s", kind_name(finding.kind), finding.entity.c_str(),
-             kind_action(finding.kind));
-}
+void report_unit_fact(const Finding& finding) { report_kind_error(finding, kind_name(finding.kind), finding.entity); }
 
 // A check that waits for the end of the unit (the waiting checks of plugin.h).
 struct WaitingCheck {
@@ -1159,8 +1178,7 @@ void report(bool can_add_dependencies) {
         } else if (is_each_mode_kind(finding.kind) && !is_out) {
             report_unit_fact(finding);
         } else if (rule_of_finding != Rule::quarantine && is_error && !is_out) {
-            error_at(finding.spelling, "quarantine: %s %s; %s", kind.c_str(), entity.c_str(),
-                     kind_action(finding.kind));
+            report_kind_error(finding, kind, entity);
         } else if (is_language && !is_out && !is_include_kind(finding.kind)) {
             error_at(finding.spelling,
                      "quarantine: %s %s; a language row of the rule table holds this file, so each declaration "
