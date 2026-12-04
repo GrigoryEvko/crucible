@@ -2,11 +2,13 @@
 // at compile time and at run time, and the trace does not branch on the
 // operand.
 //
-// Three kinds of cell sit here.  The exhaustive ones walk an 8-bit cross
-// product at compile time and every single-byte difference position at
-// run time, which is where a borrow-propagation defect would hide.  The
-// corner cells reach the widths and the maximal operands the exhaustive
-// ones cannot.  The anchors are the small-magnitude cases.
+// Three kinds of cell sit here.  The exhaustive ones walk each 16-bit
+// value, each pair of bytes and every single-byte difference position of eq
+// at run time, which is where a borrow-propagation defect would hide.  The
+// check file of the header (test/layer/checks/fixy/ConstantTime.cpp) walks
+// the 8-bit domains at compile time, and the oracles here are its twins.
+// The corner cells reach the widths and the maximal operands the
+// exhaustive ones cannot.  The anchors are the small-magnitude cases.
 
 #include <fixy/ConstantTime.h>
 #include <fixy/Core.h>
@@ -63,33 +65,6 @@ constexpr ::fixy::FixedArray<std::byte, 3> tag_a{std::byte{1}, std::byte{2}, std
 constexpr ::fixy::FixedArray<std::byte, 3> tag_b{std::byte{1}, std::byte{2}, std::byte{4}};
 static_assert(ct::eq(tag_a.view(), tag_a.view()));
 static_assert(!ct::eq(tag_a.view(), tag_b.view()));
-
-// less agrees with the plain comparison at every 8-bit pair.  A same
-// width subtraction discards the borrow, so this is the check that
-// catches the idiom the header's comment warns against.
-[[nodiscard]] consteval bool less_matches_ordering_exhaustively_u8() noexcept {
-    for (unsigned a = 0; a < 256u; ++a) {
-        for (unsigned b = 0; b < 256u; ++b) {
-            const auto lhs = static_cast<std::uint8_t>(a);
-            const auto rhs = static_cast<std::uint8_t>(b);
-            const std::uint8_t want = (lhs < rhs) ? std::uint8_t{1} : std::uint8_t{0};
-            if (ct::less<std::uint8_t>(lhs, rhs) != want) return false;
-        }
-    }
-    return true;
-}
-static_assert(less_matches_ordering_exhaustively_u8());
-
-// is_zero agrees at every 8-bit value.
-[[nodiscard]] consteval bool is_zero_matches_exhaustively_u8() noexcept {
-    for (unsigned v = 0; v < 256u; ++v) {
-        const auto x = static_cast<std::uint8_t>(v);
-        const std::uint8_t want = (x == 0) ? std::uint8_t{1} : std::uint8_t{0};
-        if (ct::is_zero<std::uint8_t>(x) != want) return false;
-    }
-    return true;
-}
-static_assert(is_zero_matches_exhaustively_u8());
 
 // eq finds a difference wherever it sits, not only near the front.  The
 // Views of dynamic extent take the loop of the dynamic form.
@@ -165,8 +140,33 @@ int check_select_and_cswap_of_each_byte_pair() {
     return 0;
 }
 
-// The widths and the corners the exhaustive 8-bit cross product above
-// cannot reach.  Three corners matter: a narrow width, where promotion
+// less of a 16-bit value against an edge, in the two orders, against the
+// plain compare.
+bool orders_both_ways(std::uint16_t value, std::uint16_t edge) {
+    return ct::less(value, edge) == (value < edge ? 1u : 0u) && ct::less(edge, value) == (edge < value ? 1u : 0u);
+}
+
+// mask_from_bit and is_zero of each 16-bit value, and less of each 16-bit
+// value against its edges: the value, its two neighbors, the two ends and the
+// middle of the range.  The domain costs more than 3 s of compile, so it runs
+// here.  detail::is_zero_without_compare is the bool of is_zero, and the
+// check file proves it at compile time.
+int check_each_word() {
+    for (unsigned raw = 0; raw < 65536u; ++raw) {
+        auto const value = static_cast<std::uint16_t>(raw);
+        if (ct::mask_from_bit(value) != ((value & 1u) != 0u ? 0xFFFFu : 0u)) return 70;
+        if (ct::is_zero(value) != (value == 0u ? 1u : 0u)) return 71;
+        bool const is_ordered =
+            orders_both_ways(value, 0u) && orders_both_ways(value, 1u)
+            && orders_both_ways(value, static_cast<std::uint16_t>(value - 1u)) && orders_both_ways(value, value)
+            && orders_both_ways(value, static_cast<std::uint16_t>(value + 1u)) && orders_both_ways(value, 0x7FFFu)
+            && orders_both_ways(value, 0x8000u) && orders_both_ways(value, 0xFFFFu);
+        if (!is_ordered) return 73;
+    }
+    return 0;
+}
+
+// The widths and the corners that the exhaustive walks cannot reach.  Three corners matter: a narrow width, where promotion
 // to int could sign-extend into the shift; a maximal operand, where a
 // truncated subtraction would lose the borrow; and a pair further apart
 // than half the range, which no borrow-free idiom handles.
@@ -218,6 +218,7 @@ int main() {
     if (int rc = check_eq_finds_every_difference_position(); rc != 0) return rc;
     if (int rc = check_select_and_cswap_at_runtime(); rc != 0) return rc;
     if (int rc = check_select_and_cswap_of_each_byte_pair(); rc != 0) return rc;
+    if (int rc = check_each_word(); rc != 0) return rc;
 
     return 0;
 }
