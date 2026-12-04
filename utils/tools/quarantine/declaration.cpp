@@ -1565,11 +1565,14 @@ void check_mint_alias(tree decl, std::unordered_map<tree, bool>& mint_classes) {
 
 // ── The rule permission-storage ─────────────────────────────────────────
 
-// True when TYPE names a class template named Permission, also through a
-// template argument, a pointer, a reference or an array in an argument.  The
-// walk reads each type of an argument pack, and the pattern of a pack
-// expansion.
-bool names_permission(tree type, int depth) {
+// True when TYPE holds a specialization of a class template that TEST
+// accepts: the type itself, the type that a pointer, a reference or an array
+// holds, or a type argument of such a specialization, at each depth.  The walk
+// reads each type of an argument pack, and the pattern of a pack expansion.
+// TEST takes the main variant of the class and its template information.
+// Complexity: O(nodes of the type), to the depth kTypeDepth.
+template <class Test>
+bool holds_specialization(tree type, const Test& test, int depth) {
     if (type == NULL_TREE || depth > kTypeDepth) {
         return false;
     }
@@ -1577,9 +1580,9 @@ bool names_permission(tree type, int depth) {
         case POINTER_TYPE:
         case REFERENCE_TYPE:
         case ARRAY_TYPE:
-            return names_permission(TREE_TYPE(type), depth + 1);
+            return holds_specialization(TREE_TYPE(type), test, depth + 1);
         case TYPE_PACK_EXPANSION:
-            return names_permission(PACK_EXPANSION_PATTERN(type), depth + 1);
+            return holds_specialization(PACK_EXPANSION_PATTERN(type), test, depth + 1);
         case RECORD_TYPE:
         case UNION_TYPE:
             break;
@@ -1591,13 +1594,21 @@ bool names_permission(tree type, int depth) {
     if (info == NULL_TREE || TI_TEMPLATE(info) == NULL_TREE || !DECL_P(TI_TEMPLATE(info))) {
         return false;
     }
-    if (identifier_text(DECL_NAME(TI_TEMPLATE(info))) == "Permission") {
+    if (test(main_type, info)) {
         return true;
     }
-    bool is_named = false;
+    bool is_held = false;
     visit_type_arguments(main_type,
-                         [&](tree argument) { is_named = is_named || names_permission(argument, depth + 1); });
-    return is_named;
+                         [&](tree argument) { is_held = is_held || holds_specialization(argument, test, depth + 1); });
+    return is_held;
+}
+
+// True when TYPE names a class template named Permission, also through a
+// template argument, a pointer, a reference or an array in an argument
+// (holds_specialization).
+bool names_permission(tree type) {
+    return holds_specialization(
+        type, [](tree, tree info) { return identifier_text(DECL_NAME(TI_TEMPLATE(info))) == "Permission"; }, 0);
 }
 
 // A member whose type names a Permission (the rulepermission-storage).  A
@@ -1607,7 +1618,7 @@ bool names_permission(tree type, int depth) {
 void check_permission_member(tree decl) {
     tree type = TREE_TYPE(decl);
     if (type == NULL_TREE || TREE_CODE(type) == POINTER_TYPE || TREE_CODE(type) == REFERENCE_TYPE
-        || !names_permission(type, 0)) {
+        || !names_permission(type)) {
         return;
     }
     bool is_static = VAR_P(decl);
@@ -2725,45 +2736,20 @@ std::string spelled_type_name(tree type) {
 // True when TYPE holds Result<OWNER, ...> or expected<OWNER, ...>: the type
 // itself, the type that a pointer, a reference or an array holds, or a template
 // argument of a class.  The first argument names OWNER, or a class with its
-// NAME, and it is no pointer and no reference.  The walk reads each type of an
-// argument pack, and the pattern of a pack expansion.  Complexity: O(nodes of
-// the type).
-bool holds_result_of(tree type, tree owner, const std::string& name, int depth) {
-    if (type == NULL_TREE || depth > kTypeDepth) {
-        return false;
-    }
-    switch (TREE_CODE(type)) {
-        case POINTER_TYPE:
-        case REFERENCE_TYPE:
-        case ARRAY_TYPE:
-            return holds_result_of(TREE_TYPE(type), owner, name, depth + 1);
-        case TYPE_PACK_EXPANSION:
-            return holds_result_of(PACK_EXPANSION_PATTERN(type), owner, name, depth + 1);
-        case RECORD_TYPE:
-        case UNION_TYPE:
-            break;
-        default:
+// NAME, and it is no pointer and no reference (holds_specialization).
+bool holds_result_of(tree type, tree owner, const std::string& name) {
+    auto is_result_of_owner = [owner, &name](tree, tree info) {
+        tree arguments = INNERMOST_TEMPLATE_ARGS(TI_ARGS(info));
+        int count = arguments != NULL_TREE ? TREE_VEC_LENGTH(arguments) : 0;
+        std::string const template_name = identifier_text(DECL_NAME(TI_TEMPLATE(info)));
+        if (count == 0 || (template_name != "Result" && template_name != "expected")) {
             return false;
-    }
-    tree main_type = TYPE_MAIN_VARIANT(type);
-    tree info = CLASS_TYPE_P(main_type) ? CLASSTYPE_TEMPLATE_INFO(main_type) : NULL_TREE;
-    if (info == NULL_TREE || TI_TEMPLATE(info) == NULL_TREE || !DECL_P(TI_TEMPLATE(info))) {
-        return false;
-    }
-    tree arguments = INNERMOST_TEMPLATE_ARGS(TI_ARGS(info));
-    int count = arguments != NULL_TREE ? TREE_VEC_LENGTH(arguments) : 0;
-    std::string const template_name = identifier_text(DECL_NAME(TI_TEMPLATE(info)));
-    if (count > 0 && (template_name == "Result" || template_name == "expected")) {
-        tree first = TREE_VEC_ELT(arguments, 0);
-        if (first != NULL_TREE && TYPE_P(first) && !INDIRECT_TYPE_P(first)
-            && (TYPE_MAIN_VARIANT(first) == owner || spelled_type_name(first) == name)) {
-            return true;
         }
-    }
-    bool is_held = false;
-    visit_type_arguments(
-        main_type, [&](tree argument) { is_held = is_held || holds_result_of(argument, owner, name, depth + 1); });
-    return is_held;
+        tree first = TREE_VEC_ELT(arguments, 0);
+        return first != NULL_TREE && TYPE_P(first) && !INDIRECT_TYPE_P(first)
+            && (TYPE_MAIN_VARIANT(first) == owner || spelled_type_name(first) == name);
+    };
+    return holds_specialization(type, is_result_of_owner, 0);
 }
 
 // The door shapes of one class (the rulewitness-roster).
@@ -2810,7 +2796,7 @@ DoorShapes door_shapes(tree main_type, const std::string& name) {
         if (DECL_CONSTRUCTOR_P(function)) {
             read_constructor(function, member, name, shapes);
         } else if (DECL_STATIC_FUNCTION_P(function) && !DECL_ARTIFICIAL(function)
-                   && holds_result_of(TREE_TYPE(TREE_TYPE(function)), main_type, name, 0)) {
+                   && holds_result_of(TREE_TYPE(TREE_TYPE(function)), main_type, name)) {
             shapes.is_strong = true;
         }
     }
