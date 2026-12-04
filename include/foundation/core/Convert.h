@@ -27,6 +27,11 @@
 // A NaN fails each compare, so it gives no value.  A conversion of an
 // integer to a Float, and of a double to a float, is defined by IEEE 754
 // for each value, so it stays a static_cast.
+//
+// narrow, wrapping_narrow and saturating_narrow carry the mark
+// narrowing_door of foundation/ByteSeal.h.  The rule narrowing-cast of the
+// quarantine plugin counts each other static_cast that narrows a number, and
+// it reads no cast in the body of a marked door.
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Compare.h>
@@ -67,31 +72,31 @@ template <Integer To, Float From>
 }  // namespace detail
 
 template <Integer To, Integer From>
-[[nodiscard]] constexpr Option<To> narrow(From value) noexcept {
+[[= narrowing_door{}]] [[nodiscard]] constexpr Option<To> narrow(From value) noexcept {
     if (!fits<To>(value)) return none;
     return Option<To>::some(static_cast<To>(value));
 }
 
 template <Integer To, Float From>
-[[nodiscard]] constexpr Option<To> narrow(From value) noexcept {
+[[= narrowing_door{}]] [[nodiscard]] constexpr Option<To> narrow(From value) noexcept {
     if (!detail::truncates_into<To>(value)) return none;
     return Option<To>::some(static_cast<To>(value));
 }
 
 template <Integer To, Integer From>
-[[nodiscard]] constexpr To wrapping_narrow(From value) noexcept {
+[[= narrowing_door{}]] [[nodiscard]] constexpr To wrapping_narrow(From value) noexcept {
     return static_cast<To>(value);
 }
 
 template <Integer To, Integer From>
-[[nodiscard]] constexpr To saturating_narrow(From value) noexcept {
+[[= narrowing_door{}]] [[nodiscard]] constexpr To saturating_narrow(From value) noexcept {
     if (detail::is_less(value, min_of<To>)) return min_of<To>;
     if (detail::is_less(max_of<To>, value)) return max_of<To>;
     return static_cast<To>(value);
 }
 
 template <Integer To, Float From>
-[[nodiscard]] constexpr To saturating_narrow(From value) noexcept {
+[[= narrowing_door{}]] [[nodiscard]] constexpr To saturating_narrow(From value) noexcept {
     if (__builtin_isnan(value)) return To{0};
     if (detail::truncates_into<To>(value)) return static_cast<To>(value);
     return value < From{0} ? min_of<To> : max_of<To>;

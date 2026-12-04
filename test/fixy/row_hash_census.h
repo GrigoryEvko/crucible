@@ -1293,6 +1293,8 @@ inline constexpr StatedZero kZeros[] = {
      "the annotation of a function that frees the storage of an ended object: it holds nothing"},
     {^^::foundation::core::erasure_door,
      "the annotation of the function that erases the type of an address: it holds nothing"},
+    {^^::foundation::core::narrowing_door,
+     "the annotation of a function that narrows a number on purpose: it holds nothing"},
     {^^::foundation::core::derive_protocol,
      "the annotation of a class that takes equal, order, hash and its codec from its parts: it holds nothing"},
     {^^::foundation::core::local_part,

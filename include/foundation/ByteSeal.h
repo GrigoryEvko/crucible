@@ -14,8 +14,8 @@
 // This header holds only these types, so that a class can carry the
 // annotation without the <memory> that the checked lifetime start includes.
 // It also holds the mark closed_tag of the Choice family, which the checked
-// lifetime start refuses in the same way, and the two marks of a function
-// that the quarantine plugin reads with it.
+// lifetime start refuses in the same way, and the three marks of a function
+// that the quarantine plugin reads.
 
 #include <foundation/Platform.h>
 
@@ -63,6 +63,14 @@ struct free_door final {};
 // object back only as a reference to its own type.  The plugin reads the
 // mark only on a declaration in a base file.
 struct erasure_door final {};
+
+// The mark of a door of the base that narrows a number on purpose, such as
+// narrow, wrapping_narrow and saturating_narrow of foundation/core/Convert.h.
+// The quarantine plugin gives no line of the rule narrowing-cast for a cast in
+// the body of a marked function (utils/tools/quarantine/narrowing.cpp).  The
+// plugin reads the mark only on a declaration in a base file.  A new mark is
+// a reviewed change of the header that declares the function.
+struct narrowing_door final {};
 
 }  // namespace foundation::core
 
