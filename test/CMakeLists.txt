@@ -3556,6 +3556,12 @@ crucible_neg_compile_test(neg_mtls_raw_config_connect
 #     key of the tag of a decision.
 #   * neg_backpressure_invalid_resource_kind: a pressure names a resource
 #     from the catalog.
+#   * neg_backpressure_pressure_kind_past_catalog: a pressure does not name
+#     the kind one past the catalog.
+#   * neg_backpressure_limit_kind_unset_byte: a limit names a resource from
+#     the catalog.
+#   * neg_backpressure_limit_kind_past_catalog: a limit does not name the
+#     kind one past the catalog.
 #   * neg_backpressure_raw_pressure_kind: no constructor names the resource
 #     around the mint.
 #   * neg_backpressure_hot_ctx_credit: the hot context cannot start a flow.
@@ -3576,6 +3582,15 @@ crucible_neg_compile_test(neg_backpressure_key_outside_controller
 crucible_neg_compile_test(neg_backpressure_invalid_resource_kind
   "no matching function for call to .mint_resource_pressure<bogus>\\(int\\)."
   "required for the satisfaction of .IsResourceKind<Kind>. \\[with Kind = \\(foundation::effects::ResourceKind\\)255\\]")
+crucible_neg_compile_test(neg_backpressure_pressure_kind_past_catalog
+  "no matching function for call to .mint_resource_pressure<past_catalog>\\(unsigned int\\)."
+  "required for the satisfaction of .IsResourceKind<Kind>. \\[with Kind = \\(foundation::effects::ResourceKind\\)23\\]")
+crucible_neg_compile_test(neg_backpressure_limit_kind_unset_byte
+  "no matching function for call to .mint_resource_limit<unset>\\(unsigned int\\)."
+  "required for the satisfaction of .IsResourceKind<Kind>. \\[with Kind = \\(foundation::effects::ResourceKind\\)255\\]")
+crucible_neg_compile_test(neg_backpressure_limit_kind_past_catalog
+  "no matching function for call to .mint_resource_limit<past_catalog>\\(unsigned int\\)."
+  "required for the satisfaction of .IsResourceKind<Kind>. \\[with Kind = \\(foundation::effects::ResourceKind\\)23\\]")
 crucible_neg_compile_test(neg_backpressure_raw_pressure_kind
   "crucible::cntp::ResourcePressure::ResourcePressure\\(foundation::effects::ResourceKind, crucible::cntp::ResourcePressurePpm\\). is private within this context"
   "declared private here")
