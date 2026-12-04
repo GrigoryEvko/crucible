@@ -31,11 +31,13 @@ template <std::unsigned_integral T>
     return static_cast<T>(T{0} - (bit01 & T{1}));
 }
 
-// Returns a when bit01 is 1 and b when it is 0.
+// Returns a when bit01 is 1 and b when it is 0.  A T of 8 or 16 bits
+// promotes to int, so ~m and the result convert back to T, and each
+// operation keeps the width of T.
 template <std::unsigned_integral T>
 [[nodiscard]] constexpr T select(T bit01, T a, T b) noexcept {
     const T m = mask_from_bit(bit01);
-    return (a & m) | (b & ~m);
+    return static_cast<T>((a & m) | (b & static_cast<T>(~m)));
 }
 
 // Returns 1 when x is zero and 0 otherwise.  For any non-zero x the

@@ -143,6 +143,28 @@ int check_select_and_cswap_at_runtime() {
     return 0;
 }
 
+// select and cswap over each pair of bytes, with the bits 0, 1, 2 and 0xFF:
+// the low bit of the bit decides.  The operands are loop variables, so the
+// compiler cannot fold the forms.
+int check_select_and_cswap_of_each_byte_pair() {
+    for (unsigned first = 0; first < 256u; ++first) {
+        for (unsigned second = 0; second < 256u; ++second) {
+            for (unsigned step = 0; step < 4u; ++step) {
+                auto const bit = static_cast<std::uint8_t>(step == 3u ? 0xFFu : step);
+                auto const left = static_cast<std::uint8_t>(first);
+                auto const right = static_cast<std::uint8_t>(second);
+                bool const is_odd = (bit & 1u) != 0u;
+                if (ct::select(bit, left, right) != (is_odd ? left : right)) return 60;
+                std::uint8_t swapped_left = left;
+                std::uint8_t swapped_right = right;
+                ct::cswap(bit, swapped_left, swapped_right);
+                if (swapped_left != (is_odd ? right : left) || swapped_right != (is_odd ? left : right)) return 61;
+            }
+        }
+    }
+    return 0;
+}
+
 // The widths and the corners the exhaustive 8-bit cross product above
 // cannot reach.  Three corners matter: a narrow width, where promotion
 // to int could sign-extend into the shift; a maximal operand, where a
@@ -159,12 +181,10 @@ int check_every_width_and_corner() {
     if (ct::mask_from_bit<std::uint8_t>(1u) != static_cast<std::uint8_t>(-1)) return 32;
     if (ct::mask_from_bit<std::uint64_t>(1u) != static_cast<std::uint64_t>(-1)) return 33;
 
-    // Only the 32-bit and 64-bit widths are exercised for select.  At
-    // uint8_t and uint16_t the body promotes through int before
-    // truncating back to T, which the project's conversion warnings
-    // reject.  That is a property of the primitive, not of this test.
     if (ct::select<std::uint64_t>(1u, seed64, 0u) != seed64) return 34;
     if (ct::select<std::uint64_t>(0u, seed64, 0u) != 0u) return 35;
+    if (ct::select<std::uint16_t>(1u, 0xA55Au, 0x5AA5u) != 0xA55Au) return 54;
+    if (ct::select<std::uint16_t>(0u, 0xA55Au, 0x5AA5u) != 0x5AA5u) return 55;
 
     if (ct::less<std::uint64_t>(1ull, 2ull) != 1u) return 36;
     if (ct::less<std::uint64_t>(2ull, 2ull) != 0u) return 37;
@@ -197,6 +217,7 @@ int main() {
     if (int rc = check_every_width_and_corner(); rc != 0) return rc;
     if (int rc = check_eq_finds_every_difference_position(); rc != 0) return rc;
     if (int rc = check_select_and_cswap_at_runtime(); rc != 0) return rc;
+    if (int rc = check_select_and_cswap_of_each_byte_pair(); rc != 0) return rc;
 
     return 0;
 }
