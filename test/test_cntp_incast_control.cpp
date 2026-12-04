@@ -57,25 +57,57 @@ void test_config_minting() {
     cntp::PositiveRtoMinUsec const rto = take(cntp::admit_rto_min_usec(10000));
     cntp::PositiveSenderCount const senders = take(cntp::admit_sender_count(32));
 
+    // DCTCP comes only from the mint of a lossless link, with the choice that
+    // mint_cc_choice checked.
     auto config = cntp::mint_dctcp_incast_config<cntp::LinkClass::LosslessDatacenterFabric>(credit, rto, senders);
     static_assert(std::same_as<decltype(config), cntp::DeclaredIncastConfig>);
-    CRUCIBLE_TEST_ASSERT(kTest, config.value().enable_dctcp);
+    auto const is_dctcp = [](cntp::DeclaredCcChoice const& choice) noexcept {
+        cntp::CcSelection const& selection = choice.value();
+        return selection.algorithm == cntp::CcAlgorithm::Dctcp && selection.kernel_name.view() == "dctcp";
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, config.value().congestion_control.is_some_and(is_dctcp));
     CRUCIBLE_TEST_ASSERT(kTest, config.value().enable_ecn);
     CRUCIBLE_TEST_ASSERT(kTest, config.value().enable_credit_pacing);
     CRUCIBLE_TEST_ASSERT(kTest, config.value().initial_credit_bytes.value() == 32 * 1024);
     CRUCIBLE_TEST_ASSERT(kTest, config.value().expected_senders.value() == 32);
 
-    auto manual = cntp::mint_incast_config(cntp::IncastConfig{
-        .enable_dctcp = false,
+    cntp::DeclaredIncastConfig const manual = cntp::mint_incast_config(cntp::IncastConfig{
         .enable_ecn = false,
         .rto_min_usec = rto,
         .enable_credit_pacing = true,
         .initial_credit_bytes = credit,
         .expected_senders = senders,
     });
-    CRUCIBLE_TEST_ASSERT(kTest, !take(std::move(manual)).value().enable_dctcp);
+    CRUCIBLE_TEST_ASSERT(kTest, manual.value().congestion_control.is_none());
+    cntp::DeclaredIncastConfig const preset = cntp::mint_incast_config(cntp::IncastConfig{});
+    CRUCIBLE_TEST_ASSERT(kTest, preset.value().congestion_control.is_none());
 
     ::fixy::check::pass(kTest, "  test_config_minting:      PASSED\n");
+}
+
+// A config of mint_incast_config names no link, so it carries no choice of
+// congestion control, and the apply keeps the algorithm of the socket.  Only
+// the option of the minimum retransmit timeout can fail, on a kernel that
+// has no such option.
+void test_default_config_keeps_the_algorithm() {
+    ::fixy::TestRunnerCtx test_ctx{fe::testing::test()};
+    crucible::test::TcpSocket const socket = crucible::test::open_tcp_socket(test_ctx);
+    CRUCIBLE_TEST_ASSERT(kTest, socket.is_open());
+    cntp::SocketFd const fd = ::fixy::net::share_socket(socket.ref());
+
+    cntp::CcAlgorithm const before =
+        cntp::query_cc_for_socket(test_ctx, fd).expect("a TCP socket has a congestion control");
+    auto applied = cntp::apply_incast_config(test_ctx, fd, cntp::mint_incast_config(cntp::IncastConfig{}));
+    if (applied.is_err()) {
+        cntp::IncastError const refusal = error_of(std::move(applied));
+        CRUCIBLE_TEST_ASSERT(kTest, refusal == cntp::IncastError::SetRtoMinFailed
+                                        || refusal == cntp::IncastError::UnsupportedRtoMinSockOpt);
+    }
+    cntp::CcAlgorithm const after =
+        cntp::query_cc_for_socket(test_ctx, fd).expect("a TCP socket has a congestion control");
+    CRUCIBLE_TEST_ASSERT(kTest, after == before);
+
+    ::fixy::check::pass(kTest, "  test_default_config_keeps_the_algorithm: PASSED\n");
 }
 
 void test_credit_pacing_state() {
@@ -165,6 +197,7 @@ int main() {
     ::fixy::report(::fixy::Sink::Out, "test_cntp_incast_control:\n");
     test_admission_and_names();
     test_config_minting();
+    test_default_config_keeps_the_algorithm();
     test_credit_pacing_state();
     test_live_rto_if_available();
     ::fixy::check::pass(kTest, "test_cntp_incast_control: all PASSED\n");

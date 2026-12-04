@@ -40,8 +40,12 @@ using PositiveCreditBytes = ::fixy::Positive<std::uint32_t>;
 using PositiveRtoMinUsec = ::fixy::Positive<std::uint32_t>;
 using PositiveSenderCount = ::fixy::Positive<std::uint16_t>;
 
+// The congestion control of a config is a checked choice, or no value, which
+// keeps the algorithm of the kernel.  Only the mints of a choice make one,
+// and their clause holds the link of each algorithm, so a config sets DCTCP
+// only with the proof of a lossless fabric.
 struct IncastConfig {
-    bool enable_dctcp = true;
+    ::fixy::Option<DeclaredCcChoice> congestion_control{};
     bool enable_ecn = true;
     PositiveRtoMinUsec rto_min_usec = ::fixy::mint_refined_constant<::fixy::positive, std::uint32_t{10000}>();
     bool enable_credit_pacing = false;
@@ -110,11 +114,11 @@ admit_sender_count(std::uint16_t senders) noexcept {
     return ::fixy::mint_refined<::fixy::positive>(senders);
 }
 
-[[nodiscard]] constexpr ::fixy::Result<DeclaredIncastConfig, IncastError>
-mint_incast_config(IncastConfig config) noexcept;
+// Each field of a config is checked, so the mint refuses no config.
+[[nodiscard]] constexpr DeclaredIncastConfig mint_incast_config(IncastConfig config) noexcept;
 
 template <LinkClass Link>
-    requires(Link == LinkClass::LosslessDatacenterFabric)
+    requires CcCompatible<CcAlgorithm::Dctcp, Link>
 [[nodiscard]] constexpr DeclaredIncastConfig mint_dctcp_incast_config(
     PositiveCreditBytes initial_credit = ::fixy::mint_refined_constant<::fixy::positive, std::uint32_t{64 * 1024}>(),
     PositiveRtoMinUsec rto_min = ::fixy::mint_refined_constant<::fixy::positive, std::uint32_t{10000}>(),
@@ -131,10 +135,9 @@ class IncastDoor {
                                                IncastKey{});
     }
 
-    friend constexpr ::fixy::Result<DeclaredIncastConfig, IncastError>
-    crucible::cntp::mint_incast_config(IncastConfig config) noexcept;
+    friend constexpr DeclaredIncastConfig crucible::cntp::mint_incast_config(IncastConfig config) noexcept;
     template <LinkClass Link>
-        requires(Link == LinkClass::LosslessDatacenterFabric)
+        requires CcCompatible<CcAlgorithm::Dctcp, Link>
     friend constexpr DeclaredIncastConfig
     crucible::cntp::mint_dctcp_incast_config(PositiveCreditBytes initial_credit, PositiveRtoMinUsec rto_min,
                                              PositiveSenderCount senders) noexcept;
@@ -142,18 +145,17 @@ class IncastDoor {
 
 }  // namespace detail
 
-[[nodiscard]] constexpr ::fixy::Result<DeclaredIncastConfig, IncastError>
-mint_incast_config(IncastConfig config) noexcept {
+[[nodiscard]] constexpr DeclaredIncastConfig mint_incast_config(IncastConfig config) noexcept {
     return detail::IncastDoor::declare_(config);
 }
 
 template <LinkClass Link>
-    requires(Link == LinkClass::LosslessDatacenterFabric)
+    requires CcCompatible<CcAlgorithm::Dctcp, Link>
 [[nodiscard]] constexpr DeclaredIncastConfig mint_dctcp_incast_config(PositiveCreditBytes initial_credit,
                                                                       PositiveRtoMinUsec rto_min,
                                                                       PositiveSenderCount senders) noexcept {
     return detail::IncastDoor::declare_(IncastConfig{
-        .enable_dctcp = true,
+        .congestion_control = ::fixy::some(mint_cc_choice<CcAlgorithm::Dctcp, Link>()),
         .enable_ecn = true,
         .rto_min_usec = rto_min,
         .enable_credit_pacing = true,
@@ -175,26 +177,41 @@ template <::foundation::effects::IsExecCtx Ctx>
     });
 }
 
-// A config that enables DCTCP first asks the kernel whether it has DCTCP.
-// That question is a read under /proc, so the context must carry what the
-// fs door demands for it.  The config then sets socket options, so the
-// context must also admit the socket option row.
+// A config with a choice of congestion control first asks the kernel whether
+// it has the algorithm.  That question is a read under /proc, so the context
+// must carry what the fs door demands for it.  The config then sets socket
+// options, so the context must also admit the socket option row.
 template <class Ctx>
 concept CtxFitsIncastApply = ::fixy::fs::CtxFitsFileMint<Ctx, ProcFileReadMode> && CtxFitsSocketOption<Ctx>;
+
+namespace detail {
+
+// The list of the kernel names no custom module by an algorithm of the
+// catalog, so the socket option alone tells if the kernel has a custom one.
+template <::foundation::effects::IsExecCtx Ctx>
+    requires CtxFitsIncastApply<Ctx>
+[[nodiscard]] ::fixy::Result<::fixy::Unit, IncastError> set_congestion_control_(Ctx const& ctx, SocketFd fd,
+                                                                                DeclaredCcChoice choice) noexcept {
+    CcAlgorithm const algorithm = choice.value().algorithm;
+    bool const is_known_absent = algorithm != CcAlgorithm::Custom && !kernel_supports(ctx, algorithm);
+    if (is_known_absent) {
+        return ::fixy::err(IncastError::AlgorithmUnavailable);
+    }
+    return set_cc_for_socket(ctx, fd, choice).map_err([](CcError) noexcept { return IncastError::SetCcFailed; });
+}
+
+}  // namespace detail
 
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsIncastApply<Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, IncastError> apply_incast_config(Ctx const& ctx, SocketFd fd,
                                                                             DeclaredIncastConfig config) noexcept {
     auto const& raw = config.value();
-    if (raw.enable_dctcp) {
-        if (!kernel_supports(ctx, CcAlgorithm::Dctcp)) {
-            return ::fixy::err(IncastError::AlgorithmUnavailable);
-        }
-        auto choice = mint_cc_choice<CcAlgorithm::Dctcp, LinkClass::LosslessDatacenterFabric>();
-        CRUCIBLE_TRY(
-            _, set_cc_for_socket(ctx, fd, choice).map_err([](CcError) noexcept { return IncastError::SetCcFailed; }));
-    }
+    CRUCIBLE_TRY(_, raw.congestion_control.match(
+                        [&](DeclaredCcChoice const& choice) noexcept {
+                            return detail::set_congestion_control_(ctx, fd, choice);
+                        },
+                        []() noexcept { return ::fixy::Result<::fixy::Unit, IncastError>{::fixy::Unit{}}; }));
     return set_socket_rto_min_usec(ctx, fd, raw.rto_min_usec);
 }
 
