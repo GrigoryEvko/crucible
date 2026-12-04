@@ -6,10 +6,10 @@
 // implicit copy assignment.  The front end declares the copy assignment only when a
 // lookup needs it, and the walk of the rule declares no member.  The body lazy_early
 // comes before that declaration, and the static_assert declares the copy assignment,
-// deleted.  The body lazy_late comes after it.  The two lines are false findings: no
-// callee can assign the class.  keep_taken_owners of live.cpp keeps the owners of the
-// class from its first question, where the copy assignment is lazy, so the two
-// bodies give a line.
+// deleted.  The body lazy_late comes after it.  keep_taken_owners of live.cpp reads
+// the owners of a class with such a lazy member again at the end of the unit, where
+// the copy assignment is declared, so no callee can assign the class, and no body
+// gives a line.
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Owner.h>

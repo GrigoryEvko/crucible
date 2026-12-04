@@ -29,12 +29,13 @@
 # storage at run time.  The unit early has a
 # class that the unit completes after the body that reads it (27), and a class that the
 # unit never completes (39).  The second compile of the unit stale shows that a parse
-# with no object gives the same errors.  The unit kept runs with the argument
-# route-check, so each use of a kept answer of route.cpp walks the answer again.  A
-# lookup declares the copy assignment of a class between two bodies, and the two
-# bodies give a false line (43 and 51), because keep_taken_owners of live.cpp keeps
-# the owners of the class from its first question.  An answer that keeps the first
-# reading in the second body stops the compile with an error of the check.
+# with no object gives the same errors.  In the unit lazy a class that keeps its
+# blocks has a copy assignment that no lookup of the unit declares, so the owners of
+# the class at the end of the unit still read it as a member that can assign the
+# class, and the two uses after a call of a function with no body give a line (37
+# and 43).  The two lines are a known false finding that fails closed: the walk
+# declares no member.  A class with a declared move constructor or move assignment
+# has a deleted copy assignment by [class.copy.assign]/2, the narrow later fix.
 #
 # In the unit inner_owners an owner leaves its wrapper and then ends: with a local (68),
 # with a temporary (75), out of two wrappers (82), in an Option (90), out of an Option
@@ -852,10 +853,10 @@ error appends src/appends.cpp:133 | this use reads a borrow of items in holders 
 error appends src/appends.cpp:144 | this use reads a borrow of items in views after the end of the scope of items
 error appends src/appends.cpp:156 | this use reads a borrow of items in views after the end of the scope of items
 error appends src/appends.cpp:179 | this use reads a borrow of items in rack after the end of the scope of items
-compile kept src/kept.cpp
-flag kept -freflection -fplugin-arg-crucible_quarantine-route-check=on
-exit kept fail
-finding kept view-escape stale-borrow src/kept.cpp:43:12 | borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
-finding kept view-escape stale-borrow src/kept.cpp:51:12 | borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
-error kept src/kept.cpp:43 | this use reads a borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
-error kept src/kept.cpp:51 | this use reads a borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
+compile lazy src/lazy.cpp
+flag lazy -freflection
+exit lazy fail
+finding lazy view-escape stale-borrow src/lazy.cpp:37:12 | borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
+finding lazy view-escape stale-borrow src/lazy.cpp:43:12 | borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
+error lazy src/lazy.cpp:37 | this use reads a borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
+error lazy src/lazy.cpp:43 | this use reads a borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit

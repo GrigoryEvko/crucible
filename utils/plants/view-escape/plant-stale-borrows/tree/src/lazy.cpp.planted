@@ -1,0 +1,46 @@
+// A class of the base that keeps its blocks has a deleted move constructor and an
+// implicit copy assignment that no lookup of the unit declares.  The walk of the
+// rule declares no member, so the owners of the class at the end of the unit
+// still read a lazy copy assignment as one that can assign the class, and a call
+// of a function with no body can end the blocks.  The two uses after such a call
+// give a line: a known false finding that fails closed.
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Owner.h>
+#include <foundation/core/Region.h>
+
+namespace foundation::core {
+
+class[[= owns_its_storage{}]] LazyToTheEnd final {
+public:
+    LazyToTheEnd() noexcept = default;
+    LazyToTheEnd(LazyToTheEnd const&) = delete("the blocks keep their place");
+    LazyToTheEnd(LazyToTheEnd&&) = delete("the blocks keep their place");
+    ~LazyToTheEnd() = default;
+    View<int const> view() const& noexcept { return items_.view(); }
+
+private:
+    HeapArray<int> items_{};
+};
+
+}  // namespace foundation::core
+
+namespace planted {
+
+using ::foundation::core::LazyToTheEnd;
+
+void change(LazyToTheEnd& blocks) noexcept;
+
+unsigned long lazy_first(LazyToTheEnd& blocks) noexcept {
+    auto const view = blocks.view();
+    change(blocks);
+    return view.size();
+}
+
+unsigned long lazy_second(LazyToTheEnd& blocks) noexcept {
+    auto const view = blocks.view();
+    change(blocks);
+    return view.size();
+}
+
+}  // namespace planted

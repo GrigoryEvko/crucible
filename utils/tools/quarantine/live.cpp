@@ -233,7 +233,14 @@
 //     body gives its effects, and the end of the unit joins them along the calls.  A
 //     function with no body in the unit can end each owner that the type of its
 //     parameter owns, apart from a class that keeps its blocks and that no code can
-//     move or assign (route.cpp, the owners and ends).
+//     move or assign (route.cpp, the owners and ends).  The front end declares an
+//     implicit assignment of a class only when a lookup needs it, so the owners of
+//     a class with such a lazy member wait for the end of the unit, as the owners
+//     of an incomplete class do (keep_taken_owners).  Then a lookup in a later body
+//     counts for each body.  A member that no lookup of the unit declares reads as
+//     one that can assign the class, because the walk declares no member (fail
+//     closed).  The unit kept of the control control-live-borrows and the unit
+//     lazy of the plant plant-stale-borrows pin the two forms.
 //
 // Order
 //     The walk reads the statements in their order.  A condition joins the state
@@ -944,22 +951,27 @@ std::unordered_map<location_t, location_t> end_locations;
 std::unordered_set<location_t> unbound_uses;
 
 // Keeps the owners of the class HELD that a call can end.  Returns false when the
-// walk could not read a part of a class.
+// walk could not read a part of a class, or when an owner that is not fixed has a
+// special member that the front end did not declare yet: a lookup of a later body
+// can declare it, so the end of the unit reads the owners again.
 bool keep_taken_owners(tree held) {
     TypeSet owners;
+    bool is_lazy = false;
     bool const is_open = is_open_question([&] {
         for (const OwnerClass& owner : owner_classes(held)) {
             if (!owner.is_fixed) {
                 add_types(owners, TypeSet{owner.id});
+                is_lazy = is_lazy || owner.is_lazy;
             }
         }
     });
     taken_owners.insert_or_assign(TYPE_UID(held), std::move(owners));
-    return !is_open;
+    return !is_open && !is_lazy;
 }
 
 // Reads the owners of the class HELD at the end of the unit.  A class that the unit
-// never completes owns itself.
+// never completes owns itself, and a special member that no lookup declared still
+// reads as one that can assign the class (fail closed).
 void close_taken_owners(tree held) {
     begin_route_reading(false);
     if (!keep_taken_owners(held)) {

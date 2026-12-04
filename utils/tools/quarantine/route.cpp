@@ -79,7 +79,9 @@
 //     members of each class that is_fixed_class read.  The front end declares
 //     such a member only when a lookup needs it, so a body can find a member that
 //     a body before it did not.  The answer holds while each of its facts holds,
-//     and each use of the answer checks them.  No class becomes complete and no
+//     and each use of the answer checks them.  An owner whose answer of is_fixed
+//     read such a member carries is_lazy, so a copy of the answer outside the
+//     family, as the taken owners of live.cpp, waits for the end of the unit.  No class becomes complete and no
 //     member is declared inside a reading, because no walk instantiates a
 //     template or declares a member.  An answer with an unread part outside the
 //     family, such as an open question of holds_borrow, holds only until
@@ -215,7 +217,8 @@ bool is_same_answer(const std::vector<OwnerClass>& one, const std::vector<OwnerC
         bool const has_same_state =
             first.state == nullptr ? second.state == nullptr : second.state != nullptr && *first.state == *second.state;
         return first.id == second.id && *first.behind == *second.behind && *first.own_behind == *second.own_behind
-            && has_same_state && first.has_raw_blocks == second.has_raw_blocks && first.is_fixed == second.is_fixed;
+            && has_same_state && first.has_raw_blocks == second.has_raw_blocks && first.is_fixed == second.is_fixed
+            && first.is_lazy == second.is_lazy;
     };
     return std::equal(one.begin(), one.end(), other.begin(), other.end(), is_same_owner);
 }
@@ -802,14 +805,16 @@ void add_owners(tree type, std::vector<OwnerClass>& owners, Visits& visits, bool
         unsigned const id = TYPE_UID(type);
         bool const keeps_blocks = keeps_its_blocks(type);
         bool const is_fixed = keeps_blocks && !is_behind && is_fixed_class(type);
+        bool const is_lazy = keeps_blocks && !is_behind && lazy_members_of(type) != 0;
         auto const known =
             std::find_if(owners.begin(), owners.end(), [id](const OwnerClass& owner) { return owner.id == id; });
         if (known == owners.end()) {
             owners.push_back(OwnerClass{id, &types_behind(type), &types_behind_itself(type),
                                         keeps_blocks ? &state_of(type) : nullptr, keeps_blocks && has_raw_blocks(type),
-                                        is_fixed});
+                                        is_fixed, is_lazy});
         } else {
             known->is_fixed = known->is_fixed && is_fixed;
+            known->is_lazy = known->is_lazy || is_lazy;
         }
         if (keeps_blocks) {
             return;

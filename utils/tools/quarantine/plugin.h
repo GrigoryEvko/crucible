@@ -2361,6 +2361,7 @@ struct OwnerClass {
     const TypeSet* state = nullptr;
     bool has_raw_blocks = false;
     bool is_fixed = false;
+    bool is_lazy = false;  // is_fixed read a special member that the front end did not declare yet
 };
 
 // Starts the reading of one body, which is wide or not.  A reference to an answer
