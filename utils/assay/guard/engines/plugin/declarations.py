@@ -39,6 +39,7 @@ Mints
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from assay.core import kinds as plugin_kinds
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core import ruletable
@@ -47,10 +48,11 @@ from assay.guard.engines.plugin import runner
 from assay.readers import sections as plugin_sections
 
 MINT_RULE = "mint"
-MINT_RECORD = "mint"
-ALIAS_RECORD = "mint-alias"
-# The kinds of the lines of the rule mint that are records and no findings.
-RECORD_KINDS = frozenset({MINT_RECORD, ALIAS_RECORD})
+MINT_RECORD = plugin_kinds.tree_table().kind(MINT_RULE, "mint")
+ALIAS_RECORD = plugin_kinds.tree_table().kind(MINT_RULE, "mint-alias")
+# The kinds of the lines of the rule mint that are records and no findings (the modes record and join_record of
+# kinds.def).
+RECORD_KINDS = frozenset(plugin_kinds.tree_table().kinds_of(MINT_RULE, plugin_kinds.RECORD_MODES))
 SCOPE_TRACKED = "tracked"
 # The scope words that a class of the rule table gives (ruletable.RuleTable.class_of).
 CLASS_WORDS = frozenset({"base", "quarantined"})

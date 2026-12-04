@@ -89,6 +89,7 @@ Usage
 Complexity: linear in the finding lines of the build.
 """
 
+from assay.core import kinds as plugin_kinds
 from assay.core import report as check_report
 from assay.guard.engines.plugin import runner
 
@@ -106,15 +107,15 @@ DANGER = {
     "raw-allocation": "the call gives raw storage with the size of a proof type, and a cast of that storage makes a "
     "proof with no call to its door",
 }
-# The message of the kind synchronized-friend, which builds no proof type but
-# skips the door check of a class that states synchronized{}.
-SYNCHRONIZED_FRIEND = "synchronized-friend"
-# The message of the kind niche-access, which builds no proof type but skips
-# the check of the statement of a class that states its niche.
-NICHE_ACCESS = "niche-access"
-# The message of the kind downcast, which builds no proof type but reaches an
-# object that a capture gate of the base cannot read.
-DOWNCAST = "downcast"
+# The kind synchronized-friend, which builds no proof type but skips the door
+# check of a class that states synchronized{}.
+SYNCHRONIZED_FRIEND = plugin_kinds.tree_table().kind(RULE, "synchronized-friend")
+# The kind niche-access, which builds no proof type but skips the check of the
+# statement of a class that states its niche.
+NICHE_ACCESS = plugin_kinds.tree_table().kind(RULE, "niche-access")
+# The kind downcast, which builds no proof type but reaches an object that a
+# capture gate of the base cannot read.
+DOWNCAST = plugin_kinds.tree_table().kind(RULE, "downcast")
 
 
 def message_of(kind: str, entity: str) -> str:

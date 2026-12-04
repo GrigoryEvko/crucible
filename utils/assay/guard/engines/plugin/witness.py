@@ -115,29 +115,23 @@ Derived diagnostics
     In the mode error, each finding that no region opts out is an error at
     its location.  The key errors=OTHER says that the errors of the compile
     are the finding rows of the compile OTHER.  In the mode report, only a
-    finding of the rules of EACH_MODE_RULES, a finding of a kind of
-    SPECIALIZATION_ERRORS of the rule specialization-home, a finding of a
-    kind of BASE_NAMESPACE_ERRORS of the rule base-namespace, a finding of a
-    kind of SCOPE_ERRORS of the rule brand-escape, a finding of a kind of
-    SUM_ERRORS of the rule must-consume, a finding of a kind of
-    STATIC_ERRORS of the rule process-wide-state, a finding of a kind of
-    FRESH_ERRORS of the rule fresh-brand, and a finding of a kind of
-    ROUTE_ERRORS of the rule proof-routes give an error.
+    finding of a kind of the mode each_mode of
+    utils/tools/quarantine/kinds.def (assay.core.kinds) gives an error.  A
+    record of the modes record and join_record gives no error and no note.
     The message of the error of each other finding holds
     "quarantine: KIND ENTITY" with a semicolon after the entity.  A finding of the rule
     contract-specifier gives the error of the contract rule, a finding of the
     rules binding-hook, borrow-match and view-escape gives the start of its
     error, and a
     finding of the rules specialization-home, base-namespace and fresh-brand,
-    of a scope kind of the rule brand-escape or of a sum kind of the rule
-    must-consume gives the text of its kind.
-    The record open-extension of the rule specialization-home is no finding,
-    so it gives no error in each mode.  A
+    of a scope kind of the rule brand-escape, of a sum kind or the kind
+    self-move of the rule must-consume, or of a kind of process-wide-state
+    that is an error in each mode gives the text of its kind.  A
     finding at the line 0, a fact of all the unit, gives an error with no
     location.
     The key notes=OTHER says that each finding row of OTHER gives a note
     "quarantine: KIND ENTITY" at its location, other than a finding that
-    gives an error in each mode.  A region
+    gives an error in each mode and a record.  A region
     line is no finding.  It gives the note "quarantine: region REASON" at the
     macro that opens the region, on the line of the region line.  OTHER has
     the root ".", and its paths are paths of the tree.
@@ -217,6 +211,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import proc, ruletable
 from assay.core import report as check_report
 from assay.core import rows as rows_grammar
@@ -300,15 +295,14 @@ ESCAPE_ERRORS = {
     "stale-borrow": "this use reads a {entity}",
     "two-names": "this call gives one object to two parameters: {entity}",
     "number-borrow": "this borrow class names no object by a pointer: {entity}",
+    "moved-use": "this use reads {entity}",
+    "hidden-move": (
+        "this body moves or unbinds the whole object of a parameter by a reference that writes it, and a caller in a "
+        "different unit cannot see the move: {entity}"
+    ),
 }
-# The rules that give an error in each mode for each finding: the contract rule, the rules binding-hook,
-# borrow-match and view-escape and the rules of the family unit fact.
-EACH_MODE_RULES = frozenset(
-    (CONTRACT_RULE, BINDING_RULE, BORROW_RULE, ESCAPE_RULE, "contract-semantic", "fast-math-override")
-)
 # The rule specialization-home, and the start of the error of each of its kinds that is an error in each mode
-# (the derived diagnostics, and the errors of utils/tools/quarantine/specialization.cpp).  The record open-extension
-# is no error.
+# (the derived diagnostics, and the errors of utils/tools/quarantine/specialization.cpp).
 SPECIALIZATION_RULE = "specialization-home"
 SPECIALIZATION_ERRORS = {
     "specialization": "this file specializes the template '{entity}' outside its home",
@@ -322,8 +316,6 @@ BASE_NAMESPACE_ERRORS = {
     "declaration": "this file declares '{entity}' in a namespace of the base, outside the base",
     "using-directive": "this using-directive of the namespace '{entity}' can change a lookup of the base",
 }
-# The record of the rule specialization-home.  A record is no finding, so it gives no error in each mode.
-SPECIALIZATION_RECORD = "open-extension"
 # The rule brand-escape, and the start of the error of each of its kinds that is an error in each mode: the escapes of
 # a scope brand (the scope brands of utils/tools/quarantine/linear.cpp).  Its other kinds are lines of a ledger.
 BRAND_ESCAPE_RULE = "brand-escape"
@@ -335,10 +327,13 @@ SCOPE_ERRORS = {
     "epoch-static": "an object of static or thread storage duration holds an epoch brand",
 }
 # The rule must-consume, and the start of the error of each of its kinds that is an error in each mode: the end of a
-# linear sum with its payload, and a static linear value (the sums and the sum holders of
-# utils/tools/quarantine/linear.cpp).  Its other kinds are lines of a ledger.
+# linear sum with its payload, a static linear value (the sums and the sum holders of
+# utils/tools/quarantine/linear.cpp), and a move of an object into itself (report_self_move of linear.cpp).  Its other
+# kinds are lines of a ledger.
 MUST_CONSUME_RULE = "must-consume"
 SUM_ERRORS = {
+    "self-move": "a move assignment moves an object into itself, so the move keeps nothing that the target owes: "
+    "{entity}",
     "option-unconsumed": "a linear sum can end with a payload that no consumer took: {entity}",
     "option-discarded": "the code discards a temporary linear sum, so its payload can drop: {entity}",
     "option-known-full": "a door that needs an empty linear sum runs on a sum that each path shows full: {entity}",
@@ -368,10 +363,6 @@ FRESH_ERRORS = {
     "named-brand": "no parameter pack stands before a fresh brand, so an explicit template argument names a brand that "
     "the caller holds: {entity}",
 }
-# The rule proof-routes, and its kind that is an error in each mode: the cast of a base class to a derived class
-# (utils/tools/quarantine/expression.cpp).  Its other kinds are lines of a ledger.
-PROOF_ROUTES_RULE = "proof-routes"
-ROUTE_ERRORS = frozenset(("downcast",))
 # The error of the plugin after a refused rule table.
 FAILED_PLUGIN = "failed to initialize plugin"
 # The error of the rows grammar for a carriage return.  assay.core.rows and rows.h of the plugin give this text.
@@ -862,35 +853,40 @@ def diagnostic_difference(
     return missing, [given[index] for index in free]
 
 
+def kind_row_of(finding: plugin_sections.Finding) -> plugin_kinds.KindRow | None:
+    """Return the row of kinds.def of the rule and the kind of a finding, or None for a line that is no row.
+
+    The kind of a use that a row with `until` admits has its entry after a colon, and the text before the colon names
+    its row.  The lines opted-out and region of the report are no rows.
+    """
+    try:
+        return plugin_kinds.tree_table().kind_row(finding.rule, finding.kind.partition(":")[0])
+    except plugin_kinds.KindsError:
+        return None
+
+
 def is_each_mode(finding: plugin_sections.Finding) -> bool:
-    """Return True for a finding that gives an error in each mode: a finding of a rule of EACH_MODE_RULES, a kind of
-    SPECIALIZATION_ERRORS of the rule specialization-home, a kind of BASE_NAMESPACE_ERRORS of the rule
-    base-namespace, a kind of SCOPE_ERRORS of the rule brand-escape, a kind of SUM_ERRORS of the rule must-consume,
-    a kind of STATIC_ERRORS of the rule process-wide-state, a kind of FRESH_ERRORS of the rule fresh-brand, or a
-    kind of ROUTE_ERRORS of the rule proof-routes (the derived diagnostics)."""
-    return (
-        finding.rule in EACH_MODE_RULES
-        or (finding.rule == SPECIALIZATION_RULE and finding.kind in SPECIALIZATION_ERRORS)
-        or (finding.rule == BASE_NAMESPACE_RULE and finding.kind in BASE_NAMESPACE_ERRORS)
-        or (finding.rule == BRAND_ESCAPE_RULE and finding.kind in SCOPE_ERRORS)
-        or (finding.rule == MUST_CONSUME_RULE and finding.kind in SUM_ERRORS)
-        or (finding.rule == PROCESS_WIDE_RULE and finding.kind in STATIC_ERRORS)
-        or (finding.rule == FRESH_BRAND_RULE and finding.kind in FRESH_ERRORS)
-        or (finding.rule == PROOF_ROUTES_RULE and finding.kind in ROUTE_ERRORS)
-    )
+    """Return True for a finding that gives an error in each mode: a kind of the mode each_mode of kinds.def (the
+    derived diagnostics)."""
+    row = kind_row_of(finding)
+    return row is not None and row.is_each_mode
+
+
+def is_record(finding: plugin_sections.Finding) -> bool:
+    """Return True for a line that is a record of kinds.def and no finding, so it gives no error and no note."""
+    row = kind_row_of(finding)
+    return row is not None and row.is_record
 
 
 def derived_errors(findings: Iterable[plugin_sections.Finding], is_error_mode: bool) -> list[tuple[str, str]]:
     """Return the error of each finding that no region opts out and that the mode makes an error.
 
-    In the mode report, only a finding of is_each_mode() gives an error (the derived diagnostics).  The record
-    open-extension gives no error in each mode.
+    In the mode report, only a finding of is_each_mode() gives an error (the derived diagnostics).  A record gives
+    no error in each mode.
     """
     errors: list[tuple[str, str]] = []
     for finding in findings:
-        if finding.kind in (OPTED_OUT, REGION) or not (is_error_mode or is_each_mode(finding)):
-            continue
-        if finding.rule == SPECIALIZATION_RULE and finding.kind == SPECIALIZATION_RECORD:
+        if finding.kind in (OPTED_OUT, REGION) or is_record(finding) or not (is_error_mode or is_each_mode(finding)):
             continue
         place = f"{finding.file}:{finding.line}" if finding.line > 0 else NO_VALUE
         if finding.rule == CONTRACT_RULE:
@@ -901,7 +897,7 @@ def derived_errors(findings: Iterable[plugin_sections.Finding], is_error_mode: b
             errors.append((place, BORROW_LOOP_ERROR.format(entity=finding.entity.removeprefix(BORROW_LOOP_MARK))))
         elif finding.rule == BORROW_RULE:
             errors.append((place, BORROW_ERROR.format(entity=finding.entity)))
-        elif finding.rule == ESCAPE_RULE:
+        elif finding.rule == ESCAPE_RULE and finding.kind in ESCAPE_ERRORS:
             errors.append((place, ESCAPE_ERRORS[finding.kind].format(entity=finding.entity)))
         elif finding.rule == SPECIALIZATION_RULE and finding.kind in SPECIALIZATION_ERRORS:
             errors.append((place, SPECIALIZATION_ERRORS[finding.kind].format(entity=finding.entity)))
@@ -923,12 +919,13 @@ def derived_errors(findings: Iterable[plugin_sections.Finding], is_error_mode: b
 def derived_notes(findings: Iterable[plugin_sections.Finding]) -> list[tuple[str, str]]:
     """Return the note of each finding that the mode report makes a note, also of each opted-out one and each region.
 
-    A finding of is_each_mode() gives an error in each mode and no note (the derived diagnostics).
+    A finding of is_each_mode() gives an error in each mode and no note, and a record gives no note (the derived
+    diagnostics).
     """
     return [
         (f"{finding.file}:{finding.line}", f"{QUARANTINE_PREFIX}{finding.kind} {finding.entity}")
         for finding in findings
-        if not is_each_mode(finding)
+        if not is_each_mode(finding) and not is_record(finding)
     ]
 
 

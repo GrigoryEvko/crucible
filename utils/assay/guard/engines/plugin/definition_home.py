@@ -55,6 +55,7 @@ Complexity: O(n log n) for the n lines of the rule in the census, and linear in 
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.guard.engines.plugin import declarations, linear_family, runner
@@ -64,15 +65,17 @@ from assay.readers import sections as quarantine_sections
 
 RULE = "definition-home"
 REFUSED_KINDS = linear_family.REFUSED_KINDS
-FRIEND = "friend"
-ELSEWHERE = "elsewhere"
-UNDEFINED = "undefined"
-DECLARED = "declared"
-DEFINED = "defined"
-BODY = "body"
-HEADER = "header"
-HOMED = "homed"
-RECORDS = frozenset({DECLARED, DEFINED, BODY, HEADER, HOMED})
+KINDS = plugin_kinds.tree_table()
+FRIEND = KINDS.kind(RULE, "friend")
+ELSEWHERE = KINDS.kind(RULE, "elsewhere")
+UNDEFINED = KINDS.kind(RULE, "undefined")
+DECLARED = KINDS.kind(RULE, "declared")
+DEFINED = KINDS.kind(RULE, "defined")
+BODY = KINDS.kind(RULE, "body")
+HEADER = KINDS.kind(RULE, "header")
+HOMED = KINDS.kind(RULE, "homed")
+# The records that the join reads: the kinds of the modes record and join_record of kinds.def.
+RECORDS = frozenset(KINDS.kinds_of(RULE, plugin_kinds.RECORD_MODES))
 # The word after the name of a declared class template (the join).
 TEMPLATE_MARK = " template"
 # The trees of the headers that the rule reads, and the trees of the base source files.

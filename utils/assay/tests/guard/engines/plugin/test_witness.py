@@ -313,6 +313,53 @@ def comparison_cases(expect: testing.Expect) -> None:
         witness.derived_notes([ended, discarded, counted])
         == [("unit.cpp:18", "quarantine: unconsumed planted::keeps: token")],
     )
+    mode_cases(expect)
+
+
+def mode_cases(expect: testing.Expect) -> None:
+    """Do a test of the derived diagnostics of each mode of a kind of kinds.def: each_mode, record and join_record."""
+    moved = sections.Finding("unit.cpp", 20, 5, "view-escape", "moved-use", "'planted::Token' after its move")
+    hidden = sections.Finding("unit.cpp", 22, 6, "view-escape", "hidden-move", "planted::take: token")
+    self_move = sections.Finding("unit.cpp", 24, 9, "must-consume", "self-move", "planted::loop: token")
+    try:
+        errors = witness.derived_errors([moved, hidden, self_move], False)
+    except KeyError as failure:
+        errors = [("-", f"KeyError {failure}")]
+    expect(
+        "derived_errors() gives the start of the error of each kind of the rule view-escape and of the kind self-move "
+        "in the mode report",
+        errors
+        == [
+            ("unit.cpp:20", "this use reads 'planted::Token' after its move"),
+            (
+                "unit.cpp:22",
+                (
+                    "this body moves or unbinds the whole object of a parameter by a reference that writes it, and a "
+                    "caller in a different unit cannot see the move: planted::take: token"
+                ),
+            ),
+            (
+                "unit.cpp:24",
+                (
+                    "a move assignment moves an object into itself, so the move keeps nothing that the target owes: "
+                    "planted::loop: token"
+                ),
+            ),
+        ],
+    )
+    forged = finding(26, "forged-tag", "foundation::core::OneOf<int, bool>")
+    expect(
+        "derived_notes() gives no note for the kind forged-tag of the rule quarantine, which is an error in each mode",
+        witness.derived_notes([forged, moved, self_move]) == [],
+    )
+    door = sections.Finding("unit.cpp", 28, 1, "must-consume", "door", "planted::end")
+    mint = sections.Finding("a.h", 30, 1, "mint", "mint", "planted::mint_token")
+    homed = sections.Finding("a.h", 32, 1, "definition-home", "homed", "planted::Token home a.h")
+    expect(
+        "derived_errors() gives no error for a record in the mode error",
+        witness.derived_errors([door, mint, homed], True) == [],
+    )
+    expect("derived_notes() gives no note for a record", witness.derived_notes([door, mint, homed]) == [])
     work, plugin, repo = Path("/w/one"), Path("/r/build/p.so"), Path("/r")
     expect(
         "normalized() writes the paths of the work directory, the plugin and the repository as marks",

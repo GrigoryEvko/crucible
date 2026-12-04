@@ -124,6 +124,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from assay.core import configuration as build_config
+from assay.core import kinds as plugin_kinds
 from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -136,12 +137,12 @@ from assay.readers import sections as plugin_sections
 
 # The rule that counts the census (assay.guard.engines.plugin.quarantine).
 RULE = "quarantine"
-# The kinds of a probe that the rule counts in the census, and the rule of the registry that gives each one (the kinds).
+# The kinds of a probe that the rule counts in the census, and the rule that gives each one in
+# utils/tools/quarantine/kinds.def (the kinds).  Each kind has its own text, so the text of a line of a census names
+# its rule.
 PROBE_KINDS = {
-    "detail-use": "owners",
-    "lifetime-start": "owners",
-    "unchecked-use": "owners",
-    "door-use": "owners",
+    kind: plugin_kinds.tree_table().rule_of(kind)
+    for kind in ("detail-use", "lifetime-start", "unchecked-use", "door-use")
 }
 # The census stamp of a planted fixture with no record (the plants).
 MISSING = "missing"

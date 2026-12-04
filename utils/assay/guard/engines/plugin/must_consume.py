@@ -140,6 +140,7 @@ Complexity: linear in the lines of the rule, and linear in the rows of the ledge
 from collections import Counter
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -148,13 +149,15 @@ from assay.core.paths import REPO_ROOT
 from assay.guard.engines.plugin import linear_family, runner
 
 RULE = "must-consume"
+KINDS = plugin_kinds.tree_table()
 # The record of a linear-door row that a unit read (the doors).
-DOOR_RECORD = "door"
-# The kind of a stale linear-door row.  No ledger row admits it, nor a count row with no reason.
+DOOR_RECORD = KINDS.kind(RULE, "door")
+# The kind of a stale linear-door row.  No ledger row admits it, nor a count row with no reason.  It is a kind of this
+# module, and no kind of the plugin.
 STALE_DOOR_KIND = "stale-door"
 # The kind of a move assignment of an object from itself.  No ledger row admits it, and the plugin gives it as an
 # error in each mode.  The guards of the session handles stay as the run-time backstop of an alias through two names.
-SELF_MOVE_KIND = "self-move"
+SELF_MOVE_KIND = KINDS.kind(RULE, "self-move")
 REFUSED_KINDS = linear_family.REFUSED_KINDS | {STALE_DOOR_KIND, SELF_MOVE_KIND}
 # The rule table of a tree, relative to its root.
 TABLE = ruletable.TABLE.relative_to(REPO_ROOT)
@@ -194,17 +197,13 @@ ACTIONS = {
     "capture-unconsumed": "the once door owns the closure, and its call operator leaves a linear capture by value live "
     "on a path, so the end of the closure drops it.  Consume each such capture on each path of the body, or capture "
     "the value by reference and consume it in the caller",
+    "ungated-body": "the door of the base calls a body of its caller, and no gate keeps a linear value out of the "
+    "body, so the body can drop one.  State the gate HoldsNoLinearValue of include/foundation/Linear.h for the type "
+    "of the body in the constraints of the door",
 }
-# The kinds of the sums and of the statics of a linear value.  Each line is a compile error in each mode, and no ledger
-# row admits one.
-SUM_KINDS = (
-    "option-unconsumed",
-    "option-discarded",
-    "option-known-full",
-    "option-known-empty",
-    "option-static",
-    "static-linear",
-)
+# The kinds of the sums and of the statics of a linear value: each kind of the mode each_mode of kinds.def other than
+# the self-move.  Each line is a compile error in each mode, and no ledger row admits one.
+SUM_KINDS = tuple(kind for kind in KINDS.kinds_of(RULE, (plugin_kinds.EACH_MODE,)) if kind != SELF_MOVE_KIND)
 
 
 def stale_doors(root: Path, records: set[str]) -> list[check_report.Finding]:

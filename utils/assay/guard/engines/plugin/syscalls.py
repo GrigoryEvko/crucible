@@ -93,6 +93,7 @@ Complexity: linear in the finding lines of the build, the grant rows and the row
 from collections import Counter
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -104,15 +105,16 @@ from assay.guard.engines.plugin import declarations, runner
 from assay.readers import sections as plugin_sections
 
 RULE = "syscalls"
+KINDS = plugin_kinds.tree_table()
 # The kind of a raw system call, which a row of the ledger admits with its claim.
-CLAIM_KIND = "raw-syscall"
+CLAIM_KIND = KINDS.kind(RULE, "raw-syscall")
 # The kind of a use of an entity of an owner row of the rule, when the use is not in its door.
-DOOR_KIND = "outside-door"
+DOOR_KIND = KINDS.kind(RULE, "outside-door")
 # The kind of a raw call of a system call that a deny row names.
-DENIED_KIND = "denied-syscall"
+DENIED_KIND = KINDS.kind(RULE, "denied-syscall")
 # The record of a unit that compared a grant set with the system calls of its grant file (the grants).
-COMPARED = "compared"
-UNREAD_KIND = "unread-grant"
+COMPARED = KINDS.kind(RULE, "compared")
+UNREAD_KIND = KINDS.kind(RULE, "unread-grant")
 GRANT_MESSAGES = {
     "not-granted": "the code issues a system call that the grant alias does not grant",
     "not-issued": "the grant alias grants a system call that the code does not issue",

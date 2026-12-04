@@ -32,7 +32,6 @@ finding calls must-consume closure-move-out src/calls.cpp:86:29 | planted::two_c
 finding calls must-consume closure-move-out src/calls.cpp:87:30 | planted::two_calls_of_a_moving_closure: give (planted::two_calls_of_a_moving_closure()::<lambda()>)
 finding calls must-consume closure-move-out src/calls.cpp:97:55 | planted::give_borrowed_to_the_once_door: body (planted::borrowed_closure_to_the_once_door_twice()::<lambda()>)
 finding calls must-consume self-move src/calls.cpp:124:46 | planted::move_into_itself: held (planted::Handle)
-error calls src/calls.cpp:124 | a move assignment moves an object into itself, so the move keeps nothing that the target owes: planted::move_into_itself: held
 
 compile fills src/fills.cpp must-consume=on errors=fills
 flag fills -freflection

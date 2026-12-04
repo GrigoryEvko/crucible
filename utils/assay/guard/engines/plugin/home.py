@@ -114,7 +114,11 @@ RULE = "home"
 
 
 class Kind(enum.StrEnum):
-    """The kinds of the finding lines of the rule (the rule)."""
+    """The kinds of the finding lines of the rule (the rule).
+
+    The test tests.guard.engines.plugin.test_kind_tables holds the values equal to the kinds of the rule home in
+    utils/tools/quarantine/kinds.def.
+    """
 
     OUTSIDE_HOME = "outside-home"
     FEDERATION_OUTSIDE_HOME = "federation-outside-home"

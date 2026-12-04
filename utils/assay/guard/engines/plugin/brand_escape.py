@@ -62,6 +62,7 @@ Usage
 Complexity: linear in the lines of the rule.
 """
 
+from assay.core import kinds as plugin_kinds
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.guard.engines.plugin import linear_family, runner
@@ -83,8 +84,9 @@ ACTIONS = {
         "escaped-alias",
     )
 }
-# The kinds of the scope brands and the arena brands.  Each line is a compile error, and no ledger row admits one.
-SCOPE_KINDS = ("scope-static", "scope-return", "arena-member", "epoch-member", "epoch-static")
+# The kinds of the scope brands and the arena brands: the kinds of the mode each_mode of kinds.def.  Each line is a
+# compile error, and no ledger row admits one.
+SCOPE_KINDS = plugin_kinds.tree_table().kinds_of(RULE, (plugin_kinds.EACH_MODE,))
 ACTIONS["scope-static"] = (
     "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call "
     "of its mint.  Keep the value in an object of automatic storage duration in the body of the scope"

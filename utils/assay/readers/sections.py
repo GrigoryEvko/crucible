@@ -87,6 +87,7 @@ import os
 import re
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.readers import elf
@@ -109,13 +110,15 @@ STAMP_FILE = "stamp"
 # The suffix of a report file of the plugin argument out=.
 REPORT_SUFFIX = ".quarantine"
 # The tag of the records of the library code, and the kinds of its records that name a symbol first (the symbols of
-# the library code).
-LIBRARY_RECORDS = "library-records"
-SYMBOL_RECORDS = frozenset({"call", "reference", "symbol"})
+# the library code).  The rule rows and the kind rows of utils/tools/quarantine/kinds.def hold each text.
+LIBRARY_RECORDS = plugin_kinds.tree_table().rule("library-records").text
+SYMBOL_RECORDS = frozenset(
+    plugin_kinds.tree_table().kind(LIBRARY_RECORDS, kind) for kind in ("call", "reference", "symbol")
+)
 # The two kinds of the rule quarantine with an include grammar, and the texts that divide their parts (the entities of
 # the records).
-LAYER_HEADER = "layer-header"
-UPWARD_INCLUDE = "upward-include"
+LAYER_HEADER = plugin_kinds.tree_table().kind("quarantine", "layer-header")
+UPWARD_INCLUDE = plugin_kinds.tree_table().kind("quarantine", "upward-include")
 HEADER_END = "> in "
 TARGET_LAYER_START = " ("
 TARGET_LAYER_END = ") from the layer "

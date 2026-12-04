@@ -109,6 +109,7 @@ Usage
 Complexity: linear in the finding lines of the build, times the items of the scope, and linear in the rows.
 """
 
+from assay.core import kinds as plugin_kinds
 from assay.core import ledger as rule_ledger
 from assay.core import report as check_report
 from assay.core import ruletable
@@ -116,8 +117,9 @@ from assay.guard.engines.plugin import declarations, names, runner
 from assay.readers import sections as plugin_sections
 
 RULE = "owners"
+KINDS = plugin_kinds.tree_table()
 # The kinds of the uses of the two doors, which count only in the trees of production code (the scope).
-PRODUCTION_KINDS = frozenset({"door-use", "testing-use"})
+PRODUCTION_KINDS = frozenset({KINDS.kind(RULE, "door-use"), KINDS.kind(RULE, "testing-use")})
 PRODUCTION_TREES = (
     "include/foundation/",
     "include/fixy/",
@@ -127,9 +129,9 @@ PRODUCTION_TREES = (
     "utils/tools/",
     "examples/",
 )
-DETAIL_KIND = "detail-use"
+DETAIL_KIND = KINDS.kind(RULE, "detail-use")
 # The kinds that no ledger row admits (assay.guard.engines.meta.runner, the refused kinds).
-REFUSED_KINDS = frozenset({"lifetime-start", "open-static-member", "walked-return"})
+REFUSED_KINDS = frozenset(KINDS.kind(RULE, kind) for kind in ("lifetime-start", "open-static-member", "walked-return"))
 # The files of TEST_TREE can take a row of the kind detail-use, and the files of FUZZ_TREE, in TEST_TREE, cannot.
 TEST_TREE = "test/"
 FUZZ_TREE = "test/fuzz/"

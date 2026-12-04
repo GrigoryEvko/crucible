@@ -68,6 +68,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -76,8 +77,8 @@ from assay.guard.engines.plugin import counted, runner
 from assay.loop.derive import header_costs
 
 RULE = "heavy-include"
-HEAVY = "heavy-include"
-UNMEASURED = "unmeasured-header"
+HEAVY = plugin_kinds.tree_table().kind(RULE, "heavy-include")
+UNMEASURED = plugin_kinds.tree_table().kind(RULE, "unmeasured-header")
 # The kinds of a count that --admit can write above its row, with its reason.
 ADMITTED_KINDS = frozenset((HEAVY,))
 REFUSAL = (

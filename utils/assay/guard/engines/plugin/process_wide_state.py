@@ -56,6 +56,7 @@ Usage
 Complexity: linear in the lines of the rule.
 """
 
+from assay.core import kinds as plugin_kinds
 from assay.core import report as check_report
 from assay.guard.engines.plugin import declarations, runner
 
@@ -82,8 +83,8 @@ ACTIONS = {
 # The kinds of an object with static storage duration that holds a thread_bound class, and of an object with static
 # or thread storage duration that reaches a loan key, a keyed owner or an owner of the base, are compile errors in
 # each build and each mode (the thread-bound statics, the loan-key statics and the owner statics of
-# utils/tools/quarantine/declaration.cpp), and no ledger row admits them.
-REFUSED_KINDS = frozenset({"thread-bound-static", "loan-key-static"})
+# utils/tools/quarantine/declaration.cpp), and no ledger row admits them: the kinds of the mode each_mode of kinds.def.
+REFUSED_KINDS = frozenset(plugin_kinds.tree_table().kinds_of(RULE, (plugin_kinds.EACH_MODE,)))
 
 
 def findings(context: runner.PluginContext) -> list[check_report.Finding]:
