@@ -1,0 +1,28 @@
+// Each return names a local through a text of its bytes: mint_foreign_text of
+// the bytes of a local, and a char pointer of a local that a cast through void
+// makes, which a door gives back as a text.
+#include <foundation/core/Algorithms.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Header {
+    int first{};
+    int second{};
+};
+
+fc::ForeignText text_of_a_local() noexcept {
+    Header const local{1, 2};
+    return fc::mint_foreign_text(fc::bytes(local));
+}
+
+fc::TextView text_at(char const* first, unsigned long count) noexcept;
+
+fc::TextView text_through_void() noexcept {
+    Header const local{1, 2};
+    return text_at(static_cast<char const*>(static_cast<void const*>(&local)), sizeof(Header));
+}
+
+}  // namespace planted

@@ -20,7 +20,12 @@
 # names the target of the Ref, and not the local list: a list holds the Ref,
 # and not its target.  An assignment to a member of a local copies the borrows
 # of its source, so a temporary and a local of a class with no borrow are no
-# origin of the returned local.
+# origin of the returned local.  In the unit texts a text argument of a local
+# (23) and a format argument (29) beside a View of a list of the caller name no
+# local, and a text that a door gives of a char pointer of a static text names no
+# local (36): a text names characters, and only a byte borrow that a call carries
+# on names the bytes of each object.  The parameter of the door and the static
+# text are quarantine lines.
 
 compile borrows src/borrows.cpp
 flag borrows -freflection
@@ -40,3 +45,8 @@ exit holders pass
 finding holders quarantine raw-pointer-object src/holders.cpp:20:22 | first_byte
 finding holders quarantine raw-pointer-object src/holders.cpp:22:22 | first_byte_of_caller
 finding holders lifetime-twin missing-twin src/holders.cpp:31:77 | planted::views_of(const foundation::core::FixedList<int, 4>&) parameter 1
+compile texts src/texts.cpp
+flag texts -freflection
+exit texts pass
+finding texts quarantine raw-pointer-object src/texts.cpp:19:34 | first
+finding texts quarantine c-array-object src/texts.cpp:35:27 | kWord

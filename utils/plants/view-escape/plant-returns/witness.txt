@@ -40,6 +40,12 @@
 # body gives the kind missing-mark of the rule lifetime-twin (110).  A Ref
 # member of a local holder that operator= takes from a Ref of a local names
 # that local (129): an assignment copies the borrows that its source holds.
+# The unit texts gives back a local through a text of its bytes: the text that
+# mint_foreign_text gives of the bytes of a local (18), and a text that a door
+# gives of a char pointer that a cast through void makes from a local (25).  A
+# character target names the bytes of each object at a byte borrow that a call
+# carries on and at a cast to a char pointer.  The parameter of the door is a
+# quarantine line.
 
 compile returns src/returns.cpp
 flag returns -freflection
@@ -159,3 +165,11 @@ error holders src/holders.cpp:76 | this function gives back a borrow of the loca
 error holders src/holders.cpp:85 | this function gives back a borrow of the local list, and that object ends with the frame of the function
 error holders src/holders.cpp:102 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error holders src/holders.cpp:129 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+compile texts src/texts.cpp
+flag texts -freflection
+exit texts fail
+finding texts view-escape escaped-borrow src/texts.cpp:18:50 | borrow of the local local
+finding texts view-escape escaped-borrow src/texts.cpp:25:94 | borrow of the local local
+finding texts quarantine raw-pointer-object src/texts.cpp:21:34 | first
+error texts src/texts.cpp:18 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error texts src/texts.cpp:25 | this function gives back a borrow of the local local, and that object ends with the frame of the function

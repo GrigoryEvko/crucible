@@ -1,0 +1,39 @@
+// No return names a local through a text.  A text argument and a format
+// argument beside a View of a list of the caller name no local, and a char
+// pointer of a static text names no local.
+#include <foundation/Platform.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<unsigned long, 4>;
+using Run = fc::View<unsigned long const>;
+
+Run find(fc::TextView key, Items const& items CRUCIBLE_LIFETIMEBOUND) noexcept;
+Run find(fc::TextView key, Items const&& items) = delete("a View of temporary items dangles");
+Run note(fc::Fmt<> text, Items const& items CRUCIBLE_LIFETIMEBOUND) noexcept;
+Run note(fc::Fmt<> text, Items const&& items) = delete("a View of temporary items dangles");
+fc::TextView text_at(char const* first, unsigned long count) noexcept;
+
+Run find_by_a_local_key(Items const& items CRUCIBLE_LIFETIMEBOUND) noexcept {
+    fc::FixedText<8> const key{};
+    return find(key.view(), items);
+}
+
+Run find_by_a_local_key(Items const&& items) = delete("a View of temporary items dangles");
+
+Run note_beside_a_list(Items const& items CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return note("a note of the list", items);
+}
+
+Run note_beside_a_list(Items const&& items) = delete("a View of temporary items dangles");
+
+fc::TextView text_of_a_static_text() noexcept {
+    static constexpr char kWord[] = "word";
+    return text_at(kWord, 4);
+}
+
+}  // namespace planted

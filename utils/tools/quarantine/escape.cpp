@@ -53,14 +53,16 @@
 //   that holds a borrow, such as a class with a pointer member, is also an
 //   object that a result names when a target of the result is its own class,
 //   as a Ref of it is, or a part that it holds in its bytes or its storage, as
-//   a View of its elements is.  A borrow of raw bytes names the bytes of each
-//   object only at a parameter that takes an object of each class, as
-//   bytes(T const&) does, and through a byte borrow that a call carries on
-//   (the byte reading of could_name).  At each other call it names an object
-//   that holds bytes.  An owner of the namespace std with an end owns the
-//   storage of its pointers, as route.cpp reads it, so it holds a borrow only
-//   through its type arguments.  A member of an object has the origins of the
-//   object.  A conversion, a conditional, a comma and a temporary pass their
+//   a View of its elements is.  A borrow of a type of one byte, raw bytes or
+//   characters, names the bytes of each object only at a parameter that takes
+//   an object of each class, as bytes(T const&) does, through a byte borrow
+//   that a call carries on, and at a char or byte pointer that a cast makes
+//   from an object of another type (the byte reading of could_name).  At each
+//   other call it names an object that holds such bytes.  An owner of the
+//   namespace std with an end owns the storage of its pointers, as route.cpp
+//   reads it, so it holds a borrow only through its type arguments.  A member
+//   of an object has the origins of the object.  A conversion, a conditional,
+//   a comma and a temporary pass their
 //   origins on, and a pair of no value passes the origins of its two operands
 //   on, as the return of a named object with an end sets a sentinel after the
 //   value.
@@ -498,16 +500,25 @@ bool is_bit_copy(tree function) {
 using ReadClasses = std::unordered_set<tree>;
 
 // A type that a borrow can name (add_borrow_targets).  The type null stands
-// for each type.  A target of raw bytes that names the bytes of each object
+// for each type.  A target of one byte that can name the bytes of each object
 // has is_each_object (the rule of could_name).
 struct BorrowTarget {
     tree type = NULL_TREE;
     bool is_each_object = false;
 };
 
-// How a raw pointer or a raw reference to raw bytes reads its target: as the
-// bytes of each object, or as the storage of the owner whose class holds the
-// pointer (states_its_storage).
+// True for a type of one byte: std::uint8_t, std::byte and a character type.
+// A pointer to such a type can name the bytes of each object, as
+// mint_foreign_text of the bytes of a View gives a text of each object (the
+// byte reading).
+bool is_one_byte_type(tree type) {
+    return type != NULL_TREE
+        && (is_raw_byte(type) || (TREE_CODE(type) == INTEGER_TYPE && TYPE_PRECISION(type) == BITS_PER_UNIT));
+}
+
+// How a raw pointer or a raw reference to a type of one byte reads its target:
+// as the bytes of each object, or as the storage of the owner whose class
+// holds the pointer (states_its_storage).
 enum class ByteTarget : std::uint8_t {
     each_object,
     own_storage,
@@ -546,7 +557,7 @@ bool states_its_storage(tree type) {
 // member of an array type.  A class with an
 // open answer can name each type in a wide reading, which the target null
 // stands for.  A walk at the bound of its stack fails closed with the same
-// target.  A raw-byte target names the bytes of each object, but a raw
+// target.  A target of one byte names the bytes of each object, but a raw
 // pointer member of a class that states its storage (states_its_storage)
 // names that storage, as the state of an owner names its block.  Complexity:
 // linear in the classes and the parts that the type reaches.
@@ -561,7 +572,7 @@ void add_borrow_targets(tree type, std::vector<BorrowTarget>& out, ReadClasses& 
     }
     if (TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == POINTER_TYPE) {
         tree const target = TYPE_MAIN_VARIANT(TREE_TYPE(type));
-        out.push_back(BorrowTarget{target, is_raw_byte(target) && bytes == ByteTarget::each_object});
+        out.push_back(BorrowTarget{target, is_one_byte_type(target) && bytes == ByteTarget::each_object});
         return;
     }
     // A member of an array type holds each borrow of its element type.
@@ -594,7 +605,7 @@ void add_borrow_targets(tree type, std::vector<BorrowTarget>& out, ReadClasses& 
         tree const target = borrow_target(type);
         if (target != NULL_TREE) {
             tree const bare = TYPE_MAIN_VARIANT(target);
-            out.push_back(BorrowTarget{bare, is_raw_byte(bare) && bytes == ByteTarget::each_object});
+            out.push_back(BorrowTarget{bare, is_one_byte_type(bare) && bytes == ByteTarget::each_object});
         }
         return;
     }
@@ -896,14 +907,16 @@ bool names_each_object(const BorrowTarget& target, tree object, ByteReading read
     return !is_empty && !is_borrow && !is_closure;
 }
 
-// True when a borrow of the type TYPE has a target of the bytes of each object,
-// as a View of std::byte, or a class with such a View or a raw pointer to bytes
-// (the byte reading).  Complexity: one walk of the targets of the type.
+// True when a borrow of the type TYPE has a target of the raw bytes of each
+// object, as a View of std::byte, or a class with such a View or a raw pointer
+// to bytes (the byte reading).  A text is no such borrow: a call that carries a
+// text on gives a text of its characters.  Complexity: one walk of the targets
+// of the type.
 bool is_byte_borrow(tree type) {
     std::vector<BorrowTarget> scratch;
     const std::vector<BorrowTarget>& targets = targets_of(type, scratch);
     return std::any_of(targets.begin(), targets.end(),
-                       [](const BorrowTarget& target) { return target.is_each_object; });
+                       [](const BorrowTarget& target) { return target.is_each_object && is_raw_byte(target.type); });
 }
 
 // True when the parameter at INDEX of the instance FUNCTION is a reference to a
@@ -940,7 +953,7 @@ bool takes_object_of_each_class(tree function, int index) {
 // or a part that it holds in its own bytes or in its storage (holds_own_part),
 // as a View of the elements of an owner names the owner.  A target that a
 // reading cannot name stands for each type, and under the byte reading
-// each_object a raw-byte target names each object (names_each_object).
+// each_object a target of one byte names each object (names_each_object).
 bool could_name_own_part(tree result, tree object, ByteReading reading) {
     std::vector<BorrowTarget> scratch;
     const std::vector<BorrowTarget>& targets = targets_of(result, scratch);
@@ -971,12 +984,16 @@ enum class Lend : std::uint8_t {
 // OBJECT: an object of a target of the result for Lend::exact, or an object
 // that holds a target for Lend::part.  A door that gives a View of ints
 // borrows an owner of ints, and not a key, a flag or an Option of an index.
-// The target null stands for each type.  A target of std::uint8_t or of
-// std::byte (is_raw_byte of route.cpp) names the bytes of an object.  Under
-// the byte reading each_object, at a parameter that takes an object of each
-// class (takes_object_of_each_class), it names the bytes of each object, as
-// bytes(local) does.  But it names no object of an empty class: no member of
-// such an object holds a byte that a View can read, as a tag such as
+// The target null stands for each type.  A target of one byte
+// (is_one_byte_type) names the bytes of an object.  Under the byte reading
+// each_object it names the bytes of each object: at a parameter that takes an
+// object of each class (takes_object_of_each_class), as bytes(local) does, at
+// a byte borrow that a call carries on, as mint_foreign_text(bytes(local))
+// does, and at a char or byte pointer that a cast makes from the address of an
+// object of another type.  At each other place a character target names
+// characters, so a text or a format names no int.  But it names no object of
+// an empty class: no member of such an object holds a byte that a View can
+// read, as a tag such as
 // BaseLayerRead{} holds none.  It names no object of a borrow class either,
 // such as a View or a Ref: a door of such an object, as a window of a
 // temporary byte View, gives a borrow of its target, which the borrows that it
@@ -1011,7 +1028,9 @@ bool could_name(tree result, tree object, Lend lend, OutsideRuns runs, ByteReadi
 // HELD holds: the result names a part of a target of HELD, as a window of a
 // View names a part of its run, or erase_brand gives the target of its Ref.
 // A target of the bytes of each object meets each target of the other side,
-// because a View of bytes can view the run that the other borrow names.
+// because a View of bytes can view the run that the other borrow names.  A text
+// that HELD holds meets only a target of one byte of the result: a call that
+// carries a text on gives a text of its characters (is_byte_borrow).
 bool could_forward(tree result, tree held, OutsideRuns runs) {
     std::vector<BorrowTarget> result_scratch;
     std::vector<BorrowTarget> held_scratch;
@@ -1019,7 +1038,8 @@ bool could_forward(tree result, tree held, OutsideRuns runs) {
     const std::vector<BorrowTarget>& helds = targets_of(held, held_scratch);
     for (const BorrowTarget& result_target : results) {
         for (const BorrowTarget& held_target : helds) {
-            if (names_each_object(held_target, result_target.type, ByteReading::each_object)
+            bool const is_held_text = held_target.type != NULL_TREE && !is_raw_byte(held_target.type);
+            if ((!is_held_text && names_each_object(held_target, result_target.type, ByteReading::each_object))
                 || names_each_object(result_target, held_target.type, ByteReading::each_object)
                 || holds_part(held_target.type, result_target.type, runs)) {
                 return true;
@@ -1706,6 +1726,15 @@ public:
         if (object_type != NULL_TREE && CLASS_TYPE_P(object_type) && is_empty_class(object_type)
             && !could_name(result, object_type, Lend::exact, runs_)) {
             return false;
+        }
+        // A cast that makes a pointer to a type of one byte from the address of
+        // an object of another type gives the bytes of that object, as a cast
+        // through void to a char pointer does (the byte reading).
+        tree const given = argument != NULL_TREE ? TREE_TYPE(argument) : NULL_TREE;
+        tree const given_target =
+            given != NULL_TREE && POINTER_TYPE_P(given) ? TYPE_MAIN_VARIANT(TREE_TYPE(given)) : NULL_TREE;
+        if (is_one_byte_type(given_target) && given_target != element_class(object_type)) {
+            reading = ByteReading::each_object;
         }
         bool const is_address = TREE_CODE(stripped) == ADDR_EXPR;
         bool const is_pointer_value = !is_address && TREE_CODE(TREE_TYPE(stripped)) == POINTER_TYPE;
