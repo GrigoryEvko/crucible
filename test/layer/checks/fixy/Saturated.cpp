@@ -2,7 +2,10 @@
 
 #include <fixy/Saturated.h>
 
+#include <foundation/core/Domain.h>
 #include <foundation/core/Number.h>
+
+#include <cstdint>
 
 namespace fixy {
 
@@ -154,5 +157,48 @@ static_assert(std::is_arithmetic_v<float>);
 static_assert(sizeof(Saturated<float>) == 8);
 
 }  // namespace detail::saturated_self_test
+
+// The proof over each byte of each sign (foundation/core/Domain.h): the three
+// checked forms against each edge operand, in the two orders, give the exact
+// result clamped to the range of T, and the flag exactly when the exact
+// result does not fit.  test/fixy/test_saturated.cpp reads each pair of
+// bytes at run time with the twin of this oracle.
+namespace detail::saturated_domain_checks {
+
+template <class T>
+[[nodiscard]] consteval bool clamps_to(Saturated<T> const& result, std::int64_t exact) noexcept {
+    bool const fits =
+        exact >= std::int64_t{::foundation::core::min_of<T>} && exact <= std::int64_t{::foundation::core::max_of<T>};
+    std::int64_t const clamped = exact < std::int64_t{::foundation::core::min_of<T>}
+                                   ? std::int64_t{::foundation::core::min_of<T>}
+                                   : (fits ? exact : std::int64_t{::foundation::core::max_of<T>});
+    return std::int64_t{result.value()} == clamped && result.was_clamped() == !fits;
+}
+
+template <class T>
+[[nodiscard]] consteval bool saturates(T left, T right) noexcept {
+    return clamps_to(add_sat_checked(left, right), std::int64_t{left} + right)
+        && clamps_to(sub_sat_checked(left, right), std::int64_t{left} - right)
+        && clamps_to(mul_sat_checked(left, right), std::int64_t{left} * right);
+}
+
+template <class T>
+[[nodiscard]] consteval bool saturates_both_ways(T value, T edge) noexcept {
+    return saturates(value, edge) && saturates(edge, value);
+}
+
+template <class T>
+inline constexpr auto saturates_with_edges = [](T value) noexcept {
+    return saturates_both_ways(value, T{0}) && saturates_both_ways(value, T{1})
+        && saturates_both_ways(value, ::foundation::core::max_of<T>)
+        && saturates_both_ways(value, ::foundation::core::min_of<T>) && saturates_both_ways(value, static_cast<T>(-1));
+};
+constexpr auto each_unsigned_byte =
+    ::foundation::core::for_each_value<std::uint8_t, saturates_with_edges<std::uint8_t>>();
+static_assert(each_unsigned_byte.holds(), each_unsigned_byte.report());
+constexpr auto each_signed_byte = ::foundation::core::for_each_value<std::int8_t, saturates_with_edges<std::int8_t>>();
+static_assert(each_signed_byte.holds(), each_signed_byte.report());
+
+}  // namespace detail::saturated_domain_checks
 
 }  // namespace fixy

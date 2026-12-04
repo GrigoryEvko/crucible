@@ -182,11 +182,42 @@ int check_carrier_shape() {
     return 0;
 }
 
+// The result of a checked form gives the exact result clamped to the range
+// of T, and the flag exactly when the exact result does not fit.
+template <class T>
+bool clamps_to(Saturated<T> const& result, std::int64_t exact) {
+    std::int64_t const lowest = ::foundation::core::min_of<T>;
+    std::int64_t const highest = ::foundation::core::max_of<T>;
+    bool const fits = exact >= lowest && exact <= highest;
+    std::int64_t const clamped = exact < lowest ? lowest : (fits ? exact : highest);
+    return std::int64_t{result.value()} == clamped && result.was_clamped() == !fits;
+}
+
+// Each pair of bytes of each sign through the three checked forms.  The twin
+// of the proof of the check file of Saturated.h
+// (test/layer/checks/fixy/Saturated.cpp), which reads each byte against its
+// edges at compile time.
+template <class T>
+int check_each_byte_pair() {
+    for (std::int64_t left = ::foundation::core::min_of<T>; left <= ::foundation::core::max_of<T>; ++left) {
+        for (std::int64_t right = ::foundation::core::min_of<T>; right <= ::foundation::core::max_of<T>; ++right) {
+            auto const first = static_cast<T>(left);
+            auto const second = static_cast<T>(right);
+            if (!clamps_to(add_sat_checked(first, second), left + right)) return 40;
+            if (!clamps_to(sub_sat_checked(first, second), left - right)) return 41;
+            if (!clamps_to(mul_sat_checked(first, second), left * right)) return 42;
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
     if (int rc = check_carrier_shape(); rc != 0) return rc;
     if (int rc = check_runtime_matches_consteval(); rc != 0) return rc;
+    if (int rc = check_each_byte_pair<std::uint8_t>(); rc != 0) return rc;
+    if (int rc = check_each_byte_pair<std::int8_t>(); rc != 0) return rc;
 
     return 0;
 }

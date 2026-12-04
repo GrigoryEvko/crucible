@@ -186,9 +186,44 @@ int check_runtime_flag_algebra() {
 
 }  // namespace
 
+namespace {
+
+// Each raw word of 16 bits: popcount against a loop over the bits, and test,
+// set, unset and toggle of each flag against the and, the or and the xor of
+// the raw word.  The twin of the proof of the check file of fixy/Bits.h
+// (test/layer/checks/fixy/Bits.cpp), which reads each raw byte at compile
+// time.
+bool steps_flag(std::uint32_t word, Colour flag) {
+    auto const mask = static_cast<std::uint32_t>(flag);
+    ColourBits const bits = ColourBits::from_raw(static_cast<std::uint16_t>(word));
+    ColourBits with_flag = bits;
+    with_flag.set(flag);
+    ColourBits without_flag = bits;
+    without_flag.unset(flag);
+    ColourBits toggled = bits;
+    toggled.toggle(flag);
+    return bits.test(flag) == ((word & mask) != 0) && with_flag.raw() == (word | mask)
+        && without_flag.raw() == (word & ~mask) && toggled.raw() == (word ^ mask);
+}
+
+int check_each_raw_word() {
+    for (std::uint32_t word = 0; word < 0x10000u; ++word) {
+        int ones = 0;
+        for (unsigned bit = 0; bit < 16; ++bit)
+            ones += ((word >> bit) & 1u) != 0 ? 1 : 0;
+        ColourBits const bits = ColourBits::from_raw(static_cast<std::uint16_t>(word));
+        if (bits.popcount() != ones || bits.raw() != word || bits.none() != (word == 0)) return 70;
+        if (!steps_flag(word, Colour::Red) || !steps_flag(word, Colour::Blue)) return 71;
+    }
+    return 0;
+}
+
+}  // namespace
+
 int main() {
     if (int rc = check_runtime_flag_algebra(); rc != 0) return rc;
     if (int rc = check_runtime_word(); rc != 0) return rc;
+    if (int rc = check_each_raw_word(); rc != 0) return rc;
 
     return 0;
 }

@@ -2,6 +2,10 @@
 
 #include <fixy/Bits.h>
 
+#include <foundation/core/Domain.h>
+
+#include <cstdint>
+
 namespace fixy {
 
 namespace detail::bits_layout {
@@ -178,5 +182,39 @@ static_assert(std::is_trivially_copyable_v<B>);
 static_assert(B::wrapper_kind() == "structural::Bits");
 
 }  // namespace detail::bits_self_test
+
+// The proof over each raw byte (foundation/core/Domain.h): popcount against a
+// loop over the bits, and test, set, unset and toggle of each flag against
+// the and, the or and the xor of the raw word.  test/fixy/test_bits.cpp reads
+// each raw word of 16 bits at run time with the twin of this oracle.
+namespace detail::bits_domain_checks {
+
+using detail::bits_layout::TestU8;
+
+[[nodiscard]] consteval bool steps_flag(std::uint8_t raw, TestU8 flag) noexcept {
+    unsigned const mask = static_cast<std::uint8_t>(flag);
+    Bits<TestU8> with_flag = Bits<TestU8>::from_raw(raw);
+    with_flag.set(flag);
+    Bits<TestU8> without_flag = Bits<TestU8>::from_raw(raw);
+    without_flag.unset(flag);
+    Bits<TestU8> toggled = Bits<TestU8>::from_raw(raw);
+    toggled.toggle(flag);
+    return Bits<TestU8>::from_raw(raw).test(flag) == ((raw & mask) != 0) && with_flag.raw() == (raw | mask)
+        && without_flag.raw() == (raw & ~mask) && toggled.raw() == (raw ^ mask);
+}
+
+inline constexpr auto holds_at_each_raw_byte = [](std::uint8_t raw) noexcept {
+    int ones = 0;
+    for (unsigned bit = 0; bit < 8; ++bit)
+        ones += ((unsigned{raw} >> bit) & 1U) != 0 ? 1 : 0;
+    Bits<TestU8> const bits = Bits<TestU8>::from_raw(raw);
+    return bits.popcount() == ones && bits.raw() == raw && (~bits).raw() == static_cast<std::uint8_t>(~raw)
+        && bits.none() == (raw == 0) && steps_flag(raw, TestU8::A) && steps_flag(raw, TestU8::B)
+        && steps_flag(raw, TestU8::C) && steps_flag(raw, TestU8::D);
+};
+constexpr auto each_raw_byte = ::foundation::core::for_each_value<std::uint8_t, holds_at_each_raw_byte>();
+static_assert(each_raw_byte.holds(), each_raw_byte.report());
+
+}  // namespace detail::bits_domain_checks
 
 }  // namespace fixy
