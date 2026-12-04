@@ -9,7 +9,10 @@
 # Shelf through append_with of a SegmentList.  A parameter holder takes no step
 # through a closure that the body builds, because such a closure names each
 # object that it captures, so the caller whose object outlives the source gets no
-# loan of it.
+# loan of it.  A known limit of the kind moved-use: a use of the whole object
+# after a callee moves one member of it is no use, because each member stays a
+# valid object, so the read of the moved-from member through the whole pair in
+# read_pair() gives no line.
 
 compile limits src/limits.cpp
 flag limits -freflection

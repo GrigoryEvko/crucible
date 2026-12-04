@@ -1,0 +1,132 @@
+// A callee that takes a holder by a reference and moves or closes one member of
+// it leaves that member moved from.  A use of the member after the call, on a
+// route that the rule use-after-move does not see, is a finding of the kind
+// moved-use: the member itself, through a second callee, on one path of the
+// callee, a member of a member, a holder that is a member of a local, a reference
+// local of the member, the arrow of a Ref of the holder, a Ref of the member, and
+// an end that a consuming member closes.  The effect of a body names the classes
+// that it ends and not the parts, so a Ref of the other member after the call
+// gives a line of the kind stale-borrow: a known false line that fails closed.
+#include <foundation/Linear.h>
+#include <foundation/PlantedBinding.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+struct Pair {
+    Items first;
+    Items second;
+};
+
+struct Outer {
+    Pair inner;
+    Items tail;
+};
+
+struct Chan {
+    int count = 0;
+};
+
+class End {
+public:
+    explicit End(Chan& chan) noexcept : binding_{chan} {}
+
+    void close() && noexcept { binding_.unbind(); }
+    int count() const noexcept { return binding_->count; }
+
+private:
+    fc::PlantedBinding<Chan> binding_;
+};
+
+struct Ends {
+    End end;
+    Items items;
+};
+
+static void take_first(Pair& pair) noexcept { [[maybe_unused]] Items const kept{std::move(pair.first)}; }
+
+static void take_first_of_both(Pair& pair) noexcept { take_first(pair); }
+
+static void take_on_one_path(Pair& pair, int flag) noexcept {
+    if (flag > 0) {
+        [[maybe_unused]] Items const kept{std::move(pair.first)};
+    }
+}
+
+static void take_inner_first(Outer& outer) noexcept { [[maybe_unused]] Items const kept{std::move(outer.inner.first)}; }
+
+static void close_end(Ends& ends) noexcept { std::move(ends.end).close(); }
+
+unsigned long member() noexcept {
+    Pair pair{};
+    take_first(pair);
+    return pair.first.size();
+}
+
+unsigned long through_a_second_callee() noexcept {
+    Pair pair{};
+    take_first_of_both(pair);
+    return pair.first.size();
+}
+
+unsigned long on_one_path(int flag) noexcept {
+    Pair pair{};
+    take_on_one_path(pair, flag);
+    return pair.first.size();
+}
+
+unsigned long member_of_a_member() noexcept {
+    Outer outer{};
+    take_inner_first(outer);
+    return outer.inner.first.size();
+}
+
+unsigned long holder_in_a_local() noexcept {
+    Outer outer{};
+    take_first(outer.inner);
+    return outer.inner.first.size();
+}
+
+unsigned long reference_local() noexcept {
+    Pair pair{};
+    Items const& first = pair.first;
+    take_first(pair);
+    return first.size();
+}
+
+unsigned long arrow_of_a_ref() noexcept {
+    Pair pair{};
+    auto const alias = fc::to(pair);
+    take_first(pair);
+    return alias->first.size();
+}
+
+unsigned long ref_of_the_member() noexcept {
+    Pair pair{};
+    auto const first = fc::to(pair.first);
+    take_first(pair);
+    return first->size();
+}
+
+int closed_end() noexcept {
+    Chan chan{};
+    Ends ends{End{chan}, Items{}};
+    close_end(ends);
+    return ends.end.count();
+}
+
+unsigned long ref_of_the_other_member() noexcept {
+    Pair pair{};
+    auto const second = fc::to(pair.second);
+    take_first(pair);
+    return second->size();
+}
+
+}  // namespace planted

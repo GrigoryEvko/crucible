@@ -245,6 +245,19 @@
 # the result of a closure that captures the source by a reference (144) or holds
 # a copy of its View (156), also when a member function gives the closure on to a
 # list that it holds (179).  The pointer member is a quarantine line.
+#
+# In the unit member_moves a callee that takes a holder by a reference and moves
+# or closes one member of it leaves that member moved from, and a use of the
+# member after the call is the kind moved-use: the member (70), through a second
+# callee (76), on one path of the callee (82), a member of a member (88), a holder
+# that is a member of a local (94), a reference local of the member (101), the
+# arrow of a Ref of the holder (108), a Ref of the member (115), which the kind
+# stale-borrow refuses too, and an end that a consuming member closes (122).  The
+# effect of a body names the classes that it ends and not the parts, so a Ref of
+# the other member after the call is the kind stale-borrow too (129): a known
+# false line that fails closed.  The binding class is the planted header
+# include/foundation/PlantedBinding.h, and the kind reads its annotation with
+# must-consume=on.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -860,3 +873,29 @@ finding lazy view-escape stale-borrow src/lazy.cpp:37:12 | borrow of blocks in v
 finding lazy view-escape stale-borrow src/lazy.cpp:43:12 | borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
 error lazy src/lazy.cpp:37 | this use reads a borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
 error lazy src/lazy.cpp:43 | this use reads a borrow of blocks in view after a call of planted::change with blocks, which reaches a function with no body in this unit
+
+compile member_moves src/member_moves.cpp must-consume=on
+flag member_moves -freflection
+exit member_moves fail
+finding member_moves view-escape moved-use src/member_moves.cpp:70:17 | pair.first after a call of planted::take_first with pair, which can move it
+finding member_moves view-escape moved-use src/member_moves.cpp:76:17 | pair.first after a call of planted::take_first_of_both with pair, which can move it
+finding member_moves view-escape moved-use src/member_moves.cpp:82:17 | pair.first after a call of planted::take_on_one_path with pair, which can move it
+finding member_moves view-escape moved-use src/member_moves.cpp:88:24 | outer.inner.first after a call of planted::take_inner_first with outer, which can move it
+finding member_moves view-escape moved-use src/member_moves.cpp:94:24 | outer.inner.first after a call of planted::take_first with outer.inner, which can move it
+finding member_moves view-escape moved-use src/member_moves.cpp:101:22 | first after a call of planted::take_first with pair, which can move it
+finding member_moves view-escape moved-use src/member_moves.cpp:108:19 | alias->first after a call of planted::take_first with pair, which can move it
+finding member_moves view-escape moved-use src/member_moves.cpp:115:12 | first after a call of planted::take_first with pair, which can move it
+finding member_moves view-escape stale-borrow src/member_moves.cpp:115:12 | borrow of pair.first in first after a call of planted::take_first with pair
+finding member_moves view-escape moved-use src/member_moves.cpp:122:17 | ends.end after a call of planted::close_end with ends, which can move it
+finding member_moves view-escape stale-borrow src/member_moves.cpp:129:12 | borrow of pair.second in second after a call of planted::take_first with pair
+error member_moves src/member_moves.cpp:70 | this use reads pair.first after a call of planted::take_first with pair, which can move it
+error member_moves src/member_moves.cpp:76 | this use reads pair.first after a call of planted::take_first_of_both with pair, which can move it
+error member_moves src/member_moves.cpp:82 | this use reads pair.first after a call of planted::take_on_one_path with pair, which can move it
+error member_moves src/member_moves.cpp:88 | this use reads outer.inner.first after a call of planted::take_inner_first with outer, which can move it
+error member_moves src/member_moves.cpp:94 | this use reads outer.inner.first after a call of planted::take_first with outer.inner, which can move it
+error member_moves src/member_moves.cpp:101 | this use reads first after a call of planted::take_first with pair, which can move it
+error member_moves src/member_moves.cpp:108 | this use reads alias->first after a call of planted::take_first with pair, which can move it
+error member_moves src/member_moves.cpp:115 | this use reads first after a call of planted::take_first with pair, which can move it
+error member_moves src/member_moves.cpp:115 | this use reads a borrow of pair.first in first after a call of planted::take_first with pair
+error member_moves src/member_moves.cpp:122 | this use reads ends.end after a call of planted::close_end with ends, which can move it
+error member_moves src/member_moves.cpp:129 | this use reads a borrow of pair.second in second after a call of planted::take_first with pair

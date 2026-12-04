@@ -5,7 +5,9 @@
 // borrow in an out argument that a closure reads while a callee moves the owner
 // on, and a member function that builds a closure and stores its result in a
 // member of its object, for a caller whose object outlives the source.  The mark
-// on the View of keep() states the store of its body.
+// on the View of keep() states the store of its body.  A use of the whole object
+// after a callee moves one member of it is no use of the kind moved-use, because
+// each member stays a valid object.
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
@@ -92,6 +94,23 @@ unsigned long closure_result_in_a_member() noexcept {
         shelf.fill(items);
     }
     return shelf.size();
+}
+
+// A known limit: read_pair() reads the moved-from member through the whole pair,
+// and a use of the whole object after a move of one member is no use.
+struct Pair {
+    Items first;
+    Items second;
+};
+
+static void take_first(Pair& pair) noexcept { [[maybe_unused]] Items const kept{std::move(pair.first)}; }
+
+static unsigned long read_pair(Pair const& pair) noexcept { return pair.first.size() + pair.second.size(); }
+
+unsigned long whole_after_a_moved_member() noexcept {
+    Pair pair{};
+    take_first(pair);
+    return read_pair(pair);
 }
 
 }  // namespace planted

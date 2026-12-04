@@ -129,6 +129,14 @@
 # copy assignment of a class between two bodies, deleted, and keep_taken_owners of
 # live.cpp reads the owners of the class again at the end of the unit, so no body
 # gives a line.
+# In the unit member_moves a callee that moves or closes one member of a holder
+# leaves each other member usable, and no line names the kind moved-use: the other
+# member, a callee and a caller that build the member again, the other members of
+# a member, and the other member of a holder whose end a callee closes.  After a
+# callee moves the whole holder, a store of a member builds that member again, and
+# the name of the holder in the use of that member reads no more than the member.
+# The binding class is the planted header include/foundation/PlantedBinding.h, and
+# the kind reads its annotation with must-consume=on.
 
 compile live src/live.cpp
 flag live -freflection
@@ -265,3 +273,7 @@ finding appends quarantine raw-pointer-object src/appends.cpp:23:16 | at
 compile kept src/kept.cpp
 flag kept -freflection -fplugin-arg-crucible_quarantine-route-check=on
 exit kept pass
+
+compile member_moves src/member_moves.cpp must-consume=on
+flag member_moves -freflection
+exit member_moves pass

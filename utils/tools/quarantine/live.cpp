@@ -240,7 +240,10 @@
 //     counts for each body.  A member that no lookup of the unit declares reads as
 //     one that can assign the class, because the walk declares no member (fail
 //     closed).  The unit kept of the control control-live-borrows and the unit
-//     lazy of the plant plant-stale-borrows pin the two forms.
+//     lazy of the plant plant-stale-borrows pin the two forms.  The effect names
+//     classes and not parts, so a call that ends an owner in one member of its
+//     object ends a borrow of the same class in a different member too (fail
+//     closed, the unit member_moves of the plant).
 //
 // Order
 //     The walk reads the statements in their order.  A condition joins the state
@@ -294,7 +297,8 @@
 //     this kind, because that rule reads such a door as one that keeps its
 //     argument.  At each exit of a body, the head of the history of the whole object
 //     of a parameter by a reference, of this and of a capture by a reference goes
-//     into the effect (moving).
+//     into the effect (moving), and so does the head of each part of that object,
+//     by the path of its fields from the whole object (moving_parts).
 //     A call that takes the object by a reference that writes it, or a call of a
 //     closure that captures it so, builds it again when each exit of the body that
 //     the call reaches follows a store of the whole object (has_built_exit and no
@@ -305,9 +309,24 @@
 //     call of the path builds it again.  A join holds when one of its paths holds, so
 //     a cancel holds only when each path makes the call.  The calls join to their
 //     least fixed point.  Complexity: linear in the events, the calls and the uses.
+//     A use of a part reads the path of the fields from the moved place to the
+//     part, up to the first step that is no field, so a use of an element reads
+//     the member that holds it.  For such a use, a call holds also when its body
+//     leaves that part, or a part that holds it, moved from or unbound (moves_part,
+//     memoized for each taking and path).  A use through a borrow of the moved
+//     place, as the arrow of a Ref, reads the part that the borrow names and the
+//     fields below its dereference.  A store of a part ends the events of the
+//     place for a use of that part or of a part in it (a part_built node), so a
+//     store of a member after a move of the whole object builds that member again.
+//     The name of the object of a member access reads no more than the access,
+//     which reads each history that the name reads.
 //     Limits: a function with no body in the unit moves nothing through a
 //     reference that writes the object, and the unit of its body proves it (the
-//     hidden moves).  A move of a base moves only that part of the object, the
+//     hidden moves).  The kind hidden-move refuses only a body that leaves the
+//     whole object moved from, so a function with no body in the unit moves no part
+//     either.  A use of the whole object after a move of one part of it, local or
+//     through a callee, is no use, because each part stays a valid object (fail
+//     open).  A move of a base moves only that part of the object, the
 //     walk does not track an object behind a raw pointer, because a run of the walk
 //     is one place, and a move of the object of a member function counts only for
 //     the effect, because such a body builds its own object again through its
@@ -316,7 +335,7 @@
 //     object into itself through two names, as move_into(held, held), leaves it
 //     moved from (fail closed).  The plant plant-stale-borrows and the control
 //     control-live-borrows of utils/plants/view-escape/ pin these forms (the units
-//     moves).
+//     moves and member_moves).
 //
 // Unbinds
 //     A consuming member that empties the binding of a handle, as close() && of the
@@ -349,9 +368,9 @@
 //     Limits: a function with no body in the unit unbinds nothing through a
 //     reference that writes the object, and the unit of its body proves it (the
 //     hidden moves).  A callee that takes the object by an lvalue reference and
-//     closes one part of it gives the caller no event, as a move of a part gives
-//     none (fail open).  The units unbinds of the same plant and control pin these
-//     forms.
+//     closes one part of it leaves that part unbound for a use of the part
+//     (moves_part).  The units unbinds and member_moves of the same plant and
+//     control pin these forms.
 //
 // Hidden moves
 //     A caller reads a call of a function with no body in the unit as no move and
@@ -729,6 +748,10 @@ struct Ends {
     bool has_unbuilt_exit = false;  // an exit of the body follows no such store (the moves)
     std::set<Taking> takings;
     std::set<int> moving;  // the heads of the histories of the whole object at the exits (the moves)
+    // The heads of the histories of each part of the whole object at the exits, by
+    // the path of the fields from the whole object to the part (the parts of the
+    // moves).
+    std::map<std::vector<unsigned>, std::set<int>> moving_parts;
 
     void add(const Ends& other) {
         add_types(ended, other.ended);
@@ -740,6 +763,9 @@ struct Ends {
         has_unbuilt_exit = has_unbuilt_exit || other.has_unbuilt_exit;
         takings.insert(other.takings.begin(), other.takings.end());
         moving.insert(other.moving.begin(), other.moving.end());
+        for (const auto& [path, heads] : other.moving_parts) {
+            moving_parts[path].insert(heads.begin(), heads.end());
+        }
     }
 
     template <typename Item>
@@ -752,7 +778,7 @@ struct Ends {
         return ended == other.ended && moved == other.moved && lent == other.lent && is_lent == other.is_lent
             && is_captured == other.is_captured && has_built_exit == other.has_built_exit
             && has_unbuilt_exit == other.has_unbuilt_exit && is_same_set(takings, other.takings)
-            && moving == other.moving;
+            && moving == other.moving && moving_parts == other.moving_parts;
     }
 };
 
@@ -881,6 +907,7 @@ enum class HistoryKind : std::uint8_t {
     event,
     rebuild,  // a call that can store the whole object again: the taking of the event names it
     join,
+    part_built,  // a store of a part of the object: the path of the node names the part
 };
 
 struct HistoryNode {
@@ -888,20 +915,24 @@ struct HistoryNode {
     int previous = -1;
     int other = -1;  // the head of the second path of a join
     MoveEvent event;
+    std::vector<unsigned> path{};  // the path of the fields of the part that a part_built node stores
 };
 
 // What a use asks of a history: the events that a use by a name or through a
 // borrow reads (the moves).  A use by the name NAME leaves a move into a named
 // object of that name to the rule use-after-move, and a borrow reads only the
-// events of a call.  An effect reads each event.
+// events of a call.  An effect reads each event.  A use of a part of the place
+// of the history reads the path of the fields from that place to the part, and
+// a call that moves only that part holds for it too (the parts of the moves).
 struct HistoryRead {
     int head = -1;
     unsigned name = 0;
     bool is_calls_only = false;
     bool is_effect = false;
     bool is_unbinds_only = false;  // an effect read that counts only the unbinds
+    std::vector<unsigned> part{};  // the DECL_UID of each field step, empty for the place itself
 
-    auto tied() const { return std::make_tuple(head, name, is_calls_only, is_effect, is_unbinds_only); }
+    auto tied() const { return std::make_tuple(head, name, is_calls_only, is_effect, is_unbinds_only, part); }
     bool operator<(const HistoryRead& other) const { return tied() < other.tied(); }
 };
 
@@ -3185,6 +3216,18 @@ private:
         for (auto moved = state_.moved_from.begin(); moved != state_.moved_from.end();) {
             moved = places_.holds(place, moved->first) ? state_.moved_from.erase(moved) : std::next(moved);
         }
+        // A store of a part of a moved place ends the events of that place for a
+        // use of the part (the parts of the moves).
+        for (auto& [moved, head] : state_.moved_from) {
+            std::vector<unsigned> path;
+            if (places_.holds(moved, place) && fields_between(moved, place, path)) {
+                HistoryNode node;
+                node.kind = HistoryKind::part_built;
+                node.previous = head;
+                node.path = std::move(path);
+                head = add_history_node(std::move(node));
+            }
+        }
         if (is_whole_of_caller(place)) {
             state_.built.insert(place);
             built_wholes_.insert(place);
@@ -3332,13 +3375,28 @@ private:
 
     // A use of a member or an element NODE of a named object reads the place of
     // NODE, so a move of that member is a move of the object that the use reads.
+    // The name of the object of the outermost access then reads no more than the
+    // access, which reads each history that the name reads.  A member of the
+    // object of a borrow through a door, as the arrow of a Ref, reads the part of
+    // the object of the borrow that the door names, and the walk of the call of
+    // the door reads the name itself (the parts of the moves).
     void read_moved_part(tree node) {
         if (!reads_uses_ || !state_.is_reachable || state_.moved_from.empty()) {
             return;
         }
         tree const base = named_root(node);
+        int const place = place_of_lvalue(node);
         if (base != NULL_TREE && DECL_NAME(base) != NULL_TREE) {
-            read_moved(base, place_of_lvalue(node));
+            read_moved(base, place);
+            if (!is_access_base_) {
+                access_base_decl_ = base;
+            }
+            return;
+        }
+        tree const borrower = place != kNoPlace ? places_.root_decl(place) : NULL_TREE;
+        if (borrower != NULL_TREE && (VAR_P(borrower) || TREE_CODE(borrower) == PARM_DECL)
+            && DECL_NAME(borrower) != NULL_TREE) {
+            read_moved(borrower, place, true);
         }
     }
 
@@ -3347,29 +3405,48 @@ private:
     // a reference or a pointer.  A borrow of the own bytes of an object, as the Ref
     // that to() gives, reads that object too.  The kind stale-borrow judges such a
     // borrow after a move that the body makes itself, so only a call event counts
-    // for it.  Complexity: the moved places times the loans of the name.
-    void read_moved(tree decl, int part = kNoPlace) {
+    // for it.  A use of a part reads the path of its fields from the moved place,
+    // and a use through a borrow reads the part that the borrow names and the
+    // fields below its dereference (the parts of the moves).  IS_LOANS_ONLY reads
+    // only the loans of the name.  Complexity: the moved places times the loans of
+    // the name.
+    void read_moved(tree decl, int part = kNoPlace, bool is_loans_only = false) {
         if (!reads_uses_ || !state_.is_reachable || state_.moved_from.empty() || is_unread_object_
-            || (!VAR_P(decl) && TREE_CODE(decl) != PARM_DECL)) {
+            || (!VAR_P(decl) && TREE_CODE(decl) != PARM_DECL)
+            || (part == kNoPlace && is_access_base_ && decl == access_base_decl_)) {
             return;
         }
         int const read = part != kNoPlace ? part : read_place(decl);
         auto const found_loans = state_.loans.find(static_cast<int>(DECL_UID(decl)));
         std::vector<int> const no_loans;
         const std::vector<int>& loans = found_loans != state_.loans.end() ? found_loans->second : no_loans;
+        std::vector<unsigned> below;
+        bool const has_below = part != kNoPlace && fields_below_dereference(part, below);
         // The rule use-after-move judges a use by the name that a move into a named
         // object reads, and the kind stale-borrow judges a borrow of the own bytes
         // after a move that the body makes itself.
         std::set<HistoryRead> reads;
         for (const auto& [moved, head] : state_.moved_from) {
-            if (places_.holds(moved, read)) {
-                reads.insert(HistoryRead{head, DECL_UID(decl), false, false});
+            if (!is_loans_only && places_.holds(moved, read)) {
+                HistoryRead history{head, DECL_UID(decl), false, false};
+                if (moved != read) {
+                    history.part = field_path(moved, read);
+                }
+                reads.insert(std::move(history));
             }
-            bool const is_read_by_loan = std::any_of(loans.begin(), loans.end(), [&](int loan) {
-                return ends_own_borrow(moved, loans_[loan], MoveKind::whole);
-            });
-            if (is_read_by_loan) {
-                reads.insert(HistoryRead{head, 0, true, false});
+            for (int loan : loans) {
+                if (!ends_own_borrow(moved, loans_[loan], MoveKind::whole)) {
+                    continue;
+                }
+                HistoryRead history{head, 0, true, false};
+                int const loan_place = loans_[loan].place;
+                history.part = field_path(moved, loan_place);
+                bool const is_all_fields =
+                    history.part.size() == static_cast<std::size_t>(places_.depth(loan_place) - places_.depth(moved));
+                if (has_below && is_all_fields) {
+                    history.part.insert(history.part.end(), below.begin(), below.end());
+                }
+                reads.insert(std::move(history));
             }
         }
         if (reads.empty()) {
@@ -3432,7 +3509,8 @@ private:
     }
 
     // The body ends here.  Each whole object of the caller that a path leaves moved
-    // from goes into the effect, and the exit keeps its stores of whole objects for
+    // from goes into the effect, and so does each part of such an object by the path
+    // of its fields.  The exit keeps its stores of whole objects for
     // note_exit_builds.  Complexity: linear in the moved places.
     void leave_moved() {
         exit_builts_.push_back(state_.built);
@@ -3441,8 +3519,70 @@ private:
                 Effect& effect = effect_of_whole(place);
                 effect.all.moving.insert(head);
                 effect.inner.moving.insert(head);
+                continue;
+            }
+            int const whole = whole_of_parts(place);
+            if (whole != place && is_whole_of_caller(whole)) {
+                std::vector<unsigned> const path = field_path(whole, place);
+                Effect& effect = effect_of_whole(whole);
+                effect.all.moving_parts[path].insert(head);
+                effect.inner.moving_parts[path].insert(head);
             }
         }
+    }
+
+    // The DECL_UID of each field step from the place FROM down to the place TO, which
+    // FROM holds, up to the first step that is no field: a use of an element or of
+    // the pointee of a member reads that member (the parts of the moves).
+    std::vector<unsigned> field_path(int from, int to) const {
+        std::vector<unsigned> path;
+        for (int step = to; step != from && step != kNoPlace && places_.depth(step) > 0; step = places_.parent(step)) {
+            if (places_.kind(step) == StepKind::field) {
+                path.push_back(DECL_UID(places_.decl(step)));
+            } else {
+                path.clear();
+            }
+        }
+        std::reverse(path.begin(), path.end());
+        return path;
+    }
+
+    // True when each step from the place FROM down to the place TO is a field, and
+    // then PATH holds the DECL_UID of each of them.
+    bool fields_between(int from, int to, std::vector<unsigned>& path) const {
+        path.clear();
+        for (int step = to; step != from; step = places_.parent(step)) {
+            if (step == kNoPlace || places_.depth(step) == 0 || places_.kind(step) != StepKind::field) {
+                path.clear();
+                return false;
+            }
+            path.push_back(DECL_UID(places_.decl(step)));
+        }
+        std::reverse(path.begin(), path.end());
+        return true;
+    }
+
+    // The path of the fields below the dereference of the root of the place READ,
+    // as a use through the arrow of a Ref reads: the part of the object of a borrow
+    // that the use reads, up to the first step that is no field.  False when no
+    // dereference of the root starts the place.
+    bool fields_below_dereference(int read, std::vector<unsigned>& path) const {
+        path.clear();
+        int step = read;
+        for (; step != kNoPlace && places_.depth(step) > 0 && places_.kind(step) != StepKind::dereference;
+             step = places_.parent(step)) {
+            if (places_.kind(step) == StepKind::field) {
+                path.push_back(DECL_UID(places_.decl(step)));
+            } else {
+                path.clear();
+            }
+        }
+        if (step == kNoPlace || places_.depth(step) != 1) {
+            path.clear();
+            return false;
+        }
+        std::reverse(path.begin(), path.end());
+        return true;
     }
 
     // ── The statements ──
@@ -3717,12 +3857,51 @@ private:
 
     // ── The expressions ──
 
+    // The mark of the object of an access, which the end of a node of the walk
+    // gives back (the parts of the moves).
+    struct AccessMark {
+        bool& is_base;
+        tree& decl;
+        bool const outer_base = is_base;
+        tree const outer_decl = decl;
+
+        ~AccessMark() {
+            is_base = outer_base;
+            decl = outer_decl;
+        }
+    };
+
+    // True when NODE can stand in a chain of member accesses, elements,
+    // dereferences and conversions down to a name.
+    static bool is_access_chain(tree node) {
+        switch (TREE_CODE(node)) {
+            case VAR_DECL:
+            case PARM_DECL:
+            case COMPONENT_REF:
+            case ARRAY_REF:
+            case INDIRECT_REF:
+            case NOP_EXPR:
+            case CONVERT_EXPR:
+            case VIEW_CONVERT_EXPR:
+            case NON_LVALUE_EXPR:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     void walk_expression(tree node) {
         if (node == NULL_TREE || node == error_mark_node || TYPE_P(node)) {
             return;
         }
         if (EXPR_P(node) && EXPR_HAS_LOCATION(node)) {
             location_ = EXPR_LOCATION(node);
+        }
+        // Only a chain of accesses keeps the mark of the object of an access.
+        AccessMark const mark{is_access_base_, access_base_decl_};
+        if (!is_access_chain(node)) {
+            is_access_base_ = false;
+            access_base_decl_ = NULL_TREE;
         }
         tree const slot = std::exchange(result_slot_, NULL_TREE);
         switch (TREE_CODE(node)) {
@@ -3849,7 +4028,10 @@ private:
                 break;
         }
         if (EXPR_P(node) || STATEMENT_CLASS_P(node)) {
+            bool const is_access = TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF;
+            bool const outer_base = is_access_base_;
             for (int index = 0; index < TREE_OPERAND_LENGTH(node); ++index) {
+                is_access_base_ = is_access ? index == 0 : outer_base;
                 walk_expression(TREE_OPERAND(node, index));
             }
         }
@@ -5353,6 +5535,10 @@ private:
     tree closure_object_ = NULL_TREE;
     unsigned closure_ = 0;
     location_t location_ = UNKNOWN_LOCATION;
+    // The walk is in the object of a member access or of an element, and the name
+    // whose part the outermost access read (the parts of the moves).
+    bool is_access_base_ = false;
+    tree access_base_decl_ = NULL_TREE;
     // The object that the call in hand initializes.
     tree result_slot_ = NULL_TREE;
     // The objects that a different argument of the call in hand keeps.
@@ -5966,16 +6152,22 @@ bool builds_whole(const Taking& taking) {
 // The memo of the judgment of the moves: the node of the event that holds below a
 // node of a history for one way of reading it, or -1, the answer of each taking,
 // the takings in hand, and a count of the cycles that cut an answer.
-using HoldingKey = std::tuple<int, unsigned, bool, bool, bool>;
+using HoldingKey = std::tuple<int, unsigned, bool, bool, bool, std::vector<unsigned>>;
 std::map<HoldingKey, int> holding_memo;
 std::unordered_map<std::uint64_t, bool> moves_memo;
 std::set<std::uint64_t> moves_in_progress;
 std::unordered_map<std::uint64_t, bool> unbinds_memo;
 std::set<std::uint64_t> unbinds_in_progress;
+// The answers of moves_part for each taking, path of a part and kind of read, and
+// the questions in hand (the parts of the moves).
+using PartKey = std::tuple<std::uint64_t, std::vector<unsigned>, bool>;
+std::map<PartKey, bool> parts_memo;
+std::set<PartKey> parts_in_progress;
 unsigned moves_cuts = 0;
 
 bool moves_whole(const Taking& taking);
 bool unbinds_whole(const Taking& taking);
+bool moves_part(const Taking& taking, const std::vector<unsigned>& path, bool is_unbind);
 
 // The end of the text of a consuming call of a callee with no body in the unit.
 constexpr const char* kNoBodyText = ", which reaches a function with no body in this unit";
@@ -6010,18 +6202,40 @@ bool counts_for(const MoveEvent& event, const HistoryRead& read) {
     return event.name == 0 || event.name != read.name;
 }
 
+// True when the event EVENT holds for READ: a move, or a call whose body moves the
+// whole object, and for a read of the unbinds, an unbind or a call whose body
+// unbinds the whole object.  For a read of a part, a call whose body leaves that
+// part, or a part that holds it, moved from or unbound holds too (the parts of
+// the moves).
+bool event_holds(const MoveEvent& event, const HistoryRead& read) {
+    if (!counts_for(event, read)) {
+        return false;
+    }
+    bool const is_part_call = event.is_call && !read.part.empty();
+    if (read.is_unbinds_only) {
+        return event.is_unbind || (event.is_call && unbinds_whole(event.taking))
+            || (is_part_call && moves_part(event.taking, read.part, true));
+    }
+    return !event.is_call || moves_whole(event.taking) || (event.is_consuming_call && unbinds_whole(event.taking))
+        || is_unseen_consuming(event)
+        || (is_part_call
+            && (moves_part(event.taking, read.part, false)
+                || (event.is_consuming_call && moves_part(event.taking, read.part, true))));
+}
+
 // The node of an event of the history below the head of READ that holds on a path
-// with no later call that stores the whole object again, or -1.  An event holds
-// when it is a move, or a call whose body moves the whole object.  A rebuild that
-// stores the whole object ends its path, and a join holds when one of its paths
-// holds.  Each node gets its answer one time (holding_memo); an answer that a
-// cycle of the takings cut stays local to the query.  An explicit stack takes the
-// place of a recursion, so a long history needs no deep stack.  Complexity:
-// linear in the nodes below the head that the memo does not hold.
+// with no later call that stores the whole object again, or -1 (event_holds).  A
+// rebuild that stores the whole object ends its path, a store of the part that
+// READ reads, or of a part that holds it, ends its path for READ, and a join holds
+// when one of its paths holds.  Each node gets its answer one time
+// (holding_memo); an answer that a cycle of the takings cut stays local to the
+// query.  An explicit stack takes the place of a recursion, so a long history
+// needs no deep stack.  Complexity: linear in the nodes below the head that the
+// memo does not hold.
 int holding_event(const HistoryRead& read) {
     std::map<int, int> local;
     auto key_of = [&](int node) {
-        return HoldingKey{node, read.name, read.is_calls_only, read.is_effect, read.is_unbinds_only};
+        return HoldingKey{node, read.name, read.is_calls_only, read.is_effect, read.is_unbinds_only, read.part};
     };
     auto known = [&](int node, int& result) {
         if (node < 0) {
@@ -6048,12 +6262,7 @@ int holding_event(const HistoryRead& read) {
         int waiting = -1;
         switch (item.kind) {
             case HistoryKind::event:
-                if (counts_for(item.event, read)
-                    && (read.is_unbinds_only
-                            ? item.event.is_unbind || (item.event.is_call && unbinds_whole(item.event.taking))
-                            : !item.event.is_call || moves_whole(item.event.taking)
-                                  || (item.event.is_consuming_call && unbinds_whole(item.event.taking))
-                                  || is_unseen_consuming(item.event))) {
+                if (event_holds(item.event, read)) {
                     result = node;
                 } else if (!known(item.previous, result)) {
                     waiting = item.previous;
@@ -6071,6 +6280,14 @@ int holding_event(const HistoryRead& read) {
                     waiting = item.other;
                 }
                 break;
+            case HistoryKind::part_built: {
+                bool const is_stored = !read.part.empty() && item.path.size() <= read.part.size()
+                                    && std::equal(item.path.begin(), item.path.end(), read.part.begin());
+                if (!is_stored && !known(item.previous, result)) {
+                    waiting = item.previous;
+                }
+                break;
+            }
         }
         if (waiting >= 0) {
             stack.emplace_back(waiting, moves_cuts);
@@ -6157,6 +6374,54 @@ bool unbinds_whole(const Taking& taking) {
         unbinds_memo.emplace(taking.key, is_unbound);
     }
     return is_unbound;
+}
+
+// True when a path of a body that the call of TAKING reaches leaves the part at
+// PATH of the whole object of the taking moved from, or unbound with IS_UNBIND:
+// the history of a part whose path starts PATH holds for the rest of PATH, or the
+// history of the whole object holds for PATH, as a call of a second callee that
+// moves the part does (the parts of the moves).  The rest is as moves_whole.
+// Complexity: the part heads of the effect, and each node of a history one time
+// for each taking and path.
+bool moves_part(const Taking& taking, const std::vector<unsigned>& path, bool is_unbind) {
+    if (path.empty() || (!taking.is_capture && read_functions.count(taking.callee) == 0)) {
+        return false;
+    }
+    PartKey const key{taking.key, path, is_unbind};
+    auto const memo = parts_memo.find(key);
+    if (memo != parts_memo.end()) {
+        return memo->second;
+    }
+    if (!parts_in_progress.insert(key).second) {
+        ++moves_cuts;
+        return false;
+    }
+    unsigned const cuts = moves_cuts;
+    bool is_moved = false;
+    auto const effect = unit_effects.find(taking.key);
+    if (effect != unit_effects.end()) {
+        auto const holds = [&](int head, std::vector<unsigned> rest) {
+            HistoryRead read{head, 0, false, true};
+            read.is_unbinds_only = is_unbind;
+            read.part = std::move(rest);
+            return holding_event(read) >= 0;
+        };
+        for (const auto& [part, heads] : effect->second.all.moving_parts) {
+            bool const is_prefix = part.size() <= path.size() && std::equal(part.begin(), part.end(), path.begin());
+            if (is_moved || !is_prefix) {
+                continue;
+            }
+            std::vector<unsigned> const rest(path.begin() + static_cast<std::ptrdiff_t>(part.size()), path.end());
+            is_moved = std::any_of(heads.begin(), heads.end(), [&](int head) { return holds(head, rest); });
+        }
+        const std::set<int>& wholes = effect->second.all.moving;
+        is_moved = is_moved || std::any_of(wholes.begin(), wholes.end(), [&](int head) { return holds(head, path); });
+    }
+    parts_in_progress.erase(key);
+    if (is_moved || cuts == moves_cuts) {
+        parts_memo.emplace(key, is_moved);
+    }
+    return is_moved;
 }
 
 // The name of FUNCTION as the code spells it: a constructor by the name of its
@@ -6249,6 +6514,8 @@ void judge_moved_uses() {
     moves_in_progress.clear();
     unbinds_memo.clear();
     unbinds_in_progress.clear();
+    parts_memo.clear();
+    parts_in_progress.clear();
 }
 
 }  // namespace

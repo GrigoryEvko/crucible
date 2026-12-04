@@ -1,0 +1,102 @@
+// A callee that moves or closes one member of a holder leaves the other members
+// usable, and no line names the kind moved-use: the other member, a callee that
+// builds the member again, a caller that builds the member again, the other
+// members of a member, and the other member of a holder whose end a callee
+// closes.  After a callee moves the whole holder, a store of a member builds
+// that member again, and the name of the holder in the use of that member reads
+// no more than the member.
+#include <foundation/Linear.h>
+#include <foundation/PlantedBinding.h>
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+struct Pair {
+    Items first;
+    Items second;
+};
+
+struct Outer {
+    Pair inner;
+    Items tail;
+};
+
+struct Chan {
+    int count = 0;
+};
+
+class End {
+public:
+    explicit End(Chan& chan) noexcept : binding_{chan} {}
+
+    void close() && noexcept { binding_.unbind(); }
+    int count() const noexcept { return binding_->count; }
+
+private:
+    fc::PlantedBinding<Chan> binding_;
+};
+
+struct Ends {
+    End end;
+    Items items;
+};
+
+static void take_first(Pair& pair) noexcept { [[maybe_unused]] Items const kept{std::move(pair.first)}; }
+
+static void take_and_build_again(Pair& pair) noexcept {
+    [[maybe_unused]] Items const kept{std::move(pair.first)};
+    pair.first = Items{};
+}
+
+static void take_inner_first(Outer& outer) noexcept { [[maybe_unused]] Items const kept{std::move(outer.inner.first)}; }
+
+static void take_whole(Pair& pair) noexcept { [[maybe_unused]] Pair const kept{std::move(pair)}; }
+
+static void close_end(Ends& ends) noexcept { std::move(ends.end).close(); }
+
+unsigned long other_member() noexcept {
+    Pair pair{};
+    take_first(pair);
+    return pair.second.size();
+}
+
+unsigned long callee_builds_again() noexcept {
+    Pair pair{};
+    take_and_build_again(pair);
+    return pair.first.size();
+}
+
+unsigned long caller_builds_again() noexcept {
+    Pair pair{};
+    take_first(pair);
+    pair.first = Items{};
+    return pair.first.size();
+}
+
+unsigned long other_members_of_a_member() noexcept {
+    Outer outer{};
+    take_inner_first(outer);
+    return outer.tail.size() + outer.inner.second.size();
+}
+
+unsigned long store_after_a_whole_move() noexcept {
+    Pair pair{};
+    take_whole(pair);
+    pair.first = Items{};
+    return pair.first.size();
+}
+
+unsigned long other_member_of_a_closed_holder() noexcept {
+    Chan chan{};
+    Ends ends{End{chan}, Items{}};
+    close_end(ends);
+    return ends.items.size();
+}
+
+}  // namespace planted
