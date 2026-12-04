@@ -324,13 +324,23 @@ struct is_already_consume_disciplined
 template <typename T>
 inline constexpr bool is_already_consume_disciplined_v = is_already_consume_disciplined<T>::value;
 
+// The payload of each mint: T builds from the arguments, and T holds no use
+// bound of its own that the wrapper would stack on or weaken.  The clause
+// refuses such a payload at the call, and the assertions of the class body
+// refuse it where code names the wrapper type with no mint.
+template <class T, class... Args>
+concept LinearMintable = std::is_constructible_v<T, Args...> && !is_already_linear_v<T>;
+
+template <class T, class... Args>
+concept AffineMintable = std::is_constructible_v<T, Args...> && !is_already_consume_disciplined_v<T>;
+
 // The constructors are private, so these two are the only door.
 template <class T, class... Args>
-    requires std::is_constructible_v<T, Args...>
+    requires LinearMintable<T, Args...>
 [[nodiscard]] constexpr Linear<T> mint_linear(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>);
 
 template <class T, class... Args>
-    requires std::is_constructible_v<T, Args...>
+    requires AffineMintable<T, Args...>
 [[nodiscard]] constexpr Affine<T> mint_affine(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>);
 
 // The annotation no_start_over_bytes refuses the checked lifetime start of
@@ -416,11 +426,11 @@ private:
         : impl_{key_{}, T(std::forward<Args>(args)...), pinned_grade()} {}
 
     template <class U, class... Args>
-        requires std::is_constructible_v<U, Args...>
+        requires LinearMintable<U, Args...>
     friend constexpr Linear<U> mint_linear(Args&&... args) noexcept(std::is_nothrow_constructible_v<U, Args...>);
 
     template <class U, class... Args>
-        requires std::is_constructible_v<U, Args...>
+        requires AffineMintable<U, Args...>
     friend constexpr Affine<U> mint_affine(Args&&... args) noexcept(std::is_nothrow_constructible_v<U, Args...>);
 
 public:
@@ -588,13 +598,13 @@ public:
 };
 
 template <class T, class... Args>
-    requires std::is_constructible_v<T, Args...>
+    requires LinearMintable<T, Args...>
 [[nodiscard]] constexpr Linear<T> mint_linear(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>) {
     return Linear<T>{std::in_place, std::forward<Args>(args)...};
 }
 
 template <class T, class... Args>
-    requires std::is_constructible_v<T, Args...>
+    requires AffineMintable<T, Args...>
 [[nodiscard]] constexpr Affine<T> mint_affine(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>) {
     return Affine<T>{std::in_place, std::forward<Args>(args)...};
 }
