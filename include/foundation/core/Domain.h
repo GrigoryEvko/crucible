@@ -164,6 +164,15 @@ enum class DomainShape : std::uint8_t {
     pair,
 };
 
+// The input of a report, with a name for each of its two values: the value
+// of a proof over each value, or the first and the second value of a pair.
+// A call names each value, so no call swaps the two.  The report reads the
+// second value only for a pair.
+struct DomainInput final {
+    std::int32_t first = 0;
+    std::int32_t second = 0;
+};
+
 // The writer of the text of a report.  The longest report has fewer
 // characters than domain_report_capacity, so an append never passes the
 // end.
@@ -191,10 +200,9 @@ struct DomainText final {
             append_character_(report, static_cast<char>('0' + magnitude / scale % 10U));
     }
 
-    // The report of an outcome at an input.  The second value counts only
-    // for a pair.
-    [[nodiscard]] static constexpr DomainReport report_(DomainOutcome outcome, DomainShape shape, std::int32_t first,
-                                                        std::int32_t second) noexcept {
+    // The report of an outcome at an input.
+    [[nodiscard]] static constexpr DomainReport report_(DomainOutcome outcome, DomainShape shape,
+                                                        DomainInput input) noexcept {
         DomainReport report{};
         if (shape == DomainShape::value) {
             append_(report, "for_each_value: ");
@@ -212,12 +220,12 @@ struct DomainText final {
         }
         if (shape == DomainShape::value) {
             append_(report, "value ");
-            append_number_(report, first);
+            append_number_(report, input.first);
         } else {
             append_(report, "pair (");
-            append_number_(report, first);
+            append_number_(report, input.first);
             append_(report, ", ");
-            append_number_(report, second);
+            append_number_(report, input.second);
             append_(report, ")");
         }
         if (outcome == DomainOutcome::gives_no_constant) {
@@ -251,7 +259,8 @@ public:
     }
 
     [[nodiscard]] constexpr DomainReport report() const noexcept {
-        return detail::DomainText::report_(outcome_, detail::DomainShape::value, std::int32_t{first_}, 0);
+        return detail::DomainText::report_(outcome_, detail::DomainShape::value,
+                                           detail::DomainInput{.first = std::int32_t{first_}});
     }
 
 private:
@@ -283,8 +292,9 @@ public:
     }
 
     [[nodiscard]] constexpr DomainReport report() const noexcept {
-        return detail::DomainText::report_(outcome_, detail::DomainShape::pair, std::int32_t{first_},
-                                           std::int32_t{second_});
+        return detail::DomainText::report_(
+            outcome_, detail::DomainShape::pair,
+            detail::DomainInput{.first = std::int32_t{first_}, .second = std::int32_t{second_}});
     }
 
 private:
