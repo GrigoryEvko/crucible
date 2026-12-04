@@ -191,7 +191,10 @@
 //
 // A map owns its slots alone, on the owner core of foundation/core/Owner.h.
 // A move gives the slots to the target and leaves the source empty, with no
-// slot.  The end of a map ends each value in the order of the slots.  A copy
+// slot.  The end of a map ends each value in the order of the slots.  The map
+// owns each value of T in its one allocation, and its other arguments are a
+// tag, a brand and a word type that name no object, so it states
+// by_arguments<0> of foundation/Transfer.h.  A copy
 // would allocate with no allocation capability at its call, so a map does not
 // copy.  A map of a linear value is linear itself, and it has no move
 // assignment, because the assignment drops the values of the target.  A Ref
@@ -205,6 +208,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/ArenaTag.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
@@ -713,7 +717,8 @@ template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generati
     requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::brand::branded_arena{}]]
-    SlotMap final : public OwnerCore<detail::owner::SlotMapState<T, Generation>, SlotMap<T, Tag, Brand, Generation>> {
+                   [[= ::foundation::transfer::by_arguments<0>{}]] SlotMap final
+    : public OwnerCore<detail::owner::SlotMapState<T, Generation>, SlotMap<T, Tag, Brand, Generation>> {
     using State = detail::owner::SlotMapState<T, Generation>;
     using Core = OwnerCore<State, SlotMap>;
 

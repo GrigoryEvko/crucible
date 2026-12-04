@@ -76,10 +76,12 @@ extern LinkBound const object_link_bound;
 
 // The authority of a word of a Box names no object: no line.  A class that
 // states not_sendable{} over a bound brand refuses Send at itself, and no part
-// of it holds the brand: no line.
-static_assert(Sendable<WordAuthorityBound> && !Sendable<SourceOfBound>);
+// of it holds the brand: no line.  A SlotMap owns only its values, so a bound
+// tag of a map of int names no object: no line.
+static_assert(Sendable<WordAuthorityBound> && !Sendable<SourceOfBound> && Sendable<MapTaggedBound>);
 extern WordAuthorityBound const object_word_authority_bound;
 extern SourceOfBound const object_source_of_bound;
+extern MapTaggedBound const object_map_tagged_bound;
 
 // Known difference: a borrow of a const bound class.  The base reads the class
 // through a reference to const, which is Shareable, so the borrow moves.  The

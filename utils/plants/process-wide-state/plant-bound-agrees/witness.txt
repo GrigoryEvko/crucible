@@ -8,9 +8,12 @@
 # to const, which is Shareable, so the borrow moves, and the plugin gives the
 # line.  The plugin of main read no type argument of a class with no mark of an
 # owner: it gave no line of Slot, Tagged, SlotMap, and a class outside the base
-# that states by_arguments<0> over the bound class at position 1.  The C array
-# of the table is a line of the rule quarantine, and each object of a borrow is
-# a line of the rule view-escape.
+# that states by_arguments<0> over the bound class at position 1.  A SlotMap
+# states by_arguments<0>, so the two engines read only its values: a map of int
+# with a bound tag gives no line (84).  With no statement, the two engines read
+# each type argument of the map, and the base refused the tag.  The C array of
+# the table is a line of the rule quarantine, and each object of a borrow is a
+# line of the rule view-escape.
 
 compile table src/table.cpp errors=table
 flag table -freflection
@@ -57,10 +60,10 @@ finding table view-escape static-borrow src/table.cpp:74:24 | plant::object_view
 finding table process-wide-state thread-bound-static src/table.cpp:74:24 | plant::object_view_bound
 finding table view-escape static-borrow src/table.cpp:75:24 | plant::object_link_bound
 finding table process-wide-state thread-bound-static src/table.cpp:75:24 | plant::object_link_bound
-finding table process-wide-state thread-bound-static src/table.cpp:89:21 | plant::object_bound_const_reference
-finding table process-wide-state thread-bound-static src/table.cpp:90:28 | plant::object_refers_to_const
-finding table view-escape static-borrow src/table.cpp:91:28 | plant::object_ref_const_bound
-finding table process-wide-state thread-bound-static src/table.cpp:91:28 | plant::object_ref_const_bound
-finding table view-escape static-borrow src/table.cpp:92:29 | plant::object_view_const_bound
-finding table process-wide-state thread-bound-static src/table.cpp:92:29 | plant::object_view_const_bound
-finding table process-wide-state thread-bound-static src/table.cpp:97:30 | plant::object_stated_shareable
+finding table process-wide-state thread-bound-static src/table.cpp:91:21 | plant::object_bound_const_reference
+finding table process-wide-state thread-bound-static src/table.cpp:92:28 | plant::object_refers_to_const
+finding table view-escape static-borrow src/table.cpp:93:28 | plant::object_ref_const_bound
+finding table process-wide-state thread-bound-static src/table.cpp:93:28 | plant::object_ref_const_bound
+finding table view-escape static-borrow src/table.cpp:94:29 | plant::object_view_const_bound
+finding table process-wide-state thread-bound-static src/table.cpp:94:29 | plant::object_view_const_bound
+finding table process-wide-state thread-bound-static src/table.cpp:99:30 | plant::object_stated_shareable

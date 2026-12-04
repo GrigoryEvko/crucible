@@ -135,6 +135,7 @@ using RecordBound = fc::Record<Bound, int>;
 using WindowsBound = fc::WindowStack<Bound, 4>;
 using WordBound = fc::BoxWord<Bound, WordAuthority>;
 using WordAuthorityBound = fc::BoxWord<int, Bound>;
+using MapTaggedBound = fc::SlotMap<int, Bound, MapBrand, std::uint32_t>;
 using RefBound = fc::Ref<Bound>;
 using RefConstBound = fc::Ref<Bound const>;
 using ViewBound = fc::View<Bound>;
