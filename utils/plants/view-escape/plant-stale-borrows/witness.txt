@@ -37,6 +37,12 @@
 # declares no member.  A class with a declared move constructor or move assignment
 # has a deleted copy assignment by [class.copy.assign]/2, the narrow later fix.
 #
+# In the unit late_bodies a closure holds a View of an array, and a door takes the
+# closure into a result that can hold it through a local class.  In the first body a
+# closure body asks for that result before the class is complete (48), and the class
+# of the second body is complete from the start (61).  The assignment of the array
+# ends the View, so each use of the result is stale.
+#
 # In the unit inner_owners an owner leaves its wrapper and then ends: with a local (68),
 # with a temporary (75), out of two wrappers (82), in an Option (90), out of an Option
 # (98), in a member (108), an aggregate (115), a closure (125) and a new wrapper (132),
@@ -899,3 +905,11 @@ error member_moves src/member_moves.cpp:115 | this use reads first after a call 
 error member_moves src/member_moves.cpp:115 | this use reads a borrow of pair.first in first after a call of planted::take_first with pair
 error member_moves src/member_moves.cpp:122 | this use reads ends.end after a call of planted::close_end with ends, which can move it
 error member_moves src/member_moves.cpp:129 | this use reads a borrow of pair.second in second after a call of planted::take_first with pair
+
+compile late_bodies src/late_bodies.cpp
+flag late_bodies -freflection
+exit late_bodies fail
+finding late_bodies view-escape stale-borrow src/late_bodies.cpp:48:12 | borrow of items in held after an assignment of items
+finding late_bodies view-escape stale-borrow src/late_bodies.cpp:61:12 | borrow of items in held after an assignment of items
+error late_bodies src/late_bodies.cpp:48 | this use reads a borrow of items in held after an assignment of items
+error late_bodies src/late_bodies.cpp:61 | this use reads a borrow of items in held after an assignment of items

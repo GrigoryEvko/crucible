@@ -935,7 +935,9 @@ void add_held(tree type, TypeSet& set) {
         }
         visit_type_arguments(held, add);
         // An incomplete class holds nothing here, so a move into it ends the owner.
-        if (COMPLETE_TYPE_P(held)) {
+        // It is an unread part, so the answer stays open until the class is
+        // complete (the answers), and a later reading reads its members.
+        if (readable_class(held) != NULL_TREE) {
             visit_fields(held, [&](tree field) { add(TREE_TYPE(field)); });
         }
     }

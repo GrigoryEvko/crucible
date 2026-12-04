@@ -78,6 +78,10 @@
 # after a move through a callee.  A placement new at the storage of the moved-from
 # array builds it again: its address is no use, and the use after it reads the new
 # array.  The pointer local and the placement new are quarantine lines.
+# In the unit late_holders a door moves an array into its result, which can hold
+# the array through a class that the unit completes after the first body (36) and
+# before the second (47), so a View of the array stays valid.  The control holds
+# a class that is complete from the start (60).
 # In the unit placement a payload whose move runs code goes into storage through a
 # placement new, and no read is stale: an Option and a holder that the channel
 # outlives, a cell that a member function or a placement new in the body fills
@@ -277,3 +281,7 @@ exit kept pass
 compile member_moves src/member_moves.cpp must-consume=on
 flag member_moves -freflection
 exit member_moves pass
+
+compile late_holders src/late_holders.cpp
+flag late_holders -freflection
+exit late_holders pass

@@ -1,0 +1,73 @@
+// A door moves an array into its result, and the result can hold the array
+// through a class that the unit completes later.  The array goes on in the
+// result, so a View of it stays valid.
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+// An owner of its first argument.  It is a class of the base, because the rule
+// trusts by_arguments only there.  The plant runs without the rule
+// base-namespace.
+namespace fixy::planted {
+template <class T>
+struct [[= ::foundation::transfer::by_arguments{}]] Own {
+    long word = 0;
+};
+}  // namespace fixy::planted
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using ::fixy::planted::Own;
+using Items = fc::HeapArray<int>;
+using Run = fc::View<int const>;
+
+struct Late;
+
+Own<Late> keep(Items&& items) noexcept;
+
+unsigned long read_before_the_class(Items items) noexcept {
+    Items const& readable = items;
+    Run const run = readable.view();
+    Own<Late> const kept = keep(std::move(items));
+    return run.size() + static_cast<unsigned long>(kept.word);
+}
+
+struct Late {
+    Items items;
+};
+
+unsigned long read_after_the_class(Items items) noexcept {
+    Items const& readable = items;
+    Run const run = readable.view();
+    Own<Late> const kept = keep(std::move(items));
+    return run.size() + static_cast<unsigned long>(kept.word);
+}
+
+struct Done {
+    Items items;
+};
+
+Own<Done> keep_done(Items&& items) noexcept;
+
+unsigned long read_with_a_complete_class(Items items) noexcept {
+    Items const& readable = items;
+    Run const run = readable.view();
+    Own<Done> const kept = keep_done(std::move(items));
+    return run.size() + static_cast<unsigned long>(kept.word);
+}
+
+Own<Late> keep(Items&& items) noexcept {
+    Items const taken = std::move(items);
+    return Own<Late>{};
+}
+
+Own<Done> keep_done(Items&& items) noexcept {
+    Items const taken = std::move(items);
+    return Own<Done>{};
+}
+
+}  // namespace planted

@@ -1,0 +1,64 @@
+// A closure holds a View of an array, and a door takes the closure into a result
+// that can hold it through a local class.  The assignment of the array ends the
+// View, so a use of the result is stale.  In the first function a closure body
+// asks for the result before the class is complete.
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+// An owner of its first argument.  It is a class of the base, because the rule
+// trusts by_arguments only there.  The plant runs without the rule
+// base-namespace.
+namespace fixy::planted {
+template <class T>
+struct [[= ::foundation::transfer::by_arguments{}]] Own {
+    long word = 0;
+};
+}  // namespace fixy::planted
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using ::fixy::planted::Own;
+using Items = fc::HeapArray<int>;
+using Run = fc::View<int const>;
+
+template <class Result, class Body>
+Result keep_body(Body const& body) noexcept {
+    static_cast<void>(body);
+    return Result{};
+}
+
+long held_after_a_late_class() noexcept {
+    struct Late;
+    auto const early = [] noexcept {
+        Own<Late> const made = keep_body<Own<Late>>([] noexcept { return 0L; });
+        return made.word;
+    };
+    Items items{};
+    Items const& readable = items;
+    Run const run = readable.view();
+    auto const body = [run] noexcept { return static_cast<long>(run.size()); };
+    struct Late {
+        decltype(body) kept;
+    };
+    Own<Late> const held = keep_body<Own<Late>>(body);
+    items = Items{};
+    return held.word + early();
+}
+
+long held_after_a_complete_class() noexcept {
+    Items items{};
+    Items const& readable = items;
+    Run const run = readable.view();
+    auto const body = [run] noexcept { return static_cast<long>(run.size()); };
+    struct Done {
+        decltype(body) kept;
+    };
+    Own<Done> const held = keep_body<Own<Done>>(body);
+    items = Items{};
+    return held.word;
+}
+
+}  // namespace planted
