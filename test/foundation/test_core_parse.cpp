@@ -10,6 +10,8 @@
 //
 //   - each value of the 8-bit and the 16-bit types, and 1000 values past
 //     each limit, in decimal and in hexadecimal
+//   - each text of one byte and of two bytes, for the 8-bit and the 16-bit
+//     types, also through parse_hex for the unsigned types
 //   - Philox-seeded values of each Integer type, in the two bases
 //   - Philox-seeded texts of digits, signs, prefixes and other characters.
 
@@ -50,84 +52,6 @@ using ::foundation::core::TextView;
 
 // The most characters of a test text.
 constexpr std::size_t text_capacity = 48;
-
-// The text of one character of a test text, as a literal.
-[[nodiscard]] TextView piece_of(char character) {
-    switch (character) {
-        case '0':
-            return TextView{"0"};
-        case '1':
-            return TextView{"1"};
-        case '2':
-            return TextView{"2"};
-        case '3':
-            return TextView{"3"};
-        case '4':
-            return TextView{"4"};
-        case '5':
-            return TextView{"5"};
-        case '6':
-            return TextView{"6"};
-        case '7':
-            return TextView{"7"};
-        case '8':
-            return TextView{"8"};
-        case '9':
-            return TextView{"9"};
-        case 'a':
-            return TextView{"a"};
-        case 'b':
-            return TextView{"b"};
-        case 'c':
-            return TextView{"c"};
-        case 'd':
-            return TextView{"d"};
-        case 'e':
-            return TextView{"e"};
-        case 'f':
-            return TextView{"f"};
-        case 'A':
-            return TextView{"A"};
-        case 'B':
-            return TextView{"B"};
-        case 'C':
-            return TextView{"C"};
-        case 'D':
-            return TextView{"D"};
-        case 'E':
-            return TextView{"E"};
-        case 'F':
-            return TextView{"F"};
-        case 'x':
-            return TextView{"x"};
-        case 'X':
-            return TextView{"X"};
-        case '-':
-            return TextView{"-"};
-        case '+':
-            return TextView{"+"};
-        case ' ':
-            return TextView{" "};
-        case 'g':
-            return TextView{"g"};
-        case 'G':
-            return TextView{"G"};
-        case '/':
-            return TextView{"/"};
-        case ':':
-            return TextView{":"};
-        case '@':
-            return TextView{"@"};
-        case '`':
-            return TextView{"`"};
-        case '\x80':
-            return TextView{"\x80"};
-        case '\xFF':
-            return TextView{"\xFF"};
-        default:
-            ::fixy::fatal("the test put a character that no piece holds");
-    }
-}
 
 // The characters that the random texts take, and the count of each class.
 // The first 22 are the digits of base 16, and the others are no digit of
@@ -215,27 +139,23 @@ constexpr std::uint64_t alphabet_size = 35;
     return alphabet_character(is_upper ? value + 6U : value);
 }
 
-// A text that grows by one character at a time.  format() writes a full
-// text, so each append writes the other buffer.
+// A text that grows by one character at a time, of each byte.
 class TextBuilder {
-    FixedText<text_capacity> first_;
-    FixedText<text_capacity> second_;
-    bool is_in_first_ = true;
+    FixedText<text_capacity> text_;
 
 public:
-    void append(char character) {
-        FixedText<text_capacity>& from = is_in_first_ ? first_ : second_;
-        FixedText<text_capacity>& to = is_in_first_ ? second_ : first_;
-        static_cast<void>(format(to, "{}{}", from.view(), piece_of(character)).expect("a test text fits its buffer"));
-        is_in_first_ = !is_in_first_;
-    }
+    void append(char character) { text_.append(character).expect("a test text fits its buffer"); }
 
-    [[nodiscard]] TextView view() const { return is_in_first_ ? first_.view() : second_.view(); }
+    [[nodiscard]] TextView view() const { return text_.view(); }
 };
 
 // The grammar of parse(), read one character at a time.  The magnitude
 // collects in 64 bits, and a digit overflows when the magnitude is more than
-// (limit - digit) / base.  The first error stays.
+// (limit - digit) / base.  The first error stays.  bare_hex() gives the
+// grammar of parse_hex(): digits of base 16 from the first character, with
+// no sign and no prefix.  Its twin is reference_parse of
+// test/layer/checks/foundation/core/Parse.cpp, which reads each text of one
+// byte at compile time.
 template <class T>
 class Reference {
     std::uint64_t magnitude_ = 0;
@@ -245,6 +165,7 @@ class Reference {
     std::uint64_t digits_ = 0;
     bool is_negative_ = false;
     bool has_error_ = false;
+    bool is_bare_hex_ = false;
     ParseError error_{};
 
     void refuse(ParseErrorKind kind, std::size_t position) {
@@ -275,10 +196,18 @@ class Reference {
     }
 
 public:
+    // The reference of parse_hex().
+    [[nodiscard]] static Reference bare_hex() {
+        Reference reference;
+        reference.base_ = 16;
+        reference.is_bare_hex_ = true;
+        return reference;
+    }
+
     void put(char character) {
         std::size_t const position = position_++;
         if (has_error_) return;
-        if (position == 0 && character == '-') {
+        if (position == 0 && character == '-' && !is_bare_hex_) {
             if constexpr (SignedInteger<T>) {
                 is_negative_ = true;
                 sign_length_ = 1;
@@ -495,6 +424,53 @@ void test_each_short_value_reads_back() {
     expect_each_short_value<std::uint16_t>();
 }
 
+// The text of count bytes, first and then second: parse gives the result of
+// the reference and agrees with std::from_chars, and parse_hex of an
+// unsigned type gives the result of the reference of parse_hex.
+template <class T>
+void expect_text_of_bytes(unsigned first, unsigned second, std::size_t count) {
+    Case<T> text_case;
+    TextBuilder text;
+    Reference<T> bare = Reference<T>::bare_hex();
+    for (std::size_t index = 0; index < count; ++index) {
+        auto const character = static_cast<char>(index == 0 ? first : second);
+        text_case.put(character);
+        text.append(character);
+        bare.put(character);
+    }
+    text_case.expect_agreement();
+    if constexpr (!SignedInteger<T>) {
+        Result<T, ParseError> const ours = parse_hex<T>(text.view());
+        Result<T, ParseError> const expected = bare.result();
+        if (!same_result(ours, expected)) {
+            FixedText<64> ours_text;
+            FixedText<64> expected_text;
+            ::fixy::fatal("parse_hex of the text \"{}\" gives {}, and the reference gives {}", text.view(),
+                          text_of_result(ours_text, ours), text_of_result(expected_text, expected));
+        }
+        ++agreed_texts;
+    }
+}
+
+// Each text of one byte and each text of two bytes, of each byte value:
+// 65792 texts for each type.  A constant evaluation of parse costs about
+// 240 us, so the check file of Parse.h proves only the texts of one byte.
+template <class T>
+void expect_each_short_text() {
+    for (unsigned first = 0; first < 256U; ++first) {
+        expect_text_of_bytes<T>(first, 0U, 1);
+        for (unsigned second = 0; second < 256U; ++second)
+            expect_text_of_bytes<T>(first, second, 2);
+    }
+}
+
+void test_each_short_text_agrees_with_the_reference() {
+    expect_each_short_text<std::int8_t>();
+    expect_each_short_text<std::uint8_t>();
+    expect_each_short_text<std::int16_t>();
+    expect_each_short_text<std::uint16_t>();
+}
+
 // The magnitude of a 64-bit value can be 2^63, so the wide values take the
 // text of the magnitude through a separate path.
 template <class T>
@@ -635,6 +611,7 @@ int main() {
     test_parse_reads_a_formatted_text();
     test_parse_hex_reads_bare_digits();
     test_each_short_value_reads_back();
+    test_each_short_text_agrees_with_the_reference();
     test_random_values_read_back();
     test_random_texts_agree_with_the_reference_and_the_oracle();
     ::fixy::check::pass(kTest, "test_core_parse: {} texts agree with the reference, and {} with std::from_chars\n",

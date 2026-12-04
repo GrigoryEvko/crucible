@@ -2,6 +2,8 @@
 
 #include <foundation/core/Parse.h>
 
+#include <foundation/core/Domain.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -117,5 +119,177 @@ static_assert(digit_value_<10U>('/') == 10U && digit_value_<10U>(':') == 10U);
 static_assert(digit_value_<16U>('a') == 10U && digit_value_<16U>('F') == 15U && digit_value_<16U>('g') == 16U);
 static_assert(digit_value_<16U>('`') == 16U && digit_value_<16U>('@') == 16U && digit_value_<16U>('G') == 16U);
 static_assert(digit_value_<16U>('\xE1') == 16U && digit_value_<16U>('\xC1') == 16U);
+
+// The proofs over each input of a domain (foundation/core/Domain.h).
+//
+// A text of at most eight bytes is one word: byte i of the text is byte i of
+// the word, from the low end.  The reference reads the grammar of the
+// header comment from the word, with a 64-bit value, so it shares no code
+// with parse.  Its twin is the class Reference of
+// test/foundation/test_core_parse.cpp, which reads each text of two bytes and
+// each text of each 16-bit value at run time.  A constant evaluation of parse
+// costs about 240 us, so those domains cost more than 15 s of compile here.
+struct PackedText {
+    std::uint64_t bytes = 0;
+    std::size_t size = 0;
+};
+
+[[nodiscard]] consteval char character_at(PackedText text, std::size_t position) noexcept {
+    return static_cast<char>((text.bytes >> (8U * position)) & 0xFFU);
+}
+
+// The text with one more character at its end.
+[[nodiscard]] consteval PackedText with_character(PackedText text, char character) noexcept {
+    auto const byte = static_cast<std::uint64_t>(static_cast<unsigned char>(character));
+    return PackedText{text.bytes | (byte << (8U * text.size)), text.size + 1};
+}
+
+// The value of a digit of base, or base for each other byte.
+[[nodiscard]] consteval unsigned reference_digit(char character, unsigned base) noexcept {
+    unsigned const code = static_cast<unsigned char>(character);
+    if (code >= unsigned{'0'} && code <= unsigned{'9'}) return code - unsigned{'0'};
+    if (base == 16U && code >= unsigned{'a'} && code <= unsigned{'f'}) return code - unsigned{'a'} + 10U;
+    if (base == 16U && code >= unsigned{'A'} && code <= unsigned{'F'}) return code - unsigned{'A'} + 10U;
+    return base;
+}
+
+// The value or the error that the grammar gives.
+struct Expected {
+    bool is_value = false;
+    std::int64_t value = 0;
+    ParseError error{};
+};
+
+// The digits of base from position at.  The magnitude grows with each digit,
+// so the first digit that takes it out of the range of T is the overflow.
+template <class T>
+[[nodiscard]] consteval Expected reference_digits(PackedText text, std::size_t at, unsigned base,
+                                                  bool is_negative) noexcept {
+    if (at == text.size) return Expected{false, 0, ParseError{ParseErrorKind::no_digit, at}};
+    std::int64_t magnitude = 0;
+    for (std::size_t position = at; position < text.size; ++position) {
+        unsigned const digit = reference_digit(character_at(text, position), base);
+        if (digit >= base) return Expected{false, 0, ParseError{ParseErrorKind::unexpected_character, position}};
+        magnitude = magnitude * std::int64_t{base} + std::int64_t{digit};
+        bool const is_out = is_negative ? -magnitude < std::int64_t{min_of<T>} : magnitude > std::int64_t{max_of<T>};
+        if (is_out) return Expected{false, 0, ParseError{ParseErrorKind::overflow, position}};
+    }
+    return Expected{true, is_negative ? -magnitude : magnitude, ParseError{}};
+}
+
+// The reference of parse<T>: a '-' for a signed T, "0x" and hexadecimal
+// digits or decimal digits, and nothing else.
+template <class T>
+[[nodiscard]] consteval Expected reference_parse(PackedText text) noexcept {
+    bool const is_negative = text.size > 0 && character_at(text, 0) == '-';
+    if (is_negative && min_of<T> == T{0}) return Expected{false, 0, ParseError{ParseErrorKind::sign_on_unsigned, 0}};
+    std::size_t const at = is_negative ? 1 : 0;
+    bool const is_hex = text.size >= at + 2 && character_at(text, at) == '0' && character_at(text, at + 1) == 'x';
+    if (is_hex) return reference_digits<T>(text, at + 2, 16U, is_negative);
+    return reference_digits<T>(text, at, 10U, is_negative);
+}
+
+// True when the Result of a parse is the value or the error of expected.
+template <class T>
+[[nodiscard]] consteval bool gives(Result<T, ParseError> result, Expected const& expected) noexcept {
+    if (!expected.is_value) return result.is_err() && result.err().value_or(ParseError{}) == expected.error;
+    return result.is_ok()
+        && std::int64_t{static_cast<Result<T, ParseError>&&>(result).value_or(T{0})} == expected.value;
+}
+
+// The FixedText of a packed text, for parse.
+[[nodiscard]] consteval FixedText<8> written(PackedText text) noexcept {
+    FixedText<8> characters{};
+    for (std::size_t position = 0; position < text.size; ++position) {
+        if (characters.append(character_at(text, position)).is_err()) return FixedText<8>{};
+    }
+    return characters;
+}
+
+// parse<T> and parse_hex<T> give the result of the reference.
+template <class T>
+[[nodiscard]] consteval bool parse_agrees(PackedText text) noexcept {
+    FixedText<8> const characters = written(text);
+    return gives<T>(parse<T>(characters.view()), reference_parse<T>(text));
+}
+
+template <class T>
+[[nodiscard]] consteval bool parse_hex_agrees(PackedText text) noexcept {
+    FixedText<8> const characters = written(text);
+    return gives<T>(parse_hex<T>(characters.view()), reference_digits<T>(text, 0, 16U, false));
+}
+
+// Each text of one byte, for each type of 8 and 16 bits.
+template <class T>
+inline constexpr auto parses_each_byte = [](std::uint8_t byte) noexcept {
+    return parse_agrees<T>(PackedText{byte, 1}) && parse_hex_agrees<std::make_unsigned_t<T>>(PackedText{byte, 1});
+};
+
+constexpr auto each_byte_of_int8 = for_each_value<std::uint8_t, parses_each_byte<std::int8_t>>();
+static_assert(each_byte_of_int8.holds(), each_byte_of_int8.report());
+constexpr auto each_byte_of_uint8 = for_each_value<std::uint8_t, parses_each_byte<std::uint8_t>>();
+static_assert(each_byte_of_uint8.holds(), each_byte_of_uint8.report());
+constexpr auto each_byte_of_int16 = for_each_value<std::uint8_t, parses_each_byte<std::int16_t>>();
+static_assert(each_byte_of_int16.holds(), each_byte_of_int16.report());
+constexpr auto each_byte_of_uint16 = for_each_value<std::uint8_t, parses_each_byte<std::uint16_t>>();
+static_assert(each_byte_of_uint16.holds(), each_byte_of_uint16.report());
+
+// The decimal text and the "0x" text of a value, with a '-' before a
+// negative value.
+template <class T>
+[[nodiscard]] consteval PackedText text_of(T value, unsigned base) noexcept {
+    PackedText text{};
+    std::int64_t const number = value;
+    if (number < 0) text = with_character(text, '-');
+    if (base == 16U) text = with_character(with_character(text, '0'), 'x');
+    std::uint64_t const magnitude = static_cast<std::uint64_t>(number < 0 ? -number : number);
+    std::uint64_t scale = 1;
+    while (magnitude / scale >= base)
+        scale *= base;
+    for (; scale != 0; scale /= base) {
+        std::uint64_t const digit = magnitude / scale % base;
+        text = with_character(text, static_cast<char>(digit < 10U ? '0' + digit : 'a' + digit - 10U));
+    }
+    return text;
+}
+
+// parse<T> reads the decimal text and the "0x" text of each value back to
+// the value.  The 16-bit types read back each value at run time.
+template <class T>
+inline constexpr auto reads_back_each_value = [](T value) noexcept {
+    FixedText<8> const decimal = written(text_of(value, 10U));
+    FixedText<8> const hex = written(text_of(value, 16U));
+    Result<T, ParseError> from_decimal = parse<T>(decimal.view());
+    Result<T, ParseError> from_hex = parse<T>(hex.view());
+    return from_decimal.is_ok() && static_cast<Result<T, ParseError>&&>(from_decimal).value_or(T{0}) == value
+        && from_hex.is_ok() && static_cast<Result<T, ParseError>&&>(from_hex).value_or(T{0}) == value;
+};
+
+constexpr auto each_int8_reads_back = for_each_value<std::int8_t, reads_back_each_value<std::int8_t>>();
+static_assert(each_int8_reads_back.holds(), each_int8_reads_back.report());
+constexpr auto each_uint8_reads_back = for_each_value<std::uint8_t, reads_back_each_value<std::uint8_t>>();
+static_assert(each_uint8_reads_back.holds(), each_uint8_reads_back.report());
+
+// The edges of the 16-bit types: the first value of each count of digits,
+// and one past each limit.
+static_assert(reads<std::int16_t>("9999", 9999) && reads<std::int16_t>("10000", 10000));
+static_assert(reads<std::int16_t>("-9999", -9999) && reads<std::int16_t>("-10000", -10000));
+static_assert(reads<std::int16_t>("0x7fff", 32767) && reads<std::int16_t>("-0x8000", -32768));
+static_assert(reads<std::int16_t>("0xfff", 4095) && reads<std::int16_t>("0x1000", 4096));
+static_assert(reads<std::uint16_t>("0xffff", 65535U) && reads<std::uint16_t>("0x1000", 4096U));
+static_assert(refuses<std::int16_t>("32768", ParseErrorKind::overflow, 4));
+static_assert(refuses<std::int16_t>("-32769", ParseErrorKind::overflow, 5));
+static_assert(refuses<std::int16_t>("0x8000", ParseErrorKind::overflow, 5));
+static_assert(refuses<std::uint16_t>("65536", ParseErrorKind::overflow, 4));
+static_assert(refuses<std::uint16_t>("0x10000", ParseErrorKind::overflow, 6));
+
+// digit_value_ of each byte is the reference digit.
+inline constexpr auto digit_of_each_byte = [](std::uint8_t byte) noexcept {
+    auto const character = static_cast<char>(byte);
+    return digit_value_<10U>(character) == reference_digit(character, 10U)
+        && digit_value_<16U>(character) == reference_digit(character, 16U);
+};
+constexpr auto each_digit = for_each_value<std::uint8_t, digit_of_each_byte>();
+static_assert(each_digit.holds(), each_digit.report());
 
 }  // namespace foundation::core::detail::parse_checks
