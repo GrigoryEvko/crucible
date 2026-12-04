@@ -1610,6 +1610,16 @@ inline Place place_of(location_t location, Scope scope) {
     return place;
 }
 
+// The place of the expansion point of LOCATION: the place where the outermost
+// macro that holds LOCATION is expanded, or the place of LOCATION outside each
+// macro.  A declaration that a macro writes then counts in the file that
+// expands the macro.  The place has no file when the file of the point owns no
+// place in the scope quarantine.
+inline Place expansion_place(location_t location) {
+    return place_of(linemap_resolve_location(line_table, location, LRK_MACRO_EXPANSION_POINT, nullptr),
+                    Scope::quarantine);
+}
+
 // True when the use at LOCATION is a use of DECL that its door admits (the
 // door admission): the use is in a door file, and the file of DECL is in the
 // include closure of a door header that the file owns (include.cpp).
@@ -1847,8 +1857,7 @@ inline Place expansion_place_of(location_t location, const Place& place) {
     if (place.file_class != FileClass::quarantined || !linemap_location_from_macro_expansion_p(line_table, location)) {
         return Place{};
     }
-    Place expansion =
-        place_of(linemap_resolve_location(line_table, location, LRK_MACRO_EXPANSION_POINT, nullptr), Scope::quarantine);
+    Place expansion = expansion_place(location);
     if (expansion.file_class != FileClass::quarantined || expansion.file == place.file) {
         return Place{};
     }

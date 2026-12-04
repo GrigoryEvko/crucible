@@ -2340,8 +2340,7 @@ void add_walked(const Place& place, location_t location, tree identifier, Claim 
     WalkedName walked{place.file, place.line, place.column, identifier, claim};
     std::string key = name_key(place, identifier) + ' ' + std::to_string(static_cast<int>(claim));
     if (linemap_location_from_macro_expansion_p(line_table, location)) {
-        Place point = place_of(linemap_resolve_location(line_table, location, LRK_MACRO_EXPANSION_POINT, nullptr),
-                               Scope::quarantine);
+        Place point = expansion_place(location);
         if (counts_folded_name(point) && (point.file != place.file || point.line != place.line)) {
             walked.expansion_file = point.file;
             walked.expansion_line = point.line;

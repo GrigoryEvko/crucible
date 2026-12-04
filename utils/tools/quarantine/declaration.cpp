@@ -1104,25 +1104,13 @@ bool is_property_file(const FileEntry* file) {
 }
 
 // The place of the declaration at LOCATION (the scope), or an empty place
-// when the family does not read its file in this unit.
+// when the family does not read its file in this unit.  The place is the
+// expansion point, and its spelling stays LOCATION.
 Place property_place(location_t location) {
-    Place place;
-    if (location == UNKNOWN_LOCATION || location <= BUILTINS_LOCATION) {
-        return place;
+    Place place = expansion_place(location);
+    if (!is_property_file(place.file)) {
+        return Place{};
     }
-    location_t point = linemap_resolve_location(line_table, location, LRK_MACRO_EXPANSION_POINT, nullptr);
-    expanded_location where = expand_location(point);
-    if (where.file == nullptr) {
-        return place;
-    }
-    const FileEntry& entry = classify_file(where.file);
-    if (!is_property_file(&entry)) {
-        return place;
-    }
-    place.file_class = entry.file_class;
-    place.file = &entry;
-    place.line = where.line;
-    place.column = where.column;
     place.spelling = location;
     return place;
 }
@@ -1635,8 +1623,6 @@ bool is_one_of(const std::string& name, const char* const* names, std::size_t co
 // that the rule follows (the surface).  A longer chain is unread.
 constexpr int kSurfaceDepth = 64;
 
-const FileEntry* expansion_file(location_t location);
-
 // The classes whose members a caller names through TYPE (the surface): TYPE
 // when it names no template parameter, or else the pattern of its template,
 // of each partial specialization and of each explicit specialization.  A pack
@@ -1831,8 +1817,7 @@ bool is_public_member(tree decl) { return !TREE_PRIVATE(decl) && !TREE_PROTECTED
 // True when a base file holds the declaration DECL.  The rule reads each
 // public function of a class of a base file at its own declaration.
 bool in_base_file(tree decl) {
-    const FileEntry* file = decl != NULL_TREE ? expansion_file(DECL_SOURCE_LOCATION(decl)) : nullptr;
-    return file != nullptr && file->file_class == FileClass::base;
+    return decl != NULL_TREE && expansion_place(DECL_SOURCE_LOCATION(decl)).file_class == FileClass::base;
 }
 
 // The function of the member MEMBER when it is a function or a function
@@ -3774,16 +3759,6 @@ tree overload_set(tree function) {
     return TREE_CODE(scope) == NAMESPACE_DECL ? get_namespace_binding(scope, DECL_NAME(function)) : NULL_TREE;
 }
 
-// The file that holds the expansion point of LOCATION, or null.
-const FileEntry* expansion_file(location_t location) {
-    if (location == UNKNOWN_LOCATION || location <= BUILTINS_LOCATION) {
-        return nullptr;
-    }
-    location_t point = linemap_resolve_location(line_table, location, LRK_MACRO_EXPANSION_POINT, nullptr);
-    expanded_location where = expand_location(point);
-    return where.file != nullptr ? &classify_file(where.file) : nullptr;
-}
-
 // The type of the parameter at INDEX of the parameters that FUNCTION spells,
 // or the pattern of a pack that covers INDEX: a pack covers its own index and
 // each later index, as Rest&&... of a twin does.  Null when FUNCTION has no
@@ -3808,7 +3783,7 @@ tree parameter_type_at(tree function, int index) {
 bool refuses_temporary(tree candidate, const LifetimeClaim& claim) {
     tree function = STRIP_TEMPLATE(candidate);
     if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || DECL_LANG_SPECIFIC(function) == nullptr
-        || !DECL_DELETED_FN(function) || expansion_file(DECL_SOURCE_LOCATION(function)) != claim.place.file) {
+        || !DECL_DELETED_FN(function) || expansion_place(DECL_SOURCE_LOCATION(function)).file != claim.place.file) {
         return false;
     }
     int count = 0;

@@ -889,13 +889,9 @@ bool is_named_at(tree decl, location_t location) {
 }
 
 // The place of a declaration: the file of the macro expansion point of its
-// location, so a declaration that a macro of a base file makes in a different
-// file is a declaration of that different file.
-Place declaration_place(tree decl) {
-    location_t point =
-        linemap_resolve_location(line_table, DECL_SOURCE_LOCATION(decl), LRK_MACRO_EXPANSION_POINT, nullptr);
-    return place_of(point, Scope::quarantine);
-}
+// location (expansion_place), so a declaration that a macro of a base file
+// makes in a different file is a declaration of that different file.
+Place declaration_place(tree decl) { return expansion_place(DECL_SOURCE_LOCATION(decl)); }
 
 // The namespace NAMES of the unit, or null when the unit holds no such
 // namespace.  A qualified lookup finds a namespace through an inline

@@ -470,34 +470,11 @@ void record_in_unit(Kind kind, location_t location, const std::string& entity) {
     }
 }
 
-// The place of a route (the proof routes): the expansion point of LOCATION, in
-// a base or a quarantined file, or a place with no file.
-Place route_place(location_t location) {
-    Place place;
-    if (location == UNKNOWN_LOCATION || location <= BUILTINS_LOCATION) {
-        return place;
-    }
-    location_t point = linemap_resolve_location(line_table, location, LRK_MACRO_EXPANSION_POINT, nullptr);
-    expanded_location where = expand_location(point);
-    if (where.file == nullptr) {
-        return place;
-    }
-    const FileEntry& entry = classify_file(where.file);
-    if (!owns_place(entry.file_class, Scope::quarantine)) {
-        return place;
-    }
-    place.file_class = entry.file_class;
-    place.file = &entry;
-    place.line = where.line;
-    place.column = where.column;
-    place.spelling = point;
-    return place;
-}
-
-// A finding of the proof routes, with the entity ROUTE: KEY.  It counts as a
-// finding of a rule with a base scope does (counts_in_unit).
+// A finding of the proof routes, with the entity ROUTE: KEY, at the expansion
+// point of LOCATION (expansion_place).  It counts as a finding of a rule with
+// a base scope does (counts_in_unit).
 void record_route(Kind kind, location_t location, const std::string& key) {
-    Place place = route_place(location);
+    Place place = expansion_place(location);
     if (counts_in_unit(place)) {
         add_finding(kind, nullptr, place, std::string(kind_name(kind)) + ": " + key);
     }
@@ -1178,7 +1155,7 @@ bool is_member_downcast(tree node, tree& base, tree& member, HOST_WIDE_INT offse
 // names the two classes and no instance of a template, so each instance of
 // one cast with the same two classes gives the same line.
 void record_downcast(tree base, tree derived, location_t location) {
-    Place place = route_place(location);
+    Place place = expansion_place(location);
     if (place.file_class != FileClass::quarantined || place.file == nullptr) {
         return;
     }
@@ -1191,7 +1168,7 @@ void record_downcast(tree base, tree derived, location_t location) {
 // derived class, so the entity names the class of the object, the type of the
 // member and its byte offset.
 void record_member_downcast(tree base, tree member, HOST_WIDE_INT offset, location_t location) {
-    Place place = route_place(location);
+    Place place = expansion_place(location);
     if (place.file_class != FileClass::quarantined || place.file == nullptr) {
         return;
     }
@@ -1984,7 +1961,7 @@ bool has_value_parameter(tree template_decl) {
 // no friend and no template costs two tests.
 void note_route_templates(tree type, location_t location) {
     if (CLASSTYPE_FRIEND_CLASSES(type) != NULL_TREE) {
-        Place place = route_place(location);
+        Place place = expansion_place(location);
         if (place.file != nullptr && has_prefix(place.file->relative, "include/")) {
             for (tree entry = CLASSTYPE_FRIEND_CLASSES(type); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
                 tree befriended = TREE_VALUE(entry);
@@ -2121,10 +2098,11 @@ void read_friend_specializations(tree befriended) {
     if (result == NULL_TREE || TREE_CODE(result) != TYPE_DECL || !CLASS_TYPE_P(TREE_TYPE(result))) {
         return;
     }
-    const FileEntry* home = COMPLETE_TYPE_P(TREE_TYPE(result)) ? route_place(pattern_location(general)).file : nullptr;
+    const FileEntry* home =
+        COMPLETE_TYPE_P(TREE_TYPE(result)) ? expansion_place(pattern_location(general)).file : nullptr;
     std::string key = qualified_name(general);
     auto read_site = [&](location_t location) {
-        if (route_place(location).file != home || home == nullptr) {
+        if (expansion_place(location).file != home || home == nullptr) {
             record_route(Kind::route_friend_template_specialization, location, key);
         }
     };
