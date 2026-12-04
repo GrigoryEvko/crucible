@@ -147,6 +147,11 @@
 # the name of the holder in the use of that member reads no more than the member.
 # The binding class is the planted header include/foundation/PlantedBinding.h, and
 # the kind reads its annotation with must-consume=on.
+# In the unit getters a getter of the base gives a raw reference to a part of its
+# object, as value() of a Tagged and at() of a Record.  An assignment of the
+# object leaves the payload in place, so a borrow of the whole payload reads its
+# new state, and no line names the rule view-escape: a reference local of the
+# payload of a wrapper and of a part of a Record after an assignment.
 
 compile live src/live.cpp
 flag live -freflection
@@ -299,3 +304,7 @@ exit consumed pass
 compile owner_copies src/owner_copies.cpp
 flag owner_copies -freflection
 exit owner_copies pass
+
+compile getters src/getters.cpp
+flag getters -freflection
+exit getters pass

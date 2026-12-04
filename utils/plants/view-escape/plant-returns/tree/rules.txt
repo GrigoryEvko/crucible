@@ -8,6 +8,7 @@ allow low <foundation/core/Array.h>
 allow low <foundation/core/Region.h>
 
 admit foundation::core | the owners, the Ref and the View whose borrows the planted code returns
+admit fixy | the wrapper whose getter gives back a reference to its payload
 admit std::move | a cast to an rvalue reference
 admit std::as_const | a read through a const reference
 

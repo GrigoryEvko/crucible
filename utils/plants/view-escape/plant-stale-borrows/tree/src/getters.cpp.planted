@@ -1,0 +1,103 @@
+// A getter of the base gives a raw reference to a part of its object, as
+// value() of a Tagged and at() of a Record.  The call lends the object, so a use
+// of the reference after the end of the payload is the kind stale-borrow: a
+// reference local after a move of the wrapper into a local, into a call by
+// value, and through a callee that moves it, a pointer local after the end of
+// the wrapper and after its move, a reference member of a holder after the move
+// of the wrapper and after the end of its new owner, a Ref of the part after the
+// move of the wrapper, and a reference local of a part of a Record after the move
+// of the Record.  The pointer locals are quarantine lines.
+#include <fixy/Tagged.h>
+#include <fixy/Tags.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using User = ::fixy::tags::source::FromUser;
+using Wrapped = ::fixy::Tagged<Items, User>;
+using Pair = fc::Record<Items, Items>;
+
+struct Keeper {
+    Items const& items;
+};
+
+static Wrapped make_wrapped() noexcept { return ::fixy::mint_tagged<User>(Items{}); }
+
+static void sink(Wrapped wrapped) noexcept { static_cast<void>(wrapped); }
+
+static void take(Wrapped& wrapped) noexcept { [[maybe_unused]] Wrapped const kept{std::move(wrapped)}; }
+
+unsigned long move_into_a_local() noexcept {
+    Wrapped wrapped = make_wrapped();
+    Items const& items = wrapped.value();
+    Wrapped const moved{std::move(wrapped)};
+    return items.size();
+}
+
+unsigned long move_into_a_call() noexcept {
+    Wrapped wrapped = make_wrapped();
+    Items const& items = wrapped.value();
+    sink(std::move(wrapped));
+    return items.size();
+}
+
+unsigned long move_through_a_callee() noexcept {
+    Wrapped wrapped = make_wrapped();
+    Items const& items = wrapped.value();
+    take(wrapped);
+    return items.size();
+}
+
+unsigned long pointer_after_the_end() noexcept {
+    Items const* items = nullptr;
+    {
+        Wrapped wrapped = make_wrapped();
+        items = &wrapped.value();
+    }
+    return items->size();
+}
+
+unsigned long pointer_after_a_move() noexcept {
+    Wrapped wrapped = make_wrapped();
+    Items const* items = &wrapped.value();
+    Wrapped const moved{std::move(wrapped)};
+    return items->size();
+}
+
+unsigned long member_after_a_move() noexcept {
+    Wrapped wrapped = make_wrapped();
+    Keeper const keeper{wrapped.value()};
+    Wrapped const moved{std::move(wrapped)};
+    return keeper.items.size();
+}
+
+unsigned long ref_after_a_move() noexcept {
+    Wrapped wrapped = make_wrapped();
+    auto const items = fc::to(wrapped.value());
+    Wrapped const moved{std::move(wrapped)};
+    return items->size();
+}
+
+unsigned long record_part_after_a_move() noexcept {
+    Pair pair{};
+    Items& first = pair.at(fc::index<0>());
+    Pair const moved{std::move(pair)};
+    return first.size();
+}
+
+unsigned long member_after_the_new_owner() noexcept {
+    Wrapped wrapped = make_wrapped();
+    Keeper keeper{wrapped.value()};
+    { Wrapped const moved{std::move(wrapped)}; }
+    return keeper.items.size();
+}
+
+}  // namespace planted

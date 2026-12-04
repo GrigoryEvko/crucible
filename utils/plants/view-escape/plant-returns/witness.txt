@@ -46,6 +46,10 @@
 # character target names the bytes of each object at a byte borrow that a call
 # carries on and at a cast to a char pointer.  The parameter of the door is a
 # quarantine line.
+# The unit getters gives back the raw reference of a getter of the base, which
+# lends a part of its object, past the end of that object: value() of a local
+# Tagged (24) and of a Tagged parameter by value (27), and at() of a local
+# Record (31).
 
 compile returns src/returns.cpp
 flag returns -freflection
@@ -173,3 +177,13 @@ finding texts view-escape escaped-borrow src/texts.cpp:25:94 | borrow of the loc
 finding texts quarantine raw-pointer-object src/texts.cpp:21:34 | first
 error texts src/texts.cpp:18 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error texts src/texts.cpp:25 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+
+compile getters src/getters.cpp
+flag getters -freflection
+exit getters fail
+finding getters view-escape escaped-borrow src/getters.cpp:24:26 | borrow of the local wrapped
+finding getters view-escape escaped-borrow src/getters.cpp:27:84 | borrow of the parameter wrapped
+finding getters view-escape escaped-borrow src/getters.cpp:31:34 | borrow of the local pair
+error getters src/getters.cpp:24 | this function gives back a borrow of the local wrapped, and that object ends with the frame of the function
+error getters src/getters.cpp:27 | this function gives back a borrow of the parameter wrapped, and that object ends with the frame of the function
+error getters src/getters.cpp:31 | this function gives back a borrow of the local pair, and that object ends with the frame of the function

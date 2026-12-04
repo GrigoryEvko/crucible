@@ -1,0 +1,37 @@
+// A getter of the base gives a raw reference to a part of its object, as
+// value() of a Tagged and at() of a Record.  An assignment of the object leaves
+// the payload in place, so a borrow of the whole payload reads its new state, and
+// no line names the rule view-escape: a reference local of the payload of a
+// wrapper and of a part of a Record after an assignment.
+#include <fixy/Tagged.h>
+#include <fixy/Tags.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/Record.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using User = ::fixy::tags::source::FromUser;
+using Wrapped = ::fixy::Tagged<Items, User>;
+using Pair = fc::Record<Items, Items>;
+
+static Wrapped make_wrapped() noexcept { return ::fixy::mint_tagged<User>(Items{}); }
+
+unsigned long wrapper_after_an_assignment() noexcept {
+    Wrapped wrapped = make_wrapped();
+    Items const& items = wrapped.value();
+    wrapped = make_wrapped();
+    return items.size();
+}
+
+unsigned long record_part_after_an_assignment() noexcept {
+    Pair pair{};
+    Items& first = pair.at(fc::index<0>());
+    pair = Pair{};
+    return first.size();
+}
+
+}  // namespace planted

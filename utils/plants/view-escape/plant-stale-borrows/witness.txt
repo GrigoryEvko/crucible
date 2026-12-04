@@ -283,6 +283,17 @@
 # false line that fails closed.  The binding class is the planted header
 # include/foundation/PlantedBinding.h, and the kind reads its annotation with
 # must-consume=on.
+#
+# In the unit getters a getter of the base gives a raw reference to a part of its
+# object, as value() of a Tagged and at() of a Record, and the call lends the
+# object.  A use of the reference after the end of the payload is stale: a
+# reference local after a move of the wrapper into a local (42), into a call by
+# value (49) and through a callee that moves it (56), a pointer local after the
+# end of the wrapper (65) and after its move (72), a reference member of a holder
+# after the move of the wrapper (79) and after the end of its new owner (100), a
+# Ref of the part after the move of the wrapper (86), and a reference local of a
+# part of a Record after the move of the Record (93).  The pointer locals are
+# quarantine lines.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -968,3 +979,27 @@ finding number_owners view-escape stale-borrow src/number_owners.cpp:54:12 | bor
 finding number_owners quarantine raw-pointer-object src/number_owners.cpp:19:8 | place
 error number_owners src/number_owners.cpp:45 | this use reads a borrow of owner in run after the end of the scope of owner
 error number_owners src/number_owners.cpp:54 | this use reads a borrow of owner in run after the end of the scope of owner
+
+compile getters src/getters.cpp
+flag getters -freflection
+exit getters fail
+finding getters view-escape stale-borrow src/getters.cpp:42:22 | borrow of wrapped in items after a move of wrapped
+finding getters view-escape stale-borrow src/getters.cpp:49:22 | borrow of wrapped in items after a move of wrapped
+finding getters view-escape stale-borrow src/getters.cpp:56:22 | borrow of wrapped in items after a call of planted::take with wrapped
+finding getters quarantine raw-pointer-object src/getters.cpp:60:18 | items
+finding getters view-escape stale-borrow src/getters.cpp:65:12 | borrow of wrapped in items after the end of the scope of wrapped
+finding getters quarantine raw-pointer-object src/getters.cpp:70:18 | items
+finding getters view-escape stale-borrow src/getters.cpp:72:12 | borrow of wrapped in items after a move of wrapped
+finding getters view-escape stale-borrow src/getters.cpp:79:12 | borrow of wrapped in keeper after a move of wrapped
+finding getters view-escape stale-borrow src/getters.cpp:86:12 | borrow of wrapped in items after a move of wrapped
+finding getters view-escape stale-borrow src/getters.cpp:93:22 | borrow of pair in first after a move of pair
+finding getters view-escape stale-borrow src/getters.cpp:100:12 | borrow of wrapped in keeper after a move of wrapped
+error getters src/getters.cpp:42 | this use reads a borrow of wrapped in items after a move of wrapped
+error getters src/getters.cpp:49 | this use reads a borrow of wrapped in items after a move of wrapped
+error getters src/getters.cpp:56 | this use reads a borrow of wrapped in items after a call of planted::take with wrapped
+error getters src/getters.cpp:65 | this use reads a borrow of wrapped in items after the end of the scope of wrapped
+error getters src/getters.cpp:72 | this use reads a borrow of wrapped in items after a move of wrapped
+error getters src/getters.cpp:79 | this use reads a borrow of wrapped in keeper after a move of wrapped
+error getters src/getters.cpp:86 | this use reads a borrow of wrapped in items after a move of wrapped
+error getters src/getters.cpp:93 | this use reads a borrow of pair in first after a move of pair
+error getters src/getters.cpp:100 | this use reads a borrow of wrapped in keeper after a move of wrapped

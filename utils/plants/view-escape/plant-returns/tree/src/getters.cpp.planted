@@ -1,0 +1,34 @@
+// A getter of the base gives a raw reference to a part of its object, as
+// value() of a Tagged and at() of a Record.  A function that gives that
+// reference back past the end of the object gives back a borrow of it: a local
+// wrapper, a wrapper parameter by value, and a local Record.
+#include <fixy/Tagged.h>
+#include <fixy/Tags.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/Record.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using User = ::fixy::tags::source::FromUser;
+using Wrapped = ::fixy::Tagged<Items, User>;
+using Pair = fc::Record<Items, Items>;
+
+static Wrapped make_wrapped() noexcept { return ::fixy::mint_tagged<User>(Items{}); }
+
+Items const& value_of_a_local() noexcept {
+    Wrapped wrapped = make_wrapped();
+    return wrapped.value();
+}
+
+Items const& value_of_a_parameter(Wrapped wrapped) noexcept { return wrapped.value(); }
+
+Items const& part_of_a_local_record() noexcept {
+    Pair pair{};
+    return pair.at(fc::index<0>());
+}
+
+}  // namespace planted
