@@ -2156,7 +2156,8 @@ void report_unit_facts();
 
 // contract.cpp: the contract rule.
 void register_contract_rule(const char* plugin_name);
-void walk_contract_namespace(tree ns);
+// Each contract specifier of the function DECL, or of the result of the template DECL (contract.cpp).
+void check_contracts(tree decl);
 void report_contract(const Finding& finding);
 
 // binding.cpp: the family binding hook, the rule binding-hook.

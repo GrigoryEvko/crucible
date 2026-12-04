@@ -14,11 +14,14 @@
 //     PLUGIN_FINISH_PARSE_FUNCTION
 //                            each function definition, also a template, a
 //                            lambda and a member of a local class.
-//     the end of the parse   one walk of every namespace, also of a library
-//                            namespace that a file under the root opens again
-//                            (the hooks of the unit of plugin.cpp).
-//                            It finds a template and a member of a class
-//                            template that has no definition.
+//     the end of the parse   the walk of the declarations (DeclarationWalk of
+//                            declaration.cpp) reads each namespace for this
+//                            rule too, also a library namespace that a file
+//                            under the root opens again, and it gives each
+//                            function of a file under the root to
+//                            check_contracts.  It finds a template and a
+//                            member of a class template that has no
+//                            definition.
 //
 // The rule cannot see a specifier in a preprocessor arm that the unit does not
 // compile, or on a member function of a local class in a template when the
@@ -63,6 +66,8 @@ void record_contract(bool is_precondition, location_t location) {
     state.findings.push_back(std::move(finding));
 }
 
+}  // namespace
+
 // Each contract specifier of a function.  The front end keeps the specifiers
 // of a declaration in a table of its own, and each node of the list holds one
 // PRECONDITION_STMT or POSTCONDITION_STMT.
@@ -88,118 +93,13 @@ void check_contracts(tree decl) {
     }
 }
 
-void walk_contract_class(tree type);
-
-void walk_contract_template(tree template_decl) {
-    if (!state.contract_walked.insert(template_decl).second) {
-        return;
-    }
-    tree result = DECL_TEMPLATE_RESULT(template_decl);
-    if (result == NULL_TREE) {
-        return;
-    }
-    if (TREE_CODE(result) == FUNCTION_DECL) {
-        check_contracts(result);
-        return;
-    }
-    if (TREE_CODE(result) != TYPE_DECL || !DECL_IMPLICIT_TYPEDEF_P(result) || !CLASS_TYPE_P(TREE_TYPE(result))) {
-        return;
-    }
-    walk_contract_class(TREE_TYPE(result));
-    // The list of a class template holds its partial specializations.
-    for (tree entry = DECL_TEMPLATE_SPECIALIZATIONS(template_decl); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
-        tree partial = TREE_VALUE(entry);
-        if (partial != NULL_TREE && TREE_CODE(partial) == TEMPLATE_DECL) {
-            walk_contract_template(partial);
-        }
-    }
-}
-
-void walk_contract_decl(tree decl) {
-    if (decl == NULL_TREE || !DECL_P(decl) || DECL_IS_UNDECLARED_BUILTIN(decl) || is_erroneous_decl(decl)
-        || in_library_file_at(DECL_SOURCE_LOCATION(decl))) {
-        return;
-    }
-    switch (TREE_CODE(decl)) {
-        case FUNCTION_DECL:
-            check_contracts(decl);
-            break;
-        case TEMPLATE_DECL:
-            walk_contract_template(decl);
-            break;
-        case TYPE_DECL:
-            if (DECL_IMPLICIT_TYPEDEF_P(decl) && !DECL_SELF_REFERENCE_P(decl) && CLASS_TYPE_P(TREE_TYPE(decl))) {
-                walk_contract_class(TREE_TYPE(decl));
-            }
-            break;
-        default:
-            break;
-    }
-}
-
-// The members of a class, its nested classes and member templates, and the
-// friends that a class template declares.  An implicit instantiation is not
-// walked: it shares each specifier with its template.
-void walk_contract_class(tree type) {
-    tree main_type = TYPE_MAIN_VARIANT(type);
-    if (!CLASS_TYPE_P(main_type) || LAMBDA_TYPE_P(main_type) || !state.contract_walked.insert(main_type).second) {
-        return;
-    }
-    for (tree member = TYPE_FIELDS(main_type); member != NULL_TREE; member = DECL_CHAIN(member)) {
-        if (TREE_CODE(member) == FIELD_DECL) {
-            if (DECL_NAME(member) == NULL_TREE && ANON_AGGR_TYPE_P(TREE_TYPE(member))) {
-                walk_contract_class(TREE_TYPE(member));
-            }
-            continue;
-        }
-        walk_contract_decl(member);
-    }
-    for (tree entry = CLASSTYPE_DECL_LIST(main_type); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
-        if (TREE_PURPOSE(entry) == NULL_TREE && TREE_VALUE(entry) != NULL_TREE && DECL_P(TREE_VALUE(entry))) {
-            walk_contract_decl(TREE_VALUE(entry));
-        }
-    }
-}
+namespace {
 
 void on_finish_decl(void* gcc_data, void*) { check_contracts(static_cast<tree>(gcc_data)); }
 
 void on_finish_parse_function(void* gcc_data, void*) { check_contracts(static_cast<tree>(gcc_data)); }
 
 }  // namespace
-
-// One walk of each namespace.  The two other hooks of the rule see each
-// function definition and each declaration outside a template.  This walk
-// finds a function template, a member template and a member of a class
-// template that has no definition.  A file under the root can open a library
-// namespace too, such as std, so the walk reads each namespace and skips each
-// declaration of a library file.
-void walk_contract_namespace(tree ns) {
-    if (!state.contract_walked.insert(ns).second) {
-        return;
-    }
-    for (tree decl = NAMESPACE_LEVEL(ns)->names; decl != NULL_TREE; decl = TREE_CHAIN(decl)) {
-        tree member = decl;
-        if (TREE_CODE(member) == TREE_LIST) {
-            member = TREE_VALUE(member);
-            if (member == NULL_TREE || TREE_CODE(member) == TREE_LIST) {
-                continue;
-            }
-        }
-        if (TREE_CODE(member) == OVERLOAD) {
-            for (ovl_iterator candidate(member, true); candidate; ++candidate) {
-                walk_contract_decl(*candidate);
-            }
-            continue;
-        }
-        if (TREE_CODE(member) == NAMESPACE_DECL) {
-            if (DECL_NAMESPACE_ALIAS(member) == NULL_TREE) {
-                walk_contract_namespace(member);
-            }
-            continue;
-        }
-        walk_contract_decl(member);
-    }
-}
 
 // The diagnostic of one contract specifier that no region opts out.
 void report_contract(const Finding& finding) {

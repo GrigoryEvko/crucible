@@ -27,14 +27,15 @@
 //
 // Walk
 //     DeclarationWalk reads each namespace at the end of the parse, for the
-//     reader of the quarantine rule and the reader of the family
-//     (FamilyReader): each class, the pattern of each template and each
-//     explicit specialization.  In a namespace that a library file opens,
-//     such as std, the family reads only the declarations of the files under
-//     the root and the specializations of each class template.  At that
-//     point the body of a function that is not a template is GENERIC, so
-//     PLUGIN_PRE_GENERICIZE keeps the facts of each body that a rule reads,
-//     by DECL_UID.  A template pattern keeps its body.
+//     reader of the quarantine rule, the reader of the family (FamilyReader)
+//     and the contract rule (contract.cpp): each class, the pattern of each
+//     template and each explicit specialization.  In a namespace that a
+//     library file opens, such as std, the family reads only the
+//     declarations of the files under the root and the specializations of
+//     each class template.  At that point the body of a function that is not
+//     a template is GENERIC, so PLUGIN_PRE_GENERICIZE keeps the facts of each
+//     body that a rule reads, by DECL_UID.  A template pattern keeps its
+//     body.
 //
 // Entity of an object
 //     The rule quarantine counts the same finding line from two objects one
@@ -4570,6 +4571,7 @@ struct FamilyReader {
 enum class Reader : std::uint8_t {
     quarantine = 1U << 0U,  // the rule quarantine (read_function and the others)
     family = 1U << 1U,  // the family declaration property (FamilyReader)
+    contract = 1U << 2U,  // the contract rule (check_contracts of contract.cpp)
 };
 
 // A set of readers of the walk of the declarations.
@@ -4579,7 +4581,9 @@ public:
     constexpr explicit Readers(Reader reader) : bits_(static_cast<std::uint8_t>(reader)) {}
 
     // Each reader.
-    [[nodiscard]] static constexpr Readers each() { return Readers(Reader::quarantine).with(Reader::family); }
+    [[nodiscard]] static constexpr Readers each() {
+        return Readers(Reader::quarantine).with(Reader::family).with(Reader::contract);
+    }
 
     [[nodiscard]] constexpr bool has(Reader reader) const { return (bits_ & static_cast<std::uint8_t>(reader)) != 0; }
     [[nodiscard]] constexpr bool is_empty() const { return bits_ == 0; }
@@ -4606,15 +4610,26 @@ enum class Opener : std::uint8_t {
     library,
 };
 
+// True when the contract rule reads the declaration DECL: a declaration of a
+// file under the root.  A declaration of a library file holds no specifier of
+// the tree.
+bool is_contract_decl(tree decl) {
+    return decl != NULL_TREE && DECL_P(decl) && !DECL_IS_UNDECLARED_BUILTIN(decl) && !is_erroneous_decl(decl)
+        && !in_library_file_at(DECL_SOURCE_LOCATION(decl));
+}
+
 // The walk of the declarations: each namespace, each class, and the pattern
 // and the specializations of each template, at the end of the parse, for the
-// reader of the quarantine rule and the reader of the family.  Each reader
-// keeps the nodes that it read in a set of its own: the quarantine rule in
-// state.walked, which the walk of a body shares, and the family in
-// FamilyReader::visited.  A node that the walk meets again is read only by
-// the readers that did not read it, and each reader reads the members of a
-// class or the pattern of a template only in a file that it reads.  Each
-// reader then reads the nodes that a walk of its own reads.
+// reader of the quarantine rule, the reader of the family and the contract
+// rule.  Each reader keeps the nodes that it read in a set of its own: the
+// quarantine rule in state.walked, which the walk of a body shares, the family
+// in FamilyReader::visited, and the contract rule in state.contract_walked.
+// A node that the walk meets again is read only by the readers that did not
+// read it, and each reader reads the members of a class or the pattern of a
+// template only in a file that it reads.  Each reader then reads the nodes
+// that a walk of its own reads.  The contract rule finds a function template,
+// a member template and a member of a class template that has no definition:
+// its two hooks see each other function (contract.cpp).
 struct DeclarationWalk {
     // The reader of the family, or null for a walk of the quarantine rule
     // alone, as for a class of a body (walk_class).
@@ -4628,6 +4643,9 @@ struct DeclarationWalk {
         }
         if (readers.has(Reader::family) && family->visited.insert(node).second) {
             fresh = fresh.with(Reader::family);
+        }
+        if (readers.has(Reader::contract) && state.contract_walked.insert(node).second) {
+            fresh = fresh.with(Reader::contract);
         }
         return fresh;
     }
@@ -4652,9 +4670,10 @@ struct DeclarationWalk {
     // std::hash, and the specialization is no member of its namespace.  The
     // quarantine rule reads only the specializations of a declaration of a
     // library file in each namespace, and the family does so in a namespace
-    // that a library file opens.  A function or a variable asks for its place
-    // only when a test that reads no place admits it, so the walk reads no
-    // place for each declaration of a file that no reader reads.
+    // that a library file opens.  The contract rule reads no declaration of a
+    // library file.  A function or a variable asks for its place only when a
+    // test that reads no place admits it, so the walk reads no place for each
+    // declaration of a file that no reader reads.
     void member(tree decl, Readers readers, Opener opener) {
         switch (TREE_CODE(decl)) {
             case NAMESPACE_DECL:
@@ -4683,6 +4702,7 @@ struct DeclarationWalk {
             return;
         }
         if (in_library_file_at(DECL_SOURCE_LOCATION(decl))) {
+            readers = readers.without(Reader::contract);
             Readers specialized = opener == Opener::library ? readers : readers.without(Reader::family);
             if (!specialized.is_empty() && is_class_template(decl)) {
                 specializations(decl, specialized);
@@ -4694,6 +4714,9 @@ struct DeclarationWalk {
         }
         bool const is_quarantine_read = readers.has(Reader::quarantine);
         bool const is_family_read = readers.has(Reader::family);
+        if (TREE_CODE(decl) == FUNCTION_DECL && readers.has(Reader::contract)) {
+            check_contracts(decl);
+        }
         switch (TREE_CODE(decl)) {
             case TEMPLATE_DECL:
                 template_decl(decl, readers);
@@ -4753,6 +4776,9 @@ struct DeclarationWalk {
         bool const is_quarantine_read =
             readers.has(Reader::quarantine) && is_worth_a_walk(DECL_SOURCE_LOCATION(template_decl));
         bool const is_family_read = readers.has(Reader::family);
+        if (TREE_CODE(result) == FUNCTION_DECL && readers.has(Reader::contract)) {
+            check_contracts(result);
+        }
         if (is_class_template(template_decl)) {
             if (is_quarantine_read) {
                 read_class_template(template_decl, result);
@@ -4781,7 +4807,8 @@ struct DeclarationWalk {
     // TEMPLATE_DECL.  The template records them, and they are no members of
     // their namespace.  A quarantined file can specialize a template of fixy,
     // so the walk reads the specializations of each class template that it
-    // meets.
+    // meets.  The contract rule reads no explicit specialization: a member of
+    // one is no template, and the hooks of the rule see it.
     void specializations(tree template_decl, Readers readers) {
         for (tree entry = DECL_TEMPLATE_SPECIALIZATIONS(template_decl); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
             tree partial = TREE_VALUE(entry);
@@ -4789,21 +4816,24 @@ struct DeclarationWalk {
                 this->template_decl(partial, readers);
             }
         }
-        for (tree entry = DECL_TEMPLATE_INSTANTIATIONS(template_decl); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
+        Readers const explicit_readers = readers.without(Reader::contract);
+        for (tree entry = DECL_TEMPLATE_INSTANTIATIONS(template_decl);
+             !explicit_readers.is_empty() && entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
             tree specialization = TREE_VALUE(entry);
             if (specialization != NULL_TREE && CLASS_TYPE_P(specialization)
                 && CLASSTYPE_TEMPLATE_SPECIALIZATION(specialization) && !uses_template_parms(specialization)) {
-                class_type(specialization, false, readers);
+                class_type(specialization, false, explicit_readers);
             }
         }
     }
 
     // The class TYPE and its members.  The quarantine rule reads the members
-    // of a class of a file that it walks (is_worth_a_walk), and the family of
-    // a file that it reads (property_place).  IS_PATTERN is true for the
-    // pattern of a class template and for each class inside it.  A friend that
-    // a class template defines is no member of a namespace, and the list of
-    // the class template holds it.
+    // of a class of a file that it walks (is_worth_a_walk), the family of a
+    // file that it reads (property_place), and the contract rule of each class
+    // that the walk gives it.  IS_PATTERN is true for the pattern of a class
+    // template and for each class inside it.  A friend that a class template
+    // defines is no member of a namespace, and the list of the class template
+    // holds it.  The contract rule reads the friends of each class.
     void class_type(tree type, bool is_pattern, Readers readers) {
         tree main_type = TYPE_MAIN_VARIANT(type);
         if (!CLASS_TYPE_P(main_type) || LAMBDA_TYPE_P(main_type)) {
@@ -4811,14 +4841,11 @@ struct DeclarationWalk {
         }
         readers = enter(main_type, readers);
         tree decl = TYPE_MAIN_DECL(main_type);
-        if (readers.is_empty() || decl == NULL_TREE) {
-            return;
-        }
-        location_t location = DECL_SOURCE_LOCATION(decl);
-        if (readers.has(Reader::quarantine) && !is_worth_a_walk(location)) {
+        location_t location = decl != NULL_TREE ? DECL_SOURCE_LOCATION(decl) : UNKNOWN_LOCATION;
+        if (readers.has(Reader::quarantine) && (decl == NULL_TREE || !is_worth_a_walk(location))) {
             readers = readers.without(Reader::quarantine);
         }
-        if (readers.has(Reader::family) && property_place(location).file == nullptr) {
+        if (readers.has(Reader::family) && (decl == NULL_TREE || property_place(location).file == nullptr)) {
             readers = readers.without(Reader::family);
         }
         if (readers.is_empty()) {
@@ -4834,6 +4861,12 @@ struct DeclarationWalk {
         }
         for (tree member = TYPE_FIELDS(main_type); member != NULL_TREE; member = DECL_CHAIN(member)) {
             class_member(member, is_pattern, readers);
+        }
+        for (tree entry = CLASSTYPE_DECL_LIST(main_type); readers.has(Reader::contract) && entry != NULL_TREE;
+             entry = TREE_CHAIN(entry)) {
+            if (TREE_PURPOSE(entry) == NULL_TREE) {
+                contract_friend(TREE_VALUE(entry));
+            }
         }
         if (!is_pattern) {
             return;
@@ -4852,10 +4885,42 @@ struct DeclarationWalk {
         }
     }
 
-    // One member MEMBER of a class, for READERS (class_type).
+    // One friend BEFRIENDED of a class, for the contract rule (class_type): a
+    // function, a template, or a class of a file under the root.
+    void contract_friend(tree befriended) {
+        if (!is_contract_decl(befriended)) {
+            return;
+        }
+        Readers const contract_only(Reader::contract);
+        switch (TREE_CODE(befriended)) {
+            case FUNCTION_DECL:
+                check_contracts(befriended);
+                break;
+            case TEMPLATE_DECL:
+                template_decl(befriended, contract_only);
+                break;
+            case TYPE_DECL:
+                if (DECL_IMPLICIT_TYPEDEF_P(befriended) && !DECL_SELF_REFERENCE_P(befriended)
+                    && CLASS_TYPE_P(TREE_TYPE(befriended))) {
+                    class_type(TREE_TYPE(befriended), false, contract_only);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    // One member MEMBER of a class, for READERS (class_type).  The contract
+    // rule reads no member of a library file, and no data member.
     void class_member(tree member, bool is_pattern, Readers readers) {
+        if (readers.has(Reader::contract) && TREE_CODE(member) != FIELD_DECL && !is_contract_decl(member)) {
+            readers = readers.without(Reader::contract);
+        }
         bool const is_quarantine_read = readers.has(Reader::quarantine);
         bool const is_family_read = readers.has(Reader::family);
+        if (TREE_CODE(member) == FUNCTION_DECL && readers.has(Reader::contract)) {
+            check_contracts(member);
+        }
         switch (TREE_CODE(member)) {
             case FIELD_DECL:
                 if (DECL_NAME(member) == NULL_TREE && ANON_AGGR_TYPE_P(TREE_TYPE(member))) {
@@ -4965,11 +5030,9 @@ void walk_class(tree type, bool is_pattern) {
     walk.class_type(type, is_pattern, Readers(Reader::quarantine));
 }
 
-// One walk of each namespace for the contract rule, and one walk of each
-// namespace for the quarantine rule and the family declaration property
-// (DeclarationWalk), at the end of the parse.
+// One walk of each namespace for the quarantine rule, the family declaration
+// property and the contract rule (DeclarationWalk), at the end of the parse.
 void walk_declarations() {
-    walk_contract_namespace(global_namespace);
     FamilyReader family;
     DeclarationWalk walk{&family};
     walk.namespace_decl(global_namespace, Readers::each());
