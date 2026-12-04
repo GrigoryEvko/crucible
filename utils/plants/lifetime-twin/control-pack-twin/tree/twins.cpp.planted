@@ -1,0 +1,3 @@
+#include <fixy/Twins.h>
+
+int use_twins() noexcept { return 0; }

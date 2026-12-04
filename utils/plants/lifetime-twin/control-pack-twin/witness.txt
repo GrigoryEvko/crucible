@@ -1,0 +1,7 @@
+# A deleted twin whose pack covers the index of a marked parameter refuses a
+# temporary at that index, as a twin that spells the rvalue reference at the
+# index does: the pack takes each index from its own index on.  The unit
+# compiles in the mode error, with no finding of the rule lifetime-twin.
+compile error twins.cpp mode=error
+flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Twins.h
+exit error pass

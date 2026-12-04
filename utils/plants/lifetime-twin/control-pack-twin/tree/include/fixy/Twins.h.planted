@@ -1,0 +1,28 @@
+#pragma once
+
+#if defined(CRUCIBLE_QUARANTINE_ACTIVE)
+#define CRUCIBLE_LIFETIMEBOUND [[quarantine::lifetimebound]]
+#else
+#define CRUCIBLE_LIFETIMEBOUND
+#endif
+
+namespace control {
+
+struct Carrier {};
+
+// The pack of the twin covers the index of the marked parameter.  A temporary
+// argument at the second index selects the deleted twin.
+int at_pack(Carrier const& first, Carrier const& second CRUCIBLE_LIFETIMEBOUND) noexcept;
+template <class... Rest>
+int at_pack(Carrier const&, Rest&&...) = delete;
+
+// The pack of the twin starts at the index of the marked parameter.
+int from_pack(Carrier const& first, Carrier const& second CRUCIBLE_LIFETIMEBOUND, int count) noexcept;
+template <class... Rest>
+int from_pack(Carrier const&, Rest&&...) = delete;
+
+// The twin spells the rvalue reference at the index.
+int at_index(Carrier const& first, Carrier const& second CRUCIBLE_LIFETIMEBOUND) noexcept;
+int at_index(Carrier const&, Carrier const&&) = delete;
+
+}  // namespace control

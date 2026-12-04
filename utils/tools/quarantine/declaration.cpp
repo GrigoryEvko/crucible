@@ -284,7 +284,8 @@
 //     function F with N parameters needs a deleted overload of F, in the
 //     scope of F and in the file of the parameter, that takes N parameters or
 //     ends with a pack, and that takes at index I an rvalue reference to the
-//     type of the parameter, or to a template parameter.  A definition keeps
+//     type of the parameter, or to a template parameter.  A pack takes each
+//     index from its own index on, as Rest&&... does.  A definition keeps
 //     the attributes of an earlier declaration of its parameters, so only the
 //     noted places count.  A parameter that an earlier declaration marks makes
 //     no claim, as in a definition of a source file that spells the mark of its
@@ -3781,6 +3782,25 @@ const FileEntry* expansion_file(location_t location) {
     return where.file != nullptr ? &classify_file(where.file) : nullptr;
 }
 
+// The type of the parameter at INDEX of the parameters that FUNCTION spells,
+// or the pattern of a pack that covers INDEX: a pack covers its own index and
+// each later index, as Rest&&... of a twin does.  Null when FUNCTION has no
+// parameter at INDEX.  Complexity: O(parameters).
+tree parameter_type_at(tree function, int index) {
+    int position = 0;
+    for (tree type = FUNCTION_FIRST_USER_PARMTYPE(function); type != NULL_TREE && type != void_list_node;
+         type = TREE_CHAIN(type), ++position) {
+        tree parameter = TREE_VALUE(type);
+        if (TREE_CODE(parameter) == TYPE_PACK_EXPANSION) {
+            return PACK_EXPANSION_PATTERN(parameter);
+        }
+        if (position == index) {
+            return parameter;
+        }
+    }
+    return NULL_TREE;
+}
+
 // True when CANDIDATE is a deleted overload in the file of CLAIM that refuses
 // a temporary at the index of the claim.
 bool refuses_temporary(tree candidate, const LifetimeClaim& claim) {
@@ -3789,18 +3809,18 @@ bool refuses_temporary(tree candidate, const LifetimeClaim& claim) {
         || !DECL_DELETED_FN(function) || expansion_file(DECL_SOURCE_LOCATION(function)) != claim.place.file) {
         return false;
     }
-    std::vector<tree> types;
+    int count = 0;
+    tree last = NULL_TREE;
     for (tree type = FUNCTION_FIRST_USER_PARMTYPE(function); type != NULL_TREE && type != void_list_node;
-         type = TREE_CHAIN(type)) {
-        types.push_back(TREE_VALUE(type));
+         type = TREE_CHAIN(type), ++count) {
+        last = TREE_VALUE(type);
     }
-    int count = static_cast<int>(types.size());
-    bool is_variadic = count > 0 && TREE_CODE(types.back()) == TYPE_PACK_EXPANSION;
-    if (!(count == claim.arity || (is_variadic && count <= claim.arity + 1)) || claim.index >= count) {
+    bool is_variadic = last != NULL_TREE && TREE_CODE(last) == TYPE_PACK_EXPANSION;
+    if (!(count == claim.arity || (is_variadic && count <= claim.arity + 1))) {
         return false;
     }
-    tree type = types[static_cast<std::size_t>(claim.index)];
-    if (TREE_CODE(type) != REFERENCE_TYPE || !TYPE_REF_IS_RVALUE(type)) {
+    tree type = parameter_type_at(function, claim.index);
+    if (type == NULL_TREE || TREE_CODE(type) != REFERENCE_TYPE || !TYPE_REF_IS_RVALUE(type)) {
         return false;
     }
     tree referred = TREE_TYPE(type);
