@@ -2914,8 +2914,8 @@ bool is_honesty_marker(tree decl) {
     }
     std::string name = identifier_text(DECL_NAME(decl));
     for (const char* suffix : {"_implemented", "_attached", "_ready"}) {
-        std::size_t length = std::strlen(suffix);
-        if (name.size() > length && name.compare(name.size() - length, length, suffix) == 0) {
+        // A name that is only the suffix is no marker.
+        if (name.size() > std::strlen(suffix) && has_suffix(name, suffix)) {
             return true;
         }
     }
