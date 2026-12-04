@@ -1,0 +1,27 @@
+// An owner of the base that states owns_its_storage{} with no condition on
+// its element, and a door that a mark ties to the slab.  A slab of Views
+// holds a borrow all the same, as HoldsNoBorrow of the base reads it.
+#pragma once
+
+#include <foundation/Platform.h>
+#include <foundation/core/Owner.h>
+
+namespace foundation::core {
+
+template <class T>
+class [[= owns_its_storage{}]] PlantedSlab final {
+public:
+    constexpr explicit PlantedSlab(T slot) noexcept : slot_{slot} {}
+
+    [[nodiscard]] constexpr T first() const noexcept { return slot_; }
+
+private:
+    T slot_{};
+};
+
+template <class T>
+[[nodiscard]] constexpr T first_of(PlantedSlab<T> const& slab CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return slab.first();
+}
+
+}  // namespace foundation::core

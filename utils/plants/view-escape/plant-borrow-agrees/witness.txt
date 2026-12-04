@@ -1,0 +1,84 @@
+# The two engines of "a type holds a borrow" give one answer for each type of
+# the table: HoldsNoBorrow of the base, which the static_asserts of the unit
+# table state, and the walk of the borrow of the plugin.  The door pick of each
+# type gives the kind missing-mark of the rule lifetime-twin when the plugin
+# says that the type holds no borrow.  So the 48 lines name the 48 types whose
+# static_assert says HoldsNoBorrow, and no line names one of the 27 types that
+# hold a borrow.  A type whose two answers differ adds or drops a line.  The
+# views of bytes name std::byte, a line of the rule quarantine.
+# In the unit slabs, a slab of the base states owns_its_storage{} over each
+# element.  A return of a slab of Views of a local list is an error (22),
+# because the slab holds a borrow, as HoldsNoBorrow says (17).  A View that
+# the marked door first_of gives from a local slab of Views of the caller names
+# the list of the caller and not the slab, so it is no finding (27).  The
+# plugin of main read the mark as no borrow: it gave no error at 22, the error
+# "borrow of the local slab" at 27, and a missing-mark for the slab of Views.
+
+compile table src/table.cpp
+flag table -freflection
+exit table pass
+finding table quarantine std-entity src/table.cpp:138:7 | std::byte
+finding table quarantine std-entity src/table.cpp:139:7 | std::byte
+finding table quarantine std-entity src/table.cpp:141:7 | std::byte
+finding table lifetime-twin missing-mark src/table.cpp:219:59 | planted::pick_ArrayOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:220:62 | planted::pick_ArrayOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:222:56 | planted::pick_HeapOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:223:59 | planted::pick_HeapOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:225:62 | planted::pick_MaskedOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:226:65 | planted::pick_MaskedOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:228:71 | planted::pick_FixedHeapOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:229:74 | planted::pick_FixedHeapOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:231:59 | planted::pick_KeyedOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:232:62 | planted::pick_KeyedOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:234:56 | planted::pick_ListOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:235:59 | planted::pick_ListOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:237:53 | planted::pick_MapOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:238:56 | planted::pick_MapOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:240:59 | planted::pick_SmallOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:241:56 | planted::pick_SeatOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:242:59 | planted::pick_SeatOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:244:68 | planted::pick_SegmentsOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:245:71 | planted::pick_SegmentsOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:247:56 | planted::pick_LiveOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:248:59 | planted::pick_LiveOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:249:62 | planted::pick_UniqueOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:251:53 | planted::pick_BoxOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:252:56 | planted::pick_BoxOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:254:56 | planted::pick_LineOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:255:59 | planted::pick_LineOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:257:62 | planted::pick_OptionOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:258:65 | planted::pick_OptionOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:260:62 | planted::pick_ResultOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:261:65 | planted::pick_ResultOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:263:53 | planted::pick_SumOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:264:56 | planted::pick_SumOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:266:65 | planted::pick_WindowsOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:268:62 | planted::pick_ParcelOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:269:65 | planted::pick_ParcelOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:271:56 | planted::pick_WordOfPlain() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:272:59 | planted::pick_WordOfOwning() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:274:47 | planted::pick_HeapText() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:275:50 | planted::pick_FixedText() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:276:59 | planted::pick_AlignedBytes() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:277:47 | planted::pick_GrowText() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:278:38 | planted::pick_Arena() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:279:41 | planted::pick_Epochs() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:280:35 | planted::pick_Bits() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:281:38 | planted::pick_Holed() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:284:50 | planted::pick_Unwritten() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:285:53 | planted::pick_KeyedBlock() parameter 1
+finding table lifetime-twin missing-mark src/table.cpp:286:41 | planted::pick_Chunks() parameter 1
+finding table quarantine std-object src/table.cpp:290:17 | std::byte
+finding table quarantine std-object src/table.cpp:290:47 | std::byte
+finding table quarantine std-object src/table.cpp:291:25 | std::byte
+finding table quarantine std-object src/table.cpp:291:71 | std::byte
+finding table quarantine std-object src/table.cpp:293:22 | std::byte
+finding table quarantine std-object src/table.cpp:293:62 | std::byte
+
+compile slabs src/slabs.cpp
+flag slabs -freflection
+exit slabs fail
+finding slabs view-escape escaped-borrow src/slabs.cpp:22:75 | borrow of the local list
+finding slabs lifetime-twin missing-twin src/slabs.cpp:25:66 | planted::first_of_caller(const foundation::core::FixedList<int, 4>&) parameter 1
+finding slabs lifetime-twin missing-mark src/slabs.cpp:30:78 | planted::pick_slab_of_numbers() parameter 1
+error slabs src/slabs.cpp:22 | this function gives back a borrow of the local list, and that object ends with the frame of the function

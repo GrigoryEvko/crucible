@@ -1,0 +1,36 @@
+// A slab of the base states owns_its_storage{} over each element.  A slab of
+// Views of a local list that leaves its frame is a finding: the slab holds a
+// borrow, as HoldsNoBorrow says.  A View that the marked door first_of gives
+// from a local slab of Views of the caller names the list of the caller, and
+// not the slab, so it is no finding.
+#include <foundation/PlantedSlab.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+static_assert(!fc::HoldsNoBorrow<fc::PlantedSlab<fc::View<int const>>>);
+static_assert(fc::HoldsNoBorrow<fc::PlantedSlab<int>>);
+
+fc::PlantedSlab<fc::View<int const>> slab_of_local_list() {
+    fc::FixedList<int, 4> list{};
+    return fc::PlantedSlab<fc::View<int const>>{std::as_const(list).view()};
+}
+
+fc::View<int const> first_of_caller(fc::FixedList<int, 4> const& list CRUCIBLE_LIFETIMEBOUND) {
+    fc::PlantedSlab<fc::View<int const>> const slab{list.view()};
+    return fc::first_of(slab);
+}
+
+fc::PlantedSlab<int> const& pick_slab_of_numbers(fc::PlantedSlab<int> const& value) { return value; }
+
+fc::PlantedSlab<fc::View<int const>> const& pick_slab_of_views(fc::PlantedSlab<fc::View<int const>> const& value) {
+    return value;
+}
+
+}  // namespace planted

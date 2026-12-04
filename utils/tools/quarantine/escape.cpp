@@ -16,12 +16,13 @@
 //   that argument too.  A class that states one of the three refers marks names
 //   its target: the type that its statement names, as refers_deep{^^T} names T,
 //   or else its first type argument (borrow_target of plugin.cpp).  A class of the
-//   base that states owns_its_storage{} holds no borrow: its pointers name its
-//   own storage.  So a Box of an arena holds no borrow, and the object of a
-//   door of the Box is the Box (the marked owners).  A class of the base that
-//   states refers_static{}, such as a StaticText, holds no borrow: its pointers
-//   name static storage (the static texts).  The rule reads each function whose
-//   return type holds a borrow.
+//   base that states owns_its_storage{} holds a borrow only through its type
+//   arguments: its pointers name its own storage.  So a Box of an arena holds no
+//   borrow, and the object of a door of the Box is the Box (the marked owners).
+//   An owner of Views holds a borrow, also when its mark states the contrary.  A
+//   class of the base that states refers_static{}, such as a StaticText, holds
+//   no borrow: its pointers name static storage (the static texts).  The rule
+//   reads each function whose return type holds a borrow.
 //
 // Origins
 //   The origins of an expression are the objects that its borrow can name.
@@ -80,7 +81,8 @@
 //   no part of its type.  An arena gives a Ref of an int, and it holds no int.
 //   The rule reads the mark only for an owner: an object that holds no borrow,
 //   or a class that states owns_its_storage{} of
-//   include/foundation/core/Owner.h, whose pointers name its own storage.  The
+//   include/foundation/core/Owner.h, whose pointers name its own storage, and
+//   whose type arguments hold no borrow (owns_storage_of_no_borrow).  The
 //   result of a door that takes a View or a Ref borrows the target of that
 //   borrow, which the origins above follow.  An arena that a Box holds is the
 //   object of the door operator-> of the Box, so a Ref of such an arena has
@@ -302,6 +304,20 @@ bool owns_its_storage(tree type) {
 // mark in this form.
 bool is_base_storage_owner(tree type) { return owns_its_storage(type) && is_of_base_namespace(type); }
 
+// True for a class that states owns_its_storage{} and whose type arguments
+// hold no borrow: then no door of it stores a borrow that a caller gives.  A
+// door of an owner of borrow elements stores the borrow of its caller, as
+// append of a SegmentList of a View does, so the mark proves nothing there.
+// Complexity: one reach of a borrow for each type argument.
+bool owns_storage_of_no_borrow(tree type) {
+    if (type == NULL_TREE || !owns_its_storage(type)) {
+        return false;
+    }
+    bool is_held = false;
+    visit_type_arguments(TYPE_MAIN_VARIANT(type), [&](tree argument) { is_held = is_held || holds_borrow(argument); });
+    return !is_held;
+}
+
 // True for a class of the namespace foundation or fixy that states
 // keeps_its_blocks{} of include/foundation/core/Owner.h: each member that is not
 // const keeps each block.  The mark states nothing about the borrows that the
@@ -354,16 +370,23 @@ bool reaches_borrow(tree type, ReachWalk& walk, int depth) {
     if (step != ReachWalk::Step::read) {
         return step == ReachWalk::Step::yes;
     }
-    // The pointers of an owner of its storage in the base, such as an arena,
-    // name its own blocks, so the class holds no borrow.  The pointers of a class
-    // of the base that states refers_static{}, such as a StaticText, name static
-    // storage, so it holds no borrow either.
-    if (is_base_storage_owner(type) || names_static_storage(type)) {
+    // The pointers of a class of the base that states refers_static{}, such as
+    // a StaticText, name static storage, so it holds no borrow.
+    if (names_static_storage(type)) {
         return walk.leave(type, false);
     }
     bool const is_borrow = carries_mark(type, escape_names.refers) || carries_mark(type, escape_names.refers_unique)
                         || carries_mark(type, escape_names.refers_deep);
     bool is_held = is_borrow;
+    // The pointers of an owner of its storage in the base, such as an arena or
+    // a SegmentList, name its own blocks, so they hold no borrow.  Its elements
+    // can hold one, so the walk reads its type arguments, as for an owner of
+    // the standard library: a SegmentList of a View holds a borrow.
+    if (is_base_storage_owner(type)) {
+        visit_type_arguments(type,
+                             [&](tree argument) { is_held = is_held || reaches_borrow(argument, walk, depth + 1); });
+        return walk.leave(type, is_held);
+    }
     // An owner holds its pointers, and a value of each type argument that it
     // owns, so the walk reads those arguments and no member.
     OwnedPositions const owned = held_owner_arguments(type);
@@ -1202,7 +1225,7 @@ public:
         tree object_type = TREE_TYPE(TREE_TYPE(stripped));
         bool const is_run_outside = runs_ == OutsideRuns::read && outside_run_core(object_type) != NULL_TREE;
         return object_type != NULL_TREE && !is_run_outside
-            && (can_hold_no_borrow(object_type) || owns_its_storage(object_type));
+            && (can_hold_no_borrow(object_type) || owns_storage_of_no_borrow(object_type));
     }
 
     // The object that an argument by reference names: the operand of an

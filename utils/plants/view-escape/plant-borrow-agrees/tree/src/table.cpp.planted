@@ -1,0 +1,295 @@
+// The two engines of "a type holds a borrow" give one answer: HoldsNoBorrow of
+// the base and the walk of the borrow of the plugin.  The table holds each
+// owner of the lend table with a plain, an owning and a borrow element, each
+// owner with no element type, and the views of bytes.  The static_assert of a
+// type states the answer of the base, and its sizeof completes the class for
+// the plugin.  The door pick of a type gives the kind missing-mark of the rule
+// lifetime-twin when the plugin says that the type holds no borrow.  So the
+// lines name the types that hold no borrow, and a type whose two answers
+// differ adds or drops a line.
+#include <foundation/AlignedBytes.h>
+#include <foundation/Brand.h>
+#include <foundation/SoleWriterProof.h>
+#include <foundation/SwissTableBuffer.h>
+#include <foundation/alloc/Window.h>
+#include <foundation/core/ArenaFrame.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/BitSet.h>
+#include <foundation/core/Branded.h>
+#include <foundation/core/BumpArena.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/FixedHeapArray.h>
+#include <foundation/core/Grow.h>
+#include <foundation/core/Keyed.h>
+#include <foundation/core/Link.h>
+#include <foundation/core/List.h>
+#include <foundation/core/LiveList.h>
+#include <foundation/core/OneOf.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/Seat.h>
+#include <foundation/core/SegmentList.h>
+#include <foundation/core/SlotMap.h>
+#include <foundation/core/SmallList.h>
+#include <foundation/core/Text.h>
+#include <foundation/core/UniqueValue.h>
+#include <foundation/core/WindowStack.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct RowBrand final {};
+struct MapTag final {};
+struct MapBrand final {};
+struct BitTag final {};
+struct AppendRole final {};
+class LogWriter;
+struct [[= ::foundation::brand::arena_family_brand{}]] Family final {};
+struct [[= ::foundation::brand::arena_member_brand{}]] Member final {};
+struct FrameScope final {};
+struct WordAuthority final {};
+enum class Fault : std::uint8_t {
+    broken
+};
+
+using Plain = int;
+using Owning = fc::Box<int>;
+using Borrow = fc::View<int const>;
+using Writer = ::foundation::SoleWriterProof<LogWriter, AppendRole>;
+
+using ArrayOfPlain = fc::FixedArray<Plain, 4>;
+using ArrayOfOwning = fc::FixedArray<Owning, 4>;
+using ArrayOfBorrow = fc::FixedArray<Borrow, 4>;
+using HeapOfPlain = fc::HeapArray<Plain>;
+using HeapOfOwning = fc::HeapArray<Owning>;
+using HeapOfBorrow = fc::HeapArray<Borrow>;
+using MaskedOfPlain = fc::MaskedArray<Plain>;
+using MaskedOfOwning = fc::MaskedArray<Owning>;
+using MaskedOfBorrow = fc::MaskedArray<Borrow>;
+using FixedHeapOfPlain = fc::FixedHeapArray<Plain, 4>;
+using FixedHeapOfOwning = fc::FixedHeapArray<Owning, 4>;
+using FixedHeapOfBorrow = fc::FixedHeapArray<Borrow, 4>;
+using KeyedOfPlain = fc::Keyed<fc::FixedArray<Plain, 4>, RowBrand>;
+using KeyedOfOwning = fc::Keyed<fc::FixedArray<Owning, 4>, RowBrand>;
+using KeyedOfBorrow = fc::Keyed<fc::FixedArray<Borrow, 4>, RowBrand>;
+using ListOfPlain = fc::FixedList<Plain, 4>;
+using ListOfOwning = fc::FixedList<Owning, 4>;
+using ListOfBorrow = fc::FixedList<Borrow, 4>;
+using MapOfPlain = fc::SlotMap<Plain, MapTag, MapBrand, std::uint32_t>;
+using MapOfOwning = fc::SlotMap<Owning, MapTag, MapBrand, std::uint32_t>;
+using MapOfBorrow = fc::SlotMap<Borrow, MapTag, MapBrand, std::uint32_t>;
+using SmallOfPlain = fc::SmallList<Plain, 4>;
+using SeatOfPlain = fc::Seat<Plain>;
+using SeatOfOwning = fc::Seat<Owning>;
+using SeatOfBorrow = fc::Seat<Borrow>;
+using SegmentsOfPlain = fc::SegmentList<Plain>;
+using SegmentsOfOwning = fc::SegmentList<Owning>;
+using SegmentsOfBorrow = fc::SegmentList<Borrow>;
+using LiveOfPlain = fc::LiveList<Plain, Writer>;
+using LiveOfOwning = fc::LiveList<Owning, Writer>;
+using UniqueOfPlain = fc::UniqueValue<Plain>;
+using UniqueOfBorrow = fc::UniqueValue<Borrow>;
+using BoxOfPlain = fc::Box<Plain>;
+using BoxOfOwning = fc::Box<Owning>;
+using BoxOfBorrow = fc::Box<Borrow>;
+using LineOfPlain = fc::CacheLine<Plain>;
+using LineOfOwning = fc::CacheLine<Owning>;
+using LineOfBorrow = fc::CacheLine<Borrow>;
+using OptionOfPlain = fc::Option<Plain>;
+using OptionOfOwning = fc::Option<Owning>;
+using OptionOfBorrow = fc::Option<Borrow>;
+using ResultOfPlain = fc::Result<Plain, Fault>;
+using ResultOfOwning = fc::Result<Owning, Fault>;
+using ResultOfBorrow = fc::Result<Borrow, Fault>;
+using SumOfPlain = fc::OneOf<Plain, long>;
+using SumOfOwning = fc::OneOf<Owning, long>;
+using SumOfBorrow = fc::OneOf<Borrow, long>;
+using WindowsOfPlain = fc::WindowStack<Plain, 4>;
+using WindowsOfBorrow = fc::WindowStack<Borrow, 4>;
+using ParcelOfPlain = fc::ArenaParcel<Family, Plain>;
+using ParcelOfOwning = fc::ArenaParcel<Family, Owning>;
+using ParcelOfBorrow = fc::ArenaParcel<Family, Borrow>;
+using WordOfPlain = fc::BoxWord<Plain, WordAuthority>;
+using WordOfOwning = fc::BoxWord<Owning, WordAuthority>;
+using WordOfBorrow = fc::BoxWord<Borrow, WordAuthority>;
+
+using HeapText = fc::HeapText;
+using FixedText = fc::FixedText<8>;
+using AlignedBytes = ::foundation::AlignedBytes;
+using GrowText = fc::GrowText;
+using Arena = fc::BumpArena<Family>;
+using Epochs = fc::EpochArena<Member>;
+using Bits = fc::HeapBitSet<BitTag>;
+using Holed = fc::Hole<8, 8>;
+using Table = ::foundation::SwissTableBuffer<void*>;
+using Frame = fc::ArenaFrame<Family, FrameScope>;
+using Unwritten = ::foundation::UnwrittenBytes;
+using KeyedBlock = ::foundation::KeyedBytes<RowBrand>;
+using Chunks = ::foundation::alloc::ChunkSource;
+using Arrow = fc::Link<int, Family>;
+using FrameArrow = fc::FrameLink<int, Family>;
+using Branded = fc::BrandedView<int, FrameScope>;
+
+using ByteView = fc::View<std::byte const>;
+using WritableByteView = fc::View<std::byte>;
+using CharView = fc::View<unsigned char const>;
+using FixedByteView = fc::View<std::byte const, 8>;
+
+static_assert(sizeof(ArrayOfPlain) != 0 && fc::HoldsNoBorrow<ArrayOfPlain>);
+static_assert(sizeof(ArrayOfOwning) != 0 && fc::HoldsNoBorrow<ArrayOfOwning>);
+static_assert(sizeof(ArrayOfBorrow) != 0 && !fc::HoldsNoBorrow<ArrayOfBorrow>);
+static_assert(sizeof(HeapOfPlain) != 0 && fc::HoldsNoBorrow<HeapOfPlain>);
+static_assert(sizeof(HeapOfOwning) != 0 && fc::HoldsNoBorrow<HeapOfOwning>);
+static_assert(sizeof(HeapOfBorrow) != 0 && !fc::HoldsNoBorrow<HeapOfBorrow>);
+static_assert(sizeof(MaskedOfPlain) != 0 && fc::HoldsNoBorrow<MaskedOfPlain>);
+static_assert(sizeof(MaskedOfOwning) != 0 && fc::HoldsNoBorrow<MaskedOfOwning>);
+static_assert(sizeof(MaskedOfBorrow) != 0 && !fc::HoldsNoBorrow<MaskedOfBorrow>);
+static_assert(sizeof(FixedHeapOfPlain) != 0 && fc::HoldsNoBorrow<FixedHeapOfPlain>);
+static_assert(sizeof(FixedHeapOfOwning) != 0 && fc::HoldsNoBorrow<FixedHeapOfOwning>);
+static_assert(sizeof(FixedHeapOfBorrow) != 0 && !fc::HoldsNoBorrow<FixedHeapOfBorrow>);
+static_assert(sizeof(KeyedOfPlain) != 0 && fc::HoldsNoBorrow<KeyedOfPlain>);
+static_assert(sizeof(KeyedOfOwning) != 0 && fc::HoldsNoBorrow<KeyedOfOwning>);
+static_assert(sizeof(KeyedOfBorrow) != 0 && !fc::HoldsNoBorrow<KeyedOfBorrow>);
+static_assert(sizeof(ListOfPlain) != 0 && fc::HoldsNoBorrow<ListOfPlain>);
+static_assert(sizeof(ListOfOwning) != 0 && fc::HoldsNoBorrow<ListOfOwning>);
+static_assert(sizeof(ListOfBorrow) != 0 && !fc::HoldsNoBorrow<ListOfBorrow>);
+static_assert(sizeof(MapOfPlain) != 0 && fc::HoldsNoBorrow<MapOfPlain>);
+static_assert(sizeof(MapOfOwning) != 0 && fc::HoldsNoBorrow<MapOfOwning>);
+static_assert(sizeof(MapOfBorrow) != 0 && !fc::HoldsNoBorrow<MapOfBorrow>);
+static_assert(sizeof(SmallOfPlain) != 0 && fc::HoldsNoBorrow<SmallOfPlain>);
+static_assert(sizeof(SeatOfPlain) != 0 && fc::HoldsNoBorrow<SeatOfPlain>);
+static_assert(sizeof(SeatOfOwning) != 0 && fc::HoldsNoBorrow<SeatOfOwning>);
+static_assert(sizeof(SeatOfBorrow) != 0 && !fc::HoldsNoBorrow<SeatOfBorrow>);
+static_assert(sizeof(SegmentsOfPlain) != 0 && fc::HoldsNoBorrow<SegmentsOfPlain>);
+static_assert(sizeof(SegmentsOfOwning) != 0 && fc::HoldsNoBorrow<SegmentsOfOwning>);
+static_assert(sizeof(SegmentsOfBorrow) != 0 && !fc::HoldsNoBorrow<SegmentsOfBorrow>);
+static_assert(sizeof(LiveOfPlain) != 0 && fc::HoldsNoBorrow<LiveOfPlain>);
+static_assert(sizeof(LiveOfOwning) != 0 && fc::HoldsNoBorrow<LiveOfOwning>);
+static_assert(sizeof(UniqueOfPlain) != 0 && fc::HoldsNoBorrow<UniqueOfPlain>);
+static_assert(sizeof(UniqueOfBorrow) != 0 && !fc::HoldsNoBorrow<UniqueOfBorrow>);
+static_assert(sizeof(BoxOfPlain) != 0 && fc::HoldsNoBorrow<BoxOfPlain>);
+static_assert(sizeof(BoxOfOwning) != 0 && fc::HoldsNoBorrow<BoxOfOwning>);
+static_assert(sizeof(BoxOfBorrow) != 0 && !fc::HoldsNoBorrow<BoxOfBorrow>);
+static_assert(sizeof(LineOfPlain) != 0 && fc::HoldsNoBorrow<LineOfPlain>);
+static_assert(sizeof(LineOfOwning) != 0 && fc::HoldsNoBorrow<LineOfOwning>);
+static_assert(sizeof(LineOfBorrow) != 0 && !fc::HoldsNoBorrow<LineOfBorrow>);
+static_assert(sizeof(OptionOfPlain) != 0 && fc::HoldsNoBorrow<OptionOfPlain>);
+static_assert(sizeof(OptionOfOwning) != 0 && fc::HoldsNoBorrow<OptionOfOwning>);
+static_assert(sizeof(OptionOfBorrow) != 0 && !fc::HoldsNoBorrow<OptionOfBorrow>);
+static_assert(sizeof(ResultOfPlain) != 0 && fc::HoldsNoBorrow<ResultOfPlain>);
+static_assert(sizeof(ResultOfOwning) != 0 && fc::HoldsNoBorrow<ResultOfOwning>);
+static_assert(sizeof(ResultOfBorrow) != 0 && !fc::HoldsNoBorrow<ResultOfBorrow>);
+static_assert(sizeof(SumOfPlain) != 0 && fc::HoldsNoBorrow<SumOfPlain>);
+static_assert(sizeof(SumOfOwning) != 0 && fc::HoldsNoBorrow<SumOfOwning>);
+static_assert(sizeof(SumOfBorrow) != 0 && !fc::HoldsNoBorrow<SumOfBorrow>);
+static_assert(sizeof(WindowsOfPlain) != 0 && fc::HoldsNoBorrow<WindowsOfPlain>);
+static_assert(sizeof(WindowsOfBorrow) != 0 && !fc::HoldsNoBorrow<WindowsOfBorrow>);
+static_assert(sizeof(ParcelOfPlain) != 0 && fc::HoldsNoBorrow<ParcelOfPlain>);
+static_assert(sizeof(ParcelOfOwning) != 0 && fc::HoldsNoBorrow<ParcelOfOwning>);
+static_assert(sizeof(ParcelOfBorrow) != 0 && !fc::HoldsNoBorrow<ParcelOfBorrow>);
+static_assert(sizeof(WordOfPlain) != 0 && fc::HoldsNoBorrow<WordOfPlain>);
+static_assert(sizeof(WordOfOwning) != 0 && fc::HoldsNoBorrow<WordOfOwning>);
+static_assert(sizeof(WordOfBorrow) != 0 && !fc::HoldsNoBorrow<WordOfBorrow>);
+static_assert(sizeof(HeapText) != 0 && fc::HoldsNoBorrow<HeapText>);
+static_assert(sizeof(FixedText) != 0 && fc::HoldsNoBorrow<FixedText>);
+static_assert(sizeof(AlignedBytes) != 0 && fc::HoldsNoBorrow<AlignedBytes>);
+static_assert(sizeof(GrowText) != 0 && fc::HoldsNoBorrow<GrowText>);
+static_assert(sizeof(Arena) != 0 && fc::HoldsNoBorrow<Arena>);
+static_assert(sizeof(Epochs) != 0 && fc::HoldsNoBorrow<Epochs>);
+static_assert(sizeof(Bits) != 0 && fc::HoldsNoBorrow<Bits>);
+static_assert(sizeof(Holed) != 0 && fc::HoldsNoBorrow<Holed>);
+static_assert(sizeof(Table) != 0 && !fc::HoldsNoBorrow<Table>);
+static_assert(sizeof(Frame) != 0 && !fc::HoldsNoBorrow<Frame>);
+static_assert(sizeof(Unwritten) != 0 && fc::HoldsNoBorrow<Unwritten>);
+static_assert(sizeof(KeyedBlock) != 0 && fc::HoldsNoBorrow<KeyedBlock>);
+static_assert(sizeof(Chunks) != 0 && fc::HoldsNoBorrow<Chunks>);
+static_assert(sizeof(Arrow) != 0 && !fc::HoldsNoBorrow<Arrow>);
+static_assert(sizeof(FrameArrow) != 0 && !fc::HoldsNoBorrow<FrameArrow>);
+static_assert(sizeof(Branded) != 0 && !fc::HoldsNoBorrow<Branded>);
+static_assert(sizeof(ByteView) != 0 && !fc::HoldsNoBorrow<ByteView>);
+static_assert(sizeof(WritableByteView) != 0 && !fc::HoldsNoBorrow<WritableByteView>);
+static_assert(sizeof(CharView) != 0 && !fc::HoldsNoBorrow<CharView>);
+static_assert(sizeof(FixedByteView) != 0 && !fc::HoldsNoBorrow<FixedByteView>);
+
+ArrayOfPlain const& pick_ArrayOfPlain(ArrayOfPlain const& value) { return value; }
+ArrayOfOwning const& pick_ArrayOfOwning(ArrayOfOwning const& value) { return value; }
+ArrayOfBorrow const& pick_ArrayOfBorrow(ArrayOfBorrow const& value) { return value; }
+HeapOfPlain const& pick_HeapOfPlain(HeapOfPlain const& value) { return value; }
+HeapOfOwning const& pick_HeapOfOwning(HeapOfOwning const& value) { return value; }
+HeapOfBorrow const& pick_HeapOfBorrow(HeapOfBorrow const& value) { return value; }
+MaskedOfPlain const& pick_MaskedOfPlain(MaskedOfPlain const& value) { return value; }
+MaskedOfOwning const& pick_MaskedOfOwning(MaskedOfOwning const& value) { return value; }
+MaskedOfBorrow const& pick_MaskedOfBorrow(MaskedOfBorrow const& value) { return value; }
+FixedHeapOfPlain const& pick_FixedHeapOfPlain(FixedHeapOfPlain const& value) { return value; }
+FixedHeapOfOwning const& pick_FixedHeapOfOwning(FixedHeapOfOwning const& value) { return value; }
+FixedHeapOfBorrow const& pick_FixedHeapOfBorrow(FixedHeapOfBorrow const& value) { return value; }
+KeyedOfPlain const& pick_KeyedOfPlain(KeyedOfPlain const& value) { return value; }
+KeyedOfOwning const& pick_KeyedOfOwning(KeyedOfOwning const& value) { return value; }
+KeyedOfBorrow const& pick_KeyedOfBorrow(KeyedOfBorrow const& value) { return value; }
+ListOfPlain const& pick_ListOfPlain(ListOfPlain const& value) { return value; }
+ListOfOwning const& pick_ListOfOwning(ListOfOwning const& value) { return value; }
+ListOfBorrow const& pick_ListOfBorrow(ListOfBorrow const& value) { return value; }
+MapOfPlain const& pick_MapOfPlain(MapOfPlain const& value) { return value; }
+MapOfOwning const& pick_MapOfOwning(MapOfOwning const& value) { return value; }
+MapOfBorrow const& pick_MapOfBorrow(MapOfBorrow const& value) { return value; }
+SmallOfPlain const& pick_SmallOfPlain(SmallOfPlain const& value) { return value; }
+SeatOfPlain const& pick_SeatOfPlain(SeatOfPlain const& value) { return value; }
+SeatOfOwning const& pick_SeatOfOwning(SeatOfOwning const& value) { return value; }
+SeatOfBorrow const& pick_SeatOfBorrow(SeatOfBorrow const& value) { return value; }
+SegmentsOfPlain const& pick_SegmentsOfPlain(SegmentsOfPlain const& value) { return value; }
+SegmentsOfOwning const& pick_SegmentsOfOwning(SegmentsOfOwning const& value) { return value; }
+SegmentsOfBorrow const& pick_SegmentsOfBorrow(SegmentsOfBorrow const& value) { return value; }
+LiveOfPlain const& pick_LiveOfPlain(LiveOfPlain const& value) { return value; }
+LiveOfOwning const& pick_LiveOfOwning(LiveOfOwning const& value) { return value; }
+UniqueOfPlain const& pick_UniqueOfPlain(UniqueOfPlain const& value) { return value; }
+UniqueOfBorrow const& pick_UniqueOfBorrow(UniqueOfBorrow const& value) { return value; }
+BoxOfPlain const& pick_BoxOfPlain(BoxOfPlain const& value) { return value; }
+BoxOfOwning const& pick_BoxOfOwning(BoxOfOwning const& value) { return value; }
+BoxOfBorrow const& pick_BoxOfBorrow(BoxOfBorrow const& value) { return value; }
+LineOfPlain const& pick_LineOfPlain(LineOfPlain const& value) { return value; }
+LineOfOwning const& pick_LineOfOwning(LineOfOwning const& value) { return value; }
+LineOfBorrow const& pick_LineOfBorrow(LineOfBorrow const& value) { return value; }
+OptionOfPlain const& pick_OptionOfPlain(OptionOfPlain const& value) { return value; }
+OptionOfOwning const& pick_OptionOfOwning(OptionOfOwning const& value) { return value; }
+OptionOfBorrow const& pick_OptionOfBorrow(OptionOfBorrow const& value) { return value; }
+ResultOfPlain const& pick_ResultOfPlain(ResultOfPlain const& value) { return value; }
+ResultOfOwning const& pick_ResultOfOwning(ResultOfOwning const& value) { return value; }
+ResultOfBorrow const& pick_ResultOfBorrow(ResultOfBorrow const& value) { return value; }
+SumOfPlain const& pick_SumOfPlain(SumOfPlain const& value) { return value; }
+SumOfOwning const& pick_SumOfOwning(SumOfOwning const& value) { return value; }
+SumOfBorrow const& pick_SumOfBorrow(SumOfBorrow const& value) { return value; }
+WindowsOfPlain const& pick_WindowsOfPlain(WindowsOfPlain const& value) { return value; }
+WindowsOfBorrow const& pick_WindowsOfBorrow(WindowsOfBorrow const& value) { return value; }
+ParcelOfPlain const& pick_ParcelOfPlain(ParcelOfPlain const& value) { return value; }
+ParcelOfOwning const& pick_ParcelOfOwning(ParcelOfOwning const& value) { return value; }
+ParcelOfBorrow const& pick_ParcelOfBorrow(ParcelOfBorrow const& value) { return value; }
+WordOfPlain const& pick_WordOfPlain(WordOfPlain const& value) { return value; }
+WordOfOwning const& pick_WordOfOwning(WordOfOwning const& value) { return value; }
+WordOfBorrow const& pick_WordOfBorrow(WordOfBorrow const& value) { return value; }
+HeapText const& pick_HeapText(HeapText const& value) { return value; }
+FixedText const& pick_FixedText(FixedText const& value) { return value; }
+AlignedBytes const& pick_AlignedBytes(AlignedBytes const& value) { return value; }
+GrowText const& pick_GrowText(GrowText const& value) { return value; }
+Arena const& pick_Arena(Arena const& value) { return value; }
+Epochs const& pick_Epochs(Epochs const& value) { return value; }
+Bits const& pick_Bits(Bits const& value) { return value; }
+Holed const& pick_Holed(Holed const& value) { return value; }
+Table const& pick_Table(Table const& value) { return value; }
+Frame const& pick_Frame(Frame const& value) { return value; }
+Unwritten const& pick_Unwritten(Unwritten const& value) { return value; }
+KeyedBlock const& pick_KeyedBlock(KeyedBlock const& value) { return value; }
+Chunks const& pick_Chunks(Chunks const& value) { return value; }
+Arrow const& pick_Arrow(Arrow const& value) { return value; }
+FrameArrow const& pick_FrameArrow(FrameArrow const& value) { return value; }
+Branded const& pick_Branded(Branded const& value) { return value; }
+ByteView const& pick_ByteView(ByteView const& value) { return value; }
+WritableByteView const& pick_WritableByteView(WritableByteView const& value) { return value; }
+CharView const& pick_CharView(CharView const& value) { return value; }
+FixedByteView const& pick_FixedByteView(FixedByteView const& value) { return value; }
+
+}  // namespace planted
