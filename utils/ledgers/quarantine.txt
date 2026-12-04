@@ -388,7 +388,7 @@ test/cipher_neg/ | opted-out | 2 | PROBE: the fixture gives a raw pointer to a t
 test/cipher_neg/ | opted-out | 2 | PROBE: the fixture keys a closure through the raw pointer of its static invoker | -
 test/cipher_neg/ | region | 2 | PROBE: the fixture gives a raw pointer to a typed door, and the door refuses it | -
 test/cipher_neg/ | region | 2 | PROBE: the fixture keys a closure through the raw pointer of its static invoker | -
-test/cntp_neg/ | enum-cast | 2 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
+test/cntp_neg/ | enum-cast | 5 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
 test/cntp_neg/ | opted-out | 1 | PROBE: the fixture gives the swap a resource that holds a raw pointer | -
 test/cntp_neg/ | region | 1 | PROBE: the fixture gives the swap a resource that holds a raw pointer | -
 test/cog_neg/ | opted-out | 1 | PROBE: the fixture forges an object from bytes with std::bit_cast | -
