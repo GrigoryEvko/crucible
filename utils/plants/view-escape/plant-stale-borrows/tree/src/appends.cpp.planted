@@ -1,13 +1,15 @@
 // A door of a container builds an element through a pointer that a call gives
 // back: the slot of the run of a FixedList, the first slot of a SmallList, and
-// the slot that build_at of a FixedArray launders.  The element holds a borrow
-// of a local, so a use of the container after the end of the scope of the local
-// is stale: an append in an inner scope, an append through a helper, a copy of
-// the list, a list of a class that holds a View, a SmallList of a class with a
-// pointer, and build_at of a FixedArray.  An assignment of the source ends the
-// borrow too.
+// the slot that build_at of a FixedArray launders, or the slot in a segment of a
+// SegmentList that a pointer local keeps.  The element holds a borrow of a local,
+// so a use of the container after the end of the scope of the local is stale: an
+// append in an inner scope, an append through a helper, a copy of the list, a
+// list of a class that holds a View, a SmallList of a class with a pointer,
+// build_at of a FixedArray, and a SegmentList of a View and of a class that holds
+// one.  An assignment of the source ends the borrow too.
 #include <foundation/core/Array.h>
 #include <foundation/core/List.h>
+#include <foundation/core/SegmentList.h>
 #include <foundation/core/SmallList.h>
 #include <foundation/effects/Effect.h>
 
@@ -104,6 +106,28 @@ unsigned long assignment_of_the_source() noexcept {
     static_cast<void>(views.append(source.view()));
     items = fc::HeapArray<int>{};
     return views.size();
+}
+
+unsigned long segment_list_append() noexcept {
+    fc::SegmentList<View> views{};
+    {
+        Items items{};
+        static_cast<void>(items.append(7));
+        Items const& source = items;
+        views.append(alloc(), source.view());
+    }
+    return views.size();
+}
+
+unsigned long segment_list_of_a_holder() noexcept {
+    fc::SegmentList<Held> holders{};
+    {
+        Items items{};
+        static_cast<void>(items.append(8));
+        Items const& source = items;
+        holders.append(alloc(), Held{source.view()});
+    }
+    return holders.size();
 }
 
 }  // namespace planted

@@ -40,13 +40,17 @@
 //     one place, so the slot of the run of a FixedList, the first slot of a
 //     SmallList and the slot that build_at of a FixedArray launders name their
 //     list, and an append into such a list stores into it.  Loans of two places
-//     name no place (fail open).  A comma names the place of its last operand, so
-//     the range reference of a range loop names the temporary that the front end
-//     binds to it through a comma, and that lives to the end of the loop.  A
-//     constructor whose object comes through a pointer that names a
-//     place stores into that place, and so does a store through such a pointer:
-//     the local at the root gets the loans of the value, and the effect on a
-//     parameter, such as this, keeps the store (the stores of a borrow).
+//     name no place (fail open).  Such a slot that names an object behind a
+//     pointer of a local names the one place of the loans of that local, the
+//     object that its pointers reach: the slot that free_slot_() or a claim of a
+//     SegmentList gives names the list.  A pointer local itself names no such
+//     place, so a read or a move through it stays as it is.  A comma names the
+//     place of its last operand, so the range reference of a range loop names the
+//     temporary that the front end binds to it through a comma, and that lives to
+//     the end of the loop.  A constructor whose object comes through a pointer
+//     that names a place stores into that place, and so does a store through such
+//     a pointer: the local at the root gets the loans of the value, and the effect
+//     on a parameter, such as this, keeps the store (the stores of a borrow).
 //     A door of a borrow class that gives a reference or a pointer to its target,
 //     as operator* and operator-> of a Ref, names the dereference of the place of
 //     the borrow, so a body that writes through a Ref parameter ends its target.
@@ -389,10 +393,10 @@
 //     findings.
 //     A container of borrows gives a loan through the store of its door, also when
 //     the door builds the element in raw storage with a placement new, through the
-//     address that a call gives back (the places).  An element that a door builds
-//     through a pointer that names no place, as a pointer from a number or a slot
-//     in a block behind a pointer member, as a segment of a SegmentList, is no
-//     store that the walk reads (fail open).  A store through a closure, through
+//     address that a call gives back or through a pointer of a local that borrows
+//     the container (the places).  An element that a door builds through a pointer
+//     that names no place, as a pointer from a number, is no store that the walk
+//     reads (fail open).  A store through a closure, through
 //     a constructor of a holder or a maker of an owner with no mark, and a store
 //     into a holder that is no local, as a member of this, give no loan (fail
 //     open).  A loan of a store gives no second name to the rule two-names,
@@ -2286,9 +2290,46 @@ private:
         if (place == kNoPlace) {
             place = place_of_lent_result(value);
         }
+        int const borrowed = place_borrowed_by_local(place);
+        if (borrowed != kNoPlace) {
+            place = borrowed;
+        }
         if (place != kNoPlace) {
             state_.names.emplace(id, place);
         }
+    }
+
+    // The place of the object that the local at the root of PLACE borrows, when
+    // PLACE is behind a pointer of that local, or kNoPlace: the one place of the
+    // loans of the local.  The walk knows no object behind a pointer of a local,
+    // and the loans of the local name the object that its pointers reach, as the
+    // slot that free_slot_() of a SegmentList gives names the list.  Loans of two
+    // places name no place (fail open).  Complexity: linear in the loans of the
+    // local.
+    int place_borrowed_by_local(int place) const {
+        if (place == kNoPlace || !places_.has_dereference(place)) {
+            return kNoPlace;
+        }
+        tree const root = places_.root_decl(place);
+        if (!VAR_P(root) || DECL_HAS_VALUE_EXPR_P(root)) {
+            return kNoPlace;
+        }
+        auto const held = state_.loans.find(static_cast<int>(DECL_UID(root)));
+        if (held == state_.loans.end()) {
+            return kNoPlace;
+        }
+        int found = kNoPlace;
+        for (int loan : held->second) {
+            int const named = loans_[loan].place;
+            if (named == kNoPlace || named == found) {
+                continue;
+            }
+            if (found != kNoPlace) {
+                return kNoPlace;
+            }
+            found = named;
+        }
+        return found;
     }
 
     // The place of the object that a call lends to the pointer VALUE that it gives

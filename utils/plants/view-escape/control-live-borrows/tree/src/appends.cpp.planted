@@ -2,9 +2,11 @@
 // pointer that a call gives back, and no use of the container is stale: the
 // source outlives the list, a list of numbers keeps no borrow, a use of the list
 // comes before the end of the source, and the source of build_at of a
-// FixedArray and of an append of a SmallList outlives the container.
+// FixedArray and of an append of a SmallList or a SegmentList outlives the
+// container.
 #include <foundation/core/Array.h>
 #include <foundation/core/List.h>
+#include <foundation/core/SegmentList.h>
 #include <foundation/core/SmallList.h>
 #include <foundation/effects/Effect.h>
 
@@ -68,6 +70,15 @@ unsigned long source_outlives_the_small_list() noexcept {
         fc::mint_small_list<Cursor, 4>(fc::Quantity<fc::unit::Element, unsigned long>{8});
     static_cast<void>(cursors.append(alloc(), Cursor{&local}));
     return cursors.size();
+}
+
+unsigned long source_outlives_the_segment_list() noexcept {
+    Items items{};
+    static_cast<void>(items.append(6));
+    Items const& source = items;
+    fc::SegmentList<View> views{};
+    views.append(alloc(), source.view());
+    return views.size();
 }
 
 }  // namespace planted

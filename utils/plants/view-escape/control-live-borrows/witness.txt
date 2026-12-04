@@ -119,7 +119,8 @@
 # through a pointer that a call gives back, and no use is stale: the source
 # outlives the list, a list of numbers keeps no borrow, a use comes before the end
 # of the source, and the source of build_at of a FixedArray and of an append of a
-# SmallList outlives the container.  The pointer member is a quarantine line.
+# SmallList or a SegmentList outlives the container.  The pointer member is a
+# quarantine line.
 
 compile live src/live.cpp
 flag live -freflection
@@ -251,4 +252,4 @@ exit empties pass
 compile appends src/appends.cpp
 flag appends -freflection
 exit appends pass
-finding appends quarantine raw-pointer-object src/appends.cpp:20:16 | at
+finding appends quarantine raw-pointer-object src/appends.cpp:22:16 | at
