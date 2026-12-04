@@ -7,6 +7,7 @@
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Domain.h>
 #include <foundation/core/LendTable.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
@@ -159,5 +160,27 @@ static_assert(!MintsWriter<::foundation::core::Alloc, SessionEventLog const&>);
 static_assert(std::is_same_v<decltype(std::declval<SessionEvent const&>().encode()),
                              ::foundation::core::FixedArray<std::byte, session_event_size>>);
 static_assert(std::is_invocable_v<decltype(&decode_session_event), ::foundation::core::View<std::byte const>>);
+
+// The proof over each byte (foundation/core/Domain.h): the table of the bytes
+// that name an enumerator, which the decode of an event reads for each byte
+// of the wire, agrees with enum_from of the Scalar family.  The two read the
+// enumerators by two routes: the text walk of the table, and the sorted set
+// and its test of names_enumerator.
+namespace detail::event_log_domain_checks {
+
+template <class E>
+[[nodiscard]] consteval bool tables_agree(std::uint8_t byte) noexcept {
+    return detail::event_log::names_enumerator<E>(byte) == ::foundation::core::enum_from<E>(byte).is_some();
+}
+
+inline constexpr auto names_each_byte = [](std::uint8_t byte) noexcept {
+    return tables_agree<SessionOp>(byte) && tables_agree<StopReasonKind>(byte) && tables_agree<CheckpointChoice>(byte)
+        && tables_agree<DetachReasonKind>(byte) && tables_agree<DeliveryFate>(byte)
+        && tables_agree<CheckpointRole>(byte) && tables_agree<CipherTierTag>(byte);
+};
+constexpr auto each_wire_byte = ::foundation::core::for_each_value<std::uint8_t, names_each_byte>();
+static_assert(each_wire_byte.holds(), each_wire_byte.report());
+
+}  // namespace detail::event_log_domain_checks
 
 }  // namespace fixy::session
