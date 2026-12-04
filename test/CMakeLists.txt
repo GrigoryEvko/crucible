@@ -2942,12 +2942,22 @@ crucible_neg_compile_test(neg_hdr_histogram_merge_cross_config
 #     outcomes because it does not admit Row<Bg>.
 #   * neg_synthetic_probe_raw_kind_mask — raw integer masks cannot
 #     substitute for fixy::Bits<TransportProbeKind>.
+#   * neg_synthetic_probe_mint_hot_ctx — the foreground context cannot mint
+#     a runner, because it claims no Init.
+#   * neg_synthetic_probe_mint_bg_ctx — a background context cannot mint a
+#     runner, because it owns no Init.
 crucible_neg_compile_test(neg_synthetic_probe_record_fg_ctx
   "no matching function for call to .record_gate<fixy::HotFgCtx>\\(\\)."
   "required for the satisfaction of .CtxAdmits<Ctx, foundation::effects::Row<foundation::effects::Effect::Bg> >. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 crucible_neg_compile_test(neg_synthetic_probe_raw_kind_mask
   "cannot convert .unsigned int. to .fixy::Bits<crucible::observe::TransportProbeKind>."
   "initializing argument 2 of .bool crucible::observe::SyntheticProbeRunner<MaxPeers>::register_peer")
+crucible_neg_compile_test(neg_synthetic_probe_mint_hot_ctx
+  "no matching function for call to .mint_synthetic_probes<1>\\(const fixy::HotFgCtx&\\)."
+  "required for the satisfaction of .CtxFitsSyntheticProbeMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
+crucible_neg_compile_test(neg_synthetic_probe_mint_bg_ctx
+  "no matching function for call to .mint_synthetic_probes<1>\\(fixy::BgLoadCtx&\\)."
+  "required for the satisfaction of .CtxFitsSyntheticProbeMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet, foundation::effects::Effect::Div> >.")
 
 # observe/SdcDetect.h keeps redundant-compute evidence typed:
 #   * neg_sdc_detect_mint_bg_ctx — only Init-row contexts mint detectors.
