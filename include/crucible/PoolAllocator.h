@@ -184,10 +184,7 @@ struct CRUCIBLE_OWNER PoolAllocator {
 
         // The mint allocates each column one time and starts each row as the
         // constant row of an external slot: no address, the host and no
-        // bytes.  Each column is one fill of a constant.  One pass over the
-        // slots then writes the row of each pooled slot as parts
-        // (write_pooled_row_).  The rows name the storage of the bytes, which
-        // the move into pool_ below keeps in its place.
+        // bytes.  Each column is one fill of a constant.
         PoolSlotColumns columns{};
         if (plan_slots > 0) {
             CRUCIBLE_TRY(taken_columns, ::fixy::try_mint_heap_columns(
@@ -198,17 +195,21 @@ struct CRUCIBLE_OWNER PoolAllocator {
                                             [](size_t /*position*/) noexcept { return TensorDevice{kHostDevice}; },
                                             [](size_t /*position*/) noexcept { return ::fixy::View<uint8_t>{}; }));
             columns = std::move(taken_columns);
-            const ::fixy::View<uint8_t> pool = bytes.view();
-            std::size_t position = 0;
-            for (TensorSlot const& slot : plan.slots.view()) {
-                if (!slot.is_external) {
-                    write_pooled_row_(columns, plan, pool, slot, position);
-                }
-                ++position;
-            }
         }
 
+        // Each allocation gave its storage, so pool_ takes the bytes first.
+        // One pass over the slots then writes the row of each pooled slot as
+        // parts (write_pooled_row_).  The rows name the storage of pool_, so
+        // no row names the storage of a local.
         pool_ = std::move(bytes);
+        const ::fixy::View<uint8_t> pool = pool_.view();
+        std::size_t position = 0;
+        for (TensorSlot const& slot : plan.slots.view()) {
+            if (!slot.is_external) {
+                write_pooled_row_(columns, plan, pool, slot, position);
+            }
+            ++position;
+        }
         columns_ = std::move(columns);
         num_external_ = plan.num_external;
         if (plan.pool_bytes > 0) {
