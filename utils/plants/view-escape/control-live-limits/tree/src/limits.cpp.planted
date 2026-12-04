@@ -1,12 +1,16 @@
 // Reads of dead storage that the kind stale-borrow does not see.  No line of this
 // unit names the rule view-escape.  Each function pins one limit: the result of a
 // generic closure, a call with no body that takes a class which the unit never
-// completes, and that reaches the owner by a path that the unit cannot see, and a
+// completes, and that reaches the owner by a path that the unit cannot see, a
 // borrow in an out argument that a closure reads while a callee moves the owner
-// on.  The mark on the View of keep() states the store of its body.
+// on, and a member function that builds a closure and stores its result in a
+// member of its object, for a caller whose object outlives the source.  The mark
+// on the View of keep() states the store of its body.
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/SegmentList.h>
+#include <foundation/effects/Effect.h>
 
 #include <utility>
 
@@ -63,6 +67,31 @@ unsigned long view_kept_out_beside_an_owner_that_moves_on() noexcept {
     Items items{};
     View const view = items.view();
     return keep_out_and_move_on(items, view);
+}
+
+// A known route: fill() builds a closure that captures its parameter and stores
+// the result of the closure in a member of its object.  A parameter holder takes
+// no step through a closure that the body builds, so the caller gets no loan of
+// the source, and its read after the end of the source is no finding.
+class Shelf {
+public:
+    void fill(Items const& source) noexcept {
+        views_.append_with(::foundation::effects::testing::test().alloc,
+                           [&source](unsigned long) noexcept { return source.view(); });
+    }
+    [[nodiscard]] unsigned long size() const noexcept { return views_.size(); }
+
+private:
+    fc::SegmentList<View> views_{};
+};
+
+unsigned long closure_result_in_a_member() noexcept {
+    Shelf shelf{};
+    {
+        Items const items{};
+        shelf.fill(items);
+    }
+    return shelf.size();
 }
 
 }  // namespace planted

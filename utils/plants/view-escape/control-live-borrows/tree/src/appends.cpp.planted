@@ -3,7 +3,8 @@
 // source outlives the list, a list of numbers keeps no borrow, a use of the list
 // comes before the end of the source, and the source of build_at of a
 // FixedArray and of an append of a SmallList or a SegmentList outlives the
-// container.
+// container.  The source of append_with of a closure that captures it outlives
+// the list, and a door that only runs a closure keeps no borrow of its captures.
 #include <foundation/core/Array.h>
 #include <foundation/core/List.h>
 #include <foundation/core/SegmentList.h>
@@ -79,6 +80,31 @@ unsigned long source_outlives_the_segment_list() noexcept {
     fc::SegmentList<View> views{};
     views.append(alloc(), source.view());
     return views.size();
+}
+
+unsigned long append_with_a_live_source() noexcept {
+    Items items{};
+    static_cast<void>(items.append(7));
+    Items const& source = items;
+    fc::SegmentList<View> views{};
+    views.append_with(alloc(), [&source](unsigned long) noexcept { return source.view(); });
+    return views.size();
+}
+
+unsigned long closure_that_a_door_runs() noexcept {
+    Items outer{};
+    static_cast<void>(outer.append(8));
+    Items const& kept = outer;
+    Views views{};
+    static_cast<void>(views.append(kept.view()));
+    unsigned long total = 0;
+    {
+        Items items{};
+        static_cast<void>(items.append(9));
+        Items const& source = items;
+        views.update(fc::index<0>(), [&source, &total](View& each) noexcept { total += each.size() + source.size(); });
+    }
+    return total + views.size();
 }
 
 }  // namespace planted

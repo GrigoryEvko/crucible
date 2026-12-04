@@ -396,12 +396,22 @@
 //     address that a call gives back or through a pointer of a local that borrows
 //     the container (the places).  An element that a door builds through a pointer
 //     that names no place, as a pointer from a number, is no store that the walk
-//     reads (fail open).  A store through a closure, through
-//     a constructor of a holder or a maker of an owner with no mark, and a store
-//     into a holder that is no local, as a member of this, give no loan (fail
-//     open).  A loan of a store gives no second name to the rule two-names,
-//     because only the end of the unit knows whether the callee stores.  A
-//     closure with a declared
+//     reads (fail open).  A callee that stores the result of a closure argument,
+//     as append_with of a SegmentList, gives a local holder of the caller the loans
+//     that the result takes from the captures of the closure, by the route of the
+//     holder class into each captured object (add_capture_loans).  A parameter
+//     holder takes no step through a closure that the body builds, because such
+//     a closure names each object that it captures and not only the objects of
+//     its result.  A closure that the body takes as a parameter and gives on
+//     takes its step as each parameter does.  So a member function that builds a
+//     closure and stores its result in a member of this gives its caller no loan,
+//     a known route that the control control-live-limits pins (fail open).  A
+//     store that the body of a closure makes, a store through a constructor of a
+//     holder or a maker of an owner with no mark, and a store into a holder that
+//     is no local, as a member of this, give no loan either (fail open).  A loan
+//     of a store gives no second name to
+//     the rule two-names, because only the end of the unit knows whether the
+//     callee stores.  A closure with a declared
 //     result that holds a borrow gives its result the loans of its captures, and a
 //     generic closure gives none.  A closure that captures two owners of one class
 //     by reference gives its result a loan of each one, as a call with two
@@ -5206,15 +5216,24 @@ private:
             Taking const taking = taking_of_parameter(facts.callee, holder, kept.held);
             for (std::size_t source = 0; source < arguments.size(); ++source) {
                 const Argument& given = arguments[source];
-                if (source == holder || given.parameter == NULL_TREE || given.is_closure) {
+                if (source == holder || given.parameter == NULL_TREE) {
                     continue;
                 }
                 StoreCall const call{taking.key, taking.callee, static_cast<int>(source),
                                      is_marked_argument(facts.callee, source)};
                 for (int place : kept.places) {
                     int const parameter = holder_parameter(place);
+                    // A closure that the body builds names each object that it
+                    // captures, and not only the objects that its result borrows,
+                    // so a parameter holder takes no step through it (fail open).
+                    // A closure parameter that the body gives on is no closure
+                    // object here, and its step follows the parameter.  A local
+                    // holder takes the loans of the result by the route of the
+                    // holder.
                     if (parameter >= 0) {
-                        note_store_step(parameter, given, call);
+                        if (!given.is_closure) {
+                            note_store_step(parameter, given, call);
+                        }
                     } else if (!places_.has_dereference(place) && VAR_P(places_.root_decl(place))) {
                         give_stored_loans(place, given, kept.held, call);
                     }

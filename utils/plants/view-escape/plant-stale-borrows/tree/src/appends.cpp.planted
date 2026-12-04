@@ -6,7 +6,10 @@
 // append in an inner scope, an append through a helper, a copy of the list, a
 // list of a class that holds a View, a SmallList of a class with a pointer,
 // build_at of a FixedArray, and a SegmentList of a View and of a class that holds
-// one.  An assignment of the source ends the borrow too.
+// one.  An assignment of the source ends the borrow too.  append_with of a
+// SegmentList builds the element from the result of a closure, which takes the
+// borrow from a capture of the source by a reference or by a copy, also when a
+// member function gives the closure on to a list that it holds.
 #include <foundation/core/Array.h>
 #include <foundation/core/List.h>
 #include <foundation/core/SegmentList.h>
@@ -128,6 +131,52 @@ unsigned long segment_list_of_a_holder() noexcept {
         holders.append(alloc(), Held{source.view()});
     }
     return holders.size();
+}
+
+unsigned long append_with_a_capture() noexcept {
+    fc::SegmentList<View> views{};
+    {
+        Items items{};
+        static_cast<void>(items.append(9));
+        Items const& source = items;
+        views.append_with(alloc(), [&source](unsigned long) noexcept { return source.view(); });
+    }
+    return views.size();
+}
+
+unsigned long append_with_a_copy() noexcept {
+    fc::SegmentList<View> views{};
+    {
+        Items items{};
+        static_cast<void>(items.append(10));
+        Items const& source = items;
+        View const view = source.view();
+        views.append_with(alloc(), [view](unsigned long) noexcept { return view; });
+    }
+    return views.size();
+}
+
+class Rack {
+public:
+    template <class Make>
+    void fill(Make&& make) noexcept {
+        views_.append_with(alloc(), static_cast<Make&&>(make));
+    }
+    [[nodiscard]] unsigned long size() const noexcept { return views_.size(); }
+
+private:
+    fc::SegmentList<View> views_{};
+};
+
+unsigned long closure_through_a_member() noexcept {
+    Rack rack{};
+    {
+        Items items{};
+        static_cast<void>(items.append(11));
+        Items const& source = items;
+        rack.fill([&source](unsigned long) noexcept { return source.view(); });
+    }
+    return rack.size();
 }
 
 }  // namespace planted

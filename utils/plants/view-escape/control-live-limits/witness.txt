@@ -4,6 +4,12 @@
 # closure reads while a callee moves the owner on.  The mark
 # on the View of keep() states the store of its body, so the kind unmarked-store
 # of the rule lifetime-twin gives no line.  A View by value needs no deleted twin.
+# A known route: a member function builds a closure that captures its parameter
+# and stores the result of the closure in a member of its object, as fill() of
+# Shelf through append_with of a SegmentList.  A parameter holder takes no step
+# through a closure that the body builds, because such a closure names each
+# object that it captures, so the caller whose object outlives the source gets no
+# loan of it.
 
 compile limits src/limits.cpp
 flag limits -freflection
