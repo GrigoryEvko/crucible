@@ -5,6 +5,7 @@
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Compare.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Domain.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Philox.h>
 #include <foundation/core/Quantity.h>
@@ -104,6 +105,32 @@ static_assert(names<Switch>(false) && names<Switch>(true));
 static_assert(names<OnlyOn>(true) && !names<OnlyOn>(false));
 static_assert(names<Unscoped>(7) && !names<Unscoped>(8) && names<Unscoped>(9));
 
+// The proofs over each raw value (foundation/core/Domain.h).  enum_from
+// gives a value exactly for each value of a declaration, that value has the
+// number raw, and decode of raw agrees.  The oracle is the list of the values
+// of each declaration, by hand, so it shares no code with names_enumerator.
+// Each arm of names_enumerator meets each value of its underlying type: the
+// one compare (Contiguous, Shifted, Duplicated) and the bit test (Gapped,
+// Unsorted, Unscoped) here.  The binary search (Wide) has 65536 values, and a
+// constant evaluation of enum_from and decode costs about 330 thousand
+// instructions for each, so test/foundation/test_core_scalar.cpp reads each
+// value of Wide at run time with the twin of this oracle.
+template <class E>
+[[nodiscard]] consteval bool reads_raw(std::underlying_type_t<E> raw, bool is_named) noexcept {
+    bool const has_number =
+        enum_from<E>(raw).is_some_and([raw](E value) noexcept { return std::to_underlying(value) == raw; });
+    return enum_from<E>(raw).is_some() == is_named && has_number == is_named && decode<E>(raw).is_some() == is_named;
+}
+inline constexpr auto names_each_byte = [](std::uint8_t raw) noexcept {
+    auto const as_signed = static_cast<std::int8_t>(raw);
+    return reads_raw<Contiguous>(raw, raw >= 3 && raw <= 5)
+        && reads_raw<Shifted>(as_signed, as_signed >= -3 && as_signed <= -1)
+        && reads_raw<Gapped>(raw, raw == 1 || raw == 5 || raw == 64)
+        && reads_raw<Unsorted>(raw, raw == 1 || raw == 4 || raw == 9)
+        && reads_raw<Duplicated>(raw, raw == 2 || raw == 3) && reads_raw<Unscoped>(raw, raw == 7 || raw == 9);
+};
+constexpr auto each_byte_names = for_each_value<std::uint8_t, names_each_byte>();
+static_assert(each_byte_names.holds(), each_byte_names.report());
 // Four enumerators fill a field of two bits, in each order.
 enum class Phase : std::uint8_t {
     forward = 0,
@@ -144,6 +171,15 @@ static_assert(enum_from_field<Phase, 2>(std::uint8_t{0xF6}) == Phase::optimizer)
 static_assert(enum_from_field<Phase, 2>(-1) == Phase::other);
 static_assert(enum_from_field<Mixed, 2>(std::uint64_t{0x5}) == Mixed::first);
 static_assert(enum_from_field<Signed, 1>(std::uint16_t{0xFFFE}) == Signed::zero);
+
+// enum_from_field of each byte is the enumerator of its low bits.
+inline constexpr auto reads_each_field = [](std::uint8_t word) noexcept {
+    return std::to_underlying(enum_from_field<Phase, 2>(word)) == static_cast<std::uint8_t>(word & 3U)
+        && std::to_underlying(enum_from_field<Mixed, 2>(word)) == static_cast<std::uint8_t>(word & 3U)
+        && std::to_underlying(enum_from_field<Signed, 1>(word)) == static_cast<std::int8_t>(word & 1U);
+};
+constexpr auto each_field = for_each_value<std::uint8_t, reads_each_field>();
+static_assert(each_field.holds(), each_field.report());
 
 // enum_at gives the values in ascending order, each one time, and no value
 // past the last.
@@ -328,6 +364,26 @@ static_assert(decode<Switch>(std::uint8_t{1}).is_some() && decode<Switch>(std::u
 static_assert(decode<OnlyOn>(std::uint8_t{0}).is_none() && decode<OnlyOn>(std::uint8_t{1}).is_some());
 static_assert(decode<Flagged>(std::uint16_t{0x0401}).is_some());
 static_assert(decode<Flagged>(std::uint16_t{0x0402}).is_none() && decode<Flagged>(std::uint16_t{0x0701}).is_none());
+
+// decode of a word to Flagged gives a value exactly for a bool byte of 0 or
+// 1 and a byte of a phase of Contiguous, and decode of a byte to a bool
+// gives a value exactly for 0 and 1.  A decode of a class reads its parts by
+// reflection in a constant evaluation, more than 1000 operations, so the
+// check file reads each byte at each place with the other byte fixed, and
+// test/foundation/test_core_scalar.cpp reads each word at run time with the
+// twin of this oracle.
+[[nodiscard]] consteval bool decodes_flagged(std::uint16_t word) noexcept {
+    unsigned const low = word & 0xFFU;
+    unsigned const high = static_cast<unsigned>(word >> 8U);
+    return decode<Flagged>(word).is_some() == (low <= 1 && high >= 3 && high <= 5);
+}
+inline constexpr auto decodes_each_flagged_byte = [](std::uint8_t byte) noexcept {
+    return decodes_flagged(static_cast<std::uint16_t>(0x0400U | byte))
+        && decodes_flagged(static_cast<std::uint16_t>((unsigned{byte} << 8U) | 1U))
+        && decode<bool>(byte).is_some() == (byte <= 1);
+};
+constexpr auto each_flagged_byte = for_each_value<std::uint8_t, decodes_each_flagged_byte>();
+static_assert(each_flagged_byte.holds(), each_flagged_byte.report());
 static_assert(decode<float>(std::uint32_t{0x7fc00001}).is_some() && decode<Words>(Words{3, 4}).is_some());
 
 [[nodiscard]] consteval bool decodes_nested_parts() {

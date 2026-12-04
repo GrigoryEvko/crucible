@@ -63,10 +63,35 @@ void test_option_of_an_id() {
     static_assert(sizeof(core::Option<SlotId>) == sizeof(std::uint32_t));
 }
 
+// decode of each word of a Word gives no value exactly for the highest word,
+// and an Option of each other id holds it.  The twin of the proof of the
+// check file of Id.h (test/layer/checks/foundation/core/Id.cpp), which reads
+// each word of 8 bits at compile time.  Linear in the words.
+template <class Word>
+void expect_each_short_word() {
+    using ShortId = core::Id<struct ShortTag, Word>;
+    std::uint32_t const highest = core::max_of<Word>;
+    for (std::uint32_t raw = 0; raw <= highest; ++raw) {
+        auto const word = static_cast<Word>(raw);
+        bool const is_id = raw != highest;
+        CRUCIBLE_FATAL_INVARIANT(core::decode<ShortId>(opaque(word)).is_some() == is_id);
+        if (is_id) {
+            core::Option<ShortId> const held = core::Option<ShortId>::some(ShortId{opaque(word)});
+            CRUCIBLE_FATAL_INVARIANT(held.is_some_and([word](ShortId id) noexcept { return id.raw() == word; }));
+        }
+    }
+}
+
+void test_decode_of_each_short_word() {
+    expect_each_short_word<std::uint8_t>();
+    expect_each_short_word<std::uint16_t>();
+}
+
 }  // namespace
 
 int main() {
     test_decode_of_each_word();
+    test_decode_of_each_short_word();
     test_order_is_the_order_of_the_words();
     test_option_of_an_id();
     return 0;

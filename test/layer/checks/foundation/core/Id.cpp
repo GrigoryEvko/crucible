@@ -2,6 +2,7 @@
 
 #include <foundation/core/Id.h>
 
+#include <foundation/core/Domain.h>
 #include <foundation/core/Scalar.h>
 
 #include <compare>
@@ -48,5 +49,25 @@ static_assert(decode<SlotId>(std::uint32_t{0xFFFFFFFEu}).is_some() && decode<Slo
 static_assert(decode<SchemaDigest>(std::uint64_t{0xFFFFFFFFFFFFFFFFu}).is_some());
 static_assert(!BitValid<SlotId> && BitValid<SchemaDigest>);
 static_assert(Option<SlotId>::some(SlotId{5}).is_some() && Option<SlotId>{none}.is_none());
+
+// The proof over each word of 8 bits (foundation/core/Domain.h): decode gives
+// no value exactly for the highest word, and an Option of each other id holds
+// it in one byte.  A decode of a class reads its parts by reflection in a
+// constant evaluation, so test/foundation/test_core_scalar_id.cpp reads each
+// word of 8 and 16 bits at run time with the twin of this oracle.
+using ByteId = Id<struct ByteTag, std::uint8_t>;
+using WordId = Id<struct WordTag, std::uint16_t>;
+inline constexpr auto decodes_each_byte_id = [](std::uint8_t word) noexcept {
+    bool const is_id = word != 0xFF;
+    bool const is_held = !is_id || Option<ByteId>::some(ByteId{word}).is_some_and([word](ByteId id) noexcept {
+        return id.raw() == word;
+    });
+    return decode<ByteId>(word).is_some() == is_id && is_held;
+};
+constexpr auto each_byte_id = for_each_value<std::uint8_t, decodes_each_byte_id>();
+static_assert(each_byte_id.holds(), each_byte_id.report());
+static_assert(sizeof(Option<ByteId>) == 1 && sizeof(Option<WordId>) == 2);
+static_assert(decode<WordId>(std::uint16_t{0xFFFF}).is_none() && decode<WordId>(std::uint16_t{0xFFFE}).is_some());
+static_assert(decode<WordId>(std::uint16_t{0}).is_some() && decode<WordId>(std::uint16_t{0x7FFF}).is_some());
 
 }  // namespace foundation::core::detail::id_checks
