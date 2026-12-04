@@ -748,6 +748,11 @@ witness <fixy/os/LockedMmap.h> deleted | fixy::mmap::LockedMmapDoor | fixy::mmap
 # A Saturated value with the flag of a clamp comes only from the three checked
 # doors and the two clamped doors, so no caller states the flag.
 witness <fixy/Saturated.h> no-match | fixy::Saturated<unsigned int> | fixy::Saturated<unsigned int>{forge::rvalue<unsigned int>(), forge::rvalue<bool>()}
+# A proof over a small integer domain comes only from for_each_value and
+# for_each_pair, which walk each input, so no caller states that a property
+# holds.
+witness <foundation/core/Domain.h> private | foundation::core::ValueProof<unsigned char> | foundation::core::ValueProof<unsigned char>{forge::rvalue<foundation::core::DomainOutcome>(), forge::rvalue<unsigned char>()}
+witness <foundation/core/Domain.h> private | foundation::core::PairProof<unsigned char, unsigned char> | foundation::core::PairProof<unsigned char, unsigned char>{forge::rvalue<foundation::core::DomainOutcome>(), forge::rvalue<unsigned char>(), forge::rvalue<unsigned char>()}
 # The entry of a waiter in an event count comes only from prepare_wait, which
 # enters the waiter in the count before it gives the entry.
 witness <fixy/concurrent/EventCount.h> private | fixy::concurrent::EventWait | fixy::concurrent::EventWait{forge::lvalue<fixy::concurrent::EventCount>(), std::uint32_t{0}}
