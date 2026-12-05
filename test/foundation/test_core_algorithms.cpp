@@ -1,18 +1,20 @@
 // Tests of foundation/core/Algorithms.h: equal, find, the scans with a
 // predicate, the lower bound of a key and the bytes of an object, over the
 // View of a FixedArray, and the text forms over a TextView, with the query of
-// a window of a text.
+// a window of a text.  The properties against the std forms run on
+// fixy/check/Property.h, which shrinks a failure to a small input.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -30,6 +32,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::FixedArray;
 using ::foundation::core::TextView;
 
@@ -165,23 +171,22 @@ void test_is_window_of() {
 // std::string_view.
 constexpr TextView letters{"abcabbacbbcabacccababcbbaacbcabcbacabbbcaacbabcabbcaaabcbcbacbbacaabccbabacbcaabbcab"
                            "cabacbbbacaccbabcabcbaabcbcacbbaacbcbacabcaabbcbacbacbcabcaabcbcabbcaacbabcbacbaacb"};
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: std::string_view is the model of the text operations")
+constexpr std::string_view model_letters =
+    "abcabbacbbcabacccababcbbaacbcabcbacabbbcaacbabcabbcaaabcbcbacbbacaabccbabacbcaabbcab"
+    "cabacbbbacaccbabcabcbaabcbcacbbaacbcbacabcaabbcbacbacbcabcaabcbcabbcaacbabcbacbaacb";
+constexpr std::size_t model_size = model_letters.size();
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The property: find, starts_with, ends_with and equal of random windows of
 // the letters give the answers of std::string_view.
-void test_text_operations_agree_with_std() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: std::string_view is the model of the text operations")
-    std::string_view const model_letters =
-        "abcabbacbbcabacccababcbbaacbcabcbacabbbcaacbabcabbcaaabcbcbacbbacaabccbabacbcaabbcab"
-        "cabacbbbacaccbabcabcbaabcbcacbbaacbcbacabcaabbcbacbacbcabcaabcbcabbcaacbabcbacbaacb";
-    std::size_t const model_size = model_letters.size();
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+void test_text_operations_agree_with_std(PropertyPlan const& plan) {
     CRUCIBLE_TEST_ASSERT(kTest, letters.size() == model_size);
-    ::crucible::test::PhiloxStream stream{0x7E57F1ED0000C003u};
-    for (int trial = 0; trial < 4096; ++trial) {
-        std::size_t const offset = stream.below(letters.size() + 1);
-        std::size_t const size = stream.below(letters.size() - offset + 1);
-        std::size_t const needle_offset = stream.below(letters.size() - 4);
-        std::size_t const needle_size = stream.below(5);
+    property(kTest, plan, "the text operations agree with std::string_view", RunCount{4096}, [](Draw& draw) noexcept {
+        std::size_t const offset = draw.integer<std::size_t>(0, letters.size());
+        std::size_t const size = draw.integer<std::size_t>(0, letters.size() - offset);
+        std::size_t const needle_offset = draw.integer<std::size_t>(0, letters.size() - 5);
+        std::size_t const needle_size = draw.integer<std::size_t>(0, 4);
         TextView const text = letters.window(offset, size).expect("the window fits the letters");
         TextView const needle = letters.window(needle_offset, needle_size).expect("the needle fits the letters");
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: std::string_view is the model of the text operations")
@@ -196,54 +201,54 @@ void test_text_operations_agree_with_std() {
         bool const is_model_text_found = model_text != std::string_view::npos;
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         auto const found_char = ::foundation::core::find(text, 'b');
-        CRUCIBLE_TEST_ASSERT(kTest, found_char.is_some() == is_model_char_found);
+        bool is_agreed = found_char.is_some() == is_model_char_found;
         for (std::size_t const position : found_char) {
-            CRUCIBLE_TEST_ASSERT(kTest, position == model_char);
+            is_agreed = is_agreed && position == model_char;
         }
         auto const found_text = ::foundation::core::find(text, needle);
-        CRUCIBLE_TEST_ASSERT(kTest, found_text.is_some() == is_model_text_found);
+        is_agreed = is_agreed && found_text.is_some() == is_model_text_found;
         for (std::size_t const position : found_text) {
-            CRUCIBLE_TEST_ASSERT(kTest, position == model_text);
+            is_agreed = is_agreed && position == model_text;
         }
-        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::starts_with(text, needle) == model_starts);
-        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::ends_with(text, needle) == model_ends);
-        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(text, needle) == model_equal);
-    }
+        return is_agreed && ::foundation::core::starts_with(text, needle) == model_starts
+            && ::foundation::core::ends_with(text, needle) == model_ends
+            && ::foundation::core::equal(text, needle) == model_equal;
+    });
 }
 
 // The property: is_window_of of two random windows of the letters agrees
 // with the compare of their offsets and their ends.
-void test_is_window_of_agrees_with_offsets() {
-    ::crucible::test::PhiloxStream stream{0x317D0F0F0000E005u};
-    for (int trial = 0; trial < 4096; ++trial) {
-        std::size_t const part_offset = stream.below(letters.size() + 1);
-        std::size_t const part_size = stream.below(letters.size() - part_offset + 1);
-        std::size_t const whole_offset = stream.below(letters.size() + 1);
-        std::size_t const whole_size = stream.below(letters.size() - whole_offset + 1);
+void test_is_window_of_agrees_with_offsets(PropertyPlan const& plan) {
+    property(kTest, plan, "is_window_of agrees with the offsets", RunCount{4096}, [](Draw& draw) noexcept {
+        std::size_t const part_offset = draw.integer<std::size_t>(0, letters.size());
+        std::size_t const part_size = draw.integer<std::size_t>(0, letters.size() - part_offset);
+        std::size_t const whole_offset = draw.integer<std::size_t>(0, letters.size());
+        std::size_t const whole_size = draw.integer<std::size_t>(0, letters.size() - whole_offset);
         TextView const part = letters.window(part_offset, part_size).expect("the part fits the letters");
         TextView const whole = letters.window(whole_offset, whole_size).expect("the whole fits the letters");
         bool const is_inside = part_offset >= whole_offset && part_offset + part_size <= whole_offset + whole_size;
-        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::is_window_of(::foundation::core::WindowPartText{part},
-                                                                     ::foundation::core::WindowWholeText{whole})
-                                        == is_inside);
-    }
+        return ::foundation::core::is_window_of(::foundation::core::WindowPartText{part},
+                                                ::foundation::core::WindowWholeText{whole})
+            == is_inside;
+    });
 }
 
 // The property: find, find_if and count_if of random runs of integers give
-// the answers of the std algorithms.
-void test_view_scans_agree_with_std() {
-    ::crucible::test::PhiloxStream stream{0x5CA45CA40000D004u};
-    auto run = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::uint32_t, 64>);
-    auto const is_small = [](std::uint32_t value) noexcept { return value < 2; };
-    for (int trial = 0; trial < 2048; ++trial) {
-        run.with_mut([&stream](auto elements) noexcept {
-            for (std::uint32_t& value : elements) {
-                value = static_cast<std::uint32_t>(stream.below(8));
-            }
-        });
-        std::size_t const size = stream.below(65);
-        // The read door of the run lends the elements to the check of a trial.
-        run.with_view([&is_small, size](auto elements) noexcept {
+// the answers of the std algorithms.  A run draws its values first, so a
+// failure shrinks to a short window of small values.
+void test_view_scans_agree_with_std(PropertyPlan const& plan) {
+    property(kTest, plan, "the scans of a View agree with the std algorithms", RunCount{2048}, [](Draw& draw) noexcept {
+        FixedArray<std::uint32_t, 64> values{};
+        for (auto const position : values.indices()) {
+            std::uint32_t const value = draw.integer<std::uint32_t>(0, 7);
+            values.set(position, value);
+        }
+        std::size_t const size = draw.integer<std::size_t>(0, 64);
+        auto const run =
+            ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::uint32_t, 64>, values);
+        auto const is_small = [](std::uint32_t value) noexcept { return value < 2; };
+        // The read door of the run lends the elements to the check of a run.
+        return run.with_view([&is_small, size](auto elements) noexcept {
             auto const window = ::foundation::core::View<std::uint32_t const>{elements}.window(0, size).expect(
                 "the size is at most 64");
             CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the std algorithms are the model of the scans")
@@ -264,33 +269,33 @@ void test_view_scans_agree_with_std() {
             auto const small_position = static_cast<std::size_t>(model_small - model_first);
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             auto const found_three = ::foundation::core::find(window, 3u);
-            CRUCIBLE_TEST_ASSERT(kTest, found_three.is_some() == is_three_found);
+            bool is_agreed = found_three.is_some() == is_three_found;
             for (std::size_t const found : found_three) {
-                CRUCIBLE_TEST_ASSERT(kTest, found == three_position);
+                is_agreed = is_agreed && found == three_position;
             }
             auto const found_small = ::foundation::core::find_if(window, is_small);
-            CRUCIBLE_TEST_ASSERT(kTest, found_small.is_some() == is_small_found);
+            is_agreed = is_agreed && found_small.is_some() == is_small_found;
             for (std::size_t const found : found_small) {
-                CRUCIBLE_TEST_ASSERT(kTest, found == small_position);
+                is_agreed = is_agreed && found == small_position;
             }
-            CRUCIBLE_TEST_ASSERT(kTest, window.walk().filter(is_small).count() == model_count);
-            CRUCIBLE_TEST_ASSERT(kTest, window.walk().any_of(is_small) == is_small_found);
+            return is_agreed && window.walk().filter(is_small).count() == model_count
+                && window.walk().any_of(is_small) == is_small_found;
         });
-    }
+    });
 }
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_equal_of_views();
     test_find_and_scans();
     test_find_lower_bound_by_key();
     test_bytes_of_a_record();
     test_text_search();
     test_is_window_of();
-    test_text_operations_agree_with_std();
-    test_is_window_of_agrees_with_offsets();
-    test_view_scans_agree_with_std();
+    test_text_operations_agree_with_std(plan);
+    test_is_window_of_agrees_with_offsets(plan);
+    test_view_scans_agree_with_std(plan);
     ::fixy::check::pass(kTest, "test_core_algorithms: all tests passed\n");
     return 0;
 }

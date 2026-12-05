@@ -1,7 +1,9 @@
 // Tests of the iteration verbs of the Region family: enumerate(), reverse(),
 // windows<W>() and chunks<W>() of a View and of a FixedArray, and zip and
 // try_zip of two walks of Views.  Each property compares a verb with a loop
-// over the proven indexes of the same array, which is the model.
+// over the proven indexes of the same array, which is the model.  The
+// properties run on fixy/check/Property.h, which shrinks a failure to a small
+// input.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Keyed.h>
@@ -9,9 +11,10 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +28,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::FixedArray;
 using ::foundation::core::Index;
 using ::foundation::core::index;
@@ -40,10 +47,14 @@ using Run = FixedArray<std::uint64_t, run_size>;
     return run.at(Index<run_size>::check(position).expect("the position is below the size of the run"));
 }
 
-void fill_with_stream(Run& run, ::crucible::test::PhiloxStream& stream) {
+// The run of drawn words.
+[[nodiscard]] Run draw_run(Draw& draw) noexcept {
+    Run run{};
     for (auto const index : run.indices()) {
-        run.set(index, stream.next_wide());
+        std::uint64_t const word = draw.word();
+        run.set(index, word);
     }
+    return run;
 }
 
 void test_reverse_reads_from_the_last_element() {
@@ -153,68 +164,67 @@ void test_zip_of_a_dynamic_extent_compares_the_counts() {
 // The property: for random runs and random counts, reverse() visits the
 // elements of the model from the last one, windows<4>() starts a run at each
 // position of the model, and chunks<5>() starts a run at each fifth
-// position, with the rest after the last whole chunk.
-void test_verbs_agree_with_the_index_model() {
-    ::crucible::test::PhiloxStream stream{0x17E2A7E50000E005u};
-    Run run;
-    for (int trial = 0; trial < 1024; ++trial) {
-        fill_with_stream(run, stream);
-        std::size_t const size = stream.below(run_size + 1);
+// position, with the rest after the last whole chunk.  A run draws its words
+// first, so a failure shrinks to a short window of small words.
+void test_verbs_agree_with_the_index_model(PropertyPlan const& plan) {
+    property(kTest, plan, "the iteration verbs agree with the index model", RunCount{1024}, [](Draw& draw) noexcept {
+        Run const run = draw_run(draw);
+        std::size_t const size = draw.integer<std::size_t>(0, run_size);
+        std::size_t const shift = draw.integer<std::size_t>(0, run_size - size);
         View<std::uint64_t const> const elements = run.view().window(0, size).expect("the size is at most the run");
+        bool is_agreed = true;
 
         std::size_t position = size;
         for (std::uint64_t const value : elements.reverse()) {
             --position;
-            CRUCIBLE_TEST_ASSERT(kTest, value == element_at(run, position));
+            is_agreed = is_agreed && value == element_at(run, position);
         }
-        CRUCIBLE_TEST_ASSERT(kTest, position == 0);
+        is_agreed = is_agreed && position == 0;
 
         std::size_t start = 0;
         for (View<std::uint64_t const, 4> const window : elements.windows<4>()) {
-            CRUCIBLE_TEST_ASSERT(kTest, window.at(index<0>()) == element_at(run, start));
-            CRUCIBLE_TEST_ASSERT(kTest, window.at(index<3>()) == element_at(run, start + 3));
+            is_agreed = is_agreed && window.at(index<0>()) == element_at(run, start)
+                     && window.at(index<3>()) == element_at(run, start + 3);
             ++start;
         }
-        CRUCIBLE_TEST_ASSERT(kTest, start == (size < 4 ? 0 : size - 3));
+        is_agreed = is_agreed && start == (size < 4 ? 0 : size - 3);
 
         auto const chunks = elements.chunks<5>();
         std::size_t chunk_start = 0;
         for (View<std::uint64_t const, 5> const chunk : chunks) {
             for (Index<5> const offset : chunk.indices()) {
-                CRUCIBLE_TEST_ASSERT(kTest, chunk.at(offset) == element_at(run, chunk_start + offset.raw()));
+                is_agreed = is_agreed && chunk.at(offset) == element_at(run, chunk_start + offset.raw());
             }
             chunk_start += 5;
         }
-        CRUCIBLE_TEST_ASSERT(kTest, chunk_start == size - size % 5);
-        CRUCIBLE_TEST_ASSERT(kTest, chunks.rest().size() == size % 5);
-        CRUCIBLE_TEST_ASSERT(
-            kTest,
-            ::foundation::core::equal(
-                chunks.rest(), elements.window(chunk_start, size % 5).expect("the rest is the tail of the run")));
+        is_agreed = is_agreed && chunk_start == size - size % 5 && chunks.rest().size() == size % 5;
+        is_agreed =
+            is_agreed
+            && ::foundation::core::equal(
+                chunks.rest(), elements.window(chunk_start, size % 5).expect("the rest is the tail of the run"));
 
         std::size_t enumerated = 0;
         for (auto const [offset, element] : run.enumerate()) {
-            CRUCIBLE_TEST_ASSERT(kTest, offset.raw() == enumerated && *element == element_at(run, enumerated));
+            is_agreed = is_agreed && offset.raw() == enumerated && *element == element_at(run, enumerated);
             ++enumerated;
         }
-        CRUCIBLE_TEST_ASSERT(kTest, enumerated == run_size);
+        is_agreed = is_agreed && enumerated == run_size;
 
-        std::size_t const shift = stream.below(run_size - size + 1);
         View<std::uint64_t const> const shifted =
             run.view().window(shift, size).expect("the shifted window is inside the run");
         std::size_t paired = 0;
         for (auto const [first, second] :
              elements.walk().try_zip(shifted.walk()).expect("the two windows hold size elements")) {
-            CRUCIBLE_TEST_ASSERT(kTest,
-                                 *first == element_at(run, paired) && *second == element_at(run, shift + paired));
+            is_agreed = is_agreed && *first == element_at(run, paired) && *second == element_at(run, shift + paired);
             ++paired;
         }
-        CRUCIBLE_TEST_ASSERT(kTest, paired == size);
+        is_agreed = is_agreed && paired == size;
         if (size != 0) {
             View<std::uint64_t const> const shorter = elements.window(1, size - 1).expect("the tail of a window fits");
-            CRUCIBLE_TEST_ASSERT(kTest, elements.walk().try_zip(shorter.walk()).is_err());
+            is_agreed = is_agreed && elements.walk().try_zip(shorter.walk()).is_err();
         }
-    }
+        return is_agreed;
+    });
 }
 
 // The cursor after count steps from its first position.
@@ -299,14 +309,13 @@ void test_cursors_at_the_end_abort(::fixy::TestRunnerCtx const& test) {
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_reverse_reads_from_the_last_element();
     test_windows_and_chunks_of_an_array();
     test_enumerate_gives_each_index_with_its_element();
     test_zip_of_one_fixed_extent();
     test_zip_of_a_dynamic_extent_compares_the_counts();
-    test_verbs_agree_with_the_index_model();
+    test_verbs_agree_with_the_index_model(plan);
     test_cursors_at_the_end_abort(test);
     ::fixy::check::pass(kTest, "test_core_iteration: all tests passed\n");
     return 0;

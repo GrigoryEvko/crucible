@@ -1,6 +1,8 @@
 // Tests of the Walk family of foundation/core/Walk.h: the adapters and the
 // terminals of a walk over a View.  Each property compares a chain with a
-// loop over the proven indexes of the same array, which is the model.
+// loop over the proven indexes of the same array, which is the model.  The
+// properties run on fixy/check/Property.h, which shrinks a failure to a small
+// input.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Keyed.h>
@@ -8,9 +10,10 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +28,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::ElementCount;
 using ::foundation::core::FixedArray;
 using ::foundation::core::Index;
@@ -40,10 +47,14 @@ using Run = FixedArray<std::uint64_t, run_size>;
     return run.at(Index<run_size>::check(position).expect("the position is below the size of the run"));
 }
 
-void fill_with_stream(Run& run, ::crucible::test::PhiloxStream& stream) {
+// The run of drawn values below 1000.
+[[nodiscard]] Run draw_run(Draw& draw) noexcept {
+    Run run{};
     for (auto const index : run.indices()) {
-        run.set(index, stream.next_wide() % 1000);
+        std::uint64_t const value = draw.integer<std::uint64_t>(0, 999);
+        run.set(index, value);
     }
+    return run;
 }
 
 [[nodiscard]] constexpr bool is_kept(std::uint64_t const& value) noexcept { return value % 3 != 0; }
@@ -121,18 +132,16 @@ void test_try_zip_compares_the_counts() {
 }
 
 // The property: for random runs and counts, each chain gives the value of the
-// loop over the indexes of the model.
-void test_chains_agree_with_the_index_model() {
-    ::crucible::test::PhiloxStream stream{0x57A1C0DE0000E804u};
-    Run run;
-    Run other;
-    for (int trial = 0; trial < 1024; ++trial) {
-        fill_with_stream(run, stream);
-        fill_with_stream(other, stream);
-        std::size_t const size = stream.below(run_size + 1);
-        std::size_t const limit = stream.below(run_size + 2);
-        std::size_t const skipped = stream.below(run_size + 2);
-        std::uint64_t const wanted = stream.below(1000);
+// loop over the indexes of the model.  A run draws its values first, so a
+// failure shrinks to a short window of small values.
+void test_chains_agree_with_the_index_model(PropertyPlan const& plan) {
+    property(kTest, plan, "each chain of a walk agrees with the index model", RunCount{1024}, [](Draw& draw) noexcept {
+        Run const run = draw_run(draw);
+        Run const other = draw_run(draw);
+        std::size_t const size = draw.integer<std::size_t>(0, run_size);
+        std::size_t const limit = draw.integer<std::size_t>(0, run_size + 1);
+        std::size_t const skipped = draw.integer<std::size_t>(0, run_size + 1);
+        std::uint64_t const wanted = draw.integer<std::uint64_t>(0, 999);
         View<std::uint64_t const> const elements = run.view().window(0, size).expect("the size is at most the run");
         View<std::uint64_t const> const others = other.view().window(0, size).expect("the size is at most the run");
 
@@ -160,51 +169,47 @@ void test_chains_agree_with_the_index_model() {
             is_each_below = is_each_below && value < wanted;
         }
 
-        CRUCIBLE_TEST_ASSERT(
-            kTest, elements.walk()
-                           .map([](std::uint64_t const& value) noexcept { return value * value; })
-                           .fold(std::uint64_t{0},
-                                 [](std::uint64_t acc, std::uint64_t square) noexcept { return acc * 31 + square; })
-                       == model_squares);
-        CRUCIBLE_TEST_ASSERT(kTest, elements.walk().filter(is_kept).count() == model_kept);
-        CRUCIBLE_TEST_ASSERT(
-            kTest, elements.walk()
-                           .filter(is_kept)
-                           .limit(ElementCount{limit})
-                           .fold(std::uint64_t{0},
-                                 [](std::uint64_t acc, std::uint64_t const& value) noexcept { return acc * 7 + value; })
-                       == model_kept_prefix);
-        CRUCIBLE_TEST_ASSERT(
-            kTest, elements.walk()
-                           .skip(ElementCount{skipped})
-                           .fold(std::uint64_t{0},
-                                 [](std::uint64_t acc, std::uint64_t const& value) noexcept { return acc + value; })
-                       == model_skipped);
-        CRUCIBLE_TEST_ASSERT(kTest, elements.walk().limit(ElementCount{limit}).size() == (limit < size ? limit : size));
-        CRUCIBLE_TEST_ASSERT(
-            kTest, elements.walk()
-                           .try_zip(others.walk())
-                           .expect("the two windows hold size elements")
-                           .map([](auto const& pair) noexcept {
-                               auto const& [first, second] = pair;
-                               return *first * *second;
-                           })
-                           .fold(std::uint64_t{0},
-                                 [](std::uint64_t acc, std::uint64_t product) noexcept { return acc + product; })
-                       == model_dot);
-        CRUCIBLE_TEST_ASSERT(kTest, elements.walk().any_of([wanted](std::uint64_t const& value) noexcept {
-            return value == wanted;
-        }) == is_wanted_found);
-        CRUCIBLE_TEST_ASSERT(kTest, elements.walk().all_of([wanted](std::uint64_t const& value) noexcept {
-            return value < wanted;
-        }) == is_each_below);
+        std::uint64_t const squares = elements.walk()
+                                          .map([](std::uint64_t const& value) noexcept { return value * value; })
+                                          .fold(std::uint64_t{0}, [](std::uint64_t acc, std::uint64_t square) noexcept {
+                                              return acc * 31 + square;
+                                          });
+        std::uint64_t const kept_prefix =
+            elements.walk()
+                .filter(is_kept)
+                .limit(ElementCount{limit})
+                .fold(std::uint64_t{0},
+                      [](std::uint64_t acc, std::uint64_t const& value) noexcept { return acc * 7 + value; });
+        std::uint64_t const skipped_sum =
+            elements.walk()
+                .skip(ElementCount{skipped})
+                .fold(std::uint64_t{0},
+                      [](std::uint64_t acc, std::uint64_t const& value) noexcept { return acc + value; });
+        std::uint64_t const dot = elements.walk()
+                                      .try_zip(others.walk())
+                                      .expect("the two windows hold size elements")
+                                      .map([](auto const& pair) noexcept {
+                                          auto const& [first, second] = pair;
+                                          return *first * *second;
+                                      })
+                                      .fold(std::uint64_t{0}, [](std::uint64_t acc, std::uint64_t product) noexcept {
+                                          return acc + product;
+                                      });
+        bool const is_wanted_any =
+            elements.walk().any_of([wanted](std::uint64_t const& value) noexcept { return value == wanted; });
+        bool const is_below_all =
+            elements.walk().all_of([wanted](std::uint64_t const& value) noexcept { return value < wanted; });
+        bool is_agreed = squares == model_squares && elements.walk().filter(is_kept).count() == model_kept
+                      && kept_prefix == model_kept_prefix && skipped_sum == model_skipped
+                      && elements.walk().limit(ElementCount{limit}).size() == (limit < size ? limit : size)
+                      && dot == model_dot && is_wanted_any == is_wanted_found && is_below_all == is_each_below;
 
         std::size_t cursor_kept = 0;
         for (std::uint64_t const value : elements.walk().filter(is_kept)) {
-            CRUCIBLE_TEST_ASSERT(kTest, is_kept(value));
+            is_agreed = is_agreed && is_kept(value);
             ++cursor_kept;
         }
-        CRUCIBLE_TEST_ASSERT(kTest, cursor_kept == model_kept);
+        is_agreed = is_agreed && cursor_kept == model_kept;
 
         // flat_map: each element gives the run of its first value % 8
         // elements of the other run.
@@ -213,13 +218,13 @@ void test_chains_agree_with_the_index_model() {
             model_flat += element_at(run, position) % 8;
         }
         View<std::uint64_t const> const pool = other.view();
-        CRUCIBLE_TEST_ASSERT(kTest, elements.walk()
-                                            .flat_map([pool](std::uint64_t const& value) noexcept {
-                                                return pool.window(0, value % 8).expect("a prefix fits").walk();
-                                            })
-                                            .count()
-                                        == model_flat);
-    }
+        std::size_t const flat = elements.walk()
+                                     .flat_map([pool](std::uint64_t const& value) noexcept {
+                                         return pool.window(0, value % 8).expect("a prefix fits").walk();
+                                     })
+                                     .count();
+        return is_agreed && flat == model_flat;
+    });
 }
 
 // The brand of the nodes of a chain of the tests.
@@ -383,12 +388,11 @@ void test_cursors_at_the_end_abort(::fixy::TestRunnerCtx const& test) {
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_float_fold_runs_left_to_right();
     test_writer_writes_what_the_walk_reads();
     test_try_zip_compares_the_counts();
-    test_chains_agree_with_the_index_model();
+    test_chains_agree_with_the_index_model(plan);
     test_chain_walk_follows_each_link();
     test_take_next_of_a_zip();
     test_cursors_at_the_end_abort(test);

@@ -6,6 +6,8 @@
 // because foundation starts no thread: the fork of
 // fixy/concurrent/PermissionFork.h starts the four threads.  Each test under
 // contention asserts an invariant of the values, and no test reads a clock.
+// The models of one cell run as properties of fixy/check/Property.h, which
+// shrink a failure to a short sequence of steps.
 
 #include <foundation/core/Atomic.h>
 
@@ -24,9 +26,10 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/effects/Effect.h>
 
-#include "../foundation/philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 #include <type_traits>
@@ -143,6 +146,10 @@ struct atomic_word<LossySeat> {
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::address_of;
 using ::foundation::core::Atomic;
 using ::foundation::core::CacheLine;
@@ -482,35 +489,59 @@ void test_word_option_cell() {
     ::foundation::linear::drop(std::move(writer));
 }
 
+// The most steps of one run, and the count of the runs of each property of
+// one cell: about 16384 steps, at 64 steps in a run on average.
+inline constexpr std::size_t kMaxCellSteps = 128;
+inline constexpr std::uint64_t kCellRuns = 256;
+
+// One step of the property of a cell of an Option of a seat: the number of
+// the seat, the operation (a store for 0, an exchange for 1, and else a
+// compare-and-swap), and the number that a compare-and-swap expects.
+struct OptionStep {
+    std::uint32_t number = 0;
+    std::uint32_t operation = 0;
+    std::uint32_t expected = 0;
+};
+
 // The property: a random sequence of stores, exchanges and compare-and-swap
 // operations on a cell of an Option of a seat agrees with a plain model, a
-// number with zero for the empty Option.
-void test_word_option_agrees_with_plain_model() {
-    ::crucible::test::PhiloxStream stream{0x5EEDA703000000C6u};
-    Atomic<SeatOption> cell{};
-    std::uint32_t model = 0;
-    for (int step = 0; step < 20000; ++step) {
-        auto const number = static_cast<std::uint32_t>(stream.below(4));
-        switch (stream.below(3)) {
-            case 0:
-                cell.store_release(option_of(number));
-                model = number;
-                break;
-            case 1:
-                CRUCIBLE_FATAL_INVARIANT(number_or_zero(cell.exchange_acq_rel(option_of(number))) == model);
-                model = number;
-                break;
-            default: {
-                auto const expected = static_cast<std::uint32_t>(stream.below(4));
-                auto const outcome = cell.cas_acq_rel(option_of(expected), option_of(number));
-                CRUCIBLE_FATAL_INVARIANT(outcome.is_ok() == (expected == model));
-                CRUCIBLE_FATAL_INVARIANT(number_or_zero(observed_by(outcome, option_of(expected))) == model);
-                if (outcome.is_ok()) model = number;
-                break;
+// number with zero for the empty Option.  A run draws its steps first, so a
+// failure shrinks to a short sequence.
+void test_word_option_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "the Option cell of a seat agrees with a model", RunCount{kCellRuns}, [](Draw& draw) noexcept {
+        ::foundation::core::FixedList<OptionStep, kMaxCellSteps> const steps =
+            draw.list<kMaxCellSteps>([](Draw& inner) noexcept {
+                std::uint32_t const number = inner.integer<std::uint32_t>(0, 3);
+                std::uint32_t const operation = inner.integer<std::uint32_t>(0, 2);
+                std::uint32_t const expected = inner.integer<std::uint32_t>(0, 3);
+                return OptionStep{.number = number, .operation = operation, .expected = expected};
+            });
+        Atomic<SeatOption> cell{};
+        std::uint32_t model = 0;
+        for (OptionStep const& step : steps) {
+            std::uint32_t const number = step.number;
+            switch (step.operation) {
+                case 0:
+                    cell.store_release(option_of(number));
+                    model = number;
+                    break;
+                case 1:
+                    if (number_or_zero(cell.exchange_acq_rel(option_of(number))) != model) return false;
+                    model = number;
+                    break;
+                default: {
+                    std::uint32_t const expected = step.expected;
+                    auto const outcome = cell.cas_acq_rel(option_of(expected), option_of(number));
+                    if (outcome.is_ok() != (expected == model)) return false;
+                    if (number_or_zero(observed_by(outcome, option_of(expected))) != model) return false;
+                    if (outcome.is_ok()) model = number;
+                    break;
+                }
             }
+            if (number_or_zero(cell.load_acquire()) != model) return false;
         }
-        CRUCIBLE_FATAL_INVARIANT(number_or_zero(cell.load_acquire()) == model);
-    }
+        return true;
+    });
 }
 
 // A protocol whose to_word gives the empty word for a value would make a full
@@ -611,86 +642,115 @@ void test_cache_line() {
     CRUCIBLE_FATAL_INVARIANT(address_of(to(*head.operator->())) == line_address);
 }
 
+// One step of a property of a cell of a word: the operand and the operation.
+struct WordStep {
+    std::uint64_t operand = 0;
+    std::uint64_t operation = 0;
+};
+
 // The property: a random sequence of operations on one cell agrees with
-// a plain model that applies the same operations to an integer.
-void test_agrees_with_plain_model() {
-    ::crucible::test::PhiloxStream stream{0x5EEDA703000000C3u};
-    Atomic<std::uint64_t> cell{};
-    std::uint64_t model = 0;
-    for (int step = 0; step < 20000; ++step) {
-        std::uint64_t const operand = stream.next_wide();
-        switch (stream.below(9)) {
-            case 1:
-                CRUCIBLE_FATAL_INVARIANT(cell.fetch_add_acq_rel(operand) == model);
-                model += operand;
-                break;
-            case 2: {
-                std::uint64_t const expected = (operand & 1u) != 0 ? model : operand;
-                auto const outcome = cell.cas_acq_rel(expected, operand ^ 0x5555u);
-                CRUCIBLE_FATAL_INVARIANT(observed_by(outcome, expected) == model);
-                CRUCIBLE_FATAL_INVARIANT(outcome.is_ok() == (expected == model));
-                if (outcome.is_ok()) model = operand ^ 0x5555u;
-                break;
+// a plain model that applies the same operations to an integer.  The
+// operations 1 to 8 are an add, a compare-and-swap, an exchange, a subtract,
+// an or, an and, a max and a min, and the operation 0 is a store.
+void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a cell of a word agrees with a plain model", RunCount{kCellRuns}, [](Draw& draw) noexcept {
+        ::foundation::core::FixedList<WordStep, kMaxCellSteps> const steps =
+            draw.list<kMaxCellSteps>([](Draw& inner) noexcept {
+                std::uint64_t const operand = inner.word();
+                std::uint64_t const operation = inner.integer<std::uint64_t>(0, 8);
+                return WordStep{.operand = operand, .operation = operation};
+            });
+        Atomic<std::uint64_t> cell{};
+        std::uint64_t model = 0;
+        for (WordStep const& step : steps) {
+            std::uint64_t const operand = step.operand;
+            switch (step.operation) {
+                case 1:
+                    if (cell.fetch_add_acq_rel(operand) != model) return false;
+                    model += operand;
+                    break;
+                case 2: {
+                    std::uint64_t const expected = (operand & 1u) != 0 ? model : operand;
+                    auto const outcome = cell.cas_acq_rel(expected, operand ^ 0x5555u);
+                    if (observed_by(outcome, expected) != model || outcome.is_ok() != (expected == model)) return false;
+                    if (outcome.is_ok()) model = operand ^ 0x5555u;
+                    break;
+                }
+                case 3:
+                    if (cell.exchange_acq_rel(operand) != model) return false;
+                    model = operand;
+                    break;
+                case 4:
+                    if (cell.fetch_sub_acq_rel(operand) != model) return false;
+                    model -= operand;
+                    break;
+                case 5:
+                    if (cell.fetch_or_acq_rel(operand) != model) return false;
+                    model |= operand;
+                    break;
+                case 6:
+                    if (cell.fetch_and_acq_rel(operand) != model) return false;
+                    model &= operand;
+                    break;
+                case 7:
+                    if (cell.fetch_max_acq_rel(operand) != model) return false;
+                    model = operand > model ? operand : model;
+                    break;
+                case 8:
+                    if (cell.fetch_min_acq_rel(operand) != model) return false;
+                    model = operand < model ? operand : model;
+                    break;
+                default:
+                    cell.store_release(operand);
+                    model = operand;
+                    break;
             }
-            case 3:
-                CRUCIBLE_FATAL_INVARIANT(cell.exchange_acq_rel(operand) == model);
-                model = operand;
-                break;
-            case 4:
-                CRUCIBLE_FATAL_INVARIANT(cell.fetch_sub_acq_rel(operand) == model);
-                model -= operand;
-                break;
-            case 5:
-                CRUCIBLE_FATAL_INVARIANT(cell.fetch_or_acq_rel(operand) == model);
-                model |= operand;
-                break;
-            case 6:
-                CRUCIBLE_FATAL_INVARIANT(cell.fetch_and_acq_rel(operand) == model);
-                model &= operand;
-                break;
-            case 7:
-                CRUCIBLE_FATAL_INVARIANT(cell.fetch_max_acq_rel(operand) == model);
-                model = operand > model ? operand : model;
-                break;
-            case 8:
-                CRUCIBLE_FATAL_INVARIANT(cell.fetch_min_acq_rel(operand) == model);
-                model = operand < model ? operand : model;
-                break;
-            default:
-                cell.store_release(operand);
-                model = operand;
-                break;
+            if (cell.load_acquire() != model) return false;
         }
-        CRUCIBLE_FATAL_INVARIANT(cell.load_acquire() == model);
-    }
+        return true;
+    });
 }
 
+// One step of the property of the signed bounds: the operand and the
+// operation (a store for 0, a max for 1, and else a min).
+struct SignedStep {
+    std::int64_t operand = 0;
+    std::uint64_t operation = 0;
+};
+
 // The same property for the signed bounds, where the order of the
-// operands differs from the order of their bits.
-void test_signed_bounds_agree_with_plain_model() {
-    ::crucible::test::PhiloxStream stream{0x5EEDA703000000C4u};
-    Atomic<std::int64_t> cell{};
-    std::int64_t model = 0;
-    for (int step = 0; step < 20000; ++step) {
-        // The conversion keeps the bits of the word, and it is defined for
-        // each value.
-        std::int64_t const operand = static_cast<std::int64_t>(stream.next_wide());
-        switch (stream.below(3)) {
-            case 0:
-                cell.store_release(operand);
-                model = operand;
-                break;
-            case 1:
-                CRUCIBLE_FATAL_INVARIANT(cell.fetch_max_acq_rel(operand) == model);
-                model = operand > model ? operand : model;
-                break;
-            default:
-                CRUCIBLE_FATAL_INVARIANT(cell.fetch_min_acq_rel(operand) == model);
-                model = operand < model ? operand : model;
-                break;
+// operands differs from the order of their bits.  An operand of each
+// magnitude has each sign.
+void test_signed_bounds_agree_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "the signed bounds agree with a plain model", RunCount{kCellRuns}, [](Draw& draw) noexcept {
+        ::foundation::core::FixedList<SignedStep, kMaxCellSteps> const steps =
+            draw.list<kMaxCellSteps>([](Draw& inner) noexcept {
+                std::int64_t const operand = inner.magnitude<std::int64_t>();
+                std::uint64_t const operation = inner.integer<std::uint64_t>(0, 2);
+                return SignedStep{.operand = operand, .operation = operation};
+            });
+        Atomic<std::int64_t> cell{};
+        std::int64_t model = 0;
+        for (SignedStep const& step : steps) {
+            std::int64_t const operand = step.operand;
+            switch (step.operation) {
+                case 0:
+                    cell.store_release(operand);
+                    model = operand;
+                    break;
+                case 1:
+                    if (cell.fetch_max_acq_rel(operand) != model) return false;
+                    model = operand > model ? operand : model;
+                    break;
+                default:
+                    if (cell.fetch_min_acq_rel(operand) != model) return false;
+                    model = operand < model ? operand : model;
+                    break;
+            }
+            if (cell.load_acquire() != model) return false;
         }
-        CRUCIBLE_FATAL_INVARIANT(cell.load_acquire() == model);
-    }
+        return true;
+    });
 }
 
 void test_fetch_add_under_contention() {
@@ -1100,24 +1160,34 @@ void test_sole_writer_of_a_different_run_aborts() {
 
 // The property: a random sequence of the writes of the writer agrees with a
 // plain model, and each read of the writer and each acquire read give the
-// value of the model.
-void test_sole_writer_agrees_with_plain_model() {
-    ::crucible::test::PhiloxStream stream{0x5EEDA703000000C5u};
-    auto writer = mint_sole_writer<HeadRole>();
-    Atomic<std::uint64_t, decltype(writer)> cell{writer};
-    std::uint64_t model = 0;
-    for (int step = 0; step < 20000; ++step) {
-        std::uint64_t const operand = stream.next_wide();
-        if (stream.below(2) == 0) {
-            cell.store_release(writer, operand);
-            model = operand;
-        } else {
-            cell.store_release(writer, cell.load_owned(writer) + operand);
-            model += operand;
+// value of the model.  The operation 0 is a store, and the operation 1 an add
+// through a read of the writer.  A run draws its steps before it mints the
+// writer, and it ends the writer on each path.
+void test_sole_writer_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a sole writer cell agrees with a plain model", RunCount{kCellRuns}, [](Draw& draw) noexcept {
+        ::foundation::core::FixedList<WordStep, kMaxCellSteps> const steps =
+            draw.list<kMaxCellSteps>([](Draw& inner) noexcept {
+                std::uint64_t const operand = inner.word();
+                std::uint64_t const operation = inner.integer<std::uint64_t>(0, 1);
+                return WordStep{.operand = operand, .operation = operation};
+            });
+        auto writer = mint_sole_writer<HeadRole>();
+        Atomic<std::uint64_t, decltype(writer)> cell{writer};
+        std::uint64_t model = 0;
+        bool is_agreed = true;
+        for (WordStep const& step : steps) {
+            if (step.operation == 0) {
+                cell.store_release(writer, step.operand);
+                model = step.operand;
+            } else {
+                cell.store_release(writer, cell.load_owned(writer) + step.operand);
+                model += step.operand;
+            }
+            is_agreed = is_agreed && cell.load_owned(writer) == model && cell.load_acquire() == model;
         }
-        CRUCIBLE_FATAL_INVARIANT(cell.load_owned(writer) == model && cell.load_acquire() == model);
-    }
-    ::foundation::linear::drop(std::move(writer));
+        ::foundation::linear::drop(std::move(writer));
+        return is_agreed;
+    });
 }
 
 // One thread writes the cell, and the other three read it.  Each read of
@@ -1353,7 +1423,7 @@ void test_claim_under_contention() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_single_thread_operations();
     test_read_modify_write_operations();
     test_weak_cas_and_xor();
@@ -1362,12 +1432,12 @@ int main() {
     test_niche_option_cell();
     test_word_cell();
     test_word_option_cell();
-    test_word_option_agrees_with_plain_model();
+    test_word_option_agrees_with_plain_model(test, plan);
     test_word_option_store_of_empty_word_aborts();
     test_ref_word_round_trip();
     test_cache_line();
-    test_agrees_with_plain_model();
-    test_signed_bounds_agree_with_plain_model();
+    test_agrees_with_plain_model(test, plan);
+    test_signed_bounds_agree_with_plain_model(test, plan);
     test_fetch_add_under_contention();
     test_shared_cells_of_one_frame();
     test_cas_under_contention();
@@ -1383,7 +1453,7 @@ int main() {
     test_word_option_publishes_to_acquire();
     test_sole_writer_single_thread();
     test_sole_writer_of_a_different_run_aborts();
-    test_sole_writer_agrees_with_plain_model();
+    test_sole_writer_agrees_with_plain_model(test, plan);
     test_sole_writer_under_contention();
     test_sole_writer_release_publishes_to_acquire();
     test_sole_writer_moves_through_a_join();

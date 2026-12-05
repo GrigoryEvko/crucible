@@ -1,5 +1,7 @@
 // Tests of foundation/core/Region.h and of OwnedMmap::view: the View of a
-// mapping, its windows, copy and fill.
+// mapping, its windows, copy and fill.  The model of the windows runs as a
+// property of fixy/check/Property.h, which shrinks a failure to a small
+// input.
 //
 // The storage of each View is an anonymous mapping, because a mapping is
 // the owner that gives a View in this tree.  map_region takes the mapping
@@ -12,8 +14,9 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 
-#include "../foundation/philox_stream.h"
+#include "property_main.h"
 
 #include <bit>
 #include <cstdint>
@@ -693,8 +696,9 @@ void test_shares_bytes() {
 
 // The property: for random windows of two pages, a window is present
 // exactly when it fits, it starts at its offset, and copy then gives
-// equal runs.  A plain loop over the positions is the model.
-void test_agrees_with_plain_model() {
+// equal runs.  A plain loop over the positions is the model.  A Draw outside
+// the property fills the first page one time, and each run draws a window.
+void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     IoBlockCtx const ctx{eff::testing::test()};
     auto const owner = perm::mint_permission_root<ScratchRegion>();
     auto first_region = map_region(ctx, owner, page_bytes);
@@ -702,31 +706,35 @@ void test_agrees_with_plain_model() {
     fixy::View<std::uint64_t> first = first_region.view<std::uint64_t>().expect("a page holds whole words");
     fixy::View<std::uint64_t> second = second_region.view<std::uint64_t>().expect("a page holds whole words");
     std::uint64_t const base = address_of_first(first);
-    ::crucible::test::PhiloxStream stream{0x5EED0E610000D001u};
+    ::fixy::check::Draw fill{0x5EED0E610000D001u, 0};
     for (std::uint64_t& word : first) {
-        word = stream.next_wide();
+        word = fill.word();
     }
-    for (int trial = 0; trial < 4096; ++trial) {
-        std::size_t const offset = stream.below(first.size() + 8);
-        std::size_t const count = stream.below(first.size() + 8);
-        bool const model_fits = offset <= first.size() && count <= first.size() - offset;
-        auto window = first.window(offset, count);
-        CRUCIBLE_FATAL_INVARIANT(window.is_some() == model_fits);
-        for (fixy::View<std::uint64_t> const& run : window) {
-            CRUCIBLE_FATAL_INVARIANT(run.size() == count);
-            if (count != 0) {
-                CRUCIBLE_FATAL_INVARIANT(address_of_first(run) == base + offset * sizeof(std::uint64_t));
-            }
-            fixy::View<std::uint64_t> target = second.window(0, count).expect("the target holds the run");
-            fixy::copy(target, run).expect("the target has the count of the run");
-            CRUCIBLE_FATAL_INVARIANT(hold_same_values<std::uint64_t>(target, run));
-        }
-    }
+    ::fixy::check::property(test, plan, "a window of a View of a mapping agrees with its offsets",
+                            ::fixy::check::RunCount{4096}, [&first, &second, base](::fixy::check::Draw& draw) noexcept {
+                                std::size_t const offset = draw.integer<std::size_t>(0, first.size() + 7);
+                                std::size_t const count = draw.integer<std::size_t>(0, first.size() + 7);
+                                bool const model_fits = offset <= first.size() && count <= first.size() - offset;
+                                auto window = first.window(offset, count);
+                                bool is_agreed = window.is_some() == model_fits;
+                                for (fixy::View<std::uint64_t> const& run : window) {
+                                    is_agreed = is_agreed && run.size() == count;
+                                    if (count != 0) {
+                                        is_agreed =
+                                            is_agreed && address_of_first(run) == base + offset * sizeof(std::uint64_t);
+                                    }
+                                    fixy::View<std::uint64_t> target =
+                                        second.window(0, count).expect("the target holds the run");
+                                    fixy::copy(target, run).expect("the target has the count of the run");
+                                    is_agreed = is_agreed && hold_same_values<std::uint64_t>(target, run);
+                                }
+                                return is_agreed;
+                            });
 }
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     test_view_of_a_mapping();
     test_view_of_a_partial_element_is_none();
     test_view_of_an_empty_mapping();
@@ -742,6 +750,6 @@ int main() {
     test_offset_of_an_element();
     test_classify_overlap();
     test_shares_bytes();
-    test_agrees_with_plain_model();
+    test_agrees_with_plain_model(test, plan);
     return 0;
 }

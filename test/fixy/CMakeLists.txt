@@ -7691,6 +7691,7 @@ fixy_neg_compile_test(neg_owned_mmap_forged_address
 # at each depth.  A View that writes needs a mapping that writes and a
 # mutable borrow of it, and no View of a temporary mapping exists.
 fixy_test(test_core_region)
+crucible_property_test(test_core_region)
 
 # ── The static text ──────────────────────────────────────────────────
 #
@@ -8849,9 +8850,11 @@ fixy_test(test_dispatch_door)
 fixy_test(test_os_owned_thread)
 fixy_test(test_concurrent_permission_fork)
 fixy_test(test_core_atomic)
+crucible_property_test(test_core_atomic)
 # test_os_wide_atomic runs the two forms of the cell of 128 bits alone,
 # against a plain model and on four threads.
 fixy_test(test_os_wide_atomic)
+crucible_property_test(test_os_wide_atomic)
 
 # The door starts threads only for a context that owns Bg or Init, and a
 # thread name is a literal of 1 to 15 characters.

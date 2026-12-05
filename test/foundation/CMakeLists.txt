@@ -5367,10 +5367,13 @@ foundation_test(test_core_array)
 crucible_property_test(test_core_array)
 foundation_test(test_core_window_stack)
 foundation_test(test_core_algorithms)
+crucible_property_test(test_core_algorithms)
 foundation_test(test_core_iteration)
+crucible_property_test(test_core_iteration)
 foundation_test(test_core_verbs)
 crucible_property_test(test_core_verbs)
 foundation_test(test_core_walk)
+crucible_property_test(test_core_walk)
 
 # The tree reduce, the scans and the sorts have one stated order each.  The
 # tests compare each fast form with a naive form of the same order, for each
@@ -6252,6 +6255,10 @@ foundation_neg_compile_test(neg_core_small_list_nested_frame_door
 # tests of a ViewMut that gave its run up run in a child process of fixy.
 foundation_test(test_core_frame)
 target_link_libraries(test_core_frame PRIVATE fixy)
+# split_by covers each run at drawn cuts.  The property has its own unit,
+# because the main of test_core_frame is part of a test.
+foundation_test(test_core_frame_split_by)
+crucible_property_test(test_core_frame_split_by)
 
 # A body holds one unique borrow of its frame: a ViewMut and a RefMut have no
 # copy, a frame door takes an owner only by move, and a second frame of one

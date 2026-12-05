@@ -4,11 +4,14 @@
 // ThreadSanitizer too, through the compare-and-swap forms of the load and the
 // store.  The test is a fixy test, because foundation starts no thread: the
 // fork of fixy/concurrent/PermissionFork.h starts the four threads.  No test
-// reads a clock.
+// reads a clock.  The model of the two forms runs as a property of
+// fixy/check/Property.h, which shrinks a failure to a short sequence of
+// steps.
 
 #include <foundation/os/WideAtomic.h>
 
 #include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <fixy/concurrent/PermissionFork.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
@@ -19,7 +22,7 @@
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/PermissionFork.h>
 
-#include "../foundation/philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 #include <type_traits>
@@ -58,6 +61,10 @@ struct Fourth {
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::CacheLine;
 using ::foundation::core::Tally;
 using ::foundation::os::WideAtomicByLock;
@@ -147,54 +154,77 @@ void test_single_thread() {
     CRUCIBLE_FATAL_INVARIANT(is_same(shared.load_acquire(), Generation{7, 8}));
 }
 
+// One step of the property of the two forms: the operand, and the operation
+// (a load for 0, a store for 1, and else a compare-and-swap).
+struct WideStep {
+    Generation operand{};
+    std::uint64_t operation = 0;
+};
+
+// The most steps of one run, and the count of the runs: about 16384 steps,
+// at 64 steps in a run on average.
+inline constexpr std::size_t kMaxWideSteps = 128;
+inline constexpr std::uint64_t kWideRuns = 256;
+
 // The two forms and a plain value take the same random steps, and each step
-// gives the same result in the three.
-void test_forms_agree_with_plain_model() {
-    ::crucible::test::PhiloxStream stream{0x5EEDA703000000D7u};
-    WideAtomicByLock<Generation> locked{};
+// gives the same result in the three.  A run draws its steps first, so a
+// failure shrinks to a short sequence.
+void test_forms_agree_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "the wide cells agree with a plain model", RunCount{kWideRuns}, [](Draw& draw) noexcept {
+        ::foundation::core::FixedList<WideStep, kMaxWideSteps> const steps =
+            draw.list<kMaxWideSteps>([](Draw& inner) noexcept {
+                std::uint64_t const address = inner.word();
+                std::uint64_t const count = inner.integer<std::uint64_t>(0, 3);
+                std::uint64_t const operation = inner.integer<std::uint64_t>(0, 2);
+                return WideStep{.operand = Generation{address, count}, .operation = operation};
+            });
+        WideAtomicByLock<Generation> locked{};
 #if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
-    ::foundation::os::WideAtomicByInstruction<Generation> instructed{};
+        ::foundation::os::WideAtomicByInstruction<Generation> instructed{};
 #endif
-    Generation model{};
-    for (int step = 0; step < 20000; ++step) {
-        Generation const operand{stream.next_wide(), stream.next_wide() % 4};
-        switch (stream.below(3)) {
-            case 0: {
-                CRUCIBLE_FATAL_INVARIANT(is_same(locked.load_acquire(), model));
+        Generation model{};
+        for (WideStep const& step : steps) {
+            Generation const operand = step.operand;
+            switch (step.operation) {
+                case 0: {
+                    if (!is_same(locked.load_acquire(), model)) return false;
 #if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
-                CRUCIBLE_FATAL_INVARIANT(is_same(instructed.load_acquire(), model));
+                    if (!is_same(instructed.load_acquire(), model)) return false;
 #endif
-                break;
-            }
-            case 1: {
-                locked.store_release(operand);
+                    break;
+                }
+                case 1: {
+                    locked.store_release(operand);
 #if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
-                instructed.store_release(operand);
+                    instructed.store_release(operand);
 #endif
-                model = operand;
-                break;
-            }
-            default: {
-                // Half of the swaps expect the value of the cell.  Each other
-                // swap expects the address of the cell with a random count
-                // from 0 to 3, so most of them match only in one word.
-                bool const expects_model = (operand.count & 1u) != 0;
-                Generation const expected = expects_model ? model : Generation{model.address, operand.count};
-                Generation const desired{operand.address ^ 0x5555u, operand.count + 1};
-                bool const should_store = is_same(expected, model);
-                auto const locked_outcome = locked.cas_acq_rel(expected, desired);
-                CRUCIBLE_FATAL_INVARIANT(locked_outcome.is_ok() == should_store);
-                CRUCIBLE_FATAL_INVARIANT(is_same(observed_by(locked_outcome, expected), model));
+                    model = operand;
+                    break;
+                }
+                default: {
+                    // Half of the swaps expect the value of the cell.  Each
+                    // other swap expects the address of the cell with a
+                    // random count from 0 to 3, so most of them match only in
+                    // one word.
+                    bool const expects_model = (operand.count & 1u) != 0;
+                    Generation const expected = expects_model ? model : Generation{model.address, operand.count};
+                    Generation const desired{operand.address ^ 0x5555u, operand.count + 1};
+                    bool const should_store = is_same(expected, model);
+                    auto const locked_outcome = locked.cas_acq_rel(expected, desired);
+                    if (locked_outcome.is_ok() != should_store) return false;
+                    if (!is_same(observed_by(locked_outcome, expected), model)) return false;
 #if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
-                auto const instructed_outcome = instructed.cas_acq_rel(expected, desired);
-                CRUCIBLE_FATAL_INVARIANT(instructed_outcome.is_ok() == should_store);
-                CRUCIBLE_FATAL_INVARIANT(is_same(observed_by(instructed_outcome, expected), model));
+                    auto const instructed_outcome = instructed.cas_acq_rel(expected, desired);
+                    if (instructed_outcome.is_ok() != should_store) return false;
+                    if (!is_same(observed_by(instructed_outcome, expected), model)) return false;
 #endif
-                if (should_store) model = desired;
-                break;
+                    if (should_store) model = desired;
+                    break;
+                }
             }
         }
-    }
+        return true;
+    });
 }
 
 // One thread stores the pairs (x, ~x) with a rising x, and three threads
@@ -284,12 +314,12 @@ void run_each_test_of_a_form() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     run_each_test_of_a_form<WideAtomicByLock<Generation>>();
 #if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
     run_each_test_of_a_form<::foundation::os::WideAtomicByInstruction<Generation>>();
 #endif
     run_each_test_of_a_form<::foundation::os::WideAtomic<Generation>>();
-    test_forms_agree_with_plain_model();
+    test_forms_agree_with_plain_model(test, plan);
     return 0;
 }
