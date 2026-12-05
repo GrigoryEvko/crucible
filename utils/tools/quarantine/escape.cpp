@@ -479,6 +479,12 @@ bool reaches_borrow(tree type, ReachWalk& walk, int depth, BorrowReach reach) {
             return walk.leave(type, is_held);
         }
     } else {
+        // An owner of the standard library holds a value of each type argument
+        // in the storage that its pointers name, as route.cpp reads it, so a
+        // static std::vector of Views holds a borrow.
+        if (is_standard_owner(type)) {
+            visit_type_arguments(type, read);
+        }
         visit_owned_arguments(type, unstatic_owned_arguments(type), read);
     }
     tree binfo = TYPE_BINFO(type);

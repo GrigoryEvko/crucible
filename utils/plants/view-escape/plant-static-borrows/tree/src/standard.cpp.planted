@@ -1,0 +1,14 @@
+// An owner of the standard library of static storage keeps the Views of its type
+// argument in the storage that its pointers name, so it is the kind
+// static-borrow.
+#include <foundation/core/Region.h>
+
+#include <vector>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+std::vector<fc::View<int const>> kept_views{};
+
+}  // namespace planted
